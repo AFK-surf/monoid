@@ -1289,6 +1289,33 @@ fn Tree::stays_clear(self : Tree, at : Int) -> (Double, Double)? {
 }
 
 ///|
+/// The visible window bounds of node `id` inside its clipping ancestors, narrowed by floating top bars and
+/// bottom feet pinned over any vertical scroll column holding it (`Tree::stays_bounds`). Returns `(0, 0, 0, 0)`
+/// if `id` is no longer live.
+pub fn Tree::stays_bounds_of(self : Tree, id : NodeId) -> (Double, Double, Double, Double) {
+  if !self.alive_id(id) {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  self.stays_bounds(id.at)
+}
+
+///|
+/// The window-space placement and layout size `(x, y, lw, lh, scale)` of node `id` as used by `View::beside`
+/// (`for_beside=true`, skipping transient press scales). Returns `None` if `id` is no longer live.
+pub fn Tree::beside_place_of(self : Tree, id : NodeId) -> (Double, Double, Double, Double, Double)? {
+  if !self.alive_id(id) {
+    return None
+  }
+  match self.window_place(id.at, for_beside=true) {
+    Some((x, y, s)) => {
+      let n = self.nodes[id.at]
+      Some((x, y, n.lw, n.lh, s))
+    }
+    None => None
+  }
+}
+
+///|
 /// Whether node `at` is in the foot pinned over the column `sc` scrolls (a page's list's foot, Scroll's foot_at): its
 /// composer's own.
 fn Tree::in_scroll_foot(self : Tree, at : Int, sc : Scroll) -> Bool {

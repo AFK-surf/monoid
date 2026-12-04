@@ -1713,6 +1713,8 @@ pub fn Tree::spatial_reveal_of(Self, NodeId, Double) -> SpatialReveal?
 pub fn Tree::stack_of(Self, NodeId) -> Int32
 pub fn Tree::stack_takes(Self, Double, Double) -> Int32
 pub fn Tree::stays_drawn(Self, String) -> ((Double, Double, Double, Double), (Double, Double, Double, Double))?
+pub fn Tree::beside_place_of(Self, NodeId) -> (Double, Double, Double, Double, Double)?
+pub fn Tree::stays_bounds_of(Self, NodeId) -> (Double, Double, Double, Double)
 pub fn Tree::stays_seen(Self, String) -> Bool
 pub fn Tree::step_at(Self, NodeId, Int32, Double) -> Bool
 pub fn Tree::sticks_any(Self) -> Bool

@@ -71,9 +71,11 @@ pub fn ClientCore::attach_station_transport(
   }
   let _ = self.membership.persist_station_bindings(self.db)
   self.auth.ensure_workspace(target_ws)
+  // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
+  let transport = transport.with_build(self.build_said)
   self.local_outbox.register_station_transport(station, transport)
   match streams {
-    Some(x) => self.station_streams.set(station, x)
+    Some(x) => self.station_streams.set(station, x.with_build(self.build_said))
     None => self.station_streams.remove(station)
   }
   if station == self.station {
@@ -634,6 +636,8 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  // (what the password manager unlocked wiped as the session stops)
+  self.passwords_let_go()
   self.local_outbox.set_online(false)
   self.sync.bump_epoch()
   self.events.stop()

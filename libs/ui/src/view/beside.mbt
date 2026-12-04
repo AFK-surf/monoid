@@ -768,6 +768,21 @@ fn Tree::besides_placed(self : Tree) -> Unit {
     }
     // (holding the side it is on: kept there while it has the room there, or unconditionally while locked)
     let on = if b.holds_side || b.lock_side { n.went } else { None }
+    let (ct, cr, cb, cl) = self.clear.untracked()
+    let beside_clear = if b.while_seen {
+      match self.stays_clear(b.anchor.at) {
+        Some((top_clear, foot_clear)) =>
+          (
+            dmax(ct, dmax(top_clear, 0.0)),
+            cr,
+            dmax(cb, dmax(self.last_h - foot_clear, 0.0)),
+            cl,
+          )
+        None => (ct, cr, cb, cl)
+      }
+    } else {
+      (ct, cr, cb, cl)
+    }
     let (x, y, went) = place_beside(
       rect,
       n.lw * hs,
@@ -782,7 +797,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
       along_offset=b.along_offset * hs,
       padding=b.padding,
       flip=b.flip,
-      clear=self.clear.untracked(),
+      clear=beside_clear,
       away?=self.away,
     )
     let (x, y) = match n.beside_slide {
@@ -804,7 +819,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
                 along_offset=b.along_offset * hs,
                 padding=b.padding,
                 flip=b.flip,
-                clear=self.clear.untracked(),
+                clear=beside_clear,
                 away?=self.away,
               )
               (x_from + (x_to - x_from) * sp, y_from + (y_to - y_from) * sp)

@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "gallery"
 import "mbt_compat"
@@ -17,30 +17,30 @@ import "ui"
 test "a chat attachment uses its stored filename on Windows and Unix" {
   let name = "2026-11-14T04-39-37-effdf0-报告.mp4"
   for path in ["C:\\Users\\lin\\uploads\\" + name, "/Users/lin/uploads/" + name, name] {
-    { let __mbt_aa_5218 = stored_name(path); let __mbt_aa_5219 = name; if !(__mbt_aa_5218 == __mbt_aa_5219) { panic("assert_eq failed at message_files_wbtest.mbt:5") } }
-    { let __mbt_aa_5220 = sfbase::base_name(path); let __mbt_aa_5221 = name; if !(__mbt_aa_5220 == __mbt_aa_5221) { panic("assert_eq failed at message_files_wbtest.mbt:6") } }
-    { let __mbt_aa_5222 = sfbase::viz_base_name(path); let __mbt_aa_5223 = name; if !(__mbt_aa_5222 == __mbt_aa_5223) { panic("assert_eq failed at message_files_wbtest.mbt:7") } }
+    { let __mbt_aa_5258 = stored_name(path); let __mbt_aa_5259 = name; if !(__mbt_aa_5258 == __mbt_aa_5259) { panic("assert_eq failed at message_files_wbtest.mbt:5") } }
+    { let __mbt_aa_5260 = sfbase::base_name(path); let __mbt_aa_5261 = name; if !(__mbt_aa_5260 == __mbt_aa_5261) { panic("assert_eq failed at message_files_wbtest.mbt:6") } }
+    { let __mbt_aa_5262 = sfbase::viz_base_name(path); let __mbt_aa_5263 = name; if !(__mbt_aa_5262 == __mbt_aa_5263) { panic("assert_eq failed at message_files_wbtest.mbt:7") } }
   }
-  { let __mbt_aa_5224 = sfbase::base_name("/Users/lin/a\\b.txt"); let __mbt_aa_5225 = "a\\b.txt"; if !(__mbt_aa_5224 == __mbt_aa_5225) { panic("assert_eq failed at message_files_wbtest.mbt:9") } }
-  { let __mbt_aa_5226 = !sfbase::dv_windows_path("/Users/lin/a\\b.txt"); if !(__mbt_aa_5226) { panic("assertion failed at message_files_wbtest.mbt:10: expected true") } }
+  { let __mbt_aa_5264 = sfbase::base_name("/Users/lin/a\\b.txt"); let __mbt_aa_5265 = "a\\b.txt"; if !(__mbt_aa_5264 == __mbt_aa_5265) { panic("assert_eq failed at message_files_wbtest.mbt:9") } }
+  { let __mbt_aa_5266 = !sfbase::dv_windows_path("/Users/lin/a\\b.txt"); if !(__mbt_aa_5266) { panic("assertion failed at message_files_wbtest.mbt:10: expected true") } }
   // Windows relative backslash paths, directories, base_of, and new preview_kind extensions (FB-35).
   for p in [".\\scripts\\deploy.ps1", "..\\config\\app.json", "src\\main.dart", "D:\\work\\proj\\"] {
-    { let __mbt_aa_5227 = sfbase::dv_windows_path(p); let __mbt_aa_5228 : String = p; if !(__mbt_aa_5227) { panic("assertion failed at message_files_wbtest.mbt:13: " + __mbt_aa_5228) } }
+    { let __mbt_aa_5267 = sfbase::dv_windows_path(p); let __mbt_aa_5268 : String = p; if !(__mbt_aa_5267) { panic("assertion failed at message_files_wbtest.mbt:13: " + __mbt_aa_5268) } }
   }
-  { let __mbt_aa_5229 = base_of("D:\\work\\proj\\report.md"); let __mbt_aa_5230 = "report.md"; if !(__mbt_aa_5229 == __mbt_aa_5230) { panic("assert_eq failed at message_files_wbtest.mbt:15") } }
-  { let __mbt_aa_5231 = base_of("D:\\work\\proj\\"); let __mbt_aa_5232 = "proj"; if !(__mbt_aa_5231 == __mbt_aa_5232) { panic("assert_eq failed at message_files_wbtest.mbt:16") } }
-  { let __mbt_aa_5233 = base_of(".\\scripts\\deploy.ps1"); let __mbt_aa_5234 = "deploy.ps1"; if !(__mbt_aa_5233 == __mbt_aa_5234) { panic("assert_eq failed at message_files_wbtest.mbt:17") } }
-  { let __mbt_aa_5235 = base_of("src\\main.dart"); let __mbt_aa_5236 = "main.dart"; if !(__mbt_aa_5235 == __mbt_aa_5236) { panic("assert_eq failed at message_files_wbtest.mbt:18") } }
-  { let __mbt_aa_5237 = is_dir_path("D:\\work\\proj\\"); if !(__mbt_aa_5237) { panic("assertion failed at message_files_wbtest.mbt:19: expected true") } }
-  { let __mbt_aa_5238 = is_dir_path(".\\out\\"); if !(__mbt_aa_5238) { panic("assertion failed at message_files_wbtest.mbt:20: expected true") } }
-  { let __mbt_aa_5239 = is_dir_path("src/list/"); if !(__mbt_aa_5239) { panic("assertion failed at message_files_wbtest.mbt:21: expected true") } }
-  { let __mbt_aa_5240 = !is_dir_path("D:\\work\\proj\\report.md"); if !(__mbt_aa_5240) { panic("assertion failed at message_files_wbtest.mbt:22: expected true") } }
-  { let __mbt_aa_5241 = !is_dir_path("/Users/lin/a\\"); if !(__mbt_aa_5241) { panic("assertion failed at message_files_wbtest.mbt:23: expected true") } }
+  { let __mbt_aa_5269 = base_of("D:\\work\\proj\\report.md"); let __mbt_aa_5270 = "report.md"; if !(__mbt_aa_5269 == __mbt_aa_5270) { panic("assert_eq failed at message_files_wbtest.mbt:15") } }
+  { let __mbt_aa_5271 = base_of("D:\\work\\proj\\"); let __mbt_aa_5272 = "proj"; if !(__mbt_aa_5271 == __mbt_aa_5272) { panic("assert_eq failed at message_files_wbtest.mbt:16") } }
+  { let __mbt_aa_5273 = base_of(".\\scripts\\deploy.ps1"); let __mbt_aa_5274 = "deploy.ps1"; if !(__mbt_aa_5273 == __mbt_aa_5274) { panic("assert_eq failed at message_files_wbtest.mbt:17") } }
+  { let __mbt_aa_5275 = base_of("src\\main.dart"); let __mbt_aa_5276 = "main.dart"; if !(__mbt_aa_5275 == __mbt_aa_5276) { panic("assert_eq failed at message_files_wbtest.mbt:18") } }
+  { let __mbt_aa_5277 = is_dir_path("D:\\work\\proj\\"); if !(__mbt_aa_5277) { panic("assertion failed at message_files_wbtest.mbt:19: expected true") } }
+  { let __mbt_aa_5278 = is_dir_path(".\\out\\"); if !(__mbt_aa_5278) { panic("assertion failed at message_files_wbtest.mbt:20: expected true") } }
+  { let __mbt_aa_5279 = is_dir_path("src/list/"); if !(__mbt_aa_5279) { panic("assertion failed at message_files_wbtest.mbt:21: expected true") } }
+  { let __mbt_aa_5280 = !is_dir_path("D:\\work\\proj\\report.md"); if !(__mbt_aa_5280) { panic("assertion failed at message_files_wbtest.mbt:22: expected true") } }
+  { let __mbt_aa_5281 = !is_dir_path("/Users/lin/a\\"); if !(__mbt_aa_5281) { panic("assertion failed at message_files_wbtest.mbt:23: expected true") } }
   for ext_file in ["build.bat", "run.cmd", "boot.hex"] {
     let (kind, mime, lang) = sfbase::preview_kind(ext_file)
-    { let __mbt_aa_5242 = kind == Some(sfbase::KText); let __mbt_aa_5243 : String = ext_file; if !(__mbt_aa_5242) { panic("assertion failed at message_files_wbtest.mbt:26: " + __mbt_aa_5243) } }
-    { let __mbt_aa_5244 = mime; let __mbt_aa_5245 = "text/plain"; let __mbt_aa_5246 : String = ext_file; if !(__mbt_aa_5244 == __mbt_aa_5245) { panic("assert_eq failed at message_files_wbtest.mbt:27" + ": " + __mbt_aa_5246) } }
-    { let __mbt_aa_5247 = lang; let __mbt_aa_5248 = ""; let __mbt_aa_5249 : String = ext_file; if !(__mbt_aa_5247 == __mbt_aa_5248) { panic("assert_eq failed at message_files_wbtest.mbt:28" + ": " + __mbt_aa_5249) } }
+    { let __mbt_aa_5282 = kind == Some(sfbase::KText); let __mbt_aa_5283 : String = ext_file; if !(__mbt_aa_5282) { panic("assertion failed at message_files_wbtest.mbt:26: " + __mbt_aa_5283) } }
+    { let __mbt_aa_5284 = mime; let __mbt_aa_5285 = "text/plain"; let __mbt_aa_5286 : String = ext_file; if !(__mbt_aa_5284 == __mbt_aa_5285) { panic("assert_eq failed at message_files_wbtest.mbt:27" + ": " + __mbt_aa_5286) } }
+    { let __mbt_aa_5287 = lang; let __mbt_aa_5288 = ""; let __mbt_aa_5289 : String = ext_file; if !(__mbt_aa_5287 == __mbt_aa_5288) { panic("assert_eq failed at message_files_wbtest.mbt:28" + ": " + __mbt_aa_5289) } }
   }
   for pair in [
     ("analysis.ipynb", "json"),
@@ -54,8 +54,8 @@ test "a chat attachment uses its stored filename on Windows and Unix" {
   ] {
     let (file, want_lang) = pair
     let (kind, _, lang) = sfbase::preview_kind(file)
-    { let __mbt_aa_5250 = kind == Some(sfbase::KCode); let __mbt_aa_5251 : String = file; if !(__mbt_aa_5250) { panic("assertion failed at message_files_wbtest.mbt:42: " + __mbt_aa_5251) } }
-    { let __mbt_aa_5252 = lang; let __mbt_aa_5253 = want_lang; let __mbt_aa_5254 : String = file; if !(__mbt_aa_5252 == __mbt_aa_5253) { panic("assert_eq failed at message_files_wbtest.mbt:43" + ": " + __mbt_aa_5254) } }
+    { let __mbt_aa_5290 = kind == Some(sfbase::KCode); let __mbt_aa_5291 : String = file; if !(__mbt_aa_5290) { panic("assertion failed at message_files_wbtest.mbt:42: " + __mbt_aa_5291) } }
+    { let __mbt_aa_5292 = lang; let __mbt_aa_5293 = want_lang; let __mbt_aa_5294 : String = file; if !(__mbt_aa_5292 == __mbt_aa_5293) { panic("assert_eq failed at message_files_wbtest.mbt:43" + ": " + __mbt_aa_5294) } }
   }
 }
 
@@ -73,16 +73,16 @@ test "a waiting picture is held off the page: a light screenshot's the neutral g
     let shot = "PAgCAgBQN4aJy7s3lnBcKvU="
     let field = mbt_compat::opt_unwrap(image_wait_pixels(shot, 10, 32, 0L, under))
     let held = mbt_compat::opt_unwrap(image_wait_pixels(shot, 10, 32, ground, under))
-    { let __mbt_aa_5255 = held.length(); let __mbt_aa_5256 = field.length(); if !(__mbt_aa_5255 == __mbt_aa_5256) { panic("assert_eq failed at message_files_wbtest.mbt:61") } }
+    { let __mbt_aa_5295 = held.length(); let __mbt_aa_5296 = field.length(); if !(__mbt_aa_5295 == __mbt_aa_5296) { panic("assert_eq failed at message_files_wbtest.mbt:61") } }
     for let mut i = 0; i < held.length(); i = i + 4 {
-      { let __mbt_aa_5257 = held[i + 3]; let __mbt_aa_5258 = 255.to_byte(); let __mbt_aa_5259 : String = "alpha at \{i / 4}"; if !(__mbt_aa_5257 == __mbt_aa_5258) { panic("assert_eq failed at message_files_wbtest.mbt:63" + ": " + __mbt_aa_5259) } }
+      { let __mbt_aa_5297 = held[i + 3]; let __mbt_aa_5298 = 255.to_byte(); let __mbt_aa_5299 : String = "alpha at \{i / 4}"; if !(__mbt_aa_5297 == __mbt_aa_5298) { panic("assert_eq failed at message_files_wbtest.mbt:63" + ": " + __mbt_aa_5299) } }
       for c in 0..<3 {
         if darker(c) {
           // (light: all of it the page's colour, so all of it the ground)
-          { let __mbt_aa_5260 = near(held[i + c], plain(c)); let __mbt_aa_5261 : String = "channel \{c} at \{i / 4}: \{mbt_compat::byte_to_string((held[i + c]))}, \{mbt_compat::double_to_string(plain(c))}"; if !(__mbt_aa_5260) { panic("assertion failed at message_files_wbtest.mbt:67: " + __mbt_aa_5261) } }
+          { let __mbt_aa_5300 = near(held[i + c], plain(c)); let __mbt_aa_5301 : String = "channel \{c} at \{i / 4}: \{mbt_compat::byte_to_string((held[i + c]))}, \{mbt_compat::double_to_string(plain(c))}"; if !(__mbt_aa_5300) { panic("assertion failed at message_files_wbtest.mbt:67: " + __mbt_aa_5301) } }
         } else {
           // (dark: lighter than the ground already, its own)
-          { let __mbt_aa_5262 = held[i + c]; let __mbt_aa_5263 = field[i + c]; let __mbt_aa_5264 : String = "channel \{c} at \{i / 4}"; if !(__mbt_aa_5262 == __mbt_aa_5263) { panic("assert_eq failed at message_files_wbtest.mbt:70" + ": " + __mbt_aa_5264) } }
+          { let __mbt_aa_5302 = held[i + c]; let __mbt_aa_5303 = field[i + c]; let __mbt_aa_5304 : String = "channel \{c} at \{i / 4}"; if !(__mbt_aa_5302 == __mbt_aa_5303) { panic("assert_eq failed at message_files_wbtest.mbt:70" + ": " + __mbt_aa_5304) } }
         }
       }
     }
@@ -93,25 +93,25 @@ test "a waiting picture is held off the page: a light screenshot's the neutral g
     let held = mbt_compat::opt_unwrap(image_wait_pixels(photo, 32, 21, ground, under))
     let mut own = 0
     for let mut i = 0; i < held.length(); i = i + 4 {
-      { let __mbt_aa_5265 = held[i + 3]; let __mbt_aa_5266 = 255.to_byte(); let __mbt_aa_5267 : String = "alpha at \{i / 4}"; if !(__mbt_aa_5265 == __mbt_aa_5266) { panic("assert_eq failed at message_files_wbtest.mbt:81" + ": " + __mbt_aa_5267) } }
+      { let __mbt_aa_5305 = held[i + 3]; let __mbt_aa_5306 = 255.to_byte(); let __mbt_aa_5307 : String = "alpha at \{i / 4}"; if !(__mbt_aa_5305 == __mbt_aa_5306) { panic("assert_eq failed at message_files_wbtest.mbt:81" + ": " + __mbt_aa_5307) } }
       let mut whole = true
       for c in 0..<3 {
         let f = field[i + c].to_int().to_double()
         let past = if darker(c) { f <= plain(c) } else { f >= plain(c) }
         if past {
-          { let __mbt_aa_5268 = held[i + c]; let __mbt_aa_5269 = field[i + c]; let __mbt_aa_5270 : String = "channel \{c} at \{i / 4}"; if !(__mbt_aa_5268 == __mbt_aa_5269) { panic("assert_eq failed at message_files_wbtest.mbt:87" + ": " + __mbt_aa_5270) } }
+          { let __mbt_aa_5308 = held[i + c]; let __mbt_aa_5309 = field[i + c]; let __mbt_aa_5310 : String = "channel \{c} at \{i / 4}"; if !(__mbt_aa_5308 == __mbt_aa_5309) { panic("assert_eq failed at message_files_wbtest.mbt:87" + ": " + __mbt_aa_5310) } }
         } else {
           whole = false
-          { let __mbt_aa_5271 = near(held[i + c], plain(c)); let __mbt_aa_5272 : String = "channel \{c} at \{i / 4}: \{mbt_compat::byte_to_string((held[i + c]))}, \{mbt_compat::double_to_string(plain(c))}"; if !(__mbt_aa_5271) { panic("assertion failed at message_files_wbtest.mbt:90: " + __mbt_aa_5272) } }
+          { let __mbt_aa_5311 = near(held[i + c], plain(c)); let __mbt_aa_5312 : String = "channel \{c} at \{i / 4}: \{mbt_compat::byte_to_string((held[i + c]))}, \{mbt_compat::double_to_string(plain(c))}"; if !(__mbt_aa_5311) { panic("assertion failed at message_files_wbtest.mbt:90: " + __mbt_aa_5312) } }
         }
       }
       if whole { own += 1 }
     }
-    { let __mbt_aa_5273 = own * 2 > held.length() / 4; let __mbt_aa_5274 : String = "a photograph's likeness kept as it is at \{own} of \{held.length() / 4}"; if !(__mbt_aa_5273) { panic("assertion failed at message_files_wbtest.mbt:95: " + __mbt_aa_5274) } }
+    { let __mbt_aa_5313 = own * 2 > held.length() / 4; let __mbt_aa_5314 : String = "a photograph's likeness kept as it is at \{own} of \{held.length() / 4}"; if !(__mbt_aa_5313) { panic("assertion failed at message_files_wbtest.mbt:95: " + __mbt_aa_5314) } }
   }
   // what is clear of a picture: the ground itself, translucent as it is
   let theme = ui::Theme::narrow_light()
   let clear : FixedArray[Byte] = [0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte()]
   gallery::held_off(clear, theme.neutral, theme.bg)
-  { let __mbt_aa_5275 = clear; let __mbt_aa_5276 : FixedArray[Byte] = [50.to_byte(), 45.to_byte(), 36.to_byte(), 19.to_byte()]; if !(__mbt_aa_5275 == __mbt_aa_5276) { panic("assert_eq failed at message_files_wbtest.mbt:101") } }
+  { let __mbt_aa_5315 = clear; let __mbt_aa_5316 : FixedArray[Byte] = [50.to_byte(), 45.to_byte(), 36.to_byte(), 19.to_byte()]; if !(__mbt_aa_5315 == __mbt_aa_5316) { panic("assert_eq failed at message_files_wbtest.mbt:101") } }
 }

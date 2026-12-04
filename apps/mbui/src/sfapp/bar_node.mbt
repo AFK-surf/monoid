@@ -412,6 +412,42 @@ fn bar_node(g : @view.View, src : Source, ws : () -> Workspace?) -> Unit {
 }
 
 ///|
+/// Visibility of the bar itself from root navigation or `bar.vis` (`1.0` shown .. `0.0` hidden).
+fn bar_vis_at(v : @view.View) -> Double {
+  if bar_nav_gesturing() {
+    app.nav.root_progress(fn() { app.nav.slide_moment(v) })
+  } else {
+    bar.vis.value_at(bar_moment(v, Vis, bar.vis.end()))
+  }
+}
+
+///|
+/// Capsule ground opacity for `bar_holder_node`: identical to `vis * sheet_foot_alpha` in Liquid Glass mode; in
+/// reduced-transparency (`solid`) mode holds the capsule ground at `1.0` opaque while `bar_fg_alpha` fades tab
+/// words/icons out over the upper 25% of fade progress, then fades `1.0 -> 0.0` over the remaining 75% so solid
+/// tab labels never bleed over underlying list or page text mid-fade.
+fn bar_ground_alpha(v : @view.View) -> Double {
+  let eff = bar_vis_at(v) * @sf.sheet_foot_alpha(v)
+  if v.glass_solid() {
+    dclamp(eff / 0.75, 0.0, 1.0)
+  } else {
+    eff
+  }
+}
+
+///|
+/// Foreground opacity multiplier paired with `bar_ground_alpha`: `1.0` (no-op) in Liquid Glass mode; in `solid`
+/// mode fades tab words, icons, menu rows and dots `1.0 -> 0.0` while the solid capsule ground stays opaque.
+fn bar_fg_alpha(v : @view.View) -> Double {
+  if v.glass_solid() {
+    let eff = bar_vis_at(v) * @sf.sheet_foot_alpha(v)
+    dclamp((eff - 0.75) / 0.25, 0.0, 1.0)
+  } else {
+    1.0
+  }
+}
+
+///|
 /// The bar in `holder` (its glass, what the glass holds), where it is told: going down out of the way and back up,
 /// drawn so, laid out where it rests.
 fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> Unit {
@@ -421,16 +457,7 @@ fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> 
   holder
   .width(By(fn() { Some(w()) }))
   .height(By(fn() { Some(panel()) }))
-  .alpha(
-    By(fn() {
-      let vis = if bar_nav_gesturing() {
-        app.nav.root_progress(fn() { app.nav.slide_moment(holder) })
-      } else {
-        bar.vis.value_at(bar_moment(holder, Vis, bar.vis.end()))
-      }
-      vis * @sf.sheet_foot_alpha(holder)
-    }),
-  )
+  .alpha(By(fn() { bar_ground_alpha(holder) }))
   |> ignore
   holder
   .moved_by(
@@ -556,7 +583,7 @@ fn bar_action_icons(d : @view.View) -> Unit {
         }
       })
       i
-      .alpha(By(fn() { shown().map(fn(s) { s.0 }).unwrap_or(0.0) }))
+      .alpha(By(fn() { shown().map(fn(s) { s.0 }).unwrap_or(0.0) * bar_fg_alpha(i) }))
       .scale(By(fn() { shown().map(fn(s) { s.1 }).unwrap_or(1.0) }))
       |> ignore
     })
@@ -1099,7 +1126,7 @@ fn bar_rows_node(holder : @view.View) -> Unit {
           }))
           .height(By(fn() { Some(bar_laid_now().panel) }))
           .offset(By(fn() { (0.0, -row_top()) }))
-          .alpha(By(fn() { shown(rows) }))
+          .alpha(By(fn() { shown(rows) * bar_fg_alpha(rows) }))
           .content_lens(
             By(fn() {
               @sf.bar_morph_lens(shown(rows), morph_blur)
@@ -1505,7 +1532,7 @@ fn bar_places_node(
         }
       }),
     )
-    .alpha(By(shown))
+    .alpha(By(fn() { shown() * bar_fg_alpha(row) }))
     .content_lens(By(fn() { @sf.bar_morph_lens(shown(), morph_blur) }))
     |> ignore
     row.each(at_once=true, bar_fixed_items, fn(k) { k }, fn(p, key) {
@@ -1615,7 +1642,7 @@ fn bar_places_lens_node(
         By(fn() {
           let t = bar_all_moment(row)
           if bar_lens_active_at(t) {
-            menu.tabs_shown_at(t)
+            menu.tabs_shown_at(t) * bar_fg_alpha(row)
           } else {
             0.0
           }
@@ -1749,7 +1776,7 @@ fn bar_dots_node(holder : @view.View) -> Unit {
             let c = bar.collapse_at(t)
             let active = bar_active_slot_told.get() == i
             let folded = if c <= 0.0001 || active { 1.0 } else { dclamp(1.0 - c / 0.30, 0.0, 1.0) }
-            menu.tabs_shown_at(t) * folded
+            menu.tabs_shown_at(t) * folded * bar_fg_alpha(d)
           }))
           |> ignore
         })

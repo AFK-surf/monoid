@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "settings"
@@ -25,15 +25,15 @@ test "the fixture sends each quote's own file as the core does" {
   (src.call)("composer.take", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key))])), fn(r) { answer.v = Some(r) })
   let sent = match answer.v {
     Some(Ok(v)) => Some(v)
-    _ => { let __mbt_aa_14103 = "the fixture did not take the draft"; panic("abort: fail at fixture_composer_wbtest.mbt:28: " + __mbt_aa_14103) }
+    _ => { let __mbt_aa_14105 = "the fixture did not take the draft"; panic("abort: fail at fixture_composer_wbtest.mbt:28: " + __mbt_aa_14105) }
   }
   let quotes = settings::items(sent, "quotes")
-  { let __mbt_aa_14104 = quotes.length(); let __mbt_aa_14105 = 4; if !(__mbt_aa_14104 == __mbt_aa_14105) { panic("assert_eq failed at fixture_composer_wbtest.mbt:31") } }
-  { let __mbt_aa_14106 = settings::text(Some(quotes[0]), "file"); let __mbt_aa_14107 = "first.png"; if !(__mbt_aa_14106 == __mbt_aa_14107) { panic("assert_eq failed at fixture_composer_wbtest.mbt:32") } }
-  { let __mbt_aa_14108 = settings::text(Some(quotes[1]), "file"); let __mbt_aa_14109 = "second.png"; if !(__mbt_aa_14108 == __mbt_aa_14109) { panic("assert_eq failed at fixture_composer_wbtest.mbt:33") } }
-  { let __mbt_aa_14110 = settings::field(Some(quotes[2]), "file") is Option::None; if !(__mbt_aa_14110) { panic("assertion failed at fixture_composer_wbtest.mbt:34: expected true") } }
-  { let __mbt_aa_14111 = settings::text(Some(quotes[3]), "file"); let __mbt_aa_14112 = "first.png"; if !(__mbt_aa_14111 == __mbt_aa_14112) { panic("assert_eq failed at fixture_composer_wbtest.mbt:35") } }
-  { let __mbt_aa_14113 = settings::items(sent, "attachments").length(); let __mbt_aa_14114 = 2; if !(__mbt_aa_14113 == __mbt_aa_14114) { panic("assert_eq failed at fixture_composer_wbtest.mbt:36") } }
-  { let __mbt_aa_14115 = settings::text(Some(quotes[0]), "comment"); let __mbt_aa_14116 = "note"; if !(__mbt_aa_14115 == __mbt_aa_14116) { panic("assert_eq failed at fixture_composer_wbtest.mbt:37") } }
-  { let __mbt_aa_14117 = settings::field(Some(quotes[0]), "id") is Option::None; if !(__mbt_aa_14117) { panic("assertion failed at fixture_composer_wbtest.mbt:38: expected true") } }
+  { let __mbt_aa_14106 = quotes.length(); let __mbt_aa_14107 = 4; if !(__mbt_aa_14106 == __mbt_aa_14107) { panic("assert_eq failed at fixture_composer_wbtest.mbt:31") } }
+  { let __mbt_aa_14108 = settings::text(Some(quotes[0]), "file"); let __mbt_aa_14109 = "first.png"; if !(__mbt_aa_14108 == __mbt_aa_14109) { panic("assert_eq failed at fixture_composer_wbtest.mbt:32") } }
+  { let __mbt_aa_14110 = settings::text(Some(quotes[1]), "file"); let __mbt_aa_14111 = "second.png"; if !(__mbt_aa_14110 == __mbt_aa_14111) { panic("assert_eq failed at fixture_composer_wbtest.mbt:33") } }
+  { let __mbt_aa_14112 = settings::field(Some(quotes[2]), "file") is Option::None; if !(__mbt_aa_14112) { panic("assertion failed at fixture_composer_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_14113 = settings::text(Some(quotes[3]), "file"); let __mbt_aa_14114 = "first.png"; if !(__mbt_aa_14113 == __mbt_aa_14114) { panic("assert_eq failed at fixture_composer_wbtest.mbt:35") } }
+  { let __mbt_aa_14115 = settings::items(sent, "attachments").length(); let __mbt_aa_14116 = 2; if !(__mbt_aa_14115 == __mbt_aa_14116) { panic("assert_eq failed at fixture_composer_wbtest.mbt:36") } }
+  { let __mbt_aa_14117 = settings::text(Some(quotes[0]), "comment"); let __mbt_aa_14118 = "note"; if !(__mbt_aa_14117 == __mbt_aa_14118) { panic("assert_eq failed at fixture_composer_wbtest.mbt:37") } }
+  { let __mbt_aa_14119 = settings::field(Some(quotes[0]), "id") is Option::None; if !(__mbt_aa_14119) { panic("assertion failed at fixture_composer_wbtest.mbt:38: expected true") } }
 }

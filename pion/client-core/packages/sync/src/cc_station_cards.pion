@@ -677,7 +677,8 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
   }
   let body = match bytes { Some(b) => b; None => Bytes::new(0) }
   let fiber = self.rt.fork_quiet_named("preview:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (streams.read_k)(
+    read_within_k(
+      streams,
       method_name,
       full,
       headers,
@@ -740,6 +741,7 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
           effect::Exit::Interrupted => ()
         }
       },
+      bounded=!stream,
     )
   })
   fibers.push(fiber)

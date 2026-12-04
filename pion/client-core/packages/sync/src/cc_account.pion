@@ -95,7 +95,7 @@ pub fn ClientCore::set_db_account_sub(
 }
 
 /// Discard all pending outbound frames and clear EVERY account-scoped in-memory registry
-/// (`outbox`, `pending_wire_events`, `downloads`, `presets_held`, `notices_held`,
+/// (`outbox`, `pending_wire_events`, `downloads`, `presets_held`, `notices`,
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
@@ -105,6 +105,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (what waits its turn in the vaults is the account's: told it is stale, its turns' slots let go of)
   self.vault_turns_let_go()
   self.account_epoch += 1L
+  // (what the password manager unlocked wiped, its timer stopped, the stations' requests forgotten)
+  self.passwords_let_go()
   self.lock_writes.reset_account()
   self.station_admitted_epochs.clear()
   self.inflight_confirm_refresh.clear()
@@ -187,7 +189,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.status_reset()
   self.status_downs.clear()
   self.status_db_notes.clear()
-  self.notices_held.clear()
+  self.notices_clear_account()
   self.notify_on = true
   self.notify_asked = false
   self.notify_push = true
@@ -427,6 +429,44 @@ pub fn ClientCore::set_on_credential_refresh(self : ClientCore, cb : (String) ->
 
 pub fn ClientCore::set_on_workspace_refresh(self : ClientCore, cb : (String) -> Unit) -> Unit {
   self.on_workspace_refresh = Some(cb)
+}
+
+/// How the host reads a workspace again of the cloud and tells when that read ended (taken or not).
+pub fn ClientCore::set_on_workspace_refresh_k(self : ClientCore, cb : (String, () -> Unit) -> Unit) -> Unit {
+  self.on_workspace_refresh_k = Some(cb)
+}
+
+/// Workspaces `wss` read again of the cloud, `k` once every read ended (`cloudSync.refreshAll` waited on); a host
+/// that tells no end has each asked and `k` at once.
+fn ClientCore::refresh_workspaces_k(self : ClientCore, wss : Array[String], k : () -> Unit) -> Unit {
+  match self.on_workspace_refresh_k {
+    Some(f) => {
+      let left = [wss.length()]
+      if left[0] == 0 {
+        k()
+        return
+      }
+      for ws in wss {
+        f(ws, fn() -> Unit {
+          left[0] = left[0] - 1
+          if left[0] == 0 {
+            k()
+          }
+        })
+      }
+    }
+    None => {
+      match self.on_workspace_refresh {
+        Some(f) => {
+          for ws in wss {
+            f(ws)
+          }
+        }
+        None => ()
+      }
+      k()
+    }
+  }
 }
 
 /// Single ownership hook invoked whenever any station's SSE stream enters `paused_for_admission`

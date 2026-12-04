@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "settings"
@@ -194,8 +194,8 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
       }, loc="src/sfpages/station_move_node.mbt:196:11-201:13@stillfail")
       "to" =>
       station_move_to_node(b, core, address, to, targets, fn() { if chosen() { view() } else { Option::None } }, fn() {
-        { let __mbt_scrut_12514 = (signals::untracked(s)); match __mbt_scrut_12514 {
-          Option::Some(_) => { let st = __mbt_scrut_12514; station_remove_ask(core, signals::untracked(here), st) }
+        { let __mbt_scrut_12554 = (signals::untracked(s)); match __mbt_scrut_12554 {
+          Option::Some(_) => { let st = __mbt_scrut_12554; station_remove_ask(core, signals::untracked(here), st) }
           Option::None => ()
         } }
       })
@@ -360,7 +360,7 @@ fn station_move_bar(r : view::View, part : () -> Option[Double]) -> Unit {
 fn station_move_module_node(card : view::View, id : String, m : () -> Option[mbt_compat::MbtJson], is_open : () -> Bool, toggle : () -> Unit, act : (String) -> Unit, doing : () -> Bool, failed : () -> Option[String]) -> Unit {
   let needs = fn() {
     match settings::strings(m(), "needs") {
-      __mbt_ap_12515 if __mbt_ap_12515.length() == 0 => ""
+      __mbt_ap_12555 if __mbt_ap_12555.length() == 0 => ""
       all =>
       sf::t("web-pages.stations.move.needs", args=[("names", mbt_compat::arr_map(all, fn(n) { sf::t("web-pages.stations.move.need." + n) }).join(sf::t("web-main.list.separator")))])
     }

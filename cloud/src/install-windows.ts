@@ -209,6 +209,31 @@ if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and
 }
 Set-Content -Path (Join-Path $new 'CHANNEL') -Value $channel
 
+# Cross-installer mutual exclusion on this data directory: acquired BEFORE writing shared node cache (\`nodeDir.part\`)
+# or reading station/task snapshots so queued installers never collide or act on stale state, using \`run\\install.lock\\pid\`
+# (a directory matching Unix and \`stillfail-rescue\`, with an exclusive write handle on \`pid\` sharing read access).
+New-Item -ItemType Directory -Force $data | Out-Null
+New-Item -ItemType Directory -Force $run | Out-Null
+$installLock = $null
+$lockDir = Join-Path $run 'install.lock'
+$lockPidPath = Join-Path $lockDir 'pid'
+$lockDeadline = (Get-Date).AddSeconds(900)
+while (-not $installLock) {
+  try {
+    if (Test-Path -LiteralPath $lockDir -PathType Leaf) { Remove-Item -LiteralPath $lockDir -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force $lockDir | Out-Null
+    $installLock = [IO.File]::Open($lockPidPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+    $pidBytes = [Text.Encoding]::ASCII.GetBytes($PID.ToString() + [char]10)
+    $installLock.SetLength(0)
+    $installLock.Write($pidBytes, 0, $pidBytes.Length)
+    $installLock.Flush()
+  } catch [IO.IOException] {
+    if ($installLock) { try { $installLock.Dispose() } catch {}; $installLock = $null }
+    if ((Get-Date) -ge $lockDeadline) { Fail 'another stillfail installer is still running for this data directory after 900 s' }
+    Start-Sleep 1
+  }
+}
+
 # The Node a release from before runs on (its NODE_VERSION): kept in node\\v<version> beside the data, once per version,
 # and copied to <app>\\node. A release with none (the MoonBit station: scripts/station-bundle.sh) needs no Node, as
 # install.sh does.
@@ -251,6 +276,15 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
   New-Item -ItemType Directory -Force (Join-Path $new 'node') | Out-Null
   Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $new 'node\\node.exe')
 }
+
+# Refresh persisted task/bin/admin settings under the lock so a queued installer never overwrites a preceding
+# update's windows.json settings with a stale pre-lock snapshot.
+$apart = @{}
+try { $apart = Get-Content (Join-Path $data 'windows.json') -Raw | ConvertFrom-Json } catch {}
+$task = if ($env:STILLFAIL_TASK) { $env:STILLFAIL_TASK } elseif ($apart.task) { $apart.task } else { "$productName station" }
+$binApart = if ($env:STILLFAIL_BIN) { $env:STILLFAIL_BIN } elseif ($apart.bin) { $apart.bin } else { '' }
+$adminRun = $Admin -or ($apart.admin -eq $true) -or ($env:STILLFAIL_ADMIN -eq '1')
+$runLevel = if ($adminRun) { 'Highest' } else { 'Limited' }
 
 # What runs now, by run\\station.json: still that launcher (a pid is reused once its process is gone).
 $station = $null
@@ -369,7 +403,6 @@ if ($haveTask) {
   $runs = @((Get-ScheduledTask -TaskName $task).Actions)[0]
   $sameTask = [bool]($runs -and $runs.Execute -eq $launch -and $runs.Arguments -eq $arguments)
 }
-New-Item -ItemType Directory -Force $data | Out-Null
 # The release before goes aside: its runners (agents', jobs') and the launcher go on running from there, which Windows
 # lets a directory be moved but not removed for; what nothing holds any more is removed, now or at a next update.
 $old = { Get-ChildItem $data -Directory -Filter 'app.old*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
@@ -411,6 +444,17 @@ function HandoffWhy {
   $why = Get-Content (Join-Path $run 'handoff-failed') -Raw -ErrorAction SilentlyContinue
   if ($why) { return $why.Trim() }
   return ''
+}
+
+# Back up the existing Scheduled Task XML BEFORE the first Swap (including a handoff attempt that may later fall
+# through to non-handoff restart) so export failure aborts cleanly while the previous station is untouched.
+$prevTaskXml = $null
+if ($haveTask) {
+  try {
+    $prevTaskXml = Export-ScheduledTask -TaskName $task -ErrorAction Stop
+  } catch {
+    Fail ('failed to export existing scheduled task before update: ' + $_.Exception.Message)
+  }
 }
 
 # Handed over without stopping (as install.sh does): the new release goes where the old one was, and the launcher,
@@ -464,6 +508,81 @@ if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
   }
 }
 
+# By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover or rollback.
+$ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe' } }
+$prevStarted = if ($said) { $said.startedAt } else { $null }
+$hadPrevTask = $haveTask
+$registeredNewTask = $false
+$stoppedPrev = $false
+
+function CleanupOld {
+  & $old
+  Remove-Item -LiteralPath (Join-Path $data 'app.before-replace') -Recurse -Force -ErrorAction SilentlyContinue
+  # The Nodes no release here runs on any more: all of them once it runs on none.
+if ($nodeDir) {
+  Get-ChildItem (Join-Path $data 'node') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $nodeDir } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+} else {
+  Remove-Item -LiteralPath (Join-Path $data 'node') -Recurse -Force -ErrorAction SilentlyContinue
+}
+}
+
+function RollbackRestart([string]$why) {
+  if (($swap.aside -and (Test-Path -LiteralPath $swap.aside)) -or $stoppedPrev) {
+    if ($haveTask -or $registeredNewTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
+    & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    if (-not $hadPrevTask -and $registeredNewTask) {
+      Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) {
+      $failed = $app + '.failed'
+      Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction SilentlyContinue
+      try {
+        Move-Item -LiteralPath $app -Destination $failed
+        Move-Item -LiteralPath $swap.aside -Destination $app
+        Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction SilentlyContinue
+      } catch {
+        if (-not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $failed)) { Move-Item -LiteralPath $failed -Destination $app -ErrorAction SilentlyContinue }
+        Fail ($why + '; rollback could not restore previous release at ' + $swap.aside + ': ' + $_.Exception.Message)
+      }
+    }
+    $restartErr = $null
+    $restarted = $false
+    if ($prevTaskXml) {
+      try {
+        Register-ScheduledTask -TaskName $task -Xml $prevTaskXml -Force | Out-Null
+        Start-ScheduledTask -TaskName $task
+        $restarted = $true
+      } catch {
+        $restartErr = $_.Exception.Message
+      }
+    }
+    if (-not $restarted) {
+      $prevLaunch = Join-Path $app 'mesh\\target\\release\\stillfail-station-w.exe'
+      if (-not (Test-Path -LiteralPath $prevLaunch)) { $prevLaunch = Join-Path $app 'mesh\\target\\release\\stillfail-station.exe' }
+      if (Test-Path -LiteralPath $prevLaunch) {
+        try {
+          $rbProc = Start-Process -FilePath $prevLaunch -ArgumentList $arguments -WindowStyle Hidden -PassThru
+          Start-Sleep -Milliseconds 300
+          if ($rbProc -and $rbProc.HasExited) {
+            $restartErr = 'restored launcher exited (' + $rbProc.ExitCode + ')'
+          } else {
+            $restarted = $true
+          }
+        } catch {
+          $restartErr = $_.Exception.Message
+        }
+      } elseif (-not $restartErr) {
+        $restartErr = 'previous launcher binary not found'
+      }
+    }
+    if ($restarted) {
+      Fail (__SAY(cloud.install.restart.rolledBack, why=$why))
+    }
+    Fail ($why + '; restored previous release at ' + $app + ' but restarting it failed: ' + $restartErr)
+  }
+  Fail $why
+}
+
 if (-not $handed) {
   # Restarted once no turn runs (at most 10 minutes; it takes no new ones meanwhile), where the launcher drains.
   if ($station -and $said.drain -eq 1 -and -not $env:STILLFAIL_NO_DRAIN) {
@@ -479,11 +598,10 @@ if (-not $handed) {
   # stops by itself; whatever of it is left after 30 s is ended.
   Step 'restart'
   if ($station -or $haveTask) {
+    $stoppedPrev = $true
     Say (__SAY(cloud.install.win.stopping))
     if ($haveTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
     if ($station) { Stop-Process -Id $station.ProcessId -Force -ErrorAction SilentlyContinue }
-    # By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover that failed.
-    $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe' } }
     $deadline = (Get-Date).AddSeconds(30)
     while ((& $ours) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -495,15 +613,14 @@ if (-not $handed) {
       [Console]::Error.WriteLine("stillfail install: processes still running from release dir: $pids")
     }
   }
-  if (-not $swap.done) { Swap }
-}
-& $old
-Remove-Item -LiteralPath (Join-Path $data 'app.before-replace') -Recurse -Force -ErrorAction SilentlyContinue
-# The Nodes no release here runs on any more: all of them once it runs on none.
-if ($nodeDir) {
-  Get-ChildItem (Join-Path $data 'node') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $nodeDir } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-} else {
-  Remove-Item -LiteralPath (Join-Path $data 'node') -Recurse -Force -ErrorAction SilentlyContinue
+  if (-not $swap.done) {
+    try { Swap } catch {
+      if ($stoppedPrev -or ($swap.aside -and (Test-Path -LiteralPath $swap.aside))) {
+        RollbackRestart ('failed to stage new release: ' + $_.Exception.Message)
+      }
+      throw
+    }
+  }
 }
 
 # Where a .cmd names a path (station/src/platform/windows.ts cmdPath, the same rule): cmd reads the file in the
@@ -537,52 +654,97 @@ function WriteCmd([string]$file, [string]$target) {
   if ($named -and $null -ne $namedData) { Set-Content -Path $file -Encoding ASCII -Value ((& $own $namedData) + '@"' + $named + '" %*'); return }
   $said = (& $own $data) + '@"' + $target + '" %*'
   $oem = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
-  if ($oem.GetString($oem.GetBytes($said)) -cne $said) { Fail (__SAY(cloud.install.win.cmdPath, path=$target)) }
+  if ($oem.GetString($oem.GetBytes($said)) -cne $said) { throw (__SAY(cloud.install.win.cmdPath, path=$target)) }
   [IO.File]::WriteAllText($file, $said + [char]13 + [char]10, $oem)
 }
 
 # The command: ~\\.local\\bin\\stillfail.cmd, that directory on the user's PATH.
 $bin = if ($binApart) { $binApart } else { Join-Path $env:USERPROFILE '.local\\bin' }
-New-Item -ItemType Directory -Force $bin | Out-Null
-WriteCmd (Join-Path $bin "$product.cmd") (Join-Path $app 'bin\\stillfail.cmd')
-$kept = @{}
-if ($task -ne "$productName station") { $kept.task = $task }
-if ($binApart) { $kept.bin = $binApart }
-if ($adminRun) { $kept.admin = $true }
-if ($kept.Count -gt 0) { $kept | ConvertTo-Json | Set-Content -Path (Join-Path $data 'windows.json') -Encoding UTF8 }
-else { Remove-Item (Join-Path $data 'windows.json') -ErrorAction SilentlyContinue }
-# Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
-Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-if (-not $binApart -and -not (($userPath -split ';') -contains $bin)) {
-  [Environment]::SetEnvironmentVariable('Path', ((@($bin) + @($userPath -split ';' | Where-Object { $_ })) -join ';'), 'User')
-  Say (__SAY(cloud.install.win.pathAdded, dir=$bin))
+try {
+  New-Item -ItemType Directory -Force $bin | Out-Null
+  WriteCmd (Join-Path $bin "$product.cmd") (Join-Path $app 'bin\\stillfail.cmd')
+  $kept = @{}
+  if ($task -ne "$productName station") { $kept.task = $task }
+  if ($binApart) { $kept.bin = $binApart }
+  if ($adminRun) { $kept.admin = $true }
+  if ($kept.Count -gt 0) { $kept | ConvertTo-Json | Set-Content -Path (Join-Path $data 'windows.json') -Encoding UTF8 }
+  else { Remove-Item (Join-Path $data 'windows.json') -ErrorAction SilentlyContinue }
+  # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
+  Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
+  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  if (-not $binApart -and -not (($userPath -split ';') -contains $bin)) {
+    [Environment]::SetEnvironmentVariable('Path', ((@($bin) + @($userPath -split ';' | Where-Object { $_ })) -join ';'), 'User')
+    Say (__SAY(cloud.install.win.pathAdded, dir=$bin))
+  }
+} catch {
+  if (-not $handed -and $swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('post-swap setup failed: ' + $_.Exception.Message) }
+  Fail $_.Exception.Message
 }
 
 if ($Token) {
   Say (__SAY(cloud.install.join))
   $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
   if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
-  & (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $Token --stay --data $data @pin
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  try {
+    & (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $Token --stay --data $data @pin
+    $enrollCode = $LASTEXITCODE
+  } catch {
+    if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('enroll failed: ' + $_.Exception.Message) }
+    throw
+  }
+  if ($enrollCode -ne 0) {
+    if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('enroll exited with ' + $enrollCode) }
+    exit $enrollCode
+  }
 }
 
 # At sign-in, with no window; started again a minute after it ends (the launcher itself starts its station again). A
 # station handed over runs on as its task started it.
 $taskSaid = __SAY(cloud.install.win.task, task=$task)
-if (-not $handed) { try {
-  $action = New-ScheduledTaskAction -Execute $launch -Argument $arguments -WorkingDirectory $data
-  $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
-  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable
-  $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel $runLevel
-  Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
-  Start-ScheduledTask -TaskName $task
-} catch {
-  $why = $_.Exception.Message
-  [Console]::Error.WriteLine(__SAY(cloud.install.win.taskFailed, why=$why))
-  Start-Process -FilePath $launch -ArgumentList $arguments -WindowStyle Hidden
-  $taskSaid = $null
-} }
+if (-not $handed) {
+  $startedProc = $null
+  $usedTask = $false
+  try {
+    $action = New-ScheduledTaskAction -Execute $launch -Argument $arguments -WorkingDirectory $data
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable
+    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel $runLevel
+    Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+    $registeredNewTask = $true
+    Start-ScheduledTask -TaskName $task
+    $usedTask = $true
+  } catch {
+    $why = $_.Exception.Message
+    [Console]::Error.WriteLine(__SAY(cloud.install.win.taskFailed, why=$why))
+    try {
+      $startedProc = Start-Process -FilePath $launch -ArgumentList $arguments -WindowStyle Hidden -PassThru
+      $null = $startedProc.Handle
+    } catch {
+      RollbackRestart $_.Exception.Message
+    }
+    $taskSaid = $null
+  }
+  if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) {
+    $waitSec = if ($env:STILLFAIL_START_WAIT_SEC) { [int]$env:STILLFAIL_START_WAIT_SEC } else { 150 }
+    $deadline = (Get-Date).AddSeconds($waitSec)
+    $healthy = $false
+    while ((Get-Date) -lt $deadline) {
+      $now = Said
+      if ($now -and $now.startedAt -and ($now.startedAt -ne $prevStarted) -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)) {
+        $healthy = $true
+        break
+      }
+      if ($startedProc -and $startedProc.HasExited) {
+        RollbackRestart ('station exited prematurely with code ' + $startedProc.ExitCode)
+      }
+      Start-Sleep -Milliseconds 500
+    }
+    if (-not $healthy) {
+      RollbackRestart 'station failed to become ready after restart'
+    }
+  }
+}
+CleanupOld
 EnsureRescue
 
 Say ''
@@ -617,6 +779,10 @@ if ($missing.Count -gt 0) {
   Say (__SAY(cloud.install.agents.signIn))
 }
 } finally {
+  if ($installLock) {
+    try { $installLock.Dispose() } catch {}
+    Remove-Item -LiteralPath $lockDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 `;

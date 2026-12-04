@@ -273,6 +273,10 @@ fn StationEvents::apply_sse_session_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  match self.tell_rows_gone(b, "(id = ? OR session = ?)", [base_codec::json_str(key), base_codec::json_str(key)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
   match b.run("DELETE FROM chat WHERE station = ? AND (id = ? OR session = ?)", params=[
     base_codec::json_str(self.station),
     base_codec::json_str(key),
@@ -336,6 +340,10 @@ fn StationEvents::apply_sse_thread_removed(
         changed_chats.push(sql::col_text(crows[ci], 0))
       }
     }
+  }
+  match self.tell_rows_gone(b, "thread = ?", [base_codec::json_int(id)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
   }
   match b.run("DELETE FROM chat WHERE station = ? AND thread = ?", params=[
     base_codec::json_str(self.station),
@@ -551,7 +559,10 @@ fn StationEvents::apply_one_sse_event(
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
     match upsert_chat_shared_in_burst(b, self.station, self.viewer_email, self.viewer_selves, payload) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
+      sql::SqlResult::Ok(put) => {
+        if !put.archived {
+          self.tell_row(put.id, put.before, Some(put.after))
+        }
         changed_chats.push(cid)
         match j_opt_str(payload, "clientKey") {
           Some(ck) => {
@@ -570,6 +581,10 @@ fn StationEvents::apply_one_sse_event(
       base_codec::json_str(self.station),
       base_codec::json_str(cid),
     ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match self.tell_rows_gone(b, "id = ?", [base_codec::json_str(cid)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }

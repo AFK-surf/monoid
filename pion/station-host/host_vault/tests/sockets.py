@@ -88,6 +88,8 @@ def origin(door, context, accepted, chunked):
 def https(binary, db, root):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
                     "-noenc", "-days", "1", "-subj", "/CN=unused", "-addext", "subjectAltName=IP:127.0.0.1",
+                    # (a server certificate, not a CA: WebPKI refuses a CA as the end entity)
+                    "-addext", "basicConstraints=critical,CA:FALSE",
                     "-keyout", root / "origin.key", "-out", root / "origin.pem"],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

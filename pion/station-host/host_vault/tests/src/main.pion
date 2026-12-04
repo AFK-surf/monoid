@@ -1,4 +1,5 @@
 import "host_vault"
+import "host_native"
 import "host_runtime"
 import "sql_db"
 
@@ -154,7 +155,8 @@ fn serve_socket(w : World, path : String, args : Array[String]) -> Unit {
     let proxy = need(host_vault::Proxy::open(grant, clock_now_ms(w)), "open proxy")
     need(fs_write_atomic_bytes(args[5], proxy.ca_pem().to_bytes()), "certificate")
     io_println(w, proxy.password)
-    let fd = tcp_accept(w, listener)
+    let door = need(host_native::sock_listen_fd(listener), "hand the listener to the shell")
+    let conn = need(host_native::sock_accept(door, -1, 15000), "accept")
     if transport == "cancel" {
       let control = need(parse_fd(args[7]), "control fd")
       scope(w, fn(s : Scope) -> Unit {
@@ -162,16 +164,16 @@ fn serve_socket(w : World, path : String, args : Array[String]) -> Unit {
           let _ = tcp_read(w, control, 1)
           host_runtime::cancel(stop)
         })
-        let r = proxy.connection(w, fd, stop, 10000, active, trust_file=args[6])
+        let r = proxy.connection(w, conn, stop, 10000, active, trust_file=args[6])
         debug_assert(!r.is_ok() && host_runtime::cancelled(stop), "cancelled active tunnel")
       })
     } else {
-      match proxy.connection(w, fd, stop, 10000, active, trust_file=args[6]) {
+      match proxy.connection(w, conn, stop, 10000, active, trust_file=args[6]) {
         Ok(_) => ()
         Err(e) => panic(e)
       }
     }
-    tcp_close(w, fd)
+    host_native::sock_listen_close(door)
   }
   db.close()
 }

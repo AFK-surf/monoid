@@ -4,11 +4,13 @@
 // `enrolled_with_head`), the station told to join with it over the link of its home workspace (`POST
 // /workspaces/join`, the person's own lock's root beside it where it joins only to run tasks), its refusal said in
 // words; then taken into the joined workspace's lock where this device signs it (`takeInJoined`), what it says of its
-// workspaces kept (`memberships:<address>`), the workspaces read again and its memberships read anew. Not here: a
-// rig's own join (`rigs.join`, a signed `rig.join`: `unsupported`), and a person with no lock of their own yet (its
-// beginning: refused as that lock not known).
+// workspaces kept (`memberships:<address>`), the workspaces read again and its memberships read anew. A rig joins in
+// tasks-only mode by what its person signs (`rigs.join`, `JoinBody`, `cc_calls_rig.pion` `rig_join_k`), carried to it
+// by a station of its home workspace, then the workspaces read again. Not here: a person with no lock of their own
+// yet (its beginning: refused as that lock not known).
 
 import "base_codec"
+import "effect"
 import "form"
 import "i18n"
 import "lock"
@@ -95,8 +97,16 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
   let sub = self.membership.effective_sub()
   let as_station = self.join_listed(home, "stations", sid).is_some()
   let rig = if as_station { None } else { self.join_listed(home, "rigs", sid) }
-  if rig.is_some() {
-    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "core-misc.call.unknown", [("name", "rig.join")]) }))
+  match rig {
+    Some(r) => {
+      // (a rig's own name where none is asked, else its id: `rigName ?? addr.station`)
+      let name = match st_str(p, "name") {
+        Some(n) => n
+        None => match base_codec::json_get(r, "name") { Some(base_codec::Json::Str(n)) => n; _ => sid }
+      }
+      return self.join_rig(id, home, sid, ws, sub, name)
+    }
+    None => ()
   }
   let name = match st_str(p, "name") {
     Some(n) => n
@@ -126,7 +136,7 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
       let token = match present::cj_text(made, "token") {
         Some(t) => t
         None => {
-          fail(invalid_params(i18n::tr(self.lang, "core-misc.join.noToken")))
+          fail(protocol::CoreError::{ code: "invalid", message: i18n::tr(self.lang, "core-misc.join.noToken") })
           return
         }
       }
@@ -158,11 +168,11 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
                 if self.account_epoch != epoch {
                   fail(signed_out_error(self.lang))
                 } else {
-                  self.joined(id, st, home, ws, said)
+                  self.joined(id, st, home, ws, said, epoch)
                 }
               })
             } else {
-              self.joined(id, st, home, ws, said)
+              self.joined(id, st, home, ws, said, epoch)
             }
           }
         }
@@ -242,22 +252,170 @@ fn ClientCore::join_take_in(self : ClientCore, ws : String, sub : String, sid : 
 
 /// What a station that joined says of its workspaces kept, the workspaces read again and its memberships read anew;
 /// answered `{joined}`.
-fn ClientCore::joined(self : ClientCore, id : Int64, st : String, home : String, ws : String, said : base_codec::Json) -> Unit {
+fn ClientCore::joined(self : ClientCore, id : Int64, st : String, home : String, ws : String, said : base_codec::Json, epoch : Int64) -> Unit {
   let held = base_codec::json_obj([
     ("workspaces", base_codec::json_arr(present::cj_arr(said, "workspaces"))),
     ("canJoin", base_codec::json_bool(present::cj_true(said, "canJoin"))),
   ])
   let _ = store::put_workspace_pref(self.db, home, "memberships:" + st, base_codec::json_stringify(held))
   self.push_memberships(st)
-  // (listed in the workspace it joined: `cloudSync.refreshAll`)
-  match self.on_workspace_refresh {
-    Some(f) => {
-      f(ws)
-      f(home)
+  // (listed in the workspace it joined: `cloudSync.refreshAll`, waited on before it is answered, so what the page
+  // goes to next lists it)
+  let joined = match present::cj_get(said, "joined") { Some(j) => j; None => base_codec::Json::Null }
+  self.refresh_workspaces_k([ws, home], fn() -> Unit {
+    // (the account it was asked under gone while they were read: nothing of it said under the next)
+    if self.account_epoch != epoch {
+      self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+      return
     }
+    self.read_memberships(st)
+    self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", joined)]), None))
+  })
+}
+
+/// `join`'s rig branch: a rig of the person's (`sid` of `home`) enrolled in `ws` as a rig, as the account that reaches
+/// it, then signed into it on their own lock and carried to it by a station of `home` (`rigs.join`), its refusal said
+/// in words (`joinError`); the workspaces read again, answered `{joined}` as the rig said it (`joined`, else its
+/// `workspace`, `workspace_name` and `name`).
+fn ClientCore::join_rig(self : ClientCore, id : Int64, home : String, sid : String, ws : String, sub : String, name : String) -> Option[protocol::CoreEvent] {
+  let exec = match self.cloud_op_exec {
+    Some(e) => e
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cloud_transport_required", message: "station.join" }))
+  }
+  // (both workspaces as asked: the rig's home, whose stations carry it, and the one it joins)
+  let f = self.rig_fence_with(home, ws)
+  let fail = fn(e : protocol::CoreError) -> Unit { self.reply_later(protocol::CoreEvent::Err(id, e)) }
+  let path = "/v1/workspaces/" + present::encode_uri_component(ws) + "/rigs/enrollments"
+  exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), fn() -> Bool { self.rig_fence_err(f).is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match self.rig_fence_err(f) {
+      Some(e) => {
+        fail(e)
+        return
+      }
+      None => ()
+    }
+    let got = match r {
+      Ok(m) => m
+      Err(e) => {
+        fail(e)
+        return
+      }
+    }
+    self.enroll_lock_read_k(ws, fn() -> Unit {
+      match self.rig_fence_err(f) {
+        Some(e) => {
+          fail(e)
+          return
+        }
+        None => ()
+      }
+      let made = self.enrolled_with_head(ws, got)
+      let token = match present::cj_text(made, "token") {
+        Some(t) => t
+        None => {
+          fail(protocol::CoreError::{ code: "invalid", message: i18n::tr(self.lang, "core-misc.join.noToken") })
+          return
+        }
+      }
+      self.rig_join_k(f, sid, ws, token, present::cj_text(made, "lock"), fn(a : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+        match (a, self.rig_fence_err(f)) {
+          (_, Some(e)) => fail(e)
+          (Err((e, status)), None) => fail(self.join_error(e, status))
+          (Ok(answer), None) => {
+            // (listed in the workspace it joined: `cloudSync.refreshAll`, waited on before it is answered)
+            self.refresh_workspaces_k([ws, home], fn() -> Unit {
+              // (not the whole fence: the reads it waited on move `authGen` themselves)
+              if self.account_epoch != f.epoch {
+                fail(signed_out_error(self.lang))
+                return
+              }
+              self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", rig_joined(answer, name))]), None))
+            })
+          }
+        }
+      })
+    })
+  })
+  None
+}
+
+/// `enrolled`'s read of the lock first: where workspace `ws` has a lock to read (`lockToRead`: one held on, or its
+/// view naming one), read as `read` reads it (its stations, the cloud where none of them answered, `read_lock_k`) for
+/// `LOCK_ASKED_MS` at most, `k` after (once, whatever the read came to).
+fn ClientCore::enroll_lock_read_k(self : ClientCore, ws : String, k : () -> Unit) -> Unit {
+  let held = match self.held_lock_state(ws) {
+    Some(st) => st.head.length() > 0 && !st.disabled
+    None => false
+  }
+  let said = match self.lock_workspace_view(ws) {
+    Some(v) => match base_codec::json_get(v, "lock") {
+      Some(l) => match base_codec::json_get(l, "hash") {
+        Some(base_codec::Json::Str(h)) => h.length() > 0
+        Some(base_codec::Json::Null) | None => false
+        Some(_) => true
+      }
+      None => false
+    }
+    None => false
+  }
+  if !held && !said {
+    k()
+    return
+  }
+  let ended = [false]
+  let timer : Array[Option[effect::Fiber[Unit]]] = [None]
+  let end = fn() -> Unit {
+    if ended[0] {
+      return
+    }
+    ended[0] = true
+    match timer[0] {
+      Some(t) => t.interrupt()
+      None => ()
+    }
+    timer[0] = None
+    k()
+  }
+  timer[0] = Some(self.rt.fork_quiet_named("enroll-lock-read", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: a deadline on the lock's read for an enrollment (`ASKED_MS`)
+    effect::sleep_k(LOCK_ASKED_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => end()
+        _ => ()
+      }
+      dk(effect::Exit::Succeeded(()))
+    })
+  }))
+  self.read_lock_k(ws, fn(_o : LockReadOut) -> Unit { end() })
+}
+
+/// What a rig said it joined (`get(answer, "joined") ?? …`): its `joined`, else, where it names its `workspace`, that
+/// with its name (`workspace_name ?? workspaceName`, left out where neither is said) and its own (`name ?? asked`).
+fn rig_joined(answer : base_codec::Json, name : String) -> base_codec::Json {
+  let said = fn(k : String) -> Option[base_codec::Json] {
+    match base_codec::json_get(answer, k) {
+      Some(base_codec::Json::Null) | None => None
+      Some(v) => Some(v)
+    }
+  }
+  match said("joined") {
+    Some(j) => return j
     None => ()
   }
-  self.read_memberships(st)
-  let joined = match present::cj_get(said, "joined") { Some(j) => j; None => base_codec::Json::Null }
-  self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", joined)]), None))
+  match base_codec::json_get(answer, "workspace") {
+    Some(base_codec::Json::Str(w)) => {
+      let out : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(w))]
+      match said("workspace_name") {
+        Some(v) => out.push(("workspaceName", v))
+        None =>
+        match base_codec::json_get(answer, "workspaceName") {
+          Some(v) => out.push(("workspaceName", v))
+          None => ()
+        }
+      }
+      out.push(("name", match said("name") { Some(v) => v; None => base_codec::json_str(name) }))
+      base_codec::json_obj(out)
+    }
+    _ => base_codec::Json::Null
+  }
 }

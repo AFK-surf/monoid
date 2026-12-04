@@ -154,6 +154,7 @@ pub fn liquid_pill_group_node(
   shadow? : () -> (Double, Double, Int64),
   solid_edge? : () -> (Double, Int64),
   floating? : Bool = false,
+  popover? : Bool = false,
   adaptive? : Bool = false,
   loc~ : SourceLoc,
 ) -> @view.View {
@@ -194,6 +195,28 @@ pub fn liquid_pill_group_node(
             )
           }
           None => liquid_floating_glass(solid=sol, spot=sp, sharing=eff_sharing)
+        }
+      } else if popover {
+        match tint {
+          Some(tf) => {
+            let c = tf()
+            let base_sol = if sol != clear {
+              sol
+            } else if is_dark() {
+              0x1E1F24FFL
+            } else {
+              0xFAFAFAFFL
+            }
+            {
+              ..liquid_popover_pill_glass(
+                spot=sp,
+                solid=over(base_sol, alpha(c, 0.24)),
+                sharing=eff_sharing,
+              ),
+              tint: c,
+            }
+          }
+          None => liquid_popover_pill_glass(spot=sp, solid=sol, sharing=eff_sharing)
         }
       } else {
         match tint {

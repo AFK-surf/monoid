@@ -90,6 +90,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "screens" => self.evaluate_station_memory_topic(id, topic)
     "terminals" => self.evaluate_station_memory_topic(id, topic)
     "rigs" => self.evaluate_rigs_devices_topic(id, topic)
+    "passwords" => self.evaluate_passwords_topic(id, topic)
     "devices" => self.evaluate_rigs_devices_topic(id, topic)
     "machineLogins" => self.evaluate_machine_logins_topic(id, topic)
     "machineLogin" => self.evaluate_machine_logins_topic(id, topic)

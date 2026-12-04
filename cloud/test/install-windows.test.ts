@@ -592,3 +592,102 @@ test("RescueTakesOver: a console rescue or one of the other machine is replaced,
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the Windows non-handoff restart holds install.lock\\pid, backs up the Scheduled Task before Swap, requires fresh startedAt, and defines RollbackRestart", () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  assert.match(script, /\$lockDir = Join-Path \$run 'install\.lock'/);
+  assert.match(script, /\[IO\.File\]::Open\(\$lockPidPath, \[IO\.FileMode\]::OpenOrCreate, \[IO\.FileAccess\]::ReadWrite, \[IO\.FileShare\]::Read\)/);
+  assert.match(script, /Remove-Item -LiteralPath \$lockDir -Recurse -Force/);
+  assert.match(script, /Export-ScheduledTask -TaskName \$task -ErrorAction Stop/);
+  assert.match(script, /^function RollbackRestart\(\[string\]\$why\)/m);
+  assert.match(script, /Register-ScheduledTask -TaskName \$task -Xml \$prevTaskXml -Force/);
+  assert.match(script, /Unregister-ScheduledTask -TaskName \$task -Confirm:\$false/);
+  assert.match(script, /rolled back to the previous version/);
+  assert.match(script, /\$null = \$startedProc\.Handle/);
+  assert.match(script, /if \(-not \$healthy\) \{\s*RollbackRestart 'station failed to become ready after restart'/);
+  // Lock acquisition must happen BEFORE reading station.json / ScheduledTask snapshot!
+  const lockIdx = script.indexOf("$lockDir = Join-Path $run 'install.lock'");
+  const saidReadIdx = script.indexOf("$said = Get-Content (Join-Path $run 'station.json')");
+  assert.ok(lockIdx > 0 && saidReadIdx > lockIdx, "install.lock must be acquired before reading station/task snapshot");
+  // Export-ScheduledTask backup must run BEFORE the first Swap (including handoff).
+  const exportIdx = script.indexOf("Export-ScheduledTask -TaskName $task");
+  const handoffSwapIdx = script.indexOf("Step 'handoff'");
+  assert.ok(exportIdx > 0 && handoffSwapIdx > exportIdx, "Scheduled Task XML must be backed up before first Swap");
+  // WriteCmd must throw (not call Fail/exit 1) so the enclosing try/catch triggers RollbackRestart on post-swap failure.
+  const writeCmdFn = /^function WriteCmd\([\s\S]*?^\}$/m.exec(script)?.[0] ?? "";
+  assert.match(writeCmdFn, /throw\s*\(/, "WriteCmd throws on unencodable OEM path so RollbackRestart catches it");
+  assert.doesNotMatch(writeCmdFn, /\bFail\b/, "WriteCmd must not bypass catch via Fail/exit 1");
+  // Swap failure after stopping the previous station must enter RollbackRestart instead of leaving the station stopped.
+  assert.match(script, /try \{ Swap \} catch \{[\s\S]*?RollbackRestart/, "Swap failure after stopping station triggers RollbackRestart");
+  // CleanupOld must be called ONLY after the non-handoff start block (never right after Swap!).
+  const startIdx = script.indexOf("Register-ScheduledTask -TaskName $task -Action $action");
+  const cleanupCallIdx = script.indexOf("\nCleanupOld\n");
+  assert.ok(startIdx > 0 && cleanupCallIdx > startIdx, "CleanupOld must run after station startup succeeds");
+});
+
+test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, () => {
+  for (const mode of ["restore-task", "unregister-new-task-and-fallback", "swap-failed-after-stop"] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "win-rollback-"));
+    try {
+      const script = windowsInstallScript("https://ember.test", "stable", "en");
+      const fn = /^function RollbackRestart\(\[string\]\$why\)[\s\S]*?^\}$/m.exec(script)?.[0];
+      assert.ok(fn);
+      const appDir = join(dir, "app");
+      const oldDir = join(dir, "app.old-1");
+      mkdirSync(join(appDir, "mesh", "target", "release"), { recursive: true });
+      mkdirSync(join(oldDir, "mesh", "target", "release"), { recursive: true });
+      writeFileSync(join(appDir, "VERSION"), mode === "swap-failed-after-stop" ? "good-old\n" : "broken-new\n");
+      writeFileSync(join(oldDir, "VERSION"), "good-old\n");
+      writeFileSync(join(oldDir, "mesh", "target", "release", "stillfail-station-w.exe"), "stub-exe");
+      const logFile = join(dir, "ops.log");
+      const file = join(dir, "rb.ps1");
+      const q = (s: string) => s.replaceAll("'", "''");
+      writeFileSync(
+        file,
+        "\ufeff" +
+          [
+            "$ErrorActionPreference = 'Stop'",
+            `$app = '${q(appDir)}'`,
+            mode === "swap-failed-after-stop" ? "$swap = @{ aside = $null; done = $false }" : `$swap = @{ aside = '${q(oldDir)}'; done = $true }`,
+            "$stoppedPrev = $true",
+            mode === "unregister-new-task-and-fallback" ? "$haveTask = $false" : "$haveTask = $true",
+            mode === "unregister-new-task-and-fallback" ? "$hadPrevTask = $false" : "$hadPrevTask = $true",
+            mode === "swap-failed-after-stop" ? "$registeredNewTask = $false" : "$registeredNewTask = $true",
+            "$task = 'still.fail station'",
+            mode === "unregister-new-task-and-fallback" ? "$prevTaskXml = $null" : "$prevTaskXml = '<Task>previous-xml</Task>'",
+            "$arguments = 'run'",
+            "$ours = { @() }",
+            `function Stop-ScheduledTask { param($TaskName, $ErrorAction) Add-Content -LiteralPath '${q(logFile)}' -Value ('stop:{0}' -f $TaskName) }`,
+            `function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) Add-Content -LiteralPath '${q(logFile)}' -Value ('unregister:{0}' -f $TaskName) }`,
+            `function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force) Add-Content -LiteralPath '${q(logFile)}' -Value ('register:{0}:{1}' -f $TaskName, $Xml) }`,
+            `function Start-ScheduledTask { param($TaskName) Add-Content -LiteralPath '${q(logFile)}' -Value ('start:{0}' -f $TaskName) }`,
+            `function Start-Process { param($FilePath, $ArgumentList, $WindowStyle, [switch]$PassThru) Add-Content -LiteralPath '${q(logFile)}' -Value ('spawn:{0}' -f $FilePath) }`,
+            "function Fail([string]$t) { [Console]::Error.WriteLine($t); exit 1 }",
+            fn,
+            "RollbackRestart 'task start failed'",
+          ].join("\n"),
+      );
+      const ran = spawnSync(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], {
+        encoding: "utf8",
+      });
+      assert.equal(ran.status, 1, `${mode}: ${ran.stdout}${ran.stderr}`);
+      assert.match(ran.stderr, /rolled back to the previous version/, mode);
+      assert.equal(readFileSync(join(appDir, "VERSION"), "utf8"), "good-old\n", `${mode}: previous app directory restored`);
+      if (mode !== "swap-failed-after-stop") {
+        assert.equal(existsSync(oldDir), false, `${mode}: old backup moved back into place`);
+      }
+      const ops = readFileSync(logFile, "utf8");
+      assert.match(ops, /stop:still\.fail station/, mode);
+      if (mode === "restore-task" || mode === "swap-failed-after-stop") {
+        assert.match(ops, /register:still\.fail station:<Task>previous-xml<\/Task>/);
+        assert.match(ops, /start:still\.fail station/);
+        assert.doesNotMatch(ops, /unregister:/);
+      } else {
+        assert.match(ops, /unregister:still\.fail station/);
+        assert.match(ops, /spawn:.*stillfail-station-w\.exe/);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

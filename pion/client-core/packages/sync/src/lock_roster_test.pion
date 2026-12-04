@@ -401,7 +401,7 @@ test "roster: people added are signed in after the cloud's answer, only those as
   LW_NOW.clear()
 }
 
-test "roster: an enrollment's commands get a head only of the lock held, turned on, or of the view where none is held, and only a hash" {
+test "roster: an enrollment's commands get a head of the lock held on, else of the view where it says locked, and only a hash" {
   LW_NOW.clear()
   let rt = effect::Runtime::new()
   let k = lw_keys()
@@ -420,7 +420,12 @@ test "roster: an enrollment's commands get a head only of the lock held, turned 
   }
   let _ = store::upsert_workspace(core.db, LW_WS, bad_view)
   let out = core.enrolled_with_head(LW_WS, made)
-  lw_must(j_str(out, "command") == "stillfail join abc" && base_codec::json_get(out, "lock").is_none(), "off: as they were")
+  lw_must(j_str(out, "command") == "stillfail join abc" && base_codec::json_get(out, "lock").is_none(), "off, the view's head no hash: as they were")
+  // the lock held turned off and the view saying the workspace is locked again: the view's head (`enrolled`)
+  let h0 = lo_rep("b")
+  let _ = store::upsert_workspace(core.db, LW_WS, "{\"id\":\"" + LW_WS + "\",\"locked\":true,\"lock\":{\"seq\":1,\"hash\":\"" + h0 + "\",\"genesis\":\"" + h0 + "\"},\"members\":[]}")
+  let out0 = core.enrolled_with_head(LW_WS, made)
+  lw_must(j_str(out0, "command") == "stillfail join abc --lock " + h0 && j_str(out0, "lock") == h0, "off, locked again: the view's head")
   // none held, the view's head no hash: as they were
   let core2 = lo_core(rt, "lr-enroll-none", k, Some(k.a1_sign), LoStation::new(fn(_m : String, _p : String, _b : String) -> Option[(Int, String)] { None }), "[]")
   let _ = store::upsert_workspace(core2.db, LW_WS, bad_view)

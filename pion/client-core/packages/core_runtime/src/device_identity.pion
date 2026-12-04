@@ -697,6 +697,8 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
   sess.core.set_personal_host(runtime_personal_host(sess, identity))
   // (the vault's box key kept for the person, its public half read now with nobody asked)
   sess.core.set_vault_host(runtime_vault_host(sess))
+  // (the password manager's keys and Bitwarden's fetch)
+  sess.core.set_passwords_host(runtime_passwords_host(sess))
   // (the core signs lock entries through it, the seed staying here: none once forgotten, `forget`)
   sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { identity.sign(bytes) }))
   // (made only where none is kept, never where what is kept could not be read: `make_k`; the core told the key first)

@@ -378,6 +378,10 @@ if part ts; then
   if touches '^scripts/gate-rerun-check'; then
     step "CI gate: a rerun only before work or after infrastructure failure" node --test scripts/gate-rerun-check.test.mjs
   fi
+  # CI timing summary retries transient GitHub API 5xx blips instead of failing runs red.
+  if touches '^scripts/ci-time\.ts$|^test/ci-time-retry\.test\.ts$'; then
+    step "CI timing: transient GitHub API 5xx retry" node --test test/ci-time-retry.test.ts
+  fi
   # The Pion station's closed loop (G3) a merge check where what it runs changed, and pionc's CAS kept job by job.
   if touches '^scripts/(check|plan)\.sh$|^test/g3-gate-plan\.test\.ts$|^\.github/workflows/(pipeline|pion-station-main)\.yml$|^\.github/actions/pion-cas/'; then
     step "CI: G3 in gate, pionc's CAS by job" node --test test/g3-gate-plan.test.ts
@@ -400,6 +404,10 @@ if part ts; then
   # Release included-changes manifests, signing verification, and pruning rules.
   if touches '^scripts/release-(included(\.test)?|prune|sign)\.ts$|^shared/release-signed\.ts$'; then
     step "release included manifests and pruning" node --test scripts/release-included.test.ts
+  fi
+  # MoonBit-free Node fallbacks for STILLFAIL_UI=pion Windows/Web release scripts (win.sh variant() and scripts/assets).
+  if touches '^apps/mbui/(mbui\.json|scripts/(win\.sh|mac-app\.sh|assets|mbui-meta-test\.sh)|tools/assets/)|^libs/ui/tools/pack/|^test/mbui-nomoon-fallbacks\.test\.ts$'; then
+    step "mbui MoonBit-free fallbacks (win.sh variant and scripts/assets)" node --test test/mbui-nomoon-fallbacks.test.ts
   fi
   # The UIs never make a request of a station or still.fail cloud themselves: they name what they want done
   # (client/core-ts/src/ops.ts), and the core, which knows what it changes, brings every topic that shows it up to date.
@@ -573,6 +581,12 @@ if part ts; then
   # (pion/client-core/scripts/gen-pion-shapes.mjs).
   if touches '^client/core-ts/src/shapes/|^pion/client-core/scripts/gen-pion-shapes\.mjs$|^pion/client-core/packages/present/src/shapes_gen\.pion$'; then
     step "pion client core shapes generated from client/core-ts's schema" node pion/client-core/scripts/gen-pion-shapes.mjs --check
+  fi
+  # The password manager package's parity data is the TypeScript core's answers
+  # (pion/client-core/scripts/gen-passwords-parity.mjs, with client/core-ts's packages).
+  if touches '^client/core-ts/src/passwords/|^pion/client-core/scripts/gen-passwords-parity\.mjs$|^pion/client-core/packages/passwords/'; then
+    prep core deps client/core-ts
+    step "pion client core passwords parity data from client/core-ts" after core node pion/client-core/scripts/gen-passwords-parity.mjs --check
   fi
   if touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts

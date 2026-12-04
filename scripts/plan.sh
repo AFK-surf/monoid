@@ -85,7 +85,7 @@ decide() {
   launcher_windows=false
   if has '^(station/native/(launcher|screen)/|cloud/src/install-windows\.ts$)' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then launcher_windows=true; fi
   # The component library's page (apps/mbui/scripts/kit-web.sh, monoid's alone: cloud/wrangler.kit.jsonc), built by
-  # mbui-web and deployed by monoid-kit, for a change to what it is made of (the app's code and mbui's, mbui's web host)
+  # mbui-kit and deployed by monoid-kit, for a change to what it is made of (the app's code and mbui's, mbui's web host)
   # or to how it is built and served.
   kit=false
   if has '^(apps/mbui/(src|assets)/|libs/ui/(src|web)/|(apps/mbui|libs/ui)/moon\.(mod|work)$|apps/mbui/scripts/(kit-web\.sh|kit\.html|web\.sh|env\.sh|mbui\.sh|assets)$|libs/ui/scripts/(web|env)\.sh$|apps/mbui/tools/assets/|cloud/(deploy\.py|wrangler\.kit\.jsonc)$)'; then kit=true; fi
