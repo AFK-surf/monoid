@@ -115,7 +115,7 @@ fn ClientCore::call_cloud_op_signed(
   req : OpRequest,
   sub : String,
   ws : String,
-  exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  exec : (String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
 ) -> Option[protocol::CoreEvent] {
   // (where the chain moved: said as statements in this person's own log, `rosterMoved`, before the cloud's write)
   match self.held_lock_state(ws) {
@@ -263,7 +263,7 @@ fn ClientCore::call_cloud_op_moved(
   id : Int64,
   req : OpRequest,
   ws : String,
-  exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  exec : (String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
 ) -> Option[protocol::CoreEvent] {
   let sub = self.membership.effective_sub()
   // (what it is asked under from the start to its answer, never made anew on the way: the account, the workspace
@@ -402,7 +402,7 @@ fn ClientCore::cloud_op_bounded_k(
   self : ClientCore,
   fence : LockFence,
   req : OpRequest,
-  exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  exec : (String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   stands : Option[() -> Bool] = None,
 ) -> Unit {
@@ -433,7 +433,7 @@ fn ClientCore::cloud_op_bounded_k(
   let may = fn() -> Bool {
     !answered[0] && self.rt.now() < until && (match stands { Some(st) => st(); None => self.fence_broken(fence).is_none() })
   }
-  exec(fence.sub, req.method, req.path, req.body, may, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  exec(fence.sub, req.method, req.path, req.body, true, may, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     deadline.interrupt()
     once(r)
   })

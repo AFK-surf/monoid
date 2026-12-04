@@ -891,3 +891,105 @@ pub fn chats_unsupported_param(topic : protocol::Topic) -> Option[String] {
   }
   None
 }
+
+/// What a cloud write was asked under, taken just before it goes (`core.ts` `env.cloud`'s and `execute.ts`'
+/// `preReadGen`): the workspace its path names, that workspace's `authGen` and credential epoch, a commit seq of
+/// its own and the account's turn, so the view it answers with is held only where none of them moved.
+pub struct CloudWriteFence {
+  pub ws : String
+  pub read_gen : Int
+  pub cred_epoch : Int64
+  pub req_seq : Int64
+  pub account_epoch : Int64
+}
+
+/// The fence of a cloud write about to go to `path` (`ws` empty where its path names no workspace).
+pub fn ClientCore::cloud_write_fence(self : ClientCore, path : String) -> CloudWriteFence {
+  match cloud_op_workspace_of(path) {
+    Some(ws) if ws.length() > 0 =>
+    CloudWriteFence::{
+      ws: ws,
+      read_gen: self.auth.workspace_auth_gen(ws),
+      cred_epoch: self.membership.cred_epoch_of(ws),
+      req_seq: self.membership.next_cloud_seq(),
+      account_epoch: self.account_epoch,
+    }
+    _ => CloudWriteFence::{ ws: "", read_gen: 0, cred_epoch: 0L, req_seq: 0L, account_epoch: self.account_epoch }
+  }
+}
+
+/// A workspace's view as a write of this device's answered with it, held at once (`sync/cloud.ts` `#took`, not a
+/// full read): only for the workspace `f` was taken of, while the account's turn and that workspace's `authGen`
+/// stand and the view is no older than the one held (`rev`); never stamped with `station_memberships` of its own
+/// (a write's answer is not a full read: those it says are dropped, the ones held kept while the viewer manages
+/// the workspace); then committed as a read is (`commit_cloud_workspace`, under `f`'s seq and credential epoch, so
+/// `PendingAuthConfirm` refuses it as it refuses a read from before). `Ok(true)` once held.
+pub fn ClientCore::took_cloud_write(
+  self : ClientCore,
+  f : CloudWriteFence,
+  view : base_codec::Json,
+  now_ms : Int64 = 0L,
+) -> Result[Bool, String] {
+  if f.ws.length() == 0 || self.account_epoch != f.account_epoch || self.auth.workspace_auth_gen(f.ws) != f.read_gen {
+    return Ok(false)
+  }
+  let held = match store::get_workspace(self.db, f.ws) {
+    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+  let rev_of = fn(j : base_codec::Json) -> Option[Int64] {
+    match base_codec::json_get(j, "rev") {
+      Some(base_codec::Json::Num(_, _)) => Some(j_int64(j, "rev"))
+      _ => None
+    }
+  }
+  match held {
+    Some(h) => match (rev_of(h), rev_of(view)) {
+      (Some(was), Some(next)) => if next < was {
+        return Ok(false)
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let role = match base_codec::json_get(view, "role") {
+    Some(base_codec::Json::Str(r)) => r
+    _ => match held {
+      Some(h) => match base_codec::json_get(h, "role") {
+        Some(base_codec::Json::Str(r)) => r
+        _ => self.membership.role_of(f.ws).unwrap_or("")
+      }
+      None => self.membership.role_of(f.ws).unwrap_or("")
+    }
+  }
+  let kept = if role == "owner" || role == "admin" {
+    match held {
+      Some(h) => base_codec::json_get(h, "station_memberships")
+      None => None
+    }
+  } else {
+    None
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  match view {
+    base_codec::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        if fs[i].0 != "station_memberships" {
+          fields.push(fs[i])
+        }
+      }
+    }
+    _ => return Err("malformed workspace: root must be object")
+  }
+  match kept {
+    Some(sm) => fields.push(("station_memberships", sm))
+    None => ()
+  }
+  match parse_cloud_workspace_strict(base_codec::json_obj(fields), f.ws) {
+    Err(msg) => Err(msg)
+    Ok(w) => self.commit_cloud_workspace(w, req_seq=f.req_seq, now_ms=now_ms, captured_cred_epoch=f.cred_epoch)
+  }
+}

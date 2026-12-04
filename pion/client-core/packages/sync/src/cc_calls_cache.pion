@@ -250,7 +250,7 @@ fn ClientCore::call_push_unregister(self : ClientCore, id : Int64) -> Option[pro
 fn ClientCore::push_gone_k(
   self : ClientCore,
   id : Int64,
-  exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  exec : (String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
   subs : Array[String],
   i : Int,
   gone : base_codec::Json,
@@ -272,7 +272,7 @@ fn ClientCore::push_gone_k(
     self.push_gone_k(id, exec, subs, i + 1, gone)
     return
   }
-  exec(sub, "DELETE", "/v1/push", Some(gone), still, fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  exec(sub, "DELETE", "/v1/push", Some(gone), false, still, fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     self.push_gone_k(id, exec, subs, i + 1, gone)
   })
 }

@@ -331,7 +331,7 @@ fn ClientCore::rig_cloud_k(
     }
     None => ()
   }
-  exec(f.sub, method, path, Some(body), fn() -> Bool { self.rig_fence_err(f).is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  exec(f.sub, method, path, Some(body), method == "PATCH", fn() -> Bool { self.rig_fence_err(f).is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match self.rig_fence_err(f) {
       Some(e) => k(Err(e))
       None => k(r)

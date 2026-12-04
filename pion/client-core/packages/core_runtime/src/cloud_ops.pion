@@ -1,7 +1,8 @@
 // Cloud operations (`ops.ts` `OpTarget::Cloud`) run for `sess.core` (`ClientCore::set_cloud_op_executor`):
 // as the account named, with its stored token (refreshed first when about to end, and once after a `401`),
-// fenced by the runtime session they were asked in; a write's answer waits for what it changed to be read
-// again, `REREAD_WAIT_MS` at most (`client/core-ts/src/core/execute.ts` `rereadAfterWrite`).
+// fenced by the runtime session they were asked in; a write's answer waits for what it changed to be held,
+// `REREAD_WAIT_MS` at most (`client/core-ts/src/core/execute.ts` `rereadAfterWrite`): the workspace's view it
+// answered with held at once, what it answered otherwise read again (`sync/cloud.ts` `afterWrite`).
 
 import "base_codec"
 import "effect"
@@ -85,7 +86,9 @@ fn runtime_cloud_auth(sess : RuntimeSession, sub : String) -> Option[(String, ()
 }
 
 /// Run one cloud operation as `sub` and answer `k` once (`ClientCore::set_cloud_op_executor`): `may_send` asked
-/// before each request goes (after a token refreshed, and before the one sent again after a `401`).
+/// before each request goes (after a token refreshed, and before the one sent again after a `401`); a write's answer
+/// waits on `afterWrite` only where `after_write` says (else answered as it came, as `provider.request` is), what
+/// it was asked under (`CloudWriteFence`) taken before it goes.
 fn runtime_cloud_op_k(
   sess : RuntimeSession,
   sub : String,
@@ -93,6 +96,7 @@ fn runtime_cloud_op_k(
   path : String,
   body : Option[base_codec::Json],
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  after_write : Bool = true,
   may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let lang = sess_lang(sess)
@@ -103,6 +107,7 @@ fn runtime_cloud_op_k(
       return
     }
   }
+  let fence = sess.core.cloud_write_fence(path)
   let _ = sess.core.rt.fork_quiet_named("cloud-op:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sync::cloud_op_k(sess.sh, origin, lang, method, path, body, auth, may_send=may_send, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match res {
@@ -110,11 +115,11 @@ fn runtime_cloud_op_k(
           k(Err(e))
           let _ = drain_and_emit(sess)
         }
-        Ok(answer) => if method == "GET" || !still_current() || sub != sess.core.membership.effective_sub() {
+        Ok(answer) => if method == "GET" || !after_write || !still_current() || sub != sess.core.membership.effective_sub() {
           k(Ok(answer))
           let _ = drain_and_emit(sess)
         } else {
-          answer_after_reread(sess, sub, method, path, answer, k)
+          answer_after_reread(sess, sub, method, path, answer, fence, k)
         }
       }
       fk(effect::Exit::Succeeded(()))
@@ -160,14 +165,15 @@ fn runtime_cloud_lock_k(
   })
 }
 
-/// Answer `k` with a write's `answer` once what it changed was read again (`reread_after_write_k`), or after
-/// `REREAD_WAIT_MS`, whichever is first; the reading goes on after.
+/// Answer `k` with a write's `answer` once what it changed was held or read again (`reread_after_write_k`), or
+/// after `REREAD_WAIT_MS`, whichever is first; the reading goes on after.
 fn answer_after_reread(
   sess : RuntimeSession,
   sub : String,
   method : String,
   path : String,
   answer : base_codec::Json,
+  fence : sync::CloudWriteFence,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let answered = [false]
@@ -194,7 +200,7 @@ fn answer_after_reread(
       dk(effect::Exit::Succeeded(()))
     })
   }))
-  reread_after_write_k(sess, sub, method, path, answer, answer_once)
+  reread_after_write_k(sess, sub, method, path, answer, fence, answer_once)
 }
 
 /// The account a workspace is, as the mounted account's `/v1/me` lists it (`core.workspaces.owner`): the
@@ -207,15 +213,17 @@ fn workspace_owner_of(sess : RuntimeSession, ws : String) -> String {
   }
 }
 
-/// Read again what a cloud write as `sub` changed (`sync/cloud.ts` `afterWrite`): its `/v1/me` first when
-/// the write reaches the account, then the workspaces still the account's whose view it changed; `done`
-/// once all ended, read or not.
+/// What a cloud write as `sub` changed (`sync/cloud.ts` `afterWrite`): its `/v1/me` read first when the write
+/// reaches the account, then the view of the workspace written in that it answered with held at once under `fence`
+/// (`#took`: no request, so a read that fails after it, or none, leaves it held), then the workspaces still the
+/// account's that it changed otherwise read again; `done` once all ended, held, read or not.
 fn reread_after_write_k(
   sess : RuntimeSession,
   sub : String,
   method : String,
   path : String,
   answer : base_codec::Json,
+  fence : sync::CloudWriteFence,
   done : () -> Unit,
 ) -> Unit {
   let first = sync::cloud_op_rereads(sub, method, path, answer, fn(ws : String) -> String { workspace_owner_of(sess, ws) })
@@ -228,6 +236,24 @@ fn reread_after_write_k(
     }
     // (asked again after `/v1/me`: a workspace made or joined is the account's once it lists it)
     let plan = sync::cloud_op_rereads(sub, method, path, answer, fn(ws : String) -> String { workspace_owner_of(sess, ws) })
+    match plan.took {
+      Some((ws, view)) => if ws == fence.ws {
+        match sess.core.took_cloud_write(fence, view, now_ms=pion_core_wall_now_ms()) {
+          Ok(true) => {
+            emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
+            let _ = reconcile_station_autodial(sess)
+          }
+          Err(msg) => if msg == "reentrant_membership_commit" {
+            match sess.cloud {
+              Some(cs) => schedule_deferred_me_reconcile(sess, cs)
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
     let left = [plan.workspaces.length()]
     if left[0] == 0 {
       done()
