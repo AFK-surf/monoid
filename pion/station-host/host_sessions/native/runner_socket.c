@@ -400,6 +400,8 @@ int host_proc_said(int pid, int what, char *buf, int cap) {
         while (at < size && raw[at] != '\0') at++;
         at++;
     }
+    /* (the environment after argv, past any padding) */
+    while (at < size && raw[at] == '\0') at++;
     int out = 0;
     while (at < size && raw[at] != '\0') {
         size_t n = strnlen(raw + at, size - at);
