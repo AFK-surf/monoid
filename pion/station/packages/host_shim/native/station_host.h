@@ -36,6 +36,10 @@ int32_t sth_shell_active(void);
 // or returns NULL when no event arrived in time or `sth_stop` woke an empty-queue wait.
 // Caller frees with `sth_free`.
 void *sth_wait(int64_t ms, int64_t *out_len);
+// Shell completions whose id is in [lo, hi] go to a lane of their own, waited on by `sth_wait_side` (frames as
+// `sth_wait`'s); lo > hi closes it, what it held moved to the main queue.
+void sth_set_side_range(int64_t lo, int64_t hi);
+void *sth_wait_side(int64_t ms, int64_t *out_len);
 
 // Push a control system event (unbounded) or bounded data system event (blocks at STH_SYS_DATA_MOST).
 void sth_push_sys(uint64_t id, const uint8_t *data, size_t len);

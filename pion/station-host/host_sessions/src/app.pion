@@ -67,8 +67,3 @@ fn SessionEngine::wait_ms(self : SessionEngine, warm_delay : Int64) -> Int64 {
 fn SessionEngine::wait(self : SessionEngine, warm_delay : Int64) -> Option[host_shim::HostEvent] {
   host_shim::wait(self.wait_ms(warm_delay))
 }
-
-// The next event the shell pump handed the sessions actor (`shell_pump.pion`), waiting as `wait` does.
-fn SessionEngine::wait_pumped(self : SessionEngine, pump : ShellPump, warm_delay : Int64) -> Option[host_shim::HostEvent] {
-  pump.next(self.wait_ms(warm_delay))
-}

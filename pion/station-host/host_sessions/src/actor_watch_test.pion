@@ -5,13 +5,17 @@ test "a stall is a step not gone on from for ten seconds, never a wait" {
   debug_assert(step_name(STEP_STOPPING).starts_with("stopping"), "the step is named")
 }
 
-test "the shell pump hands the plane its own answers alone, never the usage counter's, an archive read's or a group file's" {
-  debug_assert(plane_shell_id(-1L), "the plane's calls take negative ids")
-  debug_assert(plane_shell_id(-7999999999999999999L), "below the group files' ids, the plane's")
-  debug_assert(!plane_shell_id(1L), "the engine's are positive")
-  debug_assert(!plane_shell_id(0L), "none is 0")
-  debug_assert(!plane_shell_id(usage_shell_id), "the usage counter's")
-  debug_assert(!plane_shell_id(usage_shell_id + 1L), "an archive read's")
-  debug_assert(!plane_shell_id(GROUP_SHELL_MIN), "a group file's, the lowest")
-  debug_assert(!plane_shell_id(GROUP_SHELL_MAX), "a group file's, the highest")
+test "told to stop, an actor that does not begin stopping in 8 s, or stops for 20 s, has the process end without it" {
+  debug_assert(stop_overdue(STEP_ROUND, 7999L, 0L) is None, "under 8 s it may still begin")
+  debug_assert(stop_overdue(STEP_ROUND, 8000L, 0L) is Some(_), "a round it never left, 8 s after the stop")
+  debug_assert(stop_overdue(STEP_WAITING, 8000L, 0L) is Some(_), "a wait it was never woken from")
+  debug_assert(stop_overdue(STEP_STOPPING, 60000L, 19999L) is None, "stopping, its own waits bounded, under 20 s")
+  debug_assert(stop_overdue(STEP_STOPPING, 60000L, 20000L) is Some(_), "stopping 20 s")
+}
+
+test "the newest five stacks sampled are kept, nothing else in the run directory removed" {
+  let names = ["handover.json", "sessions-stall-1796000000003-7.txt", "sessions-stall-1796000000001-7.txt", "sessions-stall-1796000000002-9.txt", "status.sock"]
+  let past = samples_past(names, 1)
+  debug_assert(past.length() == 2 && past[0] == "sessions-stall-1796000000001-7.txt" && past[1] == "sessions-stall-1796000000002-9.txt", "the older two, oldest first")
+  debug_assert(samples_past(names, 4).length() == 0, "fewer than kept: none")
 }

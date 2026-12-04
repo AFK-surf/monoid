@@ -71,13 +71,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let slack_answered = SlackAnswered::new()
   let slack_shown = SlackCardsShown::new()
   let mut serving = false
-  // (the shell's events taken on a thread of their own, the plane's handed it there: the mesh never waits on this
-  // actor; and this actor watched, a stall of it said where it is)
-  let pump = ShellPump::new()
+  // (the plane's shell answers taken in a lane of their own, never waiting on this actor; and this actor watched, a
+  // stall of it said where it is)
+  let side = host_runtime::CancelToken::new()
   let watch = ActorWatch::new()
   scope(w,fn(s : Scope) -> Unit {
-    spawn(s,fn() -> Unit { pump.run(plane) })
-    spawn(s,fn() -> Unit { watch.run(w,data) })
+    match plane { Some(p) => spawn(s,fn() -> Unit { host_mesh::run_shell_side(p,side) }); None => () }
+    spawn(s,fn() -> Unit { watch.run(w,data,stop) })
     adopt_left_turns(w,s,engine,db,owner,handed.turns)
     handed.settle()
     restore_waiting_timers(db,owner,handed.waiting,clock_now_ms(w),clock_monotonic_us()/1000L)
@@ -236,7 +236,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
       }
       watch.at(STEP_WAITING)
-      let ev = engine.wait_pumped(pump,wait_ms)
+      let ev = engine.wait(wait_ms)
       watch.at(match ev {
         Some(Sys(id, _)) if id == MESH_WAKE => STEP_MESH
         Some(Sys(id, _)) if id != 1L => STEP_SYSTEM
@@ -256,11 +256,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if placed.length() > 0 { publish() }
           if owner.borrow.drain(w) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           while true {
-            let ask = match remoting.members_in.try_recv() {
-              Ok(Some(Asked(a))) => a
-              Ok(Some(Gone(token))) => { remoting.events.gone(token); continue }
+            let ask = match remoting.members_in.try_take() {
+              Some(Asked(a)) => a
+              Some(Gone(token)) => { remoting.events.gone(token); continue }
               // (what the plane keeps changed for a workspace's devices: its ways, mesh/ways.ts `tellWays`)
-              Ok(Some(Told(name, data, ws, key))) => {
+              Some(Told(name, data, ws, key)) => {
                 let said = match base_codec::json_parse(data) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
                 remoting.events.tell(name, said, base_codec::json_obj([("workspace", base_codec::json_str(ws))]), Some(key))
                 continue
@@ -645,6 +645,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Some(ShellDone(d)) if d.id >= GROUP_SHELL_MIN && d.id <= GROUP_SHELL_MAX => {
           group_router.complete(d)
         }
+        // (one the side lane did not take: given before it opened, or as it closed)
+        Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => { let msg=host_mesh::PlaneMessage::Completion(d.id,d.error,d.json,match d.bytes { Some(b) => Some(b.to_string()); None => None }); let _=p.input.send(move msg) }; None => () }
         Some(ShellDone(d)) => engine.tr.on_shell_done(d)
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
@@ -684,7 +686,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     drain_tar_waiters_stopping(owner)
     // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)
     let tar_deadline = clock_monotonic_us() / 1000L + TAR_SETTLE_MS
-    settle_tar_waiters(owner, fn(left : Int64) -> Option[host_shim::HostEvent] { pump.next(left) }, fn() -> Int64 { clock_monotonic_us() / 1000L }, tar_deadline)
+    settle_tar_waiters(owner, fn(left : Int64) -> Option[host_shim::HostEvent] { host_shim::wait(left) }, fn() -> Int64 { clock_monotonic_us() / 1000L }, tar_deadline)
     for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
     box.stop()
     while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
@@ -695,7 +697,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         _ => ()
       }
     }
-    pump.stop()
+    host_runtime::cancel(side)
     watch.stop()
   })
   for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
@@ -712,6 +714,8 @@ fn refuse_stopping(req : Request) -> Unit {
     Hold(_,ch) => { let _ = ch.send(false) }
     LeasePath(_,ch) => { let _ = ch.send(false) }
     Http(_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    // (a local events stream waiting to be opened: told none, so its thread ends and the door's scope with it)
+    LocalEventsOpen(_,_,_,ch) => { let _ = ch.send(0L) }
     DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
     MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }

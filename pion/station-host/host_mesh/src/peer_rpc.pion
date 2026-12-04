@@ -238,10 +238,10 @@ let BIND_ANSWER_MS : Int64 = 45000L
 struct PeerTransport {
   mut endpoint : Int64
   mut binding : Int64
-  // When the bind under way was asked, and the one given up on for not answering (0: none), taken if it answers still
-  // while no other is bound or asked.
+  // When the bind under way was asked, and the binds given up on for not answering: one that answers still is taken
+  // while no other is bound or asked (`late_bind`).
   mut bind_asked : Int64
-  mut bind_late : Int64
+  bind_late : Array[Int64]
   mut accepting : Int64
   mut retry : Int64
   // How long after a bind that failed it is tried again: from a second, doubled up to BIND_AGAIN_MOST_MS.
@@ -257,7 +257,7 @@ struct PeerTransport {
 }
 
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:0L,accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new()}
+  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new()}
 }
 
 fn PeerTransport::busy(self : PeerTransport) -> Int {
@@ -335,7 +335,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     }
   }
   if bind_unanswered(net.binding,net.bind_asked,now) {
-    net.bind_late=net.binding
+    net.bind_late.push(net.binding)
     net.binding=0L
     self.bind_failed("not answered in "+(BIND_ANSWER_MS/1000L).to_string()+" s",now)
   }
@@ -362,6 +362,36 @@ fn Plane::bind_failed(self : Plane,why : String,now : Int64) -> Unit {
   n.retry=now+n.bind_wait
   self.said.push("mesh bind failed ("+(if self.front.is_some() { "at the launcher's front" } else { "here" })+"): "+why+"; trying again in "+n.bind_wait.to_string()+" ms")
   n.bind_wait=if n.bind_wait*2L>BIND_AGAIN_MOST_MS { BIND_AGAIN_MOST_MS } else { n.bind_wait*2L }
+}
+
+// What becomes of a bind given up on that answers after all.
+enum LateBind {
+  // taken as the bind's answer: no endpoint is bound nor another asked
+  LateTaken
+  // let go: an endpoint is bound or asked for, and this one is none of its own (it failed, or it is the front's,
+  // whose one endpoint every bind there answers with and whose `close` would end the front's client whole)
+  LateDropped
+  // closed: an endpoint of its own the shell bound beside the one kept
+  LateClosed
+}
+
+// Whether `id` is among the binds given up on, let go of there if so.
+fn take_late(late : Array[Int64],id : Int64) -> Bool {
+  let mut i = 0
+  while i < late.length() {
+    if late[i] == id {
+      late[i] = late[late.length() - 1]
+      let _ = late.pop()
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn late_bind(endpoint : Int64,binding : Int64,handle : Int64,front : Bool) -> LateBind {
+  if endpoint<0L && binding==0L { return LateTaken }
+  if front || handle<0L || handle==endpoint { LateDropped } else { LateClosed }
 }
 
 // Whether the bind asked at `asked` (`binding` its call, 0: none) has gone unanswered too long.
@@ -562,14 +592,12 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   let n=self.net
   let value=decoded(d.json)
   let handle=read_handle(value)
-  if d.id==n.bind_late && n.bind_late!=0L {
-    n.bind_late=0L
-    // (a bind given up on that answered after all: taken while none other is, else let go but the endpoint kept)
-    if n.endpoint>=0L || n.binding!=0L {
-      if handle>=0L && handle!=n.endpoint { let _=self.issue(mesh_door::direct_iroh_close(handle)) }
-      return true
+  if take_late(n.bind_late,d.id) {
+    match late_bind(n.endpoint,n.binding,handle,self.front.is_some()) {
+      LateTaken => n.binding=d.id
+      LateDropped => return true
+      LateClosed => { let _=self.issue(mesh_door::direct_iroh_close(handle)); return true }
     }
-    n.binding=d.id
   }
   if d.id==n.binding {
     n.binding=0L

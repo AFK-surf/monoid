@@ -20,10 +20,11 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
 - `Plane` (`src/presence.pion`, one OS thread) is the only owner of the endpoint and the only transport between
   stations. Other actors reach it through `PlaneInbox` messages that are `Send`: closures and `Bytes` never cross
   threads (a request's or an answer's bytes travel as a `String`, which keeps every byte). Its shell calls use
-  negative ids; host_sessions' shell pump, the thread that owns the shell's completion queue, hands them here at once,
-  never through the sessions actor, so a sessions actor that stalls never keeps the station off the mesh.
-- `PlaneInbox::stop` closes the endpoint and waits (bounded) for its close while host_sessions' shell pump still
-  forwards the shell's answers: the main package stops the plane before the sessions actor, so peers and devices are told at
+  negative ids (`PLANE_SHELL_LO` to -1), answered in the shell's side lane and handed here at once by
+  `run_shell_side` (`src/shell_side.pion`, a thread of its own), never through the sessions actor, which takes the main
+  queue: a sessions actor that stalls never keeps the station off the mesh.
+- `PlaneInbox::stop` closes the endpoint and waits (bounded) for its close while `run_shell_side` still
+  hands it the shell's answers: the main package stops the plane before the sessions actor, so peers and devices are told at
   once instead of waiting out QUIC's idle timeout.
 - `src/peer_rpc.pion` carries `stillfail/station/2` (station/src/mesh/peer.ts): `PlaneInbox::ask_to`/`ask` dial one
   connection per request and answer through a `Reply` (a queue, a token and a system event that wakes the asker;
@@ -59,7 +60,8 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   made them returns (`front_drain`): the plane registers a call only once `issue` returned its id. Its streams' socket
   is named as Node's (`mesh-<pid>-<n>.sock`) so either engine sweeps one a dead process left; a listen, link or bind
   that fails is said in the log and tried again with a backoff, never left silent; a bind unanswered for 45 s too
-  (`BIND_ANSWER_MS`, its late answer taken only while none other is bound).
+  (`BIND_ANSWER_MS`; a late answer taken only while none other is bound or asked, else let go, and closed only
+  for an endpoint of its own here, never with the front's `close`, which ends its client whole).
 - `src/bind_options.pion` binds the endpoint with Node's options exactly (front.ts `FrontEndpoint.bind`: Node's six
   ALPNs in its order, `dht` only when false, no `relayOnly`, `bindAddr`/`dscp` only when set, a DSCP not 1 to 63 refusing the bind as Node's, config.json's congestion
   controller). The front keeps one endpoint for both engines by those options (front `identity_of`): any other word

@@ -102,8 +102,40 @@ pub enum MemberNote {
   Told(String, String, String, String)
 }
 
-// Members' requests go to `queue`, each followed by the system event `wake` (0: none). Give it room for 64.
-pub fn PlaneInbox::members(self : PlaneInbox, queue : Channel[MemberNote], wake : Int64) -> Bool {
+// What the plane hands the part that serves members, counted: never a send that waits (the plane never waits on that
+// part, whose stall once kept a station off the mesh), a member's request refused busy once `MEMBER_QUEUED_MOST` wait
+// in it untaken. Its end, a stream gone and what the plane keeps told are never refused.
+pub struct MemberQueue {
+  notes : Channel[MemberNote]
+  queued : AtomicInt
+}
+
+pub let MEMBER_QUEUED_MOST : Int = 64
+
+pub fn MemberQueue::new() -> MemberQueue {
+  MemberQueue::{ notes: Channel::new(0), queued: AtomicInt::new(0) }
+}
+
+// The next note handed, if one waits.
+pub fn MemberQueue::try_take(self : MemberQueue) -> Option[MemberNote] {
+  match self.notes.try_recv() {
+    Ok(Some(n)) => { let _ = self.queued.fetch_add(-1); Some(n) }
+    _ => None
+  }
+}
+
+fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
+  let _ = self.queued.fetch_add(1)
+  if self.notes.send(move note) { true } else { let _ = self.queued.fetch_add(-1); false }
+}
+
+// Whether a member's request is to be refused busy: as many wait untaken as it holds.
+fn MemberQueue::full(self : MemberQueue) -> Bool {
+  self.queued.load() >= MEMBER_QUEUED_MOST
+}
+
+// Members' requests go to `queue`, each followed by the system event `wake` (0: none).
+pub fn PlaneInbox::members(self : PlaneInbox, queue : MemberQueue, wake : Int64) -> Bool {
   let message = PlaneMessage::Members(queue,wake)
   self.input.send(move message)
 }
@@ -173,7 +205,7 @@ struct Members {
   // Pending reverse conn.openBi() requests from authorized Phone actors.
   reverse_reqs : Channel[ReverseBiReq]
   reverse_pending : Map[Int64,ReverseBiReq]
-  mut sink : Option[(Channel[MemberNote],Int64)]
+  mut sink : Option[(MemberQueue,Int64)]
   // A person's own lock was kept anew: every door is checked again as the call that kept it is done.
   mut recheck : Bool
   // The people whose own lock could not be kept on disk (member_person.pion `PersonKept`).
@@ -673,12 +705,13 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     return
   }
   let (queue,wake) = match self.members.sink { Some(s) => s; None => { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is starting; try again shortly\"}"); return } }
+  if queue.full() { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
   self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer)})
   let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox,once:None}
   let note = MemberNote::Asked(ask)
-  if queue.send(move note) {
+  if queue.put(note) {
     if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
   } else {
     let _ = self.members.asked.remove(token)

@@ -90,3 +90,60 @@ test("a Pion host's sessions actor that stalls keeps neither the mesh nor the ha
     await twins.stop();
   }
 });
+
+// Handed back to Node while its sessions actor still stands still: the host does not wait on it for the launcher's 30 s
+// and a SIGKILL, but ends once the actor has not begun stopping in 8 s, and Node takes the station up.
+test("a Pion host handed back to Node while its sessions actor stands still is gone within seconds", { skip, timeout: 240_000 }, async () => {
+  const twins = new Twins();
+  twins.front = true;
+  // (longer than the launcher's 30 s for a hand-over: only the host's own watch ends it in time)
+  twins.env = { STILLFAIL_TEST_SESSIONS_STALL_MS: "100000" };
+  let at = "start";
+  try {
+    twins.plane = await controlPlane();
+    twins.client = await addon!.bind({ secretKey: randomBytes(32), alpns: [Buffer.from("client/1")], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+    closers.push(() => void twins.client.close().catch(() => undefined));
+    const s = await twins.station("node", { later: true });
+    twins.stations.push(s);
+    await twins.launch(s);
+    await until("online at the plane", () => readJson(join(s.data, "run", "presence.json"))?.online === true, s.tail, 30_000);
+    const port = s.meshPorts()[0]!;
+
+    at = "Node → Pion";
+    const node = s.takenOver().at(-1)!;
+    const seenMesh = s.meshPorts().length;
+    const from = s.said.length;
+    Twins.layOut(s.app, "pion");
+    s.child.kill("SIGUSR2");
+    const pion = await until(`${at}: the Pion host took over`, () => s.takenOver()[1], s.tail, 60_000, s.exited);
+    await until(`${at}: Node gone`, () => !alive(node), s.tail, 30_000, s.exited);
+    assert.ok(commandOf(pion).includes("stillfail-station-pion"), `${at}: ${commandOf(pion)}`);
+    assert.equal(await until(`${at}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited), port, `${at}: the front's endpoint`);
+    await until(`${at}: the stall said`, () => s.said.slice(from).includes("sessions actor: no round for"), s.tail, 30_000, s.exited);
+
+    at = "Pion → Node, stalled";
+    const back = s.said.length;
+    Twins.layOut(s.app, "node");
+    s.child.kill("SIGUSR2");
+    const handed = await until(`${at}: handed over`, () => /handing over from Node \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
+    await until(`${at}: the Pion host gone`, () => !alive(pion), s.tail, 30_000, s.exited);
+    const gone = Date.now() - handed;
+    await until(`${at}: Node took over`, () => s.takenOver()[2], s.tail, 60_000, s.exited);
+    // (8 s for the actor to begin stopping, after the plane's close of 3 s at most)
+    assert.ok(gone < 15_000, `${at}: the Pion host gone ${gone} ms after it handed over: ${s.tail()}`);
+    const said = s.said.slice(back);
+    assert.match(said, /sessions actor: not begun stopping \d+ s after it was told to, on its round[^;]*; the process ends without it/, `${at}: why it ended: ${s.tail()}`);
+    assert.doesNotMatch(said, /did not exit within/, `${at}: never killed`);
+    await until(`${at}: mesh listening`, () => s.meshPorts()[seenMesh + 1], s.tail, 30_000, s.exited);
+    await twins.connect(s);
+    assert.equal((await s.ask("GET", "/sessions")).status, 200, `${at}: Node answering`);
+
+    at = "stop";
+    s.child.kill("SIGTERM");
+    assert.equal(await s.ended, 0, s.tail());
+  } catch (e) {
+    throw new Error(`[at ${at}] ${(e as Error).message}\n${twins.stations.map((x) => x.said.slice(-4000)).join("\n---\n")}`, { cause: e });
+  } finally {
+    await twins.stop();
+  }
+});

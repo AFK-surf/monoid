@@ -100,17 +100,10 @@ pub enum Request {
   Profiled(ProfileDone)
 }
 
-fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
-  let done : Channel[host_http::Reply] = Channel::new(1)
-  if box.send(Request::Http(command,host_http::Pending::waiting(done))) {
-    wake()
-    match done.recv() { Some(r) => return r; None => () }
-  }
-  host_http::Reply::{status:503, body:"station is stopping"}
-}
-
+// What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
+// full (a sessions actor that stalled) or stopped, the door serving its other clients meanwhile.
 fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done : host_http::Pending) -> Unit {
-  if box.send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
+  if box.try_send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "the station is busy or stopping; try again shortly" }) }
 }
 
 pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "") -> Unit {
@@ -118,7 +111,7 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
     host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
-      if box.send(Request::Http(Command::Mcp(auth,json::stringify(body)),done)) { wake() } else { let _ = done.send(host_http::Reply::{status:503,body:"station is stopping"}) }
+      dispatch_later(box, Command::Mcp(auth,json::stringify(body)), done)
     })
   }))
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
@@ -164,7 +157,7 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("DELETE","/admin-api/sessions/:key",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
-        if box.send(Request::Http(Command::DeleteSession(key), done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
+        dispatch_later(box, Command::DeleteSession(key), done)
       })
     }))
     routes.pattern("PUT","/admin-api/threads/:id/closed-card",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
@@ -302,8 +295,11 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   }
 }
 
-pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> host_http::Reply {
-  call(box, Command::JobUpkeep)
+// The jobs' upkeep asked of the sessions actor, its answer not waited for (an upkeep pass goes on without it): the
+// pool's thread never held by a sessions actor that stalled.
+pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> Unit {
+  let done : Channel[host_http::Reply] = Channel::new(1)
+  if box.try_send(Request::Http(Command::JobUpkeep, host_http::Pending::waiting(done))) { wake() }
 }
 
 pub fn ask_stop_job(box : host_runtime::Mailbox[Request], id : String, done : host_http::Pending) -> Unit {

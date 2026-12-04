@@ -144,7 +144,7 @@ pub enum PlaneMessage {
   WatchRostersLatch(RosterLatch)
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
-  Members(Channel[MemberNote],Int64)
+  Members(MemberQueue,Int64)
   MemberDuplex(DuplexQueue[MemberDuplexOpen])
   DuplexWrite(Int64,String)
   DuplexFinish(Int64)
