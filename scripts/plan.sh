@@ -14,12 +14,26 @@ has_but() {
   if [[ $changed != *$'\n'* ]]; then [[ $changed =~ $1 ]] && ! [[ $changed =~ $2 ]]; else printf '%s\n' "$changed" | grep -E "$1" | grep -qvE "$2"; fi
 }
 
+# Static path patterns read once from scripts/check.sh (plan-covers.ts calls decide() for ~1,000 paths in a loop).
+_plan_check_sh="$(dirname "${BASH_SOURCE[0]}")/check.sh"
+_plan_station_paths=$(sed -n "s/^ *station_paths='\(.*\)'\$/\1/p" "$_plan_check_sh")
+[ -n "$_plan_station_paths" ] || { echo "scripts/plan.sh: no station_paths in scripts/check.sh" >&2; exit 1; }
+_plan_station_paths_but=$(sed -n "s/^ *station_paths_but='\(.*\)'\$/\1/p" "$_plan_check_sh")
+[ -n "$_plan_station_paths_but" ] || { echo "scripts/plan.sh: no station_paths_but in scripts/check.sh" >&2; exit 1; }
+_plan_core_test_paths=$(sed -n "s/^ *core_test_paths='\(.*\)'\$/\1/p" "$_plan_check_sh")
+[ -n "$_plan_core_test_paths" ] || { echo "scripts/plan.sh: no core_test_paths in scripts/check.sh" >&2; exit 1; }
+
 decide() {
   # The agents' rules (AGENTS.md, CLAUDE.md) are built into nothing, and kept true by small changes of their own: one
   # deploys and releases nothing (client/core-ts/AGENTS.md alone put out the web, the admin and three apps' betas, by
   # its directory). scripts/plan-covers.ts holds it.
   # (the right side reads the caller's `changed`: it is expanded before the local one is made)
-  local changed="$(printf '%s\n' "$changed" | grep -vE '(^|/)(AGENTS|CLAUDE)\.md$' || true)"
+  local changed="$changed"
+  if [[ $changed != *$'\n'* ]]; then
+    if [[ $changed =~ (^|/)(AGENTS|CLAUDE)\.md$ ]]; then changed=""; fi
+  else
+    changed="$(printf '%s\n' "$changed" | grep -vE '(^|/)(AGENTS|CLAUDE)\.md$' || true)"
+  fi
   # Part by part.
   static=()
   # A reviewed stable release gets a fresh, pinned web artifact even when only its notes changed.
@@ -85,16 +99,13 @@ decide() {
   # what they read, as check.sh says it (its station_paths, read from there: said once), to the check itself, or to
   # CI's own files (which make every check run whole: pipeline.yml).
   station_tests=false
-  station_paths=$(sed -n "s/^ *station_paths='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
-  [ -n "$station_paths" ] || { echo "scripts/plan.sh: no station_paths in scripts/check.sh" >&2; exit 1; }
-  station_paths_but=$(sed -n "s/^ *station_paths_but='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
-  [ -n "$station_paths_but" ] || { echo "scripts/plan.sh: no station_paths_but in scripts/check.sh" >&2; exit 1; }
+  station_paths=$_plan_station_paths
+  station_paths_but=$_plan_station_paths_but
   if has_but "$station_paths" "$station_paths_but" || has '^scripts/check\.sh$' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then station_tests=true; fi
   # The core's tests (check-core: scripts/check.sh's core-tests, in slices on Linux runners): for a change to what
   # they read, as check.sh says it (its core_test_paths, read from there), to the check itself, or to CI's own files.
   core_tests=false
-  core_test_paths=$(sed -n "s/^ *core_test_paths='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
-  [ -n "$core_test_paths" ] || { echo "scripts/plan.sh: no core_test_paths in scripts/check.sh" >&2; exit 1; }
+  core_test_paths=$_plan_core_test_paths
   if has "$core_test_paths" || has '^scripts/check\.sh$' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then core_tests=true; fi
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
@@ -129,7 +140,7 @@ decide() {
 print() {
   {
     echo "range=$range"
-    echo "parts=${static[*]}"
+    echo "parts=${static[*]-}"
     echo "static=$([ ${#static[@]} -gt 0 ] && echo true || echo false)"
     echo "api=$api"
     echo "relay=$relay"

@@ -114,6 +114,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   }
   let came_back = seen.state == "online" && (match was { Some(w) => w.state != "online"; None => true })
   self.station_links.set(st, seen)
+  self.links_moved()
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationDiag" && topic_text(t, "station") == st })
   self.machine_logins_link_moved(st)
   self.jobs_link_moved(st)

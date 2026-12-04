@@ -5653,6 +5653,9 @@ let recent_most : Int = 30
 // Initial and incremental tile window for lazy horizontal strip mounting.
 let recent_window_step : Int = 8
 
+// Number of leading floating-strip thumbnails decoded ahead while the composer is idle.
+let recent_prewarm_thumb_count : Int = 4
+
 // origin: recent.mbt:21:1:28:28
 let recent_step : Double = 116.0
 
@@ -5664,6 +5667,7 @@ let recent : Recent = Recent::{
   reading_said: signals::signal(0),
   reading_active: signals::signal(false),
   read_once: signals::signal(false),
+  sheet_reads: 0,
   again: false,
   photos: sf::LiveArray::new(),
   chosen: sf::LiveArray::new(),

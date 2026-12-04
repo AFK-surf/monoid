@@ -387,7 +387,7 @@ fn real_size_sweep(win : (String, Double, Double, Int, String)) -> Unit {
   if bindings_lines.length() > 0 {
     mbt_compat::mbt_println(("real_size_bindings_known_wbtest.mbt, written so:\n" + bindings_lines.join("\n")).to_string())
   }
-  { let __mbt_aa_7 = faults; if !(__mbt_aa_7 == []) { panic("assert_eq failed at real_size_test.mbt:410") } }
+  { let __mbt_aa_7 = faults; if !(__mbt_aa_7 == []) { panic("real_size_sweep faults:\n" + __mbt_aa_7.join("\n")) } }
 }
 
 ///|

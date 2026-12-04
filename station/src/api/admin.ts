@@ -290,6 +290,17 @@ export class Admin {
       denied.headers[BUILD_HEADER] = stationBuild();
       return runtimeCompatible(r, denied);
     }
+    // A write with a key is done once, however often it is asked; the key is isolated by viewer, workspace, method, and path.
+    const key = Object.entries(r.headers).find(([k]) => k.toLowerCase() === ONCE_KEY)?.[1];
+    // (not a read that sends what the client holds, or several reads in one: a retry reads again, and an answer as it
+    // comes is never held whole to be kept)
+    const keyed = key !== undefined && key !== "" && key.length <= 200 && r.method !== "GET" && r.method !== "HEAD" && !READS.test(r.path);
+    const messageSend = r.method === "POST" && SEND_PATH.test(r.path);
+    if (keyed && messageSend) {
+      // The mesh can reach this process before the hub has read the predecessor's kept sends.
+      const takenUp = this.tools.agents?.takenUp;
+      if (takenUp !== undefined) await takenUp;
+    }
     // Check workspace ownership BEFORE idempotency replay so another workspace can never replay a handed-over KeptSend.
     const hidden = this.deps.store ? elsewhere(this.deps.store, r.path, r.viewer) : null;
     if (hidden !== null) {
@@ -299,13 +310,8 @@ export class Admin {
       denied.headers[BUILD_HEADER] = stationBuild();
       return runtimeCompatible(r, denied);
     }
-    // A write with a key is done once, however often it is asked; the key is isolated by viewer, workspace, method, and path.
-    const key = Object.entries(r.headers).find(([k]) => k.toLowerCase() === ONCE_KEY)?.[1];
-    // (not a read that sends what the client holds, or several reads in one: a retry reads again, and an answer as it
-    // comes is never held whole to be kept)
-    const keyed = key !== undefined && key !== "" && key.length <= 200 && r.method !== "GET" && r.method !== "HEAD" && !READS.test(r.path);
     const slotKey = `${r.viewer.email}\0${r.viewer.workspace ?? ""}\0${r.method}\0${r.path}\0${key}`;
-    const legacySendKey = r.method === "POST" && SEND_PATH.test(r.path) ? `${r.viewer.email}\0\0POST\0${r.path}\0${key}` : null;
+    const legacySendKey = messageSend ? `${r.viewer.email}\0\0POST\0${r.path}\0${key}` : null;
     const projectRenameBodyHash =
       r.method === "POST" && /^\/projects\/(rename|merge)$/.test(r.path)
         ? createHash("sha256").update(r.body).digest("hex")
@@ -408,12 +414,14 @@ export class Admin {
     const agents = typeof this.deps.agents === "function" ? this.deps.agents() : this.deps.agents;
     const store = this.deps.store ?? agents?.hub.store;
     if (store === undefined || agents === undefined) return refused(503, "station starting");
+    const keyed = key !== null && key !== "" && key.length <= 200;
+    if (keyed) await agents.takenUp;
     if (viewer.workspace !== null && agents.hub.quietIn(viewer.workspace)) return refused(503, tr(lang, "station.retire.moving"));
     // (a chat handed to another station: answered where it went, as POST /threads/:id/messages answers it, never written here)
     const thread = SEND_PATH.exec(path)?.[1];
     const moved = thread === undefined || !/^\d+$/.test(decodeURIComponent(thread)) ? null : movedAnswer(store, Number(decodeURIComponent(thread)), lang);
     if (moved !== null) return { refused: moved as Kept };
-    if (key === null || key === "" || key.length > 200) return { ts: agents.hub.nextTs(), settle: () => {} };
+    if (!keyed) return { ts: agents.hub.nextTs(), settle: () => {} };
     const legacySendKey = `${viewer.email}\0\0POST\0${path}\0${key}`;
     const slotKey = this.slots.has(legacySendKey) ? legacySendKey : `${viewer.email}\0${viewer.workspace ?? ""}\0POST\0${path}\0${key}`;
     const now = (this.deps.clock ?? liveClock).currentTimeMillisUnsafe();

@@ -244,6 +244,8 @@ class SharedHubLink {
   readonly #subsByStation = new Map<string, Set<VirtualSub>>();
   /// Active subscriptions with non-empty focus (`open`, `host`, or `job`) for O(1) focus computation.
   readonly #focusedSubs = new Set<VirtualSub>();
+  /// The station given the one Hub focus (`workspace\0station`), kept while a focused stream of it stays open.
+  #focusStation: string | null = null;
   #lastFocusKey = "";
 
   /// Counters for diagnostics and tests.
@@ -526,7 +528,12 @@ class SharedHubLink {
       let bucket = self.#subsByStation.get(stKey);
       if (bucket === undefined) self.#subsByStation.set(stKey, (bucket = new Set()));
       bucket.add(sub);
-      if (hasFocus) self.#focusedSubs.add(sub);
+      if (hasFocus) {
+        // A station without a focused stream is what the viewer turned to; another stream of one that has one (its
+        // stream reopened, a second view of it) moves no focus.
+        if (![...self.#focusedSubs].some((s) => s.workspace === workspace && s.station === station)) self.#focusStation = stKey;
+        self.#focusedSubs.add(sub);
+      }
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           self.#subs.delete(sub.id);
@@ -588,22 +595,24 @@ class SharedHubLink {
 
   #syncFocus(): void {
     if (!this.connected()) return;
-    // Pick the active focused station (the most recently added subscription requesting open/host/job live streams).
+    // The Hub takes one focused station per client: the one turned to last, kept while a focused stream of it is open,
+    // else the station of the newest focused stream. Giving it to whichever stream opened last moved it between
+    // stations several times a second, as every station card asks for host samples and streams reopen.
+    const keyOf = (sub: VirtualSub) => `${sub.workspace}\0${sub.station}`;
+    let last: VirtualSub | null = null;
+    let kept = false;
+    for (const sub of this.#focusedSubs) {
+      last = sub;
+      if (keyOf(sub) === this.#focusStation) kept = true;
+    }
+    if (!kept) this.#focusStation = last === null ? null : keyOf(last);
     let chosen: { workspace: string; station: string; open: Set<string>; host: boolean; job: Set<string> } | null = null;
     for (const sub of this.#focusedSubs) {
-      if (chosen === null || chosen.workspace !== sub.workspace || chosen.station !== sub.station) {
-        chosen = {
-          workspace: sub.workspace,
-          station: sub.station,
-          open: new Set(sub.focus.open),
-          host: sub.focus.host,
-          job: new Set(sub.focus.job),
-        };
-      } else {
-        for (const k of sub.focus.open) chosen.open.add(k);
-        for (const j of sub.focus.job) chosen.job.add(j);
-        if (sub.focus.host) chosen.host = true;
-      }
+      if (keyOf(sub) !== this.#focusStation) continue;
+      if (chosen === null) chosen = { workspace: sub.workspace, station: sub.station, open: new Set(), host: false, job: new Set() };
+      for (const k of sub.focus.open) chosen.open.add(k);
+      for (const j of sub.focus.job) chosen.job.add(j);
+      if (sub.focus.host) chosen.host = true;
     }
     const ws = chosen?.workspace ?? (this.#workspaces[0] ?? "");
     if (ws === "") return;
@@ -761,6 +770,7 @@ class SharedHubLink {
     this.#subs.clear();
     this.#subsByStation.clear();
     this.#focusedSubs.clear();
+    this.#focusStation = null;
   }
 }
 
