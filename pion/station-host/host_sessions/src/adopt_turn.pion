@@ -40,6 +40,14 @@ fn ran_on(db : sql_db::Db, key : String, id : String, profile : String) -> Strin
   }
 }
 
+// `row` with `profile` the one its process runs on.
+fn row_on(row : Map[String, base_codec::Json], profile : String) -> Map[String, base_codec::Json] {
+  let on : Map[String, base_codec::Json] = Map::new()
+  for k in row.keys() { on.set(k, row[k]) }
+  on.set("profile", base_codec::json_str(profile))
+  on
+}
+
 // The login a Claude runner of `profile` runs on, as this station's profiles say it (launch.pion's `plan`): its home and
 // its setup token, if any, for a token renewal the turn asks for. Nothing of it is read from the process or the handover.
 fn login_of(w : World, data : String, profile : String) -> (String, Option[String]) {
@@ -110,15 +118,20 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   }
   let kind = match warm_kind_of_id(id) { Some(k) => k; None => return Err("its runtime is not followed here") }
   let profile = ran_on(db, key, text_column(row, "runtime_session_id"), text_column(row, "profile"))
-  // (Claude Code's login as the profile says it now; another runtime's whole launch, as a turn now would have it)
+  // (Claude Code's login as the profile says it now; another runtime's whole launch, as a turn now would have it on the
+  // profile its process was started on, which the session may have been moved off since: hub.ts `adoptOne`'s `ranOn`)
   let (home, token, planned) = match kind {
     station_drivers::RuntimeKind::Claude => { let (h, t) = login_of(w, owner.data, profile); (h, t, None) }
-    _ => { let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, row, None)?; (h, None, Some(spec)) }
+    _ => {
+      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, row_on(row, profile), None)?
+      (h, None, Some(spec))
+    }
   }
+  let said = match owner.left.get(id) { Some(l) => l.agent; None => "" }
   if !still_open(w, kind, home, text_column(row, "runtime_session_id")) { return Err("its conversation is gone from its runtime's store") }
   let (socket, pid) = match read_left_runner(runners, id, true)? { Some(found) => found; None => return Err("its runner is gone") }
   let slot_box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
-  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), idle_at: -1L }
+  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L }
   let link = match runner_link(w, socket, pid, slot.stop) {
     Ok(l) => l
     Err(why) => { slot.box.release(w); return Err(why) }
@@ -132,7 +145,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
     _ => 0L
   }
-  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: text_column(row, "model"), effort: text_column(row, "effort"), instructions: "", resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn }
+  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn }
   let _ = owner.left.remove(id)
   owner.warm.set(key, slot)
   owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: host_runtime::CancelToken::new(), turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "" })
@@ -140,21 +153,22 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let leave = slot.leave
   let box = slot.box
   let joined = slot.joined
+  let told = slot.told
   spawn(s, fn() -> Unit {
     let link = move link
     let planned = move planned
-    let env = match left_agent_env(w, runners, id) { Some((_, e)) => e; None => [] }
+    let env = match left_agent_env(runners, id) { Some((_, e)) => e; None => [] }
     let followed = WarmTurn::{ input: input, prompt: "" }
     // (what a Claude process holds is not known: the profile's token now may be one rotated since it started)
     let agent = match planned {
-      Some(spec) => warm_agent(w, spec, link, followed, stop, leave, true, env, true)
+      Some(spec) => warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true)
       None => Ok(claude_agent(w, link_io(w, link), token, false))
     }
     let result = match agent { Ok(a) => (a.turn)(followed); Err(why) => Err(why) }
     input.inbox.stop()
     // (done, or the station stopping: the runner let go for whoever takes it up next; else ended with its turn)
-    let kept = result.is_ok() || host_runtime::cancelled(leave)
-    match agent { Ok(a) => (a.close)(kept); Err(_) => () }
+    let kept = (result.is_ok() || host_runtime::cancelled(leave)) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
+    match agent { Ok(a) => { let snap = (a.close)(kept); if kept { let _ = told.send(snap) } }; Err(_) => () }
     let exited = if kept { link.leave(w); false } else { link.close(w) }
     host_runtime::cancel(stop)
     box.stop()
@@ -189,7 +203,8 @@ fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
-      owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L + owner.warm_grace)
+      let said = match r.told.try_recv() { Ok(Some(t)) => t; _ => "" }
+      owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L + owner.warm_grace, agent=said)
     }
     _ => ()
   }

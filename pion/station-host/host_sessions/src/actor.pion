@@ -39,7 +39,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let group_router = GroupShellRouter::new()
   let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new()}
   match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
-  take_up_left(w,db,owner,grace)
+  take_up_left(w,db,owner,grace,handed.agents)
   // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
   link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
   let counter = UsageCounter::new()
@@ -611,8 +611,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     // (what is under way settled while the store and the sessions' transport still take it, then named for the next
     // process: the runners left running and the turns under way on them)
-    let left_turns = settle_for_handover(w,engine,db,owner,box)
-    hand_over(w,data,db,owner,left_turns)
+    let (left_turns, told) = settle_for_handover(w,engine,db,owner,box)
+    hand_over(w,data,db,owner,left_turns,told)
     profile_logins.close()
     remoting.close()
     match runs { Some(r) => r.stop(); None => () }

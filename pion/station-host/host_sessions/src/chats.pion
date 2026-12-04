@@ -137,6 +137,7 @@ fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, own
     owner.archived.push(archived)
     match owner.warm.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     match owner.active.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
+    end_left_of(owner,archived)
     for j in jobs.list(Some(archived)) {
       if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
         match jobs.stop(j.id,clock_now_ms(w),true) {

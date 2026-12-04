@@ -1163,6 +1163,12 @@ rl.on("line", async (line) => {
     sidSeq++;
     const sid = "agy-sid-" + sidSeq;
     log("session_new sid=" + sid + " cwd=" + (msg.params?.cwd || "") + " hasMcp=" + Boolean(mcpUrl && mcpToken));
+    // (its conversation kept in its CLI's store, as the real CLI keeps it: a station taking the process up looks there)
+    if (process.env.ANTIGRAVITY_GEMINI_DIR) {
+      const store = process.env.ANTIGRAVITY_GEMINI_DIR + "/antigravity-cli/conversations";
+      fs.mkdirSync(store, { recursive: true });
+      fs.writeFileSync(store + "/" + sid + ".db", "");
+    }
     if (fs.existsSync(${JSON.stringify(agyEmptyCatalogFlag)})) {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid } }) + "\\n");
       return;

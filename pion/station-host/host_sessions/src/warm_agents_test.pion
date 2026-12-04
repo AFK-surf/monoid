@@ -1,3 +1,6 @@
+import "base_codec"
+import "station_jobs"
+import "station_sys"
 import "host_http"
 import "host_runtime"
 import "station_drivers"
@@ -69,4 +72,67 @@ test "a DeepSeek Harness process with its session open is prompted at once; one 
   let followed = ScriptedIo::new(["{\"ev\":\"event\",\"type\":\"tool/call\",\"data\":{}}", end], fn(_ : String) -> Option[String] { None })
   let again = dsh_exchange(DshProcess::new(followed.io(), true), spec, "", host_runtime::CancelToken::new(), warm_input(""))
   debug_assert(again.is_ok() && followed.given.length() == 0, "followed to its end, nothing written")
+}
+
+test "a DeepSeek Harness process still opening its session is no one's to follow: open only once its first prompt is written" {
+  let opened = "{\"id\":\"open\",\"session\":\"s-1\"}"
+  // (its open answered: the prompt written, open from then on)
+  let answered = ScriptedIo::new([opened], fn(_ : String) -> Option[String] { None })
+  let p = DshProcess::new(answered.io(), false)
+  let _ = dsh_exchange(p, warm_spec(station_drivers::RuntimeKind::Dsh), user_line("hi"), host_runtime::CancelToken::new(), warm_input(""))
+  debug_assert(p.opened && !p.opening && answered.given.length() == 2 && answered.given[1].contains("\"op\":\"prompt\""), "open, then prompted: " + answered.given.join(""))
+  // (the station stops before it answers: neither open nor prompted, so never left running for the next process)
+  let unanswered = ScriptedIo::new([], fn(_ : String) -> Option[String] { None })
+  let q = DshProcess::new(unanswered.io(), false)
+  let _ = dsh_exchange(q, warm_spec(station_drivers::RuntimeKind::Dsh), user_line("hi"), host_runtime::CancelToken::new(), warm_input(""))
+  debug_assert(!q.opened && q.opening, "still opening")
+}
+
+test "an Antigravity CLI process taken up goes on as its snapshot says: its session, the request its turn answers, its models, set anew where another is asked" {
+  let spec = warm_spec(station_drivers::RuntimeKind::Agy)
+  let input = RunnerInput::{ ..warm_input("conv-store"), model: "gemini-4-neon", effort: "high" }
+  let p = AcpProcess::new(ScriptedIo::new([], fn(_ : String) -> Option[String] { None }).io(), spec, input, AgyState::unwatched())
+  let snap = "{\"runtime\":\"agy\",\"id\":\"conv-1\",\"owner\":\"steer:2\",\"tools\":\"http://127.0.0.1:1/mcp\",\"availableModels\":[\"gemini-4-neon-medium\",\"gemini-4-neon-high\"],\"currentModelId\":\"gemini-4-neon-medium\",\"defaultModelId\":\"gemini-4-neon-medium\"}"
+  p.take(match base_codec::json_parse(snap) { Ok(j) => j; Err(e) => panic(e) }, "conv-store", "http://127.0.0.1:2/mcp", true)
+  debug_assert(p.session == "conv-1" && p.owner == "steer:2" && p.tools == "http://127.0.0.1:1/mcp", "as said")
+  // (the level asked since is set in the running process before its prompt)
+  match acp_retune(AcpRun::of(spec, input), p) {
+    Some(ask) => debug_assert(ask.method == "session/set_model" && field(ask.params, "modelId") == "gemini-4-neon-high" && ask.optional, "set: " + base_codec::json_stringify(ask.params))
+    None => panic("no model set")
+  }
+  p.answered(acp_set_model("conv-1", "gemini-4-neon-high"))
+  debug_assert(acp_retune(AcpRun::of(spec, input), p).is_none(), "the one it runs now")
+  // (handed on again in Node's shape, its turn under way by the request that owns it)
+  let again = match base_codec::json_parse(p.snapshot("agy-x")) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(again, "owner") == "steer:2" && field(again, "currentModelId") == "gemini-4-neon-high" && prop(prop(again, "turn"), "busy") is Bool(true) && field(again, "runner") == "agy-x", "snapshot: " + base_codec::json_stringify(again))
+  // (none said, a crash's: the store's session, its tools unchanged only where it reaches this station's peers)
+  let q = AcpProcess::new(ScriptedIo::new([], fn(_ : String) -> Option[String] { None }).io(), spec, input, AgyState::unwatched())
+  q.take(base_codec::json_null(), "conv-store", "http://127.0.0.1:2/mcp", false)
+  debug_assert(q.session == "conv-store" && q.owner == "" && q.tools != "http://127.0.0.1:2/mcp" && q.models is Null, "as the store says")
+}
+
+test "who a runner runs as is kept beside it as a digest and checked on any system; one of another runner is not taken for it" {
+  let runners = scratch("who")
+  debug_assert(station_sys::mkdir_p(runners), "runners")
+  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Dsh, "chat:a")
+  // (an agent no system shows: only the digest can say who it runs as)
+  debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", "{\"runner\":4242,\"pid\":2147483646}".to_bytes(), 384, false), "runner file")
+  let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Dsh), env: [("DSH_HOME", "/h/a"), ("STILLFAIL_MCP_TOKEN", "t-1")] }
+  write_who(runners, id, 4242, spec)
+  debug_assert(runs_as(runners, id, spec), "the same")
+  debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, env: [("DSH_HOME", "/h/b"), ("STILLFAIL_MCP_TOKEN", "t-1")] }), "another account")
+  debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, cwd: "/elsewhere" }), "another directory")
+  let who = match station_sys::read_file_strict(runners + "/" + id + ".who") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(!who.contains("/h/a") && !who.contains("t-1"), "no value kept: " + who)
+  write_who(runners, id, 4343, spec)
+  debug_assert(!runs_as(runners, id, spec), "a digest of another runner is not this one's")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(runners)
+}
+
+test "a turn under way is followed on the profile its process was started on" {
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("profile", base_codec::json_str("pnext"))
+  row.set("key", base_codec::json_str("chat:a"))
+  let on = row_on(row, "pa")
+  debug_assert(field(base_codec::json_obj([("p", on["profile"])]), "p") == "pa" && on["key"] is Str("chat:a") && row["profile"] is Str("pnext"), "its own, the row as it was")
 }

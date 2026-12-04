@@ -33,31 +33,38 @@ fn warm_runner_id(runtime : String, key : String) -> Option[String] {
   }
 }
 
-// What a session's turns go on, on a warm process (each runtime's driver over its runner): a turn run to its end, and
-// the process let go (`left`: left running for the next station, nothing of it ended or taken apart).
+// What a session's turns go on, on a warm process (each runtime's driver over its runner): a turn run to its end,
+// whether the process may be left to the next station (not while a turn is opening it: its prompt not written, no next
+// process could follow that turn), and the process let go (`left`: left running for the next station, nothing of it
+// ended; what is said of it then, Node's agent snapshot, "" for none).
 struct WarmAgent {
   turn : (WarmTurn) -> Result[Unit,String]
-  close : (Bool) -> Unit
+  leavable : () -> Bool
+  close : (Bool) -> String
 }
 
-// The agent on runner `link` for the turns of `first`'s session, as `spec` launched it. `taken`: one the process before
-// left running, its session open on it (`first.input.resume`) and its output read on from what was acknowledged;
-// `env` what it was started with. `known`: whether the Claude token it holds is the one `spec` names.
-fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, env : Array[String], known : Bool) -> Result[WarmAgent,String] {
+// The agent on runner `runner`'s `link` for the turns of `first`'s session, as `spec` launched it. `taken`: one the
+// process before left running, its session open on it and its output read on from what was acknowledged, as its
+// snapshot `snap` (Node's, "" for none) and its environment `env` say it. `known`: whether the Claude token it holds is
+// the one `spec` names.
+fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : String, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, snap : String, env : Array[String], known : Bool) -> Result[WarmAgent,String] {
   let io = link_io(w,link)
   match spec.runtime {
     Agy => {
       let input = first.input
+      let said = match base_codec::json_parse(snap) { Ok(j) => j; Err(_) => base_codec::json_null() }
       let state = if taken {
-        // (the background state its own launch named, in its environment, followed again; none where it names none here)
-        let dir = env_value(env,"STILLFAIL_AGY_STATE_DIR")
+        // (the background state its own launch named, as its snapshot or environment says it, followed again)
+        let named = field(said,"stateDir")
+        let dir = if named != "" { named } else { env_value(env,"STILLFAIL_AGY_STATE_DIR") }
         agy_state_in(if dir == "" { None } else { Some(dir) },input.data,input.key).unwrap_or(AgyState::unwatched())
       } else { agy_state(spec,input.data,input.key)? }
       let p = AcpProcess::new(io,spec,input,state)
-      if taken && input.resume != "" {
-        p.session = input.resume
-        state.tracker.session_id = input.resume
-        if AcpRun::of(spec,input).keeps { p.kept.named(input.resume,spec.cwd,false) }
+      if taken {
+        let peers = "STILLFAIL_PEER_HTTP"
+        p.take(said,input.resume,input.mcp_url,env_value(env,peers) == station_drivers::env_get(spec.env,peers).unwrap_or(""))
+        state.tracker.session_id = p.session
+        if p.session != "" && AcpRun::of(spec,input).keeps { p.kept.named(p.session,spec.cwd,false) }
       }
       Ok(WarmAgent::{
         turn: fn(t : WarmTurn) -> Result[Unit,String] {
@@ -66,66 +73,32 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, link : Runner
           match result { Err(e) if !host_runtime::cancelled(leave) => p.kept.cut_short(host_runtime::cancelled(stop),e); _ => () }
           result
         },
-        close: fn(left : Bool) -> Unit { if left { state.unwatch(w) } else { state.close(w) } },
+        leavable: fn() -> Bool { p.session != "" && !p.opening },
+        close: fn(left : Bool) -> String { if left { state.unwatch(w); p.snapshot(runner) } else { state.close(w); "" } },
       })
     }
     Dsh => {
       let p = DshProcess::new(io,taken)
       Ok(WarmAgent::{
         turn: fn(t : WarmTurn) -> Result[Unit,String] { dsh_exchange(p,spec,t.prompt,stop,t.input) },
-        close: fn(_ : Bool) -> Unit { () },
+        leavable: fn() -> Bool { p.opened && !p.opening },
+        close: fn(_ : Bool) -> String { "" },
       })
     }
     _ => Ok(claude_agent(w,io,station_drivers::env_get(spec.env,"CLAUDE_CODE_OAUTH_TOKEN"),known))
   }
 }
 
-// Claude Code on `io`, holding `token` (`known`: as far as this station knows: runner.pion `ActiveCredential`).
+// Claude Code on `io`, holding `token` (`known`: as far as this station knows: runner.pion `ActiveCredential`); its
+// prompt is written as its turn starts, so it may be left at any time.
 fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool) -> WarmAgent {
   let credential = ActiveCredential::{token:token,known:known}
   let parts = pieces::Pieces::new()
   WarmAgent::{
     turn: fn(t : WarmTurn) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,io.write,io.read,parts,io.consumed) },
-    close: fn(_ : Bool) -> Unit { () },
+    leavable: fn() -> Bool { true },
+    close: fn(_ : Bool) -> String { "" },
   }
-}
-
-// The environment of the agent runner `id` (the process before's) keeps running, `NAME=value` each; none where its
-// record or the process cannot be read.
-fn left_agent_env(w : World, runners : String, id : String) -> Option[(Int,Array[String])] {
-  let info = match disk_json(w,runners + "/" + id + ".json") { Ok(j) => j; Err(_) => return None }
-  let pid = match prop(info,"pid") { Num(n,_) if n.to_int() > 1 => n.to_int(); _ => return None }
-  match station_sys::read_file_strict("/proc/" + pid.to_string() + "/environ") {
-    Ok(b) => Some((pid, b.to_string().split("\u{0}")))
-    Err(_) => None
-  }
-}
-
-fn env_value(env : Array[String], name : String) -> String {
-  for e in env { if e.starts_with(name + "=") { return e.slice(name.length()+1,e.length()) } }
-  ""
-}
-
-// What says which account and session an agent of `kind` runs as, in its environment.
-fn identity_vars(kind : station_drivers::RuntimeKind) -> Array[String] {
-  match kind {
-    Agy => ["ANTIGRAVITY_GEMINI_DIR","GEMINI_API_KEY","GOOGLE_API_KEY","STILLFAIL_MCP_TOKEN"]
-    Dsh => ["DSH_HOME","DEEPSEEK_API_KEY","STILLFAIL_DSH_KEY","STILLFAIL_MCP_TOKEN"]
-    _ => ["CLAUDE_CONFIG_DIR","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","STILLFAIL_MCP_TOKEN"]
-  }
-}
-
-// Whether the agent a runner left by the process before keeps runs as this session's would now: in its directory,
-// on the same account (its profile's home, its token or key, its endpoint), for the same session's tools. One that
-// cannot be told is not taken up.
-fn runs_as(w : World, runners : String, id : String, spec : station_drivers::DriverLaunchSpec) -> Bool {
-  let (pid, env) = match left_agent_env(w,runners,id) { Some(found) => found; None => return false }
-  let cwd = match station_sys::readlink("/proc/" + pid.to_string() + "/cwd") { Some(c) => c; None => return false }
-  if cwd != spec.cwd && station_sys::realpath(spec.cwd) != Some(cwd) { return false }
-  for k in identity_vars(spec.runtime) {
-    if env_value(env,k) != station_drivers::env_get(spec.env,k).unwrap_or("") { return false }
-  }
-  true
 }
 
 // Whether the process of a session left running still has the session it would be prompted on: an Antigravity CLI's
