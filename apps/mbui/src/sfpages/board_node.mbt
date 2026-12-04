@@ -1098,15 +1098,15 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
 }
 
 ///|
-/// 2×2 grouping choice grid when project grouping is available (matches `cvp_scope_grid_node` in `chats_view_panel`).
+/// 2×2 grouping choice grid when project grouping is available (shares `radio_chip_grid_node` with `chats_view_panel`).
 fn board_group_grid_node(parent : @view.View, own : BoardOwn) -> Unit {
-  let pairs : Array[Array[(String, String)]] = [
-    [("state", "by-state"), ("station", "by-station")],
-    [("person", "by-person"), ("project", "by-project")],
-  ]
-  @sf.radio_chip_group(
+  radio_chip_grid_node(
     parent,
     fn() { board_words("group-by") },
+    [
+      [("state", fn() { board_words("by-state") }), ("station", fn() { board_words("by-station") })],
+      [("person", fn() { board_words("by-person") }), ("project", fn() { board_words("by-project") })],
+    ],
     fn() {
       match (own.group)() {
         "station" | "person" | "project" as k => k
@@ -1118,54 +1118,7 @@ fn board_group_grid_node(parent : @view.View, own : BoardOwn) -> Unit {
       (own.to_start)()
       @sfbase.set_board_group(own.src, @signals.untracked(own.ws), key)
     },
-    fn(grid, rg) {
-      grid.row(Is(false)).gap(Is(6.0)).width_share(Is(1.0)) |> ignore
-      for pair in pairs {
-        grid.box(fn(row) {
-          row.row(Is(true)).gap(Is(6.0)).width_share(Is(1.0)) |> ignore
-          for entry in pair {
-            let key = entry.0
-            let word_key = entry.1
-            rg.item(row, fn() { key }, fn() { board_words(word_key) }, fn(chip, item) {
-              chip
-              .row(Is(true))
-              .grow(Is(1.0))
-              .basis(Is(Some(0.0)))
-              .min_width(Is(Some(0.0)))
-              .min_height(By(fn() { Some(@sf.theme().items.least) }))
-              .padding(Is((10.0, 6.0, 10.0, 6.0)))
-              .lines_up(Is(Some(Middle)))
-              .ground(By(fn() {
-                let t = @sf.theme()
-                if item.chosen() {
-                  @sf.alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
-                } else {
-                  @ui.tree_theme().color(Tint)
-                }
-              }))
-              .focus_ring_theme()
-              |> ignore
-              @sf.concentric_radius_node(chip, fn() { @sf.row_corner })
-              @sf.hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))
-              @sf.words_node(chip, fn() { board_words(word_key) }, fn() {
-                if item.chosen() { cvp_scope_words_on } else { cvp_scope_words }
-              })
-              .grow(Is(1.0))
-              .shrink(Is(1.0))
-              .basis(Is(Some(0.0)))
-              .min_width(Is(Some(0.0)))
-              .cuts(Is(true))
-              .allow_ellipsis(Is(true))
-              |> ignore
-            })
-            |> ignore
-          }
-        })
-        |> ignore
-      }
-    },
   )
-  |> ignore
 }
 
 ///|

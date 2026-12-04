@@ -1032,10 +1032,9 @@ fn board_display(own : BoardOwn, btn : view::View) -> Unit {
 }
 
 ///|
-/// 2×2 grouping choice grid when project grouping is available (matches `cvp_scope_grid_node` in `chats_view_panel`).
+/// 2×2 grouping choice grid when project grouping is available (shares `radio_chip_grid_node` with `chats_view_panel`).
 fn board_group_grid_node(parent : view::View, own : BoardOwn) -> Unit {
-  let pairs : Array[Array[(String, String)]] = [[("state", "by-state"), ("station", "by-station")], [("person", "by-person"), ("project", "by-project")]]
-  sf::radio_chip_group(parent, fn() { board_words("group-by") }, fn() {
+  radio_chip_grid_node(parent, fn() { board_words("group-by") }, [[("state", fn() { board_words("by-state") }), ("station", fn() { board_words("by-station") })], [("person", fn() { board_words("by-person") }), ("project", fn() { board_words("by-project") })]], fn() {
     match (own.group)() {
       k if (match k { "station" | "person" | "project" => true, _ => false }) => k
       _ => "state"
@@ -1044,53 +1043,7 @@ fn board_group_grid_node(parent : view::View, own : BoardOwn) -> Unit {
     sfbase::board_pick.set(Option::None)
     (own.to_start)()
     sfbase::set_board_group(own.src, signals::untracked(own.ws), key)
-  }, fn(grid, rg) {
-    grid.row(.Is(false), loc="src/sfpages/board_node.mbt:1122:7-1122:26@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:1122:7-1122:39@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1122:7-1122:60@stillfail") |> ignore
-    for pair in pairs {
-      grid.box(fn(row) {
-        row.row(.Is(true), loc="src/sfpages/board_node.mbt:1125:11-1125:28@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:1125:11-1125:41@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1125:11-1125:62@stillfail") |> ignore
-        for entry in pair {
-          let key = entry.0
-          let word_key = entry.1
-          rg.item(row, fn() { key }, fn() { board_words(word_key) }, fn(chip, item) {
-            chip
-            .row(view::Live::Is(true), loc="src/sfpages/board_node.mbt:1130:15-1131:29@stillfail")
-            .grow(view::Live::Is(1.0), loc="src/sfpages/board_node.mbt:1130:15-1132:29@stillfail")
-            .basis(view::Live::Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1130:15-1133:36@stillfail")
-            .min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1130:15-1134:40@stillfail")
-            .min_height(view::Live::By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/board_node.mbt:1130:15-1135:70@stillfail")
-            .padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)), loc="src/sfpages/board_node.mbt:1130:15-1136:51@stillfail")
-            .lines_up(view::Live::Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:1130:15-1137:42@stillfail")
-            .ground(view::Live::By(fn() {
-              let t = sf::theme()
-              if item.chosen() {
-                sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
-              } else {
-                ui::tree_theme().color(.Tint)
-              }
-            }), loc="src/sfpages/board_node.mbt:1130:15-1145:18@stillfail")
-            .focus_ring_theme(loc="src/sfpages/board_node.mbt:1130:15-1146:34@stillfail")
-            |> ignore
-            sf::concentric_radius_node(chip, fn() { sf::row_corner }, loc="src/sfpages/board_node.mbt:1148:15-1148:72@stillfail")
-            sf::hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))
-            sf::words_node(chip, fn() { board_words(word_key) }, fn() {
-              if item.chosen() { cvp_scope_words_on } else { cvp_scope_words }
-            }, loc="src/sfpages/board_node.mbt:1150:15-1152:17@stillfail")
-            .grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1150:15-1153:29@stillfail")
-            .shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:1150:15-1154:31@stillfail")
-            .basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1150:15-1155:36@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1150:15-1156:40@stillfail")
-            .cuts(.Is(true), loc="src/sfpages/board_node.mbt:1150:15-1157:30@stillfail")
-            .allow_ellipsis(.Is(true), loc="src/sfpages/board_node.mbt:1150:15-1158:40@stillfail")
-            |> ignore
-          }, loc="src/sfpages/board_node.mbt:1129:13-1160:15@stillfail")
-          |> ignore
-        }
-      }, loc="src/sfpages/board_node.mbt:1124:9-1163:11@stillfail")
-      |> ignore
-    }
-  }, loc="src/sfpages/board_node.mbt:1107:3-1167:4@stillfail")
-  |> ignore
+  })
 }
 
 ///|
@@ -1115,23 +1068,23 @@ fn board_narrow(p : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
   let away = search_away_node(p)
   p
   // (gone by half way, what the search finds coming in after: never the cards' words and its seen one over another)
-  .alpha(.By(fn() { sf::dmax(0.0, 1.0 - 2.0 * away()) }), loc="src/sfpages/board_node.mbt:1199:3-1201:53@stillfail")
-  .offset(.By(fn() { (0.0, -search_list_rise * away()) }), loc="src/sfpages/board_node.mbt:1199:3-1202:58@stillfail")
+  .alpha(.By(fn() { sf::dmax(0.0, 1.0 - 2.0 * away()) }), loc="src/sfpages/board_node.mbt:1152:3-1154:53@stillfail")
+  .offset(.By(fn() { (0.0, -search_list_rise * away()) }), loc="src/sfpages/board_node.mbt:1152:3-1155:58@stillfail")
   |> ignore
-  p.box(fn(track) { board_track(track, src, tips, own, top, foot) }, loc="src/sfpages/board_node.mbt:1204:3-1204:69@stillfail") |> ignore
+  p.box(fn(track) { board_track(track, src, tips, own, top, foot) }, loc="src/sfpages/board_node.mbt:1157:3-1157:69@stillfail") |> ignore
   // its floating liquid glass filter capsules directly over the transparent scroll area under Home's scroll-edge
   p.box(fn(strip) {
-    strip.over(.Is(true), loc="src/sfpages/board_node.mbt:1207:5-1207:25@stillfail").lies_along(.Is(.Start), loc="src/sfpages/board_node.mbt:1207:5-1207:47@stillfail") |> ignore
+    strip.over(.Is(true), loc="src/sfpages/board_node.mbt:1160:5-1160:25@stillfail").lies_along(.Is(.Start), loc="src/sfpages/board_node.mbt:1160:5-1160:47@stillfail") |> ignore
     strip.box(fn(g) {
       // (the window's width, what scrolls in it sideways)
       g
-      .width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1210:7-1211:28@stillfail")
-      .margin(.By(fn() { (0.0, top() - board_chips_h(g), 0.0, 0.0) }), loc="src/sfpages/board_node.mbt:1210:7-1212:70@stillfail")
+      .width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1163:7-1164:28@stillfail")
+      .margin(.By(fn() { (0.0, top() - board_chips_h(g), 0.0, 0.0) }), loc="src/sfpages/board_node.mbt:1163:7-1165:70@stillfail")
       |> ignore
       board_chips_node(g, src, own.ws)
-    }, loc="src/sfpages/board_node.mbt:1208:5-1215:7@stillfail")
+    }, loc="src/sfpages/board_node.mbt:1161:5-1168:7@stillfail")
     |> ignore
-  }, loc="src/sfpages/board_node.mbt:1206:3-1217:5@stillfail")
+  }, loc="src/sfpages/board_node.mbt:1159:3-1170:5@stillfail")
   |> ignore
 }
 
@@ -1160,18 +1113,18 @@ fn board_track(track : view::View, src : sfbase::Source, tips : sf::TipLayer, ow
     let hi = if from.ceil().to_int() > k { from.ceil().to_int() } else { k }
     span.set((if lo < 0 { 0 } else { lo }, if hi >= n { n - 1 } else { hi }))
     let (_, _, w, _) = track.laid_window_now()
-    at.go(track, k.to_double(), sf::theme().chat_list.slide.per_unit(w), loc="src/sfpages/board_node.mbt:1253:5-1253:73@stillfail")
+    at.go(track, k.to_double(), sf::theme().chat_list.slide.per_unit(w), loc="src/sfpages/board_node.mbt:1206:5-1206:73@stillfail")
     (due.v)()
-    due.v = track.at_moment(at.end(), fn() { span.set((k, k)) }, loc="src/sfpages/board_node.mbt:1255:15-1255:67@stillfail")
+    due.v = track.at_moment(at.end(), fn() { span.set((k, k)) }, loc="src/sfpages/board_node.mbt:1208:15-1208:67@stillfail")
   }
   track.reacts(fn() { index_of(sfbase::board_lane.get()) }, slide_to, at_start=false)
   // (in the hand: where it was as the finger took it, and where the finger was then)
   let from = mbt_compat::ref_new(0.0)
   let from_x = mbt_compat::ref_new(0.0)
   track
-  .grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1261:3-1262:17@stillfail")
-  .min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1261:3-1263:29@stillfail")
-  .clips(.Is(true), loc="src/sfpages/board_node.mbt:1261:3-1264:19@stillfail")
+  .grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1214:3-1215:17@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1214:3-1216:29@stillfail")
+  .clips(.Is(true), loc="src/sfpages/board_node.mbt:1214:3-1217:19@stillfail")
   .claims(fn(dx, dy) {
     let k = index_of(sfbase::board_lane.untracked())
     dx.abs() > ui::touch_slop() && dx.abs() > dy.abs() && ((dx > 0.0 && k > 0) || (dx < 0.0 && k < n - 1))
@@ -1185,7 +1138,7 @@ fn board_track(track : view::View, src : sfbase::Source, tips : sf::TipLayer, ow
         from_x.v = d.wx
         (due.v)()
         due.v = fn() { }
-        at.put(from.v, loc="src/sfpages/board_node.mbt:1278:9-1278:25@stillfail")
+        at.put(from.v, loc="src/sfpages/board_node.mbt:1231:9-1231:25@stillfail")
         let lo = if k > 0 { k - 1 } else { k }
         let hi = if k < n - 1 { k + 1 } else { k }
         span.set((lo, hi))
@@ -1194,7 +1147,7 @@ fn board_track(track : view::View, src : sfbase::Source, tips : sf::TipLayer, ow
         let pos = from.v - (d.wx - from_x.v) / w
         let lo = if k > 0 { (k - 1).to_double() } else { k.to_double() }
         let hi = if k < n - 1 { (k + 1).to_double() } else { k.to_double() }
-        at.put(if pos < lo { lo } else if pos > hi { hi } else { pos }, loc="src/sfpages/board_node.mbt:1287:9-1287:72@stillfail")
+        at.put(if pos < lo { lo } else if pos > hi { hi } else { pos }, loc="src/sfpages/board_node.mbt:1240:9-1240:72@stillfail")
       }
       view::DragIs::Up => {
         let moved = d.wx - from_x.v
@@ -1222,11 +1175,11 @@ fn board_track(track : view::View, src : sfbase::Source, tips : sf::TipLayer, ow
   for i, lane in lanes {
     track.box(fn(l) {
       l
-      .over(.Is(true), loc="src/sfpages/board_node.mbt:1314:7-1315:22@stillfail")
-      .shift(.By(fn() { (i.to_double() - at.shown(l), 0.0) }), loc="src/sfpages/board_node.mbt:1314:7-1316:62@stillfail")
-      .clips(.Is(true), loc="src/sfpages/board_node.mbt:1314:7-1317:23@stillfail")
+      .over(.Is(true), loc="src/sfpages/board_node.mbt:1267:7-1268:22@stillfail")
+      .shift(.By(fn() { (i.to_double() - at.shown(l), 0.0) }), loc="src/sfpages/board_node.mbt:1267:7-1269:62@stillfail")
+      .clips(.Is(true), loc="src/sfpages/board_node.mbt:1267:7-1270:23@stillfail")
       // (read out only while it is the one chosen)
-      .hides(.By(fn() { index_of(sfbase::board_lane.get()) != i }), loc="src/sfpages/board_node.mbt:1314:7-1319:67@stillfail")
+      .hides(.By(fn() { index_of(sfbase::board_lane.get()) != i }), loc="src/sfpages/board_node.mbt:1267:7-1272:67@stillfail")
       |> ignore
       let on_way = fn() {
         let (lo, hi) = span.get()
@@ -1235,8 +1188,8 @@ fn board_track(track : view::View, src : sfbase::Source, tips : sf::TipLayer, ow
       l.each(on_way, fn(k) { k }, keeps=fn() { [i] }, at_once=true, fn(c, _) {
         // (the column its slot: board_column's growing to the track's height)
         board_column(c, src, tips, own, lane, fn() { sfbase::board_lane_words(lane) }, wide=false, top=top, foot=foot)
-      }, loc="src/sfpages/board_node.mbt:1325:7-1328:9@stillfail")
-    }, loc="src/sfpages/board_node.mbt:1313:5-1329:7@stillfail")
+      }, loc="src/sfpages/board_node.mbt:1278:7-1281:9@stillfail")
+    }, loc="src/sfpages/board_node.mbt:1266:5-1282:7@stillfail")
     |> ignore
   }
 }
@@ -1263,7 +1216,7 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
   let top = match top { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
   let foot = match foot { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
 
-  let cards_now = signals::computed(fn(_) { (own.cards_of)(key) }, loc="src/sfpages/board_node.mbt:1363:19-1363:67@stillfail")
+  let cards_now = signals::computed(fn(_) { (own.cards_of)(key) }, loc="src/sfpages/board_node.mbt:1316:19-1316:67@stillfail")
   let cards = fn() { cards_now.get() }
   // (待收口's: how many of its chats read may be put away at once)
   let settled_now = signals::computed(fn(_) {
@@ -1272,25 +1225,25 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
     } else {
       0
     }
-  }, loc="src/sfpages/board_node.mbt:1366:21-1372:5@stillfail")
+  }, loc="src/sfpages/board_node.mbt:1319:21-1325:5@stillfail")
   let settled_n = fn() { settled_now.get() }
-  col.gap(.Is(if wide { 2.0 } else { 0.0 }), loc="src/sfpages/board_node.mbt:1374:3-1374:44@stillfail").grow(.Is(if wide { 0.0 } else { 1.0 }), loc="src/sfpages/board_node.mbt:1374:3-1374:83@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1374:3-1374:109@stillfail") |> ignore
+  col.gap(.Is(if wide { 2.0 } else { 0.0 }), loc="src/sfpages/board_node.mbt:1327:3-1327:44@stillfail").grow(.Is(if wide { 0.0 } else { 1.0 }), loc="src/sfpages/board_node.mbt:1327:3-1327:83@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1327:3-1327:109@stillfail") |> ignore
   if wide {
     col.box(fn(h) {
-      h.row(.Is(true), loc="src/sfpages/board_node.mbt:1377:7-1377:22@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.mbt:1377:7-1377:35@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:1377:7-1377:62@stillfail").min_height(.Is(Some(44.0)), loc="src/sfpages/board_node.mbt:1377:7-1377:89@stillfail").padding(.Is((4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/board_node.mbt:1377:7-1377:123@stillfail")
+      h.row(.Is(true), loc="src/sfpages/board_node.mbt:1330:7-1330:22@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.mbt:1330:7-1330:35@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:1330:7-1330:62@stillfail").min_height(.Is(Some(44.0)), loc="src/sfpages/board_node.mbt:1330:7-1330:89@stillfail").padding(.Is((4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/board_node.mbt:1330:7-1330:123@stillfail")
       |> ignore
-      sf::words_node(h, name, fn() { lane_title_look }, loc="src/sfpages/board_node.mbt:1379:7-1379:56@stillfail")
-      .shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:1379:7-1380:23@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1379:7-1381:32@stillfail")
-      .cuts(.Is(true), loc="src/sfpages/board_node.mbt:1379:7-1382:22@stillfail")
-      .allow_ellipsis(.Is(true), loc="src/sfpages/board_node.mbt:1379:7-1383:32@stillfail")
+      sf::words_node(h, name, fn() { lane_title_look }, loc="src/sfpages/board_node.mbt:1332:7-1332:56@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:1332:7-1333:23@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1332:7-1334:32@stillfail")
+      .cuts(.Is(true), loc="src/sfpages/board_node.mbt:1332:7-1335:22@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/board_node.mbt:1332:7-1336:32@stillfail")
       |> ignore
-      sf::words_node(h, fn() { cards().length().to_string() }, fn() { lane_count_look }, loc="src/sfpages/board_node.mbt:1385:7-1385:89@stillfail")
-      .shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:1385:7-1386:23@stillfail")
+      sf::words_node(h, fn() { cards().length().to_string() }, fn() { lane_count_look }, loc="src/sfpages/board_node.mbt:1338:7-1338:89@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:1338:7-1339:23@stillfail")
       |> ignore
-      h.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1388:21-1388:36@stillfail") |> ignore }, loc="src/sfpages/board_node.mbt:1388:7-1388:49@stillfail") |> ignore
+      h.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1341:21-1341:36@stillfail") |> ignore }, loc="src/sfpages/board_node.mbt:1341:7-1341:49@stillfail") |> ignore
       if key == "draft" {
-        sf::icon_button_node(h, "plus", fn() { board_words("new-here") }, fn() { board_open_add(own) |> ignore }, tips=tips, loc="src/sfpages/board_node.mbt:1390:9-1390:121@stillfail")
+        sf::icon_button_node(h, "plus", fn() { board_words("new-here") }, fn() { board_open_add(own) |> ignore }, tips=tips, loc="src/sfpages/board_node.mbt:1343:9-1343:121@stillfail")
         |> ignore
       }
       // (待收口's chats read put away at once, while there are some)
@@ -1298,11 +1251,11 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
         h.show(fn() { settled_n() > 0 }, fn(k) {
           sf::icon_button_node(k, "archive", fn() { sf::t("web-main.board.archive_read", args=[("n", settled_n().to_string())]) }, fn() {
             board_archive_settled(src, signals::untracked(own.items))
-          }, tips=tips, loc="src/sfpages/board_node.mbt:1396:11-1398:20@stillfail")
+          }, tips=tips, loc="src/sfpages/board_node.mbt:1349:11-1351:20@stillfail")
           |> ignore
-        }, along_row=true, loc="src/sfpages/board_node.mbt:1395:9-1400:27@stillfail")
+        }, along_row=true, loc="src/sfpages/board_node.mbt:1348:9-1353:27@stillfail")
       }
-    }, loc="src/sfpages/board_node.mbt:1376:5-1402:7@stillfail")
+    }, loc="src/sfpages/board_node.mbt:1329:5-1355:7@stillfail")
     |> ignore
   }
   // its cards, a block each only while it shows (View::scrolls_window: a column of a hundred cards makes those that
@@ -1320,21 +1273,21 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
     out
   }
   col.box(fn(l) {
-    l.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1420:5-1420:20@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:1420:5-1420:36@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1420:5-1420:57@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1420:5-1420:83@stillfail") |> ignore
+    l.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1373:5-1373:20@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:1373:5-1373:36@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1373:5-1373:57@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1373:5-1373:83@stillfail") |> ignore
     l.scrolls_window(view::Scroll::list(), rows, fn(row, r) {
       match r {
         CardRow(k) => {
-          row.padding(.Is((ends.0, 0.0, ends.1, 10.0)), loc="src/sfpages/board_node.mbt:1427:13-1427:57@stillfail") |> ignore
+          row.padding(.Is((ends.0, 0.0, ends.1, 10.0)), loc="src/sfpages/board_node.mbt:1380:13-1380:57@stillfail") |> ignore
           match k {
             .DraftKey(id) => draft_card(row, src, tips, own, id, key)
             .ChatKey(name) => board_chat_card(row, src, tips, own, name, key, wide)
           }
         }
         EmptyRow => {
-          row.padding(.Is((ends.0 + 4.0, 6.0, ends.1 + 4.0, 6.0)), loc="src/sfpages/board_node.mbt:1434:13-1434:68@stillfail") |> ignore
+          row.padding(.Is((ends.0 + 4.0, 6.0, ends.1 + 4.0, 6.0)), loc="src/sfpages/board_node.mbt:1387:13-1387:68@stillfail") |> ignore
           sf::words_node(row, fn() { if key == "draft" { board_words("empty-draft") } else { board_words("empty") } }, fn() {
             card_meta_look
-          }, loc="src/sfpages/board_node.mbt:1435:13-1437:15@stillfail")
+          }, loc="src/sfpages/board_node.mbt:1388:13-1390:15@stillfail")
           |> ignore
         }
       }
@@ -1345,45 +1298,45 @@ fn board_column(col : view::View, src : sfbase::Source, tips : sf::TipLayer, own
     } else {
       fn() { (top(), foot()) }
     }, comes=fn(r) { r is CardRow(_) }, goes=fn(r) { r is CardRow(_) }, comes_whole=fn(_) { true }, flips=true, head=fn(h) {
-      h.padding(.By(fn() { (ends.0, if wide { 0.0 } else { top() + board_narrow_top_in }, ends.1, 0.0) }), loc="src/sfpages/board_node.mbt:1462:9-1462:108@stillfail") |> ignore
+      h.padding(.By(fn() { (ends.0, if wide { 0.0 } else { top() + board_narrow_top_in }, ends.1, 0.0) }), loc="src/sfpages/board_node.mbt:1415:9-1415:108@stillfail") |> ignore
       if key == "draft" {
         if wide {
           board_add_room(h, own, tips)
         } else {
           h.box(fn(a) {
-            a.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/sfpages/board_node.mbt:1468:15-1468:51@stillfail") |> ignore
+            a.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/sfpages/board_node.mbt:1421:15-1421:51@stillfail") |> ignore
             board_add(a, own, wide, tips)
-          }, loc="src/sfpages/board_node.mbt:1467:13-1470:15@stillfail")
+          }, loc="src/sfpages/board_node.mbt:1420:13-1423:15@stillfail")
           |> ignore
         }
       }
       // (narrow, 待收口's chats read put away at once from its top, while there are some: how many, and 归档已读)
       if key == "done" && !wide {
         h.show(fn() { settled_n() > 0 }, fn(a) {
-          a.row(.Is(true), loc="src/sfpages/board_node.mbt:1477:13-1477:28@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.mbt:1477:13-1477:41@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:1477:13-1477:68@stillfail").padding(.Is((4.0, 0.0, 0.0, 8.0)), loc="src/sfpages/board_node.mbt:1477:13-1477:102@stillfail") |> ignore
+          a.row(.Is(true), loc="src/sfpages/board_node.mbt:1430:13-1430:28@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.mbt:1430:13-1430:41@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:1430:13-1430:68@stillfail").padding(.Is((4.0, 0.0, 0.0, 8.0)), loc="src/sfpages/board_node.mbt:1430:13-1430:102@stillfail") |> ignore
           a.box(fn(w) {
-            w.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1479:15-1479:30@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:1479:15-1479:46@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1479:15-1479:71@stillfail") |> ignore
+            w.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1432:15-1432:30@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:1432:15-1432:46@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1432:15-1432:71@stillfail") |> ignore
             sf::words_node(w, fn() { sf::t("web-main.board.read_n", args=[("n", settled_n().to_string())]) }, fn() {
               card_meta_look
-            }, loc="src/sfpages/board_node.mbt:1480:15-1482:17@stillfail")
+            }, loc="src/sfpages/board_node.mbt:1433:15-1435:17@stillfail")
             |> ignore
-          }, loc="src/sfpages/board_node.mbt:1478:13-1484:15@stillfail")
+          }, loc="src/sfpages/board_node.mbt:1431:13-1437:15@stillfail")
           |> ignore
           a.box(fn(k) {
-            k.shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:1487:15-1487:32@stillfail") |> ignore
+            k.shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:1440:15-1440:32@stillfail") |> ignore
             sf::button_node(k, fn() { sf::t("web-main.board.archive_read_short") }, fn() {
               board_archive_settled(src, signals::untracked(own.items))
-            }, tone=.Ghost, icon="archive", loc="src/sfpages/board_node.mbt:1488:15-1490:45@stillfail")
+            }, tone=.Ghost, icon="archive", loc="src/sfpages/board_node.mbt:1441:15-1443:45@stillfail")
             |> ignore
-          }, loc="src/sfpages/board_node.mbt:1486:13-1492:15@stillfail")
+          }, loc="src/sfpages/board_node.mbt:1439:13-1445:15@stillfail")
           |> ignore
-        }, loc="src/sfpages/board_node.mbt:1476:11-1494:13@stillfail")
+        }, loc="src/sfpages/board_node.mbt:1429:11-1447:13@stillfail")
       }
     }, foot=fn(f) {
-      f.height(.By(fn() { Some(if wide { board_wide_foot } else { foot() + sf::list_foot_in(.Whole) }) }), loc="src/sfpages/board_node.mbt:1500:9-1500:107@stillfail") |> ignore
+      f.height(.By(fn() { Some(if wide { board_wide_foot } else { foot() + sf::list_foot_in(.Whole) }) }), loc="src/sfpages/board_node.mbt:1453:9-1453:107@stillfail") |> ignore
     })
     |> ignore
-  }, loc="src/sfpages/board_node.mbt:1419:3-1504:5@stillfail")
+  }, loc="src/sfpages/board_node.mbt:1372:3-1457:5@stillfail")
   |> ignore
 }
 
@@ -1445,11 +1398,11 @@ fn board_add_room(b : view::View, own : BoardOwn, tips : sf::TipLayer) -> Unit {
   b.pick(fn() { own.room_made.get() }, fn(room, _) {
     motion::reveal_node(room, open, fn(h) {
       // (the column's list clips at its sides; leave room for the glass composer's outside contour)
-      h.padding(.Is((2.0, 0.0, 2.0, 10.0)), loc="src/sfpages/board_node.mbt:1544:7-1544:43@stillfail") |> ignore
+      h.padding(.Is((2.0, 0.0, 2.0, 10.0)), loc="src/sfpages/board_node.mbt:1497:7-1497:43@stillfail") |> ignore
       board_add(h, own, true, tips)
     })
     |> ignore
-  }, at_once=true, loc="src/sfpages/board_node.mbt:1541:3-1548:19@stillfail")
+  }, at_once=true, loc="src/sfpages/board_node.mbt:1494:3-1501:19@stillfail")
 }
 
 ///|
@@ -1564,7 +1517,7 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
         send: Some(fn(w) { add(w, signals::untracked(dispatching)) }),
       }
       composer_alone_node(c, own.src, st, sfbase::board_file_key(ws, id), spec, tips)
-    }, loc="src/sfpages/board_node.mbt:1648:5-1663:7@stillfail")
+    }, loc="src/sfpages/board_node.mbt:1601:5-1616:7@stillfail")
     // (opened to be written in: the cursor in it, each time it opens; once what opened it is done, its room in use by
     // then, and once its room is laid out open where the host gives the focus by where it is: a browser's)
     card.reacts(fn() { sfbase::board_adding.get() }, fn(on) {
@@ -1572,11 +1525,11 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
         signals::after_flush(fn() { signals::untracked(writing).field.focus() })
         card.at_moment(card.cause_at() + 1.0, fn() {
           if sfbase::board_adding.untracked() { signals::untracked(writing).field.focus() }
-        }, loc="src/sfpages/board_node.mbt:1669:9-1671:11@stillfail")
+        }, loc="src/sfpages/board_node.mbt:1622:9-1624:11@stillfail")
         |> ignore
       }
     })
-  }, loc="src/sfpages/board_node.mbt:1628:3-1675:5@stillfail")
+  }, loc="src/sfpages/board_node.mbt:1581:3-1628:5@stillfail")
   |> ignore
   if wide {
     card_corner_key(a, tips, fn() { true }, "close", fn() { board_words("cancel") }, cancel)
@@ -1594,9 +1547,9 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
 
   let over = if in_panel { 0.0 } else { 8.0 }
   let strip = fn(p : view::View) {
-    p.height(.Is(Some(sf::waiting_tile_side + over)), loc="src/sfpages/board_node.mbt:1697:5-1697:53@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1697:5-1697:78@stillfail") |> ignore
+    p.height(.Is(Some(sf::waiting_tile_side + over)), loc="src/sfpages/board_node.mbt:1650:5-1650:53@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1650:5-1650:78@stillfail") |> ignore
     if in_panel {
-      sf::style_node(p, fn() { sf::panel_bleed_node(p) }, loc="src/sfpages/board_node.mbt:1699:7-1699:58@stillfail")
+      sf::style_node(p, fn() { sf::panel_bleed_node(p) }, loc="src/sfpages/board_node.mbt:1652:7-1652:58@stillfail")
     }
     // (how far in its first file and its last stand: in a panel the room at its sides and the title's words')
     let inset = fn() {
@@ -1607,7 +1560,7 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
       }
     }
     p.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
-      row.row(.Is(true), loc="src/sfpages/board_node.mbt:1710:7-1710:24@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:1710:7-1710:37@stillfail").padding(.By(fn() { (inset(), over, 8.0 + inset(), 0.0) }), loc="src/sfpages/board_node.mbt:1710:7-1710:95@stillfail") |> ignore
+      row.row(.Is(true), loc="src/sfpages/board_node.mbt:1663:7-1663:24@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:1663:7-1663:37@stillfail").padding(.By(fn() { (inset(), over, 8.0 + inset(), 0.0) }), loc="src/sfpages/board_node.mbt:1663:7-1663:95@stillfail") |> ignore
       let by_id = row.keyed_by(files, fn(f) { f.id })
       row.each(fn() { by_id.keys() }, fn(id) { id }, fn(slot, id) {
         let file = fn() { by_id.get(id.get()).unwrap_or({ id: "", name: "" }) }
@@ -1633,8 +1586,8 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
               // black, as the composer's: that black its matte, composited into it and cut once with it, never drawn
               // apart under it where their rounded edge would show it through as a rim)
               v
-              .width(.Is(Some(sf::waiting_tile_side)), loc="src/sfpages/board_node.mbt:1737:17-1738:56@stillfail")
-              .height(.Is(Some(sf::waiting_tile_side)), loc="src/sfpages/board_node.mbt:1737:17-1739:57@stillfail")
+              .width(.Is(Some(sf::waiting_tile_side)), loc="src/sfpages/board_node.mbt:1690:17-1691:56@stillfail")
+              .height(.Is(Some(sf::waiting_tile_side)), loc="src/sfpages/board_node.mbt:1690:17-1692:57@stillfail")
               .image(.By(fn() {
                 let k = picture()
                 let cap = if !is_video() && tile_start_crop(k) is Some(_) {
@@ -1643,29 +1596,29 @@ fn board_files_node(parent : view::View, src : sfbase::Source, key : () -> Strin
                   (sf::waiting_tile_side * v.pixel_scale()).ceil().to_int()
                 }
                 Some((k, "", cap))
-              }), loc="src/sfpages/board_node.mbt:1737:17-1750:18@stillfail")
-              .image_for(.Is((sf::waiting_tile_side, sf::waiting_tile_side)), loc="src/sfpages/board_node.mbt:1737:17-1751:79@stillfail")
+              }), loc="src/sfpages/board_node.mbt:1690:17-1703:18@stillfail")
+              .image_for(.Is((sf::waiting_tile_side, sf::waiting_tile_side)), loc="src/sfpages/board_node.mbt:1690:17-1704:79@stillfail")
               .image_in(.By(fn() {
                 if is_video() {
                   Some(((0.0, 0.0, sf::waiting_tile_side, sf::waiting_tile_side), ui::tree_theme().color(sf::video_ground)),)
                 } else {
                   Option::None
                 }
-              }), loc="src/sfpages/board_node.mbt:1737:17-1765:18@stillfail")
-              .image_covers(.Is(true), loc="src/sfpages/board_node.mbt:1737:17-1766:40@stillfail")
-              .image_covers_at(.By(fn() { if is_video() { Option::None } else { tile_start_crop(picture()) } }), loc="src/sfpages/board_node.mbt:1737:17-1767:106@stillfail")
+              }), loc="src/sfpages/board_node.mbt:1690:17-1718:18@stillfail")
+              .image_covers(.Is(true), loc="src/sfpages/board_node.mbt:1690:17-1719:40@stillfail")
+              .image_covers_at(.By(fn() { if is_video() { Option::None } else { tile_start_crop(picture()) } }), loc="src/sfpages/board_node.mbt:1690:17-1720:106@stillfail")
               |> ignore
             } else {
-              v.lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:1770:17-1770:45@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/board_node.mbt:1770:17-1770:68@stillfail") |> ignore
-              sf::icon_node(v, "file", 22.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.mbt:1771:17-1771:81@stillfail") |> ignore
+              v.lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:1723:17-1723:45@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/board_node.mbt:1723:17-1723:68@stillfail") |> ignore
+              sf::icon_node(v, "file", 22.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.mbt:1724:17-1724:81@stillfail") |> ignore
             }
-          }, loc="src/sfpages/board_node.mbt:1732:13-1773:15@stillfail")
-        }, fn() { false }, fn() { Option::None }, fn() { false }, fn() { }, fn() { "" }, video=fn() { is_video() && picture() != "" && picture() != "!" }, loc="src/sfpages/board_node.mbt:1729:9-1781:10@stillfail")
+          }, loc="src/sfpages/board_node.mbt:1685:13-1726:15@stillfail")
+        }, fn() { false }, fn() { Option::None }, fn() { false }, fn() { }, fn() { "" }, video=fn() { is_video() && picture() != "" && picture() != "!" }, loc="src/sfpages/board_node.mbt:1682:9-1734:10@stillfail")
         |> ignore
-      }, loc="src/sfpages/board_node.mbt:1712:7-1783:9@stillfail")
+      }, loc="src/sfpages/board_node.mbt:1665:7-1736:9@stillfail")
     }) |> ignore
   }
-  parent.show(fn() { !files().is_empty() }, at_once=true, fn(p) { strip(p) }, loc="src/sfpages/board_node.mbt:1786:3-1786:78@stillfail")
+  parent.show(fn() { !files().is_empty() }, at_once=true, fn(p) { strip(p) }, loc="src/sfpages/board_node.mbt:1739:3-1739:78@stillfail")
 }
 
 ///|
@@ -1694,25 +1647,25 @@ fn board_chips_node(v : view::View, src : sfbase::Source, ws : () -> String) -> 
       }
     }
     out
-  }, loc="src/sfpages/board_node.mbt:1802:16-1816:5@stillfail")
+  }, loc="src/sfpages/board_node.mbt:1755:16-1769:5@stillfail")
   let across = view::Scroll::across()
   // (each chip's node by its column, what is brought into sight)
   let chips : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
   // (what is left of a way into sight: drawn so much further back toward where it was, none as it ends)
   let left = motion::NodeWay::new(0.0)
   v.box(fn(holder) {
-    holder.shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:1823:5-1823:27@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1823:5-1823:48@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1823:5-1823:73@stillfail") |> ignore
+    holder.shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:1776:5-1776:27@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:1776:5-1776:48@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:1776:5-1776:73@stillfail") |> ignore
     holder.scrolls(across, slop=ui::touch_slop(), fn(held) {
       // (what scrolls holds the row, drawn back by what is left of a way into sight: what scrolls moves it itself)
-      let row = held.box(fn(_) { }, loc="src/sfpages/board_node.mbt:1826:17-1826:37@stillfail")
+      let row = held.box(fn(_) { }, loc="src/sfpages/board_node.mbt:1779:17-1779:37@stillfail")
       row
-      .row(.Is(true), loc="src/sfpages/board_node.mbt:1827:7-1828:21@stillfail")
-      .gap(.Is(board_chip_gap), loc="src/sfpages/board_node.mbt:1827:7-1829:31@stillfail")
+      .row(.Is(true), loc="src/sfpages/board_node.mbt:1780:7-1781:21@stillfail")
+      .gap(.Is(board_chip_gap), loc="src/sfpages/board_node.mbt:1780:7-1782:31@stillfail")
       // (the cards' margin at either end, lined up with them, inside what scrolls; board_chips_pad over and under: each
       // pressed in 44 high)
-      .padding(.Is((board_pad, board_chips_pad, board_pad, board_chips_pad)), loc="src/sfpages/board_node.mbt:1827:7-1832:77@stillfail")
-      .min_width(.By(fn() { Some(held.window_w()) }), loc="src/sfpages/board_node.mbt:1827:7-1833:53@stillfail")
-      .offset(.By(fn() { (left.shown(row), 0.0) }), loc="src/sfpages/board_node.mbt:1827:7-1834:51@stillfail")
+      .padding(.Is((board_pad, board_chips_pad, board_pad, board_chips_pad)), loc="src/sfpages/board_node.mbt:1780:7-1785:77@stillfail")
+      .min_width(.By(fn() { Some(held.window_w()) }), loc="src/sfpages/board_node.mbt:1780:7-1786:53@stillfail")
+      .offset(.By(fn() { (left.shown(row), 0.0) }), loc="src/sfpages/board_node.mbt:1780:7-1787:51@stillfail")
       |> ignore
       sf::chip_tabs_node(row, fn() { sf::t("web-main.board.board") }, lanes, fn() { sfbase::board_lane.get() }, fn(lane) { sfbase::board_lane.set(lane) }, fn(lane) {
         let k = mbt_compat::arr_search(lanes, lane).unwrap_or(0)
@@ -1722,7 +1675,7 @@ fn board_chips_node(v : view::View, src : sfbase::Source, ws : () -> String) -> 
         let k = mbt_compat::arr_search(lanes, lane).unwrap_or(0)
         let count = fn() { mbt_compat::arr_get(counts.get(), k).unwrap_or(0) }
         board_chip_look(c, item, lane, count)
-      }, on_item=fn(lane, chip) { chips.set(lane, chip) }, loc="src/sfpages/board_node.mbt:1836:7-1853:8@stillfail")
+      }, on_item=fn(lane, chip) { chips.set(lane, chip) }, loc="src/sfpages/board_node.mbt:1789:7-1806:8@stillfail")
       |> ignore
       // (column `lane`'s chip whole in sight, its margin beside it: scrolled to (`glide`) from where it shows now, or
       // put there at once)
@@ -1749,17 +1702,17 @@ fn board_chips_node(v : view::View, src : sfbase::Source, ws : () -> String) -> 
         }
         across.put(to)
         if glide {
-          left.go_from(row, to - shown_at, 0.0, motion::moved(over=(to - shown_at).abs()), loc="src/sfpages/board_node.mbt:1880:11-1880:91@stillfail")
+          left.go_from(row, to - shown_at, 0.0, motion::moved(over=(to - shown_at).abs()), loc="src/sfpages/board_node.mbt:1833:11-1833:91@stillfail")
         } else {
-          left.put(0.0, loc="src/sfpages/board_node.mbt:1882:11-1882:24@stillfail")
+          left.put(0.0, loc="src/sfpages/board_node.mbt:1835:11-1835:24@stillfail")
         }
       }
       row.reacts(fn() { sfbase::board_lane.get() }, fn(lane) { reveal(lane, true) }, at_start=false)
       // (the board shown: the one chosen in sight at once, once the chips are laid out)
-      row.at_moment(row.cause_at(), fn() { reveal(sfbase::board_lane.untracked(), false) }, loc="src/sfpages/board_node.mbt:1887:7-1887:92@stillfail") |> ignore
+      row.at_moment(row.cause_at(), fn() { reveal(sfbase::board_lane.untracked(), false) }, loc="src/sfpages/board_node.mbt:1840:7-1840:92@stillfail") |> ignore
     })
     |> ignore
-  }, loc="src/sfpages/board_node.mbt:1822:3-1890:5@stillfail")
+  }, loc="src/sfpages/board_node.mbt:1775:3-1843:5@stillfail")
   |> ignore
 }
 
@@ -1791,18 +1744,18 @@ fn board_chip_look(c : view::View, item : sf::RadioRow, lane : String, count : (
   let on = fn() { item.picked() }
   let lit = fn() { !on() && item.lit() }
   let hand = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
-  c.reacts(lit, fn(l) { hand.go_ms(c, if l { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/board_node.mbt:1922:25-1922:77@stillfail") })
+  c.reacts(lit, fn(l) { hand.go_ms(c, if l { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/board_node.mbt:1875:25-1875:77@stillfail") })
   sf::glass_capsule_node(c, min_height=Some(board_chip_h), radius=Some(1.0e6), interactive=true)
-  .row(.Is(true), loc="src/sfpages/board_node.mbt:1923:3-1924:17@stillfail")
-  .gap(.Is(2.0), loc="src/sfpages/board_node.mbt:1923:3-1925:16@stillfail")
-  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:1923:3-1926:30@stillfail")
-  .lies_along(.Is(.Middle), loc="src/sfpages/board_node.mbt:1923:3-1927:26@stillfail")
+  .row(.Is(true), loc="src/sfpages/board_node.mbt:1876:3-1877:17@stillfail")
+  .gap(.Is(2.0), loc="src/sfpages/board_node.mbt:1876:3-1878:16@stillfail")
+  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:1876:3-1879:30@stillfail")
+  .lies_along(.Is(.Middle), loc="src/sfpages/board_node.mbt:1876:3-1880:26@stillfail")
   // (board_chip_in in at either end at least: five of them, the longest 等你处理, whole on a phone 390 wide within the
   // cards' margins, what the row leaves shared among them)
-  .padding(.Is((board_chip_in, board_chip_pad, board_chip_in, board_chip_pad)), loc="src/sfpages/board_node.mbt:1923:3-1930:79@stillfail")
+  .padding(.Is((board_chip_in, board_chip_pad, board_chip_in, board_chip_pad)), loc="src/sfpages/board_node.mbt:1876:3-1883:79@stillfail")
   // (as wide as its words at least, sharing what the row leaves; never narrower than they are)
-  .shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:1923:3-1932:19@stillfail")
-  .grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1923:3-1933:17@stillfail")
+  .shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:1876:3-1885:19@stillfail")
+  .grow(.Is(1.0), loc="src/sfpages/board_node.mbt:1876:3-1886:17@stillfail")
   .ground(.By(fn() {
     let p = sf::theme().p
     if on() {
@@ -1815,7 +1768,7 @@ fn board_chip_look(c : view::View, item : sf::RadioRow, lane : String, count : (
         0L
       }
     }
-  }), loc="src/sfpages/board_node.mbt:1923:3-1946:6@stillfail")
+  }), loc="src/sfpages/board_node.mbt:1876:3-1899:6@stillfail")
   .edge(.By(fn() {
     if c.focus_shown() {
       (ui::tree_theme().focus_w, ui::tree_theme().focus)
@@ -1824,10 +1777,10 @@ fn board_chip_look(c : view::View, item : sf::RadioRow, lane : String, count : (
     } else {
       (0.0, 0L)
     }
-  }), loc="src/sfpages/board_node.mbt:1923:3-1955:6@stillfail")
+  }), loc="src/sfpages/board_node.mbt:1876:3-1908:6@stillfail")
   |> ignore
-  sf::words_node(c, fn() { sfbase::board_lane_words(lane) }, fn() { if on() { chip_on_look } else { board_chip_words } }, loc="src/sfpages/board_node.mbt:1957:3-1957:122@stillfail") |> ignore
-  sf::words_node(c, fn() { count().to_string() }, fn() { if on() { chip_on_look } else { chip_count_look } }, loc="src/sfpages/board_node.mbt:1958:3-1958:110@stillfail") |> ignore
+  sf::words_node(c, fn() { sfbase::board_lane_words(lane) }, fn() { if on() { chip_on_look } else { board_chip_words } }, loc="src/sfpages/board_node.mbt:1910:3-1910:122@stillfail") |> ignore
+  sf::words_node(c, fn() { count().to_string() }, fn() { if on() { chip_on_look } else { chip_count_look } }, loc="src/sfpages/board_node.mbt:1911:3-1911:110@stillfail") |> ignore
 }
 
 ///|
@@ -1865,7 +1818,7 @@ fn board_chip_look(c : view::View, item : sf::RadioRow, lane : String, count : (
 /// does. The ground as it is now (what stands on it drawn round in it: its faces).
 fn card_ground(card : view::View, picked : () -> Bool, lit : () -> Bool, lifted : () -> Double) -> () -> Int64 {
   let hand = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
-  card.reacts(lit, fn(l) { hand.go_ms(card, if l { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/board_node.mbt:2001:28-2001:83@stillfail") })
+  card.reacts(lit, fn(l) { hand.go_ms(card, if l { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/board_node.mbt:1954:28-1954:83@stillfail") })
   let ground = fn() {
     let p = sf::theme().p
     let at_rest = if picked() {
@@ -1879,10 +1832,10 @@ fn card_ground(card : view::View, picked : () -> Bool, lit : () -> Bool, lifted 
     if up <= 0.0 { at_rest } else { sf::over(at_rest, sf::alpha(p.raised, up)) }
   }
   card
-  .ground(.By(ground), loc="src/sfpages/board_node.mbt:2014:3-2015:22@stillfail")
-  .radius(.Is(sf::card_corner), loc="src/sfpages/board_node.mbt:2014:3-2016:31@stillfail")
-  .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/sfpages/board_node.mbt:2014:3-2017:57@stillfail")
-  .gap(.Is(6.0), loc="src/sfpages/board_node.mbt:2014:3-2018:16@stillfail")
+  .ground(.By(ground), loc="src/sfpages/board_node.mbt:1967:3-1968:22@stillfail")
+  .radius(.Is(sf::card_corner), loc="src/sfpages/board_node.mbt:1967:3-1969:31@stillfail")
+  .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/sfpages/board_node.mbt:1967:3-1970:57@stillfail")
+  .gap(.Is(6.0), loc="src/sfpages/board_node.mbt:1967:3-1971:16@stillfail")
   |> ignore
   ground
 }
@@ -1910,7 +1863,7 @@ fn CardLift::node(self : CardLift, w : view::View) -> () -> Double {
       Some(s) => sf::presented_open_chain_of(s)
       Option::None => false
     }
-  }, card_lift_scale, loc="src/sfpages/board_node.mbt:2041:3-2051:4@stillfail")
+  }, card_lift_scale, loc="src/sfpages/board_node.mbt:1994:3-2004:4@stillfail")
 }
 
 ///|
@@ -1965,7 +1918,7 @@ fn CardHand::lit(self : CardHand, card : view::View, menu_on : () -> Bool) -> Bo
 /// Pressed down on `card`: lit once it stays tap_indication_ms.
 fn CardHand::down(self : CardHand, card : view::View) -> Unit {
   (self.due)()
-  self.due = card.at_moment(card.cause_at() + ui::tap_indication_ms, fn() { self.pressed.set(true) }, loc="src/sfpages/board_node.mbt:2106:14-2106:102@stillfail")
+  self.due = card.at_moment(card.cause_at() + ui::tap_indication_ms, fn() { self.pressed.set(true) }, loc="src/sfpages/board_node.mbt:2059:14-2059:102@stillfail")
 }
 
 ///|
@@ -2047,15 +2000,15 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
           let by = mbt_compat::ref_new(0.0)
           card.at_moment(card.cause_at(), fn() {
             by.v = from.3 - card.laid_window_now().3
-            grow.go_from(card, 1.0, 0.0, motion::moved(over=by.v.abs()), loc="src/sfpages/board_node.mbt:2201:11-2201:73@stillfail")
-          }, loc="src/sfpages/board_node.mbt:2199:9-2202:11@stillfail")
+            grow.go_from(card, 1.0, 0.0, motion::moved(over=by.v.abs()), loc="src/sfpages/board_node.mbt:2154:11-2154:73@stillfail")
+          }, loc="src/sfpages/board_node.mbt:2152:9-2155:11@stillfail")
           |> ignore
-          card.ground_drawn(view::Live::By(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: by.v * grow.shown(card), corners: Option::None } }), loc="src/sfpages/board_node.mbt:2204:9-2204:116@stillfail") |> ignore
+          card.ground_drawn(view::Live::By(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: by.v * grow.shown(card), corners: Option::None } }), loc="src/sfpages/board_node.mbt:2157:9-2157:116@stillfail") |> ignore
         }
         _ => ()
       }
       card_ground(card, fn() { false }, fn() { hand.lit(card, fn() { false }) }, lifted) |> ignore
-      card.shadow(.By(fn() { card_shadow(lifted()) }), loc="src/sfpages/board_node.mbt:2209:5-2209:52@stillfail") |> ignore
+      card.shadow(.By(fn() { card_shadow(lifted()) }), loc="src/sfpages/board_node.mbt:2162:5-2162:52@stillfail") |> ignore
       hand.watch(card)
       sf::action_box_node(card, title, fn(_) { edit() }, in_node=true, fn(card) {
         card.on_menu(fn(e) { menu(e.wx, e.wy, false) }) |> ignore
@@ -2069,17 +2022,17 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
             hand.up()
             lift.held.set(false)
         })
-      }, loc="src/sfpages/board_node.mbt:2211:5-2230:7@stillfail")
+      }, loc="src/sfpages/board_node.mbt:2164:5-2183:7@stillfail")
       |> ignore
       card.box(fn(head) {
-        head.row(.Is(true), loc="src/sfpages/board_node.mbt:2233:7-2233:25@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.mbt:2233:7-2233:38@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2233:7-2233:64@stillfail") |> ignore
+        head.row(.Is(true), loc="src/sfpages/board_node.mbt:2186:7-2186:25@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.mbt:2186:7-2186:38@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2186:7-2186:64@stillfail") |> ignore
         head.box(fn(t) {
-          t.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2235:9-2235:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2235:9-2235:40@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2235:9-2235:61@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2235:9-2235:86@stillfail") |> ignore
-          sf::words_node(t, title, fn() { card_title_look }, loc="src/sfpages/board_node.mbt:2236:9-2236:59@stillfail") |> ignore
-        }, loc="src/sfpages/board_node.mbt:2234:7-2237:9@stillfail")
+          t.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2188:9-2188:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2188:9-2188:40@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2188:9-2188:61@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2188:9-2188:86@stillfail") |> ignore
+          sf::words_node(t, title, fn() { card_title_look }, loc="src/sfpages/board_node.mbt:2189:9-2189:59@stillfail") |> ignore
+        }, loc="src/sfpages/board_node.mbt:2187:7-2190:9@stillfail")
         |> ignore
-        head.padding(.Is((0.0, 0.0, card_title_end(), 0.0)), loc="src/sfpages/board_node.mbt:2239:7-2239:58@stillfail") |> ignore
-      }, loc="src/sfpages/board_node.mbt:2232:5-2240:7@stillfail")
+        head.padding(.Is((0.0, 0.0, card_title_end(), 0.0)), loc="src/sfpages/board_node.mbt:2192:7-2192:58@stillfail") |> ignore
+      }, loc="src/sfpages/board_node.mbt:2185:5-2193:7@stillfail")
       |> ignore
       board_files_node(card, src, fn() { sfbase::board_file_key((own.ws)(), id) }, fn() {
         mbt_compat::opt_map(d(), fn(d) { d.files }).unwrap_or([])
@@ -2087,19 +2040,19 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
       // where it is to run, as a chat's card says where it runs (and, not by state, that it waits in 待派发): its station's
       // mark (a small label's: station_mark_at_node) before its name
       card.box(fn(m) {
-        m.row(.Is(true), loc="src/sfpages/board_node.mbt:2248:7-2248:22@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:2248:7-2248:35@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:2248:7-2248:62@stillfail") |> ignore
-        sfbase::station_mark_at_node(m, fn() { mbt_compat::opt_map(d(), fn(d) { d.station }).unwrap_or("") }, fn() { mbt_compat::opt_map(station(), fn(c) { c.emoji }).unwrap_or("") }, fn() { mbt_compat::opt_map(station(), fn(c) { c.icon }).unwrap_or("") }, .Chip, stint=own.stint, loc="src/sfpages/board_node.mbt:2249:7-2256:8@stillfail")
+        m.row(.Is(true), loc="src/sfpages/board_node.mbt:2201:7-2201:22@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:2201:7-2201:35@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:2201:7-2201:62@stillfail") |> ignore
+        sfbase::station_mark_at_node(m, fn() { mbt_compat::opt_map(d(), fn(d) { d.station }).unwrap_or("") }, fn() { mbt_compat::opt_map(station(), fn(c) { c.emoji }).unwrap_or("") }, fn() { mbt_compat::opt_map(station(), fn(c) { c.icon }).unwrap_or("") }, .Chip, stint=own.stint, loc="src/sfpages/board_node.mbt:2202:7-2209:8@stillfail")
         sf::words_node(m, fn() {
           let name = mbt_compat::opt_map(d(), fn(d) { d.station_name }).unwrap_or("")
           if (own.group)() == "state" { name } else { name + " · " + sfbase::board_lane_words("draft") }
-        }, fn() { card_meta_look }, loc="src/sfpages/board_node.mbt:2257:7-2260:34@stillfail")
+        }, fn() { card_meta_look }, loc="src/sfpages/board_node.mbt:2210:7-2213:34@stillfail")
         |> ignore
-      }, loc="src/sfpages/board_node.mbt:2247:5-2262:7@stillfail")
+      }, loc="src/sfpages/board_node.mbt:2200:5-2215:7@stillfail")
       |> ignore
-    }, loc="src/sfpages/board_node.mbt:2190:3-2264:5@stillfail")
+    }, loc="src/sfpages/board_node.mbt:2143:3-2217:5@stillfail")
     |> ignore
     card_corner_key(w, tips, fn() { true }, "play", fn() { board_words("start") }, start)
-  }, loc="src/sfpages/board_node.mbt:2188:3-2267:5@stillfail")
+  }, loc="src/sfpages/board_node.mbt:2141:3-2220:5@stillfail")
   |> ignore
   ignore(lane)
 }
@@ -2146,12 +2099,12 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
     }
   }
   sf::panel_nodes(board_words("edit"), fn(p, close) {
-    p.gap(.Is(12.0), loc="src/sfpages/board_node.mbt:2316:7-2316:22@stillfail") |> ignore
+    p.gap(.Is(12.0), loc="src/sfpages/board_node.mbt:2269:7-2269:22@stillfail") |> ignore
     // (everything it holds starting on its title's line: the words where they start, its pictures, and the station's
     // mark past the room its own ground keeps round it)
     let words_at = fn() { sf::panel_title_at_node(p) }
     p.box(fn(fb) {
-      fb.padding(.By(fn() { (words_at(), 0.0, words_at(), 0.0) }), loc="src/sfpages/board_node.mbt:2321:7-2321:66@stillfail") |> ignore
+      fb.padding(.By(fn() { (words_at(), 0.0, words_at(), 0.0) }), loc="src/sfpages/board_node.mbt:2274:7-2274:66@stillfail") |> ignore
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(fb, field)
       let typed = ui::field(fb, field, placeholder=board_words("placeholder"), label=board_words("placeholder"), max_lines=8, enter_sends=true, submitted=fn(_) {
@@ -2161,10 +2114,10 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
         let pal = sf::theme().p
         (pal.text, pal.subtle, pal.accent)
       })
-      typed.min_height(.Is(Some(32.0)), loc="src/sfpages/board_node.mbt:2341:7-2341:39@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:2341:7-2341:60@stillfail") |> ignore
+      typed.min_height(.Is(Some(32.0)), loc="src/sfpages/board_node.mbt:2294:7-2294:39@stillfail").width_share(.Is(1.0), loc="src/sfpages/board_node.mbt:2294:7-2294:60@stillfail") |> ignore
       // (the keys in it as the panel opens, however it is shown: the panel's layer gives them)
       sf::panel_opens_in_node(typed)
-    }, loc="src/sfpages/board_node.mbt:2320:7-2344:9@stillfail")
+    }, loc="src/sfpages/board_node.mbt:2273:7-2297:9@stillfail")
     |> ignore
     board_files_node(p, src, fn() { sfbase::board_file_key(ws, id) }, fn() { d0.files }, in_panel=true)
     // (where it runs and on what, one row of choosers as a new chat's composer has them (new_choosers_node): its
@@ -2172,37 +2125,37 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
     // station's mark under the words' start, its ground out past it by the room it keeps round its mark)
     p.box(fn(on) {
       on
-      .row(.Is(true), loc="src/sfpages/board_node.mbt:2351:9-2352:23@stillfail")
-      .gap(.Is(ui::Space::px(.S1)), loc="src/sfpages/board_node.mbt:2351:9-2353:36@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:2351:9-2354:36@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2351:9-2355:34@stillfail")
-      .margin(.By(fn() { (mbt_compat::double_max((words_at() - ui::Space::px(.S2)), 0.0), 0.0, 0.0, 0.0) }), loc="src/sfpages/board_node.mbt:2351:9-2356:89@stillfail")
+      .row(.Is(true), loc="src/sfpages/board_node.mbt:2304:9-2305:23@stillfail")
+      .gap(.Is(ui::Space::px(.S1)), loc="src/sfpages/board_node.mbt:2304:9-2306:36@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:2304:9-2307:36@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2304:9-2308:34@stillfail")
+      .margin(.By(fn() { (mbt_compat::double_max((words_at() - ui::Space::px(.S2)), 0.0), 0.0, 0.0, 0.0) }), loc="src/sfpages/board_node.mbt:2304:9-2309:89@stillfail")
       |> ignore
       // (in a box of its own, the choice making none it gives back, never narrower than it)
       on.box(fn(c) {
-        c.shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:2360:11-2360:28@stillfail") |> ignore
-        sfbase::station_choice_node(c, stations, fn() { station.get() }, fn(at) { station.set(at) }, title=board_words("goes-on"), label=fn(name) { board_words("goes-on") + ": " + name }, chooser=true, loc="src/sfpages/board_node.mbt:2361:11-2369:12@stillfail")
-      }, loc="src/sfpages/board_node.mbt:2359:9-2370:11@stillfail")
+        c.shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:2313:11-2313:28@stillfail") |> ignore
+        sfbase::station_choice_node(c, stations, fn() { station.get() }, fn(at) { station.set(at) }, title=board_words("goes-on"), label=fn(name) { board_words("goes-on") + ": " + name }, chooser=true, loc="src/sfpages/board_node.mbt:2314:11-2322:12@stillfail")
+      }, loc="src/sfpages/board_node.mbt:2312:9-2323:11@stillfail")
       |> ignore
       // (what was picked for it on the station it goes to: its own on each; in a row of its own, as wide as what it
       // says, not stretched across what the row leaves)
       on.pick(fn() { station.get() }, at_once=true, fn(m, st) {
-        m.row(.Is(true), loc="src/sfpages/board_node.mbt:2375:11-2375:26@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2375:11-2375:42@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2375:11-2375:67@stillfail") |> ignore
+        m.row(.Is(true), loc="src/sfpages/board_node.mbt:2328:11-2328:26@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2328:11-2328:42@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2328:11-2328:67@stillfail") |> ignore
         model_triple_node(m, src, st, sfbase::board_pick_of(id), small=true)
-      }, loc="src/sfpages/board_node.mbt:2374:9-2377:11@stillfail")
-    }, loc="src/sfpages/board_node.mbt:2350:7-2378:9@stillfail")
+      }, loc="src/sfpages/board_node.mbt:2327:9-2330:11@stillfail")
+    }, loc="src/sfpages/board_node.mbt:2303:7-2331:9@stillfail")
     |> ignore
   }, from=.Node(from), gone=keep, foot=fn(f, close) {
     sf::button_node(f, fn() { sf::t("common.done") }, fn() {
       keep()
       close()
-    }, loc="src/sfpages/board_node.mbt:2384:7-2387:9@stillfail")
+    }, loc="src/sfpages/board_node.mbt:2337:7-2340:9@stillfail")
     |> ignore
     sf::button_node(f, fn() { board_words("dispatch") }, fn() {
       keep()
       close()
       start()
-    }, tone=.Primary, loc="src/sfpages/board_node.mbt:2389:7-2393:23@stillfail")
+    }, tone=.Primary, loc="src/sfpages/board_node.mbt:2342:7-2346:23@stillfail")
     |> ignore
   })
 }
@@ -2213,13 +2166,13 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
 /// clear of it (card_title_end).
 fn card_corner_key(w : view::View, tips : sf::TipLayer, when : () -> Bool, icon : String, label : () -> String, press : () -> Unit) -> Unit {
   w.show(when, fn(o) {
-    o.over(.Is(true), loc="src/sfpages/board_node.mbt:2405:5-2405:21@stillfail").row(.Is(true), loc="src/sfpages/board_node.mbt:2405:5-2405:35@stillfail").lies_along(.Is(.End), loc="src/sfpages/board_node.mbt:2405:5-2405:55@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2405:5-2405:81@stillfail") |> ignore
+    o.over(.Is(true), loc="src/sfpages/board_node.mbt:2358:5-2358:21@stillfail").row(.Is(true), loc="src/sfpages/board_node.mbt:2358:5-2358:35@stillfail").lies_along(.Is(.End), loc="src/sfpages/board_node.mbt:2358:5-2358:55@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2358:5-2358:81@stillfail") |> ignore
     o.box(fn(k) {
-      k.margin(.Is((0.0, card_key_in(), card_key_in(), 0.0)), loc="src/sfpages/board_node.mbt:2407:7-2407:61@stillfail").shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:2407:7-2407:77@stillfail") |> ignore
-      sf::icon_button_node(k, icon, label, press, tips=tips, size=card_key, icon_size=14.0, loc="src/sfpages/board_node.mbt:2408:7-2408:88@stillfail") |> ignore
-    }, loc="src/sfpages/board_node.mbt:2406:5-2409:7@stillfail")
+      k.margin(.Is((0.0, card_key_in(), card_key_in(), 0.0)), loc="src/sfpages/board_node.mbt:2360:7-2360:61@stillfail").shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:2360:7-2360:77@stillfail") |> ignore
+      sf::icon_button_node(k, icon, label, press, tips=tips, size=card_key, icon_size=14.0, loc="src/sfpages/board_node.mbt:2361:7-2361:88@stillfail") |> ignore
+    }, loc="src/sfpages/board_node.mbt:2359:5-2362:7@stillfail")
     |> ignore
-  }, at_once=true, loc="src/sfpages/board_node.mbt:2404:3-2411:19@stillfail")
+  }, at_once=true, loc="src/sfpages/board_node.mbt:2357:3-2364:19@stillfail")
 }
 
 ///|
@@ -2264,8 +2217,8 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
   let item_now = fn() { item().unwrap_or(blank) }
   // (what of its row each part of it shows, each told only as that changes: a message or a thing of its chat that
   // changes none of it wakes nothing of the card)
-  let head = signals::computed(fn(_) { card_head_of(item()) }, loc="src/sfpages/board_node.mbt:2464:14-2464:63@stillfail")
-  let state = signals::computed(fn(_) { card_state_of(item()) }, loc="src/sfpages/board_node.mbt:2465:15-2465:65@stillfail")
+  let head = signals::computed(fn(_) { card_head_of(item()) }, loc="src/sfpages/board_node.mbt:2417:14-2417:63@stillfail")
+  let state = signals::computed(fn(_) { card_state_of(item()) }, loc="src/sfpages/board_node.mbt:2418:15-2418:65@stillfail")
   // (who is in it: its row as it was, while its agents and its people are)
   let aside = signals::computed_by(fn(prev : Option[sfbase::ChatItem]) {
     let i = item_now()
@@ -2273,7 +2226,7 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       Some(p) if p.agents == i.agents && p.people == i.people && p.people_text == i.people_text && p.creator == i.creator => p
       _ => i
     }
-  }, same=fn(__mbt_pe_a, __mbt_pe_b) { physical_equal(__mbt_pe_a, __mbt_pe_b) }, loc="src/sfpages/board_node.mbt:2467:15-2480:4@stillfail")
+  }, same=fn(__mbt_pe_a, __mbt_pe_b) { physical_equal(__mbt_pe_a, __mbt_pe_b) }, loc="src/sfpages/board_node.mbt:2420:15-2433:4@stillfail")
   // (while its chat is being made, the words it was started with: not 新对话)
   let title = fn() { head.get().title }
   let r = fn() { mbt_compat::opt_map(item(), fn(i) { row_ref(i) }) }
@@ -2322,7 +2275,7 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
   // for it (WholeHeld, as a row's)
   let hand = CardHand::new()
   let lift = CardLift::new()
-  let menu_open = signals::computed(fn(_) { mbt_compat::opt_map(item(), fn(i) { row_menu_open(i) }).unwrap_or(false) }, loc="src/sfpages/board_node.mbt:2529:19-2529:103@stillfail")
+  let menu_open = signals::computed(fn(_) { mbt_compat::opt_map(item(), fn(i) { row_menu_open(i) }).unwrap_or(false) }, loc="src/sfpages/board_node.mbt:2482:19-2482:103@stillfail")
   let menu_on = fn() { menu_open.get() }
   let pressing = mbt_compat::ref_new(false)
   let whole = WholeHeld::new(src, item_now, fn() { pressing.v || menu_on() })
@@ -2382,23 +2335,23 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
     let raised = lift.node(w)
     match came {
       Some((_, (fx, fy, fw, _))) =>
-      w.flies_in(motion::flight_by(motion::moved()), fn(to) { Some((fx, fy, fw, to.3)) }, loc="src/sfpages/board_node.mbt:2589:7-2589:90@stillfail") |> ignore
+      w.flies_in(motion::flight_by(motion::moved()), fn(to) { Some((fx, fy, fw, to.3)) }, loc="src/sfpages/board_node.mbt:2542:7-2542:90@stillfail") |> ignore
       Option::None => ()
     }
     w.box(fn(card) {
       card_at.v = Some(card)
-      card.shadow(.By(fn() { card_shadow(raised()) }), loc="src/sfpages/board_node.mbt:2594:5-2594:52@stillfail") |> ignore
+      card.shadow(.By(fn() { card_shadow(raised()) }), loc="src/sfpages/board_node.mbt:2547:5-2547:52@stillfail") |> ignore
       // (one thing by its row's key: the same from the draft's card on through the core's pending row to its station's)
       // (narrow, its column's alone: the track slides from one to another, a card going on to another column is not
       // flown across it)
-      motion::shared(card, board_shared(own, lane, name) + (if wide { "" } else { "@" + lane }), loc="src/sfpages/board_node.mbt:2598:5-2598:95@stillfail") |> ignore
+      motion::shared(card, board_shared(own, lane, name) + (if wide { "" } else { "@" + lane }), loc="src/sfpages/board_node.mbt:2551:5-2551:95@stillfail") |> ignore
       let ground = card_ground(card, picked, fn() { hand.lit(card, menu_on) }, raised)
       sf::action_box_node(card, title, fn(_) { open() }, in_node=true, fn(card) {
         // (never dragged, wide or narrow: a finger on it scrolls its column; right clicked, its menu; held long by a finger,
         // its menu; a mouse's button held is a press as long as any)
         card.on_menu(fn(e) { open_menu(e.wx, e.wy, false) }) |> ignore
         sf::presses_held_node(card, open, ui::long_press_ms, fn(d) { if !sf::pointer_rests() { open_menu(d.wx, d.wy, true) } }, down=fn(_) { down() }, up=up)
-      }, loc="src/sfpages/board_node.mbt:2600:5-2612:7@stillfail")
+      }, loc="src/sfpages/board_node.mbt:2553:5-2565:7@stillfail")
       |> ignore
       // (a pointer over it lights it, asking nothing: its whole row is asked as the hand goes down on it or its menu is
       // asked for, never for each card a pointer passes over)
@@ -2407,13 +2360,13 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       card.owns(fn() { whole.drop() }) |> ignore
       // its title, and what marks it at its end
       card.box(fn(h) {
-        h.row(.Is(true), loc="src/sfpages/board_node.mbt:2621:7-2621:22@stillfail").gap(.Is(card_head_gap), loc="src/sfpages/board_node.mbt:2621:7-2621:45@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2621:7-2621:71@stillfail") |> ignore
+        h.row(.Is(true), loc="src/sfpages/board_node.mbt:2574:7-2574:22@stillfail").gap(.Is(card_head_gap), loc="src/sfpages/board_node.mbt:2574:7-2574:45@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2574:7-2574:71@stillfail") |> ignore
         // (something in it unread: the list's dot before its title, on its first line)
         let unread = fn() { head.get().unread }
         h.show(unread, fn(m) {
           card_line_slot(m, card_title_look, chat_mark_slot_w)
           chat_mark_node(m, fn() { "done" })
-        }, along_row=true, loc="src/sfpages/board_node.mbt:2624:7-2627:25@stillfail")
+        }, along_row=true, loc="src/sfpages/board_node.mbt:2577:7-2580:25@stillfail")
         // (ended: bolder while not read, quieter once read, whatever the board is grouped by; else bolder while something
         // in it is unread: a card of another state's column is never one ended)
         let ended = lane == "done" || !sfbase::board_lanes.contains(lane)
@@ -2423,33 +2376,33 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
             (true, false) => card_title_read_look
             (false, false) => card_title_look
           }
-        }, loc="src/sfpages/board_node.mbt:2631:7-2637:9@stillfail")
-        .grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2631:7-2638:21@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2631:7-2639:23@stillfail")
-        .basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2631:7-2640:28@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2631:7-2641:32@stillfail")
+        }, loc="src/sfpages/board_node.mbt:2584:7-2590:9@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2584:7-2591:21@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2584:7-2592:23@stillfail")
+        .basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2584:7-2593:28@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2584:7-2594:32@stillfail")
         |> ignore
         card_title_marks(h, tips, fn() { head.get() })
-        h.padding(.By(fn() { (0.0, 0.0, if stands() == "done" { card_title_end() } else { 0.0 }, 0.0) }), loc="src/sfpages/board_node.mbt:2644:7-2644:103@stillfail") |> ignore
-      }, loc="src/sfpages/board_node.mbt:2620:5-2645:7@stillfail")
+        h.padding(.By(fn() { (0.0, 0.0, if stands() == "done" { card_title_end() } else { 0.0 }, 0.0) }), loc="src/sfpages/board_node.mbt:2597:7-2597:103@stillfail") |> ignore
+      }, loc="src/sfpages/board_node.mbt:2573:5-2598:7@stillfail")
       |> ignore
       // where it stands now
       card_state_node(card, fn() { state.get() })
       // the chats it leads still at work (1 个子会话进行中): why it is at work, its mark on its line's first line
       card.show(fn() { state.get().subchats != "" }, fn(sub) {
-        sub.row(.Is(true), loc="src/sfpages/board_node.mbt:2651:7-2651:24@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:2651:7-2651:37@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2651:7-2651:63@stillfail") |> ignore
+        sub.row(.Is(true), loc="src/sfpages/board_node.mbt:2604:7-2604:24@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:2604:7-2604:37@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2604:7-2604:63@stillfail") |> ignore
         sub.box(fn(m) {
           card_line_slot(m, card_meta_look, state_icon)
-          sf::icon_node(m, "spawned", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.mbt:2654:9-2654:76@stillfail") |> ignore
-        }, loc="src/sfpages/board_node.mbt:2652:7-2655:9@stillfail")
+          sf::icon_node(m, "spawned", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.mbt:2607:9-2607:76@stillfail") |> ignore
+        }, loc="src/sfpages/board_node.mbt:2605:7-2608:9@stillfail")
         |> ignore
-        sf::words_node(sub, fn() { state.get().subchats }, fn() { card_meta_look }, loc="src/sfpages/board_node.mbt:2657:7-2657:82@stillfail")
-        .grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2657:7-2658:21@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2657:7-2659:23@stillfail")
-        .basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2657:7-2660:28@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2657:7-2661:32@stillfail")
+        sf::words_node(sub, fn() { state.get().subchats }, fn() { card_meta_look }, loc="src/sfpages/board_node.mbt:2610:7-2610:82@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2610:7-2611:21@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2610:7-2612:23@stillfail")
+        .basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2610:7-2613:28@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2610:7-2614:32@stillfail")
         |> ignore
-      }, loc="src/sfpages/board_node.mbt:2650:5-2663:7@stillfail")
+      }, loc="src/sfpages/board_node.mbt:2603:5-2616:7@stillfail")
       // (what of its row its foot shows, told only as that changes, as its other parts: its words as it was last listed,
       // a card leaving keeps them)
       let foot = signals::computed(fn(prev : Option[CardFoot]) {
@@ -2488,43 +2441,43 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
           }
           Option::None => CardFoot::{ emoji: "", icon: "", address: "", station: "", offline: false, said: said, origin: "", origin_said: "" }
         }
-      }, loc="src/sfpages/board_node.mbt:2666:16-2702:7@stillfail")
+      }, loc="src/sfpages/board_node.mbt:2619:16-2655:7@stillfail")
       // where it runs, where from, when; its agents and its people at the end
       card.box(fn(m) {
-        m.row(.Is(true), loc="src/sfpages/board_node.mbt:2705:7-2705:22@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:2705:7-2705:35@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:2705:7-2705:62@stillfail").padding(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/board_node.mbt:2705:7-2705:96@stillfail") |> ignore
+        m.row(.Is(true), loc="src/sfpages/board_node.mbt:2658:7-2658:22@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:2658:7-2658:35@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:2658:7-2658:62@stillfail").padding(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/board_node.mbt:2658:7-2658:96@stillfail") |> ignore
         // (its station's mark, a small label's (station_mark_at_node), faint while it is away; none while no chat is said)
         m.show(fn() { foot.get().address != "" }, fn(k) {
-          k.says(.By(fn() { Some(view::said(.Image, label=foot.get().station)) }), loc="src/sfpages/board_node.mbt:2708:9-2708:79@stillfail") |> ignore
-          sfbase::station_mark_at_node(k, fn() { foot.get().address }, fn() { foot.get().emoji }, fn() { foot.get().icon }, .Chip, faint=fn() { foot.get().offline }, stint=own.stint, loc="src/sfpages/board_node.mbt:2709:9-2717:10@stillfail")
-        }, along_row=true, loc="src/sfpages/board_node.mbt:2707:7-2718:25@stillfail")
-        sf::words_node(m, fn() { foot.get().said }, fn() { card_meta_look }, loc="src/sfpages/board_node.mbt:2719:7-2719:75@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2719:7-2719:91@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2719:7-2719:116@stillfail")
+          k.says(.By(fn() { Some(view::said(.Image, label=foot.get().station)) }), loc="src/sfpages/board_node.mbt:2661:9-2661:79@stillfail") |> ignore
+          sfbase::station_mark_at_node(k, fn() { foot.get().address }, fn() { foot.get().emoji }, fn() { foot.get().icon }, .Chip, faint=fn() { foot.get().offline }, stint=own.stint, loc="src/sfpages/board_node.mbt:2662:9-2670:10@stillfail")
+        }, along_row=true, loc="src/sfpages/board_node.mbt:2660:7-2671:25@stillfail")
+        sf::words_node(m, fn() { foot.get().said }, fn() { card_meta_look }, loc="src/sfpages/board_node.mbt:2672:7-2672:75@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2672:7-2672:91@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2672:7-2672:116@stillfail")
         |> ignore
         // (where it came from, by its platform's mark: Comma's one colour, in the page's ink, as the list's)
         // (none made where it came from nowhere said)
         m.each(fn() { if foot.get().origin == "" { [] } else { [foot.get().origin] } }, fn(k) { k }, fn(o, kind) {
           let kind = kind.untracked()
-          o.says(.By(fn() { Some(view::said(.Image, label=foot.get().origin_said)) }), loc="src/sfpages/board_node.mbt:2725:9-2725:83@stillfail") |> ignore
+          o.says(.By(fn() { Some(view::said(.Image, label=foot.get().origin_said)) }), loc="src/sfpages/board_node.mbt:2678:9-2678:83@stillfail") |> ignore
           if kind == "comma" {
-            sf::drawable_node(o, "comma", card_origin_mark, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfpages/board_node.mbt:2727:11-2727:98@stillfail") |> ignore
+            sf::drawable_node(o, "comma", card_origin_mark, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfpages/board_node.mbt:2680:11-2680:98@stillfail") |> ignore
           } else {
-            sf::origin_mark_node(o, fn() { kind }, card_origin_mark, loc="src/sfpages/board_node.mbt:2729:11-2729:67@stillfail") |> ignore
+            sf::origin_mark_node(o, fn() { kind }, card_origin_mark, loc="src/sfpages/board_node.mbt:2682:11-2682:67@stillfail") |> ignore
           }
-        }, at_once=true, loc="src/sfpages/board_node.mbt:2723:7-2731:23@stillfail")
+        }, at_once=true, loc="src/sfpages/board_node.mbt:2676:7-2684:23@stillfail")
         // (who is in it, as the list's rows show them: its agents' marks a maker's once (past three, +N), its people's
         // faces (their pictures asked for on the page's time), who started it ringed; the card's ground round them: at
         // the foot's end, the room before them its own)
         m.box(fn(a) {
-          a.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2736:9-2736:24@stillfail").shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:2736:9-2736:40@stillfail") |> ignore
+          a.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2689:9-2689:24@stillfail").shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:2689:9-2689:40@stillfail") |> ignore
           row_aside_node(a, src, tips, fn() { aside.get() }, "agents", ground, own.stint)
-          a.lies_along(.Is(.End), loc="src/sfpages/board_node.mbt:2738:9-2738:30@stillfail") |> ignore
-        }, loc="src/sfpages/board_node.mbt:2735:7-2739:9@stillfail")
+          a.lies_along(.Is(.End), loc="src/sfpages/board_node.mbt:2691:9-2691:30@stillfail") |> ignore
+        }, loc="src/sfpages/board_node.mbt:2688:7-2692:9@stillfail")
         |> ignore
-      }, loc="src/sfpages/board_node.mbt:2704:5-2741:7@stillfail")
+      }, loc="src/sfpages/board_node.mbt:2657:5-2694:7@stillfail")
       |> ignore
-    }, loc="src/sfpages/board_node.mbt:2592:3-2743:5@stillfail")
+    }, loc="src/sfpages/board_node.mbt:2545:3-2696:5@stillfail")
     |> ignore
     card_corner_key(w, tips, fn() { stands() == "done" }, "archive", fn() { board_words("archive") }, archive)
-  }, loc="src/sfpages/board_node.mbt:2585:3-2746:5@stillfail")
+  }, loc="src/sfpages/board_node.mbt:2538:3-2699:5@stillfail")
   |> ignore
   ignore(lane)
 }
@@ -2562,15 +2515,15 @@ fn card_title_marks(head : view::View, tips : sf::TipLayer, said : () -> CardHea
       CardMark::Opened => fn() { said().opened }
     }
     card_line_slot(s, card_title_look, kind_slot_w)
-    s.says(.By(fn() { Some(view::said(.Image, label=says())) }), loc="src/sfpages/board_node.mbt:2784:5-2784:63@stillfail") |> ignore
+    s.says(.By(fn() { Some(view::said(.Image, label=says())) }), loc="src/sfpages/board_node.mbt:2737:5-2737:63@stillfail") |> ignore
     match k {
-      .Pinned => sf::icon_node(s, "pin", card_mark_icon, view::Live::By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.mbt:2786:17-2786:90@stillfail") |> ignore
-      .Unplugged => sf::icon_node(s, "unplug", card_mark_icon, view::Live::By(ink), loc="src/sfpages/board_node.mbt:2787:20-2787:71@stillfail") |> ignore
-      .Updating => sf::updating_mark_node(s, card_mark_icon, ink, loc="src/sfpages/board_node.mbt:2788:19-2788:65@stillfail")
-      CardMark::Opened => sf::icon_node(s, "spawned", card_mark_icon, view::Live::By(ink), loc="src/sfpages/board_node.mbt:2789:17-2789:69@stillfail") |> ignore
+      .Pinned => sf::icon_node(s, "pin", card_mark_icon, view::Live::By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.mbt:2739:17-2739:90@stillfail") |> ignore
+      .Unplugged => sf::icon_node(s, "unplug", card_mark_icon, view::Live::By(ink), loc="src/sfpages/board_node.mbt:2740:20-2740:71@stillfail") |> ignore
+      .Updating => sf::updating_mark_node(s, card_mark_icon, ink, loc="src/sfpages/board_node.mbt:2741:19-2741:65@stillfail")
+      CardMark::Opened => sf::icon_node(s, "spawned", card_mark_icon, view::Live::By(ink), loc="src/sfpages/board_node.mbt:2742:17-2742:69@stillfail") |> ignore
     }
     sf::tip_node(tips, s, says, within=true) |> ignore
-  }, at_once=true, loc="src/sfpages/board_node.mbt:2776:3-2792:19@stillfail")
+  }, at_once=true, loc="src/sfpages/board_node.mbt:2729:3-2745:19@stillfail")
 }
 
 ///|
@@ -2612,12 +2565,12 @@ impl mbt_compat::MapKey for CardMark {
 /// (board_line), what it holds in its middle: a mark on that line, never centred on the lines under it.
 fn card_line_slot(m : view::View, look : ui::TextStyle, w : Double) -> Unit {
   m
-  .row(.Is(true), loc="src/sfpages/board_node.mbt:2809:3-2810:17@stillfail")
-  .width(.Is(Some(w)), loc="src/sfpages/board_node.mbt:2809:3-2811:22@stillfail")
-  .height(.By(fn() { Some(board_line(m, look)) }), loc="src/sfpages/board_node.mbt:2809:3-2812:50@stillfail")
-  .shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:2809:3-2813:19@stillfail")
-  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:2809:3-2814:30@stillfail")
-  .lies_along(.Is(.Middle), loc="src/sfpages/board_node.mbt:2809:3-2815:26@stillfail")
+  .row(.Is(true), loc="src/sfpages/board_node.mbt:2762:3-2763:17@stillfail")
+  .width(.Is(Some(w)), loc="src/sfpages/board_node.mbt:2762:3-2764:22@stillfail")
+  .height(.By(fn() { Some(board_line(m, look)) }), loc="src/sfpages/board_node.mbt:2762:3-2765:50@stillfail")
+  .shrink(.Is(0.0), loc="src/sfpages/board_node.mbt:2762:3-2766:19@stillfail")
+  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/board_node.mbt:2762:3-2767:30@stillfail")
+  .lies_along(.Is(.Middle), loc="src/sfpages/board_node.mbt:2762:3-2768:26@stillfail")
   |> ignore
 }
 
@@ -2652,7 +2605,7 @@ fn card_state_node(card : view::View, state : () -> CardState) -> Unit {
     }
   }
   card.box(fn(s) {
-    s.row(.Is(true), loc="src/sfpages/board_node.mbt:2850:5-2850:20@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:2850:5-2850:33@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2850:5-2850:59@stillfail") |> ignore
+    s.row(.Is(true), loc="src/sfpages/board_node.mbt:2803:5-2803:20@stillfail").gap(.Is(6.0), loc="src/sfpages/board_node.mbt:2803:5-2803:33@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.mbt:2803:5-2803:59@stillfail") |> ignore
     // (its mark in a column as tall as its first line: the column made with the mark it holds)
     s.pick(fn() { state().mark }, fn(m, k) {
       card_line_slot(m, card_state_muted, state_icon)
@@ -2661,9 +2614,9 @@ fn card_state_node(card : view::View, state : () -> CardState) -> Unit {
         "alert" | "busy" => chat_mark_node(m, fn() { k })
         icon => lead_icon_node(m, icon, ink, centred=true)
       }
-    }, at_once=true, loc="src/sfpages/board_node.mbt:2852:5-2859:21@stillfail")
+    }, at_once=true, loc="src/sfpages/board_node.mbt:2805:5-2812:21@stillfail")
     s.box(fn(w) {
-      w.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2861:7-2861:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2861:7-2861:38@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2861:7-2861:59@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2861:7-2861:84@stillfail") |> ignore
+      w.grow(.Is(1.0), loc="src/sfpages/board_node.mbt:2814:7-2814:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.mbt:2814:7-2814:38@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2814:7-2814:59@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.mbt:2814:7-2814:84@stillfail") |> ignore
       // (its mark says where it stands, by state or not: no column's name before it; a decision's who in bold)
       w
       .words_runs(.By(fn() {
@@ -2673,13 +2626,13 @@ fn card_state_node(card : view::View, state : () -> CardState) -> Unit {
         } else {
           [text::span(k.said)]
         }
-      }), loc="src/sfpages/board_node.mbt:2863:7-2871:12@stillfail")
-      .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/board_node.mbt:2863:7-2872:56@stillfail")
-      .ink(.By(fn() { ui::style_ink(look()) }), loc="src/sfpages/board_node.mbt:2863:7-2873:47@stillfail")
+      }), loc="src/sfpages/board_node.mbt:2816:7-2824:12@stillfail")
+      .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/board_node.mbt:2816:7-2825:56@stillfail")
+      .ink(.By(fn() { ui::style_ink(look()) }), loc="src/sfpages/board_node.mbt:2816:7-2826:47@stillfail")
       |> ignore
-    }, loc="src/sfpages/board_node.mbt:2860:5-2875:7@stillfail")
+    }, loc="src/sfpages/board_node.mbt:2813:5-2828:7@stillfail")
     |> ignore
-  }, loc="src/sfpages/board_node.mbt:2849:3-2877:5@stillfail")
+  }, loc="src/sfpages/board_node.mbt:2802:3-2830:5@stillfail")
   |> ignore
 }
 

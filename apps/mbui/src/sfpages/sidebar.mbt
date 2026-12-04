@@ -316,11 +316,11 @@ let cvp_hint_look : @ui.TextStyle = @ui.text_style(size=Caption, color=Muted, wr
 
 ///|
 // kept across runs: a value (no field of it changes)
-let cvp_scope_words : @ui.TextStyle = @ui.text_style(size=Ui, leading=L6, weight=Medium, color=Fg, wrap=false, w=Cut)
+let radio_chip_grid_words : @ui.TextStyle = @ui.text_style(size=Ui, leading=L6, weight=Medium, color=Fg, wrap=false, w=Cut)
 
 ///|
 // kept across runs: a value (no field of it changes)
-let cvp_scope_words_on : @ui.TextStyle = @ui.text_style(size=Ui, leading=L6, weight=Semibold, color=AccentText, wrap=false, w=Cut)
+let radio_chip_grid_words_on : @ui.TextStyle = @ui.text_style(size=Ui, leading=L6, weight=Semibold, color=AccentText, wrap=false, w=Cut)
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -337,19 +337,20 @@ fn cvp_rule_node(parent : @view.View) -> Unit {
 
 ///|
 /// 2×2 scope radio group (`all`, `mine`, `watching`, `hidden`) styled as Fill count chips with single Tab stop and arrow keys.
-fn cvp_scope_grid_node(
+///|
+/// Shared 2×2 (or multi-row) radio chip grid for compact popovers (used by `chats_view_panel`'s scope picker and
+/// `board_display`'s 4-option grouping picker). Uses concentric corners matching its host panel/sheet.
+fn radio_chip_grid_node(
   parent : @view.View,
-  scope_now : () -> String,
+  said : () -> String,
+  pairs : Array[Array[(String, () -> String)]],
+  now : () -> String,
   on_pick : (String) -> Unit,
 ) -> Unit {
-  let pairs : Array[Array[(String, String)]] = [
-    [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine")],
-    [("watching", "web-main.filter.watching"), ("hidden", "web-main.filter.hidden")],
-  ]
   @sf.radio_chip_group(
     parent,
-    fn() { @sf.t("web-main.projects.scope") },
-    scope_now,
+    said,
+    now,
     on_pick,
     fn(grid, rg) {
       grid.row(Is(false)).gap(Is(6.0)).width_share(Is(1.0)) |> ignore
@@ -358,8 +359,8 @@ fn cvp_scope_grid_node(
           row.row(Is(true)).gap(Is(6.0)).width_share(Is(1.0)) |> ignore
           for entry in pair {
             let key = entry.0
-            let word_key = entry.1
-            rg.item(row, fn() { key }, fn() { @sf.t(word_key) }, fn(chip, item) {
+            let label = entry.1
+            rg.item(row, fn() { key }, label, fn(chip, item) {
               chip
               .row(Is(true))
               .grow(Is(1.0))
@@ -368,7 +369,6 @@ fn cvp_scope_grid_node(
               .min_height(By(fn() { Some(@sf.theme().items.least) }))
               .padding(Is((10.0, 6.0, 10.0, 6.0)))
               .lines_up(Is(Some(Middle)))
-              .radius(By(fn() { @ui.tree_theme().corner(Lg) }))
               .ground(By(fn() {
                 let t = @sf.theme()
                 if item.chosen() {
@@ -379,9 +379,10 @@ fn cvp_scope_grid_node(
               }))
               .focus_ring_theme()
               |> ignore
+              @sf.concentric_radius_node(chip, fn() { if @sf.in_small_panel_node(chip) { @sf.row_corner } else { @sf.quiet_row_corner } })
               @sf.hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))
-              @sf.words_node(chip, fn() { @sf.t(word_key) }, fn() {
-                if item.chosen() { cvp_scope_words_on } else { cvp_scope_words }
+              @sf.words_node(chip, label, fn() {
+                if item.chosen() { radio_chip_grid_words_on } else { radio_chip_grid_words }
               })
               .grow(Is(1.0))
               .shrink(Is(1.0))
@@ -399,6 +400,24 @@ fn cvp_scope_grid_node(
     },
   )
   |> ignore
+}
+
+///|
+fn cvp_scope_grid_node(
+  parent : @view.View,
+  scope_now : () -> String,
+  on_pick : (String) -> Unit,
+) -> Unit {
+  radio_chip_grid_node(
+    parent,
+    fn() { @sf.t("web-main.projects.scope") },
+    [
+      [("all", fn() { @sf.t("web-main.filter.chats.all") }), ("mine", fn() { @sf.t("web-main.filter.chats.mine") })],
+      [("watching", fn() { @sf.t("web-main.filter.watching") }), ("hidden", fn() { @sf.t("web-main.filter.hidden") })],
+    ],
+    scope_now,
+    on_pick,
+  )
 }
 
 ///|
