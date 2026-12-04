@@ -28,12 +28,15 @@ pub enum RefreshCause {
 /// the add-profile pages and the connect wizard (its role, its stations), its ways (`/v1/me`'s relays and those it
 /// turned off, said only while the workspace is readable), an agent's card and history (its stations' names, its
 /// members) and its transcript, detail and sessions (none once the workspace is not readable), its stations' machines and ways (said while its stations are confirmed), its connects (`views.ts` `#connects`: its
-/// stations and members), and a chat's page (the chats its agent opened named by their stations, `views.ts` `#openedEntries`' `#stationsOr`).
+/// stations and members), and a chat's page (the chats its agent opened named by their stations, `views.ts` `#openedEntries`' `#stationsOr`);
+/// a connect's page and its choice of a session, an account's page, the stations it could add, its machines' use and
+/// where a station's things may move (`#connectOf`, `#profileOf`, `joinable`, `resources`, `#moveShown`).
 fn workspace_view_topics() -> Array[String] {
   [
     "workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
     "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "rigs", "devices",
     "machineLogins", "machineLogin", "chatFeedback", "screenCard", "terminalCard", "preset", "shareIn", "connects",
+    "connect", "connectCandidates", "profile", "joinable", "resources", "stationMove",
   ]
 }
 
@@ -104,6 +107,7 @@ fn station_read_topic_names() -> Array[String] {
   [
     "stationSearch", "screens", "terminals", "drive", "driveTransfers", "presets", "memory", "memberships", "machineLogins",
     "machineLogin", "machineLoginScreen", "job", "screenCard", "terminalCard", "jobLog", "linkPreview", "filePeek",
+    "messagePeek", "stationMove", "slackApp",
   ]
 }
 
@@ -122,7 +126,7 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
       "chats", "chatRow", "chatPeek", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
       "profiles", "profilesOverview", "stationUpdates", "fleet", "usage", "usageWorkload", "agentRates", "settings",
       "projects", "project", "tags", "station", "stationPart", "agentCard", "live", "history", "session", "sessions",
-      "chatSubchats", "imageNear", "shareIn", "connects", "driveBrowse",
+      "chatSubchats", "imageNear", "shareIn", "connects", "driveBrowse", "connect", "connectCandidates", "profile",
     ]
   } else if key.starts_with("chat:") {
     let xs = ["chat"]

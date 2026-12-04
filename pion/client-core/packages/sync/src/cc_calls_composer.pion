@@ -300,6 +300,8 @@ fn ClientCore::call_composer_take(self : ClientCore, req : protocol::CoreRequest
     }
     None => false
   }
+  // (a board draft's files this device has none of: sent as its station keeps them, `#board`)
+  self.board_take_files(key)
   // (`text`: words of their own sent in place of the draft's, a message of the composer's history as it shows: #10051)
   let words = match base_codec::json_get(params, "text") {
     Some(base_codec::Json::Str(w)) => Some(w)

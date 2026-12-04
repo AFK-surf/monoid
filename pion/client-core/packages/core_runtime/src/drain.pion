@@ -160,9 +160,15 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           }
         }
         // a chat asked for here shown, made or not made; a window moved; a message not gone taken back or refused
-        sync::CoreEvent::OverlayApplied(_, _, kind) =>
+        sync::CoreEvent::OverlayApplied(at, _, kind) =>
         if kind == "chat_window" {
           refresh_chat = true
+        } else if kind == "move" {
+          // (a move or a move back taken: what it stands at read again where shown)
+          sess.core.moves_again(at)
+        } else if kind == "slackApp" {
+          // (a connect's or Slack's write taken: its Slack apps read again)
+          sess.core.slack_apps_again(at)
         } else if kind == "overview" {
           refresh_stations = true
           // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)
@@ -248,6 +254,15 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       // `data.ts` `beginModels` tells `$overview-profiles`)
       emit_topic_refresh(sess, "profiles")
       emit_topic_refresh(sess, "profilesOverview")
+      // (an account's page, a connect's and its choice of a session, the stations to add and those a station's things
+      // may move to: each of the stations' overviews, `views.ts` `#profileOf`, `#connectOf`, `memberships.ts`
+      // `joinable`, `topics.ts` `#moveShown`)
+      emit_topic_refresh(sess, "profile")
+      emit_topic_refresh(sess, "connect")
+      emit_topic_refresh(sess, "connectCandidates")
+      emit_topic_refresh(sess, "joinable")
+      emit_topic_refresh(sess, "stationMove")
+      emit_topic_refresh(sess, "resources")
     }
     // (a station's page and its parts read its overview, its link and the lock: `views.ts` `#stationsOf`)
     if refresh_stations || refresh_lock {
@@ -366,6 +381,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if stations_listed {
     emit_topic_refresh(sess, "sessions")
     emit_topic_refresh(sess, "agentCard")
+    emit_topic_refresh(sess, "connect")
+    emit_topic_refresh(sess, "connectCandidates")
   }
   // all of a chat read or told (its entries, its letters: `cc_chat_pages.pion`)
   if sess.core.take_chat_pages_touched() {

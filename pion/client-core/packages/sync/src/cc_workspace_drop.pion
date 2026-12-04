@@ -61,6 +61,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.adb_workspace_dropped(ws)
   self.memory_docs.drop_stations(stations)
   self.link_cards.drop_stations(stations)
+  self.station_resources.drop_stations(stations)
   self.projects_info.remove(ws)
   // (its stations as the drop names them, and any other of it by its address, as the watches below are)
   let of_ws = fn(st : String) -> Bool { stations.contains(st) || adb_ws_of(st) == Some(ws) }

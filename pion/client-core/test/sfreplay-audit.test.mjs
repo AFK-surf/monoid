@@ -338,7 +338,10 @@ test("3. coverage-ledger.mjs --json produces complete real denominator statistic
   assert.equal(ledger.replaysTotal, corpus.traceFiles.length + corpus.tapeFiles.length);
   assert.ok(ledger.replaysTotal >= 80, `replaysTotal should be >= 80, got ${ledger.replaysTotal}`);
   assert.equal(ledger.replayClientMessagesChecked, corpus.clientMessages.length);
-  assert.ok(Array.isArray(ledger.missingTopicsTop30) && ledger.missingTopicsTop30.length > 0);
+  // (every topic a recording asks is answered now: none missing, as every one the native app asks)
+  assert.ok(Array.isArray(ledger.missingTopicsTop30));
+  assert.deepEqual(ledger.missingTopicsTop30.map((t) => t.name), [], "no topic a recording asks is missing");
+  assert.equal(ledger.nativeTopicsMissing, 0, "every topic the native app asks is answered");
   assert.ok(Array.isArray(ledger.missingCallsTop30));
   // what is missing is said by what it is to the native app: the operator's console's alone, the TypeScript core's own
   // sources no page subscribes to, or one the app asks

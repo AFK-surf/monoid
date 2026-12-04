@@ -16,9 +16,11 @@ import "i18n"
 import "present"
 import "protocol"
 
-/// How many of each kind a station's link keeps (`link.ts` `LINK_PREVIEWS_KEPT`, `FILE_PEEKS_KEPT`).
+/// How many of each kind a station's link keeps (`link.ts` `LINK_PREVIEWS_KEPT`, `FILE_PEEKS_KEPT`,
+/// `MESSAGE_PEEKS_KEPT`).
 let LINK_PREVIEWS_KEPT : Int = 30
 let FILE_PEEKS_KEPT : Int = 30
+let MESSAGE_PEEKS_KEPT : Int = 30
 
 /// Which of a link's card's pictures (`LINK_PICTURES`): the page's icon, its picture, an author's face.
 let LINK_PICTURES : Array[String] = ["icon", "image", "avatar"]
@@ -101,11 +103,33 @@ fn file_peek_key(key : String, path : String, line : Option[Int64]) -> String {
   "filePeek\n" + key + "\n" + path + "\n" + match line { Some(n) => n.to_string(); None => "" }
 }
 
+/// `link.ts` `messagePeekKey`.
+fn message_peek_key(thread : Int64, seq : Int64) -> String {
+  "messagePeek\n" + thread.to_string() + "\n" + seq.to_string()
+}
+
+/// The kind of a card's memory key: the topic it is kept for (`stationMove` and `slackApp` kept the same way,
+/// `cc_station_move.pion`, `cc_slack_app.pion`).
+fn card_kind(kept : String) -> String {
+  for k in ["linkPreview", "messagePeek", "stationMove", "slackApp"] {
+    if kept.starts_with(k + "\n") {
+      return k
+    }
+  }
+  "filePeek"
+}
+
 /// Station `st`'s card `kept` as it said it last, or put there (`memory.set`): the latest of its kind kept, the oldest
 /// let go of past its bound.
 fn LinkCards::put(self : LinkCards, st : String, kept : String, said : base_codec::Json, gen : Int) -> Unit {
-  let kind = if kept.starts_with("linkPreview\n") { "linkPreview" } else { "filePeek" }
-  let most = if kind == "linkPreview" { LINK_PREVIEWS_KEPT } else { FILE_PEEKS_KEPT }
+  let kind = card_kind(kept)
+  let most = if kind == "linkPreview" {
+    LINK_PREVIEWS_KEPT
+  } else if kind == "messagePeek" {
+    MESSAGE_PEEKS_KEPT
+  } else {
+    FILE_PEEKS_KEPT
+  }
   let at = st + "\n" + kept
   self.held.set(at, CardSaid::{ said, gen })
   let was = self.order.get(st + "\n" + kind).unwrap_or([])
@@ -132,7 +156,7 @@ fn LinkCards::put(self : LinkCards, st : String, kept : String, said : base_code
 fn LinkCards::forget(self : LinkCards, st : String, kept : String) -> Unit {
   let at = st + "\n" + kept
   self.held.remove(at)
-  let kind = st + "\n" + if kept.starts_with("linkPreview\n") { "linkPreview" } else { "filePeek" }
+  let kind = st + "\n" + card_kind(kept)
   match self.order.get(kind) {
     Some(was) => {
       let now : Array[String] = []
@@ -176,6 +200,18 @@ fn card_of(topic : protocol::Topic) -> Option[(String, String)] {
       None => ""
     }
     return Some((at, file_peek_key(key, path, line)))
+  }
+  if topic.name == "messagePeek" {
+    let num = fn(k : String) -> Int64 {
+      match topic.param(k) {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => 0L
+      }
+    }
+    let thread = num("thread")
+    let seq = num("seq")
+    let at = "/threads/" + thread.to_string() + "/entries?from=" + seq.to_string() + "&to=" + seq.to_string()
+    return Some((at, message_peek_key(thread, seq)))
   }
   None
 }
@@ -283,9 +319,16 @@ fn card_num(v : base_codec::Json, k : String) -> Option[Double] {
   }
 }
 
-/// A card's topic's value as the clients show it (`present.ts` `linkPreview` / `filePeek`, then `times` and its shape).
+/// A card's topic's value as the clients show it (`present.ts` `linkPreview` / `filePeek` / `messagePeek`, then `times`
+/// and its shape).
 fn ClientCore::card_value(self : ClientCore, name : String, v : base_codec::Json) -> base_codec::Json {
   let c = present::PresentClock::{ now: self.rt.now(), offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
+  if name == "messagePeek" {
+    return match present::message_peek(v, c) {
+      Some(shown) => present::as_shaped("MessagePeek", present::present_times(shown, c))
+      None => base_codec::json_null()
+    }
+  }
   let stamp_of = fn(shown : base_codec::Json, field : String) -> base_codec::Json {
     match card_num(shown, field) {
       Some(at) => if at > 0.0 { shape_set(shown, "time", base_codec::json_obj([(field, present::present_stamp(at, c))])) } else { shown }
