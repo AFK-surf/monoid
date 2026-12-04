@@ -466,7 +466,7 @@ pub fn cs_starter_of(st : station_store::Store, session : String) -> String {
 /// starter.
 pub fn cs_opener_of(st : station_store::Store, session : String) -> String {
   match st.db.first(
-    "SELECT person FROM turns WHERE session_key = ?1 AND person IS NOT 'system:auto' ORDER BY started_at DESC LIMIT 1",
+    "SELECT person FROM turns WHERE session_key = ?1 AND person IS NOT NULL AND person NOT IN ('', 'system:auto') ORDER BY started_at DESC LIMIT 1",
     [base_codec::json_str(session)],
   ) {
     Ok(Some(row)) => match row.get("person") {

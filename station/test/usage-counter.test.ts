@@ -19,6 +19,7 @@ import { tr } from "../src/ops/i18n.ts";
 import { packFile } from "../src/sessions/archive.ts";
 import { iso, parseIso, rememberCodexRollout } from "./reference/transcript.ts";
 import { type StoreChange, type UsageGroup, Store, newMessage } from "../src/store/store.ts";
+import { AUTOMATED_PERSON } from "../src/store/rows.ts";
 import { installCompactUsage } from "../src/store/usage-compact.ts";
 import { retireUsageIndexes } from "./reference/backfill/usage-retire.ts";
 import { UsageCounter } from "../src/usage/counter.ts";
@@ -787,6 +788,7 @@ test("each call is counted once, for whom its turn worked, where and on what", a
   await pause();
   // A turn from before turns said whom they were for: its first person's message says.
   r.store.startTurn("t1", "chat:c-1", "input");
+  r.store.db.prepare("UPDATE turns SET person = NULL WHERE id = 't1'").run();
   const [n] = r.store.insertMessage(newMessage(chat.id, "2.0", "person", "b@x", "hi"));
   r.store.deliver(chat.id, n, ["chat:c-1"]);
   r.store.markDelivered("chat:c-1", [{ thread: chat.id, n, apart: false }]);
@@ -795,7 +797,7 @@ test("each call is counted once, for whom its turn worked, where and on what", a
   r.store.startTurnFor("t2", "chat:c-1", "input", { profile: "cc2", person: "a@x", thread: chat.id });
   r.store.endTurn("t2", "completed", null, null, null);
   await pause();
-  // A job's notice goes on with the work of the turn before.
+  // A job's notice is no one's: the automated turns' own (AUTOMATED_PERSON), in the chat of the turn before.
   r.store.startTurn("t3", "chat:c-1", "job");
   const starts = r.store.listTurns("chat:c-1").map((t) => t.summary.startedAt);
 
@@ -822,7 +824,7 @@ test("each call is counted once, for whom its turn worked, where and on what", a
   const total = (f: (g: UsageGroup) => number) => all.reduce((s, g) => s + f(g), 0);
   assert.deepEqual([total((g) => g.calls), total((g) => g.input), total((g) => g.output)], [4, 65, 1 + 9 + 5 + 3]);
   const job = all.find((g) => g.input === 30)!;
-  assert.deepEqual([job.person, job.thread], ["a@x", chat.id]);
+  assert.deepEqual([job.person, job.thread], [AUTOMATED_PERSON, chat.id]);
   assert.equal(r.store.usageSince(), starts[0]! + 1);
 
   // Its session gone, what it spent stays.
@@ -848,7 +850,8 @@ test("each part's calls are put to the turns they were made in", async () => {
   await pause();
   append(main, [claudeLine("m2", at(), "claude-opus-5-5", usage(2, 0, 0, 0, 1))]);
   assert.equal(await r.usage.read(), 1);
-  // A turn begun (a job's notice: for whom the one before worked), and a message taken during it.
+  // A turn begun (a job's notice: the automated turns', not the one before's), and a message taken during it (into
+  // it: it stays whose it was).
   await pause();
   r.store.startTurn("t2", "chat:c-1", "job");
   append(main, [claudeLine("m3", at(), "claude-opus-5-5", usage(3, 0, 0, 0, 1))]);
@@ -859,8 +862,8 @@ test("each part's calls are put to the turns they were made in", async () => {
   r.store.markDelivered("chat:c-1", [{ thread: chat.id, n, apart: false }]);
   append(main, [claudeLine("m4", at(), "claude-opus-5-5", usage(4, 0, 0, 0, 1))]);
   assert.equal(await r.usage.read(), 1);
-  // Each for whom its turn worked: the job's and the one during it for the person before.
-  assert.deepEqual(r.store.usageGroups(0, MAX, 0).map((g) => [g.calls, g.input, g.person, g.thread]), [[4, 10, "a@x", chat.id]]);
+  // Each for whom its turn worked: the person's two, and the job's with the one during it, apart.
+  assert.deepEqual(r.store.usageGroups(0, MAX, 0).map((g) => [g.calls, g.input, g.person, g.thread]), [[2, 3, "a@x", chat.id], [2, 7, AUTOMATED_PERSON, chat.id]]);
 });
 
 test("days are the asker's own", async () => {

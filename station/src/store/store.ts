@@ -5345,8 +5345,9 @@ export class Store {
 
   /// Whom session `session`'s latest turn works for (`startTurnFor`), by the index on its turns; none before a turn said.
   latestTurnPerson(session: string): string | null {
-    // (a person's: never AUTOMATED_PERSON's, the turns no person started, which open nothing for anyone)
-    return (this.#one("SELECT person FROM turns WHERE session_key = ? AND person IS NOT ? ORDER BY started_at DESC LIMIT 1", session, AUTOMATED_PERSON) as { person: string | null } | undefined)?.person ?? null;
+    // (a person's: never AUTOMATED_PERSON's, the turns no person started, which open nothing for anyone; nor one from
+    // before turns said whom they were for, which says no one)
+    return (this.#one("SELECT person FROM turns WHERE session_key = ? AND person IS NOT NULL AND person NOT IN ('', ?) ORDER BY started_at DESC LIMIT 1", session, AUTOMATED_PERSON) as { person: string | null } | undefined)?.person ?? null;
   }
 
   startTurn(id: string, session: string, kind: string): void {

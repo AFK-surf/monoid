@@ -39,6 +39,10 @@ test("a chat opened in a chat of several people goes to the one whose message th
     r.store.startTurnFor("job-1", key, "job", { profile: null, person: null, thread: null });
     assert.equal(r.store.db.prepare("SELECT person FROM turns WHERE id = 'job-1'").get()!.person, AUTOMATED_PERSON);
     assert.equal(r.store.latestTurnPerson(key), asker);
+    // (nor a turn from before turns said whom they were for, after the asker's: passed over too)
+    r.store.startTurnFor("old-1", key, "input", { profile: null, person: "x", thread: null });
+    r.store.db.prepare("UPDATE turns SET person = NULL WHERE id = 'old-1'").run();
+    assert.equal(r.store.latestTurnPerson(key), asker);
     await r.call(key, "chat_create", { for: "me", key: "web", text: "build the web app", runtime: "claude" });
     const web = r.store.openedBy(key).find((o) => o.child !== child && o.child !== ios)!.child;
     assert.equal(r.store.homeChat(web)!.createdBy, asker);
