@@ -313,7 +313,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
       Some(state) if state.station==self.client.key.id && state.workspace!="" && state.removed_at.is_none() => {
         self.bind_anew(clock_now_ms(w)/1000L)
         let bind=mesh_door::direct_iroh_bind(self.client.key.seed,[station_mesh::PEER_BYTES_ALPN,station_mesh::PEER_HTTP_ALPN,station_mesh::ALPN],self.ways_sync.bound,
-          env_get(w,"STILLFAIL_NO_DISCOVERY")!=Some("1"),false,"bbr",bind_addr=env_get(w,"STILLFAIL_MESH_BIND_ADDR"))
+          env_get(w,"STILLFAIL_NO_DISCOVERY")!=Some("1"),false,"bbr",bind_addr=env_get(w,"STILLFAIL_MESH_BIND_ADDR"),relay_token=self.ways_sync.relay.binding)
         net.binding=self.issue(bind)
       }
       _ => ()
@@ -528,6 +528,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if d.id==n.binding {
     n.binding=0L
     n.endpoint=handle
+    // (the token it was bound with is held; a front kept across a handover may hold an endpoint bound before it)
+    self.ways_sync.relay.given=if handle>=0L && self.front.is_none() { self.ways_sync.relay.binding } else { "" }
     // (said as the Node station says it, mesh.ts: where a device on this machine dials it)
     if handle>=0L {
       let sockets=match base_codec::json_get(value,"sockets") {

@@ -168,7 +168,7 @@ fn DaemonLoop::on_mesh_bind_done(self : DaemonLoop, owner_id : Int, kind : Int, 
       self.mesh_ep_id = Some(ep)
       self.mesh_bound = true
       // (a token come while it was bound was not given it: given now)
-      if relay_token_owed(self.relay_token_bound, self.relay_token) {
+      if station_cloud::relay_token_owed(self.relay_token_bound, self.relay_token) {
         self.give_relay_token()
       }
       let id_arg = base_codec::json_obj([("id", base_codec::json_int64(ep))])

@@ -87,3 +87,12 @@ test "station_cloud: a relay_token frame is said back with its token and expiry;
   }
   cp_sc_assert(apply_frame(st, cp_sc_json("{\"type\":\"person_lock_retry\"}"), 1700000000L).relay_token is None, "another frame carries none")
 }
+
+test "station_cloud: relay-token.json written and taken up as Node keeps it, unless expired or unreadable" {
+  let text = relay_token_file_text("t-1", 1800000000L)
+  cp_sc_assert(text == "{\"token\":\"t-1\",\"expires_at\":1800000000}", "relay-token.json as Node writes it")
+  cp_sc_assert(relay_token_kept(text, 1700000000000L) == "t-1", "taken up before it expires")
+  cp_sc_assert(relay_token_kept(text, 1800000000000L) == "", "not once it expired")
+  cp_sc_assert(relay_token_kept("{", 1700000000000L) == "" && relay_token_kept("{\"token\":\"t-1\"}", 1700000000000L) == "", "unreadable: none")
+  cp_sc_assert(relay_token_owed("", "t-1") && relay_token_owed("t-0", "t-1") && !relay_token_owed("t-1", "t-1") && !relay_token_owed("t-1", ""), "owed")
+}
