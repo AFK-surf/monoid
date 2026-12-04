@@ -10,9 +10,15 @@
 // core wrote is held read-only (`read_only`, its handle too: `Sql::set_read_only`): nothing is migrated or written in
 // it.
 
+import "base_codec"
+import "effect"
 import "shell"
 import "sql"
 import "store"
+
+/// Where the accounts whose databases are owed a deletion are kept on the device (a JSON array of subs), so a
+/// deletion that failed is still owed after a restart.
+let PENDING_DB_DELETES_KEY : String = "device/pending_db_deletes"
 
 /// One account's database as the pool holds it.
 struct AccountDbSlot {
@@ -39,10 +45,15 @@ struct AccountDbPool {
   mut closed : Int
   /// The count each handle's opening is numbered by (`AccountDbSlot.gen`).
   mut next_gen : Int
+  /// What of `pending_delete` the device keeps (`PENDING_DB_DELETES_KEY`), as last written or read; a write on its way,
+  /// and another owed after it.
+  mut kept_deletes : String
+  mut keeping : Bool
+  mut keep_again : Bool
 }
 
 fn AccountDbPool::new() -> AccountDbPool {
-  AccountDbPool::{ slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1 }
+  AccountDbPool::{ slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1, kept_deletes: "[]", keeping: false, keep_again: false }
 }
 
 fn AccountDbPool::gen_next(self : AccountDbPool) -> Int {
@@ -225,6 +236,7 @@ fn pool_reconcile(sess : RuntimeSession) -> Unit {
     let _ = sess.pool.purge(sess.sh, sub)
     login_sessions_forget(sess, sub)
   }
+  pool_keep_pending(sess)
 }
 
 /// `sub`'s database deleted (`data.ts` `accounts`' removed: closed, then `deleteDb`), at once where nothing holds it,
@@ -254,7 +266,9 @@ fn pool_staged_valid(sess : RuntimeSession, sub : String, gen : Int) -> Bool {
 /// `sub`'s database for a staging (a sign-in or a switch about to mount it): the one held, else opened, held open
 /// till `pool_unstage` whether or not its account is signed in meanwhile.
 fn pool_stage(sess : RuntimeSession, sub : String) -> Result[AccountDbSlot, String] {
-  match sess.pool.open(sess.sh, sub) {
+  let opened = sess.pool.open(sess.sh, sub)
+  pool_keep_pending(sess)
+  match opened {
     Err(e) => Err(e)
     Ok(slot) => {
       slot.staged += 1
@@ -282,6 +296,92 @@ fn pool_open_signed_in(sess : RuntimeSession) -> Unit {
     match sess.pool.open(sess.sh, a.sub) {
       Ok(_) => ()
       Err(e) => log_runtime_warn("account database not opened (" + a.sub + "): " + e)
+    }
+  }
+  pool_keep_pending(sess)
+}
+
+/// The deletions owed as the device keeps them: the subs, in order.
+fn AccountDbPool::pending_doc(self : AccountDbPool) -> base_codec::Json {
+  let ks = self.pending_delete.keys()
+  ks.sort()
+  let out : Array[base_codec::Json] = []
+  for k in ks {
+    out.push(base_codec::json_str(k))
+  }
+  base_codec::json_arr(out)
+}
+
+/// The deletions owed written down where they changed since last written (`PENDING_DB_DELETES_KEY`), one write at a
+/// time and the latest after it; one that fails is written again by the next change.
+fn pool_keep_pending(sess : RuntimeSession) -> Unit {
+  let doc = sess.pool.pending_doc()
+  let text = base_codec::json_stringify(doc)
+  if text == sess.pool.kept_deletes {
+    return
+  }
+  if sess.pool.keeping {
+    sess.pool.keep_again = true
+    return
+  }
+  sess.pool.keeping = true
+  let _ = sess.core.rt.fork_quiet_named("pool:pending-deletes", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    write_storage_json_k(sess.sh, PENDING_DB_DELETES_KEY, doc, fn(r : Result[Unit, String]) -> Unit {
+      sess.pool.keeping = false
+      match r {
+        Ok(_) => sess.pool.kept_deletes = text
+        Err(e) => log_runtime_warn("account deletions owed not written: " + e)
+      }
+      if sess.pool.keep_again {
+        sess.pool.keep_again = false
+        pool_keep_pending(sess)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// The deletions owed as the device kept them (`PENDING_DB_DELETES_KEY`, read as the core starts) taken up: each
+/// done at once where nothing holds its database, else as its next open does it (`AccountDbPool::open`).
+fn pool_take_pending(sess : RuntimeSession, kept : Option[base_codec::Json]) -> Unit {
+  match kept {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(s) => if s.length() > 0 { sess.pool.pending_delete.set(s, true) }
+          _ => ()
+        }
+      }
+      sess.pool.kept_deletes = base_codec::json_stringify(sess.pool.pending_doc())
+    }
+    _ => ()
+  }
+  pool_reconcile(sess)
+}
+
+/// Whether the database of `sub`, which a start is about to mount, may be opened: none owed a deletion, or that
+/// deletion done now (`kept` the deletions owed as the device kept them, taken off where done).
+fn startup_pending_cleared(sh : shell::Shell, kept : Option[base_codec::Json], sub : String) -> (Bool, Option[base_codec::Json]) {
+  let xs = match kept {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return (true, kept)
+  }
+  let mut owed = false
+  let rest : Array[base_codec::Json] = []
+  for x in xs {
+    match x {
+      base_codec::Json::Str(s) => if s == sub { owed = true } else { rest.push(x) }
+      _ => ()
+    }
+  }
+  if !owed {
+    return (true, kept)
+  }
+  match sql::delete_db(sh, encode_account_db_name(sub)) {
+    sql::SqlResult::Ok(_) => (true, Some(base_codec::json_arr(rest)))
+    sql::SqlResult::Err(e) => {
+      log_runtime_warn("account database owed a deletion not deleted as the core starts (" + sub + "): " + e.to_string())
+      (false, kept)
     }
   }
 }
