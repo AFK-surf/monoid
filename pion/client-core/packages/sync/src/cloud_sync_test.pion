@@ -570,11 +570,13 @@ test "P0-6: MeshStationTransport real pion/base/packages/mesh control handshake,
   }
   let mut admissions_seen = 0
   let mut last_unconfirmed = false
+  let cred_claims : Array[(String, EndpointClaim)] = []
   let cfg = MeshStationConfig::new(
     "ws-mesh-prod",
     peer_id,
     ["https://relay.still.fail/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    fn(dev : String, _fresh : Bool, claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
+      cred_claims.push((dev, claim))
       ck(effect::Exit::Succeeded("cloud-signed-cred-v1"))
     },
     device_kind="app",
@@ -629,6 +631,17 @@ test "P0-6: MeshStationTransport real pion/base/packages/mesh control handshake,
   let ep_id = match ctrl.device_id() { Some(id) => id; None => panic("missing device_id") }
   let proof_ok = (native_lock_crypto().endpoint_proof)("ws-mesh-prod", claim_dev, ep_id, claim_proof)
   cloud_sync_must(proof_ok, "claimBy Ed25519 signature MUST verify via native_lock_crypto().endpoint_proof")
+  // The credential is asked with the same claim (`cloud.ts` `DeviceSaid`'s `base` / `proof`): the base key's proof of
+  // the endpoint, as still.fail cloud checks it (`api.ts` `verifyKeySignature` over `stillfail-lock-endpoint/1`).
+  cloud_sync_must(cred_claims.length() == 1, "one credential asked")
+  let (cred_dev, cred_claim) = cred_claims[0]
+  cloud_sync_must(cred_dev == ep_id && cred_claim.device == claim_dev, "the credential's claim is the endpoint's, by the base key")
+  cloud_sync_must((native_lock_crypto().endpoint_proof)("ws-mesh-prod", cred_claim.device, ep_id, cred_claim.proof), "the credential's proof holds")
+  cloud_sync_must(!(native_lock_crypto().endpoint_proof)("ws-other", cred_claim.device, ep_id, cred_claim.proof), "never for another workspace")
+  match ctrl.endpoint_claim() {
+    Some(c) => cloud_sync_must(c.device == claim_dev && (native_lock_crypto().endpoint_proof)("ws-mesh-prod", c.device, ep_id, c.proof), "a refresh's claim holds too")
+    None => panic("no claim once the mesh is up")
+  }
   // Verify lock_unconfirmed: true surfaced from admitted_k
   cloud_sync_must(admissions_seen == 1 && last_unconfirmed && ctrl.is_lock_unconfirmed(), "lock_unconfirmed surfaced from admitted_k")
   match ctrl.admission() {
@@ -859,7 +872,7 @@ test "P0-6: MeshStationTransport preserves full lock_unconfirmed refusal payload
     "ws-refusal",
     peer_id,
     ["https://relay.still.fail/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    fn(_dev : String, _fresh : Bool, _claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
       ck(effect::Exit::Succeeded("cred-refusal"))
     },
   )
@@ -968,7 +981,7 @@ test "P0-6: MeshStationTransport close_k during pending connect_k closes link on
     "ws-close-race",
     peer_id,
     ["https://relay.still.fail/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    fn(_dev : String, _fresh : Bool, _claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
       ck(effect::Exit::Succeeded("cred-race"))
     },
   )
@@ -1117,7 +1130,7 @@ test "W27a: MeshStationTransport fetches dynamic entries per handshake, always e
     "ws-dyn",
     peer_id,
     ["https://relay.still.fail/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    fn(_dev : String, _fresh : Bool, _claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
       ck(effect::Exit::Succeeded("cred-dyn"))
     },
     device_label="",
@@ -1290,7 +1303,7 @@ test "W27a: moved workspace station refuses hello missing lock.person with lock_
     "ws-moved",
     peer_id,
     ["https://relay.still.fail/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    fn(_dev : String, _fresh : Bool, _claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
       ck(effect::Exit::Succeeded("cred-moved"))
     },
     get_lock_carry=Some(fn() -> MeshLockCarry {
@@ -1515,7 +1528,7 @@ test "W27a-P0: ClientCore constructed with offline_transport routes SSE chat-sha
     "ws-prod",
     peer_id,
     ["https://relay.still.fail/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    fn(_dev : String, _fresh : Bool, _claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
       ck(effect::Exit::Succeeded("cred-p0-live"))
     },
   )
@@ -1759,7 +1772,7 @@ test "W27a-P1: ClientCore loads personal-lock-<hex(sub)>, rejects corrupt chains
     "ws-moved-prod",
     peer_id,
     ["https://relay.still.fail/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    fn(_dev : String, _fresh : Bool, _claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
       ck(effect::Exit::Succeeded("cred-moved-prod"))
     },
     get_lock_carry=Some(fn() -> MeshLockCarry { mesh_lock_carry_for_core(core) }),

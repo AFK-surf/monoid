@@ -89,8 +89,8 @@ fn runtime_topic_host(sess : RuntimeSession) -> sync::TopicHost {
 }
 
 /// The value of a subscription the runtime answers itself (`chats`, `chat`, `stations`, by `sess.core` with the
-/// runtime's `TopicHost`, then the static topics of `handle_runtime_subscribe`); `None` when `sess.core` answers the
-/// topic.
+/// runtime's `TopicHost`; `loginSessions`, login_sessions.pion; then the static topics of `handle_runtime_subscribe`);
+/// `None` when `sess.core` answers the topic.
 fn evaluate_runtime_topic(
   sess : RuntimeSession,
   id : Int64,
@@ -101,6 +101,7 @@ fn evaluate_runtime_topic(
     "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys)
     "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess))
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
+    "loginSessions" => Some(login_sessions_topic(sess, id, topic))
     _ => handle_runtime_subscribe(sess, id, topic)
   }
 }

@@ -82,6 +82,8 @@ struct RuntimeSession {
   device_seed : DeviceSeed
   // the wakes heard (`client.wake`, wake.pion): each told to the stations by its count
   mut wakes : Int
+  // what this run read of the account's sign-ins (login_sessions.pion)
+  login_sessions : LoginSessionsRead
 }
 
 let g_session : Array[Option[RuntimeSession]] = [None]
@@ -339,6 +341,7 @@ fn new_runtime_session(
     pair_mesh: PairMesh::new(),
     device_seed: DeviceSeed::new(),
     wakes: 0,
+    login_sessions: LoginSessionsRead::new(),
   }
 }
 

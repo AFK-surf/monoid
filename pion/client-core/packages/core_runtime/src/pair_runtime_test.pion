@@ -187,6 +187,19 @@ test "runtime pairing: lock.pair asked outside any task reads its credential of 
   let _ = h.rt.run_ready()
   pr_must(emitted("\"id\":90") >= 1, "lock.pair answered: " + emitted_text())
   pr_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") == 1, "its credential asked of the cloud")
+  // (no pairing endpoint up yet to sign for it: the device named alone, as `cloud.ts` asks with no claim)
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") {
+    Some(c) => pr_must(pr_body(c) == "{\"device\":\"" + my_id + "\"}", "the device alone: " + pr_body(c))
+    None => panic("no credential held")
+  }
+}
+
+/// What a held call carried as its body.
+fn pr_body(c : HeldCall) -> String {
+  match c.bytes {
+    Some(b) => bytes_to_str(b)
+    None => ""
+  }
 }
 
 test "runtime pairing: a refresh of the followed workspace keeps the relays of a try under way elsewhere" {
@@ -232,6 +245,31 @@ test "runtime pairing: a refresh of the followed workspace keeps the relays of a
   for _ in 0..<(sync::PAIR_DIAL_TRIES * 2) {
     match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS2 + "/credential") {
       Some(c) => {
+        // (asked with this device's claim for the endpoint, signed by the pairing endpoint's mesh: `pair.ts`
+        // `claimBy(mesh, ws, base)`, its proof as still.fail cloud checks it)
+        let body = match base_codec::json_parse(pr_body(c)) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(_) => panic("body: " + pr_body(c))
+        }
+        let field = fn(k : String) -> String {
+          match base_codec::json_get(body, k) {
+            Some(base_codec::Json::Str(v)) => v
+            _ => ""
+          }
+        }
+        let base = match sess.pair_mesh.mesh {
+          Some(m) => m.device_id()
+          None => panic("the endpoint made")
+        }
+        pr_must(field("device") == my_id && field("base") == base && field("kind") == "app", "said with its base key: " + pr_body(c))
+        pr_must(
+          match base_codec::json_get(body, "label") {
+            Some(base_codec::Json::Str(_)) => true
+            _ => false
+          },
+          "its name said, \"\" for none",
+        )
+        pr_must((sync::native_lock_crypto().endpoint_proof)(IT_WS2, field("base"), field("device"), field("proof")), "the proof holds")
         asked += 1
         h.reply(c, 403, "{\"error\":\"forbidden\"}")
       }
