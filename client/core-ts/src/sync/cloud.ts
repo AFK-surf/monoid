@@ -2036,7 +2036,6 @@ export class CloudSync {
       const tokenAskedKey = `${device}/${key}`;
       const lacksToken = kept !== null && kept.relay_token === undefined && !this.#relayTokenAsked.has(tokenAskedKey);
       if (kept && now - kept.issued_at < CREDENTIAL_FOR_S && !lacksToken) return kept;
-      if (lacksToken) this.#relayTokenAsked.add(tokenAskedKey);
       const said = claim === null ? undefined : { base: claim.device, proof: claim.proof, kind: core.host.appKeys ? "app" : "web", label: prefs.deviceName(core.data) ?? "" };
       const keeping = this.#keepingOf(key);
       const turn = this.#askTurnOf(sub);
