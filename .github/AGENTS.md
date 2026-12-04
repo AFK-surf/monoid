@@ -102,9 +102,10 @@
 - `desktop-build` waits for `natives-mac` alone (it uses only the Apple parts, not the Mac's reader, which
   `natives-mac-reader` builds beside it); `desktop` and `monoid-desktop` both wait for `desktop-build` alone and sign
   `mac-unsigned-<sha>` in parallel (with `monoid-desktop-put` offloading monoid Mac deltas to `ubuntu-24.04`), never
-  waiting for `natives`' slower Linux build nor the reader's. On main, `api`, `static`, `monoid-*`, `put`, `changelog`,
-  and `done` deploy directly after their builds without waiting synchronously on `check*` (which already passed in the
-  PR `gate` and still run in parallel on main for forward-fix). The release's upload jobs (`deltas-*`, `desktop`,
+  waiting for `natives`' slower Linux build nor the reader's. On main, `api`, `static`, `monoid-*`, `put`, and
+  `changelog` deploy directly after their builds without waiting synchronously on `check*` (which already passed in the
+  PR `gate` and still run in parallel on main; `done` still waits for `check*` so `deployed/beta` never advances past a
+  red main check). The release's upload jobs (`deltas-*`, `desktop`,
   `monoid-desktop`, `monoid-desktop-put`, `monoid-android`, `monoid-desktop-win*`, `put`, `changelog`) take Node
   alone (`.github/actions/node`), no pnpm: `release-put.sh` and `changelog-put.sh` go through Cloudflare's API with the
   token (wrangler only without it). `release-prune` deletes old files after `put` in a job of its own, which neither
