@@ -6809,6 +6809,42 @@ sim("a relay token come while the endpoint is bound anew is given the new endpoi
   await s.run(mesh.close());
 });
 
+// A token run out while the endpoint is bound anew is no new one: the new endpoint is not given it.
+sim("a relay token run out while the endpoint is bound anew is not given the new endpoint", async (s) => {
+  const r0 = s.relay("https://r0.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const base = s.net.iroh({ relayControls: true });
+  const bound: (string | undefined)[] = [];
+  const inserted: { ep: number; what: string }[] = [];
+  let release: (() => void) | null = null;
+  s.iroh = {
+    bind: (o) => {
+      const n = bound.push(o.relayToken);
+      const held = n === 2 ? Effect.promise(() => new Promise<void>((r) => (release = r))) : Effect.void;
+      return Effect.andThen(held, Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (u, token) => {
+          inserted.push({ ep: n, what: `${u} ${token ?? "-"}` });
+          return ir(u, token);
+        };
+        return ep;
+      }));
+    },
+  };
+  const mesh = await s.run(Mesh.make(env(s), [r0]));
+  await s.time.pass(10);
+  mesh.relayToken(mesh.deviceId(), "t-short", s.time.now() / 1000 + 60);
+  await s.time.pass(10);
+  mesh.relook();
+  await s.time.pass(10);
+  assert.equal(bound.length, 2, "bound anew, its bind held");
+  await s.time.pass(120_000);
+  release!();
+  await s.time.pass(100);
+  assert.deepEqual(bound, [undefined, "t-short"]);
+  assert.deepEqual(inserted.filter((i) => i.ep === 2).map((i) => i.what), [], "the run-out token not given again");
+  await s.run(mesh.close());
+});
+
 suite("mesh", { concurrency: true }, () => {
   for (const [name, options, body] of tests) register(name, options, body);
 });

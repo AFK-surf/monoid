@@ -2120,9 +2120,11 @@ export class Mesh {
             self.#syncDirty = false;
             self.#stuck = null;
             self.#closeOld(old);
-            // (a token come while it was bound went to the endpoint before it: given this one)
+            // (a token come while it was bound went to the endpoint before it: given this one; one run out meanwhile is
+            // no new one, and is not given)
             const nowToken = self.#relayToken;
-            if (nowToken !== null && self.#tokenNow() !== boundToken) self.#giveToken(endpoint, nowToken);
+            const current = self.#tokenNow();
+            if (nowToken !== null && current !== undefined && current !== boundToken) self.#giveToken(endpoint, nowToken);
             Deferred.doneUnsafe(d, Effect.succeed(endpoint));
           }),
           Effect.sync(() => {
