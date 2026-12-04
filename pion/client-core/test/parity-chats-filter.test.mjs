@@ -222,7 +222,7 @@ function tsWindow(sql, f, first, threads = []) {
     const counted = f.unread === true
       ? f.tag !== undefined ? CHAT_READS.countsTagUnread : CHAT_READS.countsUnread
       : f.tag !== undefined ? CHAT_READS.countsTag : projectMode !== 0 ? CHAT_READS.countsProject : CHAT_READS.counts;
-    // (the counts read `chat_listed` here, which the TypeScript core made: Pion's read `chat_ord`)
+    // (the counts read `chat_listed`, as Pion's do: its plan said below)
     total += Number(sql.all(counted.sql, counted.params(tq))[0][0]);
     if (f.groupBy === "project") {
       const g = f.unread === true
