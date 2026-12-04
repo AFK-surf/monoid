@@ -16,7 +16,7 @@ test "vault 6D-1c R5: a removal of the root named and another root told at once 
     tb4_route(st, [off, tb4_other_root()])
     tb_read(b)
   })
-  vt_must(vj_true(vt_ok(said), "adopted"), "the root named taken: " + base_codec::json_stringify(said))
+  vt_must(vt_code(said) == "auth_stale" && !vj_true(said, "unlocked"), "taken off after: nothing opened, no code said: " + base_codec::json_stringify(said))
   vt_must(tb4_head(b.core.personal_pinned()) == tb4_head(off), "the removal pinned after it")
   vt_must(b.core.personal_standing() == "outside", "taken off, never lost: " + b.core.personal_standing())
 }
@@ -36,7 +36,7 @@ test "vault 6D-1c R5: reads told while the claim is written are answered only on
     b.pump()
     vt_must(heads.length() == 0, "no read answered while the claim is written")
   })
-  vt_must(vj_true(vt_ok(said), "adopted"), "taken: " + base_codec::json_stringify(said))
+  vt_must(vt_code(said) == "auth_stale", "taken off after: stale: " + base_codec::json_stringify(said))
   // (each answered once decided, never as its turn began: the chain pinned as it answers is what was told, the second
   // decided in the same run of turns before the first is told)
   vt_must(heads.length() == 2 && heads[0] == tb4_head(off) && heads[1] == tb4_head(off), "both answered once decided: " + heads.join(","))
@@ -80,62 +80,8 @@ test "vault 6D-1c R5: an account let go of mid-claim leaves the next account's t
   })
   vt_must(vt_code(said) == "auth_stale", "stale: " + base_codec::json_stringify(said))
   vt_must(answered[0] == 1, "its read answered: " + answered[0].to_string())
-  vt_must(b.core.personal_pinned().length() == 0, "nothing of the claim pinned on it")
-  vt_must(!vj_true(tb_meta(pb), "claimed"), "the claim taken back: " + base_codec::json_stringify(tb_meta(pb)))
-}
-
-test "vault 6D-1c R5: the workspace confirmed again or its vaults locked as the claim is written takes the claim back" {
-  for how in ["confirm", "lock"] {
-    let pb = PlHost::new(lw_seed(889))
-    let (b, _, rt, _, _, c) = tb4_ready("tb5-ws-" + how, pb)
-    let said = tb4_accept_held(b, rt, pb, c, fn() -> Unit {
-      if how == "confirm" {
-        let _ = b.core.membership.install_pending_auth_confirm(LW_WS, 99L, 99L)
-      } else {
-        let _ = b.core.handle_wire("{\"id\":60,\"call\":\"vault.lock\",\"params\":{" + vt_ws() + "}}")
-      }
-    })
-    vt_must(vt_code(said).length() > 0, how + ": refused: " + base_codec::json_stringify(said))
-    vt_must(b.core.personal_pinned().length() == 0, how + ": nothing pinned")
-    vt_must(!vj_true(tb_meta(pb), "claimed"), how + ": the claim taken back")
-  }
-}
-
-test "vault 6D-1c R5: a claim not taken back yet, its write failing or the person signing out, is never pinned by" {
-  // (the taking back's write fails: held as taken back, pinned by no read, written so as it is read again)
-  let pb = PlHost::new(lw_seed(890))
-  let (b, st, rt, _, chain, c) = tb4_ready("tb5-unclaim-fail", pb)
-  let said = tb4_accept_held(b, rt, pb, c, fn() -> Unit {
-    b.core.account_epoch = b.core.account_epoch + 1L
-    pb.fail_writes.push(personal_prereg_key("u-alice"))
-  })
-  vt_must(vt_code(said) == "auth_stale", "stale")
-  vt_must(vj_true(tb_meta(pb), "claimed"), "its write failed: still claimed on the disk")
-  vt_must(b.core.vault.prereg.unclaim.get("u-alice").is_some(), "held as taken back")
-  // (mounted again at once, the taking back failing again: its lock heard pins nothing)
-  b.core.lock_writes.personal = PersonalState::new()
-  for _ in 0..<4 {
-    pb.fail_writes.push(personal_prereg_key("u-alice"))
-  }
-  tb4_route(st, [chain])
-  b.shown()
-  tb_read(b)
-  vt_must(vj_true(tb_meta(pb), "claimed") && b.core.lock_writes.personal.prereg_claimed.is_some(), "still claimed here")
-  vt_must(b.core.personal_pinned().length() == 0, "nothing pinned by it")
-  // (written so as it is heard again)
-  pb.fail_writes.clear()
-  tb_read(b)
-  vt_must(b.core.personal_pinned().length() == 0, "nothing pinned by it")
-  vt_must(!vj_true(tb_meta(pb), "claimed") && b.core.vault.prereg.unclaim.get("u-alice").is_none(), "taken back now")
-  // (the person signing out as the claim is written: the record and its seed let go of)
-  let pb2 = PlHost::new(lw_seed(891))
-  let (b2, _, rt2, _, _, c2) = tb4_ready("tb5-unclaim-out", pb2)
-  let said2 = tb4_accept_held(b2, rt2, pb2, c2, fn() -> Unit {
-    b2.core.prereg_block("u-alice")
-    b2.core.account_epoch = b2.core.account_epoch + 1L
-  })
-  vt_must(vt_code(said2) == "auth_stale", "stale")
-  vt_must(pb2.kv.get(personal_prereg_key("u-alice")).is_none() && pb2.sealed.get("personal-prereg-" + base_codec::hex_encode("u-alice".to_bytes())).is_none(), "let go of with its seed")
+  // (the claim written once its write began: the person's word, which the account's own read takes)
+  vt_must(vj_true(tb_meta(pb), "claimed"), "the claim written: " + base_codec::json_stringify(tb_meta(pb)))
 }
 
 test "vault 6D-1c R5: a signing out with only a seed left still tells the stations, whatever its letting go answers" {

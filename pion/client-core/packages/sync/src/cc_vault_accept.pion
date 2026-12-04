@@ -333,10 +333,10 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
             }
             Ok(_) => ()
           }
-          // (the account, the workspace or its vaults let go of as it was written: the claim taken back, never pinned
-          // for it later)
-          if !ok() {
-            self.prereg_unclaim_k(fence.sub, slot2.key, cand.genesis, cand.head, fn() -> Unit { fail(self.vault_stale()) })
+          // (the claim written is the person's word: the account gone as it was written pins nothing here, its next read
+          // pins it as the claim says)
+          if self.personal_fence_broken(fence).is_some() {
+            fail(self.vault_stale())
             return
           }
           // (the chain the person named, exactly; a pin that fails leaves the claim for the next read to pin)
@@ -354,25 +354,35 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
             self.tofu_restate_k(fence, handle, fn() -> Unit {
               // (the key in hand let go of before any station is asked; the box key alone kept till the vaults open)
               release()
-              // (what it was asked under looked at again before each station is read and before it answers)
-              self.tofu_read_all_k(ws, self.vault_station_ids(ws), 0, ok, fn() -> Unit {
-                let unlocked = if ok() { self.tofu_open_with(ws, ws_cap, epoch, box_priv) } else { false }
-                wipe_box()
-                if !ok() {
+              // (what waited for the turn as it was let go of decided first; then only the lock taken, this device on it,
+              // under what it was asked under, opens anything or is said)
+              let taken = fn() -> Bool { ok() && self.person_lock_root() == cand.genesis && self.personal_standing() == "member" }
+              self.in_personal_turn(fn(d : () -> Unit) -> Unit {
+                d()
+                if !taken() {
+                  wipe_box()
                   k(Err(self.vault_stale()))
                   return
                 }
-                let fs : Array[(String, base_codec::Json)] = [("adopted", base_codec::json_bool(true)), ("unlocked", base_codec::json_bool(unlocked))]
-                match vault_core::lock_root_code(sub, self.person_lock_root(), personal_first(self.personal_pinned())) {
-                  Some(c) => fs.push(("lockCode", base_codec::json_str(c)))
-                  None => ()
-                }
-                self.vault_touched(ws)
-                k(Ok(base_codec::json_obj(fs)))
+                self.tofu_read_all_k(ws, self.vault_station_ids(ws), 0, taken, fn() -> Unit {
+                  let unlocked = if taken() { self.tofu_open_with(ws, ws_cap, epoch, box_priv) } else { false }
+                  wipe_box()
+                  if !taken() {
+                    k(Err(self.vault_stale()))
+                    return
+                  }
+                  let fs : Array[(String, base_codec::Json)] = [("adopted", base_codec::json_bool(true)), ("unlocked", base_codec::json_bool(unlocked))]
+                  match vault_core::lock_root_code(sub, cand.genesis, personal_first(self.personal_pinned())) {
+                    Some(c) => fs.push(("lockCode", base_codec::json_str(c)))
+                    None => ()
+                  }
+                  self.vault_touched(ws)
+                  k(Ok(base_codec::json_obj(fs)))
+                })
               })
             })
           })
-        })
+        }, may=fn() -> Bool { ok() && !self.vault.prereg.blocks(fence.sub) })
       })
     })
   })
@@ -475,11 +485,6 @@ fn ClientCore::prereg_heard_in_turn_k(self : ClientCore, fence : PersonalFence, 
       seen()
       return
     }
-  }
-  // (a claim taken back and not yet written so pins nothing)
-  if self.prereg_unclaiming(fence.sub, slot) {
-    seen()
-    return
   }
   if !self.tofu_guarded() || self.person_lock_entries.length() > 0 || st.beginning.is_some() {
     seen()

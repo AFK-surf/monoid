@@ -41,12 +41,12 @@ struct PreRegMem {
   blocked : Map[String, Int]
   mut gen : Int
   last_at : Map[String, Int64]
-  /// Claims an acceptance took back and not yet written so, by person: `(key, root, head)`; never pinned meanwhile.
-  unclaim : Map[String, (String, String, String)]
+  /// How many times each person's record was written here: a read of it taken only where none was written since.
+  ver : Map[String, Int]
 }
 
 fn PreRegMem::new() -> PreRegMem {
-  PreRegMem::{ serves: Map::new(), sent: Map::new(), old: Map::new(), running: Map::new(), again: Map::new(), blocked: Map::new(), gen: 0, last_at: Map::new(), unclaim: Map::new() }
+  PreRegMem::{ serves: Map::new(), sent: Map::new(), old: Map::new(), running: Map::new(), again: Map::new(), blocked: Map::new(), gen: 0, last_at: Map::new(), ver: Map::new() }
 }
 
 fn PreRegMem::clear(self : PreRegMem) -> Unit {
@@ -218,6 +218,7 @@ fn ClientCore::prereg_change_k(
   fence : PersonalFence,
   change : (Option[PreRegKept]) -> Result[Option[Option[PreRegKept]], protocol::CoreError],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let sub = fence.sub
   self.vault_disk_turn_k(personal_prereg_key(sub), fn(end : () -> Unit) -> Unit {
@@ -247,11 +248,17 @@ fn ClientCore::prereg_change_k(
       Err(e) => k(Err(e))
       Ok(None) => k(Ok(()))
       Ok(Some(next)) => {
+        // (what it was asked under looked at again right before the write: nothing written where it went)
+        if !may() {
+          k(Err(self.vault_stale()))
+          return
+        }
         let rec = match next { Some(p) => Some(prereg_record_kept(sub, p)); None => None }
         (host.write)(personal_prereg_key(sub), rec, fn(w : Result[Unit, String]) -> Unit {
           match w {
             Err(e) => k(Err(vault_storage_err(e)))
             Ok(_) => {
+              self.prereg_wrote(sub)
               if self.personal_fence_broken(fence).is_none() {
                 let _ = self.prereg_take(sub, rec)
                 self.vault_touched_all()
@@ -328,6 +335,9 @@ fn ClientCore::prereg_ensure_k(self : ClientCore, fence : PersonalFence, k : (Op
       let p = PreRegKept::{ base, key, key_sig, claimed: false, root: "", head: "", digest: "", chain: [] }
       let rec = Some(prereg_record_kept(sub, p))
       (host.write)(personal_prereg_key(sub), rec, fn(w : Result[Unit, String]) -> Unit {
+        if w is Ok(_) {
+          self.prereg_wrote(sub)
+        }
         if w is Ok(_) && self.personal_fence_broken(fence).is_none() {
           let _ = self.prereg_take(sub, rec)
           self.vault_touched_all()
@@ -857,6 +867,7 @@ fn ClientCore::prereg_forget_k(self : ClientCore, sub : String, expect : Option[
           k(false)
           return
         }
+        self.prereg_wrote(sub)
         if self.membership.effective_sub() == sub {
           let _ = self.prereg_take(sub, None)
           self.vault_touched_all()
@@ -867,93 +878,15 @@ fn ClientCore::prereg_forget_k(self : ClientCore, sub : String, expect : Option[
   })
 }
 
-/// A claim an acceptance wrote taken back where what it was asked under went as it was written: the record of `sub`
-/// still claimed for `root` and `head` with key `key` written again not claimed, whatever account is mounted now, or,
-/// that person signing out meanwhile, let go of with its seed. Until that is written it is held as taken back
-/// (`unclaim`): never pinned by, tried again as it is read or heard; `k` either way.
-fn ClientCore::prereg_unclaim_k(self : ClientCore, sub : String, key : String, root : String, head : String, k : () -> Unit) -> Unit {
+/// The record of `sub` written here once more (`ver`).
+fn ClientCore::prereg_wrote(self : ClientCore, sub : String) -> Unit {
   let m = self.vault.prereg
-  m.unclaim.set(sub, (key, root, head))
-  let host = match self.lock_writes.personal_host {
-    Some(h) => h
-    None => {
-      k()
-      return
-    }
-  }
-  let at = personal_prereg_key(sub)
-  self.vault_disk_turn_k(at, fn(end : () -> Unit) -> Unit {
-    let settled = fn(rec : Option[base_codec::Json]) -> Unit {
-      if m.unclaim.get(sub) == Some((key, root, head)) {
-        m.unclaim.remove(sub)
-      }
-      if self.membership.effective_sub() == sub {
-        let _ = self.prereg_take(sub, rec)
-        self.vault_touched_all()
-      }
-      end()
-      k()
-    }
-    (host.read)(at, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
-      let p = match r {
-        Ok(Some(j)) => match personal_prereg_of(j, sub) {
-          Some(x) => if x.claimed && x.key == key && x.root == root && x.head == head { x } else {
-            // (another record by now: nothing of this claim left to take back)
-            settled(Some(j))
-            return
-          }
-          None => {
-            end()
-            k()
-            return
-          }
-        }
-        Ok(None) => {
-          settled(None)
-          return
-        }
-        Err(_) => {
-          end()
-          k()
-          return
-        }
-      }
-      // (the person signing out meanwhile: what that signing out lets go of, let go of here)
-      if m.blocks(sub) {
-        (host.write)(at, None, fn(w : Result[Unit, String]) -> Unit {
-          if w is Err(_) {
-            end()
-            k()
-            return
-          }
-          (host.prereg_drop)(sub, fn(_ : Result[Unit, String]) -> Unit { settled(None) })
-        })
-        return
-      }
-      let rec = prereg_record_kept(sub, PreRegKept::{ ..p, claimed: false, root: "", head: "", digest: "", chain: [] })
-      (host.write)(at, Some(rec), fn(w : Result[Unit, String]) -> Unit {
-        if w is Err(_) {
-          end()
-          k()
-          return
-        }
-        settled(Some(rec))
-      })
-    })
-  })
+  m.ver.set(sub, match m.ver.get(sub) { Some(n) => n + 1; None => 1 })
 }
 
-/// Whether `p` is a claim taken back and not yet written so (`unclaim`): if so, its taking back tried again.
-fn ClientCore::prereg_unclaiming(self : ClientCore, sub : String, p : PreRegKept) -> Bool {
-  match self.vault.prereg.unclaim.get(sub) {
-    Some((key, root, head)) => if p.claimed && p.key == key && p.root == root && p.head == head {
-      self.prereg_unclaim_k(sub, key, root, head, fn() -> Unit { () })
-      true
-    } else {
-      false
-    }
-    None => false
-  }
+/// How many times the record of `sub` was written here.
+fn ClientCore::prereg_ver(self : ClientCore, sub : String) -> Int {
+  match self.vault.prereg.ver.get(sub) { Some(n) => n; None => 0 }
 }
 
 /// The workspaces of the mounted account whose stations said they keep pre-registered devices (`workspaces.owned()`'s

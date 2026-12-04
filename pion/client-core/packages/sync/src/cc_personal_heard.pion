@@ -86,7 +86,8 @@ fn personal_merge_same_root(sub : String, root : String, a : Array[form::Json], 
 }
 
 /// The chains that hold seen before `#best` collapses them, by genesis (`#recordCandidates`), only while nothing is
-/// pinned: those of a read whole of them all, where every one answered, in place of those before.
+/// pinned: those of a read whole of them all, where every one answered (`replace`, as that read ended), in place of those
+/// before.
 fn ClientCore::personal_record_candidates(self : ClientCore, chains : Array[Array[form::Json]], replace : Bool) -> Unit {
   let rd = self.lock_writes.personal.read
   if self.person_lock_entries.length() > 0 {
@@ -94,7 +95,7 @@ fn ClientCore::personal_record_candidates(self : ClientCore, chains : Array[Arra
     return
   }
   let sub = self.membership.effective_sub()
-  let prev = if replace && rd.fresh_answered { [] } else { rd.candidates }
+  let prev = if replace { [] } else { rd.candidates }
   let by : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
   let add = fn(ch : Array[form::Json]) -> Unit {
     if ch.length() == 0 || self.personal_is_left(ch) || personal_check(ch, sub).is_none() {

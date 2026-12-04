@@ -660,10 +660,15 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
       rk(r)
     })
   }
-  // (a record the vault also writes read in that record's own turn, after any write of it under way)
+  // (a record the vault also writes read in that record's own turn, after any write of it under way; the pre-registration's
+  // writes counted as it is read, `prereg_ver0`)
+  let prereg_ver0 = [0]
   let read_turned = fn(key : String, rk : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
     self.vault_disk_turn_k(key, fn(end : () -> Unit) -> Unit {
       (host.read)(key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
+        if key == personal_prereg_key(sub) {
+          prereg_ver0[0] = self.prereg_ver(sub)
+        }
         end()
         if self.personal_fence_broken(fence).is_some() {
           let_go()
@@ -742,15 +747,11 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                         }
                         // (this device's pre-registration, `cc_vault_prereg.pion`: taken up where it is of the shape
                         // written, else it holds the acts back and is never written over)
-                        let prereg_why = match prereg { Ok(x) => self.prereg_take(sub, x); Err(_) => None }
-                        st.prereg_bad = prereg_why.is_some()
-                        // (a claim taken back and not yet written so: taken back again, never pinned by)
-                        match st.prereg {
-                          Some(p) => {
-                            let _ = self.prereg_unclaiming(sub, p)
-                          }
-                          None => ()
+                        // (written here since it was read: what is held now is the newer word, never put back)
+                        let prereg_why = if self.prereg_ver(sub) != prereg_ver0[0] { None } else {
+                          match prereg { Ok(x) => self.prereg_take(sub, x); Err(_) => None }
                         }
+                        st.prereg_bad = prereg_why.is_some()
                         let foreign = prereg_why.is_some() || wal_kind == "bad"
                         if foreign {
                           st.blocked = Some(match prereg_why { Some(w) => w; None => "kept by an app from before: a vault set-up of this lock's" })
