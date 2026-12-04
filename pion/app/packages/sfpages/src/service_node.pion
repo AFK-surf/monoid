@@ -252,7 +252,7 @@ fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
       row.box(fn(slot) {
         slot.drops(.Is(bar_drop_load), loc="src/sfpages/service_node.mbt:258:9-258:38@stillfail") |> ignore
         load_slot.v = Some(slot)
-        load_key_node(slot, src, p, station)
+        load_key_node(slot, src, p, station, tips)
       }, loc="src/sfpages/service_node.mbt:257:7-261:9@stillfail")
       |> ignore
     }
@@ -447,14 +447,14 @@ fn full_key_node(parent : view::View, full : Option[() -> Unit], tips : sf::TipL
 /// How far the page's resources came in `parent` (load_key's): a ring in a key's room, red with one failed; pressed,
 /// each of them in a panel beside it. Read out a button by its name whatever has come, its ring a progress bar of how
 /// far it came.
-fn load_key_node(parent : view::View, src : sfbase::Source, p : sfbase::ServicePage, station : String) -> Unit {
+fn load_key_node(parent : view::View, src : sfbase::Source, p : sfbase::ServicePage, station : String, tips : sf::TipLayer) -> Unit {
   let load = fn() { load_now(src, p, station, false) }
   // (its panel beside the box it is in, which takes no focus: closed, the focus goes back to what had it as it opened,
   // the address being typed in with the mouse's press, the key itself from the keyboard; key_beside)
   let at = key_beside(parent)
   // (to a screen reader one key whatever has come: its name, and its ring how far it came, said as that changes; none
   // said till the station says)
-  sf::bar_meter_button_node(at, fn() { sfbase::svc("android-chat.load.name") }, fn(_) { service_load_panel(src, station, p.port, .Node(at)) }, ring=load_ring_side, part=fn() { settings::number(load(), "percent") }, value=fn() {
+  sf::bar_meter_button_node(at, fn() { sfbase::svc("android-chat.load.name") }, fn(_) { service_load_panel(src, station, p.port, .Node(at)) }, part=fn() { settings::number(load(), "percent") }, value=fn() {
     let l = load()
     if l is Some(mbt_compat::MbtJson::Object(_)) { load_label(l) } else { "" }
   }, color=fn() {
@@ -463,7 +463,7 @@ fn load_key_node(parent : view::View, src : sfbase::Source, p : sfbase::ServiceP
     } else {
       sf::theme().p.muted
     }
-  }, loc="src/sfpages/service_node.mbt:496:3-513:4@stillfail")
+  }, tips=tips, loc="src/sfpages/service_node.mbt:496:3-513:4@stillfail")
   |> ignore
 }
 
@@ -475,10 +475,6 @@ fn load_key_node(parent : view::View, src : sfbase::Source, p : sfbase::ServiceP
 fn key_beside(parent : view::View) -> view::View {
   parent.box(fn(at) { at.row(.Is(true), loc="src/sfpages/service_node.mbt:523:23-523:39@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/service_node.mbt:523:23-523:66@stillfail") |> ignore }, loc="src/sfpages/service_node.mbt:523:3-523:79@stillfail")
 }
-
-///|
-/// How big the ring of how far the page came is (load_key's 20).
-// moved to 00_init_order.pion: load_ring_side
 
 ///|
 /// Where it is in `parent` (address_or_marking's, previewAddress: its name, then its path, typed to go elsewhere, a tap
