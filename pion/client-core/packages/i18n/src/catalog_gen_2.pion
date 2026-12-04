@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.screen.unnamedDevice" => Some(LangEntries::{ zh: CatalogEntry::Plain("设备 {id}"), zh_tw: CatalogEntry::Plain("裝置 {id}"), en: CatalogEntry::Plain("Device {id}"), ja: CatalogEntry::Plain("デバイス {id}"), ko: CatalogEntry::Plain("기기 {id}") })
     "core-views.screen.watch" => Some(LangEntries::{ zh: CatalogEntry::Plain("只看"), zh_tw: CatalogEntry::Plain("只看"), en: CatalogEntry::Plain("View only"), ja: CatalogEntry::Plain("閲覧のみ"), ko: CatalogEntry::Plain("보기 전용") })
     "core-views.screenService.applying" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在应用系统服务更改"), zh_tw: CatalogEntry::Plain("正在套用系統服務變更"), en: CatalogEntry::Plain("Updating the Windows screen service"), ja: CatalogEntry::Plain("Windows 画面サービスを更新中"), ko: CatalogEntry::Plain("Windows 화면 서비스 변경 사항 적용 중") })
     "core-views.screenService.asking" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在请求 Windows 确认（UAC），需要有人在这台电脑前点「是」。2 分钟内没人确认就自动取消，station 不受影响"), zh_tw: CatalogEntry::Plain("正在請求 Windows 確認（UAC），需要有人在這台電腦前點選「是」。2 分鐘內無人確認就會自動取消，station 不受影響"), en: CatalogEntry::Plain("Asking Windows to confirm (UAC): someone at this computer has to click Yes. If nobody confirms within 2 minutes it is cancelled and the station carries on as before"), ja: CatalogEntry::Plain("Windows の確認（UAC）を求めています。この PC の前で誰かが「はい」をクリックする必要があります。2 分以内に確認されない場合は自動的にキャンセルされ、station はそのまま動作を続けます"), ko: CatalogEntry::Plain("Windows 확인(UAC) 요청 중입니다. 이 컴퓨터 앞에서 직접 ‘예’를 눌러야 합니다. 2분 내에 확인하지 않으면 자동 취소되며 station은 기존대로 유지됩니다") })

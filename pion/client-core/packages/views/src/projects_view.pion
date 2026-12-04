@@ -20,9 +20,9 @@ let MIN_ITEM_TEXT_BYTES : Int = 64
 let MAX_PAGE_SNAPSHOTS : Int = 16
 let MAX_PAGE_SNAPSHOT_BUCKETS : Int = 32
 
-/// `projectSummary` by `chat_ord` (`chat_listed` is an index only the TypeScript core makes): one station's chats not
-/// archived, by its `(station, archived)` prefix. A row whose `state` the TypeScript core has not
-/// derived yet counts as running by its `running` column.
+/// `projectSummary` by `chat_ord` (not `chat_listed`, which holds no `running`): one station's chats not archived, by
+/// its `(station, archived)` prefix. A row whose `state` the TypeScript core has not derived yet counts as running by
+/// its `running` column.
 pub fn sql_project_summary() -> String {
   "SELECT c.project, count(*), sum(CASE WHEN c.state IS NOT NULL THEN c.state IS 'run' ELSE c.running = 1 END), max(c.last_active),\n" +
   "        sum(c.tone IS 'alert' OR c.state IS 'failed'),\n" +

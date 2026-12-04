@@ -286,6 +286,106 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         base_codec::json_num(c.ord),
       ]))
     }
+  } else if stmt == store::sql_chat_counts() {
+    // (a station's count of the window's rows but those apart; nothing here runs)
+    let st = vt_param_str(p, 0)
+    let mine = vt_param_int(p, 1)
+    let hidden = vt_param_int(p, 2)
+    let watching = vt_param_int(p, 3)
+    let apart_th = vt_param_str(p, 4)
+    let apart_sess = vt_param_str(p, 5)
+    let mut n = 0
+    for i in 0..<self.chats.length() {
+      let c = self.chats[i]
+      if c.archived != 0 || c.station != st { continue }
+      if mine != 0 && c.mine != 1 { continue }
+      if hidden != 2 && c.hidden != hidden { continue }
+      if c.led != 0 { continue }
+      if watching != 0 && c.watched != 1 { continue }
+      let mut skip = false
+      match c.thread {
+        Some(t) => if vt_in_apart(apart_th, c.station, t.to_string()) { skip = true }
+        None => ()
+      }
+      match c.session {
+        Some(s) => if vt_in_apart(apart_sess, c.station, s) { skip = true }
+        None => ()
+      }
+      if !skip { n += 1 }
+    }
+    rows.push(base_codec::json_arr([base_codec::json_int(n), base_codec::json_int(0), base_codec::json_int(0)]))
+  } else if stmt == store::sql_chat_overlaid() {
+    // (the rows read apart by their keys: `station\x01thread`, `station\x01session`)
+    let keys = fn(i : Int) -> Array[String] {
+      let out : Array[String] = []
+      match base_codec::json_parse(vt_param_str(p, i)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              base_codec::Json::Str(k) => out.push(k)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      out
+    }
+    let ths = keys(0)
+    let sesss = keys(1)
+    let sts = keys(2)
+    let mine = vt_param_int(p, 3)
+    let hidden = vt_param_int(p, 4)
+    let watching = vt_param_int(p, 5)
+    for si in 0..<sts.length() {
+      let found : Array[FakeChatEntry] = []
+      for i in 0..<self.chats.length() {
+        let c = self.chats[i]
+        if c.archived != 0 || c.station != sts[si] { continue }
+        if mine != 0 && c.mine != 1 { continue }
+        if hidden != 2 && c.hidden != hidden { continue }
+        if c.led != 0 { continue }
+        if watching != 0 && c.watched != 1 { continue }
+        let mut hit = false
+        match c.thread {
+          Some(t) => {
+            for k in ths {
+              if k == c.station + "\u{01}" + t.to_string() { hit = true }
+            }
+          }
+          None => ()
+        }
+        match c.session {
+          Some(sv) => {
+            for k in sesss {
+              if k == c.station + "\u{01}" + sv { hit = true }
+            }
+          }
+          None => ()
+        }
+        if hit { found.push(c) }
+      }
+      for i in 1..<found.length() {
+        let cur = found[i]
+        let mut j = i - 1
+        while j >= 0 && (cur.ord < found[j].ord || (cur.ord == found[j].ord && cur.id < found[j].id)) {
+          found[j + 1] = found[j]
+          j -= 1
+        }
+        found[j + 1] = cur
+      }
+      for c in found {
+        let pj = match c.pinned_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(c.station),
+          base_codec::json_int(c.archived),
+          base_codec::json_str(c.id),
+          pj,
+          base_codec::json_int64(c.last_active),
+          base_codec::json_num(c.ord),
+        ]))
+      }
+    }
   } else if stmt == "SELECT json, unread FROM chat WHERE station = ? AND archived = ? AND id = ?" {
     let st = vt_param_str(p, 0)
     let arch = vt_param_int(p, 1)

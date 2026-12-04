@@ -903,36 +903,6 @@ pub fn station_workspace_prefix(addr : String) -> String {
   }
 }
 
-/// Detect unimplemented `chats` topic filter/groupBy params (pending SQLite `project` / `chat_tag` schema sync)
-/// so callers get an explicit `unsupported` error instead of an unfiltered list.
-pub fn chats_unsupported_param(topic : protocol::Topic) -> Option[String] {
-  match topic.param("project") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 {
-      return Some("chats project filter requires schema project column (not yet wired)")
-    }
-    _ => ()
-  }
-  match topic.param("tag") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 {
-      return Some("chats tag filter requires schema chat_tag table (not yet wired)")
-    }
-    _ => ()
-  }
-  match topic.param("unclassified") {
-    Some(base_codec::Json::Bool(true)) => {
-      return Some("chats unclassified filter requires schema project column (not yet wired)")
-    }
-    _ => ()
-  }
-  match topic.param("groupBy") {
-    Some(base_codec::Json::Str(g)) => if g == "project" {
-      return Some("chats groupBy=project requires schema project column (not yet wired)")
-    }
-    _ => ()
-  }
-  None
-}
-
 /// What a cloud write was asked under, taken just before it goes (`core.ts` `env.cloud`'s and `execute.ts`'
 /// `preReadGen`): the workspace its path names, that workspace's `authGen` and credential epoch, a commit seq of
 /// its own and the account's turn, so the view it answers with is held only where none of them moved.
