@@ -1040,6 +1040,7 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport) -> StationTr
 /// Expose this `MeshStationTransport`'s `/events` stream with response headers forwarded (`stillfail-resumed`).
 pub fn MeshStationTransport::event_stream(self : MeshStationTransport) -> StationEventStream {
   StationEventStream::{
+    open_live_k: None,
     open_k: fn(
       path : String,
       headers : Array[(String, String)],

@@ -693,6 +693,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let began_wall = self.wall(rt)
   let stream_fn = self.transport.stream_k
   let ev_stream = self.event_stream
+  let mut hub_watched = false
   let child = rt.fork_quiet_named("sse-stream:" + self.station, fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
     let on_headers = fn(resp_headers : Array[(String, String)]) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
@@ -785,7 +786,15 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
     }
     match ev_stream {
-      Some(es) => (es.open_k)(path, headers, on_headers, on_chunk, on_done)
+      Some(es) => match es.open_live_k {
+        Some(open) => open(path, headers, on_headers, on_chunk, fn() -> Unit {
+          if !aborted[0] && self.stream_epoch == my_epoch {
+            hub_watched = true
+            self.stop_idle_watch()
+          }
+        }, on_done)
+        None => (es.open_k)(path, headers, on_headers, on_chunk, on_done)
+      }
       None => stream_fn(path, headers, on_chunk, on_done)
     }
   })
@@ -795,28 +804,30 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.active_stream_fiber = Some(child)
     // (silent `STREAM_IDLE_MS`, it is let go and opened again: `idle`)
     self.stop_idle_watch()
-    self.woke.idle = Some(
-      rt.fork_quiet_named("sse-idle:" + self.station, fn(ik : (effect::Exit[Unit]) -> Unit) -> Unit {
-        self.idle_wait_k(rt, began, began_wall, fn(iex : effect::Exit[Bool]) -> Unit {
-          match iex {
-            effect::Exit::Succeeded(frozen) =>
-            if !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {
-              // (its own end: let go of before the stream it watched, never interrupted from inside)
-              self.woke.idle = None
-              ended[0] = if frozen { ENDED_IDLE_FROZEN } else { ENDED_IDLE }
-              aborted[0] = true
-              self.cancel_active_stream()
-              let _ = done_sig.succeed(true)
+    if !hub_watched {
+      self.woke.idle = Some(
+        rt.fork_quiet_named("sse-idle:" + self.station, fn(ik : (effect::Exit[Unit]) -> Unit) -> Unit {
+          self.idle_wait_k(rt, began, began_wall, fn(iex : effect::Exit[Bool]) -> Unit {
+            match iex {
+              effect::Exit::Succeeded(frozen) =>
+              if !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {
+                // (its own end: let go of before the stream it watched, never interrupted from inside)
+                self.woke.idle = None
+                ended[0] = if frozen { ENDED_IDLE_FROZEN } else { ENDED_IDLE }
+                aborted[0] = true
+                self.cancel_active_stream()
+                let _ = done_sig.succeed(true)
+              }
+              _ => ()
             }
-            _ => ()
-          }
-          match iex {
-            effect::Exit::Interrupted => ik(effect::Exit::Interrupted)
-            _ => ik(effect::Exit::Succeeded(()))
-          }
-        })
-      }),
-    )
+            match iex {
+              effect::Exit::Interrupted => ik(effect::Exit::Interrupted)
+              _ => ik(effect::Exit::Succeeded(()))
+            }
+          })
+        }),
+      )
+    }
   }
   done_sig.wait_k(fn(wex : effect::Exit[Bool]) -> Unit {
     if self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
