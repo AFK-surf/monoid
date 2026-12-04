@@ -71,6 +71,8 @@ struct PersonalRead {
   not_mine_turn : LockTurn
   /// `rejectedTofuAs`: the geneses this device's app turned down (`rejectTofu`).
   mut rejected : Array[String]
+  /// `rejectedTofuAs` there and not of its shape: never written over (`rejectTofu` refused).
+  mut rejected_bad : Bool
   /// What `#bringPinned` brought last that a station took (`#brought`), and whether it is bringing now.
   mut brought : String
   mut bringing : Bool
@@ -113,6 +115,7 @@ fn PersonalRead::new() -> PersonalRead {
     not_mine_ok: true,
     not_mine_turn: LockTurn::{ busy: false, queue: [] },
     rejected: [],
+    rejected_bad: false,
     brought: "",
     bringing: false,
     shown_last: Map::new(),

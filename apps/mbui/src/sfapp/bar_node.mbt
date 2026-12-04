@@ -412,6 +412,42 @@ fn bar_node(g : @view.View, src : Source, ws : () -> Workspace?) -> Unit {
 }
 
 ///|
+/// Visibility of the bar itself from root navigation or `bar.vis` (`1.0` shown .. `0.0` hidden).
+fn bar_vis_at(v : @view.View) -> Double {
+  if bar_nav_gesturing() {
+    app.nav.root_progress(fn() { app.nav.slide_moment(v) })
+  } else {
+    bar.vis.value_at(bar_moment(v, Vis, bar.vis.end()))
+  }
+}
+
+///|
+/// Capsule ground opacity for `bar_holder_node`: identical to `vis * sheet_foot_alpha` in Liquid Glass mode; in
+/// reduced-transparency (`solid`) mode holds the capsule ground at `1.0` opaque while `bar_fg_alpha` fades tab
+/// words/icons out over the upper 25% of fade progress, then fades `1.0 -> 0.0` over the remaining 75% so solid
+/// tab labels never bleed over underlying list or page text mid-fade.
+fn bar_ground_alpha(v : @view.View) -> Double {
+  let eff = bar_vis_at(v) * @sf.sheet_foot_alpha(v)
+  if v.glass_solid() {
+    dclamp(eff / 0.75, 0.0, 1.0)
+  } else {
+    eff
+  }
+}
+
+///|
+/// Foreground opacity multiplier paired with `bar_ground_alpha`: `1.0` (no-op) in Liquid Glass mode; in `solid`
+/// mode fades tab words, icons, menu rows and dots `1.0 -> 0.0` while the solid capsule ground stays opaque.
+fn bar_fg_alpha(v : @view.View) -> Double {
+  if v.glass_solid() {
+    let eff = bar_vis_at(v) * @sf.sheet_foot_alpha(v)
+    dclamp((eff - 0.75) / 0.25, 0.0, 1.0)
+  } else {
+    1.0
+  }
+}
+
+///|
 /// The bar in `holder` (its glass, what the glass holds), where it is told: going down out of the way and back up,
 /// drawn so, laid out where it rests.
 fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> Unit {
@@ -421,16 +457,7 @@ fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> 
   holder
   .width(By(fn() { Some(w()) }))
   .height(By(fn() { Some(panel()) }))
-  .alpha(
-    By(fn() {
-      let vis = if bar_nav_gesturing() {
-        app.nav.root_progress(fn() { app.nav.slide_moment(holder) })
-      } else {
-        bar.vis.value_at(bar_moment(holder, Vis, bar.vis.end()))
-      }
-      vis * @sf.sheet_foot_alpha(holder)
-    }),
-  )
+  .alpha(By(fn() { bar_ground_alpha(holder) }))
   |> ignore
   holder
   .moved_by(
@@ -498,14 +525,13 @@ fn bar_holder_node(holder : @view.View, src : Source, ws : () -> Workspace?) -> 
   // 1. `_UILiquidLensView` backdrop (`bar_lens_node`, `kind == 6`): refracts ONLY the glass platter & page with pure
   //    isotropic `magBell > 0` (seamless upward/downward tab-bar edge junction + subtle crystal dispersion + 3D rim).
   // 2. Active `1.16×` icons (`bar_places_lens_node`, `_UIPortalView` via `View::content_lens` `kind == 8`) drawn ABOVE
-  //    `bar_lens_node`, inset by `1.0pt` inside the pearl rim: pure outward contour magnification (`-surfaceNormal * mag`)
+  //    `bar_lens_node`, inset by `0.65pt` inside the pearl rim: pure outward contour magnification (`-surfaceNormal * mag`)
   //    so crossing icons smoothly magnify along the glass curve and NEVER shrink, pinch, or smear.
-  // 3. Outer unselected `1.00×` icons (`bar_places_node` left + `bar_places_right_node` right; full bar at rest)
-  //    drawn ABOVE both, clipped strictly outside the lens (`lx - lw/2`, `lx + lw/2`).
+  // 3. Outer unselected `1.00×` icons (`bar_places_node`, full bar at rest) drawn ABOVE both in one pass, with a curved
+  //    rounded-capsule exclusion cutout (`View::clip_out`) matching `bar_lens_node`'s exact silhouette.
   bar_lens_node(holder)
   bar_places_lens_node(holder, w, row_top)
   bar_places_node(holder, w, row_top)
-  bar_places_right_node(holder, w, row_top)
   bar_rows_node(holder)
   bar_dots_node(holder)
 }
@@ -557,7 +583,7 @@ fn bar_action_icons(d : @view.View) -> Unit {
         }
       })
       i
-      .alpha(By(fn() { shown().map(fn(s) { s.0 }).unwrap_or(0.0) }))
+      .alpha(By(fn() { shown().map(fn(s) { s.0 }).unwrap_or(0.0) * bar_fg_alpha(i) }))
       .scale(By(fn() { shown().map(fn(s) { s.1 }).unwrap_or(1.0) }))
       |> ignore
     })
@@ -1100,7 +1126,7 @@ fn bar_rows_node(holder : @view.View) -> Unit {
           }))
           .height(By(fn() { Some(bar_laid_now().panel) }))
           .offset(By(fn() { (0.0, -row_top()) }))
-          .alpha(By(fn() { shown(rows) }))
+          .alpha(By(fn() { shown(rows) * bar_fg_alpha(rows) }))
           .content_lens(
             By(fn() {
               @sf.bar_morph_lens(shown(rows), morph_blur)
@@ -1444,8 +1470,8 @@ fn bar_slot_scale_at(l : BarLaid, i : Int, shown : Bool, t : Double) -> Double {
 
 ///|
 /// The bar's primary places layer: draws the full capsule at rest (active lit, others muted), and while the liquid
-/// lens is lifted narrows its clip cleanly to the LEFT outer half `[bar_left, lx - lw / 2.0]` at strictly 1.00×
-/// unselected ink while `bar_lens_node` + `bar_places_lens_node` draw the magnified interior.
+/// lens is lifted punches out the exact rounded lens capsule via `View::clip_out` at strictly 1.00× unselected ink
+/// while `bar_lens_node` + `bar_places_lens_node` draw the magnified interior.
 fn bar_places_node(
   holder : @view.View,
   w : () -> Double,
@@ -1462,9 +1488,10 @@ fn bar_places_node(
       if bar_lens_split_at(t) {
         let (lx, _, lw, _) = bar_ball_shown_at(l, t)
         let cx = bar_slot_cx_at(l, i(), t)
-        // Outer slots left of the lens stay strictly 1.00× un-distorted; slots strictly inside the lens (clipped
-        // out of this outer layer visually, drawn by `bar_places_lens_node`) report the magnified 1.16× rect for a11y.
-        if cx > lx - lw / 2.0 + 18.0 && cx < lx + lw / 2.0 - 18.0 {
+        // Outer slots outside the lens stay strictly 1.00× un-distorted; slots deep inside the lens (past the ~32pt
+        // curved capsule rim so no outer icon corner remains visible outside `clip_out`, visually drawn by
+        // `bar_places_lens_node`) report the magnified 1.16× rect for a11y.
+        if cx > lx - lw / 2.0 + 26.0 && cx < lx + lw / 2.0 - 26.0 {
           bar_slot_scale_at(l, i(), active, t)
         } else {
           bar_slot_outer_scale_at(active, t)
@@ -1489,23 +1516,23 @@ fn bar_places_node(
       By(fn() {
         let l = bar_laid_now()
         let t = bar_all_moment(row)
-        let g = bar_glass_shape(l, t)
+        bar_glass_shape(l, t)
+      }),
+    )
+    .clip_out(
+      By(fn() {
+        let l = bar_laid_now()
+        let t = bar_all_moment(row)
         if bar_lens_split_at(t) {
-          let (lx, _, lw, _) = bar_ball_shown_at(l, t)
-          let bar_l = g.dx
-          let bar_r = g.dx + l.w + g.dw
-          let cut_r = dclamp(lx - lw / 2.0, bar_l, bar_r)
-          let r = match g.corners {
-            Some((c, _, _, _)) => c
-            None => bar_rad(l.track)
-          }
-          { ..g, dw: (cut_r - bar_l) - l.w, corners: Some((r, 0.0, 0.0, r)) }
+          let (lx, ly, lw, lh) = bar_ball_shown_at(l, t)
+          let r = dmin(lw, lh) / 2.0
+          Some((lx - lw / 2.0, ly - lh / 2.0 - l.row_top, lw, lh, r))
         } else {
-          g
+          None
         }
       }),
     )
-    .alpha(By(shown))
+    .alpha(By(fn() { shown() * bar_fg_alpha(row) }))
     .content_lens(By(fn() { @sf.bar_morph_lens(shown(), morph_blur) }))
     |> ignore
     row.each(at_once=true, bar_fixed_items, fn(k) { k }, fn(p, key) {
@@ -1579,13 +1606,13 @@ fn bar_lens_split_at(t : Double) -> Bool {
 }
 
 ///|
-/// Shared helper for the visual-only icon mirror layers (`right_outer` = unselected 1.00× right of the lifted lens;
-/// `inside_lens` = selected 1.16× clipped strictly to the rounded lens capsule, matching iOS 27 `SelectedContentView`).
-fn bar_places_mirror_layer(
+/// Inner selected 1.16× icons clipped strictly to the rounded lens capsule (`SelectedContentView`), placed above
+/// `bar_lens_node` with `View::content_lens` (`kind == 8` quadratic contour magnification) so the lens center keeps
+/// them crisp 1.16× while any icon edge crossing the outer rim bends and disperses cleanly.
+fn bar_places_lens_node(
   holder : @view.View,
   w : () -> Double,
   row_top : () -> Double,
-  inside_lens : Bool,
 ) -> Unit {
   let menu = bar_menu
   let slot_look = fn(at : @view.View, i : () -> Int) {
@@ -1595,11 +1622,7 @@ fn bar_places_mirror_layer(
     .scale(By(fn() {
       let t = bar_all_moment(at)
       let active = bar_active_slot_told.get() == i()
-      if inside_lens {
-        bar_slot_lens_scale_at(active, t)
-      } else {
-        bar_slot_outer_scale_at(active, t)
-      }
+      bar_slot_lens_scale_at(active, t)
     }))
     |> ignore
     bar_all_moved(at, fn(t) { (bar_slot_dx_at(w(), i(), t), 0.0) })
@@ -1619,7 +1642,7 @@ fn bar_places_mirror_layer(
         By(fn() {
           let t = bar_all_moment(row)
           if bar_lens_active_at(t) {
-            menu.tabs_shown_at(t)
+            menu.tabs_shown_at(t) * bar_fg_alpha(row)
           } else {
             0.0
           }
@@ -1633,53 +1656,38 @@ fn bar_places_mirror_layer(
             return { dx: 0.0, dy: 0.0, dw: -l.w, dh: -l.track, corners: None }
           }
           let (lx, ly, lw, lh) = bar_ball_shown_at(l, t)
-          if inside_lens {
-            // Inset 0.65pt inside bar_lens_node's outer silhouette so the crystal pearl rim & outer bevel contour frame
-            // the contour-magnified active icons cleanly on the outside.
-            let inset = 0.65
-            let lw2 = dmax(0.0, lw - 2.0 * inset)
-            let lh2 = dmax(0.0, lh - 2.0 * inset)
-            let lr2 = dmin(lw2, lh2) / 2.0
-            {
-              dx: lx - lw2 / 2.0,
-              dy: ly - lh2 / 2.0 - l.row_top,
-              dw: lw2 - l.w,
-              dh: lh2 - l.track,
-              corners: Some((lr2, lr2, lr2, lr2)),
-            }
+          // Inset 0.65pt inside bar_lens_node's outer silhouette so the crystal pearl rim & outer bevel contour frame
+          // the contour-magnified active icons cleanly on the outside.
+          let inset = 0.65
+          let lw2 = dmax(0.0, lw - 2.0 * inset)
+          let lh2 = dmax(0.0, lh - 2.0 * inset)
+          let lr2 = dmin(lw2, lh2) / 2.0
+          {
+            dx: lx - lw2 / 2.0,
+            dy: ly - lh2 / 2.0 - l.row_top,
+            dw: lw2 - l.w,
+            dh: lh2 - l.track,
+            corners: Some((lr2, lr2, lr2, lr2)),
+          }
+        }),
+      )
+      .content_lens(
+        By(fn() {
+          let t = bar_all_moment(row)
+          if bar_lens_active_at(t) {
+            @sf.bar_lens_content_lens(bar.lift_at(t))
           } else {
-            let g = bar_glass_shape(l, t)
-            let bar_l = g.dx
-            let bar_r = g.dx + l.w + g.dw
-            let cut_l = dclamp(lx + lw / 2.0, bar_l, bar_r)
-            let r = match g.corners {
-              Some((_, c, _, _)) => c
-              None => bar_rad(l.track)
-            }
-            { ..g, dx: cut_l, dw: (bar_r - cut_l) - l.w, corners: Some((0.0, r, r, 0.0)) }
+            @sf.bar_lens_content_lens(0.0)
           }
         }),
       )
       |> ignore
-      if inside_lens {
-        row.content_lens(
-          By(fn() {
-            let t = bar_all_moment(row)
-            if bar_lens_active_at(t) {
-              @sf.bar_lens_content_lens(bar.lift_at(t))
-            } else {
-              @sf.bar_lens_content_lens(0.0)
-            }
-          }),
-        )
-        |> ignore
-      }
       row.each(at_once=true, bar_fixed_items, fn(k) { k }, fn(p, key) {
         let key = key.untracked()
         let i = fn() { bar_laid_now().items.search(key).unwrap_or(0) }
         bar_at(p, fn() { bar_x_laid(w(), i()) }, fn() { (bar_laid_now().track - 44.0) / 2.0 }, fn() { bar_slot(w(), bar_laid_now().items.length()) }, fn() { 44.0 }, fn(at) {
           slot_look(at, i)
-          bar_face_mirror_node(at, key, inside_lens)
+          bar_face_mirror_node(at, key, true)
         })
         |> ignore
       })
@@ -1692,7 +1700,7 @@ fn bar_places_mirror_layer(
             at,
             fn() { place_icon(bar_more_key()) },
             fn() { if bar_more_key() == "stations" { Some(bar_place_marks.get().glance) } else { None } },
-            inside_lens,
+            true,
           )
         })
         |> ignore
@@ -1700,20 +1708,6 @@ fn bar_places_mirror_layer(
     })
     |> ignore
   })
-}
-
-///|
-/// Right outer unselected 1.00× half while the lifted lens splits the tab row.
-fn bar_places_right_node(holder : @view.View, w : () -> Double, row_top : () -> Double) -> Unit {
-  bar_places_mirror_layer(holder, w, row_top, false)
-}
-
-///|
-/// Inner selected 1.16× icons clipped strictly to the rounded lens capsule (`SelectedContentView`), placed above
-/// `bar_lens_node` with `View::content_lens` (`kind == 8` quadratic contour magnification) so the lens center keeps
-/// them crisp 1.16× while any icon edge crossing the outer rim bends and disperses cleanly.
-fn bar_places_lens_node(holder : @view.View, w : () -> Double, row_top : () -> Double) -> Unit {
-  bar_places_mirror_layer(holder, w, row_top, true)
 }
 
 ///|
@@ -1782,7 +1776,7 @@ fn bar_dots_node(holder : @view.View) -> Unit {
             let c = bar.collapse_at(t)
             let active = bar_active_slot_told.get() == i
             let folded = if c <= 0.0001 || active { 1.0 } else { dclamp(1.0 - c / 0.30, 0.0, 1.0) }
-            menu.tabs_shown_at(t) * folded
+            menu.tabs_shown_at(t) * folded * bar_fg_alpha(d)
           }))
           |> ignore
         })

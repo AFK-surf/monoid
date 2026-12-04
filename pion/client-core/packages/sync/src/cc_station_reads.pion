@@ -272,7 +272,10 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
 
 /// What a station told of what it holds in memory alone (`station/sync.ts` `#event`), as its stream's drain hands it.
 pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : base_codec::Json) -> Unit {
-  if is_vault_event(name) {
+  if name == "billed-fallback" {
+    // (a session falling back to a pay-as-you-go account: `attention.ts` `install`'s `also`)
+    self.notice_billed(st, data)
+  } else if is_vault_event(name) {
     // (what it holds of the vault as it is now: `vault.ts` `heard`)
     self.vault_heard(st, name, data)
   } else if name == "drive-transfers" {

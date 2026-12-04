@@ -1803,6 +1803,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
   }
   let clipping : Array[(@view.NodeId, Int, Int)] = []
+  let clipping_out : Array[(@view.NodeId, Int, Int)] = []
   // (the nodes whose edge is drawn after what they hold, still open, the innermost last: each edged as what is drawn
   // next is no longer in it, as an old view's box's border over what it holds (scene.mbt's border_over); where it is
   // drawn, how big, how opaque)
@@ -1863,6 +1864,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         self.view_ring_put(held, by)
       }
     }
+    while clipping_out.length() > 0 {
+      let (cid, cord, cend) = clipping_out[clipping_out.length() - 1]
+      if fast_holds(cid, cord, cend, next, next_ord) {
+        break
+      }
+      clipping_out.pop() |> ignore
+      pop_clip_out()
+    }
     while lens_open.length() > 0 {
       let (lid, lord, lend, _) = lens_open[lens_open.length() - 1]
       if fast_holds(lid, lord, lend, next, next_ord) {
@@ -1912,6 +1921,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let (_, _, _, held, by) = rings.pop().unwrap()
         self.view_ring_put(held, by)
       }
+    }
+    while clipping_out.length() > 0 {
+      clipping_out.pop() |> ignore
+      pop_clip_out()
     }
     while lens_open.length() > 0 {
       let (_, _, _, hdr_idx) = lens_open.pop().unwrap()
@@ -2155,7 +2168,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       clip_stack[k + 5] == 0.0 &&
       clip_stack[k + 6] == 0.0 &&
       clip_stack[k + 7] == 0.0 &&
-      !clip_has_outer(k)
+      !clip_has_outer(k) &&
+      clip_out_top() < 0
     // (what holds others being drawn to be kept round it let be: it moves as nothing of theirs tells)
     ride_holder_out()
     let whole = ridings.is_empty() &&
@@ -2250,18 +2264,38 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         if fast_holds(r.id, r.ord, r.ord_end, c.id, cur_ord) {
           break
         }
+        while clipping_out.length() > 0 {
+          let (cid, cord, _) = clipping_out[clipping_out.length() - 1]
+          if !fast_holds(r.id, r.ord, r.ord_end, cid, cord) {
+            break
+          }
+          clipping_out.pop() |> ignore
+          pop_clip_out()
+        }
         close_down(r.clips0, r.rings0)
         self.ride_end()
       }
       // (the list being drawn whole as one, all of it drawn: ended after its last row, before what is round it closes)
       match list_riding.val {
         Some(l) if !fast_holds(l.id, l.ord, l.ord_end, c.id, cur_ord) => {
+          while clipping_out.length() > 0 {
+            let (cid, cord, _) = clipping_out[clipping_out.length() - 1]
+            if !fast_holds(l.id, l.ord, l.ord_end, cid, cord) {
+              break
+            }
+            clipping_out.pop() |> ignore
+            pop_clip_out()
+          }
           close_down(l.clips0, l.rings0)
           self.list_ride_end()
         }
         _ => ()
       }
-      if !clipping.is_empty() || !rings.is_empty() || !lens_open.is_empty() || !glass_open.is_empty() {
+      if !clipping.is_empty() ||
+        !clipping_out.is_empty() ||
+        !rings.is_empty() ||
+        !lens_open.is_empty() ||
+        !glass_open.is_empty() {
         close_to_id(c.id, cur_ord)
       }
       if rare_open.val != 0 {
@@ -3122,6 +3156,20 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         None => ()
       }
     }
+    match tree.clip_out_of(c.id) {
+      Some((cx, cy, cw, ch, cr)) if cw > 0.0 && ch > 0.0 => {
+        let ow = cw * s
+        let oh = ch * s
+        let room = dmin(ow, oh) / 2.0
+        let rr = dmin(dmax(cr * s, 0.0), room)
+        let sm = smoothness(rr, room)
+        push_clip_out(x + cx * s, y + cy * s, x + (cx + cw) * s, y + (cy + ch) * s, rr, sm)
+        let ce = tree.order_end_at(cur_ord)
+        clipping_out.push((c.id, cur_ord, ce))
+        note_end(ce)
+      }
+      _ => ()
+    }
     // (what it draws, and an old view it hosts, faded out towards the edges of each that holds it so, each pixel by
     // where it is; then what it holds towards its own, not its own drawing: View::fades)
     if (rare_open.val & rm_fading) != 0 {
@@ -3274,11 +3322,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     false
   }, draws=view_draws, offsets~, draws_rev=tree_fields_rev.val + tree_natives_rev.val + tree_streams_rev.val + tree_terminals_rev.val)
   while riding_now() is Some(r) {
+    while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1].0) {
+      clipping_out.pop() |> ignore
+      pop_clip_out()
+    }
     close_down(r.clips0, r.rings0)
     self.ride_end()
   }
   match list_riding.val {
     Some(l) => {
+      while clipping_out.length() > 0 && tree.holds_in_order(l.id, clipping_out[clipping_out.length() - 1].0) {
+        clipping_out.pop() |> ignore
+        pop_clip_out()
+      }
       close_down(l.clips0, l.rings0)
       self.list_ride_end()
     }
@@ -5231,6 +5287,26 @@ fn Ctx::view_blit(
       view_blit_fix_inst(
         s, dst, x, y, a, seg_base, k, k_tier, adaptive_ink, ink_r, ink_bare, ink_x, ink_y, bare_cx, bare_cy, bare_ink, bare_who,
       )
+      let co_cull = clip_out_top()
+      if co_cull >= 0 && !inst_has_outer_out(s, dst) {
+        clip_out_apply_inst(
+          s,
+          dst,
+          co_cull,
+          s.unsafe_get(dst),
+          s.unsafe_get(dst + 1),
+          s.unsafe_get(dst + 2),
+          s.unsafe_get(dst + 3),
+          s.unsafe_get(dst + 4),
+          s.unsafe_get(dst + 5),
+          s.unsafe_get(dst + 6),
+          s.unsafe_get(dst + 7),
+          s.unsafe_get(dst + 16),
+          s.unsafe_get(dst + 17),
+          s.unsafe_get(dst + 18),
+          s.unsafe_get(dst + 19),
+        )
+      }
       if owned {
         inst_owned(ki)
         inst_owners.cell[ki] = if i < made.cells.length() { made.cells[i] } else { (0.0, 1.0) }
@@ -5502,6 +5578,32 @@ fn Ctx::view_blit(
       s[b + 1] = s[b + 1] + gy
       s[b + 2] = s[b + 2] + gw
       s[b + 3] = s[b + 3] + gh
+    }
+  }
+  let co = clip_out_top()
+  if co >= 0 {
+    let mut cb = at
+    for _ in 0..<n {
+      if !inst_has_outer_out(s, cb) {
+        clip_out_apply_inst(
+          s,
+          cb,
+          co,
+          s.unsafe_get(cb),
+          s.unsafe_get(cb + 1),
+          s.unsafe_get(cb + 2),
+          s.unsafe_get(cb + 3),
+          s.unsafe_get(cb + 4),
+          s.unsafe_get(cb + 5),
+          s.unsafe_get(cb + 6),
+          s.unsafe_get(cb + 7),
+          s.unsafe_get(cb + 16),
+          s.unsafe_get(cb + 17),
+          s.unsafe_get(cb + 18),
+          s.unsafe_get(cb + 19),
+        )
+      }
+      cb = cb + inst_size
     }
   }
   match corners {
@@ -7380,9 +7482,15 @@ fn island_clips(f : () -> Unit) -> Unit {
   let stack = clip_stack.copy()
   let window = clip_window.copy()
   let apart = clip_apart.copy()
+  let out_stack = clip_out_stack.copy()
+  let out_depths = clip_out_depths.copy()
+  let out_suspend = clip_out_suspend.copy()
   clip_stack.clear()
   clip_window.clear()
   clip_apart.clear()
+  clip_out_stack.clear()
+  clip_out_depths.clear()
+  clip_out_suspend.clear()
   clip_stack.push(-1.0e9)
   clip_stack.push(-1.0e9)
   clip_stack.push(1.0e9)
@@ -7399,6 +7507,12 @@ fn island_clips(f : () -> Unit) -> Unit {
   clip_window.append(window)
   clip_apart.clear()
   clip_apart.append(apart)
+  clip_out_stack.clear()
+  clip_out_stack.append(out_stack)
+  clip_out_depths.clear()
+  clip_out_depths.append(out_depths)
+  clip_out_suspend.clear()
+  clip_out_suspend.append(out_suspend)
 }
 
 ///|

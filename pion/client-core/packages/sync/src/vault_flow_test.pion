@@ -52,6 +52,8 @@ struct VtStation {
   mut reorder : Bool
   // (what a key ask's write is answered with next, in order, in place of its own receipt)
   ask_said : Array[(Int, base_codec::Json)]
+  // (what a route not of the vault answers, `<method> <path>` to its status and body)
+  routes : Map[String, (Int, String)]
 }
 
 fn VtStation::new() -> VtStation {
@@ -79,6 +81,7 @@ fn VtStation::new() -> VtStation {
     refuse_items: false,
     reorder: false,
     ask_said: [],
+    routes: Map::new(),
   }
 }
 
@@ -116,6 +119,10 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
   let path = match p.index_of("?") {
     i if i >= 0 => p.slice(0, i)
     _ => p
+  }
+  match self.routes.get(m + " " + path) {
+    Some((status, text)) => return effect::Exit::Succeeded(HttpReply::{ status: status, headers: [], body: text.to_bytes() })
+    None => ()
   }
   let copy = vt_query(p, "copy") == Some("1")
   let list = fn(m : Map[String, base_codec::Json], keep : (base_codec::Json) -> Bool) -> base_codec::Json {
@@ -882,7 +889,7 @@ test "vault: calls of later waves refused as unknown; a vault's prompts and brow
   let st = VtStation::new()
   let h = VtHost::new()
   let core = vt_core(rt, "vt-misc", st, h)
-  for name in ["vault.setupPreview", "vault.acceptTofu", "vault.rejectTofu", "vault.withdraw"] {
+  for name in ["vault.acceptTofu", "vault.withdraw"] {
     let a = vt_call(core, 1, name, "{" + vt_ws() + "}")
     vt_must(vt_code(a) == "unknown_call", name + ": " + base_codec::json_stringify(a))
   }

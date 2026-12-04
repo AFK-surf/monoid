@@ -4007,4 +4007,8 @@ let zh : Map[String, String] = {
   "web-pages.vault.askedPerson": "已向 {name} 发送授权申请",
   "web-pages.vault.askedToSelf": "已向我的其它设备发送授权申请，可再次提醒或更换授权人",
   "web-pages.vault.askedToPerson": "已向 {name} 发送授权申请，可再次提醒或更换授权人",
+  "web-main.projects.filter_unread": "仅看未读",
+  "web-main.projects.filter_unread_pill": "未读",
+  "web-main.projects.clear_unread_filter": "清除未读筛选",
+  "web-main.filter.unreadEmpty": "没有未读对话",
 }

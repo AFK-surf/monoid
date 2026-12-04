@@ -191,14 +191,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     self.lock_read_pending = false
     self.lock_effective = None
   }
-  let kept_notices : Array[views::NoticeItemInput] = []
-  for i in 0..<self.notices_held.length() {
-    if self.notices_held[i].workspace != ws {
-      kept_notices.push(self.notices_held[i])
-    }
-  }
-  self.notices_held.clear()
-  for i in 0..<kept_notices.length() { self.notices_held.push(kept_notices[i]) }
+  self.notices_drop_workspace(ws)
   let kept_prompts : Array[views::LockPairingPromptInput] = []
   for i in 0..<self.lock_pairing_prompts.length() {
     let pr = self.lock_pairing_prompts[i]

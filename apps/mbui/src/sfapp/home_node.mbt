@@ -405,6 +405,7 @@ fn home_top_bar_node(
               0.0
             }
           },
+          along_row=true,
         )
         // transfers beside it (sfdesk's transfers_key_node: there only while something comes or goes)
         pill.box(fn(k) {

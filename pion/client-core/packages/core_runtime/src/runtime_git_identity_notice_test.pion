@@ -134,7 +134,7 @@ test "runtime: 4H-21 buddies, notice.claim and notice.pushed answered through th
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":85,\"call\":\"buddies\",\"params\":{}}")
   rgn_must(emitted("\"id\":85,\"ok\":") == 1, "buddies: " + emitted_text())
-  sess.core.notices_held.push(views::NoticeItemInput::{
+  sess.core.notify_show_now(views::NoticeItemInput::{
     id: "n1",
     kind: "wait",
     station,

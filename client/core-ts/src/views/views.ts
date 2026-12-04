@@ -559,6 +559,7 @@ function madeDay(d: J, n: number): J {
 /// has and how many in all, which stations' rows run and how many rows do, the stations not read yet, and each station's
 /// rows read (`ok`) or failed; or, its stations not known, what the workspace says (`value`).
 type ChatFilter = {
+  unread?: boolean;
   project?: string;
   unclassified?: boolean;
   tag?: string;
@@ -566,9 +567,10 @@ type ChatFilter = {
 };
 
 const filterKey = (f: ChatFilter): string =>
-  `${f.project === undefined ? "" : `p:${f.project}`}\u0002${f.unclassified === true ? "u" : ""}\u0002${f.tag ?? ""}\u0002${f.groupBy ?? "time"}`;
+  `${f.unread === true ? "r" : ""}\u0002${f.project === undefined ? "" : `p:${f.project}`}\u0002${f.unclassified === true ? "u" : ""}\u0002${f.tag ?? ""}\u0002${f.groupBy ?? "time"}`;
 
 const filterOfTopic = (view: Topic): ChatFilter => ({
+  ...(view.unread === true ? { unread: true } : {}),
   ...(typeof view.project === "string" ? { project: view.project } : {}),
   ...(view.unclassified === true ? { unclassified: true } : {}),
   ...(typeof view.tag === "string" && view.tag !== "" ? { tag: view.tag } : {}),
@@ -591,6 +593,7 @@ const windowKey = (list: Topic): string =>
     list.mine === true,
     list.watching === true,
     list.hidden === true,
+    list.unread === true,
     typeof list.project === "string" ? list.project : null,
     list.unclassified === true,
     typeof list.tag === "string" ? list.tag : null,
@@ -600,6 +603,7 @@ const windowKey = (list: Topic): string =>
 type GroupCounts = { chatCount: number; runningCount: number; alertCount: number; askingCount: number; unreadCount: number; latestActiveAt: number };
 
 function matchesClassification(row: J, filter: ChatFilter): boolean {
+  if (filter.unread === true && get(row, "unread") !== true) return false;
   const proj = get(row, "project");
   const isUnassigned = typeof proj !== "string" || proj === "";
   if (filter.unclassified === true || filter.project === "") {
@@ -3393,16 +3397,20 @@ export class Views implements Owner {
     // each row's record or kept row is taken by its own key, so a chat that changes and moves nothing is told by its key)
     const wantUnassigned = filter.unclassified === true || filter.project === "";
     const projectMode: 0 | 1 | 2 = wantUnassigned ? 1 : filter.project !== undefined ? 2 : 0;
-    const found = filter.tag !== undefined
-      ? data.chatFound(CHAT_READS.windowTag, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
-      : projectMode === 1
-        ? [
-            ...data.chatFound(CHAT_READS.windowUnclassified, p, () => false),
-            ...data.chatFound(CHAT_READS.windowProject, { ...p, project: "" }, () => false),
-          ]
-        : projectMode === 2
-          ? data.chatFound(CHAT_READS.windowProject, { ...p, project: filter.project! }, () => false)
-          : data.chatFound(CHAT_READS.window, p, () => false);
+    const found = filter.unread === true
+      ? filter.tag !== undefined
+        ? data.chatFound(CHAT_READS.windowTagUnread, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+        : data.chatFound(CHAT_READS.windowUnread, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+      : filter.tag !== undefined
+        ? data.chatFound(CHAT_READS.windowTag, { ...p, tag: filter.tag, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
+        : projectMode === 1
+          ? [
+              ...data.chatFound(CHAT_READS.windowUnclassified, p, () => false),
+              ...data.chatFound(CHAT_READS.windowProject, { ...p, project: "" }, () => false),
+            ]
+          : projectMode === 2
+            ? data.chatFound(CHAT_READS.windowProject, { ...p, project: filter.project! }, () => false)
+            : data.chatFound(CHAT_READS.window, p, () => false);
     const place = new Map(addresses.map((a, i) => [a, i]));
     const shown = [...found].sort((a, b) => {
       const pa = typeof a.cols[0] === "number";
@@ -3443,16 +3451,24 @@ export class Views implements Owner {
     }
     // (each station's counted alone, kept by itself: one station's chat starting its work reads that station's again)
     for (const station of addresses) {
-      const r = filter.tag !== undefined
-        ? data.chatCounted(CHAT_READS.countsTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-        : projectMode !== 0
-          ? data.chatCounted(CHAT_READS.countsProject, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
-          : data.chatCounted(CHAT_READS.counts, { station, mine, hidden: p.hidden, watching, threads, sessions })[0];
+      const r = filter.unread === true
+        ? filter.tag !== undefined
+          ? data.chatCounted(CHAT_READS.countsTagUnread, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
+          : data.chatCounted(CHAT_READS.countsUnread, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
+        : filter.tag !== undefined
+          ? data.chatCounted(CHAT_READS.countsTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
+          : projectMode !== 0
+            ? data.chatCounted(CHAT_READS.countsProject, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })[0]
+            : data.chatCounted(CHAT_READS.counts, { station, mine, hidden: p.hidden, watching, threads, sessions })[0];
       if (r !== undefined) counts.set(station, { n: Number(r[0] ?? 0), runs: r[1] === 1, running: Number(r[2] ?? 0) });
       if (filter.groupBy === "project") {
-        const gRows = filter.tag !== undefined
-          ? data.chatCounted(CHAT_READS.groupSummaryTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })
-          : data.chatCounted(CHAT_READS.groupSummary, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
+        const gRows = filter.unread === true
+          ? filter.tag !== undefined
+            ? data.chatCounted(CHAT_READS.groupSummaryTagUnread, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })
+            : data.chatCounted(CHAT_READS.groupSummaryUnread, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })
+          : filter.tag !== undefined
+            ? data.chatCounted(CHAT_READS.groupSummaryTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })
+            : data.chatCounted(CHAT_READS.groupSummary, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
         for (const gr of gRows) {
           const kindNum = Number(gr[0]);
           const proj = typeof gr[1] === "string" ? gr[1] : "";

@@ -1160,6 +1160,9 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
     )
     // (the window's edges moved with it are still the window's: what cuts nothing drawn)
     clip_say_window(clip_is_window(clip_top() - clip_n))
+    if !clip_out_depths.is_empty() {
+      clip_out_suspend.push(clip_stack.length())
+    }
   }
   if look.circle > 0.0 {
     // (about its point as it is drawn)
@@ -1445,14 +1448,12 @@ fn Ctx::transform_insts_raw(
   let scales = sx != 1.0 || sy != 1.0
   let sm = dmin(sx, sy)
   let here = clip_top()
+  let co = clip_out_top()
   let mut b = i0 * inst_size
   for _ in i0..<i1 {
-    // an outer from its subtree (not the one painted in now's): moved with it
-    if (a.unsafe_get(b + 44) > 0.0 ||
-      a.unsafe_get(b + 45) > 0.0 ||
-      a.unsafe_get(b + 46) > 0.0 ||
-      a.unsafe_get(b + 47) > 0.0) &&
-      !inst_outer_is(a, b, here + 12) {
+    let is_anc_co = co >= 0 && inst_outer_is_clip_out(a, b, co)
+    // an outer from its subtree (not the one painted in now's, nor the active ancestor clip_out): moved with it
+    if inst_has_outer(a, b) && !inst_outer_is(a, b, here + 12) && !is_anc_co {
       a.unsafe_set(b + 40, ox + (a.unsafe_get(b + 40) - ox) * sx + dx)
       a.unsafe_set(b + 41, oy + (a.unsafe_get(b + 41) - oy) * sy + dy)
       a.unsafe_set(b + 42, ox + (a.unsafe_get(b + 42) - ox) * sx + dx)
@@ -1534,7 +1535,35 @@ fn Ctx::transform_insts_raw(
       let m2 = ox + (a18 - ox) * sx + dx
       let m3 = oy + (a19 - oy) * sy + dy
       clamp_inst_clip_raw(a, b, m0, m1, m2, m3, c0, c1, c2, c3, r0, r1, r2, r3, s0, s1, s2, s3)
+      if is_anc_co {
+        for j in 40..<52 {
+          a.unsafe_set(b + j, 0.0)
+        }
+      }
       inst_outer_chosen(a, b, here)
+    } else if co >= 0 && (is_anc_co || !inst_has_outer_out(a, b)) {
+      if is_anc_co {
+        for j in 0..<12 {
+          a.unsafe_set(b + 40 + j, clip_stack.unsafe_get(here + 12 + j))
+        }
+      }
+      clip_out_apply_inst(
+        a,
+        b,
+        co,
+        a.unsafe_get(b),
+        a.unsafe_get(b + 1),
+        a.unsafe_get(b + 2),
+        a.unsafe_get(b + 3),
+        a.unsafe_get(b + 4),
+        a.unsafe_get(b + 5),
+        a.unsafe_get(b + 6),
+        a.unsafe_get(b + 7),
+        a16,
+        a17,
+        a18,
+        a19,
+      )
     }
     b = b + inst_size
   }
@@ -1546,6 +1575,9 @@ fn Ctx::transform_insts_raw(
 /// one's outer, the one whose curves cut into its clip the most; none where none does (an outer apart from `here`,
 /// clip_apart: that, unless another cuts).
 fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
+  if inst_has_outer_out(a, b) {
+    return
+  }
   let x0 = a.unsafe_get(b + 16)
   let y0 = a.unsafe_get(b + 17)
   let x1 = a.unsafe_get(b + 18)
@@ -1554,7 +1586,7 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
   let sm = (a.unsafe_get(b + 28), a.unsafe_get(b + 29), a.unsafe_get(b + 30), a.unsafe_get(b + 31))
   let beyond = clip_has_outer(here)
   let apart = beyond && clip_is_apart(here)
-  let own = if inst_has_outer(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
+  let own = if inst_has_outer_in(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
     clip_cut_depth_fixed(a, b + 40, x0, y0, x1, y1, r, sm)
   } else {
     -1.0e9
@@ -1585,12 +1617,55 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
       }
     }
   }
+  let co = clip_out_top()
+  if co >= 0 {
+    clip_out_apply_inst(
+      a,
+      b,
+      co,
+      a.unsafe_get(b),
+      a.unsafe_get(b + 1),
+      a.unsafe_get(b + 2),
+      a.unsafe_get(b + 3),
+      a.unsafe_get(b + 4),
+      a.unsafe_get(b + 5),
+      a.unsafe_get(b + 6),
+      a.unsafe_get(b + 7),
+      x0,
+      y0,
+      x1,
+      y1,
+    )
+  }
 }
 
 ///|
-/// Whether instance `b` (in `a`) has an outer clip (40-51: its radii not all 0).
+/// Whether instance `b` (in `a`) has an outer clip (40-51: positive intersection or negative exclusion).
 fn inst_has_outer(a : FixedArray[Double], b : Int) -> Bool {
+  a[b + 44] != 0.0 || a[b + 45] != 0.0 || a[b + 46] != 0.0 || a[b + 47] != 0.0
+}
+
+///|
+/// Whether instance `b` (in `a`) has a positive intersection outer clip (40-51).
+fn inst_has_outer_in(a : FixedArray[Double], b : Int) -> Bool {
   a[b + 44] > 0.0 || a[b + 45] > 0.0 || a[b + 46] > 0.0 || a[b + 47] > 0.0
+}
+
+///|
+/// Whether instance `b` (in `a`) has a negative rounded exclusion outer clip (40-51).
+fn inst_has_outer_out(a : FixedArray[Double], b : Int) -> Bool {
+  a[b + 44] < 0.0 || a[b + 45] < 0.0 || a[b + 46] < 0.0 || a[b + 47] < 0.0
+}
+
+///|
+/// Whether instance `b`'s outer clip is the active exclusion cutout at `co` in `clip_out_stack` (its 12 numbers).
+fn inst_outer_is_clip_out(a : FixedArray[Double], b : Int, co : Int) -> Bool {
+  for j in 0..<12 {
+    if a.unsafe_get(b + 40 + j) != clip_out_stack.unsafe_get(co + j) {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -1671,6 +1746,14 @@ fn turn_insts_raw(
       (a.unsafe_get(b + 18) - c2).abs() <= t2 &&
       (a.unsafe_get(b + 19) - c3).abs() <= t3
     a.unsafe_set(b + 35, if screen { 1.0 } else { 0.0 })
+    let co = clip_out_top()
+    if co >= 0 &&
+      !inst_has_outer_out(a, b) &&
+      clip_out_hits_rect(co, a.unsafe_get(b + 16), a.unsafe_get(b + 17), a.unsafe_get(b + 18), a.unsafe_get(b + 19)) {
+      for j in 0..<12 {
+        a.unsafe_set(b + 40 + j, clip_out_stack.unsafe_get(co + j))
+      }
+    }
     let was = a.unsafe_get(b + 32)
     if was == 0.0 {
       a.unsafe_set(b + 32, rot)

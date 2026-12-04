@@ -607,10 +607,10 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   // 1) Parsing & allowlist validation
   fresh_app()
   @sfbase.cached_list_query.val = "ws1|mine|"
-  assert_true(@sfbase.cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", project: All, tag: None }))
+  assert_true(@sfbase.cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", project: All, tag: None, unread: false }))
   assert_true(@sfbase.cached_list_query_for("ws2") is None)
   @sfbase.cached_list_query.val = "ws1|all|project"
-  assert_true(@sfbase.cached_list_query_for("ws1") == Some({ filter: "all", group_by: "project", project: All, tag: None }))
+  assert_true(@sfbase.cached_list_query_for("ws1") == Some({ filter: "all", group_by: "project", project: All, tag: None, unread: false }))
   @sfbase.cached_list_query.val = "ws1|all|"
   assert_true(@sfbase.cached_list_query_for("ws1") is None)
   @sfbase.cached_list_query.val = "ws1|invalid|project"
@@ -636,7 +636,7 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
     },
   }
   let expected_params = Json::object(
-    @sfbase.chats_params_query("ws1", { filter: "mine", group_by: "project", project: All, tag: None }),
+    @sfbase.chats_params_query("ws1", { filter: "mine", group_by: "project", project: All, tag: None, unread: false }),
   ).stringify()
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
   assert_true(

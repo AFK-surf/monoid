@@ -466,3 +466,43 @@ test "vault W6D-1 R5: keeps an account let go of wrote as it went are never held
   let _ = rt.run_ready()
   vt_must(h.storage.get(vault_core::recovery_keep_key("u-alice")).is_none() && h.secure.get(slot).is_none(), "swept as first read")
 }
+
+/// The words of `r3_committed` let go of under the account as it was asked (`ok` by its epoch), the mark's write held as
+/// the account goes and the same person signs in again; `page_first` opens the vaults' page before the write lands.
+fn r5_mark_across_sign_in(name : String, page_first : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let (core, rpub, slot) = r3_committed(rt, name, st, h)
+  core.vault.keeps_swept.set("u-alice", true)
+  let e0 = core.account_epoch
+  h.hold_set = true
+  let out : Array[Result[Unit, protocol::CoreError]] = []
+  core.vault_clear_keeps_k("u-alice", Some(rpub), None, fn() { core.account_epoch == e0 }, e0, fn(r) { out.push(r) })
+  let _ = rt.run_ready()
+  vt_must(h.held.length() == 1, "writing the mark")
+  core.vault_let_go_account()
+  core.account_epoch += 1L
+  h.hold_set = false
+  if page_first {
+    // (the page of the account signed in again shown while the mark is still being written: its first read waits)
+    let _ = vt_topic(core, 2, "vaults", "")
+    let _ = rt.run_ready()
+    vt_must(core.vault.keeps_swept.get("u-alice").is_none(), "nothing read before the write lands")
+  }
+  vr_release(rt, h.held)
+  let _ = rt.run_ready()
+  vt_must(out.length() == 1 && (match out[0] { Err(e) => e.code == "auth_stale"; Ok(_) => false }), "the old confirmation taken back")
+  if !page_first {
+    vt_must(h.secure.get(slot).is_some() && r3_keeps(h)[0].status == "cleanup_pending", "marked, its slot still there")
+    let _ = vt_topic(core, 2, "vaults", "")
+    let _ = rt.run_ready()
+  }
+  vt_must(core.vault.keeps_swept.get("u-alice") == Some(true), "read once")
+  vt_must(h.storage.get(vault_core::recovery_keep_key("u-alice")).is_none() && h.secure.get(slot).is_none(), "swept by the new session")
+}
+
+test "vault W6D-1 R6: words marked as an account goes are swept by the one signed in again whether its page opens before the mark lands or after" {
+  r5_mark_across_sign_in("r6-page-first", true)
+  r5_mark_across_sign_in("r6-write-first", false)
+}
