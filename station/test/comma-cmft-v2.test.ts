@@ -527,6 +527,25 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     assert.equal(sentMeta.thread_key, "cmft:worker:proj-1:agent-1");
     assert.deepEqual(sentMeta.source_message_ids, ["src-1", "src-2"]);
 
+    // The main agent's own tool is the turn's step; a tool of the session's Comma MCP server and a subagent's are not.
+    const draftsBefore = notifications.filter((n) => n.method === "cmft.draft").length;
+    for (const fn of heldListeners) {
+      fn(chatKey, { type: "step", event: { kind: "start", id: "tool-cft", step: "tool", tool: "mcp__stillfail__cft__reply_to_user" } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "tool-cft" } });
+      fn(chatKey, { type: "step", event: { kind: "start", id: "tool-sub", step: "tool", tool: "Read", subagent: true } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "tool-sub" } });
+      fn(chatKey, { type: "step", event: { kind: "start", id: "tool-1", step: "tool", tool: "Bash" } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "tool-1" } });
+    }
+    const stepDrafts = notifications.filter((n) => n.method === "cmft.draft").slice(draftsBefore);
+    assert.deepEqual(
+      stepDrafts.map((n) => [n.params.status, n.params.preview, n.params.step ?? null]),
+      [
+        ["working", "", { name: "Bash", id: "tool-1" }],
+        ["working", "", null],
+      ],
+    );
+
     // Stream thinking + subagent deltas BEFORE main-agent text step: MUST NOT leak into draft preview!
     // Router role MUST still emit drafts with status `"working"` (never `"streaming"`) and `"idle"`.
     for (const fn of heldListeners) {

@@ -142,6 +142,9 @@ export type CmftDraftUpdate = {
   status: string;
   preview: string;
   atMs: number;
+  /// The tool the agent runs now on this machine (its runtime's name and call id); a tool of the session's own
+  /// Comma MCP servers is never one (Comma shows those from its own call).
+  step?: { name: string; id: string };
 };
 
 const isPlainObject = (v: unknown): v is Record<string, Json> =>
@@ -716,7 +719,18 @@ export function buildCmftDraftPayload(d: CmftDraftUpdate): Record<string, unknow
     status: d.status,
     preview: d.preview,
     at_ms: d.atMs,
+    ...(d.step ? { step: { name: d.step.name, id: d.step.id } } : {}),
   };
+}
+
+/// Whether runtime tool `tool` (`mcp__stillfail__cft__reply`, `stillfail.cft__reply`, `cft__reply`) is one of the
+/// session's own MCP servers' (`exportedToolNames`: `<server>__<tool>`).
+export function isSessionServerTool(tool: string, servers: Iterable<string>): boolean {
+  for (const server of servers) {
+    const exported = `${server}__`;
+    if (tool.startsWith(exported) || tool.includes(`__${exported}`) || tool.includes(`.${exported}`)) return true;
+  }
+  return false;
 }
 
 class DuplicateInboundError extends Error {
@@ -769,6 +783,8 @@ type ActiveTurn = {
   lastSentPreview: string;
   suppressDraft: boolean;
   textStepIds: Set<string>;
+  /// The main agent's tools running now on this machine.
+  toolStepIds: Set<string>;
 };
 
 export type CmftRuntimeDeps = {
@@ -1978,6 +1994,7 @@ export class CmftConnectRuntime {
       lastSentPreview: "",
       suppressDraft,
       textStepIds: new Set(),
+      toolStepIds: new Set(),
     };
     this.activeTurns.set(row.key, turn);
     this.emitDraft(turn, "working", "", now);
@@ -1990,10 +2007,21 @@ export class CmftConnectRuntime {
     const ev = message.event;
     if (ev.kind === "start") {
       if (ev.step === "text" && ev.subagent !== true) turn.textStepIds.add(ev.id);
+      // The main agent's own tool is the turn's step (a subagent's runs inside its own); Comma names the tools of the
+      // session's Comma MCP servers from their calls.
+      if (ev.step === "tool" && ev.subagent !== true && ev.tool) {
+        if (isSessionServerTool(ev.tool, this.sessionServers.get(chatKey)?.keys() ?? [])) return;
+        turn.toolStepIds.add(ev.id);
+        this.emitDraft(turn, "working", "", this.deps.store.now(), { name: ev.tool, id: ev.id });
+      }
       return;
     }
     if (ev.kind === "end") {
       turn.textStepIds.delete(ev.id);
+      // The last running tool ended: the agent thinks again.
+      if (turn.toolStepIds.delete(ev.id) && turn.toolStepIds.size === 0) {
+        this.emitDraft(turn, "working", "", this.deps.store.now());
+      }
       return;
     }
     if (ev.kind === "delta" && ev.field === "text" && ev.text !== "") {
@@ -2071,7 +2099,13 @@ export class CmftConnectRuntime {
       });
   }
 
-  private emitDraft(turn: ActiveTurn, status: string, preview: string, atMs: number): void {
+  private emitDraft(
+    turn: ActiveTurn,
+    status: string,
+    preview: string,
+    atMs: number,
+    step?: { name: string; id: string },
+  ): void {
     if (turn.suppressDraft) return;
     const payload = buildCmftDraftPayload({
       threadKey: turn.threadKey,
@@ -2083,6 +2117,7 @@ export class CmftConnectRuntime {
       status,
       preview,
       atMs,
+      step,
     });
     this.deps.sendNotification(turn.connectId, "cmft.draft", payload);
   }

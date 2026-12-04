@@ -276,6 +276,26 @@ test "cmft_v2: cmft_extract_preview_from_live_event extracts text blocks and blo
   )
 }
 
+test "cmft_v2: cmft_tool_step_of_live_event names the main agent's tool steps only" {
+  let step = fn(raw : String) -> Option[(String, String, String)] { cmft_tool_step_of_live_event(cp_t_json(raw)) }
+  match step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"t1\",\"step\":\"tool\",\"tool\":\"Bash\"}}") {
+    Some((kind, id, tool)) => cp_t_assert(kind == "start" && id == "t1" && tool == "Bash", "main tool start")
+    None => cp_t_assert(false, "main tool start is a step")
+  }
+  cp_t_assert(
+    step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"t2\",\"step\":\"tool\",\"tool\":\"Read\",\"subagent\":true}}").is_none(),
+    "a subagent's tool is no step",
+  )
+  cp_t_assert(
+    step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"b1\",\"step\":\"text\"}}").is_none(),
+    "a text block is no step",
+  )
+  match step("{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"t1\"}}") {
+    Some((kind, id, _)) => cp_t_assert(kind == "finish" && id == "t1", "step end")
+    None => cp_t_assert(false, "an end is reported")
+  }
+}
+
 test "cmft_v2 P1-1: saw_live_events permanently disables line fallback across batches and blocks subagent parent_tool_use_id" {
   let blocks : Map[String, Bool] = Map::new()
   let saw_live : Array[Bool] = [false]
