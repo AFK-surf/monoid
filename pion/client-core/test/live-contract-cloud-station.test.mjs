@@ -93,6 +93,19 @@ const digest = (text) => b64url(createHash("sha256").update(text, "utf8").digest
 /// A token as the real cloud makes one (a JWT: three base64url parts).
 const jwtLike = (kind) => `${b64url(randomBytes(12))}.${b64url(Buffer.from(kind))}.${b64url(randomBytes(24))}`;
 
+/// A wait that ends as `signal` aborts (its test out of time): rejected, so the test's `finally` lets go of all it holds.
+function waiting(signal, what, start) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error(`stopped waiting for ${what}`));
+    const stop = () => reject(new Error(`stopped waiting for ${what}`));
+    signal?.addEventListener("abort", stop, { once: true });
+    start((v) => {
+      signal?.removeEventListener("abort", stop);
+      resolve(v);
+    }, reject);
+  });
+}
+
 // ── The core, built as the apps link it ──
 
 function findShellLib() {
@@ -189,7 +202,7 @@ class Core {
     const found = this.messages.find(pred);
     if (found) return Promise.resolve(found);
     if (this.exitError) return Promise.reject(this.exitError);
-    return new Promise((resolve, reject) => this.waiters.push({ pred, resolve, reject }));
+    return waiting(this.signal, `the core: ${what}`, (resolve, reject) => this.waiters.push({ pred, resolve, reject }));
   }
   reply(id) {
     return this.waitFor((m) => m.id === id && ("ok" in m || "error" in m));
@@ -219,6 +232,8 @@ class Loopback {
     this.logins = new Map(); // id -> attempt (`login.ts` `Attempt`)
     this.sessions = new Map(); // access -> account; refresh -> account
     this.rotations = 0;
+    this.retries = 0;
+    this.retried = new Map(); // a rotated refresh token -> what it was answered (`account.ts` `session.retry`)
     this.expired = new Set(); // access tokens past their time: 401 `token_expired`, as a JWT past `exp` is
     this.inflight = 0;
     this.idleWaiters = [];
@@ -247,13 +262,13 @@ class Loopback {
   }
   /// Once no request is open (SSE and sockets are not requests held open here but `/events`, counted as open).
   idle() {
-    return this.inflight === 0 ? Promise.resolve() : new Promise((r) => this.idleWaiters.push(r));
+    return this.inflight === 0 ? Promise.resolve() : waiting(this.signal, "no request open", (r) => this.idleWaiters.push(r));
   }
   /// The request `METHOD path` once it came (or at once where it did).
   heard(pred) {
     const found = this.seen.find(pred);
     if (found) return Promise.resolve(found);
-    return new Promise((resolve) => this.waiters.push({ pred, resolve }));
+    return waiting(this.signal, "a request", (resolve) => this.waiters.push({ pred, resolve }));
   }
   #note(entry) {
     if (process.env.LIVE_CONTRACT_TRACE) console.error(`srv> ${entry.method} ${entry.path}`);
@@ -367,6 +382,7 @@ class Loopback {
     // `index.ts` `/v1/auth/refresh` and `/v1/auth/logout`
     if (method === "POST" && (p === "/v1/auth/refresh" || p === "/v1/auth/logout")) {
       const token = this.#bearer(req);
+
       const account = token ? this.sessions.get(token) : null;
       if (!account || account.kind !== "refresh") return this.#refuse(res, `${p}: no refresh token as its bearer`, 401, "unauthorized");
       let body;
@@ -377,10 +393,17 @@ class Loopback {
       }
       if (p === "/v1/auth/refresh") {
         if (!validId(body.request_id)) return this.#refuse(res, `/v1/auth/refresh: request_id ${body.request_id} is no ULID`, 400, "invalid_request");
-        // (the refresh token rotates: the old one is gone, its access token stays expired)
-        this.sessions.delete(token);
+        // `account.ts` `refresh`: the refresh token that just rotated, asked again (a refresh raced by another, an
+        // answer lost), is answered the same credentials, never taken as reuse
+        if (this.retried.has(token)) {
+          this.retries += 1;
+          return this.#json(res, 200, this.retried.get(token));
+        }
+        // (the refresh token rotates, its access token stays expired)
         this.rotations += 1;
-        return this.#json(res, 200, this.#tokens(account));
+        const tokens = this.#tokens(account);
+        this.retried.set(token, tokens);
+        return this.#json(res, 200, tokens);
       }
       if (typeof body.all !== "boolean") return this.#refuse(res, "/v1/auth/logout: all is no boolean", 400, "invalid_request");
       this.sessions.delete(token);
@@ -483,8 +506,10 @@ async function settle(core, server) {
   }
 }
 
-/// Once the file at `file` says what `pred` takes, as it is written (watched, never polled).
-function untilFile(file, pred) {
+/// Once the file at `file` says what `pred` takes, read again after each round trip to the core (the core writes it on
+/// its own thread, so each answer of a call is a turn of it past). Never a watch: macOS's file events start only some
+/// time after `fs.watch` returns, so a write just then is never told (it hung here 2 runs in 48 under load).
+async function untilFile(file, pred, core) {
   const holds = () => {
     try {
       return pred(fs.readFileSync(file, "utf8"));
@@ -492,15 +517,7 @@ function untilFile(file, pred) {
       return false;
     }
   };
-  if (holds()) return Promise.resolve();
-  return new Promise((resolve) => {
-    const watcher = fs.watch(path.dirname(file), () => {
-      if (holds()) {
-        watcher.close();
-        resolve();
-      }
-    });
-  });
+  while (!holds()) await core.call(settleIds++, "prefs.get", {});
 }
 
 const bearerOf = (e) => /^Bearer (.+)$/.exec(e.headers?.authorization ?? "")?.[1] ?? null;
@@ -522,10 +539,36 @@ test("live contract: the contract read from the cloud's and station's sources", 
   assert.equal(pionOldest, OLDEST_STATION, "pion/client-core OLDEST_STATION follows client/core-ts/src/station/oldest.ts");
 });
 
-test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-out as still.fail cloud takes them", { timeout: 60_000 }, async () => {
+/// What a test that ran out of time was at: its step, what the servers heard and the core said last; every wait of
+/// its core and servers ends with it (`waiting`), so its `finally` lets go of them.
+function onAbort(t, core, server, state) {
+  core.signal = t.signal;
+  server.signal = t.signal;
+  t.signal.addEventListener("abort", () => {
+    // (its signal aborts as it ends too: said only of one stopped short)
+    if (state.ended) return;
+    const heard = server.seen.slice(-25).map((e) => `${e.method} ${e.path}${e.upgrade ? " (upgrade)" : ""} bearer=${(bearerOf(e) ?? "").slice(0, 12)}`);
+    console.error(`[live contract] stopped at: ${state.step}\n  heard:\n    ${heard.join("\n    ")}\n  said:\n    ${core.messages.slice(-12).map((m) => JSON.stringify(m).slice(0, 240)).join("\n    ")}\n  inflight=${server.inflight} broken=${JSON.stringify(server.broken)}\n  stderr: ${core.stderr.slice(-1500)}\n  state: ${state.dump?.() ?? ""}`);
+  });
+}
+
+test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-out as still.fail cloud takes them", { timeout: 60_000 }, async (t) => {
   const cloud = await new Loopback().listen();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-cloud-"));
   const core = new Core(dataDir, cloud.origin);
+  const state = {
+    step: "start",
+    dump: () => {
+      let kept = "";
+      try {
+        kept = fs.readFileSync(path.join(dataDir, "accounts"), "utf8").replace(/"(access|refresh)":"([^"]{12})[^"]*"/g, '"$1":"$2…"');
+      } catch (e) {
+        kept = String(e);
+      }
+      return `last refresh given ${String(cloud.lastRefresh).slice(0, 12)}…, rotations ${cloud.rotations}, retries ${cloud.retries}; <dir>/accounts: ${kept}`;
+    },
+  };
+  onAbort(t, core, cloud, state);
   try {
     await core.waitFor((m) => m.id === 0 && m.auth);
     // auth.begin: the URL to open, as `accounts.ts` `beginSignIn` makes it
@@ -547,34 +590,46 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     // /v1/me and the workspace with the access token
     const synced = await core.call(3, "cloud.sync", { workspace: WS });
     assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
+    state.step = "events socket";
     // the account's events socket: `stillfail-events` beside `stillfail-token.<access>`
     await cloud.heard((e) => e.upgrade && e.path === "/v1/events");
+    state.step = "settle before expiry";
     // what the socket's opening reads (`/v1/me`, the workspaces linked) done with, the access token expires
     await settle(core, cloud);
     const first = cloud.lastAccess;
     cloud.expired.add(first);
     const rotated = cloud.rotations;
+    state.step = "401 and refresh";
     // a 401: refreshed with the refresh token as bearer and a ULID request_id (checked as `index.ts` does)
     await core.call(4, "cloud.sync", { workspace: WS });
     await cloud.heard((e) => e.path === "/v1/auth/refresh");
     assert.equal(cloud.rotations, rotated + 1, `refreshed once: ${cloud.broken.join("; ")}`);
     const fresh = cloud.lastAccess;
     assert.notEqual(fresh, first);
+    state.step = "rotated tokens kept in <dir>/accounts";
     // the core took the new tokens: kept in `<dir>/accounts` in the turn they are installed in, so what is asked of
     // the core after that is asked of it with them
-    await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(cloud.lastRefresh));
+    await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(cloud.lastRefresh), core);
+    state.step = "settle after refresh";
     await settle(core, cloud);
+    state.step = "cloud.sync with the new token";
     const from = cloud.seen.length;
     const again = await core.call(5, "cloud.sync", { workspace: WS });
     assert.equal(again.ok?.stations, 1, `the workspace read with the new token and committed: ${JSON.stringify(again)}`);
     const read = cloud.seen.slice(from).filter((e) => e.path === "/v1/me" || e.path === `/v1/workspaces/${WS}`);
     assert.ok(read.some((e) => e.path === "/v1/me") && read.some((e) => e.path === `/v1/workspaces/${WS}`), "both read");
-    for (const e of read) assert.equal(bearerOf(e), fresh, `${e.path} with the token the refresh gave`);
+    // (with a token a refresh gave: the first, or one after it where a read that met the old token refreshed again)
+    for (const e of read) {
+      const bearer = bearerOf(e);
+      assert.ok(bearer !== first && !cloud.expired.has(bearer) && cloud.sessions.get(bearer)?.kind === "access", `${e.path} with a token a refresh gave`);
+    }
+    state.step = "expired token refused";
     // the expired token stays refused (an old bearer answered 401 `token_expired`, never taken)
     const old = await fetch(`${cloud.origin}/v1/me`, { headers: { authorization: `Bearer ${first}` } });
     assert.equal(old.status, 401);
     const refreshed = await core.call(6, "auth.refresh", {});
     assert.ok(refreshed.ok !== undefined, JSON.stringify(refreshed));
+    state.step = "sign-out";
     // sign-out: /v1/auth/logout with the refresh token, `{ all: false }`
     const out = await core.call(7, "auth.signOut", { account: "u-live" });
     assert.ok(out.ok !== undefined, JSON.stringify(out));
@@ -582,6 +637,7 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(JSON.parse(logout.raw).all, false, "one session signed out, not all");
     assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
   } finally {
+    state.ended = true;
     await core.stop();
     await cloud.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
@@ -601,12 +657,14 @@ function signedIn(dataDir, server) {
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
 
-test("live contract: a station's stream, chats, lock and a message sent, each saying the build both ways", { timeout: 60_000 }, async () => {
+test("live contract: a station's stream, chats, lock and a message sent, each saying the build both ways", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();
   station.cloudDown = true;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-station-"));
   signedIn(dataDir, station);
   const core = new Core(dataDir, station.origin);
+  const state = { step: "station" };
+  onAbort(t, core, station, state);
   try {
     await core.waitFor((m) => m.id === 0 && m.auth);
     // the host says the app's build (`client.device`), which every station request says on
@@ -619,7 +677,9 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "GET" && e.path === "/chats");
     const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
     assert.equal(lock.url.searchParams.get("after"), "-1");
-    // a message to the chat the station listed: posted once, as the station takes it
+    // a message to the chat the station listed (once the core holds its list: `chats.changed`), posted once, as the
+    // station takes it
+    await core.waitFor((m) => m.event === "chats.changed", "the station's chats held");
     const sent = await core.call(2, "chat.send", { station: STATION_ID, session: "s-1", text: "contract hello" });
     assert.ok(!sent.error, JSON.stringify(sent));
     await station.heard((e) => e.method === "POST" && e.path === "/threads/1/messages");
@@ -632,19 +692,22 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     assert.ok(stationAsks.some((e) => e.path === "/events") && stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
     assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
   } finally {
+    state.ended = true;
     await core.stop();
     await station.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
 
-test("live contract: a station under OLDEST_STATION is refused as too old (426 station_too_old)", { timeout: 60_000 }, async () => {
+test("live contract: a station under OLDEST_STATION is refused as too old (426 station_too_old)", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();
   station.stationBuild = `0.1.${OLDEST_STATION - 1}`;
   station.cloudDown = true;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-old-"));
   signedIn(dataDir, station);
   const core = new Core(dataDir, station.origin);
+  const state = { step: "station" };
+  onAbort(t, core, station, state);
   try {
     await core.waitFor((m) => m.id === 0 && m.auth);
     await core.call(1, "station.connect", { station: STATION_ID });
@@ -656,6 +719,7 @@ test("live contract: a station under OLDEST_STATION is refused as too old (426 s
     assert.ok(!station.seen.some((e) => e.path === "/chats"), "a station too old is read nothing of");
     assert.deepEqual(station.broken, []);
   } finally {
+    state.ended = true;
     await core.stop();
     await station.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
