@@ -166,11 +166,19 @@ class Driver {
     this.send({ id, call, params });
     return this.waitFor((m) => m.id === id && ("ok" in m || "error" in m), label);
   }
-  stop() {
+  /// Its input ended and its exit waited for, `ms` at most: one that has not exited by then is killed and the wait fails,
+  /// so a driver stuck past EOF fails the test rather than holding it short of its `finally`.
+  stop(ms = 5000) {
     this.proc.stdin.end();
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       if (this.proc.exitCode !== null || this.proc.signalCode !== null) return resolve();
-      this.proc.once("exit", resolve);
+      const timer = setTimeout(() => {
+        this.proc.off("exit", exited);
+        this.proc.kill("SIGKILL");
+        reject(new Error(`driver did not exit ${ms} ms after its input ended: stderr=${this.stderr.slice(-2000)}`));
+      }, ms);
+      const exited = () => (clearTimeout(timer), resolve());
+      this.proc.once("exit", exited);
     });
   }
   /// Gone whatever came before (a wait that timed out, a check that failed): its input ended, killed where it has not

@@ -260,8 +260,9 @@ fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sour
     } else {
       // (set going first, so it is held here as its parts are kept; one refused at once keeps nothing)
       let u = self.composer_upload(st, id, name, src)
-      // (a file its host holds is read by its going up alone, a part ahead of nothing, `UploadSource.beside`)
-      if src.beside && u.done.is_none() && (u.error.is_none() || self.composer_uploads.sources.get(id).is_some()) {
+      // (whatever holds it, a file within `KEEP_OUTBOX_MOST` kept whole beside its going up, a part at a time, so its
+      // message goes on from it after a restart; one past it never read ahead of its going up, `#upload`'s `keeping`)
+      if u.done.is_none() && (u.error.is_none() || self.composer_uploads.sources.get(id).is_some()) {
         self.composer_keep_whole(id, goes_to, name, src, type_)
       }
     }
@@ -293,8 +294,13 @@ fn ClientCore::composer_keep_whole(self : ClientCore, id : String, st : String, 
 /// closure kept where it reads itself back, which would keep the file's bytes for good); a part not read keeps no more.
 fn ClientCore::composer_keep_part(self : ClientCore, epoch : Int64, id : String, src : UploadSource, type_ : String, at : Int) -> Unit {
   let size = src.size.to_int64()
+  // (`#keepWhole`'s `still`: going up and not up yet, or waiting here; up, nothing more read of what holds it)
   let alive = fn() -> Bool {
-    self.account_epoch == epoch && (self.composer_uploads.uploads.get(id).is_some() || self.composer_uploads.sources.get(id).is_some())
+    let going = match self.composer_uploads.uploads.get(id) {
+      Some(u) => u.source.is_some()
+      None => false
+    }
+    self.account_epoch == epoch && (going || self.composer_uploads.sources.get(id).is_some())
   }
   if at.to_int64() >= size || !alive() {
     return
@@ -469,14 +475,22 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
             (src.release)()
             // (what its station said written down for its message, before the message can take it: where it went up,
             // a new chat's too)
+            // (one never written down, past what is kept whole: written down now with what its station said)
             match self.drive_kept.upload_noted(id) {
               Some(noted) => self.drive_kept.note_upload(id, j_set_field(j_set_field(noted, "done", file), "station", base_codec::json_str(st)))
-              None => ()
+              None =>
+              self.drive_kept.note_upload(id, base_codec::json_obj([
+                ("station", base_codec::json_str(st)),
+                ("name", base_codec::json_str(name)),
+                ("size", base_codec::json_int64(size)),
+                ("type", base_codec::json_str("")),
+                ("done", file),
+              ]))
             }
             change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, Some(file), None, false) })
             finish(Ok(file))
           }
-          UploadOut::Refused(status, body) => failed(station_http_error(self.lang, status, body), false)
+          UploadOut::Refused(status, body) => failed(upload_refused_error(self.lang, status, body), false)
           UploadOut::Failed(status, body) =>
           failed(
             if status > 0 {
@@ -488,7 +502,7 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
           )
           UploadOut::Unreached => failed(protocol::CoreError::{ code: "mesh", message: "" }, true)
         }
-      })
+      }, stands=stands)
     }
   }
   upload

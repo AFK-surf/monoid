@@ -405,3 +405,23 @@ test "login relay: stopped or its login ended while it opened: closed as it come
   lry_must(fake.closed.contains(lid), "its listener closed")
   lry_must(fake.answered.length() == 0, "nothing answered on it")
 }
+
+test "login relay: the same login opened again while it opens waits for that one, its port opened once, both answered as it listens" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let fake = FakeListen::new()
+  let core = lry_core(rt, st, Some(fake))
+  fake.hold = true
+  let _ = lry_open(core, 2, "g1", "")
+  let _ = rt.run_ready()
+  let _ = lry_open(core, 3, "g1", "")
+  let _ = rt.run_ready()
+  lry_must(fake.opens.length() == 1, "one open asked of the host: " + fake.opens.length().to_string())
+  fake.hold = false
+  fake.let_open()
+  let _ = rt.run_ready()
+  lry_must(fake.opened.length() == 2 && fake.open_now() == 2, "each address opened once: " + fake.opened.length().to_string())
+  lry_must(lry_reply(core, 2).contains("accounts.google.com"), "the first answered: " + lry_reply(core, 2))
+  lry_must(lry_reply(core, 3).contains("accounts.google.com"), "the second answered with it: " + lry_reply(core, 3))
+  lry_must(core.login_relays.opening.length() == 0 && core.login_relays.open.length() == 1, "one relay listening")
+}

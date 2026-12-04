@@ -507,85 +507,83 @@ fn ClientCore::board_put_up(self : ClientCore, ws : String, address : String) ->
       // (`composers.bytesOf`: what it was handed over as, else as kept on the device while it waits for its message,
       // put up only while the account, its workspace's authorization and the station's reading it was asked under
       // stand)
+      let epoch = self.account_epoch
+      let gen = self.auth.workspace_auth_gen(ws)
+      let stands = fn() -> Bool {
+        self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(address)
+      }
       match self.composer_uploads.sources.get(f.id) {
-        Some(src) => {
-          // (read whole of what holds it: a board's file goes up as one, `POST /uploads`)
-          let epoch = self.account_epoch
-          (src.source.read_k)(0, src.source.size, fn(got : Result[Bytes, String]) -> Unit {
-            if self.account_epoch != epoch {
-              return
-            }
-            match got {
-              Ok(b) => self.board_put_file(ws, address, d.id, f, b)
-              Err(_) => self.board_going.remove(f.id)
-            }
-          })
-        }
-        None => {
-          let epoch = self.account_epoch
-          let gen = self.auth.workspace_auth_gen(ws)
-          self.drive_kept.held_k(outbox_kept_id(f.id), 0L, FILE_ALL, fn(got : Option[(KeptBytes, Int64)]) -> Unit {
-            if self.account_epoch != epoch {
-              return
-            }
-            if self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(address) {
-              self.board_going.remove(f.id)
-              return
-            }
-            match got {
-              Some((k, _)) => self.board_put_file(ws, address, d.id, f, k.bytes)
-              None => self.board_going.remove(f.id)
-            }
-          })
-        }
+        // (read of what holds it a part at a time as it goes up, never whole)
+        Some(src) => self.board_put_file(ws, address, d.id, f, src.source, stands)
+        None =>
+        self.drive_kept.held_k(outbox_kept_id(f.id), 0L, FILE_ALL, fn(got : Option[(KeptBytes, Int64)]) -> Unit {
+          if self.account_epoch != epoch {
+            return
+          }
+          if !stands() {
+            self.board_going.remove(f.id)
+            return
+          }
+          match got {
+            Some((k, _)) => self.board_put_file(ws, address, d.id, f, upload_source_of(k.bytes), stands)
+            None => self.board_going.remove(f.id)
+          }
+        })
       }
     }
   }
 }
 
-/// One file of draft `draft` put up to `address` (`POST /uploads`, then `POST /board/files` naming where it went), what
-/// the station says it keeps then written; one that failed owes the station a carry.
-fn ClientCore::board_put_file(self : ClientCore, ws : String, address : String, draft : String, f : views::DraftAttachment, bytes : Bytes) -> Unit {
+/// One file of draft `draft` put up to `address` as the composer's go (`station_upload_k`: `POST /uploads/parts` a part
+/// at a time, named first by its host's hash, a station from before parts given it whole within what it takes), then
+/// `POST /board/files` naming where it went, what the station says it keeps then written; one that failed owes the
+/// station a carry. Each request sent, and each answer taken, only while `stands`.
+fn ClientCore::board_put_file(self : ClientCore, ws : String, address : String, draft : String, f : views::DraftAttachment, src : UploadSource, stands : () -> Bool) -> Unit {
   let station = present::choose_station_id(address)
   let failed = fn() -> Unit {
     self.board_going.remove(f.id)
     self.board_mark(ws, true, station, true)
   }
   let let_go = fn() -> Unit { self.board_going.remove(f.id) }
-  let sent = self.station_bytes_k(address, "POST", "/uploads?name=" + encode_uri_component(f.name), bytes, false, "board-upload", fn(got : StationGot) -> Unit {
-    match got {
-      StationGot::Answered(s, saved) =>
-      if s >= 200 && s < 300 {
-        match base_codec::json_get(saved, "path") {
-          Some(base_codec::Json::Str(path)) => {
-            let body = base_codec::json_obj([("draft", base_codec::json_str(draft)), ("file", base_codec::json_str(f.id)), ("path", base_codec::json_str(path))])
-            let posted = self.station_send_k(address, "POST", "/board/files", body, "board-files", fn(k : StationGot) -> Unit {
-              match k {
-                StationGot::Answered(s2, back) =>
-                if s2 >= 200 && s2 < 300 {
-                  self.board_going.remove(f.id)
-                  self.board_files(ws, station, base_codec::json_get(back, "files"))
-                } else {
-                  failed()
-                }
-                StationGot::NotAnswered(_) => failed()
-              }
-            }, on_drop=let_go)
-            if !posted {
-              failed()
-            }
-          }
-          _ => let_go()
-        }
-      } else {
-        failed()
-      }
-      StationGot::NotAnswered(_) => failed()
+  let tr = match self.station_transport_of(address) {
+    Some(tr) => tr
+    None => {
+      failed()
+      return
     }
-  }, on_drop=let_go)
-  if !sent {
-    failed()
   }
+  let key = views::upload_key_of(address, "board\n" + f.id)
+  station_upload_k(self.rt, tr, "board-upload:" + address + ":" + f.id, key, f.name, src, fn(_n : Int) -> Unit { () }, fn(out : UploadOut) -> Unit {
+    if !stands() {
+      let_go()
+      return
+    }
+    match out {
+      UploadOut::Up(saved) =>
+      match base_codec::json_get(saved, "path") {
+        Some(base_codec::Json::Str(path)) => {
+          let body = base_codec::json_obj([("draft", base_codec::json_str(draft)), ("file", base_codec::json_str(f.id)), ("path", base_codec::json_str(path))])
+          let posted = self.station_send_k(address, "POST", "/board/files", body, "board-files", fn(k : StationGot) -> Unit {
+            match k {
+              StationGot::Answered(s2, back) =>
+              if s2 >= 200 && s2 < 300 {
+                self.board_going.remove(f.id)
+                self.board_files(ws, station, base_codec::json_get(back, "files"))
+              } else {
+                failed()
+              }
+              StationGot::NotAnswered(_) => failed()
+            }
+          }, on_drop=let_go)
+          if !posted {
+            failed()
+          }
+        }
+        _ => let_go()
+      }
+      _ => failed()
+    }
+  }, stands=stands)
 }
 
 /// `carryAll`: everything of the person's carried to every station of `ws` reached now but `besides`; one not reached

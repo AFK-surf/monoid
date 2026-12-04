@@ -10,6 +10,7 @@
 import "base_codec"
 import "crypto"
 import "effect"
+import "i18n"
 import "protocol"
 import "sql"
 import "views"
@@ -170,6 +171,22 @@ fn LocalOutbox::dispatch_inline_upload(
 /// How a file sent up to a station came out (`requests.ts` `uploadPart`): up, as the station keeps it; refused for what
 /// it is (a 4xx but a station from before parts); failed there (a 5xx, an answer that is no file, nothing more taken:
 /// status 0); or the station not reached.
+/// The most a station from before parts takes of a file, whole (`requests.ts` `UPLOAD_WHOLE_MAX`).
+pub let UPLOAD_WHOLE_MAX : Int = 52428800
+
+/// What a refusal of a file too big for a station from before parts says (`UploadOut::Refused(413, _)`), said in the
+/// person's words by `upload_refused_error`.
+pub let UPLOAD_OLD_STATION : String = "upload_old_station"
+
+/// A file's refusal in the person's words: one too big for a station from before parts said so (`#wholeUpload`'s
+/// `station.core.uploadOldStation`), else as its station said it.
+pub fn upload_refused_error(lang : String, status : Int, body : Bytes) -> protocol::CoreError {
+  if status == 413 && bytes_to_str(body) == UPLOAD_OLD_STATION {
+    return protocol::CoreError::{ code: "http_413", message: i18n::tr(lang, "station.core.uploadOldStation") }
+  }
+  station_http_error(lang, status, body)
+}
+
 pub enum UploadOut {
   Up(base_codec::Json)
   Refused(Int, Bytes)
@@ -212,6 +229,8 @@ pub fn upload_source_of(bytes : Bytes) -> UploadSource {
 /// it); named first where its host names its content (`uploadHave`: `offset=0&sha256=`, nothing sent; a station that
 /// has it already answers the file), a station from before parts given it whole (`POST /uploads?name=`); `went` told
 /// how far it has gone as each part is taken, `k` once how it came out (a part `src` could not read: failed, status 0).
+/// `stands`: whether what it was asked under still stands, looked at again in each request's own task right before it
+/// is sent (what was read of the file meanwhile sent nowhere: failed, `auth_stale`).
 fn station_upload_k(
   rt : effect::Runtime,
   transport : StationTransport,
@@ -221,6 +240,7 @@ fn station_upload_k(
   src : UploadSource,
   went : (Int) -> Unit,
   k : (UploadOut) -> Unit,
+  stands~ : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let size = src.size
   let headers = [("content-type", "application/octet-stream")]
@@ -237,8 +257,13 @@ fn station_upload_k(
       _ => k(UploadOut::Unreached)
     }
   }
-  // A station from before parts: the file whole, read whole only for it.
+  // A station from before parts: the file whole, read whole only for it, and only within what it takes
+  // (`#wholeUpload`'s `UPLOAD_WHOLE_MAX`: past it refused before anything of it is read).
   let whole = fn() -> Unit {
+    if size > UPLOAD_WHOLE_MAX {
+      k(UploadOut::Refused(413, UPLOAD_OLD_STATION.to_bytes()))
+      return
+    }
     (src.read_k)(0, size, fn(got : Result[Bytes, String]) -> Unit {
       let bytes = match got {
         Ok(b) => if b.length() == size { b } else {
@@ -251,6 +276,11 @@ fn station_upload_k(
         }
       }
       let _ = rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        if !stands() {
+          fk(effect::Exit::Succeeded(()))
+          k(UploadOut::Failed(0, "auth_stale".to_bytes()))
+          return
+        }
         (transport.request_k)("POST", "/uploads?name=" + encode_uri_component(name), headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
           fk(effect::Exit::Succeeded(()))
           answer(ex, fn(r : HttpReply) -> Unit {
@@ -266,7 +296,7 @@ fn station_upload_k(
       })
     })
   }
-  let u = UploadParts::{ rt, transport, label, key, name, src, headers, went, k, answer, whole }
+  let u = UploadParts::{ rt, transport, label, key, name, src, headers, went, k, answer, whole, stands }
   match src.hash_k {
     None => upload_part_from(u, 0)
     Some(hash) =>
@@ -285,6 +315,11 @@ fn upload_named(u : UploadParts, sha : String) -> Unit {
   let size = u.src.size
   let path = "/uploads/parts?id=" + u.key + "&name=" + encode_uri_component(u.name) + "&size=" + size.to_string() + "&offset=0&sha256=" + encode_uri_component(sha)
   let _ = u.rt.fork_quiet_named(u.label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !(u.stands)() {
+      fk(effect::Exit::Succeeded(()))
+      (u.k)(UploadOut::Failed(0, "auth_stale".to_bytes()))
+      return
+    }
     (u.transport.request_k)("POST", path, u.headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       match ex {
@@ -322,6 +357,8 @@ struct UploadParts {
   answer : (effect::Exit[HttpReply], (HttpReply) -> Unit) -> Unit
   /// A station from before parts: the file whole.
   whole : () -> Unit
+  /// Whether what it was asked under stands, right before each request goes.
+  stands : () -> Bool
 }
 
 /// The part from `have` read of the file and sent up, then the next from what the station says it has, a call of its
@@ -350,6 +387,11 @@ fn upload_part_send(u : UploadParts, have : Int, part : Bytes) -> Unit {
   let whole = u.whole
   let path = "/uploads/parts?id=" + u.key + "&name=" + encode_uri_component(u.name) + "&size=" + size.to_string() + "&offset=" + have.to_string()
   let _ = u.rt.fork_quiet_named(u.label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !(u.stands)() {
+      fk(effect::Exit::Succeeded(()))
+      k(UploadOut::Failed(0, "auth_stale".to_bytes()))
+      return
+    }
     (u.transport.request_k)("POST", path, u.headers, part, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       match ex {

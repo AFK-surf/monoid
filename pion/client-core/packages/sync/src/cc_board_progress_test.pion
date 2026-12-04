@@ -236,7 +236,7 @@ test "B1a board.drafts: what the prefs kept taken in once as the person's; a sta
   bp_must(held.contains("\"met\":[\"st1\"]") && !held.contains("\"owed\":[\"st2\",\"st1\"]"), "from before: met, owed nothing: " + held)
 }
 
-test "B1a board.drafts: a draft's file this device holds put up to its station once it keeps none of it (POST /uploads, then POST /board/files)" {
+test "B1a board.drafts: a draft's file this device holds put up to its station once it keeps none of it (POST /uploads/parts, then POST /board/files)" {
   let rt = effect::Runtime::new()
   let st = CarryStation::new()
   let core = bp_core(rt, st)
@@ -257,8 +257,9 @@ test "B1a board.drafts: a draft's file this device holds put up to its station o
   st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
   let _ = rt.run_ready()
   let ups = st.seen.length()
-  bp_must(ups > before && st.seen[ups - 1] == "POST /uploads?name=a.png" && st.bodies[ups - 1] == "PIC", "its bytes put up: " + st.seen.join(" | "))
-  st.answer("POST /uploads?name=a.png", 200, "{\"path\":\"/srv/uploads/a.png\",\"name\":\"a.png\",\"size\":3}")
+  let part = st.seen[ups - 1]
+  bp_must(ups > before && part.starts_with("POST /uploads/parts?") && part.contains("&name=a.png&size=3&offset=0") && st.bodies[ups - 1] == "PIC", "its bytes put up a part at a time: " + st.seen.join(" | "))
+  st.answer(part, 200, "{\"file\":{\"path\":\"/srv/uploads/a.png\",\"name\":\"a.png\",\"size\":3}}")
   let _ = rt.run_ready()
   bp_must(st.seen[st.seen.length() - 1] == "POST /board/files" && st.body_of("POST /board/files") == "{\"draft\":\"d1\",\"file\":\"f1\",\"path\":\"/srv/uploads/a.png\"}", "named to the station: " + st.body_of("POST /board/files"))
   st.answer("POST /board/files", 200, "{\"files\":[\"f1\"]}")
@@ -349,4 +350,34 @@ test "B1a R2 board.drafts: a draft's file read of the device after its workspace
   kept.held_gets.clear()
   let _ = rt.run_ready()
   bp_must(!st.seen.contains("POST /uploads?name=a.png") && core.board_going.get("f1").is_none(), "let go of, nothing put up: " + st.seen.join(" | "))
+}
+
+test "B1a board.drafts: a draft's file its host holds put up a part at a time as the station says where it goes on from, never read whole" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let size = views::UPLOAD_PART + 5
+  let held = FakePicked::new(7, size)
+  core.set_picked_host(held.host())
+  let _ = cp_add_held(core, 1, "new:" + ws + ":board:d1", ws + "/st1", "f1", 7, size.to_int64())
+  let _ = rt.run_ready()
+  let _ = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"f1.mov\"}]}]}")
+  let _ = rt.run_ready()
+  st.answer("GET /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  let first = st.seen[st.seen.length() - 1]
+  bp_must(first.starts_with("POST /uploads/parts?") && first.contains("&size=" + size.to_string() + "&offset=0") && st.bodies[st.seen.length() - 1].length() == views::UPLOAD_PART, "its first part: " + st.seen.join(" | "))
+  st.answer(first, 200, "{\"have\":" + views::UPLOAD_PART.to_string() + "}")
+  let _ = rt.run_ready()
+  let second = st.seen[st.seen.length() - 1]
+  bp_must(second.contains("&offset=" + views::UPLOAD_PART.to_string()) && st.bodies[st.seen.length() - 1].length() == 5, "then the rest from what the station has: " + second)
+  st.answer(second, 200, "{\"file\":{\"path\":\"/srv/uploads/f1.mov\"}}")
+  let _ = rt.run_ready()
+  bp_must(st.body_of("POST /board/files").contains("/srv/uploads/f1.mov"), "named to the station: " + st.seen.join(" | "))
+  for r in held.reads {
+    bp_must(r.1 - r.0 <= views::UPLOAD_PART.to_int64(), "never read whole of its host: " + r.0.to_string() + ".." + r.1.to_string())
+  }
 }

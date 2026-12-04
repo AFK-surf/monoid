@@ -62,6 +62,9 @@ fn FakePicked::host(self : FakePicked) -> PickedHost {
   }
 }
 
+/// A file past what is kept whole beside its going up (`KEEP_OUTBOX_MOST`): read of its host as it goes up alone.
+let CP_BIG : Int = views::KEEP_OUTBOX_MOST.to_int() + 1000
+
 fn cp_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)
@@ -119,8 +122,8 @@ test "picked: a held file past what is kept whole goes up by range, each part re
   let rt = effect::Runtime::new()
   let (core, st, station, key) = cp_setup(rt)
   let part = views::UPLOAD_PART
-  // (a file its host holds is never kept whole beside its going up: read of the host by its parts alone)
-  let size = 2 * part + 1000
+  // (past what is kept whole beside its going up: read of the host by its parts alone)
+  let size = CP_BIG
   let held = FakePicked::new(7, size)
   core.set_picked_host(held.host())
   let got = cp_add_held(core, 1, key, station, "v1", 7, size.to_int64())
@@ -141,7 +144,7 @@ test "picked: a held file past what is kept whole goes up by range, each part re
     let (_, body) = st.waiting("POST", "/uploads/parts?")
     cp_must(body.length() > 0, "a part waits")
     let next = have + part
-    if next >= size {
+    if sent == 3 {
       st.answer("POST", "/uploads/parts?", 200, "{\"file\":{\"path\":\"/up/v1.mov\",\"size\":" + size.to_string() + "}}")
       let _ = rt.run_ready()
       break
@@ -167,7 +170,8 @@ test "picked: a held file past what is kept whole goes up by range, each part re
 test "picked: named by its host first; a station that has it already takes it with nothing read" {
   let rt = effect::Runtime::new()
   let (core, st, station, key) = cp_setup(rt)
-  let size = 10
+  // (past what is kept whole: nothing read beside its going up)
+  let size = CP_BIG
   let held = FakePicked::new(7, size)
   held.hash = Some("ab12")
   core.set_picked_host(held.host())
@@ -186,7 +190,8 @@ test "picked: named by its host first; a station that has it already takes it wi
 test "picked: the account switched while a part is read: the part dropped, nothing sent, the file let go of" {
   let rt = effect::Runtime::new()
   let (core, st, station, key) = cp_setup(rt)
-  let size = 10
+  // (past what is kept whole: nothing read beside its going up)
+  let size = CP_BIG
   let held = FakePicked::new(7, size)
   held.hold = true
   core.set_picked_host(held.host())
@@ -205,7 +210,8 @@ test "picked: the account switched while a part is read: the part dropped, nothi
 test "picked: its workspace's authorization moved while it was named or read: dropped, nothing sent, let go of" {
   let rt = effect::Runtime::new()
   let (core, st, station, key) = cp_setup(rt)
-  let size = 10
+  // (past what is kept whole: nothing read beside its going up)
+  let size = CP_BIG
   // as it is named
   let held = FakePicked::new(7, size)
   held.hash = Some("ab12")
@@ -386,4 +392,124 @@ test "picked: a held file's own reads and hash answered only under the account a
   core.clear_account_scoped_runtime_state()
   (src2.read_k)(0, 4, fn(r : Result[Bytes, String]) -> Unit { got.push(match r { Ok(_) => "ok"; Err(e) => e }) })
   cp_must(got[3] == "auth_stale" && other.reads.length() == 0 && other.released == [8], "another account: nothing read")
+}
+
+test "picked: a held file within what is kept whole is kept beside its going up; after a restart its message goes up from what was kept, never upload_missing" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let st = ch_st("st1")
+  core.note_station_link(st, ConnectionState::Connected)
+  let held = FakePicked::new(7, 10)
+  core.set_picked_host(held.host())
+  let _ = cp_add_held(core, 1, st + ":c-1", st, "v1", 7, 10L)
+  let _ = rt.run_ready()
+  cp_must(fc_count(st1, "POST", "/uploads/parts?") == 1, "going up")
+  cp_must(kept.parts_of(outbox_kept_id("v1")).length() == 1, "kept whole beside it, of its host's parts")
+  cp_must(kept.uploads.get("v1").unwrap_or("").contains("\"size\":10"), "written down: " + kept.uploads.get("v1").unwrap_or("none"))
+  for r in held.reads {
+    cp_must(r.1 - r.0 <= views::UPLOAD_PART.to_int64(), "never read whole of its host")
+  }
+  // the app ends before it is up: its message asks for it after
+  core.composer_uploads.clear()
+  cp_must(held.released == [7], "let go of on its host as the app ends")
+  let got : Array[String] = []
+  core.composer_uploaded_k(st, [("v1", "v1.mov")], false, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    match r {
+      Ok(files) => got.push(base_codec::json_stringify(base_codec::json_arr(files)))
+      Err(e) => got.push("error " + e.code + " " + e.message)
+    }
+  })
+  let _ = rt.run_ready()
+  cp_must(fc_count(st1, "POST", "/uploads/parts?") == 2, "sent up again from what was kept: " + got.join(","))
+  // (the one from before the restart answered by nothing)
+  fc_answer(st1, "POST", "/uploads/parts?", 0, "")
+  let _ = rt.run_ready()
+  let (_, body) = fc_held(st1, "POST", "/uploads/parts?")
+  cp_must(body.to_bytes() == cp_bytes(0, 10), "its bytes as its host gave them")
+  fc_answer(st1, "POST", "/uploads/parts?", 200, "{\"file\":{\"path\":\"uploads/v1.mov\"}}")
+  let _ = rt.run_ready()
+  cp_must(got.length() == 1 && got[0].contains("uploads/v1.mov"), "its message has it: " + got.join(","))
+}
+
+test "picked: one past what is kept whole, up before the app ends, written down with what its station said: its message after a restart has it, nothing sent again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let st = ch_st("st1")
+  core.note_station_link(st, ConnectionState::Connected)
+  let held = FakePicked::new(7, CP_BIG)
+  held.hash = Some("ab12")
+  core.set_picked_host(held.host())
+  let _ = cp_add_held(core, 1, st + ":c-1", st, "v1", 7, CP_BIG.to_int64())
+  let _ = rt.run_ready()
+  cp_must(kept.uploads.get("v1").is_none() && held.reads.length() == 0, "nothing kept nor read beside it")
+  fc_answer(st1, "POST", "/uploads/parts?", 200, "{\"file\":{\"path\":\"uploads/v1.mov\"}}")
+  let _ = rt.run_ready()
+  let noted = kept.uploads.get("v1").unwrap_or("")
+  cp_must(noted.contains("uploads/v1.mov") && noted.contains("\"station\":\"" + st + "\""), "written down as up: " + noted)
+  core.composer_uploads.clear()
+  let got : Array[String] = []
+  core.composer_uploaded_k(st, [("v1", "v1.mov")], false, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    match r {
+      Ok(files) => got.push(base_codec::json_stringify(base_codec::json_arr(files)))
+      Err(e) => got.push("error " + e.code)
+    }
+  })
+  let _ = rt.run_ready()
+  cp_must(got.length() == 1 && got[0].contains("uploads/v1.mov") && fc_count(st1, "POST", "/uploads/parts?") == 1, "had as its station said, nothing sent again: " + got.join(","))
+}
+
+test "picked: a part its host gave as the file was let go of, its workspace's authorization moved or the account went, before its request's task ran: nothing sent" {
+  for way in 0..<3 {
+    let rt = effect::Runtime::new()
+    let (core, st, station, key) = cp_setup(rt)
+    let held = FakePicked::new(7, CP_BIG)
+    held.hold = true
+    core.set_picked_host(held.host())
+    let _ = cp_add_held(core, 1, key, station, "v1", 7, CP_BIG.to_int64())
+    let _ = rt.run_ready()
+    cp_must(held.held.length() == 1, "part 1 being read")
+    // its host gives the part while all stands: its request a task not run yet
+    (held.held[0])()
+    match way {
+      0 => {
+        let _ = core.handle_wire("{\"id\":2,\"call\":\"composer.remove\",\"params\":{\"key\":\"" + key + "\",\"id\":\"v1\"}}")
+      }
+      1 => {
+        let _ = core.auth.bump_workspace(CH_WS)
+      }
+      _ => core.account_epoch += 1L
+    }
+    let _ = rt.run_ready()
+    cp_must(cp_parts(st).length() == 0, "nothing sent, way " + way.to_string() + ": " + cp_parts(st).join(" | "))
+    cp_must(held.released == [7], "let go of once, way " + way.to_string())
+  }
+}
+
+test "picked: the runtime stopped with files held, going up or waiting, none sent nor its draft let go of: each let go of on its host once" {
+  let rt = effect::Runtime::new()
+  let (core, _st, station, key) = cp_setup(rt)
+  let held = FakePicked::new(7, 10)
+  core.set_picked_host(held.host())
+  // named by its path, its content its host's: held (`#held`)
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+    "\",\"files\":[{\"id\":\"p1\",\"name\":\"b.mov\",\"size\":10,\"ref\":{\"station\":\"w/mac\",\"path\":\"/b.mov\",\"mode\":\"path\"},\"blob\":{\"hostFile\":7,\"size\":10}}]}}")
+  // one going up, its part on its way
+  let going = FakePicked::new(8, CP_BIG)
+  going.hold = true
+  core.set_picked_host(going.host())
+  let _ = cp_add_held(core, 2, key, station, "v1", 8, CP_BIG.to_int64())
+  let _ = rt.run_ready()
+  cp_must(core.composer_uploads.held.get("p1").is_some() && held.released.length() == 0 && going.released.length() == 0, "held")
+  core.stop()
+  cp_must(held.released == [7] && going.released == [8], "let go of as it stops: " + held.released.length().to_string() + " " + going.released.length().to_string())
+  cp_must(core.composer_uploads.held.length() == 0 && core.composer_uploads.uploads.length() == 0, "nothing held")
+  (going.held[0])()
+  let _ = rt.run_ready()
+  cp_must(held.released == [7] && going.released == [8], "once")
 }

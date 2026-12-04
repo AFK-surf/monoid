@@ -63,9 +63,9 @@ struct LoginRelay {
 struct LoginRelays {
   mut host : Option[ListenHost]
   open : Map[String, LoginRelay]
-  /// The relays being opened, by key: the turn of the one opening (stopped, or the login ended, before it opened: gone,
-  /// and what it opens closed as it comes).
-  opening : Map[String, Int]
+  /// The relays being opened, by key: the one opening and who waits for it (stopped, or the login ended, before it
+  /// opened: gone, and what it opens closed as it comes).
+  opening : Map[String, RelayWait]
   /// Why this device could not listen for a login's callback when it was last opened here, said on its card until it
   /// is opened again.
   refused : Map[String, String]
@@ -73,6 +73,22 @@ struct LoginRelays {
   /// Moved as every relay is let go of (`relays_close`: the session stops or the account goes): a listener opened, a
   /// refusal or a request that comes of a relay begun before is closed and taken by nothing.
   mut gen : Int
+}
+
+/// A relay being opened (`#opening`): its turn and everyone who asked for it meanwhile, each told once how it came out
+/// (the same login asked again while it opens waits for it, never opening its port a second time).
+struct RelayWait {
+  turn : Int
+  waiters : Array[(Result[Unit, protocol::CoreError]) -> Unit]
+}
+
+/// Everyone waiting on relay `w` told `r`, once.
+fn relay_told(w : RelayWait, r : Result[Unit, protocol::CoreError]) -> Unit {
+  let waiting = w.waiters.copy()
+  w.waiters.clear()
+  for i in 0..<waiting.length() {
+    (waiting[i])(r)
+  }
 }
 
 fn LoginRelays::new() -> LoginRelays {
@@ -192,10 +208,19 @@ fn ClientCore::relay_start(self : ClientCore, st : String, id : String, expect :
     k(Ok(()))
     return
   }
+  // (being opened already: told with it, `#opening`)
+  match self.login_relays.opening.get(key) {
+    Some(w) => {
+      w.waiters.push(k)
+      return
+    }
+    None => ()
+  }
   self.login_relays.turn += 1
   let turn = self.login_relays.turn
-  self.login_relays.opening.set(key, turn)
-  self.relay_open_step(RelayOpening::{ st, id, key, expect, host, at: 0, lids: [], k, turn, gen: self.login_relays.gen, epoch: self.account_epoch })
+  let wait = RelayWait::{ turn, waiters: [k] }
+  self.login_relays.opening.set(key, wait)
+  self.relay_open_step(RelayOpening::{ st, id, key, expect, host, at: 0, lids: [], wait, turn, gen: self.login_relays.gen, epoch: self.account_epoch })
 }
 
 /// Whether what a relay was begun under stands (`gen`: no `relays_close` since; the account it was begun under).
@@ -206,7 +231,15 @@ fn ClientCore::relay_fence(self : ClientCore, gen : Int, epoch : Int64) -> Bool 
 /// Whether relay `o` is still the one being opened for its login (not stopped, nor its login ended, nor every relay
 /// let go of, nor its account gone).
 fn ClientCore::relay_opening_stands(self : ClientCore, o : RelayOpening) -> Bool {
-  self.relay_fence(o.gen, o.epoch) && self.login_relays.opening.get(o.key) == Some(o.turn)
+  self.relay_fence(o.gen, o.epoch) && self.relay_opening_is(o.key, o.turn)
+}
+
+/// Whether the relay of `key` being opened is the one of `turn`.
+fn ClientCore::relay_opening_is(self : ClientCore, key : String, turn : Int) -> Bool {
+  match self.login_relays.opening.get(key) {
+    Some(w) => w.turn == turn
+    None => false
+  }
 }
 
 /// A relay that no longer stands as it opened: what it opened closed, nothing of it kept or said, its asker told.
@@ -214,10 +247,10 @@ fn ClientCore::relay_open_dropped(self : ClientCore, o : RelayOpening) -> Unit {
   for lid in o.lids {
     (o.host.close)(lid)
   }
-  if self.login_relays.opening.get(o.key) == Some(o.turn) {
+  if self.relay_opening_is(o.key, o.turn) {
     self.login_relays.opening.remove(o.key)
   }
-  (o.k)(Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr_branded(self.lang, "core-logic.machineLogin.cannotRelay", self.cloud_origin) }))
+  relay_told(o.wait, Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr_branded(self.lang, "core-logic.machineLogin.cannotRelay", self.cloud_origin) }))
 }
 
 /// What `relay_open_step` carries from one address opened to the next.
@@ -229,7 +262,8 @@ struct RelayOpening {
   host : ListenHost
   at : Int
   lids : Array[Int]
-  k : (Result[Unit, protocol::CoreError]) -> Unit
+  /// Who waits for it to open.
+  wait : RelayWait
   /// Its turn among the relays being opened, and what it was begun under.
   turn : Int
   gen : Int
@@ -269,7 +303,7 @@ fn ClientCore::relay_open_step(self : ClientCore, o : RelayOpening) -> Unit {
         self.login_relays.opening.remove(o.key)
         self.login_relays.refused.set(o.key, why)
         self.relay_changed(o.st)
-        (o.k)(Err(protocol::CoreError::{ code: "port_taken", message: why }))
+        relay_told(o.wait, Err(protocol::CoreError::{ code: "port_taken", message: why }))
       } else {
         self.relay_open_step(RelayOpening::{ ..o, at: o.at + 1 })
       }
@@ -290,7 +324,7 @@ fn ClientCore::relay_serve(self : ClientCore, o : RelayOpening) -> Unit {
     for lid in o.lids {
       (o.host.close)(lid)
     }
-    (o.k)(Ok(()))
+    relay_told(o.wait, Ok(()))
     return
   }
   self.login_relays.refused.remove(o.key)
@@ -303,7 +337,7 @@ fn ClientCore::relay_serve(self : ClientCore, o : RelayOpening) -> Unit {
     self.relay_take(RelayServing::{ st: o.st, id: o.id, key: o.key, expect: o.expect, host: o.host, lid, entry, gen: o.gen, epoch: o.epoch })
   }
   self.relay_changed(o.st)
-  (o.k)(Ok(()))
+  relay_told(o.wait, Ok(()))
 }
 
 /// What `relay_take` carries from one request of a listener to the next.
