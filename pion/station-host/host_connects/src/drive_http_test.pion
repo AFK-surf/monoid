@@ -146,8 +146,10 @@ test "a folder's zip: names in UTF-8, empty folders kept, too much refused and n
   debug_assert(hc_mkdir_p(data.as_cstr()) == 0 && hc_mkdir_p((root + "/Report/空目录").as_cstr()) == 0 && hc_mkdir_p((root + "/Big").as_cstr()) == 0, "mkdir test dirs")
   debug_assert(write_atomic_bytes(root + "/Report/会议.txt", "minutes".to_bytes()), "write 会议.txt")
   let prot = protected_dirs_in_data(data, "")
+  // (the root as it really is: macOS's temporary files are under a link, /var to /private/var)
+  let root_real = path_realpath_opt(root).unwrap_or(root)
   let files : Array[(String, Bytes)] = []
-  debug_assert(collect_zip_files_safe(root + "/Report", "Report", root, prot, files).is_ok(), "collect")
+  debug_assert(collect_zip_files_safe(root + "/Report", "Report", root_real, prot, files).is_ok(), "collect")
   let names : Array[String] = []
   for f in files { names.push(f.0) }
   debug_assert(names == ["Report/", "Report/会议.txt", "Report/空目录/"], "folders as entries, the empty one kept: " + names.join(","))
@@ -158,7 +160,7 @@ test "a folder's zip: names in UTF-8, empty folders kept, too much refused and n
   debug_assert(hc_path_write_at((root + "/Big/huge.bin").as_cstr(), ZIP_MOST, "x".as_cstr(), 1, 1, sz_p) >= 0, "make a sparse file")
   ptr_free(sz_p)
   let big : Array[(String, Bytes)] = []
-  match collect_zip_files_safe(root + "/Big", "Big", root, prot, big) {
+  match collect_zip_files_safe(root + "/Big", "Big", root_real, prot, big) {
     Err(e) => debug_assert(e.status == 413 && e.code == "too_large", "too big: " + e.code)
     Ok(_) => debug_assert(false, "a file past the zip's bound must be refused")
   }
