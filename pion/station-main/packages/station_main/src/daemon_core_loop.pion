@@ -97,6 +97,8 @@ struct DaemonLoop {
   mux_mesh : builders_core::ShellMux
   mux_role : builders_core::ShellMux
   mut bound_relay_entries : Array[(String, String)]
+  /// The station's relay token (empty: none), given every relay the endpoint is on (`daemon_relay_token.pion`).
+  mut relay_token : String
   mut next_ask_id : Int64
   rescue_dials : RescueDialManager
   v2_bytes_uploads : Map[Int64, ActiveV2BytesUpload]

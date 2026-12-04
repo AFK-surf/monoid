@@ -121,6 +121,9 @@ pub struct Options {
     pub congestion: Option<String>,
     /// The DSCP (1 to 63) every iroh packet of this process is marked with from this bind on (dscp.rs); none: unmarked.
     pub dscp: Option<u32>,
+    /// The relay token still.fail's relays ask of this endpoint (cloud/src/grants.ts `signRelayToken`), on every relay
+    /// from the first connect; none: relays that ask for one refuse it once they enforce it.
+    pub relay_token: Option<String>,
 }
 
 #[napi(object)]
@@ -143,6 +146,8 @@ pub struct Endpoint {
     held: Arc<StdMutex<(u32, Vec<iroh::endpoint::Incoming>)>>,
     /// The connections whose handshakes are done, as each finishes (`accept`), once one was first asked for.
     accepted: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<IrohConnection>>>>,
+    /// The latest relay token (bound with, or brought by `insert_relay`): every relay inserted carries it.
+    relay_token: StdMutex<Option<String>>,
     /// Relay URLs permitted in DHT/mDNS address lookup responses for `lookup: true` client endpoints.
     lookup_relays: Option<Arc<StdRwLock<BTreeSet<RelayUrl>>>>,
 }
@@ -277,6 +282,15 @@ pub async fn bind(options: Options) -> napi::Result<Endpoint> {
 }
 
 /// `insecure`: relays whose certificates are not checked (the tests' own, self-signed, on this machine).
+/// A relay's config: its forwarding entrances and, when there is one, the endpoint's relay token.
+fn relay_config(url: &RelayUrl, entries: impl IntoIterator<Item = RelayUrl>, token: Option<&str>) -> iroh::RelayConfig {
+    let config = iroh::RelayConfig::from(url.clone()).with_entries(entries);
+    match token {
+        Some(token) => config.with_auth_token(token),
+        None => config,
+    }
+}
+
 async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) -> napi::Result<Endpoint> {
     dscp::apply(options.dscp).map_err(failed)?;
     let bytes: [u8; 32] = options.secret_key.as_ref().try_into().map_err(|_| failed("the key is not 32 bytes"))?;
@@ -297,8 +311,9 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
     } else {
         None
     };
+    let relay_token = options.relay_token.clone().filter(|t| !t.is_empty());
     let relay_map = iroh::RelayMap::from_iter(relays.iter().map(|relay| {
-        iroh::RelayConfig::from(relay.clone()).with_entries(entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()))
+        relay_config(relay, entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()), relay_token.as_deref())
     }));
     let transport = transport(options.congestion.as_deref().unwrap_or("bbr"))?;
     let mesh = mesh::Scopes::default();
@@ -339,7 +354,7 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
             builder = builder.address_lookup(Optional("the DHT", FilteredLookup(None, iroh_mainline_address_lookup::DhtAddressLookup::builder().dht_builder(dht()).secret_key(key))));
         }
     }
-    Ok(Endpoint { inner: builder.bind().await.map_err(failed)?, mesh, keepers: Arc::default(), homes: StdMutex::new(relays.clone()), bound: relays, held: Arc::default(), accepted: Arc::default(), lookup_relays })
+    Ok(Endpoint { inner: builder.bind().await.map_err(failed)?, mesh, keepers: Arc::default(), homes: StdMutex::new(relays.clone()), bound: relays, held: Arc::default(), accepted: Arc::default(), lookup_relays, relay_token: StdMutex::new(relay_token) })
 }
 
 #[napi(object)]
@@ -433,10 +448,19 @@ impl Endpoint {
         self.inner.home_relay_status().get().first().map(|s| s.url().to_string())
     }
 
+    /// A relay put in (again), with the endpoint's relay token: a `token` given is the endpoint's from now on, for every
+    /// relay inserted after it too.
     #[napi]
-    pub async fn insert_relay(&self, url: String) -> napi::Result<()> {
+    pub async fn insert_relay(&self, url: String, token: Option<String>) -> napi::Result<()> {
         let url = relay_url(&url)?;
-        self.inner.insert_relay(url.clone(), Arc::new(iroh::RelayConfig::from(url.clone()))).await;
+        let token = {
+            let mut kept = self.relay_token.lock().unwrap();
+            if let Some(token) = token.filter(|t| !t.is_empty()) {
+                *kept = Some(token);
+            }
+            kept.clone()
+        };
+        self.inner.insert_relay(url.clone(), Arc::new(relay_config(&url, [], token.as_deref()))).await;
         // (one it was bound with is home again: iroh's relay transport bound for it takes it back)
         let mut homes = self.homes.lock().unwrap();
         if self.bound.contains(&url) && !homes.contains(&url) {
@@ -1411,6 +1435,7 @@ mod tests {
                 relay_only: None,
                 congestion: None,
                 dscp: None,
+                relay_token: None,
             };
             let station = bind_with(options, true).await.unwrap();
             let peer = IrohEndpoint::builder(Minimal)
@@ -1599,6 +1624,7 @@ mod tests {
                 relay_only: Some(false),
                 congestion: None,
                 dscp: None,
+                relay_token: None,
             },
             true,
         )
@@ -1628,6 +1654,7 @@ mod tests {
                 relay_only: Some(false),
                 congestion: None,
                 dscp: None,
+                relay_token: None,
             },
             true,
         )
@@ -1636,6 +1663,45 @@ mod tests {
         station.inner.insert_relay(unlisted.clone(), Arc::new(iroh::RelayConfig::from(unlisted.clone()))).await;
         assert!(station.inner.remove_relay(&unlisted).await.is_some(), "unrestricted station endpoint must still admit inserted relays");
         station.close().await;
+    }
+
+    #[tokio::test]
+    async fn relay_token_rides_every_relay_config() {
+        let r1 = relay_url("https://relay-a.example.test/").unwrap();
+        let r2 = relay_url("https://relay-b.example.test/").unwrap();
+        let r3 = relay_url("https://relay-c.example.test/").unwrap();
+        let options = |relay_token: Option<String>| Options {
+            secret_key: vec![23u8; 32].into(),
+            alpns: vec![],
+            relay_urls: vec![r1.to_string(), r2.to_string()],
+            relay_entries: None,
+            relay_allowlist: None,
+            allow_public_relays: None,
+            discovery: Some(false),
+            dht: None,
+            bind_addr: Some("127.0.0.1:0".into()),
+            lookup: Some(false),
+            relay_only: Some(true),
+            congestion: None,
+            dscp: None,
+            relay_token,
+        };
+        let station = bind_with(options(Some("t-bound".into())), true).await.unwrap();
+        // Bound with it: on every relay from its first connect.
+        assert_eq!(station.inner.remove_relay(&r2).await.unwrap().auth_token.as_deref(), Some("t-bound"));
+        // A token brought by one insert: on that relay and every one inserted after it.
+        station.insert_relay(r1.to_string(), Some("t-new".into())).await.unwrap();
+        assert_eq!(station.inner.remove_relay(&r1).await.unwrap().auth_token.as_deref(), Some("t-new"));
+        station.insert_relay(r3.to_string(), None).await.unwrap();
+        assert_eq!(station.inner.remove_relay(&r3).await.unwrap().auth_token.as_deref(), Some("t-new"));
+        station.close().await;
+
+        // Bound without one, an empty one brings none.
+        let bare = bind_with(options(None), true).await.unwrap();
+        bare.insert_relay(r3.to_string(), Some(String::new())).await.unwrap();
+        assert_eq!(bare.inner.remove_relay(&r1).await.unwrap().auth_token, None);
+        assert_eq!(bare.inner.remove_relay(&r3).await.unwrap().auth_token, None);
+        bare.close().await;
     }
 
     #[tokio::test]

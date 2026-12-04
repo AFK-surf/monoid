@@ -46,6 +46,25 @@ libs/mesh-transport/target/release/mesh-relay --global /path/to/global-relay-dat
 
 全局模式重启也只保留模式和数据目录参数，不能与 workspace 模式共用目录。运营方用 `POST /v1/admin/relays/mesh-remove`（`node`）撤销。注册接口沿用管理员认证；不要把邀请文件、私钥或 token 放进版本库和日志。进程由部署环境的服务管理器托管；程序本身不安装系统服务。
 
+## 官方中继的使用门槛（relay token）
+
+官方中继只给已登录的设备和已注册的站点转发流量。云端用凭据签名密钥签发 relay token（`cloud/src/grants.ts` `signRelayToken`，`typ: stillfail-relay+jwt`，有效期 30 天），token 绑定节点 ID：设备领成员凭据时一并拿到，站点在 presence 连接上收到 `relay_token` 帧，过半有效期时会再收到一次。各端连中继时都带上 token。中继进程（still.fail 的 iroh fork，`access.signed_token`）在本地验签，并核对 token 的 `sub` 与握手证明的节点 ID 是否一致，整个过程不访问云端。
+
+- 三档：`off`（不配置，谁都能连）、`observe`（谁都能连，`/metrics` 里按 `access_token_valid` / `access_token_missing` / `access_token_invalid` 计数）、`enforce`（无效或缺 token 的连接拒绝，计入 `access_token_denied`）。先开 `observe`，等 `missing` 占比降到可接受再切 `enforce`。
+- Cloudflare 中继：部署时用 `STILLFAIL_RELAY_ACCESS=observe|enforce` 设 Worker 变量 `RELAY_ACCESS`，公钥由 `deploy.py` 从 `GRANT_SIGNING_JWK` 推出 `RELAY_TOKEN_KEYS`。Worker 只把 relay 类型的 token 透传给容器（`relay-worker.ts` `relayTokenOf`）。容器镜像里的 iroh-relay 必须支持 `access.signed_token`（`cloud/Dockerfile` 钉的二进制），否则只能保持 `off`。
+- 自有机器上的中继：先用 `relay-update.sh` 换上支持 `access.signed_token` 的二进制，再在 `/etc/iroh-relay/relay.toml` 加：
+
+  ```toml
+  [access.signed_token]
+  keys = ["<GRANT_SIGNING_JWK 的 x>"]
+  issuer = "stillfail-cloud"
+  typ = "stillfail-relay+jwt"
+  enforce = false
+  ```
+
+  改完重启 `iroh-relay`。
+- 切 `enforce` 之前：除主 endpoint 以外，节点 ID 不同的辅助 endpoint（keeper 和中继探测、mesh neighbor、测量 endpoint、配对 endpoint）也要能带上 token，否则会被拒。
+
 ## 管理界面
 
 管理 station 从 workspace 内进入，通过客户端 core 与 station 建立带成员凭证的连接。本机旧管理端口 4760 仅重定向到 cloud，已经不再提供独立管理页；4750 是 agent MCP 端点，不要对公网暴露。这两个端口都默认只监听本机，实际端口以 station 的运行记录为准。

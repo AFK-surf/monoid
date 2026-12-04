@@ -1811,3 +1811,22 @@ fn cloud_sync_must(cond : Bool, msg : String) -> Unit {
     panic("check failed: " + msg)
   }
 }
+
+test "cloud: a member credential brings its relay token where the cloud gives one" {
+  let with = match base_codec::json_parse("{\"credential\":\"c\",\"issued_at\":1,\"expires_at\":10,\"relay_url\":\"r\",\"relay_token\":\"rt\",\"relay_token_expires_at\":20}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("json")
+  }
+  match parse_member_credential(with) {
+    Ok(c) => if c.relay_token != "rt" || c.relay_token_expires_at != 20L { panic("relay token not read") }
+    Err(e) => panic(e)
+  }
+  let without = match base_codec::json_parse("{\"credential\":\"c\",\"issued_at\":1,\"expires_at\":10,\"relay_token\":5}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("json")
+  }
+  match parse_member_credential(without) {
+    Ok(c) => if c.relay_token != "" { panic("a malformed token is none") }
+    Err(e) => panic(e)
+  }
+}

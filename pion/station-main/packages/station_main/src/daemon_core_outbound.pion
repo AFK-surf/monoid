@@ -119,7 +119,7 @@ fn DaemonLoop::sync_mesh_relays(self : DaemonLoop) -> Unit {
           let _ = mux_mesh.call_async_raw(
             builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
             "iroh.insertRelay",
-            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(ep)), ("url", base_codec::json_str(to_insert[i]))])),
+            base_codec::json_stringify(direct_insert_relay_args(ep, to_insert[i], self.relay_token)),
             None,
           )
         }
@@ -141,7 +141,7 @@ fn DaemonLoop::sync_mesh_relays(self : DaemonLoop) -> Unit {
       if self.front_ctrl_id is Some(_) && self.mesh_bound {
         if relays_changed {
           for i in 0..<to_insert.length() {
-            let _ = self.front_send_ask(build_front_insert_relay_ask(to_insert[i]), "relay_sync", 0L)
+            let _ = self.front_send_ask(build_front_insert_relay_ask(to_insert[i], token=self.relay_token), "relay_sync", 0L)
           }
           for i in 0..<to_remove.length() {
             let _ = self.front_send_ask(build_front_remove_relay_ask(to_remove[i]), "relay_sync", 0L)

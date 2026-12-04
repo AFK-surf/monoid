@@ -2674,7 +2674,8 @@ function readKept(v: unknown): KeptCredential | null {
 }
 
 function strip(k: KeptCredential): Credential {
-  return { credential: k.credential, issued_at: k.issued_at, expires_at: k.expires_at, relay_url: k.relay_url };
+  const c: Credential = { credential: k.credential, issued_at: k.issued_at, expires_at: k.expires_at, relay_url: k.relay_url };
+  return k.relay_token !== undefined && k.relay_token_expires_at !== undefined ? { ...c, relay_token: k.relay_token, relay_token_expires_at: k.relay_token_expires_at } : c;
 }
 
 /// A failure that may pass if asked again: no answer, or still.fail cloud's own trouble (a 5xx, 429), not the account's.

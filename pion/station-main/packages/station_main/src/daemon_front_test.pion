@@ -463,6 +463,33 @@ test "daemon_front: daemon_core typed ask builders decode to exact FrontAsk vari
     _ => panic("expected FrontAsk::InsertRelay")
   }
 
+  // With the station's relay token: it goes on to the front, which passes it to the shell's `iroh.insertRelay`.
+  let (_, tok_bytes) = match client.build_ask(build_front_insert_relay_ask("https://r3.example.com", token="t-1")) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let tok_json = match base_codec::json_parse(df_strip_trailing_nl(df_bytes_to_str(tok_bytes))) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match front_wire::decode_ask(tok_json) {
+    Ok(front_wire::FrontAsk::InsertRelay(args)) => {
+      df_str_eq(base_codec::json_stringify(args), "{\"url\":\"https://r3.example.com\",\"token\":\"t-1\"}", "insertRelay args with a token")
+    }
+    _ => panic("expected FrontAsk::InsertRelay")
+  }
+  df_str_eq(
+    base_codec::json_stringify(direct_insert_relay_args(7L, "https://r3.example.com", "")),
+    "{\"id\":7,\"url\":\"https://r3.example.com\"}",
+    "direct insertRelay args without a token",
+  )
+  df_str_eq(
+    base_codec::json_stringify(direct_insert_relay_args(7L, "https://r3.example.com", "t-1")),
+    "{\"id\":7,\"url\":\"https://r3.example.com\",\"token\":\"t-1\"}",
+    "direct insertRelay args with a token",
+  )
+  df_str_eq(relay_token_file_text("t-1", 1800000000L), "{\"token\":\"t-1\",\"expires_at\":1800000000}", "relay-token.json as Node writes it")
+
   let (_, rem_bytes) = match client.build_ask(build_front_remove_relay_ask("https://r1.example.com")) {
     Ok(p) => p
     Err(e) => panic(e)

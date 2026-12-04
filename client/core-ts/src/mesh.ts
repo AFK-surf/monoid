@@ -153,6 +153,10 @@ export const NET_DAY_KEY = "net-day";
 export const TALLY_EVERY_MS = 60_000;
 export const SPEED_KEY = "relay-speed";
 export const RELAY_QUALITY_KEY = "relay-quality";
+/// The device endpoint's relay token (`Mesh.relayToken`), kept so the endpoint bound at the next start carries it from
+/// its first connect: `{token, expiresAt}` (seconds).
+export const RELAY_TOKEN_KEY = "relay-token";
+type RelayToken = { token: string; expiresAt: number };
 export const RELAY_QUALITY_TTL_MS = 24 * 3600_000;
 /// A reply this long or longer tells how fast a way is; a shorter one is mostly its round trip.
 export const SPEED_MIN_BYTES = 512 * 1024;
@@ -1135,6 +1139,9 @@ export class Mesh {
   entryTargets: Record<string, string>;
   #endpoint: IrohEndpoint;
   #secret: Uint8Array;
+  /// The relay token the device's relays ask of its endpoint (`relayToken`): given every relay it is bound with or
+  /// put on.
+  #relayToken: RelayToken | null = null;
   readonly #links = new Map<string, Opening>();
   #changed: Deferred.Deferred<void>[] = [];
   readonly #racing = new Set<string>();
@@ -1309,8 +1316,10 @@ export class Mesh {
       const fresh = entries.filter((e) => !relays.some((r) => sameRelay(r, e)));
       const routes = entryRoutes(relays, fresh, targets);
       const allowlist = Mesh.#allowlist(relays, routes);
-      const endpoint = yield* Mesh.#bindMain(env, secret, relays, routes, allowlist);
+      const relayToken = relayTokenOf(parseJson(yield* Effect.orElseSucceed(host.storageGet(RELAY_TOKEN_KEY), () => null)));
+      const endpoint = yield* Mesh.#bindMain(env, secret, relays, routes, allowlist, tokenNow(relayToken, host.nowMs()));
       const mesh = new Mesh(env, relays, fresh, targets, endpoint, secret, days, speeds, said, quality);
+      mesh.#relayToken = relayToken;
       env.runner.fork(mesh.#accepting(endpoint));
       env.runner.fork(mesh.#watch());
       env.runner.fork(mesh.#tally());
@@ -1345,9 +1354,10 @@ export class Mesh {
     relays: string[],
     relayEntries: { entry: string; relay: string }[],
     relayAllowlist: string[],
+    relayToken?: string,
   ): Effect.Effect<IrohEndpoint, CoreError> {
     const lookupActive = env.lookup === true && env.relayOnly !== true && relays.length > 0;
-    return Mesh.#bind(env.iroh, secret, relays, env.relayOnly === true, env.lookup === true, env.takes, relayEntries, lookupActive ? relayAllowlist : undefined, lookupActive, env.dht?.() ?? true);
+    return Mesh.#bind(env.iroh, secret, relays, env.relayOnly === true, env.lookup === true, env.takes, relayEntries, lookupActive ? relayAllowlist : undefined, lookupActive, env.dht?.() ?? true, relayToken);
   }
 
   /// An endpoint: one at an address or on one relay alone looks nothing up (`lookup` only with a relay, and IP
@@ -1363,6 +1373,7 @@ export class Mesh {
     relayAllowlist?: string[],
     allowPublicRelays = false,
     dht = true,
+    relayToken?: string,
   ): Effect.Effect<IrohEndpoint, CoreError> {
     return Effect.mapError(
       iroh.bind({
@@ -1374,6 +1385,7 @@ export class Mesh {
         ...(alpns.length > 0 ? { alpns } : {}),
         ...(relayEntries.length > 0 ? { relayEntries } : {}),
         ...(relayAllowlist !== undefined ? { relayAllowlist, allowPublicRelays } : {}),
+        ...(relayToken ? { relayToken } : {}),
       }),
       (e) => CoreError.plainly("mesh", e, t("core-logic.mesh.bind_failed")),
     );
@@ -2080,7 +2092,7 @@ export class Mesh {
           Effect.gen(function* () {
             const routes = entryRoutes(self.relays, self.entries, self.entryTargets);
             const allowlist = self.#mainAllowlist(self.relays, routes);
-            const bound = yield* Effect.result(Mesh.#bindMain(self.#env, self.#secret, self.relays, routes, allowlist));
+            const bound = yield* Effect.result(Mesh.#bindMain(self.#env, self.#secret, self.relays, routes, allowlist, self.#tokenNow()));
             record(self.#env.host, "conn rebind", () => `${always ? "relays retold" : "a dial unanswered, nothing open"} -> ${bound._tag === "Failure" ? `failed: ${said(bound.failure.message)}` : "bound"}`);
             if (bound._tag === "Failure") {
               Deferred.doneUnsafe(d, Effect.succeed(self.#endpoint));
@@ -2325,6 +2337,35 @@ export class Mesh {
     this.#steerIf(addr);
   }
 
+  #tokenNow(): string | undefined {
+    return tokenNow(this.#relayToken, this.#env.host.nowMs());
+  }
+
+  /// The relay token the device's relays ask of its endpoint (cloud/src/grants.ts `signRelayToken`, bound to the device
+  /// key: `forKey`, hex), as its credential brings it: kept for the next start, and given every relay the endpoint is on
+  /// (taken from each one's next connect). One for another key, or the same again, changes nothing.
+  relayToken(forKey: string, token: string, expiresAt: number): void {
+    if (this.#closed || forKey !== this.deviceId() || token.length === 0 || this.#relayToken?.token === token) return;
+    const given: RelayToken = { token, expiresAt };
+    this.#relayToken = given;
+    this.#env.runner.fork(Effect.ignore(this.#env.host.storageSet(RELAY_TOKEN_KEY, toJsonBytes(given))));
+    const endpoint = this.#endpoint;
+    if (typeof endpoint.insertRelay !== "function") return;
+    for (const relay of this.relays) {
+      const k = relayKey(relay);
+      if (this.#endpointRemoved.has(k)) continue;
+      // (in turn with the relay's own syncs: one removed meanwhile is left out)
+      this.#env.runner.fork(
+        this.#relaySyncLock(k).withPermits(1)(
+          Effect.suspend(() => {
+            if (this.#closed || this.#endpoint !== endpoint || this.#endpointRemoved.has(k) || this.#relayToken !== given) return Effect.void;
+            return Effect.ignore(endpoint.insertRelay!(relay, token));
+          }),
+        ),
+      );
+    }
+  }
+
   #hasRelayControls(endpoint: IrohEndpoint = this.#endpoint): boolean {
     return (
       typeof endpoint.setDisabledRelays === "function" &&
@@ -2552,7 +2593,7 @@ export class Mesh {
             const wanted = this.#wantedRelays().some((w) => relayKey(w) === k);
             if (wanted) {
               if (!this.#endpointRemoved.has(k)) return;
-              const res = yield* Effect.result(endpoint.insertRelay!(relay));
+              const res = yield* Effect.result(endpoint.insertRelay!(relay, this.#tokenNow()));
               if (this.#endpoint !== endpoint) return;
               if (res._tag === "Success") {
                 this.#endpointRemoved.delete(k);
@@ -3237,6 +3278,9 @@ export class Mesh {
       if (stored !== null && hex(stored) === hex(secret)) return;
       const routes = entryRoutes(this.relays, this.entries, this.entryTargets);
       const allowlist = this.#mainAllowlist(this.relays, routes);
+      // (a token is bound to the key it was given for: none for another)
+      this.#relayToken = null;
+      this.#env.runner.fork(Effect.ignore(this.#env.host.storageSet(RELAY_TOKEN_KEY, toJsonBytes(null))));
       const endpoint = yield* Mesh.#bindMain(this.#env, secret, this.relays, routes, allowlist);
       this.#env.runner.fork(this.#accepting(endpoint));
       yield* Effect.mapError(this.#env.host.storageSet(DEVICE_KEY, secret), asCoreError);
@@ -5520,4 +5564,15 @@ function renew(link: Link, credentials: CredentialSource, device: string): Effec
       }
     }
   });
+}
+
+/// A kept relay token, or none.
+function relayTokenOf(v: unknown): RelayToken | null {
+  const o = v as { token?: unknown; expiresAt?: unknown } | null;
+  return o !== null && typeof o === "object" && typeof o.token === "string" && o.token.length > 0 && typeof o.expiresAt === "number" ? { token: o.token, expiresAt: o.expiresAt } : null;
+}
+
+/// The token, unless it expired by `nowMs` (a relay refuses an expired one as it does none).
+function tokenNow(t: RelayToken | null, nowMs: number): string | undefined {
+  return t !== null && t.expiresAt * 1000 > nowMs ? t.token : undefined;
 }

@@ -50,6 +50,7 @@ fn DaemonLoop::start_mesh_bind(self : DaemonLoop) -> Unit {
         dht,
         cong,
         bind_addr=bind_addr,
+        relay_token=self.relay_token,
       )
       call_envelope(mux_mesh, 0, MESH_TOK_BIND, 0L, bind_env)
     }

@@ -689,7 +689,8 @@ def main() -> None:
     secrets_of = {
         "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **telemetry(), **push(), **review(), **feedback(), **guests(),
                         **({CI_NATIVE_SECRET: ci_native_signer} if ci_native_signer else {})},
-        "relay": lambda: {"ADMIN_TOKEN": keys()["ADMIN_TOKEN"]},
+        # RELAY_TOKEN_KEYS: the grant key's public half, which relay tokens are signed with (grants.ts signRelayToken).
+        "relay": lambda: {"ADMIN_TOKEN": keys()["ADMIN_TOKEN"], "RELAY_TOKEN_KEYS": json.loads(keys()["GRANT_SIGNING_JWK"])["x"]},
     }
     def deploy(part: str, env) -> None:
         config = {**read_template(PARTS[part]), "account_id": account}
@@ -699,6 +700,10 @@ def main() -> None:
                 config["vars"]["CI_NATIVE_R2_ACCOUNT_ID"] = account
             if not beta:
                 config = without_beta(config)
+        # Whether the relay asks clients for a relay token (relay-worker.ts RELAY_ACCESS): off unless STILLFAIL_RELAY_ACCESS
+        # says `observe` or `enforce` (docs/operations.md).
+        if part == "relay" and env_var("RELAY_ACCESS"):
+            config["vars"] = {**config["vars"], "RELAY_ACCESS": env_var("RELAY_ACCESS")}
         local = ROOT / PARTS[part].replace(".jsonc", ".local.json")
         local.write_text(json.dumps(config, indent=2) + "\n")
         print(f"{'bundling' if args.dry_run else 'deploying'} {part} ({config['name']})", flush=True)

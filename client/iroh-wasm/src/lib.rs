@@ -49,6 +49,10 @@ struct Options {
     relay_entries: Vec<RelayEntry>,
     #[serde(default)]
     relay_allowlist: Option<Vec<String>>,
+    /// The device's relay token (cloud/src/grants.ts `signRelayToken`), when it has one: on every relay from the first
+    /// connect.
+    #[serde(default)]
+    relay_token: Option<String>,
     /// Congestion controller ("bbr" by default; "cubic" supported for rollback).
     #[serde(default)]
     congestion: Option<String>,
@@ -105,9 +109,8 @@ pub fn bind(options: JsValue) -> Promise {
         let bytes: [u8; 32] = options.secret_key.as_slice().try_into().map_err(|_| failed("the key is not 32 bytes"))?;
         let relays: Vec<RelayUrl> = options.relay_urls.iter().map(|u| relay_url(u)).collect::<Result<_, _>>()?;
         let entries: Vec<(RelayUrl, RelayUrl)> = options.relay_entries.iter().map(|e| Ok((relay_url(&e.entry)?, relay_url(&e.relay)?))).collect::<Result<_, JsValue>>()?;
-        let relay_map = iroh::RelayMap::from_iter(relays.iter().map(|relay| {
-            iroh::RelayConfig::from(relay.clone()).with_entries(entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()))
-        }));
+        let relay_token = options.relay_token.filter(|t| !t.is_empty());
+        let relay_map = iroh::RelayMap::from_iter(relays.iter().map(|relay| relay_config(relay, &entries, relay_token.as_deref())));
         let mesh = Arc::new(mesh::Scopes::default());
         let transport_config = transport(options.congestion.as_deref().unwrap_or("bbr"))?;
         let mut builder = IrohEndpoint::builder(Minimal)
@@ -124,7 +127,7 @@ pub fn bind(options: JsValue) -> Promise {
             builder = builder.relay_allowlist(allowlist);
         }
         let endpoint = builder.bind().await.map_err(failed)?;
-        Ok(Endpoint { inner: endpoint, mesh, entries: Rc::new(Mutex::new(entries)) }.into())
+        Ok(Endpoint { inner: endpoint, mesh, entries: Rc::new(Mutex::new(entries)), relay_token: Rc::new(std::cell::RefCell::new(relay_token)) }.into())
     })
 }
 
@@ -152,6 +155,17 @@ pub struct Endpoint {
     inner: IrohEndpoint,
     mesh: Arc<mesh::Scopes>,
     entries: Rc<Mutex<Vec<(RelayUrl, RelayUrl)>>>,
+    /// The latest relay token (bound with, or brought by `insertRelay`): every relay inserted carries it.
+    relay_token: Rc<std::cell::RefCell<Option<String>>>,
+}
+
+/// A relay's config: its forwarding entrances among `entries` and, when there is one, the device's relay token.
+fn relay_config(relay: &RelayUrl, entries: &[(RelayUrl, RelayUrl)], token: Option<&str>) -> iroh::RelayConfig {
+    let config = iroh::RelayConfig::from(relay.clone()).with_entries(entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()));
+    match token {
+        Some(token) => config.with_auth_token(token),
+        None => config,
+    }
 }
 
 #[derive(Serialize)]
@@ -275,15 +289,20 @@ impl Endpoint {
         })
     }
 
-    /// Insert a relay with its latest forwarding entrances.
+    /// Insert a relay with its latest forwarding entrances and relay token; a `token` given is the endpoint's from now
+    /// on, for every relay inserted after it too.
     #[wasm_bindgen(js_name = insertRelay)]
-    pub fn insert_relay(&self, url: String) -> Promise {
+    pub fn insert_relay(&self, url: String, token: Option<String>) -> Promise {
         let endpoint = self.inner.clone();
         let entries = self.entries.clone();
+        if let Some(token) = token.filter(|t| !t.is_empty()) {
+            *self.relay_token.borrow_mut() = Some(token);
+        }
+        let token = self.relay_token.borrow().clone();
         future_to_promise(async move {
             let relay = relay_url(&url)?;
             let entries = entries.lock().await;
-            let config = iroh::RelayConfig::from(relay.clone()).with_entries(entries.iter().filter(|(_, target)| target == &relay).map(|(entry, _)| entry.clone()));
+            let config = relay_config(&relay, &entries, token.as_deref());
             endpoint.insert_relay(relay, Arc::new(config)).await;
             Ok(JsValue::UNDEFINED)
         })
@@ -552,5 +571,22 @@ impl Stream {
             }
             Ok(JsValue::UNDEFINED)
         })
+    }
+}
+
+#[cfg(test)]
+mod relay_token_tests {
+    use super::*;
+
+    #[test]
+    fn relay_config_carries_token_and_its_entrances() {
+        let relay: RelayUrl = "https://r1.invalid/".parse().unwrap();
+        let other: RelayUrl = "https://r2.invalid/".parse().unwrap();
+        let entry: RelayUrl = "https://entry.invalid/".parse().unwrap();
+        let entries = vec![(entry.clone(), relay.clone()), ("https://e2.invalid/".parse().unwrap(), other)];
+        let config = relay_config(&relay, &entries, Some("tok"));
+        assert_eq!(config.auth_token.as_deref(), Some("tok"));
+        assert_eq!(config.entries, vec![entry]);
+        assert_eq!(relay_config(&relay, &entries, None).auth_token, None);
     }
 }

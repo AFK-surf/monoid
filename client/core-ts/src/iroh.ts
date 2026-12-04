@@ -105,8 +105,9 @@ export interface IrohEndpoint {
   setRelayEntries?(entries: { entry: string; relay: string }[]): Effect.Effect<void, HostError>;
   /// Change one peer's relay policy without closing its connection (browser and native bridge).
   setDisabledRelays?(id: string, relays: string[]): Effect.Effect<void, HostError>;
-  /// Insert a relay with its current forwarding entrances (browser and native bridge).
-  insertRelay?(url: string): Effect.Effect<void, HostError>;
+  /// Insert a relay with its current forwarding entrances (browser and native bridge). `token`: the relay token the
+  /// endpoint gives every relay from now on, this one and those inserted later (`BindOptions.relayToken`).
+  insertRelay?(url: string, token?: string): Effect.Effect<void, HostError>;
   /// Remove a local relay connection (browser and native bridge).
   removeRelay?(url: string): Effect.Effect<void, HostError>;
   /// Whether its streams' `tap` decodes a view's Opus sound into the PCM the app plays now (the shell's, asked as each
@@ -139,6 +140,9 @@ export type BindOptions = {
   relayOnly: boolean;
   /// The ALPNs it takes connections on (`accept`): none, it takes none.
   alpns?: Uint8Array[];
+  /// The relay token the device's relays ask of this endpoint, given every relay from the first connect (a host from
+  /// before ignores it).
+  relayToken?: string;
 };
 
 export interface Iroh {

@@ -1132,7 +1132,7 @@ export class SimEndpoint {
     }
   }
 
-  async insertRelay(url: string): Promise<void> {
+  async insertRelay(url: string, _token?: string): Promise<void> {
     const r = href(url);
     const server = this.net.server(r);
     if (this.#allowlist !== null && !this.#allowlist.has(server)) return;

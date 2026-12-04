@@ -522,6 +522,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     mux_mesh: mux_mesh,
     mux_role: mux_role,
     bound_relay_entries: [],
+    relay_token: load_relay_token(sep, data, host_shim::wall_ms()),
     next_ask_id: 1L,
     rescue_dials: rescue_dials,
     v2_bytes_uploads: v2_bytes_uploads,

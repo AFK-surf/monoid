@@ -42,7 +42,7 @@ export type BoundEndpoint = {
   relayStatus(): { url: string; connected: boolean; access?: string }[];
   setRelayEntries?(entries: { entry: string; relay: string }[]): Promise<void>;
   setDisabledRelays?(id: string, relays: string[]): Promise<void>;
-  insertRelay?(url: string): Promise<void>;
+  insertRelay?(url: string, token?: string): Promise<void>;
   removeRelay?(url: string): Promise<void>;
   mediaDatagrams?(): boolean;
   close(): Promise<void>;
@@ -146,7 +146,7 @@ export function wrapIroh(bind: (o: BindOptions) => Promise<BoundEndpoint>, bytes
       relayStatus: access.readStatus,
       ...(e.setRelayEntries && { setRelayEntries: (entries: { entry: string; relay: string }[]) => Effect.ensuring(call(() => e.setRelayEntries!(entries)), Effect.sync(access.clear)) }),
       ...(options.relayControls && e.setDisabledRelays && { setDisabledRelays: (id: string, relays: string[]) => call(() => e.setDisabledRelays!(id, relays)) }),
-      ...(options.relayControls && e.insertRelay && { insertRelay: (url: string) => Effect.ensuring(call(() => e.insertRelay!(url)), Effect.sync(access.clear)) }),
+      ...(options.relayControls && e.insertRelay && { insertRelay: (url: string, token?: string) => Effect.ensuring(call(() => (token === undefined ? e.insertRelay!(url) : e.insertRelay!(url, token))), Effect.sync(access.clear)) }),
       ...(options.relayControls && e.removeRelay && { removeRelay: (url: string) => Effect.ensuring(call(() => e.removeRelay!(url)), Effect.sync(access.clear)) }),
       ...(e.mediaDatagrams && { mediaDatagrams: () => e.mediaDatagrams!() }),
       close: () => Effect.promise(() => e.close()),

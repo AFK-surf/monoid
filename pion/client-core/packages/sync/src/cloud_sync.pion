@@ -86,6 +86,11 @@ pub struct MemberCredential {
   pub issued_at : Int64
   pub expires_at : Int64
   pub relay_url : String
+  /// The device endpoint's relay token and when it expires (seconds; "" and 0 where the cloud gives none), which
+  /// still.fail's relays ask of it (cloud/src/grants.ts `signRelayToken`), handed to the mesh (`core_runtime`
+  /// `give_relay_token`, as `client/core-ts/src/station/mesh-wire.ts` `credentialsFor` hands it).
+  pub relay_token : String
+  pub relay_token_expires_at : Int64
 }
 
 pub struct RefreshedTokens {

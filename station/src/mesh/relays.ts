@@ -18,6 +18,7 @@ import { ControlPlane } from "../services.ts";
 import type { Cloud } from "../cloud/state.ts";
 import type { Addr, Connection, Endpoint } from "./native.ts";
 import { offRelays, sameUrl, waysOf, workspaceRelays } from "./ways.ts";
+import { relayTokensOf, type RelayToken } from "./relay-token.ts";
 import type { Ways } from "./ways.ts";
 
 /// Asking our relays whether they answer is asking an outside system: the one timer here.
@@ -232,8 +233,20 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
       entries.map((e) => `${sameUrl(e.entry)}->${sameUrl(e.relay)}`).sort().join("\n");
     let ours = wanted();
     const was = bound ?? cloud.state.relays();
+    // The station's relay token (relay-token.ts), on each relay put in; a new one given to every relay it is on.
+    const tokens = relayTokensOf(cloud.state);
+    yield* Effect.promise(() => tokens.load());
+    const timeNow = yield* Clock.Clock;
+    const token = () => tokens.current(timeNow.currentTimeMillisUnsafe())?.token;
     for (const url of ours.filter((u) => !among(was, u))) {
-      yield* Effect.promise(() => endpoint.insertRelay(url).catch((e) => log.warn("mesh", "a workspace's relay was not added", { relay: url, error: (e as Error).message })));
+      yield* Effect.promise(() => endpoint.insertRelay(url, token()).catch((e) => log.warn("mesh", "a workspace's relay was not added", { relay: url, error: (e as Error).message })));
+    }
+    // (an endpoint the front kept across a handover may hold the relays it was bound with without the token: given it)
+    const given = token();
+    if (given !== undefined) {
+      for (const url of ours.filter((u) => among(was, u))) {
+        yield* Effect.promise(() => endpoint.insertRelay(url, given).catch((e) => log.warn("mesh", "the relay token was not given a relay", { relay: url, error: (e as Error).message })));
+      }
     }
     for (const url of was.filter((u) => !among(ours, u))) {
       yield* Effect.promise(() => endpoint.removeRelay(url).catch((e) => log.warn("mesh", "a relay turned off was not removed", { relay: url, error: (e as Error).message })));
@@ -263,7 +276,7 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
         log.info("mesh", "the relays kept changed", { relays: now });
         const prev = ours;
         ours = now;
-        for (const url of now.filter((u) => !among(prev, u))) await endpoint.insertRelay(url);
+        for (const url of now.filter((u) => !among(prev, u))) await endpoint.insertRelay(url, token());
         for (const url of prev.filter((u) => !among(now, u))) await endpoint.removeRelay(url);
         endpoint.keep(now);
       }
@@ -277,6 +290,11 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
     }).catch((e) => log.warn("mesh", "the relays kept were not changed", { error: (e as Error).message })));
     const follow = cloud.changes.pipe(Stream.runForEach(() => Effect.promise(changed)));
     const stopWays = ways.listen(() => void changed());
+    // A new relay token: every relay the endpoint is on put in again with it, in turn with the changes above.
+    const retoken = (given: RelayToken) => void (changing = changing.then(async () => {
+      for (const url of ours) await endpoint.insertRelay(url, given.token);
+    }).catch((e) => log.warn("mesh", "the relay token was not given the relays", { error: (e as Error).message })));
+    const stopTokens = tokens.listen(retoken);
 
     // The endpoint's watch (`PROBE`).
     const p: ProbeParams = { ...PROBE, ...watch?.params };
@@ -548,7 +566,7 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
       yield* probeTick(up, reachable, rest);
     });
 
-    yield* Effect.all([follow, Effect.repeat(check, Schedule.spaced(RELAY_CHECK))], { concurrency: "unbounded", discard: true }).pipe(Effect.ensuring(Effect.sync(stopWays))); // timer: a ping that measures the relays, which tell nothing by themselves
+    yield* Effect.all([follow, Effect.repeat(check, Schedule.spaced(RELAY_CHECK))], { concurrency: "unbounded", discard: true }).pipe(Effect.ensuring(Effect.sync(() => { stopWays(); stopTokens(); }))); // timer: a ping that measures the relays, which tell nothing by themselves
   });
 
 /// Calls `sweep` whenever a workspace's ways or the cloud's state change here; returns what stops it.

@@ -236,7 +236,7 @@ fn Mesh::rebind_loop_k(self : Mesh, gone : Array[base_codec::Json], k : (effect:
       }
       _ => k(effect::Exit::Succeeded(()))
     }
-  })
+  }, relay_token=self.relay_token_now())
 }
 
 fn Mesh::rebind(self : Mesh, after : Array[((effect::Exit[Unit]) -> Unit) -> Unit] = []) -> Unit {
