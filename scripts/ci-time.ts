@@ -30,7 +30,8 @@ type Step = { name: string; started_at: string | null; completed_at: string | nu
 type Job = { name: string; conclusion: string | null; started_at: string | null; completed_at: string | null; steps?: Step[] };
 type Run = { head_branch: string; head_sha: string; run_attempt: number; html_url: string; run_started_at: string };
 
-const TRANSIENT_API_ERROR = /\bHTTP (?:50[234]|429)\b|\b(?:50[234] (?:Bad Gateway|Service Unavailable|Gateway Time-?out)|ECONNRESET|ETIMEDOUT|socket hang up)\b/i;
+const TRANSIENT_API_ERROR =
+  /\bHTTP (?:50[0234]|429)\b|\b(?:50[0234] (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)|connection reset by peer|i\/o timeout|TLS handshake timeout|error connecting to api\.github\.com|ECONNRESET|ETIMEDOUT|socket hang up)\b/i;
 
 export function retryApi<T>(fn: () => T, opts?: { attempts?: number; sleepMs?: (ms: number) => void }): T {
   const attempts = opts?.attempts ?? 4;

@@ -12,6 +12,7 @@ import { BUNDLES_ENV, writeBundles } from "./bundles.ts";
 
 // Measured on Linux x64 (pvg-office-1, 2026-12-04, all 51 files, 4-way, sum 574.2 s): run the heaviest files first so
 // install.test.ts (~112 s) and feedback.test.ts (~46 s) start at t=0 rather than mid-alphabet at the tail.
+// Like scripts/core-slice.sh, re-measure periodically as test files grow or are renamed (missing names are skipped).
 const SLOW_FIRST = [
   "test/install.test.ts",
   "test/feedback.test.ts",
@@ -68,9 +69,8 @@ try {
     // Node's --test CLI sorts positional files alphabetically; run() preserves our longest-first order.
     process.env[BUNDLES_ENV] = bundles;
     if (memory) process.env.TMPDIR = temporary;
-    const concurrency = process.env.STILLFAIL_NODE_TEST_JOBS
-      ? Number(process.env.STILLFAIL_NODE_TEST_JOBS)
-      : true;
+    const parsedJobs = Number(process.env.STILLFAIL_NODE_TEST_JOBS);
+    const concurrency = Number.isInteger(parsedJobs) && parsedJobs > 0 ? parsedJobs : true;
     const controller = new AbortController();
     let signalled = false;
     const onSignal = () => {
