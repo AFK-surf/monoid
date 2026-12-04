@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "effect"
+import "store"
 
 fn rc_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -209,4 +210,103 @@ test "rc loops: a file sent up a part at a time goes on from what the station ha
       rc_must(went[i] > went[i - 1], "each part further on")
     }
   }
+}
+
+/// A pairing line that only counts what is done with it.
+fn rc_duplex(closed : Array[Int]) -> PairDuplex {
+  PairDuplex::new(fn(_m : base_codec::Json) -> Unit { () }, fn(_on : (Option[base_codec::Json]) -> Unit) -> Unit { () }, fn() -> Unit {
+    closed[0] = closed[0] + 1
+  })
+}
+
+test "rc loops: a pairing served lets go of its asking as it ends (its on_end and on_away hold the serve)" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let (core, _station) = jk_core(rt, sim_db, AgStation::new())
+  let closed : Array[Int] = [0]
+  let ended : Array[Int] = [0]
+  let s = PairServe::{
+    d: rc_duplex(closed),
+    peer: "peer",
+    me: "me",
+    epoch: core.account_epoch,
+    phase: 1,
+    asking: None,
+    session: Bytes::new(0),
+    tries: 0,
+    expect: None,
+    held: [],
+    away: false,
+    beat: 0,
+  }
+  let asking = PairAsking::{
+    uid: 4242,
+    epoch: s.epoch,
+    account: "",
+    device: "peer",
+    name: "",
+    email: "",
+    kind: "app",
+    label: "",
+    build: "",
+    sign_key: None,
+    code: "000000",
+    at: 0L,
+    until: 1L,
+    places: [],
+    hidden: false,
+    on_away: fn() -> Unit { () },
+    on_end: fn() -> Unit { () },
+    pending: None,
+    personal: None,
+    chains: [],
+    adopt_root: None,
+    box_certs: None,
+  }
+  asking.on_end = fn() -> Unit {
+    ended[0] = ended[0] + 1
+    core.pair_serve_over(s)
+  }
+  s.asking = Some(asking)
+  (asking.on_end)()
+  rc_must(s.phase == 3 && s.asking.is_none(), "over, its asking let go of")
+  rc_must(ended[0] == 1 && closed[0] == 1, "its line closed once")
+  core.pair_serve_over(s)
+  rc_must(closed[0] == 1, "over once")
+}
+
+test "rc loops: a pairing line closed lets go of what it does while idle, after telling its waiter" {
+  let closed : Array[Int] = [0]
+  let line = PairLine::new(rc_duplex(closed))
+  let told : Array[Int] = [0]
+  let idle_saw : Array[Bool] = [false]
+  line.idle = Some(fn(m : Option[base_codec::Json]) -> Bool {
+    idle_saw[0] = line.idle.is_some() && m.is_none()
+    false
+  })
+  line.waiter = Some(fn(m : Option[base_codec::Json]) -> Unit {
+    if m.is_none() && line.closed && line.idle.is_none() {
+      told[0] = told[0] + 1
+    }
+  })
+  line.close()
+  rc_must(line.closed && line.idle.is_none() && line.waiter.is_none(), "closed, nothing held")
+  rc_must(told[0] == 1 && closed[0] == 1 && !idle_saw[0], "its waiter told its end once, its idle never")
+  line.came(None)
+  rc_must(told[0] == 1, "nothing more taken")
+}
+
+test "rc loops: a core stopped lets go of its jobs' count's way back to it; started, it lets jobs go again" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let (core, _station) = jk_core(rt, sim_db, AgStation::new())
+  let _ = rt.run_ready()
+  core.stop()
+  core.jobs_kept.count.wrote(store::CLOSED_JOBS_KEPT)
+  rc_must(!core.jobs_pruning(), "stopped: the count full starts nothing")
+  core.start()
+  core.jobs_kept.count.wrote(1)
+  rc_must(core.jobs_pruning(), "started: begun as it fills")
+  let _ = rt.run_ready()
+  rc_must(!core.jobs_pruning(), "done")
 }

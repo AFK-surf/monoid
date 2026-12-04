@@ -96,10 +96,15 @@ fn jk_key(st : String, id : String) -> String {
 /// A station's events written by the account's one count of jobs over, a job over not held written only while shown.
 fn ClientCore::wire_jobs_kept(self : ClientCore, events : StationEvents) -> Unit {
   events.closed_jobs = self.jobs_kept.count
-  self.jobs_kept.count.on_full = fn() -> Unit { self.jobs_prune() }
+  self.arm_jobs_prune()
   events.job_shown = fn(st : String, id : String) -> Bool { self.job_shown(st, id) }
   let st = events.station
   events.on_jobs_listed = fn() -> Unit { self.job_unheld(st, None) }
+}
+
+/// The account's count of jobs over lets them go as it fills (`ClientCore::stop` disarms it, `start` arms it again).
+fn ClientCore::arm_jobs_prune(self : ClientCore) -> Unit {
+  self.jobs_kept.count.on_full = fn() -> Unit { self.jobs_prune() }
 }
 
 /// `jobShown`: whether a job's own topic is shown now: what of it is held stays, and one over its station tells of is
