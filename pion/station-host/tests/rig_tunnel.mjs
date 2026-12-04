@@ -1939,8 +1939,11 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
-    const st = auth.includes(rigId) ? rigState : wholeState;
-    ws.send(JSON.stringify({ type: "state", ...st, workspaces: auth.includes(rigId) ? rigJoinedWorkspaces : [] }));
+    const isRig = auth.includes(rigId) || String(req.url || "").includes(rigId);
+    const st = isRig ? rigState : wholeState;
+    // Always include enrolled `rigJoinedWorkspaces` in `workspaces` (apply_state only prunes already-joined workspaces absent from `workspaces`,
+    // so `whole` is unaffected while `rig` never has `ws-r11-joined` wiped on `reload_cloud` reconnect).
+    ws.send(JSON.stringify({ type: "state", ...st, workspaces: rigJoinedWorkspaces }));
     ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
   });
   httpServer.listen(0, "127.0.0.1");
