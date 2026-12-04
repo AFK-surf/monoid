@@ -1,4 +1,93 @@
 // procfs files report zero length. Read them as streams.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <netioapi.h>
+#include <iphlpapi.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FILE *win_open_ro(const char *path) {
+    if (!path || !path[0]) return NULL;
+    int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (wn <= 0) return NULL;
+    wchar_t *wpath = (wchar_t *)malloc((size_t)wn * sizeof(wchar_t));
+    if (!wpath) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wn) <= 0) {
+        free(wpath);
+        return NULL;
+    }
+    FILE *f = _wfopen(wpath, L"r");
+    free(wpath);
+    return f;
+}
+
+void upkeep_read_memory(const char *meminfo, const char *psi, int64_t *avail,
+                        int64_t *total, double *full, double *some, double *anon_share) {
+    char line[512];
+    *avail = *total = -1;
+    *full = *some = *anon_share = -1;
+    int64_t anon = -1, shmem = 0, swap = -1;
+    FILE *f = (meminfo && strcmp(meminfo, "/proc/meminfo") != 0) ? win_open_ro(meminfo) : NULL;
+    if (f) {
+        while (fgets(line, sizeof line, f)) {
+            long long n;
+            if (sscanf(line, "MemAvailable: %lld kB", &n) == 1) *avail = n;
+            if (sscanf(line, "AnonPages: %lld kB", &n) == 1) anon = n;
+            if (sscanf(line, "Shmem: %lld kB", &n) == 1) shmem = n;
+            if (sscanf(line, "SwapTotal: %lld kB", &n) == 1) swap = n;
+            if (sscanf(line, "MemTotal: %lld kB", &n) == 1) *total = n;
+        }
+        fclose(f);
+    } else {
+        MEMORYSTATUSEX ms;
+        memset(&ms, 0, sizeof(ms));
+        ms.dwLength = (DWORD)sizeof(ms);
+        if (GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys > 0) {
+            *total = (int64_t)(ms.ullTotalPhys / 1024ULL);
+            *avail = (int64_t)(ms.ullAvailPhys / 1024ULL);
+        }
+    }
+    if (swap == 0 && *total > 0 && anon >= 0) {
+        *anon_share = ((double)anon + (shmem > 0 ? shmem : 0)) / (double)(*total);
+    }
+    f = (psi && strcmp(psi, "/proc/pressure/memory") != 0) ? win_open_ro(psi) : NULL;
+    if (f) {
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "full avg10=%lf", full) == 1) continue;
+            (void)sscanf(line, "some avg10=%lf", some);
+        }
+        fclose(f);
+    }
+}
+
+int upkeep_net_bytes(double *in, double *out) {
+    if (!in || !out) return -1;
+    PMIB_IF_TABLE2 table = NULL;
+    if (GetIfTable2(&table) != NO_ERROR || !table) return -1;
+    double rx = 0.0, tx = 0.0;
+    for (ULONG i = 0; i < table->NumEntries; ++i) {
+        const MIB_IF_ROW2 *row = &table->Table[i];
+        if (row->Type == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        if (row->InterfaceAndOperStatusFlags.FilterInterface) continue;
+        rx += (double)row->InOctets;
+        tx += (double)row->OutOctets;
+    }
+    FreeMibTable(table);
+    *in = rx;
+    *out = tx;
+    return 0;
+}
+#else
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -123,3 +212,4 @@ int upkeep_net_bytes(double *in, double *out) {
     *out = tx;
     return 0;
 }
+#endif

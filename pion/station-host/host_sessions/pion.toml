@@ -67,3 +67,7 @@ libs = ["pthread"]
 c_sources = ["native/runner_socket.c", "native/skill_file.c"]
 frameworks = ["CoreServices", "CoreFoundation", "Foundation"]
 libs = ["pthread"]
+
+[link.windows]
+c_sources = ["native/runner_socket.c", "native/skill_file.c"]
+libs = ["ws2_32"]
