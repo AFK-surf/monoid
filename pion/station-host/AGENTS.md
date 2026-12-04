@@ -44,10 +44,11 @@ indexes those reads go by are installed as the store opens, as store.ts installs
 or by the first read after where another writer held the store then.
 A session, thread or job of another workspace is none for the member before anything is read, written or answered from
 a kept key (`unseen`). `GET /status` says what of this host's own parts there is in the member's workspace (`edge`),
-never a part it does not have. Every member's write with an `idempotency-key` is answered once at the member door
-itself, whichever part answers it, the door's own routes included (host_mesh `member_once.pion`, api/admin.ts `once`):
-settled by its own answer however late, a retry meanwhile waiting for it, and every answer says so
-(`stillfail-idempotent`, with `stillfail-build`: a core keeps the mark for the whole station); its messages go to the
+never a part it does not have. Every member's write with an `idempotency-key` is answered once (host_mesh
+`member_once.pion`, api/admin.ts `once`), after what it asks was checked theirs (`member_refused`: `readOnly`,
+`elsewhere`): the door's own routes by the door, the sessions actor's by its `OnceBook`, settled by its own answer
+however late on whatever thread, a retry meanwhile waiting for it, ten minutes by the wall clock; every answer says so
+(`stillfail-idempotent`, with `stillfail-build`: a core keeps the mark for the whole station). Its messages go to the
 next process in Node's kept-sends file in `<data>/run` both ways. A lost station's chats staged in `<data>/restore/` are taken back by the copy's
 restore builder before any actor opens the store (host_main `take_back.pion`, main.ts `beforeStore`).
 

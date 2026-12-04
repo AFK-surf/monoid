@@ -53,7 +53,7 @@ test "kept messages go to the next process in Node's kept-sends.json and come ba
   debug_assert(station_sys::read_file_strict(dir + "/run/kept-sends.json").is_ok(), "written as it was kept")
 }
 
-test "a message handed over with no workspace is the home workspace's viewer's (admin.ts legacySendKey)" {
+test "a message handed over with no workspace is the viewer's whatever workspace asks again (admin.ts legacySendKey)" {
   let dir = once_dir("legacy")
   let body = base_codec::base64_encode("{\"n\":4}".to_bytes())
   let file = "{\"keptSends\":[{\"viewer\":\"a@example.com\",\"thread\":101,\"key\":\"k9\",\"at\":5000,\"status\":200,\"headers\":{},\"body\":\"" + body + "\"}]}"
@@ -63,15 +63,14 @@ test "a message handed over with no workspace is the home workspace's viewer's (
   let slot = once.slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k9\"}", "/threads/101/messages")
   match once.kept(slot, 6000L) { Some(r) => debug_assert(r.body == "{\"n\":4}", "answered as it was there"); None => debug_assert(false, "the old key is found") }
   debug_assert(once.slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k9\"}", "/sessions") != slot, "only a message's write goes by the old key")
-  // (whose thread it is is not known at the door: a joined workspace's member never goes by it)
-  debug_assert(once.slot_of("a@example.com", "w2", "POST", "{\"idempotency-key\":\"k9\"}", "/threads/101/messages", home=false) != slot, "not another workspace's")
+  // (a joined workspace's member too: the thread was checked theirs before, `member_refused`)
+  debug_assert(once.slot_of("a@example.com", "w2", "POST", "{\"idempotency-key\":\"k9\"}", "/threads/101/messages") == slot, "whichever workspace asks")
 }
 
 test "a keyed write under way holds its retries until its own answer comes, however late, and gives it to them" {
   let once = MemberOnce::new()
   let slot = once.slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k7\"}", "/vault/items")
   once.under.set(slot, [])
-  once.by_token.set(-5L, slot)
   // (retries past the door's own wait for the first: still under way, never a second write)
   match once.under.get(slot) { Some(w) => { w.push(-6L); w.push(-7L) }; None => debug_assert(false, "under way") }
   debug_assert(once.kept(slot, 1000L + 300000L).is_none() && once.under.contains(slot), "still under way 5 minutes on")
@@ -113,4 +112,42 @@ test "what was taken up from the process before goes to the next one as this one
   debug_assert(station_sys::write_file_atomic(dir + "/run/kept-sends.json", file.to_bytes()), "write the file again")
   never.stopping(6000L)
   debug_assert(station_sys::read_file_strict(dir + "/run/kept-sends.json").is_ok(), "never taken up: the file left as it was")
+}
+
+test "a part's book keeps what it took up for the next process, and lets a write answered as it goes go" {
+  let dir = once_dir("book")
+  let body = base_codec::base64_encode("{\"n\":1}".to_bytes())
+  let file = "{\"keptSends\":[{\"viewer\":\"a@example.com\",\"thread\":7,\"key\":\"k1\",\"at\":" + clock_now_ms_host().to_string() + ",\"status\":200,\"headers\":{},\"body\":\"" + body + "\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/run/kept-sends.json", file.to_bytes()), "write the file")
+  let book = OnceBook::new(data=dir)
+  debug_assert(book.take_up().is_none(), "it reads")
+  book.stopping()
+  let next = OnceBook::new(data=dir)
+  debug_assert(next.take_up().is_none(), "the next process reads it")
+  let m = next.slots.lock()
+  let o = next.held(m)
+  let kept = o.kept(o.slot_of("a@example.com", "w2", "POST", "{\"idempotency-key\":\"k1\"}", "/threads/7/messages"), clock_now_ms_host())
+  next.slots.unlock()
+  match kept { Some(r) => debug_assert(r.body == "{\"n\":1}", "handed on again, for a joined workspace's member too"); None => debug_assert(false, "handed on") }
+  let u = next.under.lock()
+  u.set("s", 1)
+  next.under.unlock()
+  let w = next.waiting.lock()
+  w.set(-3L, "s")
+  w.set(-4L, "t")
+  next.waiting.unlock()
+  let gone = next.let_go("s")
+  debug_assert(gone.length() == 1 && gone[0] == -3L, "its own waiters alone")
+  let u2 = next.under.lock()
+  let still = u2.contains("s")
+  next.under.unlock()
+  debug_assert(!still, "no longer under way")
+}
+
+test "kept answers age by the wall clock: one of eleven minutes ago is no longer given" {
+  let once = MemberOnce::new()
+  let slot = once_slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"old\"}", "/threads/7/messages")
+  let now = clock_now_ms_host()
+  once.keep(slot, host_http::Reply::{ status: 200, body: "{}" }, now - 11L * 60000L)
+  debug_assert(once.kept(slot, now).is_none(), "gone")
 }

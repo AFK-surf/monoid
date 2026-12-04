@@ -68,7 +68,8 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     assert.ok(!(await ask(joined, "GET", "/chats")).text.includes("Home chat"), "and not for the other's");
 
     // A job of the home's chat: read by the home's member, none for the other workspace's, its log neither.
-    const db = new DatabaseSync(join(a.data, "stillfail.db"));
+    // (the station writes beside it: waited for, as every writer of the store waits for another, store.ts)
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     db.prepare("INSERT INTO jobs (id, session_key, name, command, cwd, token, state, started_at, log) VALUES ('job-home', ?, 'build', 'true', '/tmp', 'tok-home', 'exited', ?, '/tmp/none.log')").run(key, Date.now());
     db.close();
     assert.notEqual((await ask(home, "GET", "/jobs/job-home")).status, 404, "the home's member reads its job");
@@ -119,6 +120,21 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
       assert.equal(r.headers["stillfail-idempotent"], "1", JSON.stringify(r.headers));
       assert.match(r.headers["stillfail-build"] ?? "", /^0\.\d+\.\d+$/);
     }
+    // What is asked is checked theirs before a kept answer is looked for (admin.ts `elsewhere` before `once`): a write
+    // to a thread not there yet is refused and not kept, so once the thread is there the same key writes; a chat no
+    // longer of their workspace is none for them, its kept answer not given again.
+    const peek = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const next = (peek.prepare("SELECT MAX(id) AS m FROM threads").get() as { m: number }).m + 1;
+    peek.close();
+    assert.equal((await ask(home, "POST", `/threads/${next}/messages`, { "idempotency-key": "k-404" }, { text: "early" })).status, 404);
+    const later = await ask(home, "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Later chat" });
+    assert.equal(later.json.thread.id, next, later.text);
+    const early = await ask(home, "POST", `/threads/${next}/messages`, { "idempotency-key": "k-404" }, { text: "early" });
+    assert.equal(early.status, 200, early.text);
+    const moved = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    moved.prepare("UPDATE sessions SET ws = 'w2' WHERE key = ?").run(key);
+    moved.close();
+    assert.equal((await ask(home, "POST", `/threads/${thread}/messages`, { "idempotency-key": "k1" }, { text: "once" })).status, 404, "no longer theirs: not given its kept answer");
   } finally {
     await homeEp.close();
     await joinedEp.close();
@@ -173,5 +189,65 @@ test("a store another writer held as the station opened, its read indexes not ma
   } finally {
     if (holder !== null) { holder.exec("ROLLBACK"); holder.close(); }
     await ep.close();
+  }
+});
+
+test("a message kept with no workspace is answered again to a joined workspace's member, not another's; one of eleven minutes ago is not", { skip, timeout: 60000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys, joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], revocations: [] }] };
+  const p = await plane(() => ({ ...membership, workspaces: membership.joined }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const env = { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: "http://127.0.0.1:9" };
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const [homeEp, joinedEp] = [await bound(), await bound()];
+  const doors = async (station: Awaited<ReturnType<typeof launch>>) => {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    return {
+      home: (await openAdminConn(homeEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", homeEp.id()))).conn,
+      joined: (await openAdminConn(joinedEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w2", joinedEp.id(), "member"))).conn,
+    };
+  };
+  const rows = (thread: number) => {
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const n = (db.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'again'").get(thread) as { c: number }).c;
+    db.close();
+    return n;
+  };
+  try {
+    // A chat of each workspace, then the process before's messages handed over as Node kept them before workspaces
+    // were (no `workspace`): one of the joined workspace's chat, one of the home's eleven minutes old.
+    const first = await launch(a.data, a.app, env);
+    let made: { home: number; joined: number };
+    {
+      const d = await doors(first);
+      const h = await ask(d.home, "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Home chat" });
+      const j = await ask(d.joined, "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Joined chat" });
+      made = { home: h.json.thread.id, joined: j.json.thread.id };
+    }
+    await first.stop();
+    const sent = (thread: number, key: string, at: number, n: number) => ({ viewer: "lin@example.com", thread, key, at, status: 200, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ n })).toString("base64") });
+    mkdirSync(join(a.data, "run"), { recursive: true });
+    writeFileSync(join(a.data, "run", "kept-sends.json"), JSON.stringify({ keptSends: [sent(made.joined, "kj", Date.now(), 1), sent(made.home, "ko", Date.now() - 11 * 60 * 1000, 99)] }));
+    const station = await launch(a.data, a.app, env);
+    try {
+      const d = await doors(station);
+      const again = await ask(d.joined, "POST", `/threads/${made.joined}/messages`, { "idempotency-key": "kj" }, { text: "again" });
+      assert.equal(again.text, JSON.stringify({ n: 1 }), "the joined workspace's member: its answer as it was");
+      assert.equal(rows(made.joined), 0, "not written again");
+      assert.equal((await ask(d.home, "POST", `/threads/${made.joined}/messages`, { "idempotency-key": "kj" }, { text: "again" })).status, 404, "another workspace's member: none for them");
+      const old = await ask(d.home, "POST", `/threads/${made.home}/messages`, { "idempotency-key": "ko" }, { text: "again" });
+      assert.equal(old.status, 200, old.text);
+      assert.notEqual(old.text, JSON.stringify({ n: 99 }), "eleven minutes old: written anew");
+      assert.equal(rows(made.home), 1, "written");
+    } finally {
+      await station.stop();
+    }
+  } finally {
+    await homeEp.close();
+    await joinedEp.close();
   }
 });

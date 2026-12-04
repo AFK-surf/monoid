@@ -135,11 +135,11 @@ fn unseen(db : sql_db::Db, viewer : host_mesh::Viewer, path : String) -> Option[
   }
 }
 
-// A job of a session of the viewer's workspace (one of a session not here: the home's), or one not here at all.
+// A job of a session of the viewer's workspace (one of a session not here: the home's); one not here at all is none.
 fn job_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
   let session = match db.first("SELECT session_key FROM jobs WHERE id=?1", [base_codec::json_str(id)]) {
     Ok(Some(r)) => sql_db::row_val(r, "session_key")
-    Ok(None) => return true
+    Ok(None) => return false
     Err(_) => return false
   }
   let ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [session]) { Ok(Some(r)) => sql_db::row_val(r, "ws"); Ok(None) => base_codec::json_null(); Err(_) => return false }

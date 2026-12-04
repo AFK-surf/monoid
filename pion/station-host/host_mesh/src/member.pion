@@ -55,6 +55,8 @@ pub struct MemberAsk {
   pub body : String
   token : Int64
   inbox : PlaneInbox
+  // A keyed write's slot in the part's book, settled as it is answered (`OnceBook::take`).
+  once : Option[(String, OnceBook)]
 }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
@@ -63,6 +65,7 @@ pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
   let message = PlaneMessage::Told(self.token,status,content_type,body)
   let _ = self.inbox.input.send(move message)
+  match self.once { Some((slot,book)) => book.answered(slot,status,content_type,body,self.inbox); None => () }
 }
 
 pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
@@ -568,16 +571,12 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   self.serial -= 1L
   let token = self.serial
   self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer)})
-  // (a keyed write the part answers is settled by its own answer however late, past its asker's deadline too)
-  if slot != "" { let _ = self.members.once.by_stream.remove(stream_key(door.conn,sid)); self.members.once.by_token.set(token,slot) }
-  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox}
+  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox,once:None}
   let note = MemberNote::Asked(ask)
   if queue.send(move note) {
     if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
   } else {
     let _ = self.members.asked.remove(token)
-    let _ = self.members.once.by_token.remove(token)
-    if slot != "" { self.members.once.by_stream.set(stream_key(door.conn,sid),slot) }
     self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is stopping\"}")
   }
 }
@@ -595,12 +594,6 @@ fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, con
 
 // An answer of the part that serves members' requests.
 fn Plane::member_told(self : Plane, token : Int64, status : Int, content_type : String, body : String) -> Unit {
-  match self.members.once.by_token.get(token) { Some(slot) => { let _ = self.members.once.by_token.remove(token); self.once_settled(slot,status,content_type,body) }; None => () }
-  self.member_answered(token,status,content_type,body)
-}
-
-// An answer to the request `token` (the part's, or its deadline's), to its stream if it is still there.
-fn Plane::member_answered(self : Plane, token : Int64, status : Int, content_type : String, body : String) -> Unit {
   let asked = match self.members.asked.get(token) { Some(a) => a; None => return }
   let _ = self.members.asked.remove(token)
   match self.members.doors.get(asked.conn) { Some(door) => self.member_reply(door,asked.stream,status,content_type,body); None => () }
@@ -615,7 +608,7 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
   for token in self.members.asked.keys() {
     let a = self.members.asked[token]
-    if a.deadline <= now { self.member_answered(token,504,"application/json","{\"error\":\"the station did not answer in time; try again\"}") }
+    if a.deadline <= now { self.member_told(token,504,"application/json","{\"error\":\"the station did not answer in time; try again\"}") }
   }
 }
 
