@@ -5,8 +5,10 @@
 // second sign-in or another account's read takes the one held rather than opening its file again. The pool owns
 // every handle it holds and the signed-out `:memory:` database too (`mem`): `sess.db` and `sess.core.db` only borrow
 // one of them, and only the pool closes them, once each (`pool_reconcile` as an account is no longer signed in here,
-// `pool_close_all` as the session stops). A database a newer core wrote is held read-only (`read_only`): nothing is
-// migrated or written in it.
+// `pool_close_all` as the session stops), and only the pool deletes an account's database (`pool_forget_db`: once its
+// handle is closed, never while a staging holds it, never once its account is signed in again). A database a newer
+// core wrote is held read-only (`read_only`, its handle too: `Sql::set_read_only`): nothing is migrated or written in
+// it.
 
 import "shell"
 import "sql"
@@ -26,6 +28,8 @@ struct AccountDbSlot {
 /// The session's databases: one slot an account signed in here, and the signed-out `:memory:` one.
 struct AccountDbPool {
   slots : Map[String, AccountDbSlot]
+  /// The accounts whose databases are to be deleted once nothing holds them (`pool_forget_db`).
+  pending_delete : Map[String, Bool]
   mut mem : Option[sql::Sql]
   /// How many account databases this pool opened and closed (what the tests count a double open or close by).
   mut opened : Int
@@ -33,7 +37,7 @@ struct AccountDbPool {
 }
 
 fn AccountDbPool::new() -> AccountDbPool {
-  AccountDbPool::{ slots: Map::new(), mem: None, opened: 0, closed: 0 }
+  AccountDbPool::{ slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0 }
 }
 
 /// Whether `db` was written by a newer core than this one (`open_account_db`'s forward-version guard). One whose
@@ -49,7 +53,11 @@ fn db_read_only(db : sql::Sql) -> Bool {
 fn AccountDbPool::adopt(self : AccountDbPool, sub : Option[String], db : sql::Sql) -> Unit {
   match sub {
     Some(s) => if s.length() > 0 {
-      self.slots.set(s, AccountDbSlot::{ sub: s, db: db, read_only: db_read_only(db), staged: 0 })
+      let read_only = db_read_only(db)
+      if read_only {
+        db.set_read_only(true)
+      }
+      self.slots.set(s, AccountDbSlot::{ sub: s, db: db, read_only: read_only, staged: 0 })
       return
     }
     None => ()
@@ -158,6 +166,34 @@ fn pool_reconcile(sess : RuntimeSession) -> Unit {
     sess.pool.close(sub)
     login_sessions_forget(sess, sub)
   }
+  // (the databases to delete: a database of an account signed in again is kept; one still held, by a staging or as
+  // mounted, waits for it to let go; else its handle is closed first, then the file deleted)
+  let ds = sess.pool.pending_delete.keys()
+  for i in 0..<ds.length() {
+    let sub = ds[i]
+    if pool_signed_in(sess, sub) {
+      sess.pool.pending_delete.remove(sub)
+      continue
+    }
+    if sub == mounted || sess.pool.slot(sub).is_some() {
+      continue
+    }
+    sess.pool.pending_delete.remove(sub)
+    match sql::delete_db(sess.sh, encode_account_db_name(sub)) {
+      sql::SqlResult::Err(e) => log_runtime_warn("account database not deleted (" + sub + "): " + e.to_string())
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+}
+
+/// `sub`'s database deleted (`data.ts` `accounts`' removed: closed, then `deleteDb`), at once where nothing holds it,
+/// else as soon as nothing does (`pool_reconcile`); never where `sub` is signed in here again first.
+fn pool_forget_db(sess : RuntimeSession, sub : String) -> Unit {
+  if sub.length() == 0 {
+    return
+  }
+  sess.pool.pending_delete.set(sub, true)
+  pool_reconcile(sess)
 }
 
 /// `sub`'s database for a staging (a sign-in or a switch about to mount it): the one held, else opened, held open

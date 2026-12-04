@@ -721,6 +721,8 @@ fn startup_dir_sync_retry_step(
         }
       }
       sync_mem_accounts_from_list(sess, stored_list, sessions_map)
+      // (every other account signed in here has its database opened beside the one mounted, as `start_runtime` does)
+      pool_open_signed_in(sess)
       let verified_role = verified_viewer_role(sess.core)
       sess.core.set_viewer(r0.email, sub=r0.sub, role=verified_role)
       persist_accounts_doc(sess.db, sess.core)

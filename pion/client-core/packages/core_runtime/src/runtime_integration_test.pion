@@ -96,6 +96,13 @@ struct Harness {
   deleted : Array[String]
   // (each open, close and delete in order, as `open:<name>`, `close:<name>`, `delete:<name>`)
   db_log : Array[String]
+  // (the handles closed; the names each write (`sql.exec`, `sql.run`) went to; how many handles a delete found still
+  // open, which the shell's `sql.delete` drops from under their holders, and how many statements went to one after)
+  closed_ids : Map[Int, Bool]
+  dead_ids : Map[Int, Bool]
+  writes_to : Array[String]
+  mut dangling : Int
+  mut dead_uses : Int
   // (databases whose `account_doc` is their own, by name: every other's is `docs`; and versions a database says)
   own_docs : Map[String, Map[String, String]]
   versions : Map[String, Int]
@@ -190,6 +197,10 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
   if op == "sql.close" {
     self.closes.push(self.db_name_of(args))
     self.db_log.push("close:" + self.db_name_of(args))
+    match base_codec::json_get(args, "id") {
+      Some(base_codec::Json::Num(n, _)) => self.closed_ids.set(n.to_int(), true)
+      _ => ()
+    }
     return shell::AskResult::Ok(base_codec::json_null())
   }
   if op == "sql.delete" {
@@ -197,6 +208,18 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       Some(base_codec::Json::Str(n)) => {
         self.deleted.push(n)
         self.db_log.push("delete:" + n)
+        // (as `client/shell/src/sql.rs` deletes: every handle of the file dropped, its rows gone)
+        let ids = self.db_names.keys()
+        for id in ids {
+          if self.db_names.get(id) == Some(n) && self.closed_ids.get(id).is_none() {
+            self.dangling += 1
+            self.dead_ids.set(id, true)
+          }
+        }
+        match self.own_docs.get(n) {
+          Some(d) => d.clear()
+          None => ()
+        }
       }
       _ => ()
     }
@@ -209,6 +232,16 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     _ => ""
   }
   self.ran.push(stmt)
+  match base_codec::json_get(args, "id") {
+    Some(base_codec::Json::Num(n, _)) => if self.dead_ids.get(n.to_int()).is_some() {
+      self.dead_uses += 1
+      return shell::AskResult::Err(shell::ShellError::{ message: "database handle dropped" })
+    }
+    _ => ()
+  }
+  if op == "sql.exec" || op == "sql.run" {
+    self.writes_to.push(self.db_name_of(args))
+  }
   for f in self.fail_sql {
     if stmt.starts_with(f) {
       return shell::AskResult::Err(shell::ShellError::{ message: "disk full" })
@@ -336,7 +369,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], own_docs: Map::new(), versions: Map::new() }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), versions: Map::new() }
   holder.push(h)
   h
 }

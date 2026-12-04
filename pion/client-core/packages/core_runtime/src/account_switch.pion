@@ -95,7 +95,11 @@ fn switch_mounted_account_k(sess : RuntimeSession, target : AccountInfo, done : 
   runtime_switch_to_unauth_memory_db(sess, clear_desired_stations=true)
   sess.desired_live_sync = live
   let req_login_gen = sess.login_gen
-  let expired = fn() -> Bool { sess.stopped || sess.login_gen != req_login_gen }
+  // (and the target signed out, or signed in again, meanwhile: a sign-out of an account not mounted moves no
+  // `login_gen`, and nothing of a sign-in signed out is mounted or written back)
+  let expired = fn() -> Bool {
+    sess.stopped || sess.login_gen != req_login_gen || session_now(sess, target.sub) != Some(target.session)
+  }
   // (its storage reads and its `<dir>/accounts` write are shell calls, made from inside a task)
   let _ = sess.core.rt.fork_quiet_named("runtime:account.switch", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     switch_stage_k(sess, target, expired, fn(r : Result[Unit, (String, String)]) -> Unit {
@@ -141,8 +145,14 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
             sync_mem_accounts_from_list(sess, all_accts, all_sessions)
             (head.access, head_sid)
           }
-          // (which account a restart mounts is all that is lost: the switch goes on)
           Err(msg) => {
+            // (taken off disk meanwhile: never mounted, its staging let go)
+            if msg.starts_with(sync::ACCOUNT_GONE) {
+              pool_unstage(sess, staged.sub)
+              done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
+              return
+            }
+            // (which account a restart mounts is all that is lost: the switch goes on)
             log_runtime_warn("account.switch: <dir>/accounts not reordered: " + msg)
             (target.access, target.session)
           }
@@ -334,12 +344,9 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
         }
       }
       sync_mem_accounts_from_list(sess, left_stored, left_sessions)
-      let forget_db = fn() -> Unit {
-        match sql::delete_db(sess.sh, encode_account_db_name(sub)) {
-          sql::SqlResult::Err(e) => log_runtime_warn("auth.signOut: database not deleted: " + e.to_string())
-          sql::SqlResult::Ok(_) => ()
-        }
-      }
+      // (closed and deleted by the pool once nothing holds it: never while a switch to it holds it staged, never once
+      // it is signed in here again)
+      let forget_db = fn() -> Unit { pool_forget_db(sess, sub) }
       let answered = fn() -> Unit {
         k_over()
         emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))

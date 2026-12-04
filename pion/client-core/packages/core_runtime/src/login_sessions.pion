@@ -163,26 +163,107 @@ fn login_sessions_go(sess : RuntimeSession, sub : String, sign_in : String) -> U
   // (the console's origin serves none: not asked of an account whose `/v1/me` says it is the console's, nor before
   // it says it is not, `#account` reading `/v1/me` first)
   match login_sessions_doc(sess, sub, "me") {
-    None => {
+    None => if sub == sess.core.membership.effective_sub() {
+      // (the account mounted reads its own `/v1/me`: `login_sessions_me_came` reads them once it is kept)
       ls.owed = true
       login_sessions_tell(told)
       return
+    } else {
+      // (another account's `/v1/me` is read here first, as its own `#account` reads it before its sign-ins)
+      ls.out = true
+      ls.asked = true
+      login_sessions_me_first(sess, sub, sign_in, ls, told)
+      return
     }
-    Some(me) =>
-    match base_codec::json_get(me, "console") {
-      Some(base_codec::Json::Bool(true)) => {
-        ls.asked = true
-        login_sessions_tell(told)
-        return
-      }
-      _ => ()
+    Some(me) => if login_sessions_console(me) {
+      ls.asked = true
+      login_sessions_tell(told)
+      return
     }
   }
   ls.out = true
   ls.asked = true
+  login_sessions_ask(sess, sub, sign_in, ls, told)
+}
+
+/// What a read of `sub`'s sign-in `sign_in` stands by: that sign-in, not which account is mounted.
+fn login_sessions_fence(sess : RuntimeSession, sub : String, sign_in : String) -> () -> Bool {
+  fn() -> Bool { !sess.stopped && login_sessions_sign_in(sess, sub) == Some(sign_in) }
+}
+
+fn login_sessions_console(me : base_codec::Json) -> Bool {
+  match base_codec::json_get(me, "console") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+}
+
+/// `sub`'s own `/v1/me` read and kept in its database (where it may be written: not a newer core's), then its sign-ins
+/// read unless it is the console's; a failure said as its sign-ins' read's would be.
+fn login_sessions_me_first(sess : RuntimeSession, sub : String, sign_in : String, ls : LoginSessionsRead, told : Array[() -> Unit]) -> Unit {
+  runtime_cloud_op_k(sess, sub, "GET", "/v1/me", None, after_write=false, fence=Some(login_sessions_fence(sess, sub, sign_in)), fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    if sess.stopped || login_sessions_sign_in(sess, sub) != Some(sign_in) {
+      ls.out = false
+      login_sessions_end(sess, sub, sign_in, ls, told)
+      return
+    }
+    match res {
+      Err(e) => {
+        ls.out = false
+        ls.asked = false
+        if login_sessions_doc(sess, sub, "login_sessions").is_none() {
+          ls.refused = Some(e)
+        }
+        emit_topic_refresh(sess, "loginSessions")
+        login_sessions_end(sess, sub, sign_in, ls, told)
+      }
+      Ok(me) => {
+        match login_sessions_keep(sess, sub, "me", base_codec::json_stringify(me), None) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => {
+            ls.out = false
+            ls.asked = false
+            ls.refused = Some(protocol::CoreError::{ code: "storage", message: e.to_string() })
+            emit_topic_refresh(sess, "loginSessions")
+            login_sessions_end(sess, sub, sign_in, ls, told)
+            return
+          }
+        }
+        if login_sessions_console(me) {
+          ls.out = false
+          login_sessions_end(sess, sub, sign_in, ls, told)
+          return
+        }
+        login_sessions_ask(sess, sub, sign_in, ls, told)
+      }
+    }
+  })
+}
+
+/// `name` kept in `sub`'s own database as the TypeScript core keeps it, nothing written to one a newer core wrote
+/// (`open_account_db`'s read-only), a version that cannot be read said as its failure.
+fn login_sessions_keep(sess : RuntimeSession, sub : String, name : String, json : String, confirmed : Option[Int64]) -> sql::SqlResult[Unit] {
+  match login_sessions_db(sess, sub) {
+    Err(msg) => sql::SqlResult::Err(shell::ShellError::{ message: msg })
+    Ok(slot) =>
+    match store::version_of(slot.db) {
+      sql::SqlResult::Ok(v) => if v > store::schema_version() {
+        sql::SqlResult::Ok(())
+      } else {
+        match store::put_account_doc(slot.db, name, json, confirmed=confirmed) {
+          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        }
+      }
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }
+}
+
+/// `GET /v1/auth/sessions` as `sub`, its answer kept in its own database.
+fn login_sessions_ask(sess : RuntimeSession, sub : String, sign_in : String, ls : LoginSessionsRead, told : Array[() -> Unit]) -> Unit {
   // (it stands by this sign-in alone, not by which account is mounted: a switch meanwhile drops nothing of it)
-  let fence = fn() -> Bool { !sess.stopped && login_sessions_sign_in(sess, sub) == Some(sign_in) }
-  runtime_cloud_op_k(sess, sub, "GET", "/v1/auth/sessions", None, after_write=false, fence=Some(fence), fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  runtime_cloud_op_k(sess, sub, "GET", "/v1/auth/sessions", None, after_write=false, fence=Some(login_sessions_fence(sess, sub, sign_in)), fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     ls.out = false
     if !sess.stopped && login_sessions_sign_in(sess, sub) == Some(sign_in) {
       match res {
@@ -196,21 +277,7 @@ fn login_sessions_go(sess : RuntimeSession, sub : String, sign_in : String) -> U
             }
             _ => base_codec::json_arr([])
           }
-          // (kept in the account's own database; a newer core's is let be, as it is read-only to this one:
-          // `open_account_db`'s read-only, its version read as it is written)
-          let kept = match login_sessions_db(sess, sub) {
-            Err(msg) => sql::SqlResult::Err(shell::ShellError::{ message: msg })
-            Ok(slot) =>
-            match store::version_of(slot.db) {
-              sql::SqlResult::Ok(v) => if v > store::schema_version() {
-                sql::SqlResult::Ok(())
-              } else {
-                store::put_account_doc(slot.db, "login_sessions", base_codec::json_stringify(sessions), confirmed=Some(pion_core_wall_now_ms()))
-              }
-              sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-            }
-          }
-          match kept {
+          match login_sessions_keep(sess, sub, "login_sessions", base_codec::json_stringify(sessions), Some(pion_core_wall_now_ms())) {
             sql::SqlResult::Ok(_) => ls.refused = None
             // (what was read could not be kept: said in place of an older refusal, and read again as it is shown)
             sql::SqlResult::Err(e) => {
@@ -228,22 +295,27 @@ fn login_sessions_go(sess : RuntimeSession, sub : String, sign_in : String) -> U
       }
       emit_topic_refresh(sess, "loginSessions")
     }
-    login_sessions_tell(told)
-    // (one asked meanwhile reads after this one, while the sign-in stands)
-    if ls.again {
-      if !sess.stopped && login_sessions_sign_in(sess, sub) == Some(sign_in) {
-        login_sessions_go(sess, sub, sign_in)
-      } else {
-        ls.again = false
-        let rest : Array[() -> Unit] = []
-        for w in ls.waiters {
-          rest.push(w)
-        }
-        ls.waiters.clear()
-        login_sessions_tell(rest)
-      }
-    }
+    login_sessions_end(sess, sub, sign_in, ls, told)
   })
+}
+
+/// A read ended: who waited for it told, and one asked meanwhile read after it while the sign-in stands (`ls` the
+/// read's own, never made again here for a sign-in let go of meanwhile).
+fn login_sessions_end(sess : RuntimeSession, sub : String, sign_in : String, ls : LoginSessionsRead, told : Array[() -> Unit]) -> Unit {
+  login_sessions_tell(told)
+  if ls.again {
+    if !sess.stopped && login_sessions_sign_in(sess, sub) == Some(sign_in) {
+      login_sessions_go(sess, sub, sign_in)
+    } else {
+      ls.again = false
+      let rest : Array[() -> Unit] = []
+      for w in ls.waiters {
+        rest.push(w)
+      }
+      ls.waiters.clear()
+      login_sessions_tell(rest)
+    }
+  }
 }
 
 /// The `loginSessions` topic of `topic`'s `account`: one not signed in here is signed out (`routing.ts`); one signed
