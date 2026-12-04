@@ -79,9 +79,14 @@ fn Copies::merge(self : Copies, told : base_codec::Json) -> Unit {
 }
 
 fn Copies::export(self : Copies, ask : base_codec::Json) -> Result[base_codec::Json,String] {
+  ask_export(self.exports, fn() -> Bool { self.stop.load() != 0 }, ask)
+}
+
+fn ask_export(exports : Channel[ExportAsk], stopped : () -> Bool, ask : base_codec::Json) -> Result[base_codec::Json,String] {
+  if stopped() { return Err("station stopping") }
   let reply : Channel[Result[String,String]] = Channel::new(1)
-  if !self.exports.send(ExportAsk::{line:base_codec::json_stringify(ask),reply:reply}) { return Err("the export is not running") }
-  while self.stop.load() == 0 {
+  if !exports.send(ExportAsk::{line:base_codec::json_stringify(ask),reply:reply}) { return Err("the export is not running") }
+  while !stopped() {
     match reply.recv_timeout(250L) {
       Ok(Some(Ok(text))) => return match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(_) => Err("the export answered nothing readable") }
       Ok(Some(Err(e))) => return Err(e)
@@ -121,6 +126,7 @@ fn Copies::pass_export(self : Copies, w : World) -> Option[Array[String]] {
         } }
         _ => ()
       }
+      if self.backup.s3.length() > 0 { self.handle.s3.heads(heads) }
       if jtrue(passed,"more") { self.gather_at = clock_now_ms(w) }
       Some(wss)
     }

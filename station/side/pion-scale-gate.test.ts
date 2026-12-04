@@ -129,12 +129,13 @@ function readMcpPort(data: string): number | null {
 }
 
 function readAdminPort(data: string): number | null {
-  try {
-    const j = JSON.parse(readFileSync(join(data, "run/admin.json"), "utf8"));
-    return typeof j.port === "number" && j.port > 0 ? j.port : null;
-  } catch {
-    return null;
+  for (const [file, key] of [["admin.json", "port"], ["ports.json", "admin"]] as const) {
+    try {
+      const j = JSON.parse(readFileSync(join(data, "run", file), "utf8"));
+      if (typeof j[key] === "number" && j[key] > 0) return j[key];
+    } catch {}
   }
+  return null;
 }
 
 function isPidAlive(pid: number): boolean {
@@ -498,7 +499,8 @@ const MOCK_S3_BUCKET = "synthetic-scale-bucket";
 
 /// A bucket in memory: keeps every PUT key (path or virtual-host style) and pages `ListObjectsV2` by
 /// `continuation-token`, so a restarted station's listing (`places.ts` `Known`, `s3_known.pion`) sees what it sent.
-async function startMockS3Server(): Promise<{ server: HttpServer; port: number; stats: MockS3Stats; reset: () => void }> {
+async function startMockS3Server() {
+  let heldList: { prefix: string; arrived: boolean; closed: boolean } | undefined;
   let stats = freshS3Stats();
   const held = new Map<string, Buffer>();
   const keyOf = (req: { url?: string; headers: Record<string, string | string[] | undefined> }): { key: string; query: URLSearchParams } => {
@@ -553,6 +555,13 @@ async function startMockS3Server(): Promise<{ server: HttpServer; port: number; 
       if (req.method === "GET" && query.get("list-type") === "2") {
         stats.lists++;
         const prefix = query.get("prefix") ?? "";
+        if (heldList && prefix.startsWith(heldList.prefix)) {
+          const stalled = heldList;
+          heldList = undefined;
+          stalled.arrived = true;
+          res.once("close", () => { stalled.closed = true; });
+          return;
+        }
         const max = Math.max(1, Math.min(1000, Number(query.get("max-keys") ?? 1000) || 1000));
         const after = query.get("continuation-token") ?? query.get("start-after") ?? "";
         const keys = [...held.keys()].filter((k) => k.startsWith(prefix) && k > after).sort();
@@ -605,6 +614,11 @@ async function startMockS3Server(): Promise<{ server: HttpServer; port: number; 
   const handle = {
     server,
     port: addr.port,
+    holdList(prefix: string) {
+      const state = { prefix, arrived: false, closed: false };
+      heldList = state;
+      return state;
+    },
     get stats() {
       return stats;
     },
@@ -750,6 +764,7 @@ export interface ScaleMetrics {
   mcp_errors: number;
   mcp_timeouts: number;
   mcp_p50_ms: number;
+  mcp_p95_ms: number;
   mcp_p99_ms: number;
   max_tick_ms: number;
   heartbeat_max_ms: number;
@@ -810,6 +825,7 @@ async function startStation(
       STILLFAIL_NO_DISCOVERY: "1",
       STILLFAIL_NO_DHT: "1",
       STILLFAIL_NO_CLOUD: "1",
+      ...(engine === "pion" ? { STILLFAIL_LOCAL_ADMIN: "1" } : {}),
     },
   });
   trackedChildren.push({ child: lc, dataDir });
@@ -1064,6 +1080,22 @@ async function runEngineScaleBaseline(
       `[scale-gate] ${engine}: done (${probesTotal} probes, ok=${mcpOk}, err=${mcpErrors}, timeouts=${mcpTimeouts}, s3=${JSON.stringify(first)})\n`,
     );
 
+    if (engine === "pion" && first.putHead > 0) {
+      const view = await until("S3 target progress in backup settings", async () => {
+        const rsp = await fetch(`http://127.0.0.1:${station.mcpPort}/admin-api/copies/settings`, {
+          signal: AbortSignal.timeout(MCP_TIMEOUT_MS),
+        });
+        if (!rsp.ok) return false;
+        const raw = await rsp.text();
+        const target = JSON.parse(raw).s3.find((item: { id: string }) => item.id === "local-s3");
+        return target?.to > 0 ? { raw, target } : false;
+      }, MCP_TIMEOUT_MS);
+      assert.ok(view.target.at > 0);
+      assert.equal(view.target.error, null);
+      assert.equal(view.target.reason, null);
+      assert.ok(!view.raw.includes(encKey) && !view.raw.includes("synthetic-sk"), "backup view omits credentials");
+    }
+
     // Restart on the same data directory and bucket: the station lists what the bucket holds and sends only
     // what it lacks, so no `files/` or `log/` key held is PUT again.
     await stopChild(station.lc, dataDir);
@@ -1081,13 +1113,33 @@ async function runEngineScaleBaseline(
     await new Promise((r) => setTimeout(r, RESTART_OBSERVE_MS));
     const restart = { ...s3.stats };
     process.stderr.write(`[scale-gate] ${engine}: after restart s3=${JSON.stringify(restart)}\n`);
-    await stopChild(station.lc, dataDir);
+    if (engine === "pion") {
+      // A config change wakes the backup worker without a store write. Stall its new
+      // request so the process must cancel the transport to shut down before its HTTP deadline.
+      const stalled = s3.holdList("scale-reconfigured/");
+      baseConfig.backup.s3[0]!.prefix = stalled.prefix;
+      writeFileSync(join(dataDir, "config.json"), JSON.stringify(baseConfig) + "\n");
+      await until("S3 starts listing the updated prefix", () => stalled.arrived, 5_000);
+      const stoppingAt = performance.now();
+      // Let the launcher send its normal stop command. Killing its process group
+      // also signals the exporter before the station can close it.
+      assert.ok(station.lc.kill("SIGTERM"));
+      await until("S3 closes its stalled request on stop", () => stalled.closed, 1_000);
+      const cancelledMs = (performance.now() - stoppingAt).toFixed(0);
+      await until("launcher finishes exporter and mesh teardown", () => station.lc.exitCode !== null || station.lc.signalCode !== null, 6_000);
+      assert.equal(station.lc.exitCode, 0, station.stderr());
+      process.stderr.write(`[scale-gate] pion: S3 request cancelled after ${cancelledMs}ms, launcher exited after ${(performance.now() - stoppingAt).toFixed(0)}ms\n`);
+      await stopChild(station.lc, dataDir);
+    } else {
+      await stopChild(station.lc, dataDir);
+    }
     const kept = keptTranscripts(dataDir, ws, replicaFixture.transcripts);
 
     mcpLatencies.sort((a, b) => a - b);
     hbLatencies.sort((a, b) => a - b);
 
     const mcpP50 = Number(percentile(mcpLatencies, 50).toFixed(2));
+    const mcpP95 = Number(percentile(mcpLatencies, 95).toFixed(2));
     const mcpP99 = Number(percentile(mcpLatencies, 99).toFixed(2));
     const maxTick = Number(Math.max(mcpLatencies.at(-1) ?? 0, hbLatencies.at(-1) ?? 0).toFixed(2));
     const hbMax = Number((hbLatencies.at(-1) ?? 0).toFixed(2));
@@ -1117,6 +1169,7 @@ async function runEngineScaleBaseline(
       mcp_errors: mcpErrors,
       mcp_timeouts: mcpTimeouts,
       mcp_p50_ms: mcpP50,
+      mcp_p95_ms: mcpP95,
       mcp_p99_ms: mcpP99,
       max_tick_ms: maxTick,
       heartbeat_max_ms: hbMax,
