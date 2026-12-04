@@ -1,0 +1,192 @@
+// A whole `RuntimeSession` (`runtime_integration_test.pion`'s stood-in shell) with Core Wave 8A's databases: one handle
+// a signed-in account held by the session's pool (`account_pool.pion`), a switch taking the one held, another
+// account's sign-ins read and kept in its own database and its `loginSession.revoke` answered once they were read
+// again, a newer core's database left as it is, and every handle closed once as the session stops.
+
+import "sync"
+
+fn rap_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn rap_switch(h : Harness, sess : RuntimeSession, id : Int, sub : String) -> Unit {
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"account.switch\",\"params\":{\"account\":\"" + sub + "\"}}")
+  reply_storage(h, sync::host_pending_purges_key_for_sub(sub), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key(sub), None)
+  rgn_settle(h, sess)
+}
+
+fn rap_db_id(sess : RuntimeSession, sub : String) -> Int {
+  match sess.pool.slot(sub) {
+    Some(slot) => slot.db.id
+    None => -1
+  }
+}
+
+test "runtime: 8A two accounts signed in hold one handle each; a switch takes the one held both ways, nothing opened or closed twice; the session's stop closes every one once, the signed-out one among them" {
+  let h = Harness::new()
+  let _ = rls_b_docs(h)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  // (as `start_runtime` opens them beside the one mounted)
+  pool_open_signed_in(sess)
+  rap_must(sess.pool.subs().length() == 2, "a slot an account")
+  rap_must(h.opened_count("account-u-a") == 1 && h.opened_count("account-u-b") == 1, "each opened once: " + h.db_log.join(" "))
+  let a_id = rap_db_id(sess, "u-a")
+  let b_id = rap_db_id(sess, "u-b")
+  rap_must(a_id != b_id && sess.db.id == a_id && sess.core.db.id == a_id, "u-a mounted through the pool's own handle")
+  pool_open_signed_in(sess)
+  rap_must(h.opened_count("account-u-b") == 1, "opening again takes the one held")
+  // to u-b: its handle taken, u-a's kept open
+  rap_switch(h, sess, 81, "u-b")
+  rap_must(sess.core.db_account_sub == Some("u-b") && emitted("\"id\":81,\"ok\"") == 1, "u-b mounted: " + emitted_text())
+  rap_must(sess.db.id == b_id && sess.core.db.id == b_id, "mounted on the handle held, not a second one")
+  rap_must(h.opened_count("account-u-b") == 1 && h.closed_count("account-u-a") == 0 && h.closed_count("account-u-b") == 0, "nothing opened twice, the one left still open: " + h.db_log.join(" "))
+  rap_must(h.opened_count(":memory:") == 1 && h.closed_count(":memory:") == 1, "the signed-out database between them closed once mounted: " + h.db_log.join(" "))
+  // and back
+  rap_switch(h, sess, 82, "u-a")
+  rap_must(sess.core.db_account_sub == Some("u-a") && sess.db.id == a_id, "u-a mounted on its own handle again")
+  rap_must(h.opened_count("account-u-a") == 1 && h.closed_count("account-u-a") == 0 && h.closed_count("account-u-b") == 0, "nothing opened or closed: " + h.db_log.join(" "))
+  rap_must(h.opened_count(":memory:") == 2 && h.closed_count(":memory:") == 2, "each signed-out one closed once: " + h.db_log.join(" "))
+  // the session stops (`stop_runtime_session`'s databases)
+  close_session_dbs(sess)
+  rap_must(h.closed_count("account-u-a") == 1 && h.closed_count("account-u-b") == 1 && sess.pool.subs().length() == 0, "every account's closed once: " + h.db_log.join(" "))
+  close_session_dbs(sess)
+  rap_must(h.closed_count("account-u-a") == 1 && h.closed_count("account-u-b") == 1, "never twice: " + h.db_log.join(" "))
+}
+
+test "runtime: 8A the session's stop while signed out closes the signed-out database once, and each account still held" {
+  let h = Harness::new()
+  let _ = rls_b_docs(h)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pool_open_signed_in(sess)
+  runtime_switch_to_unauth_memory_db(sess)
+  rap_must(sess.core.db_account_sub.is_none() && sess.pool.subs().length() == 2, "signed out of the mount, both accounts' still held")
+  close_session_dbs(sess)
+  rap_must(h.closed_count(":memory:") == 1 && h.closed_count("account-u-a") == 1 && h.closed_count("account-u-b") == 1, "each once: " + h.db_log.join(" "))
+  rap_must(sess.pool.mem.is_none() && sess.pool.subs().length() == 0, "the pool holds none")
+  close_session_dbs(sess)
+  rap_must(h.closed_count(":memory:") == 1, "never twice: " + h.db_log.join(" "))
+}
+
+test "runtime: 8A another account's loginSession.revoke is answered once its sign-ins were read again into its own database, else after REREAD_WAIT_MS" {
+  let h = Harness::new()
+  let b_docs = rls_b_docs(h)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  rls_answer_as(h, rls_sessions_url(), "acc-ref-b", 200, "{\"sessions\":[{\"id\":\"b1\"},{\"id\":\"b2\"}]}")
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":97,\"value\":[{\"id\":\"b1\"},{\"id\":\"b2\"}]") == 1, "shown: " + emitted_text())
+  send(h, sess, "{\"id\":96,\"call\":\"loginSession.revoke\",\"params\":{\"account\":\"u-b\",\"id\":\"b2\"}}")
+  rgn_settle(h, sess)
+  // (the account mounted moves on while it is out: u-b's write stands by u-b's own sign-in)
+  let _ = bump_runtime_session_gen(sess)
+  rls_answer_as(h, rls_sessions_url() + "/b2", "acc-ref-b", 200, "{}")
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":96,\"ok\"") == 0, "waits on the read again: " + emitted_text())
+  rls_answer_as(h, rls_sessions_url(), "acc-ref-b", 200, "{\"sessions\":[{\"id\":\"b1\"}]}")
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":96,\"ok\"") == 1, "answered once read: " + emitted_text())
+  rap_must(b_docs.get("login_sessions") == Some("[{\"id\":\"b1\"}]"), "kept in u-b's own database")
+  rap_must(h.docs.get("login_sessions").is_none(), "nothing written to the mounted u-a's")
+  rap_must(emitted("\"id\":97,\"value\":[{\"id\":\"b1\"}]") == 1, "the page told without it: " + emitted_text())
+  rap_must(sess.core.db_account_sub == Some("u-a"), "u-a stays mounted")
+  // a read again that never answers: the call answered after REREAD_WAIT_MS all the same
+  send(h, sess, "{\"id\":98,\"call\":\"loginSession.revoke\",\"params\":{\"account\":\"u-b\",\"id\":\"b1\"}}")
+  rgn_settle(h, sess)
+  rls_answer_as(h, rls_sessions_url() + "/b1", "acc-ref-b", 200, "{}")
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":98,\"ok\"") == 0, "waits: " + emitted_text())
+  h.rt.advance(REREAD_WAIT_MS - 1)
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":98,\"ok\"") == 0, "not before its wait: " + emitted_text())
+  h.rt.advance(1)
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":98,\"ok\"") == 1, "answered as its wait ends: " + emitted_text())
+}
+
+test "runtime: 8A another account's read goes on across a switch of the account mounted and lands in its own database" {
+  let h = Harness::new()
+  let b_docs = rls_b_docs(h)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  // u-a torn down and mounted again while u-b's read is out: it stands by u-b's own sign-in
+  let _ = bump_runtime_session_gen(sess)
+  rls_answer_as(h, rls_sessions_url(), "acc-ref-b", 200, "{\"sessions\":[{\"id\":\"b1\"}]}")
+  rgn_settle(h, sess)
+  rap_must(b_docs.get("login_sessions") == Some("[{\"id\":\"b1\"}]"), "kept: " + emitted_text())
+  rap_must(emitted("\"id\":97,\"value\":[{\"id\":\"b1\"}]") == 1 && emitted("\"id\":97,\"error\"") == 0, "shown, no refusal: " + emitted_text())
+}
+
+test "runtime: 8A another account's database a newer core wrote is held read-only: read, never written or migrated, no error; the mounted one written as ever" {
+  let h = Harness::new()
+  h.versions.set("account-u-b", 9999)
+  let b_docs = rls_b_docs(h)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  h.ran.clear()
+  pool_open_signed_in(sess)
+  match sess.pool.slot("u-b") {
+    Some(slot) => rap_must(slot.read_only, "held read-only")
+    None => panic("u-b's database not held")
+  }
+  rap_must(!(match sess.pool.slot("u-a") { Some(slot) => slot.read_only; None => true }), "u-a's writable")
+  for st in h.ran {
+    rap_must(!st.starts_with("INSERT") && !st.starts_with("UPDATE") && !st.starts_with("DELETE") && !st.starts_with("ALTER") && !st.starts_with("CREATE") && !st.starts_with("DROP") && !st.starts_with("PRAGMA user_version ="), "nothing migrated or made in it: " + st)
+  }
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  send(h, sess, "{\"id\":95,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
+  rgn_settle(h, sess)
+  rls_answer_as(h, rls_sessions_url(), "acc-ref-b", 200, "{\"sessions\":[{\"id\":\"b1\"}]}")
+  rls_answer_as(h, rls_sessions_url(), "acc-ref-a", 200, "{\"sessions\":[{\"id\":\"a1\"}]}")
+  rgn_settle(h, sess)
+  rap_must(b_docs.get("login_sessions").is_none() && b_docs.keys().length() == 1, "nothing written to u-b's")
+  rap_must(emitted("\"id\":97,\"error\"") == 0, "no storage error for a database left as it is: " + emitted_text())
+  rap_must(h.docs.get("login_sessions") == Some("[{\"id\":\"a1\"}]") && emitted("\"id\":95,\"value\":[{\"id\":\"a1\"}]") == 1, "u-a's kept and shown: " + emitted_text())
+}
+
+test "runtime: 8A an account not signed in here is refused signed_out, and no database of it is opened" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":99,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-zz\"}}")
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":99,\"error\":{\"code\":\"signed_out\"") == 1, "signed out: " + emitted_text())
+  rap_must(h.opened_count("account-u-zz") == 0 && sess.pool.slot("u-zz").is_none(), "nothing opened")
+  rap_must(h.fetches_of(rls_sessions_url()) == 0, "nothing asked")
+}
+
+test "runtime: 8A a database staged for a sign-in stays open while the accounts move under it, and is let go of with the staging where its account never came" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let staged = match pool_stage(sess, "u-c") {
+    Ok(slot) => slot
+    Err(e) => panic("not staged: " + e)
+  }
+  // (another account's tokens rotated while the sign-in is on its way: the list read again, u-c not in it yet)
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a2")], sids)
+  rap_must(sess.pool.slot("u-c").is_some() && !staged.db.is_closed() && h.closed_count("account-u-c") == 0, "held for the staging")
+  // a second staging of it takes the same handle
+  match pool_stage(sess, "u-c") {
+    Ok(again) => rap_must(again.db.id == staged.db.id && h.opened_count("account-u-c") == 1, "one handle")
+    Err(e) => panic(e)
+  }
+  pool_unstage(sess, "u-c")
+  rap_must(h.closed_count("account-u-c") == 0, "still held by the other staging")
+  pool_unstage(sess, "u-c")
+  rap_must(sess.pool.slot("u-c").is_none() && h.closed_count("account-u-c") == 1, "given up, its account never signed in: closed once")
+  rap_must(h.closed_count("account-u-a") == 0 && sess.core.db_account_sub == Some("u-a"), "the mounted one untouched")
+}

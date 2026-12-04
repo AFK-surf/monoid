@@ -1,0 +1,195 @@
+// The databases of the accounts signed in here, each opened once and held for as long as its account is signed in
+// (`client/core-ts/src/data.ts` `Data`: `#dbs`, `openAccount`, `accounts`, `db(sub)`; `account.ts` `readOnly`).
+//
+// One handle a file: the account mounted reads and writes through the same handle the pool holds, and a switch, a
+// second sign-in or another account's read takes the one held rather than opening its file again. The pool owns
+// every handle it holds and the signed-out `:memory:` database too (`mem`): `sess.db` and `sess.core.db` only borrow
+// one of them, and only the pool closes them, once each (`pool_reconcile` as an account is no longer signed in here,
+// `pool_close_all` as the session stops). A database a newer core wrote is held read-only (`read_only`): nothing is
+// migrated or written in it.
+
+import "shell"
+import "sql"
+import "store"
+
+/// One account's database as the pool holds it.
+struct AccountDbSlot {
+  sub : String
+  db : sql::Sql
+  /// Written by a newer core (`user_version` past this core's schema, `account.ts` `readOnly`): never written here.
+  read_only : Bool
+  /// How many stagings (a sign-in or a switch on its way to mounting it) hold it open whether or not its account is
+  /// signed in yet: `pool_reconcile` lets it be till they end.
+  mut staged : Int
+}
+
+/// The session's databases: one slot an account signed in here, and the signed-out `:memory:` one.
+struct AccountDbPool {
+  slots : Map[String, AccountDbSlot]
+  mut mem : Option[sql::Sql]
+  /// How many account databases this pool opened and closed (what the tests count a double open or close by).
+  mut opened : Int
+  mut closed : Int
+}
+
+fn AccountDbPool::new() -> AccountDbPool {
+  AccountDbPool::{ slots: Map::new(), mem: None, opened: 0, closed: 0 }
+}
+
+/// Whether `db` was written by a newer core than this one (`open_account_db`'s forward-version guard). One whose
+/// version cannot be read is not taken as newer: what writes to it says the read's failure itself (`version_of`).
+fn db_read_only(db : sql::Sql) -> Bool {
+  match store::version_of(db) {
+    sql::SqlResult::Ok(v) => v > store::schema_version()
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// A database opened elsewhere taken into the pool: the mounted account's (`sub`), or the signed-out one (none).
+fn AccountDbPool::adopt(self : AccountDbPool, sub : Option[String], db : sql::Sql) -> Unit {
+  match sub {
+    Some(s) => if s.length() > 0 {
+      self.slots.set(s, AccountDbSlot::{ sub: s, db: db, read_only: db_read_only(db), staged: 0 })
+      return
+    }
+    None => ()
+  }
+  self.mem = Some(db)
+}
+
+/// `sub`'s database as held, none where it is not open.
+fn AccountDbPool::slot(self : AccountDbPool, sub : String) -> Option[AccountDbSlot] {
+  if sub.length() == 0 {
+    return None
+  }
+  self.slots.get(sub)
+}
+
+/// `sub`'s database: the one held, else opened (and migrated where it is not a newer core's) and held from now.
+fn AccountDbPool::open(self : AccountDbPool, sh : shell::Shell, sub : String) -> Result[AccountDbSlot, String] {
+  if sub.length() == 0 {
+    return Err("account_sub_mismatch: empty subject")
+  }
+  match self.slots.get(sub) {
+    Some(slot) => return Ok(slot)
+    None => ()
+  }
+  match open_account_db_slot(sh, encode_account_db_name(sub)) {
+    Err(e) => Err(e)
+    Ok((db, read_only)) => {
+      let slot = AccountDbSlot::{ sub: sub, db: db, read_only: read_only, staged: 0 }
+      self.slots.set(sub, slot)
+      self.opened += 1
+      Ok(slot)
+    }
+  }
+}
+
+/// `sub`'s database closed and no longer held.
+fn AccountDbPool::close(self : AccountDbPool, sub : String) -> Unit {
+  match self.slots.get(sub) {
+    Some(slot) => {
+      self.slots.remove(sub)
+      slot.db.close()
+      self.closed += 1
+    }
+    None => ()
+  }
+}
+
+/// The signed-out database from now, just opened: the one held before closed.
+fn AccountDbPool::set_mem(self : AccountDbPool, db : sql::Sql) -> Unit {
+  self.drop_mem()
+  self.mem = Some(db)
+}
+
+/// The signed-out database closed (an account is mounted in its place).
+fn AccountDbPool::drop_mem(self : AccountDbPool) -> Unit {
+  match self.mem {
+    Some(old) => old.close()
+    None => ()
+  }
+  self.mem = None
+}
+
+/// The subs whose databases are held, in no particular order.
+fn AccountDbPool::subs(self : AccountDbPool) -> Array[String] {
+  self.slots.keys()
+}
+
+/// Every database held closed, each once: the session stops.
+fn AccountDbPool::close_all(self : AccountDbPool) -> Unit {
+  let ks = self.slots.keys()
+  for i in 0..<ks.length() {
+    self.close(ks[i])
+  }
+  self.drop_mem()
+}
+
+/// Whether `sub` is signed in here now.
+fn pool_signed_in(sess : RuntimeSession, sub : String) -> Bool {
+  for a in sess.accounts {
+    if a.sub == sub {
+      return true
+    }
+  }
+  false
+}
+
+/// The databases of accounts no longer signed in here let go of (`data.ts` `accounts`' removed): closed, with what
+/// this run read of their sign-ins; never the one mounted (it goes as the session leaves it) nor one a staging holds.
+fn pool_reconcile(sess : RuntimeSession) -> Unit {
+  let mounted = match sess.core.db_account_sub {
+    Some(m) => m
+    None => ""
+  }
+  let ks = sess.pool.subs()
+  for i in 0..<ks.length() {
+    let sub = ks[i]
+    if sub == mounted || pool_signed_in(sess, sub) {
+      continue
+    }
+    match sess.pool.slot(sub) {
+      Some(slot) => if slot.staged > 0 {
+        continue
+      }
+      None => continue
+    }
+    sess.pool.close(sub)
+    login_sessions_forget(sess, sub)
+  }
+}
+
+/// `sub`'s database for a staging (a sign-in or a switch about to mount it): the one held, else opened, held open
+/// till `pool_unstage` whether or not its account is signed in meanwhile.
+fn pool_stage(sess : RuntimeSession, sub : String) -> Result[AccountDbSlot, String] {
+  match sess.pool.open(sess.sh, sub) {
+    Err(e) => Err(e)
+    Ok(slot) => {
+      slot.staged += 1
+      Ok(slot)
+    }
+  }
+}
+
+/// A staging of `sub`'s database ended (mounted, or given up): let go of where its account is not signed in.
+fn pool_unstage(sess : RuntimeSession, sub : String) -> Unit {
+  match sess.pool.slot(sub) {
+    Some(slot) => if slot.staged > 0 {
+      slot.staged -= 1
+    }
+    None => ()
+  }
+  pool_reconcile(sess)
+}
+
+/// The databases of every account signed in here not held yet, opened (`data.ts` `open`'s `openAccounts`): one that
+/// cannot be opened is left for its next read to open.
+fn pool_open_signed_in(sess : RuntimeSession) -> Unit {
+  for a in sess.accounts {
+    match sess.pool.open(sess.sh, a.sub) {
+      Ok(_) => ()
+      Err(e) => log_runtime_warn("account database not opened (" + a.sub + "): " + e)
+    }
+  }
+}

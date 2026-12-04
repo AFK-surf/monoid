@@ -136,8 +136,24 @@ fn rls_with_b(h : Harness, sess : RuntimeSession) -> Unit {
   sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b")], sids)
 }
 
-test "runtime: 4H-27 another account signed in here waits, nothing asked of it; signed out, its page says so at once, once, as the mounted one's does" {
+/// `u-b`'s own database (`account-u-b`), its `/v1/me` kept in it as when it was last mounted.
+fn rls_b_docs(h : Harness) -> Map[String, String] {
+  let docs : Map[String, String] = Map::new()
+  docs.set("me", "{\"user\":{\"sub\":\"u-b\"}}")
+  h.own_docs.set("account-u-b", docs)
+  docs
+}
+
+fn rls_answer_as(h : Harness, url : String, bearer : String, status : Int, body : String) -> Unit {
+  match rls_take_as(h, url, bearer) {
+    Some(c) => h.reply(c, status, body)
+    None => panic("no " + url + " as " + bearer + " held")
+  }
+}
+
+test "runtime: 8A another account signed in here is read and kept in its own database; signed out, its database closed and deleted and its page told at once, once, as the mounted one's is" {
   let h = Harness::new()
+  let b_docs = rls_b_docs(h)
   let (sess, _, _) = rgn_session(h)
   rls_with_b(h, sess)
   h.docs.set("login_sessions", "[{\"id\":\"a1\"}]")
@@ -145,14 +161,25 @@ test "runtime: 4H-27 another account signed in here waits, nothing asked of it; 
   send(h, sess, "{\"id\":95,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
   send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
   rgn_settle(h, sess)
-  rls_must(emitted("\"id\":97,\"waiting\":true") == 1, "u-b signed in but not mounted waits: " + emitted_text())
-  rls_must(rls_take_as(h, rls_sessions_url(), "acc-ref-b").is_none(), "nothing asked of u-b")
-  rls_must(rls_take_as(h, rls_sessions_url(), "acc-ref-a").is_some(), "the mounted u-a's read")
+  rls_must(emitted("\"id\":97,\"waiting\":true") == 1, "u-b waits for its read: " + emitted_text())
+  rls_answer_as(h, rls_sessions_url(), "acc-ref-b", 200, "{\"sessions\":[{\"id\":\"b1\"}]}")
+  rgn_settle(h, sess)
+  rls_must(b_docs.get("login_sessions") == Some("[{\"id\":\"b1\"}]"), "kept in u-b's own database")
+  rls_must(h.docs.get("login_sessions") == Some("[{\"id\":\"a1\"}]"), "u-a's database untouched")
+  rls_must(emitted("\"id\":97,\"value\":[{\"id\":\"b1\"}]") == 1, "u-b's page told: " + emitted_text())
+  rls_must(rls_take_as(h, rls_sessions_url(), "acc-ref-a").is_some(), "the mounted u-a's read its own")
+  rls_must(sess.core.db_account_sub == Some("u-a"), "u-a stays mounted")
   // u-b signs out while u-a stays mounted
   send(h, sess, "{\"id\":91,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
   h.reply(so_logout(h), 204, "")
   rgn_settle(h, sess)
   rls_must(emitted("\"id\":97,\"error\":{\"code\":\"signed_out\"") == 1, "u-b's page told it is signed out: " + emitted_text())
+  rls_must(sess.pool.slot("u-b").is_none() && h.closes.contains("account-u-b") && h.deleted.contains("account-u-b"), "u-b's database closed, then deleted")
+  rls_must(h.closed_count("account-u-b") == 1 && h.db_log_at("close:account-u-b") < h.db_log_at("delete:account-u-b"), "closed once, before it is deleted: " + h.db_log.join(" "))
+  for k in sess.login_sessions.keys() {
+    rls_must(!k.starts_with("u-b\u{0}"), "what was read of u-b let go of")
+  }
+  rls_must(!h.closes.contains("account-u-a") && sess.core.db_account_sub == Some("u-a") && !sess.core.membership.is_unauthenticated(), "u-a untouched")
   emit_topic_refresh(sess, "loginSessions")
   rls_must(emitted("\"id\":97,\"error\"") == 1, "once")
   rls_must(emitted("\"id\":95,\"error\"") == 0, "u-a's page untouched")
@@ -162,6 +189,7 @@ test "runtime: 4H-27 another account signed in here waits, nothing asked of it; 
   h.reply(so_logout(h), 204, "")
   rgn_settle(h, sess)
   rls_must(emitted("\"id\":95,\"error\":{\"code\":\"signed_out\"") == 1, "u-a's page told it is signed out, once: " + emitted_text())
+  rls_must(h.closes.contains("account-u-a") && sess.pool.slot("u-a").is_none(), "u-a's database closed once it is no longer mounted")
 }
 
 test "runtime: 4H-27 the sign-ins read again as still.fail cloud's events socket opens and as cloud.sync reads the account, never the console's" {
@@ -275,21 +303,19 @@ test "runtime: 4H-27 a /v1/me held back read once it says no console, and cloud.
   rls_must(emitted("\"id\":80,\"ok\"") == 1, "answered once read: " + emitted_text())
 }
 
-test "runtime: 4H-27 another account its refresh refused (401) tells its loginSessions page it is signed out at once" {
+test "runtime: 8A another account its sign-in revoked (401, its refresh refused) is let go of: its page told signed out, its database closed, its tokens gone, the mounted one untouched" {
   let h = Harness::new()
+  let b_docs = rls_b_docs(h)
   let (sess, _, _) = rgn_session(h)
   rls_with_b(h, sess)
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
   rgn_settle(h, sess)
   rls_must(emitted("\"id\":97,\"waiting\":true") == 1, "waits: " + emitted_text())
-  // revoked as u-b (answered at once, as nothing of u-b is read here), its token refused
+  // revoked as u-b, its token refused and its refresh too
   send(h, sess, "{\"id\":96,\"call\":\"loginSession.revoke\",\"params\":{\"account\":\"u-b\",\"id\":\"b2\"}}")
   rgn_settle(h, sess)
-  match rls_take_as(h, rls_sessions_url() + "/b2", "acc-ref-b") {
-    Some(c) => h.reply(c, 401, "{\"error\":\"unauthorized\"}")
-    None => panic("no revoke as u-b")
-  }
+  rls_answer_as(h, rls_sessions_url() + "/b2", "acc-ref-b", 401, "{\"error\":\"unauthorized\"}")
   rgn_settle(h, sess)
   match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
     Some(c) => h.reply(c, 401, "{\"error\":\"invalid_session\"}")
@@ -297,7 +323,17 @@ test "runtime: 4H-27 another account its refresh refused (401) tells its loginSe
   }
   rgn_settle(h, sess)
   rls_must(emitted("\"id\":97,\"error\":{\"code\":\"signed_out\"") == 1, "told it is signed out: " + emitted_text())
-  rls_must(rls_take_as(h, rls_sessions_url(), "acc-ref-b").is_none(), "nothing read as u-b")
+  rls_must(emitted("\"id\":96,\"error\"") == 1, "the revoke answered with its refusal: " + emitted_text())
+  // its first read lands after: kept nowhere
+  rls_answer_as(h, rls_sessions_url(), "acc-ref-b", 200, "{\"sessions\":[{\"id\":\"b1\"}]}")
+  rgn_settle(h, sess)
+  rls_must(b_docs.get("login_sessions").is_none(), "a read of a sign-in gone kept nowhere")
+  rls_must(sess.pool.slot("u-b").is_none() && h.closes.contains("account-u-b"), "its database closed")
+  rls_must(!so_disk_text().contains("u-b") && sess.core.auth_store.accounts.length() == 1 && emitted("ref-b") == 0, "its tokens gone, on disk and in memory, none said: " + so_disk_text())
+  for k in sess.login_sessions.keys() {
+    rls_must(!k.starts_with("u-b\u{0}"), "what was read of u-b let go of")
+  }
+  rls_must(sess.core.db_account_sub == Some("u-a") && !sess.core.membership.is_unauthenticated() && !h.closes.contains("account-u-a"), "u-a mounted as it was")
 }
 
 test "runtime: 4H-27 a mounted database a newer core wrote is read and never written: nothing kept, no storage error" {

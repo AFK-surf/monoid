@@ -119,7 +119,7 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
       Ok(Some(st)) => st
     }
     if expired() {
-      staged.new_db.close()
+      pool_unstage(sess, staged.sub)
       done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
       return
     }
@@ -131,7 +131,7 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
       target.session,
       fn(ures : Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]) -> Unit {
         if expired() {
-          staged.new_db.close()
+          pool_unstage(sess, staged.sub)
           done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
           return
         }

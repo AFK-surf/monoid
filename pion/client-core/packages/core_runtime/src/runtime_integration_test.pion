@@ -88,6 +88,73 @@ struct Harness {
   extra_sql : Array[(String, Array[base_codec::Json]) -> Option[Array[base_codec::Json]]]
   // (statements that fail, by their start)
   fail_sql : Array[String]
+  // (each database opened by its handle, the next handle, and what was opened, closed and deleted, by name)
+  db_names : Map[Int, String]
+  mut next_db : Int
+  opens : Array[String]
+  closes : Array[String]
+  deleted : Array[String]
+  // (each open, close and delete in order, as `open:<name>`, `close:<name>`, `delete:<name>`)
+  db_log : Array[String]
+  // (databases whose `account_doc` is their own, by name: every other's is `docs`; and versions a database says)
+  own_docs : Map[String, Map[String, String]]
+  versions : Map[String, Int]
+}
+
+/// The `account_doc` rows of the database a statement goes to.
+fn Harness::docs_of(self : Harness, args : base_codec::Json) -> Map[String, String] {
+  let name = match base_codec::json_get(args, "id") {
+    Some(base_codec::Json::Num(n, _)) => match self.db_names.get(n.to_int()) {
+      Some(nm) => nm
+      None => ""
+    }
+    _ => ""
+  }
+  match self.own_docs.get(name) {
+    Some(d) => d
+    None => self.docs
+  }
+}
+
+/// Where `entry` first stands in `db_log`, -1 where it does not.
+fn Harness::db_log_at(self : Harness, entry : String) -> Int {
+  for i in 0..<self.db_log.length() {
+    if self.db_log[i] == entry {
+      return i
+    }
+  }
+  -1
+}
+
+/// How many times `name` was opened, closed.
+fn Harness::opened_count(self : Harness, name : String) -> Int {
+  let mut n = 0
+  for x in self.opens {
+    if x == name {
+      n += 1
+    }
+  }
+  n
+}
+
+fn Harness::closed_count(self : Harness, name : String) -> Int {
+  let mut n = 0
+  for x in self.closes {
+    if x == name {
+      n += 1
+    }
+  }
+  n
+}
+
+fn Harness::db_name_of(self : Harness, args : base_codec::Json) -> String {
+  match base_codec::json_get(args, "id") {
+    Some(base_codec::Json::Num(n, _)) => match self.db_names.get(n.to_int()) {
+      Some(nm) => nm
+      None => ""
+    }
+    _ => ""
+  }
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -106,15 +173,35 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     }
   }
   if op == "sql.open" {
+    let name = match base_codec::json_get(args, "name") {
+      Some(base_codec::Json::Str(n)) => n
+      _ => ""
+    }
+    if self.fail_open.contains(name) {
+      return shell::AskResult::Err(shell::ShellError::{ message: "cannot open " + name })
+    }
+    let id = self.next_db
+    self.next_db += 1
+    self.db_names.set(id, name)
+    self.opens.push(name)
+    self.db_log.push("open:" + name)
+    return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
+  }
+  if op == "sql.close" {
+    self.closes.push(self.db_name_of(args))
+    self.db_log.push("close:" + self.db_name_of(args))
+    return shell::AskResult::Ok(base_codec::json_null())
+  }
+  if op == "sql.delete" {
     match base_codec::json_get(args, "name") {
-      Some(base_codec::Json::Str(n)) => if self.fail_open.contains(n) {
-        return shell::AskResult::Err(shell::ShellError::{ message: "cannot open " + n })
+      Some(base_codec::Json::Str(n)) => {
+        self.deleted.push(n)
+        self.db_log.push("delete:" + n)
       }
       _ => ()
     }
-    return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
-  }
-  if op == "sql.close" {
+    // (counted as the one SQL ask that carries no statement, `so_deletes`)
+    self.ran.push("")
     return shell::AskResult::Ok(base_codec::json_null())
   }
   let stmt = match base_codec::json_get(args, "sql") {
@@ -135,6 +222,13 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     _ => []
   }
   let rows : Array[base_codec::Json] = []
+  if stmt == "PRAGMA user_version" {
+    match self.versions.get(self.db_name_of(args)) {
+      Some(v) => return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(v)])]))
+      None => ()
+    }
+  }
+  let docs = self.docs_of(args)
   for f in self.extra_sql {
     match f(stmt, p) {
       Some(rs) => return if op == "sql.run" { shell::AskResult::Ok(base_codec::json_int(rs.length())) } else { shell::AskResult::Ok(base_codec::json_arr(rs)) }
@@ -142,14 +236,14 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     }
   }
   if stmt == "SELECT json FROM account_doc WHERE name = ?" {
-    match self.docs.get(param_text(p, 0)) {
+    match docs.get(param_text(p, 0)) {
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
       None => ()
     }
   } else if stmt.starts_with("INSERT OR REPLACE INTO account_doc") {
-    self.docs.set(param_text(p, 0), param_text(p, 1))
+    docs.set(param_text(p, 0), param_text(p, 1))
   } else if stmt.starts_with("DELETE FROM account_doc WHERE name = ?") {
-    self.docs.remove(param_text(p, 0))
+    docs.remove(param_text(p, 0))
   } else if stmt.starts_with("INSERT OR REPLACE INTO workspace (") {
     self.workspaces.set(param_text(p, 0), param_text(p, 1))
   } else if stmt == "SELECT id, json, confirmed FROM workspace WHERE id = ?" {
@@ -242,7 +336,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], own_docs: Map::new(), versions: Map::new() }
   holder.push(h)
   h
 }

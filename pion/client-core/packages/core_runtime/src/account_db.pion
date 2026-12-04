@@ -260,9 +260,21 @@ fn write_storage_json_k(
 
 /// Open and run all required schema migrations / covering indexes on an account DB (`:memory:` or `account-<sub>`).
 fn open_and_migrate_account_db(sh : shell::Shell, db_name : String) -> Result[sql::Sql, String] {
+  match open_account_db_slot(sh, db_name) {
+    Ok((db, _)) => Ok(db)
+    Err(e) => Err(e)
+  }
+}
+
+/// `open_and_migrate_account_db` with whether a newer core wrote it (`open_account_db`'s `read_only`): such a one is
+/// opened as it is, nothing migrated, made or indexed in it.
+fn open_account_db_slot(sh : shell::Shell, db_name : String) -> Result[(sql::Sql, Bool), String] {
   let acct = match store::open_account_db(sh, db_name, slack_read=Some(sync::slack_read_item)) {
     sql::SqlResult::Ok(a) => a
     sql::SqlResult::Err(e) => return Err("open_account_db failed: " + e.to_string())
+  }
+  if acct.read_only {
+    return Ok((acct.db, true))
   }
   match store::ensure_md_kept(acct.db) {
     sql::SqlResult::Ok(_) => ()
@@ -330,25 +342,29 @@ fn open_and_migrate_account_db(sh : shell::Shell, db_name : String) -> Result[sq
     }
     sql::SqlResult::Err(_) => ()
   }
-  Ok(acct.db)
+  Ok((acct.db, false))
 }
 
 struct StagedAccountDb {
+  /// Whose database it is: held by the session's pool (`account_pool.pion`) for this staging.
+  sub : String
   new_db : sql::Sql
   host_purges_read : sync::HostStorageRead
   host_purges_shared : Bool
   person_lock_opt : Option[base_codec::Json]
 }
 
-fn close_staged_db(staged_opt : Option[StagedAccountDb]) -> Unit {
+/// A staging given up: its database let go of by the pool where its account is not signed in here (one signed in
+/// stays held, never closed under another reader of it).
+fn release_staged_db(sess : RuntimeSession, staged_opt : Option[StagedAccountDb]) -> Unit {
   match staged_opt {
-    Some(st) => st.new_db.close()
+    Some(st) => pool_unstage(sess, st.sub)
     None => ()
   }
 }
 
-/// Stage `account-<sanitized_sub>.db` (open + migrate) and load host `pending_purges` + `person_lock`
-/// asynchronously BEFORE writing `<dir>/accounts` during verified login!
+/// Stage `account-<sanitized_sub>.db` (the pool's handle, else opened and migrated into it: one handle a file) and
+/// load host `pending_purges` + `person_lock` asynchronously BEFORE writing `<dir>/accounts` during verified login!
 fn runtime_stage_account_db_k(
   sess : RuntimeSession,
   subject : String,
@@ -369,9 +385,8 @@ fn runtime_stage_account_db_k(
     }
     None => ()
   }
-  let db_name = encode_account_db_name(subject)
-  let new_db = match open_and_migrate_account_db(sess.sh, db_name) {
-    Ok(d) => d
+  let new_db = match pool_stage(sess, subject) {
+    Ok(slot) => slot.db
     Err(e) => {
       k(Err(e))
       return
@@ -385,6 +400,7 @@ fn runtime_stage_account_db_k(
         _ => None
       }
       k(Ok(Some(StagedAccountDb::{
+        sub: subject,
         new_db: new_db,
         host_purges_read: host_purges_read,
         host_purges_shared: is_shared,
@@ -441,13 +457,15 @@ fn runtime_switch_to_unauth_memory_db(
   sess.active_account_gen += 1L
   clear_runtime_ephemeral_caches(sess)
 
-  let old_db = sess.db
+  // (the account database mounted stays the pool's, open while its account is signed in: only the `:memory:` one
+  // before it is closed, `set_mem`; one no longer signed in let go of by `pool_reconcile`)
   match open_and_migrate_account_db(sess.sh, ":memory:") {
     Ok(new_mem_db) => {
       let _ = store::put_account_doc(new_mem_db, "conn_seq", sess.device_conn_seq.to_string())
       sess.core.switch_to_unauthenticated_db(new_mem_db)
       sess.db = new_mem_db
-      old_db.close()
+      sess.pool.set_mem(new_mem_db)
+      pool_reconcile(sess)
     }
     Err(_) => {
       // Fail-closed even if `:memory:` open unexpectedly fails: keep session invalidated + unauthenticated!
@@ -505,7 +523,6 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     _ => ()
   }
   clear_runtime_ephemeral_caches(sess)
-  let old_db = sess.db
   match sess.core.switch_account_db(
     new_db,
     sub,
@@ -514,13 +531,15 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     emit_auth_boundary=false,
   ) {
     Err(e) => {
-      new_db.close()
+      pool_unstage(sess, sub)
       return Err(e)
     }
     Ok(_) => ()
   }
   sess.db = new_db
-  old_db.close()
+  // (mounted: the staging's hold let go, the pool keeping it as the account's; the `:memory:` one before it closed)
+  pool_unstage(sess, sub)
+  sess.pool.drop_mem()
   match st.person_lock_opt {
     Some(pjson) => { let _ = sess.core.load_person_lock_json(pjson, sub) }
     // (nothing read from the disk, or a read that failed: what this run pinned of them and has not written yet is
