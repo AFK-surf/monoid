@@ -88,6 +88,7 @@ fn assert_smooth_monotonic(
 ///|
 test "panel_centred_node live header: smooth height, step-x glide, unclipped close key, and 428pt title wrapping parity" {
   let step_ms = @ui.move_most_ms / 24.0
+  let close_lbl = t("common.close")
   for transitions_only in [false, true] {
     let title = @signals.signal("")
     let step = @signals.signal("")
@@ -122,7 +123,7 @@ test "panel_centred_node live header: smooth height, step-x glide, unclipped clo
       t.run_for(step_ms)
       s1.push(dialog_h())
       let d = t.get(Dialog).rect
-      let closes = t.all(Button, label="关闭")
+      let closes = t.all(Button, label=close_lbl)
       assert_eq(closes.length(), 1)
       let c = closes[0].rect
       let want_x = d.0 + d.2 - @ui.capsule_in(dialog_r, dialog_corner_key_side) - dialog_corner_key_side
@@ -131,17 +132,23 @@ test "panel_centred_node live header: smooth height, step-x glide, unclipped clo
         (c.0 - want_x).abs() < 0.5 && (c.1 - want_y).abs() < 0.5 && (c.2 - dialog_corner_key_side).abs() < 0.5 && (c.3 - dialog_corner_key_side).abs() < 0.5,
         msg="close key shifted/clipped during untitled->titled (to=\{transitions_only}): got (\{c.0}, \{c.1}, \{c.2}, \{c.3}), want (\{want_x}, \{want_y}, 36, 36)",
       )
-      // Also verify the close key box clip rect does not slice its 36x36 circle
-      let close_boxes = t.boxes().filter(fn(b) { (b.x - want_x).abs() < 1.0 && (b.y - want_y).abs() < 1.0 && (b.w - dialog_corner_key_side).abs() < 1.0 && (b.h - dialog_corner_key_side).abs() < 1.0 })
-      for b in close_boxes {
-        let (_, cy, _, ch) = b.cut
-        if ch > 0.0 {
+      // Verify every drawn instance inside the 36x36 close key is unclipped (drawn_cut uses (x0, y0, x1, y1))
+      let mut saw_drawn = false
+      for dc in t.drawn_cut() {
+        let (_, ix, iy, iw, ih, cut) = dc
+        if ix >= want_x - 1.0 && iy >= want_y - 1.0 && ix + iw <= want_x + dialog_corner_key_side + 1.0 && iy + ih <= want_y + dialog_corner_key_side + 1.0 && iw > 4.0 && ih > 4.0 {
+          saw_drawn = true
+          let (_, cy0, _, cy1) = cut
+          let vis_top = if cy0 > iy { cy0 } else { iy }
+          let vis_bot = if cy1 < iy + ih { cy1 } else { iy + ih }
+          let frac = (vis_bot - vis_top) / ih
           assert_true(
-            cy <= b.y + 0.5 && cy + ch >= b.y + b.h - 0.5,
-            msg="close key clipped by ancestor during untitled->titled (to=\{transitions_only}): box y=\{b.y}..\{b.y + b.h}, cut y=\{cy}..\{cy + ch}",
+            frac >= 0.99,
+            msg="close key drawn instance clipped during untitled->titled (to=\{transitions_only}): inst y=\{iy}..\{iy + ih}, cut y=\{cy0}..\{cy1}, visible=\{frac}",
           )
         }
       }
+      assert_true(saw_drawn, msg="expected drawn close key instance during untitled->titled (to=\{transitions_only})")
     }
     t.run_for(@ui.move_most_ms)
     s1.push(dialog_h())
