@@ -93,6 +93,8 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   "history": { topic: "history", station, key },
   "agentCard": { topic: "agentCard", station, key },
   "usage": { topic: "usage", scope: "ws", days: 7 },
+  "usage all": { topic: "usage", scope: "ws", days: 7, all: true },
+  "usage prices": { topic: "usage", scope: "ws", days: 7, prices: true },
   "usageWorkload": { topic: "usageWorkload", scope: "ws", days: 7 },
   "usageWorkload 30d": { topic: "usageWorkload", scope: "ws", days: 30 },
   "usageWorkload station": { topic: "usageWorkload", scope: "ws", days: 30, station },

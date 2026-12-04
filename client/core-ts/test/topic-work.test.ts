@@ -99,6 +99,9 @@ const OVER_READ: Record<string, number> = {
   "chatJobs summary": 48,
   agentCard: 48,
   usage: 304,
+  // (same per-station usage/profile reads as `usage`, with full lists when expanded or stationUsage-only for prices)
+  "usage all": 304,
+  "usage prices": 232,
   fleet: 320,
   workspaceMarks: 344,
   // (merged #7744 acceptAutoChats + #7730 startsOnStations on station 0's c-slack-1 crossed 176.0 KB, 2026-11-20)
@@ -161,6 +164,7 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   // (usage's stations joined as shared accounts, people and deleted chats came to be counted once across stations: what
   // it sends with stations × 3 fell from > × 2.5 to × 1.48 while its per-station reads stayed 902 KB, 2026-11-16)
   usage: { profiles: 432, stations: 904 },
+  "usage all": { profiles: 432, stations: 904 },
   fleet: { profiles: 448, stations: 952 },
   "switch 大屏 to 新对话/waited": { profiles: 152 },
   "place profiles/waited": { profiles: 80, stations: 96 },

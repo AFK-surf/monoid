@@ -303,7 +303,8 @@ fn rail_gear(src : sfbase::Source) -> Unit {
         Option::None => ()
       }
     })
-    let target_serial = if sfbase::app.nav.top() is sfbase::Page::Home && dest != "board" { None } else { Some(sfbase::app.nav.top_stay().0) }
+    let top = sfbase::app.nav.top()
+    let target_serial = if (top is sfbase::Page::Home && dest != "board") || top is sfbase::Page::Archived { None } else { Some(sfbase::app.nav.top_stay().0) }
     sfbase::bar_placed_wide("settings", dest, target_serial?=target_serial)
   } else {
     let from = if sfbase::app.nav.pages().contains(.Archived) { "archive" } else { lit }

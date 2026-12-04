@@ -75,9 +75,10 @@ fn usage_reset() -> Unit {
 /// What the page asks of the core (a topic and its params): its `usage` view of its workspace's `days`, `split` ("" the
 /// core's choice), of the one picked alone (`only`: its list and key), of the day picked (`day`). The chart's is asked
 /// with neither: it keeps the whole period and all its parts, so picks do not replace its legend or scale.
-fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String, String), day? : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String, String), day? : String, all? : Bool) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
   let only = match only { Some(__mbt_v) => __mbt_v, None => ("", "") }
   let day = match day { Some(__mbt_v) => __mbt_v, None => "" }
+  let all = match all { Some(__mbt_v) => __mbt_v, None => false }
 
   let args : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))])
   if only.0 != "" {
@@ -88,6 +89,9 @@ fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String,
   }
   if day != "" {
     args.set("day", settings::str(day))
+  }
+  if all {
+    args.set("all", mbt_compat::MbtJson::True)
   }
   ("usage", args)
 }
@@ -110,8 +114,8 @@ fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station?
 
 ///|
 /// What the page reads as it is drawn with these picks (usage_ask's): what was spent, then the chart's, and the workload's.
-fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
-  let out = [usage_ask(here, days, split, only=only, day=day), usage_ask(here, days, split)]
+fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+  let out = [usage_ask(here, days, split, only=only, day=day, all?=all), usage_ask(here, days, split)]
   if (sfbase::usage_workload_enabled.v)() {
     out.push(usage_workload_ask(here, days, day=day, station=station))
   }

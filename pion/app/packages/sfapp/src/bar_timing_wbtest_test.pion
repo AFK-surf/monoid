@@ -230,5 +230,15 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
   { let __mbt_aa_47 = sfbase::bar_timed.v is Option::None; let __mbt_aa_48 : String = "pushing another ready Chat must cancel pending bar_timed for held Chat z"; if !(__mbt_aa_47) { panic("assertion failed at bar_timing_wbtest.mbt:227: " + __mbt_aa_48) } }
   { let __mbt_aa_49 = told; let __mbt_aa_50 = ["placed archive → chats"]; let __mbt_aa_51 : String = "ready Chat x must not report built(chats) for held Chat z"; if !(__mbt_aa_49 == __mbt_aa_50) { panic("assert_eq failed at bar_timing_wbtest.mbt:228" + ": " + __mbt_aa_51) } }
   hold_chat_z.set(false)
+  // 6. Chats -> Archive (desktop rail): archive_side auto-lands the newest archived chat (changing top_stay serial
+  //    from Archived to Chat); target_serial=None must let built("archive") complete without cutting the switch.
+  told.clear()
+  mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
+  t.run_for(ui::move_most_ms)
+  told.clear()
+  mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "archive") })
+  t.run_for(ui::move_most_ms)
+  { let __mbt_aa_52 = told; let __mbt_aa_53 = ["placed chats → archive", "built archive"]; let __mbt_aa_54 : String = "switching to archive on wide must fire built(archive) even after auto-landing a chat"; if !(__mbt_aa_52 == __mbt_aa_53) { panic("assert_eq failed: " + __mbt_aa_54 + " got " + __mbt_aa_52.join(", ")) } }
+  { let __mbt_aa_55 = sfbase::bar_timed.v is Option::None; if !(__mbt_aa_55) { panic("expected bar_timed to be cleared after built(archive)") } }
   sfbase::bar_timing.v = Option::None
 }
