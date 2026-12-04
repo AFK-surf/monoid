@@ -2,11 +2,11 @@
 // source: narrow_back_moment_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "sf"
 import "sfbase"
@@ -25,7 +25,7 @@ fn narrow_at_chats(platform : Int, w : Double, h : Double, width : String, heigh
   let t = tape_chat(platform, w, h, width=width, height=height)
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17240 = sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1; let __mbt_aa_17241 : String = "at the chats"; if !(__mbt_aa_17240) { panic("assertion failed at narrow_back_moment_wbtest.mbt:12: " + __mbt_aa_17241) } }
+  { let __mbt_aa_17264 = sfbase::app.nav.top() == .Home && sfbase::app.nav.depth() == 1; let __mbt_aa_17265 : String = "at the chats"; if !(__mbt_aa_17264) { panic("assertion failed at narrow_back_moment_wbtest.mbt:12: " + __mbt_aa_17265) } }
   t
 }
 
@@ -59,7 +59,7 @@ test "laid out Small, the chats to Profile by its tab, back at once with no fram
     let now = (sfbase::app.nav.top() == .Home, sfbase::app.nav.depth())
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17242 = (profiles, told, now, sfbase::app.nav.top() == .Home, sfbase::app.nav.depth()); let __mbt_aa_17243 = (true, true, (true, 1), true, 1); let __mbt_aa_17244 : String = "platform \{platform}"; if !(__mbt_aa_17242 == __mbt_aa_17243) { panic("assert_eq failed at narrow_back_moment_wbtest.mbt:49" + ": " + __mbt_aa_17244) } }
+    { let __mbt_aa_17266 = (profiles, told, now, sfbase::app.nav.top() == .Home, sfbase::app.nav.depth()); let __mbt_aa_17267 = (true, true, (true, 1), true, 1); let __mbt_aa_17268 : String = "platform \{platform}"; if !(__mbt_aa_17266 == __mbt_aa_17267) { panic("assert_eq failed at narrow_back_moment_wbtest.mbt:49" + ": " + __mbt_aa_17268) } }
   }
 }
 
@@ -70,12 +70,12 @@ test "laid out Small, Profile to the chats by their tab, at once with no frame b
     let t = narrow_at_chats(platform, w, h, width, height)
     tap_said(t, "Profile")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17245 = sfbase::app.nav.top() == .Place("profiles") && t.takes_back(); let __mbt_aa_17246 : String = "at Profile"; if !(__mbt_aa_17245) { panic("assertion failed at narrow_back_moment_wbtest.mbt:64: " + __mbt_aa_17246) } }
+    { let __mbt_aa_17269 = sfbase::app.nav.top() == .Place("profiles") && t.takes_back(); let __mbt_aa_17270 : String = "at Profile"; if !(__mbt_aa_17269) { panic("assertion failed at narrow_back_moment_wbtest.mbt:64: " + __mbt_aa_17270) } }
     let at = t.time()
     (match tab_at(t, "对话", at) { Ok(__mbt_ok_108) => __mbt_ok_108, Err(__mbt_err_109) => panic((__mbt_err_109).to_string()) })
     let chats = sfbase::app.nav.top() == .Home
     let told = t.takes_back()
-    { let __mbt_aa_17247 = (chats, told); let __mbt_aa_17248 = (true, false); let __mbt_aa_17249 : String = "platform \{platform}"; if !(__mbt_aa_17247 == __mbt_aa_17248) { panic("assert_eq failed at narrow_back_moment_wbtest.mbt:69" + ": " + __mbt_aa_17249) } }
+    { let __mbt_aa_17271 = (chats, told); let __mbt_aa_17272 = (true, false); let __mbt_aa_17273 : String = "platform \{platform}"; if !(__mbt_aa_17271 == __mbt_aa_17272) { panic("assert_eq failed at narrow_back_moment_wbtest.mbt:69" + ": " + __mbt_aa_17273) } }
   }
 }
 
@@ -90,7 +90,7 @@ fn narrow_at_files(platform : Int, w : Double, h : Double, width : String, heigh
   }
   sfbase::app.nav.replace(.Files)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17250 = sfbase::app.nav.top() == .Files && sfbase::app.nav.depth() == 1 && t.takes_back(); let __mbt_aa_17251 : String = "at 文件"; if !(__mbt_aa_17250) { return Err(Failure("assertion failed at narrow_back_moment_wbtest.mbt:84" + ": " + __mbt_aa_17251)) } }
+  { let __mbt_aa_17274 = sfbase::app.nav.top() == .Files && sfbase::app.nav.depth() == 1 && t.takes_back(); let __mbt_aa_17275 : String = "at 文件"; if !(__mbt_aa_17274) { return Err(Failure("assertion failed at narrow_back_moment_wbtest.mbt:84" + ": " + __mbt_aa_17275)) } }
   (t, src)
 }) }
 
@@ -107,7 +107,7 @@ test "laid out Small, 文件 with a presenter over it (Pin 文件夹's): back cl
     let first = (sf::presenting(), sfbase::app.nav.top() == .Files)
     t.back_raw(2, 0.0, t.time())
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17252 = (shown, first, sfbase::app.nav.top() == .Home); let __mbt_aa_17253 = (true, (false, true), true); let __mbt_aa_17254 : String = "platform \{platform}"; if !(__mbt_aa_17252 == __mbt_aa_17253) { panic("assert_eq failed at narrow_back_moment_wbtest.mbt:101" + ": " + __mbt_aa_17254) } }
+    { let __mbt_aa_17276 = (shown, first, sfbase::app.nav.top() == .Home); let __mbt_aa_17277 = (true, (false, true), true); let __mbt_aa_17278 : String = "platform \{platform}"; if !(__mbt_aa_17276 == __mbt_aa_17277) { panic("assert_eq failed at narrow_back_moment_wbtest.mbt:101" + ": " + __mbt_aa_17278) } }
   }
 }
 
@@ -134,6 +134,6 @@ test "laid out Small, a back gesture begun at 文件: let go, to the chats; the 
     let plain = (match files_gesture(platform, w, h, width, height, .Home, fn(_t) { }) { Ok(__mbt_ok_113) => __mbt_ok_113, Err(__mbt_err_114) => panic((__mbt_err_114).to_string()) })
     let tabbed = (match files_gesture(platform, w, h, width, height, .Home, fn(t) { match tab_at(t, "对话", t.time()) { Ok(__mbt_ok_115) => __mbt_ok_115, Err(_) => panic("try! failed") } }) { Ok(__mbt_ok_116) => __mbt_ok_116, Err(__mbt_err_117) => panic((__mbt_err_117).to_string()) })
     let pushed = (match files_gesture(platform, w, h, width, height, .Archived, fn(_t) { sfbase::open_page(.Archived) }) { Ok(__mbt_ok_118) => __mbt_ok_118, Err(__mbt_err_119) => panic((__mbt_err_119).to_string()) })
-    { let __mbt_aa_17255 = (plain, tabbed, pushed); let __mbt_aa_17256 = ((true, 1), (true, 1), (true, 2)); let __mbt_aa_17257 : String = "platform \{platform}"; if !(__mbt_aa_17255 == __mbt_aa_17256) { panic("assert_eq failed at narrow_back_moment_wbtest.mbt:128" + ": " + __mbt_aa_17257) } }
+    { let __mbt_aa_17279 = (plain, tabbed, pushed); let __mbt_aa_17280 = ((true, 1), (true, 1), (true, 2)); let __mbt_aa_17281 : String = "platform \{platform}"; if !(__mbt_aa_17279 == __mbt_aa_17280) { panic("assert_eq failed at narrow_back_moment_wbtest.mbt:128" + ": " + __mbt_aa_17281) } }
   }
 }

@@ -2,11 +2,11 @@
 // source: open_whole_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "halt"
 import "mbt_compat"
@@ -63,15 +63,15 @@ fn open_whole_tester(wide : Bool, late : Option[Double], gates~ : Bool, waits? :
   let answered = signals::signal(false)
   let src : sfbase::Source = match late {
     Some(ms) =>
-    { let __mbt_su_b_18922 : sfbase::Source = sffixture::round_trip_again(base, 0.0, late=fn(name, _) { if name == probe_topic { ms } else { 0.0 } }); sfbase::Source::{ topic_read: __mbt_su_b_18922.topic_read, topic_key: __mbt_su_b_18922.topic_key, topic_keyed: __mbt_su_b_18922.topic_keyed, topic_scope: __mbt_su_b_18922.topic_scope, topic_alive: __mbt_su_b_18922.topic_alive, topic_lease_own: __mbt_su_b_18922.topic_lease_own, waits: __mbt_su_b_18922.waits, generation: __mbt_su_b_18922.generation, call: __mbt_su_b_18922.call, call_bytes: __mbt_su_b_18922.call_bytes, read_bytes: __mbt_su_b_18922.read_bytes, read_going: __mbt_su_b_18922.read_going, stream: __mbt_su_b_18922.stream, cancel: __mbt_su_b_18922.cancel, sign_in: __mbt_su_b_18922.sign_in, signing_in: __mbt_su_b_18922.signing_in, sign_in_step: __mbt_su_b_18922.sign_in_step, picture: __mbt_su_b_18922.picture, picture_waits: __mbt_su_b_18922.picture_waits, fatal: __mbt_su_b_18922.fatal, file: __mbt_su_b_18922.file, poster: __mbt_su_b_18922.poster, draft_picture: __mbt_su_b_18922.draft_picture, images: __mbt_su_b_18922.images, now: __mbt_su_b_18922.now, leave: __mbt_su_b_18922.leave, release: __mbt_su_b_18922.release, refresh: __mbt_su_b_18922.refresh, read_only: __mbt_su_b_18922.read_only, reads_ahead: __mbt_su_b_18922.reads_ahead, asks_devices: __mbt_su_b_18922.asks_devices, asks_outline: __mbt_su_b_18922.asks_outline, switches_ahead: __mbt_su_b_18922.switches_ahead, asks_station_updates: __mbt_su_b_18922.asks_station_updates, asks_station_move: __mbt_su_b_18922.asks_station_move, asks_station_workspaces: __mbt_su_b_18922.asks_station_workspaces, asks_terminals: __mbt_su_b_18922.asks_terminals, asks_agent_rates: __mbt_su_b_18922.asks_agent_rates, swr_views: __mbt_su_b_18922.swr_views, gates_opens: fn() { gates } } }
+    { let __mbt_su_b_18946 : sfbase::Source = sffixture::round_trip_again(base, 0.0, late=fn(name, _) { if name == probe_topic { ms } else { 0.0 } }); sfbase::Source::{ topic_read: __mbt_su_b_18946.topic_read, topic_key: __mbt_su_b_18946.topic_key, topic_keyed: __mbt_su_b_18946.topic_keyed, topic_scope: __mbt_su_b_18946.topic_scope, topic_alive: __mbt_su_b_18946.topic_alive, topic_lease_own: __mbt_su_b_18946.topic_lease_own, waits: __mbt_su_b_18946.waits, generation: __mbt_su_b_18946.generation, call: __mbt_su_b_18946.call, call_bytes: __mbt_su_b_18946.call_bytes, read_bytes: __mbt_su_b_18946.read_bytes, read_going: __mbt_su_b_18946.read_going, stream: __mbt_su_b_18946.stream, cancel: __mbt_su_b_18946.cancel, sign_in: __mbt_su_b_18946.sign_in, signing_in: __mbt_su_b_18946.signing_in, sign_in_step: __mbt_su_b_18946.sign_in_step, picture: __mbt_su_b_18946.picture, picture_waits: __mbt_su_b_18946.picture_waits, fatal: __mbt_su_b_18946.fatal, file: __mbt_su_b_18946.file, poster: __mbt_su_b_18946.poster, draft_picture: __mbt_su_b_18946.draft_picture, images: __mbt_su_b_18946.images, now: __mbt_su_b_18946.now, leave: __mbt_su_b_18946.leave, release: __mbt_su_b_18946.release, refresh: __mbt_su_b_18946.refresh, read_only: __mbt_su_b_18946.read_only, reads_ahead: __mbt_su_b_18946.reads_ahead, asks_devices: __mbt_su_b_18946.asks_devices, asks_outline: __mbt_su_b_18946.asks_outline, switches_ahead: __mbt_su_b_18946.switches_ahead, asks_station_updates: __mbt_su_b_18946.asks_station_updates, asks_station_move: __mbt_su_b_18946.asks_station_move, asks_station_workspaces: __mbt_su_b_18946.asks_station_workspaces, asks_terminals: __mbt_su_b_18946.asks_terminals, asks_agent_rates: __mbt_su_b_18946.asks_agent_rates, swr_views: __mbt_su_b_18946.swr_views, gates_opens: fn() { gates } } }
     Option::None =>
-    { let __mbt_su_b_18923 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_18947 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == probe_topic && !answered.get() {
         sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
       } else {
         base.topic(name, params).get().snapshot()
       }
-    }, topic_key: __mbt_su_b_18923.topic_key, topic_keyed: __mbt_su_b_18923.topic_keyed, topic_scope: __mbt_su_b_18923.topic_scope, topic_alive: __mbt_su_b_18923.topic_alive, topic_lease_own: __mbt_su_b_18923.topic_lease_own, waits: fn(name, params) { (name == probe_topic && waits && !answered.get()) || (base.waits)(name, params) }, generation: __mbt_su_b_18923.generation, call: __mbt_su_b_18923.call, call_bytes: __mbt_su_b_18923.call_bytes, read_bytes: __mbt_su_b_18923.read_bytes, read_going: __mbt_su_b_18923.read_going, stream: __mbt_su_b_18923.stream, cancel: __mbt_su_b_18923.cancel, sign_in: __mbt_su_b_18923.sign_in, signing_in: __mbt_su_b_18923.signing_in, sign_in_step: __mbt_su_b_18923.sign_in_step, picture: __mbt_su_b_18923.picture, picture_waits: __mbt_su_b_18923.picture_waits, fatal: __mbt_su_b_18923.fatal, file: __mbt_su_b_18923.file, poster: __mbt_su_b_18923.poster, draft_picture: __mbt_su_b_18923.draft_picture, images: __mbt_su_b_18923.images, now: __mbt_su_b_18923.now, leave: __mbt_su_b_18923.leave, release: __mbt_su_b_18923.release, refresh: __mbt_su_b_18923.refresh, read_only: __mbt_su_b_18923.read_only, reads_ahead: __mbt_su_b_18923.reads_ahead, asks_devices: __mbt_su_b_18923.asks_devices, asks_outline: __mbt_su_b_18923.asks_outline, switches_ahead: __mbt_su_b_18923.switches_ahead, asks_station_updates: __mbt_su_b_18923.asks_station_updates, asks_station_move: __mbt_su_b_18923.asks_station_move, asks_station_workspaces: __mbt_su_b_18923.asks_station_workspaces, asks_terminals: __mbt_su_b_18923.asks_terminals, asks_agent_rates: __mbt_su_b_18923.asks_agent_rates, swr_views: __mbt_su_b_18923.swr_views, gates_opens: fn() { gates } } }
+    }, topic_key: __mbt_su_b_18947.topic_key, topic_keyed: __mbt_su_b_18947.topic_keyed, topic_scope: __mbt_su_b_18947.topic_scope, topic_alive: __mbt_su_b_18947.topic_alive, topic_lease_own: __mbt_su_b_18947.topic_lease_own, waits: fn(name, params) { (name == probe_topic && waits && !answered.get()) || (base.waits)(name, params) }, generation: __mbt_su_b_18947.generation, call: __mbt_su_b_18947.call, call_bytes: __mbt_su_b_18947.call_bytes, read_bytes: __mbt_su_b_18947.read_bytes, read_going: __mbt_su_b_18947.read_going, stream: __mbt_su_b_18947.stream, cancel: __mbt_su_b_18947.cancel, sign_in: __mbt_su_b_18947.sign_in, signing_in: __mbt_su_b_18947.signing_in, sign_in_step: __mbt_su_b_18947.sign_in_step, picture: __mbt_su_b_18947.picture, picture_waits: __mbt_su_b_18947.picture_waits, fatal: __mbt_su_b_18947.fatal, file: __mbt_su_b_18947.file, poster: __mbt_su_b_18947.poster, draft_picture: __mbt_su_b_18947.draft_picture, images: __mbt_su_b_18947.images, now: __mbt_su_b_18947.now, leave: __mbt_su_b_18947.leave, release: __mbt_su_b_18947.release, refresh: __mbt_su_b_18947.refresh, read_only: __mbt_su_b_18947.read_only, reads_ahead: __mbt_su_b_18947.reads_ahead, asks_devices: __mbt_su_b_18947.asks_devices, asks_outline: __mbt_su_b_18947.asks_outline, switches_ahead: __mbt_su_b_18947.switches_ahead, asks_station_updates: __mbt_su_b_18947.asks_station_updates, asks_station_move: __mbt_su_b_18947.asks_station_move, asks_station_workspaces: __mbt_su_b_18947.asks_station_workspaces, asks_terminals: __mbt_su_b_18947.asks_terminals, asks_agent_rates: __mbt_su_b_18947.asks_agent_rates, swr_views: __mbt_su_b_18947.swr_views, gates_opens: fn() { gates } } }
   }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/open_whole_wbtest.mbt:62:11-62:78@stillfail")
@@ -138,21 +138,21 @@ test "a panel opened the first time over a core 40 ms late: nothing of it seen t
       let (early, _) = open_frames(t, h, probe_title, probe_whole, open_late_ms - ui::frame_period_default)
       let (late, late_whole) = open_frames(t, h, probe_title, probe_whole, ui::move_most_ms)
       if gates {
-        { let __mbt_aa_18924 = early; let __mbt_aa_18925 : String = "\{at}: seen before the core answered"; if __mbt_aa_18924 { panic("assertion failed at open_whole_wbtest.mbt:126: " + __mbt_aa_18925) } }
+        { let __mbt_aa_18948 = early; let __mbt_aa_18949 : String = "\{at}: seen before the core answered"; if __mbt_aa_18948 { panic("assertion failed at open_whole_wbtest.mbt:126: " + __mbt_aa_18949) } }
         // (from the answer on: seen, whole in the first frame it is seen in)
-        { let __mbt_aa_18926 = late && late_whole; let __mbt_aa_18927 : String = "\{at}: whole in its first frame (\{late}, \{late_whole})"; if !(__mbt_aa_18926) { panic("assertion failed at open_whole_wbtest.mbt:128: " + __mbt_aa_18927) } }
+        { let __mbt_aa_18950 = late && late_whole; let __mbt_aa_18951 : String = "\{at}: whole in its first frame (\{late}, \{late_whole})"; if !(__mbt_aa_18950) { panic("assertion failed at open_whole_wbtest.mbt:128: " + __mbt_aa_18951) } }
       } else {
         // (before it: seen first with nothing of what it reads, its title over nothing, grown as that came)
-        { let __mbt_aa_18928 = early || (late && !late_whole); let __mbt_aa_18929 : String = "\{at}: seen first on its bones (\{early}, \{late}, \{late_whole})"; if !(__mbt_aa_18928) { panic("assertion failed at open_whole_wbtest.mbt:131: " + __mbt_aa_18929) } }
+        { let __mbt_aa_18952 = early || (late && !late_whole); let __mbt_aa_18953 : String = "\{at}: seen first on its bones (\{early}, \{late}, \{late_whole})"; if !(__mbt_aa_18952) { panic("assertion failed at open_whole_wbtest.mbt:131: " + __mbt_aa_18953) } }
       }
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_18930 = open_seen(t, probe_title, h) && open_seen(t, probe_whole, h); let __mbt_aa_18931 : String = "\{at}: open, whole, at rest"; if !(__mbt_aa_18930) { panic("assertion failed at open_whole_wbtest.mbt:134: " + __mbt_aa_18931) } }
-      { let __mbt_aa_18932 = t.bones_drawn(); let __mbt_aa_18933 = 0; let __mbt_aa_18934 : String = "\{at}"; if !(__mbt_aa_18932 == __mbt_aa_18933) { panic("assert_eq failed at open_whole_wbtest.mbt:135" + ": " + __mbt_aa_18934) } }
+      { let __mbt_aa_18954 = open_seen(t, probe_title, h) && open_seen(t, probe_whole, h); let __mbt_aa_18955 : String = "\{at}: open, whole, at rest"; if !(__mbt_aa_18954) { panic("assertion failed at open_whole_wbtest.mbt:134: " + __mbt_aa_18955) } }
+      { let __mbt_aa_18956 = t.bones_drawn(); let __mbt_aa_18957 = 0; let __mbt_aa_18958 : String = "\{at}"; if !(__mbt_aa_18956 == __mbt_aa_18957) { panic("assert_eq failed at open_whole_wbtest.mbt:135" + ": " + __mbt_aa_18958) } }
       // (every rule at rest; a dialog's close button stands a point over the probe's bare words, which no panel of the
       // app's holds so: not judged there)
       if name != "dialog" {
         // (the sidebar's edge lies half over the pane on purpose, the frame's: not this page's)
-        { let __mbt_aa_18935 = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt") }); let __mbt_aa_18936 : String = at; if !(__mbt_aa_18935 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:140" + ": " + __mbt_aa_18936) } }
+        { let __mbt_aa_18959 = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt") }); let __mbt_aa_18960 : String = at; if !(__mbt_aa_18959 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:140" + ": " + __mbt_aa_18960) } }
       }
     }
   }
@@ -166,15 +166,15 @@ test "a panel whose topic waits on a station comes in at once, showing that it w
     let (t, src, h) = open_whole_tester(wide, Option::None, gates=true, waits=true)
     probe_open(t, src, from)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_18937 = open_seen(t, probe_title, h); let __mbt_aa_18938 : String = "\{name}: waiting on a station, in at once"; if !(__mbt_aa_18937) { panic("assertion failed at open_whole_wbtest.mbt:154: " + __mbt_aa_18938) } }
-    { let __mbt_aa_18939 = open_seen(t, probe_whole, h); let __mbt_aa_18940 : String = "\{name}: nothing answered"; if __mbt_aa_18939 { panic("assertion failed at open_whole_wbtest.mbt:155: " + __mbt_aa_18940) } }
+    { let __mbt_aa_18961 = open_seen(t, probe_title, h); let __mbt_aa_18962 : String = "\{name}: waiting on a station, in at once"; if !(__mbt_aa_18961) { panic("assertion failed at open_whole_wbtest.mbt:154: " + __mbt_aa_18962) } }
+    { let __mbt_aa_18963 = open_seen(t, probe_whole, h); let __mbt_aa_18964 : String = "\{name}: nothing answered"; if __mbt_aa_18963 { panic("assertion failed at open_whole_wbtest.mbt:155: " + __mbt_aa_18964) } }
     // (never answered, waiting on nothing: held open_hold_ms, then in as it is)
     let (t, src, h) = open_whole_tester(wide, Option::None, gates=true)
     probe_open(t, src, from)
     let (early, _) = open_frames(t, h, probe_title, probe_whole, sf::open_hold_ms - ui::frame_period_default)
-    { let __mbt_aa_18941 = early; let __mbt_aa_18942 : String = "\{name}: seen before open_hold_ms"; if __mbt_aa_18941 { panic("assertion failed at open_whole_wbtest.mbt:160: " + __mbt_aa_18942) } }
+    { let __mbt_aa_18965 = early; let __mbt_aa_18966 : String = "\{name}: seen before open_hold_ms"; if __mbt_aa_18965 { panic("assertion failed at open_whole_wbtest.mbt:160: " + __mbt_aa_18966) } }
     t.run_for(ui::move_most_ms + ui::frame_period_default)
-    { let __mbt_aa_18943 = open_seen(t, probe_title, h); let __mbt_aa_18944 : String = "\{name}: in once open_hold_ms has gone by"; if !(__mbt_aa_18943) { panic("assertion failed at open_whole_wbtest.mbt:162: " + __mbt_aa_18944) } }
+    { let __mbt_aa_18967 = open_seen(t, probe_title, h); let __mbt_aa_18968 : String = "\{name}: in once open_hold_ms has gone by"; if !(__mbt_aa_18967) { panic("assertion failed at open_whole_wbtest.mbt:162: " + __mbt_aa_18968) } }
   }
 }
 
@@ -185,11 +185,11 @@ test "a panel closed while it waits goes as it is, nothing of it seen, nothing l
   t.run_for(ui::frame_period_default)
   t.key(ui::key_escape)
   let (seen, _) = open_frames(t, h, probe_title, probe_whole, sf::open_hold_ms + ui::move_most_ms)
-  { let __mbt_aa_18945 = seen; let __mbt_aa_18946 : String = "closed while it waited: never seen"; if __mbt_aa_18945 { panic("assertion failed at open_whole_wbtest.mbt:173: " + __mbt_aa_18946) } }
+  { let __mbt_aa_18969 = seen; let __mbt_aa_18970 : String = "closed while it waited: never seen"; if __mbt_aa_18969 { panic("assertion failed at open_whole_wbtest.mbt:173: " + __mbt_aa_18970) } }
   t.assert_idle()
   probe_open(t, src, sf::Anchor::At(600.0, 300.0, 40.0, 30.0))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18947 = open_seen(t, probe_whole, h); let __mbt_aa_18948 : String = "opened again: whole"; if !(__mbt_aa_18947) { panic("assertion failed at open_whole_wbtest.mbt:177: " + __mbt_aa_18948) } }
+  { let __mbt_aa_18971 = open_seen(t, probe_whole, h); let __mbt_aa_18972 : String = "opened again: whole"; if !(__mbt_aa_18971) { panic("assertion failed at open_whole_wbtest.mbt:177: " + __mbt_aa_18972) } }
 }
 
 ///|
@@ -198,7 +198,7 @@ test "a panel closed while it waits goes as it is, nothing of it seen, nothing l
 fn open_agent_card(gates : Bool) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat-agent-card")
-  let src : sfbase::Source = { let __mbt_su_b_18949 : sfbase::Source = sffixture::round_trip_again(base, 0.0, late=fn(name, _) { if name == "agentCard" { open_late_ms } else { 0.0 } }); sfbase::Source::{ topic_read: __mbt_su_b_18949.topic_read, topic_key: __mbt_su_b_18949.topic_key, topic_keyed: __mbt_su_b_18949.topic_keyed, topic_scope: __mbt_su_b_18949.topic_scope, topic_alive: __mbt_su_b_18949.topic_alive, topic_lease_own: __mbt_su_b_18949.topic_lease_own, waits: __mbt_su_b_18949.waits, generation: __mbt_su_b_18949.generation, call: __mbt_su_b_18949.call, call_bytes: __mbt_su_b_18949.call_bytes, read_bytes: __mbt_su_b_18949.read_bytes, read_going: __mbt_su_b_18949.read_going, stream: __mbt_su_b_18949.stream, cancel: __mbt_su_b_18949.cancel, sign_in: __mbt_su_b_18949.sign_in, signing_in: __mbt_su_b_18949.signing_in, sign_in_step: __mbt_su_b_18949.sign_in_step, picture: __mbt_su_b_18949.picture, picture_waits: __mbt_su_b_18949.picture_waits, fatal: __mbt_su_b_18949.fatal, file: __mbt_su_b_18949.file, poster: __mbt_su_b_18949.poster, draft_picture: __mbt_su_b_18949.draft_picture, images: __mbt_su_b_18949.images, now: __mbt_su_b_18949.now, leave: __mbt_su_b_18949.leave, release: __mbt_su_b_18949.release, refresh: __mbt_su_b_18949.refresh, read_only: __mbt_su_b_18949.read_only, reads_ahead: __mbt_su_b_18949.reads_ahead, asks_devices: __mbt_su_b_18949.asks_devices, asks_outline: __mbt_su_b_18949.asks_outline, switches_ahead: __mbt_su_b_18949.switches_ahead, asks_station_updates: __mbt_su_b_18949.asks_station_updates, asks_station_move: __mbt_su_b_18949.asks_station_move, asks_station_workspaces: __mbt_su_b_18949.asks_station_workspaces, asks_terminals: __mbt_su_b_18949.asks_terminals, asks_agent_rates: __mbt_su_b_18949.asks_agent_rates, swr_views: __mbt_su_b_18949.swr_views, gates_opens: fn() { gates } } }
+  let src : sfbase::Source = { let __mbt_su_b_18973 : sfbase::Source = sffixture::round_trip_again(base, 0.0, late=fn(name, _) { if name == "agentCard" { open_late_ms } else { 0.0 } }); sfbase::Source::{ topic_read: __mbt_su_b_18973.topic_read, topic_key: __mbt_su_b_18973.topic_key, topic_keyed: __mbt_su_b_18973.topic_keyed, topic_scope: __mbt_su_b_18973.topic_scope, topic_alive: __mbt_su_b_18973.topic_alive, topic_lease_own: __mbt_su_b_18973.topic_lease_own, waits: __mbt_su_b_18973.waits, generation: __mbt_su_b_18973.generation, call: __mbt_su_b_18973.call, call_bytes: __mbt_su_b_18973.call_bytes, read_bytes: __mbt_su_b_18973.read_bytes, read_going: __mbt_su_b_18973.read_going, stream: __mbt_su_b_18973.stream, cancel: __mbt_su_b_18973.cancel, sign_in: __mbt_su_b_18973.sign_in, signing_in: __mbt_su_b_18973.signing_in, sign_in_step: __mbt_su_b_18973.sign_in_step, picture: __mbt_su_b_18973.picture, picture_waits: __mbt_su_b_18973.picture_waits, fatal: __mbt_su_b_18973.fatal, file: __mbt_su_b_18973.file, poster: __mbt_su_b_18973.poster, draft_picture: __mbt_su_b_18973.draft_picture, images: __mbt_su_b_18973.images, now: __mbt_su_b_18973.now, leave: __mbt_su_b_18973.leave, release: __mbt_su_b_18973.release, refresh: __mbt_su_b_18973.refresh, read_only: __mbt_su_b_18973.read_only, reads_ahead: __mbt_su_b_18973.reads_ahead, asks_devices: __mbt_su_b_18973.asks_devices, asks_outline: __mbt_su_b_18973.asks_outline, switches_ahead: __mbt_su_b_18973.switches_ahead, asks_station_updates: __mbt_su_b_18973.asks_station_updates, asks_station_move: __mbt_su_b_18973.asks_station_move, asks_station_workspaces: __mbt_su_b_18973.asks_station_workspaces, asks_terminals: __mbt_su_b_18973.asks_terminals, asks_agent_rates: __mbt_su_b_18973.asks_agent_rates, swr_views: __mbt_su_b_18973.swr_views, gates_opens: fn() { gates } } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/open_whole_wbtest.mbt:191:11-191:101@stillfail")
   // (without the gate, the app before MBUI_OPEN_WHOLE, which no device runs since (stillfail's main has it on; only a
@@ -238,13 +238,13 @@ test "大屏: an agent's card hovered the first time over a core 40 ms late: not
   for gates in [false, true] {
     let t = open_agent_card(gates)
     let (early, _) = open_frames(t, 640.0, head, whole, open_late_ms - ui::frame_period_default)
-    { let __mbt_aa_18950 = early; let __mbt_aa_18951 = !gates; let __mbt_aa_18952 : String = "gates \{gates}: seen before its view came"; if !(__mbt_aa_18950 == __mbt_aa_18951) { panic("assert_eq failed at open_whole_wbtest.mbt:225" + ": " + __mbt_aa_18952) } }
+    { let __mbt_aa_18974 = early; let __mbt_aa_18975 = !gates; let __mbt_aa_18976 : String = "gates \{gates}: seen before its view came"; if !(__mbt_aa_18974 == __mbt_aa_18975) { panic("assert_eq failed at open_whole_wbtest.mbt:225" + ": " + __mbt_aa_18976) } }
     let (seen, first_whole) = open_frames(t, 640.0, head, whole, ui::move_most_ms)
     if gates {
-      { let __mbt_aa_18953 = seen && first_whole; let __mbt_aa_18954 : String = "whole in its first frame (\{seen}, \{first_whole})"; if !(__mbt_aa_18953) { panic("assertion failed at open_whole_wbtest.mbt:228: " + __mbt_aa_18954) } }
+      { let __mbt_aa_18977 = seen && first_whole; let __mbt_aa_18978 : String = "whole in its first frame (\{seen}, \{first_whole})"; if !(__mbt_aa_18977) { panic("assertion failed at open_whole_wbtest.mbt:228: " + __mbt_aa_18978) } }
     }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_18955 = open_seen(t, head, 640.0) && open_seen(t, whole, 640.0); let __mbt_aa_18956 : String = "gates \{gates}: open at rest"; if !(__mbt_aa_18955) { panic("assertion failed at open_whole_wbtest.mbt:231: " + __mbt_aa_18956) } }
+    { let __mbt_aa_18979 = open_seen(t, head, 640.0) && open_seen(t, whole, 640.0); let __mbt_aa_18980 : String = "gates \{gates}: open at rest"; if !(__mbt_aa_18979) { panic("assertion failed at open_whole_wbtest.mbt:231: " + __mbt_aa_18980) } }
   }
 }
 
@@ -261,7 +261,7 @@ fn station_open(wide : Bool, gates : Bool, late? : (String) -> Double) -> (Int, 
   if !wide {
     sfbase::app.nav.replace(.Place("stations"))
   }
-  let src : sfbase::Source = { let __mbt_su_b_18957 : sfbase::Source = sffixture::round_trip_again(sffixture::fixture("settings"), 0.0, late=fn(name, _) { late(name) }); sfbase::Source::{ topic_read: __mbt_su_b_18957.topic_read, topic_key: __mbt_su_b_18957.topic_key, topic_keyed: __mbt_su_b_18957.topic_keyed, topic_scope: __mbt_su_b_18957.topic_scope, topic_alive: __mbt_su_b_18957.topic_alive, topic_lease_own: __mbt_su_b_18957.topic_lease_own, waits: __mbt_su_b_18957.waits, generation: __mbt_su_b_18957.generation, call: __mbt_su_b_18957.call, call_bytes: __mbt_su_b_18957.call_bytes, read_bytes: __mbt_su_b_18957.read_bytes, read_going: __mbt_su_b_18957.read_going, stream: __mbt_su_b_18957.stream, cancel: __mbt_su_b_18957.cancel, sign_in: __mbt_su_b_18957.sign_in, signing_in: __mbt_su_b_18957.signing_in, sign_in_step: __mbt_su_b_18957.sign_in_step, picture: __mbt_su_b_18957.picture, picture_waits: __mbt_su_b_18957.picture_waits, fatal: __mbt_su_b_18957.fatal, file: __mbt_su_b_18957.file, poster: __mbt_su_b_18957.poster, draft_picture: __mbt_su_b_18957.draft_picture, images: __mbt_su_b_18957.images, now: __mbt_su_b_18957.now, leave: __mbt_su_b_18957.leave, release: __mbt_su_b_18957.release, refresh: __mbt_su_b_18957.refresh, read_only: __mbt_su_b_18957.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_18957.asks_devices, asks_outline: __mbt_su_b_18957.asks_outline, switches_ahead: __mbt_su_b_18957.switches_ahead, asks_station_updates: __mbt_su_b_18957.asks_station_updates, asks_station_move: __mbt_su_b_18957.asks_station_move, asks_station_workspaces: __mbt_su_b_18957.asks_station_workspaces, asks_terminals: __mbt_su_b_18957.asks_terminals, asks_agent_rates: __mbt_su_b_18957.asks_agent_rates, swr_views: __mbt_su_b_18957.swr_views, gates_opens: fn() { gates } } }
+  let src : sfbase::Source = { let __mbt_su_b_18981 : sfbase::Source = sffixture::round_trip_again(sffixture::fixture("settings"), 0.0, late=fn(name, _) { late(name) }); sfbase::Source::{ topic_read: __mbt_su_b_18981.topic_read, topic_key: __mbt_su_b_18981.topic_key, topic_keyed: __mbt_su_b_18981.topic_keyed, topic_scope: __mbt_su_b_18981.topic_scope, topic_alive: __mbt_su_b_18981.topic_alive, topic_lease_own: __mbt_su_b_18981.topic_lease_own, waits: __mbt_su_b_18981.waits, generation: __mbt_su_b_18981.generation, call: __mbt_su_b_18981.call, call_bytes: __mbt_su_b_18981.call_bytes, read_bytes: __mbt_su_b_18981.read_bytes, read_going: __mbt_su_b_18981.read_going, stream: __mbt_su_b_18981.stream, cancel: __mbt_su_b_18981.cancel, sign_in: __mbt_su_b_18981.sign_in, signing_in: __mbt_su_b_18981.signing_in, sign_in_step: __mbt_su_b_18981.sign_in_step, picture: __mbt_su_b_18981.picture, picture_waits: __mbt_su_b_18981.picture_waits, fatal: __mbt_su_b_18981.fatal, file: __mbt_su_b_18981.file, poster: __mbt_su_b_18981.poster, draft_picture: __mbt_su_b_18981.draft_picture, images: __mbt_su_b_18981.images, now: __mbt_su_b_18981.now, leave: __mbt_su_b_18981.leave, release: __mbt_su_b_18981.release, refresh: __mbt_su_b_18981.refresh, read_only: __mbt_su_b_18981.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_18981.asks_devices, asks_outline: __mbt_su_b_18981.asks_outline, switches_ahead: __mbt_su_b_18981.switches_ahead, asks_station_updates: __mbt_su_b_18981.asks_station_updates, asks_station_move: __mbt_su_b_18981.asks_station_move, asks_station_workspaces: __mbt_su_b_18981.asks_station_workspaces, asks_terminals: __mbt_su_b_18981.asks_terminals, asks_agent_rates: __mbt_su_b_18981.asks_agent_rates, swr_views: __mbt_su_b_18981.swr_views, gates_opens: fn() { gates } } }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/open_whole_wbtest.mbt:253:11-253:78@stillfail")
   // (without the gate, the app before MBUI_OPEN_WHOLE, which no device runs since: opened at once on its bones and
@@ -344,17 +344,17 @@ test "a station's page opened over a core 40 ms late: the screen as it was till 
     for gates in [false, true] {
       let at = "\{if wide { "大屏" } else { "小屏" }}, gates \{gates}"
       let (most, early, t) = station_open(wide, gates)
-      { let __mbt_aa_18958 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); let __mbt_aa_18959 : String = "\{at}: open at rest"; if !(__mbt_aa_18958) { panic("assertion failed at open_whole_wbtest.mbt:336: " + __mbt_aa_18959) } }
+      { let __mbt_aa_18982 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); let __mbt_aa_18983 : String = "\{at}: open at rest"; if !(__mbt_aa_18982) { panic("assertion failed at open_whole_wbtest.mbt:336: " + __mbt_aa_18983) } }
       if gates {
-        { let __mbt_aa_18960 = (most, early); let __mbt_aa_18961 = (0, false); let __mbt_aa_18962 : String = at; if !(__mbt_aa_18960 == __mbt_aa_18961) { panic("assert_eq failed at open_whole_wbtest.mbt:338" + ": " + __mbt_aa_18962) } }
+        { let __mbt_aa_18984 = (most, early); let __mbt_aa_18985 = (0, false); let __mbt_aa_18986 : String = at; if !(__mbt_aa_18984 == __mbt_aa_18985) { panic("assert_eq failed at open_whole_wbtest.mbt:338" + ": " + __mbt_aa_18986) } }
         // (its overview whole as it comes on top: its screens' block in it from its first frame)
-        { let __mbt_aa_18963 = station_first_seen.v; let __mbt_aa_18964 : String = "\{at}: its screens there as it came on top"; if !(__mbt_aa_18963 == Some(true)) { panic("assert_eq failed at open_whole_wbtest.mbt:340" + ": " + __mbt_aa_18964) } }
+        { let __mbt_aa_18987 = station_first_seen.v; let __mbt_aa_18988 : String = "\{at}: its screens there as it came on top"; if !(__mbt_aa_18987 == Some(true)) { panic("assert_eq failed at open_whole_wbtest.mbt:340" + ": " + __mbt_aa_18988) } }
       } else {
-        { let __mbt_aa_18965 = early && most > 0; let __mbt_aa_18966 : String = "\{at}: opened at the press, on its bones (\{most})"; if !(__mbt_aa_18965) { panic("assertion failed at open_whole_wbtest.mbt:342: " + __mbt_aa_18966) } }
+        { let __mbt_aa_18989 = early && most > 0; let __mbt_aa_18990 : String = "\{at}: opened at the press, on its bones (\{most})"; if !(__mbt_aa_18989) { panic("assertion failed at open_whole_wbtest.mbt:342: " + __mbt_aa_18990) } }
       }
       if gates {
         // (the sidebar's edge lies half over the pane on purpose, the frame's: not this page's)
-        { let __mbt_aa_18967 = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt") }); let __mbt_aa_18968 : String = at; if !(__mbt_aa_18967 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:346" + ": " + __mbt_aa_18968) } }
+        { let __mbt_aa_18991 = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt") }); let __mbt_aa_18992 : String = at; if !(__mbt_aa_18991 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:346" + ": " + __mbt_aa_18992) } }
       }
     }
   }
@@ -365,9 +365,9 @@ test "a station's page whose screens the core never answers opens open_hold_ms a
   for wide in [false, true] {
     let at = if wide { "大屏" } else { "小屏" }
     let (_, early, t) = station_open(wide, true, late=station_screens_never)
-    { let __mbt_aa_18969 = early; let __mbt_aa_18970 : String = "\{at}: opened before the station was answered"; if __mbt_aa_18969 { panic("assertion failed at open_whole_wbtest.mbt:357: " + __mbt_aa_18970) } }
-    { let __mbt_aa_18971 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); let __mbt_aa_18972 : String = "\{at}: open once open_hold_ms went by"; if !(__mbt_aa_18971) { panic("assertion failed at open_whole_wbtest.mbt:358: " + __mbt_aa_18972) } }
-    { let __mbt_aa_18973 = station_first_seen.v; let __mbt_aa_18974 : String = "\{at}: its screens still to come as it opened"; if !(__mbt_aa_18973 == Some(false)) { panic("assert_eq failed at open_whole_wbtest.mbt:359" + ": " + __mbt_aa_18974) } }
+    { let __mbt_aa_18993 = early; let __mbt_aa_18994 : String = "\{at}: opened before the station was answered"; if __mbt_aa_18993 { panic("assertion failed at open_whole_wbtest.mbt:357: " + __mbt_aa_18994) } }
+    { let __mbt_aa_18995 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); let __mbt_aa_18996 : String = "\{at}: open once open_hold_ms went by"; if !(__mbt_aa_18995) { panic("assertion failed at open_whole_wbtest.mbt:358: " + __mbt_aa_18996) } }
+    { let __mbt_aa_18997 = station_first_seen.v; let __mbt_aa_18998 : String = "\{at}: its screens still to come as it opened"; if !(__mbt_aa_18997 == Some(false)) { panic("assert_eq failed at open_whole_wbtest.mbt:359" + ": " + __mbt_aa_18998) } }
     ignore(t)
   }
 }
@@ -381,7 +381,7 @@ fn late_act(wide : Bool, gates : Bool, late : (String, mbt_compat::OrderedMap[St
 
   new_run()
   before()
-  let src : sfbase::Source = { let __mbt_su_b_18975 : sfbase::Source = sffixture::round_trip_again(sffixture::fixture(mode), 0.0, late=fn(name, params) { if late(name, params) { open_late_ms } else { 0.0 } }); sfbase::Source::{ topic_read: __mbt_su_b_18975.topic_read, topic_key: __mbt_su_b_18975.topic_key, topic_keyed: __mbt_su_b_18975.topic_keyed, topic_scope: __mbt_su_b_18975.topic_scope, topic_alive: __mbt_su_b_18975.topic_alive, topic_lease_own: __mbt_su_b_18975.topic_lease_own, waits: __mbt_su_b_18975.waits, generation: __mbt_su_b_18975.generation, call: __mbt_su_b_18975.call, call_bytes: __mbt_su_b_18975.call_bytes, read_bytes: __mbt_su_b_18975.read_bytes, read_going: __mbt_su_b_18975.read_going, stream: __mbt_su_b_18975.stream, cancel: __mbt_su_b_18975.cancel, sign_in: __mbt_su_b_18975.sign_in, signing_in: __mbt_su_b_18975.signing_in, sign_in_step: __mbt_su_b_18975.sign_in_step, picture: __mbt_su_b_18975.picture, picture_waits: __mbt_su_b_18975.picture_waits, fatal: __mbt_su_b_18975.fatal, file: __mbt_su_b_18975.file, poster: __mbt_su_b_18975.poster, draft_picture: __mbt_su_b_18975.draft_picture, images: __mbt_su_b_18975.images, now: __mbt_su_b_18975.now, leave: __mbt_su_b_18975.leave, release: __mbt_su_b_18975.release, refresh: __mbt_su_b_18975.refresh, read_only: __mbt_su_b_18975.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_18975.asks_devices, asks_outline: __mbt_su_b_18975.asks_outline, switches_ahead: __mbt_su_b_18975.switches_ahead, asks_station_updates: __mbt_su_b_18975.asks_station_updates, asks_station_move: __mbt_su_b_18975.asks_station_move, asks_station_workspaces: __mbt_su_b_18975.asks_station_workspaces, asks_terminals: __mbt_su_b_18975.asks_terminals, asks_agent_rates: __mbt_su_b_18975.asks_agent_rates, swr_views: __mbt_su_b_18975.swr_views, gates_opens: fn() { gates } } }
+  let src : sfbase::Source = { let __mbt_su_b_18999 : sfbase::Source = sffixture::round_trip_again(sffixture::fixture(mode), 0.0, late=fn(name, params) { if late(name, params) { open_late_ms } else { 0.0 } }); sfbase::Source::{ topic_read: __mbt_su_b_18999.topic_read, topic_key: __mbt_su_b_18999.topic_key, topic_keyed: __mbt_su_b_18999.topic_keyed, topic_scope: __mbt_su_b_18999.topic_scope, topic_alive: __mbt_su_b_18999.topic_alive, topic_lease_own: __mbt_su_b_18999.topic_lease_own, waits: __mbt_su_b_18999.waits, generation: __mbt_su_b_18999.generation, call: __mbt_su_b_18999.call, call_bytes: __mbt_su_b_18999.call_bytes, read_bytes: __mbt_su_b_18999.read_bytes, read_going: __mbt_su_b_18999.read_going, stream: __mbt_su_b_18999.stream, cancel: __mbt_su_b_18999.cancel, sign_in: __mbt_su_b_18999.sign_in, signing_in: __mbt_su_b_18999.signing_in, sign_in_step: __mbt_su_b_18999.sign_in_step, picture: __mbt_su_b_18999.picture, picture_waits: __mbt_su_b_18999.picture_waits, fatal: __mbt_su_b_18999.fatal, file: __mbt_su_b_18999.file, poster: __mbt_su_b_18999.poster, draft_picture: __mbt_su_b_18999.draft_picture, images: __mbt_su_b_18999.images, now: __mbt_su_b_18999.now, leave: __mbt_su_b_18999.leave, release: __mbt_su_b_18999.release, refresh: __mbt_su_b_18999.refresh, read_only: __mbt_su_b_18999.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_18999.asks_devices, asks_outline: __mbt_su_b_18999.asks_outline, switches_ahead: __mbt_su_b_18999.switches_ahead, asks_station_updates: __mbt_su_b_18999.asks_station_updates, asks_station_move: __mbt_su_b_18999.asks_station_move, asks_station_workspaces: __mbt_su_b_18999.asks_station_workspaces, asks_terminals: __mbt_su_b_18999.asks_terminals, asks_agent_rates: __mbt_su_b_18999.asks_agent_rates, swr_views: __mbt_su_b_18999.swr_views, gates_opens: fn() { gates } } }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/open_whole_wbtest.mbt:384:11-384:78@stillfail")
   // (without the gate, the app before MBUI_OPEN_WHOLE, which no device runs since: opened at once on its bones and
@@ -422,7 +422,7 @@ fn late_cases(cases : Array[(String, Bool, (String, mbt_compat::OrderedMap[Strin
       }
     }
   }
-  { let __mbt_aa_18976 = faults; if !(__mbt_aa_18976 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:425") } }
+  { let __mbt_aa_19000 = faults; if !(__mbt_aa_19000 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:425") } }
 }
 
 ///|
@@ -464,7 +464,7 @@ test "a chat opened over a core that answers its draft and its jobs' summary 40 
       }
     }
   }
-  { let __mbt_aa_18977 = faults; if !(__mbt_aa_18977 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:496") } }
+  { let __mbt_aa_19001 = faults; if !(__mbt_aa_19001 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:496") } }
 }
 
 ///|
@@ -491,5 +491,5 @@ test "a chat's 任务 opened beside it on 大屏 over a core that answers its jo
       faults.push("gates \{gates}: its job not shown at rest")
     }
   }
-  { let __mbt_aa_18978 = faults; if !(__mbt_aa_18978 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:530") } }
+  { let __mbt_aa_19002 = faults; if !(__mbt_aa_19002 == []) { panic("assert_eq failed at open_whole_wbtest.mbt:530") } }
 }

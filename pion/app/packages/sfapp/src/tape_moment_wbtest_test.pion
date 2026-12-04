@@ -2,11 +2,11 @@
 // source: tape_moment_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "sf"
@@ -50,15 +50,15 @@ test "on the tape the page brought over between frames goes from that moment: wh
   let one = tape_brought([])
   let late = tape_brought([40.0])
   let many = tape_brought([11.0, 13.0, 16.0, 24.0, 33.0, 80.0, 120.0])
-  { let __mbt_aa_29351 = (late, many); let __mbt_aa_29352 = (one, one); if !(__mbt_aa_29351 == __mbt_aa_29352) { panic("assert_eq failed at tape_moment_wbtest.mbt:35") } }
+  { let __mbt_aa_29375 = (late, many); let __mbt_aa_29376 = (one, one); if !(__mbt_aa_29375 == __mbt_aa_29376) { panic("assert_eq failed at tape_moment_wbtest.mbt:35") } }
   let (x, _, at) = one
-  { let __mbt_aa_29353 = at; let __mbt_aa_29354 = sfdesk::TapePane::Page; if !(__mbt_aa_29353 == __mbt_aa_29354) { panic("assert_eq failed at tape_moment_wbtest.mbt:37") } }
+  { let __mbt_aa_29377 = at; let __mbt_aa_29378 = sfdesk::TapePane::Page; if !(__mbt_aa_29377 == __mbt_aa_29378) { panic("assert_eq failed at tape_moment_wbtest.mbt:37") } }
   // (on its way: off where the sidebar had it, not yet where the page has it)
   let t = tape_chat(0, 720.0, 840.0)
   let (rest_side, _) = tape_now()
   page_over(t, 720.0)
   let (rest_page, _) = tape_now()
-  { let __mbt_aa_29355 = x < rest_side && x > rest_page; let __mbt_aa_29356 : String = "\{mbt_compat::double_to_string(rest_side)} > \{mbt_compat::double_to_string(x)} > \{mbt_compat::double_to_string(rest_page)}"; if !(__mbt_aa_29355) { panic("assertion failed at tape_moment_wbtest.mbt:43: " + __mbt_aa_29356) } }
+  { let __mbt_aa_29379 = x < rest_side && x > rest_page; let __mbt_aa_29380 : String = "\{mbt_compat::double_to_string(rest_side)} > \{mbt_compat::double_to_string(x)} > \{mbt_compat::double_to_string(rest_page)}"; if !(__mbt_aa_29379) { panic("assertion failed at tape_moment_wbtest.mbt:43: " + __mbt_aa_29380) } }
 }
 
 ///|
@@ -102,15 +102,15 @@ test "on the tape a side panel opened and the page brought back while the tape g
   let one = tape_turned([], [])
   let many = tape_turned([12.0, 20.0, 37.0, 60.0, 90.0], [130.0, 170.0, 220.0, 260.0])
   let late = tape_turned([95.0], [250.0])
-  { let __mbt_aa_29357 = (many, late); let __mbt_aa_29358 = (one, one); if !(__mbt_aa_29357 == __mbt_aa_29358) { panic("assert_eq failed at tape_moment_wbtest.mbt:90") } }
+  { let __mbt_aa_29381 = (many, late); let __mbt_aa_29382 = (one, one); if !(__mbt_aa_29381 == __mbt_aa_29382) { panic("assert_eq failed at tape_moment_wbtest.mbt:90") } }
   let (_, at, was, from) = one
-  { let __mbt_aa_29359 = at; let __mbt_aa_29360 = sfdesk::TapePane::Page; if !(__mbt_aa_29359 == __mbt_aa_29360) { panic("assert_eq failed at tape_moment_wbtest.mbt:92") } }
+  { let __mbt_aa_29383 = at; let __mbt_aa_29384 = sfdesk::TapePane::Page; if !(__mbt_aa_29383 == __mbt_aa_29384) { panic("assert_eq failed at tape_moment_wbtest.mbt:92") } }
   // (back set out from where the move to the panel had the tape and the page's width at its moment, both)
-  { let __mbt_aa_29361 = from; let __mbt_aa_29362 = was; if !(__mbt_aa_29361 == __mbt_aa_29362) { panic("assert_eq failed at tape_moment_wbtest.mbt:94") } }
+  { let __mbt_aa_29385 = from; let __mbt_aa_29386 = was; if !(__mbt_aa_29385 == __mbt_aa_29386) { panic("assert_eq failed at tape_moment_wbtest.mbt:94") } }
   // (on its way to the panel then: moved past where the page has it, the page not yet as narrow as beside it)
   let (x_was, w_was) = was
   let (x_end, w_end) = one.0
-  { let __mbt_aa_29363 = x_was < x_end && w_was > w_end; let __mbt_aa_29364 : String = "at back \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = was; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_29363) { panic("assertion failed at tape_moment_wbtest.mbt:98: " + __mbt_aa_29364) } }
+  { let __mbt_aa_29387 = x_was < x_end && w_was > w_end; let __mbt_aa_29388 : String = "at back \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = was; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = one.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_29387) { panic("assertion failed at tape_moment_wbtest.mbt:98: " + __mbt_aa_29388) } }
 }
 
 ///|
@@ -120,10 +120,10 @@ test "on the tape the real button and back: the side panel comes over, back brin
   tap_said(t, "打开侧栏")
   t.leave()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29365 = sfdesk::wide.tape_at.get(); let __mbt_aa_29366 = sfdesk::TapePane::Panel; if !(__mbt_aa_29365 == __mbt_aa_29366) { panic("assert_eq failed at tape_moment_wbtest.mbt:108") } }
+  { let __mbt_aa_29389 = sfdesk::wide.tape_at.get(); let __mbt_aa_29390 = sfdesk::TapePane::Panel; if !(__mbt_aa_29389 == __mbt_aa_29390) { panic("assert_eq failed at tape_moment_wbtest.mbt:108") } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29367 = sfdesk::wide.tape_at.get(); let __mbt_aa_29368 = sfdesk::TapePane::Page; if !(__mbt_aa_29367 == __mbt_aa_29368) { panic("assert_eq failed at tape_moment_wbtest.mbt:111") } }
+  { let __mbt_aa_29391 = sfdesk::wide.tape_at.get(); let __mbt_aa_29392 = sfdesk::TapePane::Page; if !(__mbt_aa_29391 == __mbt_aa_29392) { panic("assert_eq failed at tape_moment_wbtest.mbt:111") } }
 }
 
 ///|
@@ -137,26 +137,26 @@ test "on the tape a page come on top waits anew each time: one waited for before
   t.draw()
   t.run_for(setup_answer_ms * 6.0 + ui::move_most_ms)
   late_now.v = late
-  { let __mbt_aa_29369 = sfdesk::wide.tape_at.get(); let __mbt_aa_29370 = sfdesk::TapePane::Side; if !(__mbt_aa_29369 == __mbt_aa_29370) { panic("assert_eq failed at tape_moment_wbtest.mbt:125") } }
+  { let __mbt_aa_29393 = sfdesk::wide.tape_at.get(); let __mbt_aa_29394 = sfdesk::TapePane::Side; if !(__mbt_aa_29393 == __mbt_aa_29394) { panic("assert_eq failed at tape_moment_wbtest.mbt:125") } }
   let a : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
   let b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st2", session: "s-c3", title: "夜里的构建又失败了", station_name: "Maple" }
   // a chat whose view is on its way: brought over once its wait is over (page_local_ms), its view not come
   sfbase::open_chat(a)
   sfdesk::bring_page()
   t.run_for(page_local_ms + ui::move_most_ms)
-  { let __mbt_aa_29371 = sfdesk::wide.tape_at.get(); let __mbt_aa_29372 = sfdesk::TapePane::Page; if !(__mbt_aa_29371 == __mbt_aa_29372) { panic("assert_eq failed at tape_moment_wbtest.mbt:132") } }
+  { let __mbt_aa_29395 = sfdesk::wide.tape_at.get(); let __mbt_aa_29396 = sfdesk::TapePane::Page; if !(__mbt_aa_29395 == __mbt_aa_29396) { panic("assert_eq failed at tape_moment_wbtest.mbt:132") } }
   // the sidebar again; another chat; the first again, brought over: its view still on its way, it waits anew
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29373 = sfdesk::wide.tape_at.get(); let __mbt_aa_29374 = sfdesk::TapePane::Side; if !(__mbt_aa_29373 == __mbt_aa_29374) { panic("assert_eq failed at tape_moment_wbtest.mbt:136") } }
+  { let __mbt_aa_29397 = sfdesk::wide.tape_at.get(); let __mbt_aa_29398 = sfdesk::TapePane::Side; if !(__mbt_aa_29397 == __mbt_aa_29398) { panic("assert_eq failed at tape_moment_wbtest.mbt:136") } }
   sfbase::open_chat(b)
   t.run_for(ui::move_most_ms)
   sfbase::open_chat(a)
   sfdesk::bring_page()
   t.run_for(page_local_ms / 2.0)
-  { let __mbt_aa_29375 = sfdesk::wide.tape_at.get(); let __mbt_aa_29376 = sfdesk::TapePane::Side; let __mbt_aa_29377 : String = "waits anew"; if !(__mbt_aa_29375 == __mbt_aa_29376) { panic("assert_eq failed at tape_moment_wbtest.mbt:142" + ": " + __mbt_aa_29377) } }
+  { let __mbt_aa_29399 = sfdesk::wide.tape_at.get(); let __mbt_aa_29400 = sfdesk::TapePane::Side; let __mbt_aa_29401 : String = "waits anew"; if !(__mbt_aa_29399 == __mbt_aa_29400) { panic("assert_eq failed at tape_moment_wbtest.mbt:142" + ": " + __mbt_aa_29401) } }
   t.run_for(page_local_ms)
-  { let __mbt_aa_29378 = sfdesk::wide.tape_at.get(); let __mbt_aa_29379 = sfdesk::TapePane::Page; if !(__mbt_aa_29378 == __mbt_aa_29379) { panic("assert_eq failed at tape_moment_wbtest.mbt:144") } }
+  { let __mbt_aa_29402 = sfdesk::wide.tape_at.get(); let __mbt_aa_29403 = sfdesk::TapePane::Page; if !(__mbt_aa_29402 == __mbt_aa_29403) { panic("assert_eq failed at tape_moment_wbtest.mbt:144") } }
 }
 
 ///|
@@ -177,9 +177,9 @@ test "on the tape a page waiting as the tape is made again (大屏 and back) wai
   t.resize(720.0, 800.0)
   sfdesk::bring_page()
   t.run_for(page_local_ms / 2.0)
-  { let __mbt_aa_29380 = sfdesk::wide.tape_at.get(); let __mbt_aa_29381 = sfdesk::TapePane::Side; let __mbt_aa_29382 : String = "waits anew"; if !(__mbt_aa_29380 == __mbt_aa_29381) { panic("assert_eq failed at tape_moment_wbtest.mbt:165" + ": " + __mbt_aa_29382) } }
+  { let __mbt_aa_29404 = sfdesk::wide.tape_at.get(); let __mbt_aa_29405 = sfdesk::TapePane::Side; let __mbt_aa_29406 : String = "waits anew"; if !(__mbt_aa_29404 == __mbt_aa_29405) { panic("assert_eq failed at tape_moment_wbtest.mbt:165" + ": " + __mbt_aa_29406) } }
   t.run_for(page_local_ms)
-  { let __mbt_aa_29383 = sfdesk::wide.tape_at.get(); let __mbt_aa_29384 = sfdesk::TapePane::Page; if !(__mbt_aa_29383 == __mbt_aa_29384) { panic("assert_eq failed at tape_moment_wbtest.mbt:167") } }
+  { let __mbt_aa_29407 = sfdesk::wide.tape_at.get(); let __mbt_aa_29408 = sfdesk::TapePane::Page; if !(__mbt_aa_29407 == __mbt_aa_29408) { panic("assert_eq failed at tape_moment_wbtest.mbt:167") } }
 }
 
 ///|
@@ -189,7 +189,7 @@ test "on the tape a page waiting as the tape is made again (大屏 and back) wai
 /// they are picked and the page brought over: tape_wbtest's held passage).
 fn tape_pulled_over(steps : Int, x1 : Double, held : Int) -> sfdesk::TapePane {
   let t = tape_chat(2, 720.0, 840.0, width="medium", height="medium")
-  { let __mbt_aa_29385 = sfdesk::wide.tape_at.get(); let __mbt_aa_29386 = sfdesk::TapePane::Side; if !(__mbt_aa_29385 == __mbt_aa_29386) { panic("assert_eq failed at tape_moment_wbtest.mbt:177") } }
+  { let __mbt_aa_29409 = sfdesk::wide.tape_at.get(); let __mbt_aa_29410 = sfdesk::TapePane::Side; if !(__mbt_aa_29409 == __mbt_aa_29410) { panic("assert_eq failed at tape_moment_wbtest.mbt:177") } }
   let x0 = 720.0 - sfdesk::tape_shows / 2.0
   if steps == 0 {
     t.press_at(x0, 300.0)
@@ -204,12 +204,12 @@ fn tape_pulled_over(steps : Int, x1 : Double, held : Int) -> sfdesk::TapePane {
 
 ///|
 test "on the tape what shows of the page pulled across and let go brings it over, its moves told or only where it was let go" {
-  { let __mbt_aa_29387 = tape_pulled_over(6, 360.0, 6); let __mbt_aa_29388 = sfdesk::TapePane::Page; if !(__mbt_aa_29387 == __mbt_aa_29388) { panic("assert_eq failed at tape_moment_wbtest.mbt:192") } }
-  { let __mbt_aa_29389 = tape_pulled_over(0, 360.0, 6); let __mbt_aa_29390 = sfdesk::TapePane::Page; if !(__mbt_aa_29389 == __mbt_aa_29390) { panic("assert_eq failed at tape_moment_wbtest.mbt:193") } }
+  { let __mbt_aa_29411 = tape_pulled_over(6, 360.0, 6); let __mbt_aa_29412 = sfdesk::TapePane::Page; if !(__mbt_aa_29411 == __mbt_aa_29412) { panic("assert_eq failed at tape_moment_wbtest.mbt:192") } }
+  { let __mbt_aa_29413 = tape_pulled_over(0, 360.0, 6); let __mbt_aa_29414 = sfdesk::TapePane::Page; if !(__mbt_aa_29413 == __mbt_aa_29414) { panic("assert_eq failed at tape_moment_wbtest.mbt:193") } }
   // a short flick, down and let go a little way across soon after, no move told: flung over by its speed from its down
-  { let __mbt_aa_29391 = tape_pulled_over(0, 720.0 - sfdesk::tape_shows / 2.0 - 40.0, 2); let __mbt_aa_29392 = sfdesk::TapePane::Page; if !(__mbt_aa_29391 == __mbt_aa_29392) { panic("assert_eq failed at tape_moment_wbtest.mbt:195") } }
+  { let __mbt_aa_29415 = tape_pulled_over(0, 720.0 - sfdesk::tape_shows / 2.0 - 40.0, 2); let __mbt_aa_29416 = sfdesk::TapePane::Page; if !(__mbt_aa_29415 == __mbt_aa_29416) { panic("assert_eq failed at tape_moment_wbtest.mbt:195") } }
   // as far, let go slowly: not flung, back (short of a fifth of its way, 238 over)
-  { let __mbt_aa_29393 = tape_pulled_over(0, 720.0 - sfdesk::tape_shows / 2.0 - 40.0, 60); let __mbt_aa_29394 = sfdesk::TapePane::Side; if !(__mbt_aa_29393 == __mbt_aa_29394) { panic("assert_eq failed at tape_moment_wbtest.mbt:197") } }
+  { let __mbt_aa_29417 = tape_pulled_over(0, 720.0 - sfdesk::tape_shows / 2.0 - 40.0, 60); let __mbt_aa_29418 = sfdesk::TapePane::Side; if !(__mbt_aa_29417 == __mbt_aa_29418) { panic("assert_eq failed at tape_moment_wbtest.mbt:197") } }
 }
 
 ///|
@@ -218,7 +218,7 @@ test "on the tape what shows of the page pulled across and let go brings it over
 /// ACTION_UP: later, at the last place again): the panel in use at rest.
 fn tape_pulled_lifted(dx : Double, steps : Int, held : Double) -> sfdesk::TapePane {
   let t = tape_chat(2, 720.0, 840.0, width="medium", height="medium")
-  { let __mbt_aa_29395 = sfdesk::wide.tape_at.get(); let __mbt_aa_29396 = sfdesk::TapePane::Side; if !(__mbt_aa_29395 == __mbt_aa_29396) { panic("assert_eq failed at tape_moment_wbtest.mbt:206") } }
+  { let __mbt_aa_29419 = sfdesk::wide.tape_at.get(); let __mbt_aa_29420 = sfdesk::TapePane::Side; if !(__mbt_aa_29419 == __mbt_aa_29420) { panic("assert_eq failed at tape_moment_wbtest.mbt:206") } }
   let x0 = 720.0 - sfdesk::tape_shows / 2.0
   t.touch(0, x0, 300.0)
   for i in 1..=steps {
@@ -234,11 +234,11 @@ fn tape_pulled_lifted(dx : Double, steps : Int, held : Double) -> sfdesk::TapePa
 ///|
 test "on the tape a finger pulling the page over let go as a device lets go, later where it last moved: as fast as it went then, not stopped" {
   // (55 in four moves, let go half a move later: over, not taken to have stopped there)
-  { let __mbt_aa_29397 = tape_pulled_lifted(-55.0, 4, ui::input_step_ms / 2.0); let __mbt_aa_29398 = sfdesk::TapePane::Page; if !(__mbt_aa_29397 == __mbt_aa_29398) { panic("assert_eq failed at tape_moment_wbtest.mbt:222") } }
+  { let __mbt_aa_29421 = tape_pulled_lifted(-55.0, 4, ui::input_step_ms / 2.0); let __mbt_aa_29422 = sfdesk::TapePane::Page; if !(__mbt_aa_29421 == __mbt_aa_29422) { panic("assert_eq failed at tape_moment_wbtest.mbt:222") } }
   // (30 in two: flung over)
-  { let __mbt_aa_29399 = tape_pulled_lifted(-30.0, 2, ui::input_step_ms / 2.0); let __mbt_aa_29400 = sfdesk::TapePane::Page; if !(__mbt_aa_29399 == __mbt_aa_29400) { panic("assert_eq failed at tape_moment_wbtest.mbt:224") } }
+  { let __mbt_aa_29423 = tape_pulled_lifted(-30.0, 2, ui::input_step_ms / 2.0); let __mbt_aa_29424 = sfdesk::TapePane::Page; if !(__mbt_aa_29423 == __mbt_aa_29424) { panic("assert_eq failed at tape_moment_wbtest.mbt:224") } }
   // (30 in two, held still there past a pause before it is let go: stopped, short of a fifth of the way, back)
-  { let __mbt_aa_29401 = tape_pulled_lifted(-30.0, 2, ui::input_step_ms * 3.0); let __mbt_aa_29402 = sfdesk::TapePane::Side; if !(__mbt_aa_29401 == __mbt_aa_29402) { panic("assert_eq failed at tape_moment_wbtest.mbt:226") } }
+  { let __mbt_aa_29425 = tape_pulled_lifted(-30.0, 2, ui::input_step_ms * 3.0); let __mbt_aa_29426 = sfdesk::TapePane::Side; if !(__mbt_aa_29425 == __mbt_aa_29426) { panic("assert_eq failed at tape_moment_wbtest.mbt:226") } }
 }
 
 ///|
@@ -252,7 +252,7 @@ fn tape_panel_pulled_slowly(dx : Double) -> sfdesk::TapePane {
   t.run_for(ui::move_most_ms)
   sfdesk::bring_page()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29403 = sfdesk::wide.tape_at.get(); let __mbt_aa_29404 = sfdesk::TapePane::Page; if !(__mbt_aa_29403 == __mbt_aa_29404) { panic("assert_eq failed at tape_moment_wbtest.mbt:240") } }
+  { let __mbt_aa_29427 = sfdesk::wide.tape_at.get(); let __mbt_aa_29428 = sfdesk::TapePane::Page; if !(__mbt_aa_29427 == __mbt_aa_29428) { panic("assert_eq failed at tape_moment_wbtest.mbt:240") } }
   let steps = (dx.abs() / 2.0).to_int()
   t.touch(0, 400.0, 400.0)
   for i in 1..=steps {
@@ -268,8 +268,8 @@ fn tape_panel_pulled_slowly(dx : Double) -> sfdesk::TapePane {
 ///|
 test "on the tape the side panel pulled over from the page slowly: past tape_pull_far of its long way over it comes, short of it back" {
   // (taken past the slop, 80 of it in the hand)
-  { let __mbt_aa_29405 = tape_panel_pulled_slowly(-90.0); let __mbt_aa_29406 = sfdesk::TapePane::Panel; if !(__mbt_aa_29405 == __mbt_aa_29406) { panic("assert_eq failed at tape_moment_wbtest.mbt:256") } }
-  { let __mbt_aa_29407 = tape_panel_pulled_slowly(-60.0); let __mbt_aa_29408 = sfdesk::TapePane::Page; if !(__mbt_aa_29407 == __mbt_aa_29408) { panic("assert_eq failed at tape_moment_wbtest.mbt:257") } }
+  { let __mbt_aa_29429 = tape_panel_pulled_slowly(-90.0); let __mbt_aa_29430 = sfdesk::TapePane::Panel; if !(__mbt_aa_29429 == __mbt_aa_29430) { panic("assert_eq failed at tape_moment_wbtest.mbt:256") } }
+  { let __mbt_aa_29431 = tape_panel_pulled_slowly(-60.0); let __mbt_aa_29432 = sfdesk::TapePane::Page; if !(__mbt_aa_29431 == __mbt_aa_29432) { panic("assert_eq failed at tape_moment_wbtest.mbt:257") } }
 }
 
 ///|
@@ -277,23 +277,23 @@ test "on the tape its shell and its panels made once: the same nodes as the page
   let t = tape_chat(0, 720.0, 840.0)
   let ids = mbt_compat::opt_unwrap(sfdesk::tape_seen()).0
   page_over(t, 720.0)
-  { let __mbt_aa_29409 = mbt_compat::opt_unwrap(sfdesk::tape_seen()).0; let __mbt_aa_29410 = ids; if !(__mbt_aa_29409 == __mbt_aa_29410) { panic("assert_eq failed at tape_moment_wbtest.mbt:265") } }
+  { let __mbt_aa_29433 = mbt_compat::opt_unwrap(sfdesk::tape_seen()).0; let __mbt_aa_29434 = ids; if !(__mbt_aa_29433 == __mbt_aa_29434) { panic("assert_eq failed at tape_moment_wbtest.mbt:265") } }
   tap_said(t, "打开侧栏")
   t.leave()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29411 = sfdesk::wide.tape_at.get(); let __mbt_aa_29412 = sfdesk::TapePane::Panel; if !(__mbt_aa_29411 == __mbt_aa_29412) { panic("assert_eq failed at tape_moment_wbtest.mbt:269") } }
-  { let __mbt_aa_29413 = mbt_compat::opt_unwrap(sfdesk::tape_seen()).0; let __mbt_aa_29414 = ids; if !(__mbt_aa_29413 == __mbt_aa_29414) { panic("assert_eq failed at tape_moment_wbtest.mbt:270") } }
+  { let __mbt_aa_29435 = sfdesk::wide.tape_at.get(); let __mbt_aa_29436 = sfdesk::TapePane::Panel; if !(__mbt_aa_29435 == __mbt_aa_29436) { panic("assert_eq failed at tape_moment_wbtest.mbt:269") } }
+  { let __mbt_aa_29437 = mbt_compat::opt_unwrap(sfdesk::tape_seen()).0; let __mbt_aa_29438 = ids; if !(__mbt_aa_29437 == __mbt_aa_29438) { panic("assert_eq failed at tape_moment_wbtest.mbt:270") } }
   t.back()
   t.run_for(ui::move_most_ms)
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29415 = sfdesk::wide.tape_at.get(); let __mbt_aa_29416 = sfdesk::TapePane::Side; if !(__mbt_aa_29415 == __mbt_aa_29416) { panic("assert_eq failed at tape_moment_wbtest.mbt:275") } }
+  { let __mbt_aa_29439 = sfdesk::wide.tape_at.get(); let __mbt_aa_29440 = sfdesk::TapePane::Side; if !(__mbt_aa_29439 == __mbt_aa_29440) { panic("assert_eq failed at tape_moment_wbtest.mbt:275") } }
   // the sidebar's edge dragged 40 wider: the page beside it from further, nothing made anew
   let (ex, ey, ew, eh) = mbt_compat::opt_unwrap(said_at(t, "调整侧边栏宽度"))
   let (_, w0) = tape_now()
   t.drag(ex + ew / 2.0, ey + eh / 2.0, ex + ew / 2.0 + 40.0, ey + eh / 2.0, steps=4)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29417 = mbt_compat::opt_unwrap(sfdesk::tape_seen()).0; let __mbt_aa_29418 = ids; if !(__mbt_aa_29417 == __mbt_aa_29418) { panic("assert_eq failed at tape_moment_wbtest.mbt:281") } }
+  { let __mbt_aa_29441 = mbt_compat::opt_unwrap(sfdesk::tape_seen()).0; let __mbt_aa_29442 = ids; if !(__mbt_aa_29441 == __mbt_aa_29442) { panic("assert_eq failed at tape_moment_wbtest.mbt:281") } }
   ignore(w0)
 }
 
@@ -304,13 +304,13 @@ test "on the tape the window made 大屏 and 中屏 again: off the tape, then th
   let was = tape_now()
   t.resize(1280.0, 840.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29419 = sfdesk::tape_seen() is Option::None; if !(__mbt_aa_29419) { panic("assertion failed at tape_moment_wbtest.mbt:292: expected true") } }
-  { let __mbt_aa_29420 = sfdesk::wide.tape.get(); if __mbt_aa_29420 { panic("assertion failed at tape_moment_wbtest.mbt:293: expected false") } }
+  { let __mbt_aa_29443 = sfdesk::tape_seen() is Option::None; if !(__mbt_aa_29443) { panic("assertion failed at tape_moment_wbtest.mbt:292: expected true") } }
+  { let __mbt_aa_29444 = sfdesk::wide.tape.get(); if __mbt_aa_29444 { panic("assertion failed at tape_moment_wbtest.mbt:293: expected false") } }
   t.resize(720.0, 840.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29421 = sfdesk::wide.tape.get(); if !(__mbt_aa_29421) { panic("assertion failed at tape_moment_wbtest.mbt:296: expected true") } }
-  { let __mbt_aa_29422 = sfdesk::wide.tape_at.get(); let __mbt_aa_29423 = sfdesk::TapePane::Page; if !(__mbt_aa_29422 == __mbt_aa_29423) { panic("assert_eq failed at tape_moment_wbtest.mbt:297") } }
-  { let __mbt_aa_29424 = tape_now(); let __mbt_aa_29425 = was; if !(__mbt_aa_29424 == __mbt_aa_29425) { panic("assert_eq failed at tape_moment_wbtest.mbt:298") } }
+  { let __mbt_aa_29445 = sfdesk::wide.tape.get(); if !(__mbt_aa_29445) { panic("assertion failed at tape_moment_wbtest.mbt:296: expected true") } }
+  { let __mbt_aa_29446 = sfdesk::wide.tape_at.get(); let __mbt_aa_29447 = sfdesk::TapePane::Page; if !(__mbt_aa_29446 == __mbt_aa_29447) { panic("assert_eq failed at tape_moment_wbtest.mbt:297") } }
+  { let __mbt_aa_29448 = tape_now(); let __mbt_aa_29449 = was; if !(__mbt_aa_29448 == __mbt_aa_29449) { panic("assert_eq failed at tape_moment_wbtest.mbt:298") } }
 }
 
 ///|
@@ -322,28 +322,28 @@ fn covers_said(t : ui::Tester, label : String) -> Array[Int] {
 ///|
 test "中屏: a screen reader's press of a panel's cover brings it over at that moment, no frame drawn; one id read out before it left presses nothing once another cover is there" {
   let t = tape_chat(0, 720.0, 840.0)
-  { let __mbt_aa_29426 = sfdesk::wide.tape_at.get(); let __mbt_aa_29427 = sfdesk::TapePane::Side; if !(__mbt_aa_29426 == __mbt_aa_29427) { panic("assert_eq failed at tape_moment_wbtest.mbt:310") } }
+  { let __mbt_aa_29450 = sfdesk::wide.tape_at.get(); let __mbt_aa_29451 = sfdesk::TapePane::Side; if !(__mbt_aa_29450 == __mbt_aa_29451) { panic("assert_eq failed at tape_moment_wbtest.mbt:310") } }
   // (the page's cover read out once: one button where it lies, no other said in its place)
   let page = covers_said(t, "收起侧边栏")
-  { let __mbt_aa_29428 = page.length(); let __mbt_aa_29429 = 1; if !(__mbt_aa_29428 == __mbt_aa_29429) { panic("assert_eq failed at tape_moment_wbtest.mbt:313") } }
+  { let __mbt_aa_29452 = page.length(); let __mbt_aa_29453 = 1; if !(__mbt_aa_29452 == __mbt_aa_29453) { panic("assert_eq failed at tape_moment_wbtest.mbt:313") } }
   t.advance(between_frames_ms)
   t.ctx().ask_action(page[0], .Activate)
   // (at once, as of the press's moment: no frame drawn since)
-  { let __mbt_aa_29430 = sfdesk::wide.tape_at.get(); let __mbt_aa_29431 = sfdesk::TapePane::Page; if !(__mbt_aa_29430 == __mbt_aa_29431) { panic("assert_eq failed at tape_moment_wbtest.mbt:317") } }
+  { let __mbt_aa_29454 = sfdesk::wide.tape_at.get(); let __mbt_aa_29455 = sfdesk::TapePane::Page; if !(__mbt_aa_29454 == __mbt_aa_29455) { panic("assert_eq failed at tape_moment_wbtest.mbt:317") } }
   t.run_for(ui::move_most_ms)
   // the sidebar brought back by its own cover's press; the page's covered again, by a cover made anew
   let side = covers_said(t, "展开侧边栏")
-  { let __mbt_aa_29432 = side.length(); let __mbt_aa_29433 = 1; if !(__mbt_aa_29432 == __mbt_aa_29433) { panic("assert_eq failed at tape_moment_wbtest.mbt:321") } }
+  { let __mbt_aa_29456 = side.length(); let __mbt_aa_29457 = 1; if !(__mbt_aa_29456 == __mbt_aa_29457) { panic("assert_eq failed at tape_moment_wbtest.mbt:321") } }
   t.advance(between_frames_ms)
   t.ctx().ask_action(side[0], .Activate)
-  { let __mbt_aa_29434 = sfdesk::wide.tape_at.get(); let __mbt_aa_29435 = sfdesk::TapePane::Side; if !(__mbt_aa_29434 == __mbt_aa_29435) { panic("assert_eq failed at tape_moment_wbtest.mbt:324") } }
+  { let __mbt_aa_29458 = sfdesk::wide.tape_at.get(); let __mbt_aa_29459 = sfdesk::TapePane::Side; if !(__mbt_aa_29458 == __mbt_aa_29459) { panic("assert_eq failed at tape_moment_wbtest.mbt:324") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29436 = covers_said(t, "收起侧边栏").length(); let __mbt_aa_29437 = 1; if !(__mbt_aa_29436 == __mbt_aa_29437) { panic("assert_eq failed at tape_moment_wbtest.mbt:326") } }
+  { let __mbt_aa_29460 = covers_said(t, "收起侧边栏").length(); let __mbt_aa_29461 = 1; if !(__mbt_aa_29460 == __mbt_aa_29461) { panic("assert_eq failed at tape_moment_wbtest.mbt:326") } }
   // (the id read out before it left: its cover let go then, pressing it nothing)
   t.advance(between_frames_ms)
   t.ctx().ask_action(page[0], .Activate)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29438 = sfdesk::wide.tape_at.get(); let __mbt_aa_29439 = sfdesk::TapePane::Side; if !(__mbt_aa_29438 == __mbt_aa_29439) { panic("assert_eq failed at tape_moment_wbtest.mbt:331") } }
+  { let __mbt_aa_29462 = sfdesk::wide.tape_at.get(); let __mbt_aa_29463 = sfdesk::TapePane::Side; if !(__mbt_aa_29462 == __mbt_aa_29463) { panic("assert_eq failed at tape_moment_wbtest.mbt:331") } }
 }
 
 ///|
@@ -403,12 +403,12 @@ test "中屏: a page opened in the page's panel, its view on its way: the one be
     let stepped = page_waited(late, mbt_compat::arr_filter(every, fn(f) { f < at }), at)
     let late_frames = page_waited(late, mbt_compat::arr_filter([page_local_ms - 20.0], fn(f) { f < at }), at)
     let jumped = page_waited(late, [], at)
-    { let __mbt_aa_29440 = late_frames; let __mbt_aa_29441 = stepped; let __mbt_aa_29442 : String = "at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_29440 == __mbt_aa_29441) { panic("assert_eq failed at tape_moment_wbtest.mbt:389" + ": " + __mbt_aa_29442) } }
-    { let __mbt_aa_29443 = jumped; let __mbt_aa_29444 = stepped; let __mbt_aa_29445 : String = "at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_29443 == __mbt_aa_29444) { panic("assert_eq failed at tape_moment_wbtest.mbt:390" + ": " + __mbt_aa_29445) } }
+    { let __mbt_aa_29464 = late_frames; let __mbt_aa_29465 = stepped; let __mbt_aa_29466 : String = "at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_29464 == __mbt_aa_29465) { panic("assert_eq failed at tape_moment_wbtest.mbt:389" + ": " + __mbt_aa_29466) } }
+    { let __mbt_aa_29467 = jumped; let __mbt_aa_29468 = stepped; let __mbt_aa_29469 : String = "at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_29467 == __mbt_aa_29468) { panic("assert_eq failed at tape_moment_wbtest.mbt:390" + ": " + __mbt_aa_29469) } }
     if at < page_local_ms {
-      { let __mbt_aa_29446 = stepped; let __mbt_aa_29447 = (true, false); let __mbt_aa_29448 : String = "at \{mbt_compat::double_to_string(at)}: the one before still"; if !(__mbt_aa_29446 == __mbt_aa_29447) { panic("assert_eq failed at tape_moment_wbtest.mbt:392" + ": " + __mbt_aa_29448) } }
+      { let __mbt_aa_29470 = stepped; let __mbt_aa_29471 = (true, false); let __mbt_aa_29472 : String = "at \{mbt_compat::double_to_string(at)}: the one before still"; if !(__mbt_aa_29470 == __mbt_aa_29471) { panic("assert_eq failed at tape_moment_wbtest.mbt:392" + ": " + __mbt_aa_29472) } }
     } else {
-      { let __mbt_aa_29449 = stepped; let __mbt_aa_29450 = (false, true); let __mbt_aa_29451 : String = "at \{mbt_compat::double_to_string(at)}: the one opened"; if !(__mbt_aa_29449 == __mbt_aa_29450) { panic("assert_eq failed at tape_moment_wbtest.mbt:394" + ": " + __mbt_aa_29451) } }
+      { let __mbt_aa_29473 = stepped; let __mbt_aa_29474 = (false, true); let __mbt_aa_29475 : String = "at \{mbt_compat::double_to_string(at)}: the one opened"; if !(__mbt_aa_29473 == __mbt_aa_29474) { panic("assert_eq failed at tape_moment_wbtest.mbt:394" + ": " + __mbt_aa_29475) } }
     }
   }
 }
@@ -444,13 +444,13 @@ test "中屏: a page opened in the page's panel shows once, as its view comes or
       if s == (false, true) {
         switched = true
       } else {
-        { let __mbt_aa_29452 = s == (true, false) && !switched; let __mbt_aa_29453 : String = "late \{mbt_compat::double_to_string(late)}, at \{mbt_compat::double_to_string(along[i])}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })} (\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_29452) { panic("assertion failed at tape_moment_wbtest.mbt:430: " + __mbt_aa_29453) } }
+        { let __mbt_aa_29476 = s == (true, false) && !switched; let __mbt_aa_29477 : String = "late \{mbt_compat::double_to_string(late)}, at \{mbt_compat::double_to_string(along[i])}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })} (\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"; if !(__mbt_aa_29476) { panic("assertion failed at tape_moment_wbtest.mbt:430: " + __mbt_aa_29477) } }
       }
     }
-    { let __mbt_aa_29454 = switched; let __mbt_aa_29455 : String = "late \{mbt_compat::double_to_string(late)}: never shown \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_29454) { panic("assertion failed at tape_moment_wbtest.mbt:433: " + __mbt_aa_29455) } }
+    { let __mbt_aa_29478 = switched; let __mbt_aa_29479 : String = "late \{mbt_compat::double_to_string(late)}: never shown \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_29478) { panic("assertion failed at tape_moment_wbtest.mbt:433: " + __mbt_aa_29479) } }
     // none drawn till after it: the same at the end
     let end = along[along.length() - 1]
-    { let __mbt_aa_29456 = page_waited_seen(late, [end]); let __mbt_aa_29457 = [seen[seen.length() - 1]]; let __mbt_aa_29458 : String = "late \{mbt_compat::double_to_string(late)}"; if !(__mbt_aa_29456 == __mbt_aa_29457) { panic("assert_eq failed at tape_moment_wbtest.mbt:436" + ": " + __mbt_aa_29458) } }
+    { let __mbt_aa_29480 = page_waited_seen(late, [end]); let __mbt_aa_29481 = [seen[seen.length() - 1]]; let __mbt_aa_29482 : String = "late \{mbt_compat::double_to_string(late)}"; if !(__mbt_aa_29480 == __mbt_aa_29481) { panic("assert_eq failed at tape_moment_wbtest.mbt:436" + ": " + __mbt_aa_29482) } }
   }
 }
 
@@ -461,11 +461,11 @@ test "大屏: a page opened in the page's pane, its view on its way: the one bef
   for at in [page_local_ms / 2.0, page_local_ms + 40.0] {
     let stepped = page_waited(late, mbt_compat::arr_filter(every, fn(f) { f < at }), at, w=1280.0)
     let jumped = page_waited(late, [], at, w=1280.0)
-    { let __mbt_aa_29459 = jumped; let __mbt_aa_29460 = stepped; let __mbt_aa_29461 : String = "at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_29459 == __mbt_aa_29460) { panic("assert_eq failed at tape_moment_wbtest.mbt:447" + ": " + __mbt_aa_29461) } }
+    { let __mbt_aa_29483 = jumped; let __mbt_aa_29484 = stepped; let __mbt_aa_29485 : String = "at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_29483 == __mbt_aa_29484) { panic("assert_eq failed at tape_moment_wbtest.mbt:447" + ": " + __mbt_aa_29485) } }
     if at < page_local_ms {
-      { let __mbt_aa_29462 = stepped; let __mbt_aa_29463 = (true, false); let __mbt_aa_29464 : String = "at \{mbt_compat::double_to_string(at)}: the one before still"; if !(__mbt_aa_29462 == __mbt_aa_29463) { panic("assert_eq failed at tape_moment_wbtest.mbt:449" + ": " + __mbt_aa_29464) } }
+      { let __mbt_aa_29486 = stepped; let __mbt_aa_29487 = (true, false); let __mbt_aa_29488 : String = "at \{mbt_compat::double_to_string(at)}: the one before still"; if !(__mbt_aa_29486 == __mbt_aa_29487) { panic("assert_eq failed at tape_moment_wbtest.mbt:449" + ": " + __mbt_aa_29488) } }
     } else {
-      { let __mbt_aa_29465 = stepped; let __mbt_aa_29466 = (false, true); let __mbt_aa_29467 : String = "at \{mbt_compat::double_to_string(at)}: the one opened"; if !(__mbt_aa_29465 == __mbt_aa_29466) { panic("assert_eq failed at tape_moment_wbtest.mbt:451" + ": " + __mbt_aa_29467) } }
+      { let __mbt_aa_29489 = stepped; let __mbt_aa_29490 = (false, true); let __mbt_aa_29491 : String = "at \{mbt_compat::double_to_string(at)}: the one opened"; if !(__mbt_aa_29489 == __mbt_aa_29490) { panic("assert_eq failed at tape_moment_wbtest.mbt:451" + ": " + __mbt_aa_29491) } }
     }
   }
 }
@@ -511,8 +511,8 @@ fn page_across_shells(stepped : Bool) -> Array[sfdesk::TapePane] {
 ///|
 test "中屏 to 大屏 and back while a page waits: each made waits anew from then, what was due in the one let go never comes; brought over once, frames or none" {
   let stepped = page_across_shells(true)
-  { let __mbt_aa_29468 = page_across_shells(false); let __mbt_aa_29469 = stepped; if !(__mbt_aa_29468 == __mbt_aa_29469) { panic("assert_eq failed at tape_moment_wbtest.mbt:497") } }
-  { let __mbt_aa_29470 = stepped; let __mbt_aa_29471 = [sfdesk::TapePane::Side, sfdesk::TapePane::Side, sfdesk::TapePane::Page]; if !(__mbt_aa_29470 == __mbt_aa_29471) { panic("assert_eq failed at tape_moment_wbtest.mbt:498") } }
+  { let __mbt_aa_29492 = page_across_shells(false); let __mbt_aa_29493 = stepped; if !(__mbt_aa_29492 == __mbt_aa_29493) { panic("assert_eq failed at tape_moment_wbtest.mbt:497") } }
+  { let __mbt_aa_29494 = stepped; let __mbt_aa_29495 = [sfdesk::TapePane::Side, sfdesk::TapePane::Side, sfdesk::TapePane::Page]; if !(__mbt_aa_29494 == __mbt_aa_29495) { panic("assert_eq failed at tape_moment_wbtest.mbt:498") } }
 }
 
 ///|
@@ -544,7 +544,7 @@ fn held_let_go(framed : Bool) -> ((String, String, Int, Array[ui::Haptic], sfdes
       Some(p) if sfbase::pk.ts == "" => (p.of.join(","), p.text)
       _ => (sfbase::pk.ts, if sfbase::pk.sel.b > sfbase::pk.sel.a { "\{sfbase::pk.sel.a}..\{sfbase::pk.sel.b}" } else { "" })
     }
-    (of, words, told.v, ({ let __mbt_sl_29472 = t.haptics(); mbt_compat::array_slice_clamp(__mbt_sl_29472, felt, __mbt_sl_29472.length()) }), sfdesk::wide.tape_at.get())
+    (of, words, told.v, ({ let __mbt_sl_29496 = t.haptics(); mbt_compat::array_slice_clamp(__mbt_sl_29496, felt, __mbt_sl_29496.length()) }), sfdesk::wide.tape_at.get())
   }
   let t0 = t.time() + between_frames_ms
   t.advance(t0 - t.time())
@@ -569,13 +569,13 @@ fn held_let_go(framed : Bool) -> ((String, String, Int, Array[ui::Haptic], sfdes
 test "中屏: a finger held on the page beside the sidebar past a long press and let go before any frame: the frame after picks the word under it, as with frames all along; told once, felt once" {
   let (along, along_later) = held_let_go(true)
   let (none, none_later) = held_let_go(false)
-  { let __mbt_aa_29473 = along.0 != "" && along.1 != ""; let __mbt_aa_29474 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = along; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), { let __mbt_dbg_a_4 = __mbt_dbg_t_0.3; let __mbt_dbg_r_4 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_4 = 0; while __mbt_dbg_i_4 < __mbt_dbg_a_4.length() { __mbt_dbg_r_4.push(((__mbt_dbg_a_4[__mbt_dbg_i_4]).__mbt_debug_repr())); __mbt_dbg_i_4 = __mbt_dbg_i_4 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_4) }, ((__mbt_dbg_t_0.4).__mbt_debug_repr())]) })}"; if !(__mbt_aa_29473) { panic("assertion failed at tape_moment_wbtest.mbt:560: " + __mbt_aa_29474) } }
-  { let __mbt_aa_29475 = none; let __mbt_aa_29476 = along; if !(__mbt_aa_29475 == __mbt_aa_29476) { panic("assert_eq failed at tape_moment_wbtest.mbt:561") } }
-  { let __mbt_aa_29477 = along.2; let __mbt_aa_29478 = 1; if !(__mbt_aa_29477 == __mbt_aa_29478) { panic("assert_eq failed at tape_moment_wbtest.mbt:562") } }
-  { let __mbt_aa_29479 = along.3.length(); let __mbt_aa_29480 = 1; let __mbt_aa_29481 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = along.3; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_29479 == __mbt_aa_29480) { panic("assert_eq failed at tape_moment_wbtest.mbt:563" + ": " + __mbt_aa_29481) } }
+  { let __mbt_aa_29497 = along.0 != "" && along.1 != ""; let __mbt_aa_29498 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = along; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), { let __mbt_dbg_a_4 = __mbt_dbg_t_0.3; let __mbt_dbg_r_4 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_4 = 0; while __mbt_dbg_i_4 < __mbt_dbg_a_4.length() { __mbt_dbg_r_4.push(((__mbt_dbg_a_4[__mbt_dbg_i_4]).__mbt_debug_repr())); __mbt_dbg_i_4 = __mbt_dbg_i_4 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_4) }, ((__mbt_dbg_t_0.4).__mbt_debug_repr())]) })}"; if !(__mbt_aa_29497) { panic("assertion failed at tape_moment_wbtest.mbt:560: " + __mbt_aa_29498) } }
+  { let __mbt_aa_29499 = none; let __mbt_aa_29500 = along; if !(__mbt_aa_29499 == __mbt_aa_29500) { panic("assert_eq failed at tape_moment_wbtest.mbt:561") } }
+  { let __mbt_aa_29501 = along.2; let __mbt_aa_29502 = 1; if !(__mbt_aa_29501 == __mbt_aa_29502) { panic("assert_eq failed at tape_moment_wbtest.mbt:562") } }
+  { let __mbt_aa_29503 = along.3.length(); let __mbt_aa_29504 = 1; let __mbt_aa_29505 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = along.3; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_29503 == __mbt_aa_29504) { panic("assert_eq failed at tape_moment_wbtest.mbt:563" + ": " + __mbt_aa_29505) } }
   // (nothing more after: not picked again, told again or felt again)
-  { let __mbt_aa_29482 = along_later; let __mbt_aa_29483 = along; if !(__mbt_aa_29482 == __mbt_aa_29483) { panic("assert_eq failed at tape_moment_wbtest.mbt:565") } }
-  { let __mbt_aa_29484 = none_later; let __mbt_aa_29485 = none; if !(__mbt_aa_29484 == __mbt_aa_29485) { panic("assert_eq failed at tape_moment_wbtest.mbt:566") } }
+  { let __mbt_aa_29506 = along_later; let __mbt_aa_29507 = along; if !(__mbt_aa_29506 == __mbt_aa_29507) { panic("assert_eq failed at tape_moment_wbtest.mbt:565") } }
+  { let __mbt_aa_29508 = none_later; let __mbt_aa_29509 = none; if !(__mbt_aa_29508 == __mbt_aa_29509) { panic("assert_eq failed at tape_moment_wbtest.mbt:566") } }
 }
 
 ///|
@@ -653,8 +653,8 @@ fn gesture(t : ui::Tester, t0 : Double, to : (Double) -> Unit, at : Double, step
 /// where the words are then.
 fn back_after_tap(framed : Bool, through : Bool) -> (Bool, (Option[sfdesk::TapePane], Double), sfdesk::TapePane, Bool, sfdesk::TapePane, Double) {
   let (t, t0, to) = tape_backs(framed)
-  { let __mbt_aa_29486 = sfdesk::wide.tape_at.get(); let __mbt_aa_29487 = sfdesk::TapePane::Side; if !(__mbt_aa_29486 == __mbt_aa_29487) { panic("assert_eq failed at tape_moment_wbtest.mbt:651") } }
-  { let __mbt_aa_29488 = t.takes_back(); if __mbt_aa_29488 { panic("assertion failed at tape_moment_wbtest.mbt:652: expected false") } }
+  { let __mbt_aa_29510 = sfdesk::wide.tape_at.get(); let __mbt_aa_29511 = sfdesk::TapePane::Side; if !(__mbt_aa_29510 == __mbt_aa_29511) { panic("assert_eq failed at tape_moment_wbtest.mbt:651") } }
+  { let __mbt_aa_29512 = t.takes_back(); if __mbt_aa_29512 { panic("assertion failed at tape_moment_wbtest.mbt:652: expected false") } }
   tap_page(t, t0, to, 0.0)
   let taken = t.takes_back()
   let mid : mbt_compat::Ref[(Option[sfdesk::TapePane], Double)] = mbt_compat::ref_new((Option::None, 0.0))
@@ -674,11 +674,11 @@ test "中屏: the page brought over by a tap and the system's back gesture begun
   for through in [true, false] {
     let along = back_after_tap(true, through)
     let none = back_after_tap(false, through)
-    { let __mbt_aa_29489 = none; let __mbt_aa_29490 = along; let __mbt_aa_29491 : String = "through \{through}"; if !(__mbt_aa_29489 == __mbt_aa_29490) { panic("assert_eq failed at tape_moment_wbtest.mbt:672" + ": " + __mbt_aa_29491) } }
+    { let __mbt_aa_29513 = none; let __mbt_aa_29514 = along; let __mbt_aa_29515 : String = "through \{through}"; if !(__mbt_aa_29513 == __mbt_aa_29514) { panic("assert_eq failed at tape_moment_wbtest.mbt:672" + ": " + __mbt_aa_29515) } }
     let want = if through { sfdesk::TapePane::Side } else { sfdesk::TapePane::Page }
-    { let __mbt_aa_29492 = (along.0, along.2, along.3, along.4); let __mbt_aa_29493 = (true, want, !through, want); let __mbt_aa_29494 : String = "through \{through}"; if !(__mbt_aa_29492 == __mbt_aa_29493) { panic("assert_eq failed at tape_moment_wbtest.mbt:674" + ": " + __mbt_aa_29494) } }
+    { let __mbt_aa_29516 = (along.0, along.2, along.3, along.4); let __mbt_aa_29517 = (true, want, !through, want); let __mbt_aa_29518 : String = "through \{through}"; if !(__mbt_aa_29516 == __mbt_aa_29517) { panic("assert_eq failed at tape_moment_wbtest.mbt:674" + ": " + __mbt_aa_29518) } }
     // (120 along, the sidebar pulled over with it)
-    { let __mbt_aa_29495 = along.1; let __mbt_aa_29496 = (Some(sfdesk::TapePane::Side), 120.0); let __mbt_aa_29497 : String = "through \{through}"; if !(__mbt_aa_29495 == __mbt_aa_29496) { panic("assert_eq failed at tape_moment_wbtest.mbt:676" + ": " + __mbt_aa_29497) } }
+    { let __mbt_aa_29519 = along.1; let __mbt_aa_29520 = (Some(sfdesk::TapePane::Side), 120.0); let __mbt_aa_29521 : String = "through \{through}"; if !(__mbt_aa_29519 == __mbt_aa_29520) { panic("assert_eq failed at tape_moment_wbtest.mbt:676" + ": " + __mbt_aa_29521) } }
   }
 }
 
@@ -695,8 +695,8 @@ fn back_no_gesture(framed : Bool) -> (sfdesk::TapePane, Bool) {
 
 ///|
 test "中屏: back with no gesture just after the page is brought over, before a frame: the sidebar over at once, back the system's" {
-  { let __mbt_aa_29498 = back_no_gesture(false); let __mbt_aa_29499 = back_no_gesture(true); if !(__mbt_aa_29498 == __mbt_aa_29499) { panic("assert_eq failed at tape_moment_wbtest.mbt:693") } }
-  { let __mbt_aa_29500 = back_no_gesture(false); let __mbt_aa_29501 = (sfdesk::TapePane::Side, false); if !(__mbt_aa_29500 == __mbt_aa_29501) { panic("assert_eq failed at tape_moment_wbtest.mbt:694") } }
+  { let __mbt_aa_29522 = back_no_gesture(false); let __mbt_aa_29523 = back_no_gesture(true); if !(__mbt_aa_29522 == __mbt_aa_29523) { panic("assert_eq failed at tape_moment_wbtest.mbt:693") } }
+  { let __mbt_aa_29524 = back_no_gesture(false); let __mbt_aa_29525 = (sfdesk::TapePane::Side, false); if !(__mbt_aa_29524 == __mbt_aa_29525) { panic("assert_eq failed at tape_moment_wbtest.mbt:694") } }
 }
 
 ///|
@@ -720,8 +720,8 @@ fn back_changed_midway(framed : Bool) -> (sfdesk::TapePane, Int, sfdesk::TapePan
 ///|
 test "中屏: what back does chosen as its gesture begins, the whole gesture's: a chat opened over the page as it goes, gone through, the sidebar comes over as it began to, the chat opened kept" {
   let none = back_changed_midway(false)
-  { let __mbt_aa_29502 = none; let __mbt_aa_29503 = back_changed_midway(true); if !(__mbt_aa_29502 == __mbt_aa_29503) { panic("assert_eq failed at tape_moment_wbtest.mbt:718") } }
-  { let __mbt_aa_29504 = none; let __mbt_aa_29505 = (sfdesk::TapePane::Side, 3, sfdesk::TapePane::Side, 3); if !(__mbt_aa_29504 == __mbt_aa_29505) { panic("assert_eq failed at tape_moment_wbtest.mbt:719") } }
+  { let __mbt_aa_29526 = none; let __mbt_aa_29527 = back_changed_midway(true); if !(__mbt_aa_29526 == __mbt_aa_29527) { panic("assert_eq failed at tape_moment_wbtest.mbt:718") } }
+  { let __mbt_aa_29528 = none; let __mbt_aa_29529 = (sfdesk::TapePane::Side, 3, sfdesk::TapePane::Side, 3); if !(__mbt_aa_29528 == __mbt_aa_29529) { panic("assert_eq failed at tape_moment_wbtest.mbt:719") } }
 }
 
 ///|
@@ -751,8 +751,8 @@ fn back_under_question(gone_through_first : Bool) -> (Bool, sfdesk::TapePane, Bo
 
 ///|
 test "中屏: a question asked over the tape takes back before it, closed, back the tape's again; a gesture begun before it was asked the tape's as it began" {
-  { let __mbt_aa_29506 = back_under_question(false); let __mbt_aa_29507 = (false, sfdesk::TapePane::Page, false, sfdesk::TapePane::Side); if !(__mbt_aa_29506 == __mbt_aa_29507) { panic("assert_eq failed at tape_moment_wbtest.mbt:749") } }
-  { let __mbt_aa_29508 = back_under_question(true); let __mbt_aa_29509 = (true, sfdesk::TapePane::Side, true, sfdesk::TapePane::Side); if !(__mbt_aa_29508 == __mbt_aa_29509) { panic("assert_eq failed at tape_moment_wbtest.mbt:750") } }
+  { let __mbt_aa_29530 = back_under_question(false); let __mbt_aa_29531 = (false, sfdesk::TapePane::Page, false, sfdesk::TapePane::Side); if !(__mbt_aa_29530 == __mbt_aa_29531) { panic("assert_eq failed at tape_moment_wbtest.mbt:749") } }
+  { let __mbt_aa_29532 = back_under_question(true); let __mbt_aa_29533 = (true, sfdesk::TapePane::Side, true, sfdesk::TapePane::Side); if !(__mbt_aa_29532 == __mbt_aa_29533) { panic("assert_eq failed at tape_moment_wbtest.mbt:750") } }
 }
 
 ///|
@@ -786,9 +786,9 @@ fn back_across_shells(gesture_on : Bool, framed : Bool) -> ((Option[sfdesk::Tape
 ///|
 test "中屏: a back gesture under way as the window goes 大屏 and back: nothing of it on the tape made again, its end taken by nothing, as with no gesture" {
   let none = back_across_shells(false, false)
-  { let __mbt_aa_29510 = none.0; if !(__mbt_aa_29510 == (Option::None, 0.0, false)) { panic("assert_eq failed at tape_moment_wbtest.mbt:784") } }
+  { let __mbt_aa_29534 = none.0; if !(__mbt_aa_29534 == (Option::None, 0.0, false)) { panic("assert_eq failed at tape_moment_wbtest.mbt:784") } }
   for framed in [false, true] {
-    { let __mbt_aa_29511 = back_across_shells(true, framed); let __mbt_aa_29512 = none; let __mbt_aa_29513 : String = "framed \{framed}"; if !(__mbt_aa_29511 == __mbt_aa_29512) { panic("assert_eq failed at tape_moment_wbtest.mbt:786" + ": " + __mbt_aa_29513) } }
+    { let __mbt_aa_29535 = back_across_shells(true, framed); let __mbt_aa_29536 = none; let __mbt_aa_29537 : String = "framed \{framed}"; if !(__mbt_aa_29535 == __mbt_aa_29536) { panic("assert_eq failed at tape_moment_wbtest.mbt:786" + ": " + __mbt_aa_29537) } }
   }
 }
 
@@ -822,10 +822,10 @@ fn back_once(framed : Bool, through : Bool) -> (sfdesk::TapePane, String, sfdesk
 ///|
 test "中屏: back from another place's sidebar chosen as its gesture begins (to the chats'), the page brought over as it goes: gone through, the chats' as chosen; called off, nothing; frames or none" {
   for framed in [false, true] {
-    { let __mbt_aa_29514 = back_once(framed, true).1; let __mbt_aa_29515 = "chats"; let __mbt_aa_29516 : String = "framed \{framed}"; if !(__mbt_aa_29514 == __mbt_aa_29515) { panic("assert_eq failed at tape_moment_wbtest.mbt:820" + ": " + __mbt_aa_29516) } }
-    { let __mbt_aa_29517 = back_once(framed, false); let __mbt_aa_29518 = (sfdesk::TapePane::Page, "settings", sfdesk::TapePane::Page); let __mbt_aa_29519 : String = "framed \{framed}"; if !(__mbt_aa_29517 == __mbt_aa_29518) { panic("assert_eq failed at tape_moment_wbtest.mbt:821" + ": " + __mbt_aa_29519) } }
+    { let __mbt_aa_29538 = back_once(framed, true).1; let __mbt_aa_29539 = "chats"; let __mbt_aa_29540 : String = "framed \{framed}"; if !(__mbt_aa_29538 == __mbt_aa_29539) { panic("assert_eq failed at tape_moment_wbtest.mbt:820" + ": " + __mbt_aa_29540) } }
+    { let __mbt_aa_29541 = back_once(framed, false); let __mbt_aa_29542 = (sfdesk::TapePane::Page, "settings", sfdesk::TapePane::Page); let __mbt_aa_29543 : String = "framed \{framed}"; if !(__mbt_aa_29541 == __mbt_aa_29542) { panic("assert_eq failed at tape_moment_wbtest.mbt:821" + ": " + __mbt_aa_29543) } }
   }
-  { let __mbt_aa_29520 = back_once(false, true); let __mbt_aa_29521 = back_once(true, true); if !(__mbt_aa_29520 == __mbt_aa_29521) { panic("assert_eq failed at tape_moment_wbtest.mbt:823") } }
+  { let __mbt_aa_29544 = back_once(false, true); let __mbt_aa_29545 = back_once(true, true); if !(__mbt_aa_29544 == __mbt_aa_29545) { panic("assert_eq failed at tape_moment_wbtest.mbt:823") } }
 }
 
 ///|
@@ -844,7 +844,7 @@ fn tape_swiped_on_page(dx : Double, dy : Double, side? : Bool, platform? : Int) 
     sfdesk::bring_page()
     t.run_for(ui::move_most_ms)
   }
-  { let __mbt_aa_29522 = sfdesk::wide.tape_at.get(); let __mbt_aa_29523 = sfdesk::TapePane::Page; if !(__mbt_aa_29522 == __mbt_aa_29523) { panic("assert_eq failed at tape_moment_wbtest.mbt:839") } }
+  { let __mbt_aa_29546 = sfdesk::wide.tape_at.get(); let __mbt_aa_29547 = sfdesk::TapePane::Page; if !(__mbt_aa_29546 == __mbt_aa_29547) { panic("assert_eq failed at tape_moment_wbtest.mbt:839") } }
   t.drag(360.0, 400.0, 360.0 + dx, 400.0 + dy, steps=8)
   t.run_for(ui::move_most_ms)
   sfdesk::wide.tape_at.get()
@@ -853,15 +853,15 @@ fn tape_swiped_on_page(dx : Double, dy : Double, side? : Bool, platform? : Int) 
 ///|
 test "on the tape a finger's swipe across the page in use brings what is beside it over, from wherever on the page; not up or down, nor at a slant, nor a pointer's" {
   // (to the right, the sidebar; to the left, the side panel where it is open)
-  { let __mbt_aa_29524 = tape_swiped_on_page(200.0, 0.0); let __mbt_aa_29525 = sfdesk::TapePane::Side; if !(__mbt_aa_29524 == __mbt_aa_29525) { panic("assert_eq failed at tape_moment_wbtest.mbt:848") } }
-  { let __mbt_aa_29526 = tape_swiped_on_page(-200.0, 0.0, side=true); let __mbt_aa_29527 = sfdesk::TapePane::Panel; if !(__mbt_aa_29526 == __mbt_aa_29527) { panic("assert_eq failed at tape_moment_wbtest.mbt:849") } }
+  { let __mbt_aa_29548 = tape_swiped_on_page(200.0, 0.0); let __mbt_aa_29549 = sfdesk::TapePane::Side; if !(__mbt_aa_29548 == __mbt_aa_29549) { panic("assert_eq failed at tape_moment_wbtest.mbt:848") } }
+  { let __mbt_aa_29550 = tape_swiped_on_page(-200.0, 0.0, side=true); let __mbt_aa_29551 = sfdesk::TapePane::Panel; if !(__mbt_aa_29550 == __mbt_aa_29551) { panic("assert_eq failed at tape_moment_wbtest.mbt:849") } }
   // (none open: nothing that way)
-  { let __mbt_aa_29528 = tape_swiped_on_page(-200.0, 0.0); let __mbt_aa_29529 = sfdesk::TapePane::Page; if !(__mbt_aa_29528 == __mbt_aa_29529) { panic("assert_eq failed at tape_moment_wbtest.mbt:851") } }
+  { let __mbt_aa_29552 = tape_swiped_on_page(-200.0, 0.0); let __mbt_aa_29553 = sfdesk::TapePane::Page; if !(__mbt_aa_29552 == __mbt_aa_29553) { panic("assert_eq failed at tape_moment_wbtest.mbt:851") } }
   // (a chat scrolled, straight or at a slant)
-  { let __mbt_aa_29530 = tape_swiped_on_page(0.0, -200.0); let __mbt_aa_29531 = sfdesk::TapePane::Page; if !(__mbt_aa_29530 == __mbt_aa_29531) { panic("assert_eq failed at tape_moment_wbtest.mbt:853") } }
-  { let __mbt_aa_29532 = tape_swiped_on_page(150.0, -200.0); let __mbt_aa_29533 = sfdesk::TapePane::Page; if !(__mbt_aa_29532 == __mbt_aa_29533) { panic("assert_eq failed at tape_moment_wbtest.mbt:854") } }
+  { let __mbt_aa_29554 = tape_swiped_on_page(0.0, -200.0); let __mbt_aa_29555 = sfdesk::TapePane::Page; if !(__mbt_aa_29554 == __mbt_aa_29555) { panic("assert_eq failed at tape_moment_wbtest.mbt:853") } }
+  { let __mbt_aa_29556 = tape_swiped_on_page(150.0, -200.0); let __mbt_aa_29557 = sfdesk::TapePane::Page; if !(__mbt_aa_29556 == __mbt_aa_29557) { panic("assert_eq failed at tape_moment_wbtest.mbt:854") } }
   // (a pointer's drag on the page picks words: platform 0 keyboard and mouse)
-  { let __mbt_aa_29534 = tape_swiped_on_page(200.0, 0.0, platform=0); let __mbt_aa_29535 = sfdesk::TapePane::Page; if !(__mbt_aa_29534 == __mbt_aa_29535) { panic("assert_eq failed at tape_moment_wbtest.mbt:856") } }
+  { let __mbt_aa_29558 = tape_swiped_on_page(200.0, 0.0, platform=0); let __mbt_aa_29559 = sfdesk::TapePane::Page; if !(__mbt_aa_29558 == __mbt_aa_29559) { panic("assert_eq failed at tape_moment_wbtest.mbt:856") } }
 }
 
 ///|
@@ -874,15 +874,15 @@ test "on the tape a finger's short swipe let go slowly goes back; quick, it is f
   t.move_to(380.0, 400.0)
   t.advance(ui::input_step_ms * 40.0)
   t.move_to(390.0, 400.0)
-  { let __mbt_aa_29536 = sfdesk::wide.tape_pull.get(); let __mbt_aa_29537 = Option::Some(sfdesk::TapePane::Side); if !(__mbt_aa_29536 == __mbt_aa_29537) { panic("assert_eq failed at tape_moment_wbtest.mbt:869") } }
+  { let __mbt_aa_29560 = sfdesk::wide.tape_pull.get(); let __mbt_aa_29561 = Option::Some(sfdesk::TapePane::Side); if !(__mbt_aa_29560 == __mbt_aa_29561) { panic("assert_eq failed at tape_moment_wbtest.mbt:869") } }
   t.advance(ui::input_step_ms * 40.0)
   t.release(390.0, 400.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29538 = sfdesk::wide.tape_at.get(); let __mbt_aa_29539 = sfdesk::TapePane::Page; if !(__mbt_aa_29538 == __mbt_aa_29539) { panic("assert_eq failed at tape_moment_wbtest.mbt:873") } }
-  { let __mbt_aa_29540 = sfdesk::wide.tape_pull.get(); if !(__mbt_aa_29540 == Option::None) { panic("assert_eq failed at tape_moment_wbtest.mbt:874") } }
+  { let __mbt_aa_29562 = sfdesk::wide.tape_at.get(); let __mbt_aa_29563 = sfdesk::TapePane::Page; if !(__mbt_aa_29562 == __mbt_aa_29563) { panic("assert_eq failed at tape_moment_wbtest.mbt:873") } }
+  { let __mbt_aa_29564 = sfdesk::wide.tape_pull.get(); if !(__mbt_aa_29564 == Option::None) { panic("assert_eq failed at tape_moment_wbtest.mbt:874") } }
   t.drag(360.0, 400.0, 420.0, 400.0, steps=3)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29541 = sfdesk::wide.tape_at.get(); let __mbt_aa_29542 = sfdesk::TapePane::Side; if !(__mbt_aa_29541 == __mbt_aa_29542) { panic("assert_eq failed at tape_moment_wbtest.mbt:877") } }
+  { let __mbt_aa_29565 = sfdesk::wide.tape_at.get(); let __mbt_aa_29566 = sfdesk::TapePane::Side; if !(__mbt_aa_29565 == __mbt_aa_29566) { panic("assert_eq failed at tape_moment_wbtest.mbt:877") } }
 }
 
 ///|
@@ -905,23 +905,23 @@ test "on the tape a table with further to go takes a finger's swipe across it fi
   // (to the left: the table's, the side panel staying where it is)
   t.drag(x + 200.0, y, x + 50.0, y, steps=8)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29543 = sfdesk::wide.tape_at.get(); let __mbt_aa_29544 = sfdesk::TapePane::Page; if !(__mbt_aa_29543 == __mbt_aa_29544) { panic("assert_eq failed at tape_moment_wbtest.mbt:900") } }
+  { let __mbt_aa_29567 = sfdesk::wide.tape_at.get(); let __mbt_aa_29568 = sfdesk::TapePane::Page; if !(__mbt_aa_29567 == __mbt_aa_29568) { panic("assert_eq failed at tape_moment_wbtest.mbt:900") } }
   let (moved, _) = mbt_compat::opt_unwrap(t.drawn_of(cell))
-  { let __mbt_aa_29545 = moved < x; let __mbt_aa_29546 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (moved, x); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_29545) { panic("assertion failed at tape_moment_wbtest.mbt:902: " + __mbt_aa_29546) } }
+  { let __mbt_aa_29569 = moved < x; let __mbt_aa_29570 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (moved, x); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_29569) { panic("assertion failed at tape_moment_wbtest.mbt:902: " + __mbt_aa_29570) } }
   // (back to its start, then on: the sidebar's from a swipe begun there)
   t.drag(x + 50.0, y, x + 350.0, y, steps=8)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29547 = sfdesk::wide.tape_at.get(); let __mbt_aa_29548 = sfdesk::TapePane::Page; if !(__mbt_aa_29547 == __mbt_aa_29548) { panic("assert_eq failed at tape_moment_wbtest.mbt:906") } }
+  { let __mbt_aa_29571 = sfdesk::wide.tape_at.get(); let __mbt_aa_29572 = sfdesk::TapePane::Page; if !(__mbt_aa_29571 == __mbt_aa_29572) { panic("assert_eq failed at tape_moment_wbtest.mbt:906") } }
   t.drag(x + 50.0, y, x + 350.0, y, steps=8)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29549 = sfdesk::wide.tape_at.get(); let __mbt_aa_29550 = sfdesk::TapePane::Side; if !(__mbt_aa_29549 == __mbt_aa_29550) { panic("assert_eq failed at tape_moment_wbtest.mbt:909") } }
+  { let __mbt_aa_29573 = sfdesk::wide.tape_at.get(); let __mbt_aa_29574 = sfdesk::TapePane::Side; if !(__mbt_aa_29573 == __mbt_aa_29574) { panic("assert_eq failed at tape_moment_wbtest.mbt:909") } }
 }
 
 ///|
 test "on the tape a finger held on a message's words widens them as it slides across: the press the pick's, no panel brought over" {
   let t = tape_chat(2, 720.0, 840.0, width="medium", height="medium")
   page_over(t, 720.0)
-  { let __mbt_aa_29551 = sfdesk::wide.tape_at.get(); let __mbt_aa_29552 = sfdesk::TapePane::Page; if !(__mbt_aa_29551 == __mbt_aa_29552) { panic("assert_eq failed at tape_moment_wbtest.mbt:916") } }
+  { let __mbt_aa_29575 = sfdesk::wide.tape_at.get(); let __mbt_aa_29576 = sfdesk::TapePane::Page; if !(__mbt_aa_29575 == __mbt_aa_29576) { panic("assert_eq failed at tape_moment_wbtest.mbt:916") } }
   let (rx, ry, _, _) = mbt_compat::opt_unwrap(t.rect_of("做完了：列表、跳到最新的按钮"))
   let (x, y) = (rx + 24.0, ry + 8.0)
   t.press_at(x, y)
@@ -931,21 +931,21 @@ test "on the tape a finger held on a message's words widens them as it slides ac
     Some(first) => {
 
       slide(t, x, y, x + 60.0, y, 6)
-      { let __mbt_aa_29554 = sfdesk::wide.tape_pull.get(); if !(__mbt_aa_29554 == Option::None) { panic("assert_eq failed at tape_moment_wbtest.mbt:924") } }
+      { let __mbt_aa_29578 = sfdesk::wide.tape_pull.get(); if !(__mbt_aa_29578 == Option::None) { panic("assert_eq failed at tape_moment_wbtest.mbt:924") } }
       match t.picking() {
         Some(now) => {
 
           // (from the word first held, on by words)
-          { let __mbt_aa_29556 = now.text.starts_with(first.text) && mbt_compat::utf16_len(now.text) > mbt_compat::utf16_len(first.text) + 2; let __mbt_aa_29557 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (first, now); mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_29556) { panic("assertion failed at tape_moment_wbtest.mbt:927: " + __mbt_aa_29557) } }
+          { let __mbt_aa_29580 = now.text.starts_with(first.text) && mbt_compat::utf16_len(now.text) > mbt_compat::utf16_len(first.text) + 2; let __mbt_aa_29581 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (first, now); mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_29580) { panic("assertion failed at tape_moment_wbtest.mbt:927: " + __mbt_aa_29581) } }
           t.release(x + 60.0, y)
           t.run_for(ui::move_most_ms)
-          { let __mbt_aa_29558 = sfdesk::wide.tape_at.get(); let __mbt_aa_29559 = sfdesk::TapePane::Page; if !(__mbt_aa_29558 == __mbt_aa_29559) { panic("assert_eq failed at tape_moment_wbtest.mbt:930") } }
-          { let __mbt_aa_29560 = t.picking() is Some(_); let __mbt_aa_29561 : String = "still picked"; if !(__mbt_aa_29560) { panic("assertion failed at tape_moment_wbtest.mbt:931: " + __mbt_aa_29561) } }
+          { let __mbt_aa_29582 = sfdesk::wide.tape_at.get(); let __mbt_aa_29583 = sfdesk::TapePane::Page; if !(__mbt_aa_29582 == __mbt_aa_29583) { panic("assert_eq failed at tape_moment_wbtest.mbt:930") } }
+          { let __mbt_aa_29584 = t.picking() is Some(_); let __mbt_aa_29585 : String = "still picked"; if !(__mbt_aa_29584) { panic("assertion failed at tape_moment_wbtest.mbt:931: " + __mbt_aa_29585) } }
         }
-        _ => { { let __mbt_aa_29555 = "let go as it slid"; panic("abort: fail at tape_moment_wbtest.mbt:925: " + __mbt_aa_29555) } }
+        _ => { { let __mbt_aa_29579 = "let go as it slid"; panic("abort: fail at tape_moment_wbtest.mbt:925: " + __mbt_aa_29579) } }
       }
     }
-    _ => { { let __mbt_aa_29553 = "nothing picked"; panic("abort: fail at tape_moment_wbtest.mbt:922: " + __mbt_aa_29553) } }
+    _ => { { let __mbt_aa_29577 = "nothing picked"; panic("abort: fail at tape_moment_wbtest.mbt:922: " + __mbt_aa_29577) } }
   }
 }
 
@@ -960,18 +960,18 @@ test "on the tape a picked passage's handle moved across moves its end, no panel
     t.press_at(x, y)
     t.frame()
     slide(t, x, y, x + 60.0, y, 6)
-    { let __mbt_aa_29563 = sfdesk::wide.tape_pull.get(); if !(__mbt_aa_29563 == Option::None) { panic("assert_eq failed at tape_moment_wbtest.mbt:946") } }
+    { let __mbt_aa_29587 = sfdesk::wide.tape_pull.get(); if !(__mbt_aa_29587 == Option::None) { panic("assert_eq failed at tape_moment_wbtest.mbt:946") } }
     match t.picking() {
       Some(now) => {
 
-        { let __mbt_aa_29565 = now.text.starts_with(first.text) && mbt_compat::utf16_len(now.text) > mbt_compat::utf16_len(first.text) + 2; let __mbt_aa_29566 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (first, now); mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_29565) { panic("assertion failed at tape_moment_wbtest.mbt:948: " + __mbt_aa_29566) } }
+        { let __mbt_aa_29589 = now.text.starts_with(first.text) && mbt_compat::utf16_len(now.text) > mbt_compat::utf16_len(first.text) + 2; let __mbt_aa_29590 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (first, now); mbt_compat::mbt_debug_tuple([((__mbt_dbg_t_0.0).__mbt_debug_repr()), ((__mbt_dbg_t_0.1).__mbt_debug_repr())]) })}"; if !(__mbt_aa_29589) { panic("assertion failed at tape_moment_wbtest.mbt:948: " + __mbt_aa_29590) } }
         t.release(x + 60.0, y)
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_29567 = sfdesk::wide.tape_at.get(); let __mbt_aa_29568 = sfdesk::TapePane::Page; if !(__mbt_aa_29567 == __mbt_aa_29568) { panic("assert_eq failed at tape_moment_wbtest.mbt:951") } }
+        { let __mbt_aa_29591 = sfdesk::wide.tape_at.get(); let __mbt_aa_29592 = sfdesk::TapePane::Page; if !(__mbt_aa_29591 == __mbt_aa_29592) { panic("assert_eq failed at tape_moment_wbtest.mbt:951") } }
       }
-      _ => { { let __mbt_aa_29564 = "let go as its handle moved"; panic("abort: fail at tape_moment_wbtest.mbt:947: " + __mbt_aa_29564) } }
+      _ => { { let __mbt_aa_29588 = "let go as its handle moved"; panic("abort: fail at tape_moment_wbtest.mbt:947: " + __mbt_aa_29588) } }
     }
   } else {
-    { let __mbt_aa_29562 = "no end's handle: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at tape_moment_wbtest.mbt:941: " + __mbt_aa_29562) }
+    { let __mbt_aa_29586 = "no end's handle: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at tape_moment_wbtest.mbt:941: " + __mbt_aa_29586) }
   }
 }

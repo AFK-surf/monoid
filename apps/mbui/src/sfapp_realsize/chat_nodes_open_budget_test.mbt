@@ -120,7 +120,8 @@ let chat_nodes_open_budget : Map[String, (Int, Int, Int, Int, Int)] = {
   // (+1 made, +1 laid, +1 binding, 2026-11-22: the composer-top services, screen and sub-chats buttons segments of one
   // liquid glass capsule of their own (sfapp chat_bar_node's pill), each with its padding by its neighbours; before it
   // (1025, 26, 661, 81, 1014))
-  "phone cold": (1027, 26, 662, 81, 1015),
+  // Budget-raise: Android warm-DB Starting->Stacked now renders first_splash_node's transient 3-node hollow-eye zoom-through handoff (+3 made, +1 let_go, +5 laid; before it (1027, 26, 662, 81, 1015))
+  "phone cold": (1030, 27, 667, 81, 1015),
   // (2026-11-18: a chat's page made as nodes kept as it is left (ui's Nav kept_left, sfbase's page_entry_parked) and
   // taken back as it is opened again, holding no chat meanwhile and waiting for none of it as it comes back; the same at
   // 60, 120, 24 and 7: before it (341, 19, 227, 28, 346) and wide again (897, 132, 853, 121, 1062))

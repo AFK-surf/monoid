@@ -2,11 +2,11 @@
 // source: row_fade_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "motion"
@@ -77,7 +77,7 @@ test "a real chat row's selected ground fades without rebuilding or laying out i
   let builds = mbt_compat::ref_new(0)
   let t = fading_chat_row(on, builds)
   let initial = fade_row_ground(t)
-  { let __mbt_aa_25799 = initial; let __mbt_aa_25800 = sf::theme().p.selected; if !(__mbt_aa_25799 == __mbt_aa_25800) { panic("assert_eq failed at row_fade_wbtest.mbt:84") } }
+  { let __mbt_aa_25823 = initial; let __mbt_aa_25824 = sf::theme().p.selected; if !(__mbt_aa_25823 == __mbt_aa_25824) { panic("assert_eq failed at row_fade_wbtest.mbt:84") } }
   on.set(false)
   t.draw()
   t.run_for(sfpages::left_lit_ms + sfpages::left_fade_ms / 4.0)
@@ -89,9 +89,9 @@ test "a real chat row's selected ground fades without rebuilding or laying out i
   let middle = fade_row_ground(t)
   let p = t.frame_perf()
   t.check_looks(true)
-  { let __mbt_aa_25801 = first != initial && middle != first && middle != 0L; let __mbt_aa_25802 : String = "\{initial} -> \{first} -> \{middle}"; if !(__mbt_aa_25801) { panic("assertion failed at row_fade_wbtest.mbt:96: " + __mbt_aa_25802) } }
-  { let __mbt_aa_25803 = builds.v - before; let __mbt_aa_25804 = 0; let __mbt_aa_25805 : String = "no frame of the fade builds; got \{builds.v - before}"; if !(__mbt_aa_25803 == __mbt_aa_25804) { panic("assert_eq failed at row_fade_wbtest.mbt:97" + ": " + __mbt_aa_25805) } }
-  { let __mbt_aa_25806 = (p.passes, p.laid); let __mbt_aa_25807 = (0, 0); let __mbt_aa_25808 : String = "the last fade frame only paints"; if !(__mbt_aa_25806 == __mbt_aa_25807) { panic("assert_eq failed at row_fade_wbtest.mbt:98" + ": " + __mbt_aa_25808) } }
+  { let __mbt_aa_25825 = first != initial && middle != first && middle != 0L; let __mbt_aa_25826 : String = "\{initial} -> \{first} -> \{middle}"; if !(__mbt_aa_25825) { panic("assertion failed at row_fade_wbtest.mbt:96: " + __mbt_aa_25826) } }
+  { let __mbt_aa_25827 = builds.v - before; let __mbt_aa_25828 = 0; let __mbt_aa_25829 : String = "no frame of the fade builds; got \{builds.v - before}"; if !(__mbt_aa_25827 == __mbt_aa_25828) { panic("assert_eq failed at row_fade_wbtest.mbt:97" + ": " + __mbt_aa_25829) } }
+  { let __mbt_aa_25830 = (p.passes, p.laid); let __mbt_aa_25831 = (0, 0); let __mbt_aa_25832 : String = "the last fade frame only paints"; if !(__mbt_aa_25830 == __mbt_aa_25831) { panic("assert_eq failed at row_fade_wbtest.mbt:98" + ": " + __mbt_aa_25832) } }
 }
 
 ///|
@@ -100,32 +100,32 @@ test "a chat row keeps its colour, face rings, geometry and press as its selecte
   let t = fading_chat_row(on, mbt_compat::ref_new(0))
   let initial = fade_row_ground(t)
   let rect = fade_row_rect(t)
-  { let __mbt_aa_25809 = (rect.2, rect.3); let __mbt_aa_25810 = (390.0, sfpages::touch_row_h); if !(__mbt_aa_25809 == __mbt_aa_25810) { panic("assert_eq failed at row_fade_wbtest.mbt:107") } }
-  { let __mbt_aa_25811 = fade_rings(t, sf::over(0x123456FFL, initial)); let __mbt_aa_25812 = 2; if !(__mbt_aa_25811 == __mbt_aa_25812) { panic("assert_eq failed at row_fade_wbtest.mbt:108") } }
+  { let __mbt_aa_25833 = (rect.2, rect.3); let __mbt_aa_25834 = (390.0, sfpages::touch_row_h); if !(__mbt_aa_25833 == __mbt_aa_25834) { panic("assert_eq failed at row_fade_wbtest.mbt:107") } }
+  { let __mbt_aa_25835 = fade_rings(t, sf::over(0x123456FFL, initial)); let __mbt_aa_25836 = 2; if !(__mbt_aa_25835 == __mbt_aa_25836) { panic("assert_eq failed at row_fade_wbtest.mbt:108") } }
   on.set(false)
   let left_at = t.time()
   t.draw()
   t.run_for(sfpages::left_lit_ms / 2.0)
-  { let __mbt_aa_25813 = fade_row_ground(t); let __mbt_aa_25814 = initial; if !(__mbt_aa_25813 == __mbt_aa_25814) { panic("assert_eq failed at row_fade_wbtest.mbt:113") } }
+  { let __mbt_aa_25837 = fade_row_ground(t); let __mbt_aa_25838 = initial; if !(__mbt_aa_25837 == __mbt_aa_25838) { panic("assert_eq failed at row_fade_wbtest.mbt:113") } }
   t.run_for(sfpages::left_lit_ms / 2.0 + sfpages::left_fade_ms / 2.0)
   let at = t.time() - (left_at + sfpages::left_lit_ms)
   let fraction = motion::tween(sfpages::left_fade_ms, ease=.Leave).value_at(at, sfpages::left_fade_ms, 1.0, 0.0, 0.0).0
   let ground = sf::alpha(initial, fraction)
-  { let __mbt_aa_25815 = fade_row_ground(t); let __mbt_aa_25816 = ground; if !(__mbt_aa_25815 == __mbt_aa_25816) { panic("assert_eq failed at row_fade_wbtest.mbt:118") } }
-  { let __mbt_aa_25817 = fade_rings(t, sf::over(0x123456FFL, ground)); let __mbt_aa_25818 = 2; if !(__mbt_aa_25817 == __mbt_aa_25818) { panic("assert_eq failed at row_fade_wbtest.mbt:119") } }
-  { let __mbt_aa_25819 = fade_row_rect(t); let __mbt_aa_25820 = rect; if !(__mbt_aa_25819 == __mbt_aa_25820) { panic("assert_eq failed at row_fade_wbtest.mbt:120") } }
+  { let __mbt_aa_25839 = fade_row_ground(t); let __mbt_aa_25840 = ground; if !(__mbt_aa_25839 == __mbt_aa_25840) { panic("assert_eq failed at row_fade_wbtest.mbt:118") } }
+  { let __mbt_aa_25841 = fade_rings(t, sf::over(0x123456FFL, ground)); let __mbt_aa_25842 = 2; if !(__mbt_aa_25841 == __mbt_aa_25842) { panic("assert_eq failed at row_fade_wbtest.mbt:119") } }
+  { let __mbt_aa_25843 = fade_row_rect(t); let __mbt_aa_25844 = rect; if !(__mbt_aa_25843 == __mbt_aa_25844) { panic("assert_eq failed at row_fade_wbtest.mbt:120") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("Fade row"))
   t.press_at(x, y)
   t.run_for(ui::tap_indication_ms)
   let pressed = sf::alpha(sf::theme().p.text, 0.05)
-  { let __mbt_aa_25821 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == rect.2 && r.3 == rect.3 && r.4 == pressed }); if !(__mbt_aa_25821) { panic("assertion failed at row_fade_wbtest.mbt:125: expected true") } }
-  { let __mbt_aa_25822 = fade_rings(t, sf::over(0x123456FFL, pressed)); let __mbt_aa_25823 = 2; if !(__mbt_aa_25822 == __mbt_aa_25823) { panic("assert_eq failed at row_fade_wbtest.mbt:126") } }
+  { let __mbt_aa_25845 = mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == rect.2 && r.3 == rect.3 && r.4 == pressed }); if !(__mbt_aa_25845) { panic("assertion failed at row_fade_wbtest.mbt:125: expected true") } }
+  { let __mbt_aa_25846 = fade_rings(t, sf::over(0x123456FFL, pressed)); let __mbt_aa_25847 = 2; if !(__mbt_aa_25846 == __mbt_aa_25847) { panic("assert_eq failed at row_fade_wbtest.mbt:126") } }
   t.release(x, y)
-  { let __mbt_aa_25824 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_25824) { panic("assertion failed at row_fade_wbtest.mbt:128: expected true") } }
+  { let __mbt_aa_25848 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_25848) { panic("assertion failed at row_fade_wbtest.mbt:128: expected true") } }
   t.run_for(sfpages::left_fade_ms)
-  { let __mbt_aa_25825 = fade_row_ground(t); let __mbt_aa_25826 = 0L; if !(__mbt_aa_25825 == __mbt_aa_25826) { panic("assert_eq failed at row_fade_wbtest.mbt:130") } }
-  { let __mbt_aa_25827 = fade_rings(t, 0x123456FFL); let __mbt_aa_25828 = 2; if !(__mbt_aa_25827 == __mbt_aa_25828) { panic("assert_eq failed at row_fade_wbtest.mbt:131") } }
-  { let __mbt_aa_25829 = fade_row_rect(t); let __mbt_aa_25830 = rect; if !(__mbt_aa_25829 == __mbt_aa_25830) { panic("assert_eq failed at row_fade_wbtest.mbt:132") } }
+  { let __mbt_aa_25849 = fade_row_ground(t); let __mbt_aa_25850 = 0L; if !(__mbt_aa_25849 == __mbt_aa_25850) { panic("assert_eq failed at row_fade_wbtest.mbt:130") } }
+  { let __mbt_aa_25851 = fade_rings(t, 0x123456FFL); let __mbt_aa_25852 = 2; if !(__mbt_aa_25851 == __mbt_aa_25852) { panic("assert_eq failed at row_fade_wbtest.mbt:131") } }
+  { let __mbt_aa_25853 = fade_row_rect(t); let __mbt_aa_25854 = rect; if !(__mbt_aa_25853 == __mbt_aa_25854) { panic("assert_eq failed at row_fade_wbtest.mbt:132") } }
 }
 
 ///|
@@ -136,17 +136,17 @@ test "a chat row selected again cancels its old fade, and a later return starts 
   on.set(false)
   t.draw()
   t.run_for(sfpages::left_lit_ms + sfpages::left_fade_ms / 2.0)
-  { let __mbt_aa_25831 = fade_row_ground(t) != initial; if !(__mbt_aa_25831) { panic("assertion failed at row_fade_wbtest.mbt:143: expected true") } }
+  { let __mbt_aa_25855 = fade_row_ground(t) != initial; if !(__mbt_aa_25855) { panic("assertion failed at row_fade_wbtest.mbt:143: expected true") } }
   on.set(true)
   t.draw()
   t.run_for(sfpages::left_fade_ms)
-  { let __mbt_aa_25832 = fade_row_ground(t); let __mbt_aa_25833 = initial; if !(__mbt_aa_25832 == __mbt_aa_25833) { panic("assert_eq failed at row_fade_wbtest.mbt:147") } }
+  { let __mbt_aa_25856 = fade_row_ground(t); let __mbt_aa_25857 = initial; if !(__mbt_aa_25856 == __mbt_aa_25857) { panic("assert_eq failed at row_fade_wbtest.mbt:147") } }
   on.set(false)
   t.draw()
   t.run_for(sfpages::left_lit_ms / 2.0)
-  { let __mbt_aa_25834 = fade_row_ground(t); let __mbt_aa_25835 = initial; if !(__mbt_aa_25834 == __mbt_aa_25835) { panic("assert_eq failed at row_fade_wbtest.mbt:151") } }
+  { let __mbt_aa_25858 = fade_row_ground(t); let __mbt_aa_25859 = initial; if !(__mbt_aa_25858 == __mbt_aa_25859) { panic("assert_eq failed at row_fade_wbtest.mbt:151") } }
   t.run_for(sfpages::left_lit_ms / 2.0 + sfpages::left_fade_ms)
-  { let __mbt_aa_25836 = fade_row_ground(t); let __mbt_aa_25837 = 0L; if !(__mbt_aa_25836 == __mbt_aa_25837) { panic("assert_eq failed at row_fade_wbtest.mbt:153") } }
+  { let __mbt_aa_25860 = fade_row_ground(t); let __mbt_aa_25861 = 0L; if !(__mbt_aa_25860 == __mbt_aa_25861) { panic("assert_eq failed at row_fade_wbtest.mbt:153") } }
 }
 
 ///|
@@ -158,7 +158,7 @@ test "a chat row's fade respects reduced motion" {
   on.set(false)
   t.draw()
   t.run_for(sfpages::left_lit_ms + t.frame_period())
-  { let __mbt_aa_25838 = fade_row_ground(t); let __mbt_aa_25839 = 0L; if !(__mbt_aa_25838 == __mbt_aa_25839) { panic("assert_eq failed at row_fade_wbtest.mbt:165") } }
+  { let __mbt_aa_25862 = fade_row_ground(t); let __mbt_aa_25863 = 0L; if !(__mbt_aa_25862 == __mbt_aa_25863) { panic("assert_eq failed at row_fade_wbtest.mbt:165") } }
 }
 
 ///|
@@ -168,10 +168,10 @@ test "a removed chat row does not leave the hold's wake behind" {
   let t = fading_chat_row(on, mbt_compat::ref_new(0), shown=shown)
   on.set(false)
   t.draw()
-  { let __mbt_aa_25840 = t.wanted_after() < mbt_compat::double_inf(); if !(__mbt_aa_25840) { panic("assertion failed at row_fade_wbtest.mbt:175: expected true") } }
+  { let __mbt_aa_25864 = t.wanted_after() < mbt_compat::double_inf(); if !(__mbt_aa_25864) { panic("assertion failed at row_fade_wbtest.mbt:175: expected true") } }
   shown.set(false)
   t.draw()
-  { let __mbt_aa_25841 = t.wanted_after(); let __mbt_aa_25842 = mbt_compat::double_inf(); if !(__mbt_aa_25841 == __mbt_aa_25842) { panic("assert_eq failed at row_fade_wbtest.mbt:178") } }
+  { let __mbt_aa_25865 = t.wanted_after(); let __mbt_aa_25866 = mbt_compat::double_inf(); if !(__mbt_aa_25865 == __mbt_aa_25866) { panic("assert_eq failed at row_fade_wbtest.mbt:178") } }
 }
 
 ///|
@@ -184,10 +184,10 @@ test "a removed chat row is not built when its old fade would have ended" {
   t.draw()
   t.run_for(sfpages::left_lit_ms + sfpages::left_fade_ms / 4.0)
   let end = left_at + sfpages::left_lit_ms + sfpages::left_fade_ms
-  { let __mbt_aa_25843 = end > t.time(); if !(__mbt_aa_25843) { panic("assertion failed at row_fade_wbtest.mbt:191: expected true") } }
+  { let __mbt_aa_25867 = end > t.time(); if !(__mbt_aa_25867) { panic("assertion failed at row_fade_wbtest.mbt:191: expected true") } }
   shown.set(false)
   t.draw()
   t.frame_at(end)
-  { let __mbt_aa_25844 = t.built_why(); let __mbt_aa_25845 = ""; if !(__mbt_aa_25844 == __mbt_aa_25845) { panic("assert_eq failed at row_fade_wbtest.mbt:195") } }
-  { let __mbt_aa_25846 = t.wanted_after(); let __mbt_aa_25847 = mbt_compat::double_inf(); if !(__mbt_aa_25846 == __mbt_aa_25847) { panic("assert_eq failed at row_fade_wbtest.mbt:196") } }
+  { let __mbt_aa_25868 = t.built_why(); let __mbt_aa_25869 = ""; if !(__mbt_aa_25868 == __mbt_aa_25869) { panic("assert_eq failed at row_fade_wbtest.mbt:195") } }
+  { let __mbt_aa_25870 = t.wanted_after(); let __mbt_aa_25871 = mbt_compat::double_inf(); if !(__mbt_aa_25870 == __mbt_aa_25871) { panic("assert_eq failed at row_fade_wbtest.mbt:196") } }
 }
