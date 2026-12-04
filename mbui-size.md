@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [13a4bf435](https://github.com/AFK-surf/monoid/commit/13a4bf435f5bfa53661593a6e09263a661531ef7) fix(pion/client-core): sign in as still.fail cloud | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 124.9 | 120.19 |
 | [4756d1242](https://github.com/AFK-surf/monoid/commit/4756d1242543c94c7e40f2ff9e4d57af7ddf40bd) test(station): use a dedicated FIFO per call in re | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 124.9 | 120.19 |
 | [b81bdd4bd](https://github.com/AFK-surf/monoid/commit/b81bdd4bdca59034e641e01882cbc8f9e044efc5) chore(pion-ui): bump invar to ab2b3eb197 (monoid#9 | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 124.9 | 120.19 |
 | [6e77c1dd5](https://github.com/AFK-surf/monoid/commit/6e77c1dd51c0698c30c572abb6c3fd9c8f55b33a) fix(ios,win): move mb_core_pushed to apple_core.mm | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.45 | 151.51 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [83a64bec5](https://github.com/AFK-surf/monoid/commit/83a64bec5f7329b45a7f1198df3a65a0e6bcadd7) feat(pion/client-core): colour code and read Markd | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
 | [d9f249911](https://github.com/AFK-surf/monoid/commit/d9f249911376da70687b1876f6bfe0530e912b67) chore(pion-ui): pin invar@578e6e496a + pion@81cfbe | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
 | [b2418cd8d](https://github.com/AFK-surf/monoid/commit/b2418cd8df36278b22722a871ee6e7862e04988c) feat(pion-core): vault set-up and recovery words,  | 0 | 0 | 0 | 32.03 |  | 30.84 | 59.21 | 125.91 | 131.65 |
-| [4c6babb2c](https://github.com/AFK-surf/monoid/commit/4c6babb2c040c42cd247a0f1fda3f5f5ab713b3b) fix(pion/station-host): preserve pending ways and  | 0 | 0 | 0 | 32.03 |  | 30.84 | 59.21 | 125.91 | 131.65 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [13a4bf435](https://github.com/AFK-surf/monoid/commit/13a4bf435f5bfa53661593a6e09263a661531ef7) fix(pion/client-core): sign in as still.fail cloud | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.8 |
 | [4756d1242](https://github.com/AFK-surf/monoid/commit/4756d1242543c94c7e40f2ff9e4d57af7ddf40bd) test(station): use a dedicated FIFO per call in re | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.97 |
 | [b81bdd4bd](https://github.com/AFK-surf/monoid/commit/b81bdd4bdca59034e641e01882cbc8f9e044efc5) chore(pion-ui): bump invar to ab2b3eb197 (monoid#9 | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.97 |
 | [6e77c1dd5](https://github.com/AFK-surf/monoid/commit/6e77c1dd51c0698c30c572abb6c3fd9c8f55b33a) fix(ios,win): move mb_core_pushed to apple_core.mm | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.33 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [83a64bec5](https://github.com/AFK-surf/monoid/commit/83a64bec5f7329b45a7f1198df3a65a0e6bcadd7) feat(pion/client-core): colour code and read Markd | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.38 |
 | [d9f249911](https://github.com/AFK-surf/monoid/commit/d9f249911376da70687b1876f6bfe0530e912b67) chore(pion-ui): pin invar@578e6e496a + pion@81cfbe | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.98 |
 | [b2418cd8d](https://github.com/AFK-surf/monoid/commit/b2418cd8df36278b22722a871ee6e7862e04988c) feat(pion-core): vault set-up and recovery words,  | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.85 |
-| [4c6babb2c](https://github.com/AFK-surf/monoid/commit/4c6babb2c040c42cd247a0f1fda3f5f5ab713b3b) fix(pion/station-host): preserve pending ways and  | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.82 |
