@@ -15062,3 +15062,12 @@ let xshare_list : ui::Style = sf::outset(xshare_list_out).then(ui::css("gap=S0_5
 
 // origin: xshare.mbt:175:1:32:32
 let xshare_write : ui::Style = ui::css("w=Full pt=S2")
+
+/// How a chat's page opening went, told once it shows the chat's words or is left before: from the page entered
+/// (`duration_ms`), till the core's first view of it (`wait_core_ms`) and the workspaces' list taking it in
+/// (`wait_ws_ms`, -1 where it never came), whether its bones showed meanwhile, whether it was left first, and whether
+/// it was the first chat opened in this process. Set by stillfail's reports (client.metric `chat_open`); none in tests.
+pub let chat_open_timing : mbt_compat::Ref[Option[(ChatOpenTiming) -> Unit]] = mbt_compat::ref_new(Option::None)
+
+/// How many chats' openings were told in this process (chat_open_timing).
+let chat_opens_told : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)

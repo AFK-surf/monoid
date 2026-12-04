@@ -9,7 +9,8 @@ import { holdLanguage } from "../src/i18n.ts";
 import { Output } from "../src/output.ts";
 import type { Topic } from "../src/protocol.ts";
 import { Runner } from "../src/runtime.ts";
-import { COALESCE_MS, EVICT_AFTER_MS, KEPT_PER_CLIENT, Store, type Source, type Value } from "../src/store.ts";
+import { COALESCE_MS, EVICT_AFTER_MS, FIRSTS_BEFORE_UPDATE, KEPT_PER_CLIENT, Store, type Source, type Value } from "../src/store.ts";
+import { spent, spentClock } from "../src/spent.ts";
 import { observe } from "../src/reactive.ts";
 import { FakeHost, flush } from "../src/testing.ts";
 import { token, version } from "../src/digest.ts";
@@ -1233,11 +1234,13 @@ test("a_nested_computation_can_fail_and_recover_without_stopping_other_topics", 
   }
 });
 
-test("new_pages_and_background_updates_both_get_a_turn", async () => {
+test("new_pages_go_first_and_background_updates_still_get_a_turn", async () => {
+  // A chat being opened waited behind each slow update of the lists shown beside it while the pump took turns one for
+  // one (2026-12-04): pages go first, FIRSTS_BEFORE_UPDATE in a row, then an update, so neither waits for good.
   const { store, pass } = setup();
   const first: Topic = { topic: "first" };
   const background: Topic = { topic: "background" };
-  const pages: Topic[] = [{ topic: "page1" }, { topic: "page2" }, { topic: "page3" }];
+  const pages: Topic[] = Array.from({ length: FIRSTS_BEFORE_UPDATE + 2 }, (_, i) => ({ topic: `page${i + 1}` }));
   const order: string[] = [];
   const open = (index: number) => {
     store.subscribe(1, index + 3, pages[index]!);
@@ -1262,7 +1265,30 @@ test("new_pages_and_background_updates_both_get_a_turn", async () => {
   store.invalidate(first);
   store.invalidate(background);
   await pass(COALESCE_MS * 4);
-  assert.deepEqual(order, ["first", "page1", "background", "page2", "page3"]);
+  const names = pages.map((p) => p.topic);
+  assert.deepEqual(order, ["first", ...names.slice(0, FIRSTS_BEFORE_UPDATE), "background", ...names.slice(FIRSTS_BEFORE_UPDATE)]);
+});
+
+test("a_flush_counts_its_diff_and_its_sending_apart_from_making_and_shaping", async () => {
+  // `core.flush` and `chat.open` tell where a round went by part (spent.ts): the diff against what went out and the
+  // messages to the clients each a part of their own.
+  const { store, pass } = setup();
+  let at = 0;
+  spentClock(() => at++);
+  try {
+    store.subscribe(1, 1, overview());
+    store.set(overview(), { ok: { n: 1 } });
+    await pass(COALESCE_MS * 2);
+    const diffFrom = spent["overview.diff"] ?? 0;
+    const emitFrom = spent["overview.emit"] ?? 0;
+    assert.ok(emitFrom > 0, "the first value's sending counted");
+    store.set(overview(), { ok: { n: 2 } });
+    await pass(COALESCE_MS * 2);
+    assert.ok((spent["overview.diff"] ?? 0) > diffFrom, "the change's diff counted");
+    assert.ok((spent["overview.emit"] ?? 0) > emitFrom, "the change's sending counted");
+  } finally {
+    spentClock(() => 0);
+  }
 });
 
 test("a_topic_nobody_subscribes_to_waits_behind_what_pages_wait_for", async () => {
@@ -1302,9 +1328,9 @@ test("a_topic_nobody_subscribes_to_waits_behind_what_pages_wait_for", async () =
   store.subscribe(1, 4, pages[0]!);
   store.invalidate(pages[0]!);
   await pass(COALESCE_MS * 4);
-  // The pages and the background work take turns as before; the topic let go of after them all.
-  assert.deepEqual(order, ["page1", "background", "page2", "idle"]);
-  assert.deepEqual(host.takeEmitted().map(([, m]) => (m as { id: number }).id), [4, 2, 5]);
+  // The pages first, then the background work; the topic let go of after them all.
+  assert.deepEqual(order, ["page1", "page2", "background", "idle"]);
+  assert.deepEqual(host.takeEmitted().map(([, m]) => (m as { id: number }).id), [4, 5, 2]);
   // Made for what reads it in the core all the same, and sent to a page that comes back for it.
   assert.deepEqual(store.get(idle), "idle 6");
   store.subscribe(1, 6, idle);

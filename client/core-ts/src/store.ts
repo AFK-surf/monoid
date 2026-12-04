@@ -36,6 +36,8 @@ import { token } from "./digest.ts";
 import { walked, walkingAs, work } from "./work.ts";
 
 export const COALESCE_MS = 50;
+/// How many pages' first values the pump makes in a row while updates wait, before it makes one of those (#flushPending).
+export const FIRSTS_BEFORE_UPDATE = 8;
 export const EVICT_AFTER_MS = 60_000;
 /// Topics of words typed (the `@` menu's, a search's): one let go of before the last of its kind is not made again till
 /// it is asked again (#flushOf). Derived from `topic-policy.ts`.
@@ -1098,20 +1100,21 @@ export class Store {
       this.#pumping = true;
       this.#windowOpen = false;
       this.#soon = false;
-      let wasFirst = false;
+      let firstsInRow = 0;
       try {
         while (this.#firstPending.size > 0 || this.#updatesPending.size > 0) {
-          // A new page takes its turn immediately after background work; alternating while both queues have work
-          // also gives already queued updates a turn if pages keep opening. An update of a topic nobody subscribes
-          // to or watches (let go of, kept a while for its page coming back) waits behind both: the marks of a
-          // workspace just left were made again, 8 ms in Hermes, ahead of the chat list and the jobs of the one
-          // switched to (2026-11-11).
+          // A page opening goes ahead of what changed in pages already shown: up to FIRSTS_BEFORE_UPDATE first values
+          // in a row, then one update, so pages that keep opening never hold an update back for good. Taking turns one
+          // for one left a chat being opened behind each slow update of a list shown beside it (`chats` 319 ms,
+          // `lockPrompts` 185 ms in Hermes, 2026-12-04). An update of a topic nobody subscribes to or watches (let go
+          // of, kept a while for its page coming back) waits behind both: the marks of a workspace just left were made
+          // again, 8 ms in Hermes, ahead of the chat list and the jobs of the one switched to (2026-11-11).
           const update = this.#nextUpdate(this.#firstPending.size === 0);
-          const first: boolean = this.#firstPending.size > 0 && (update === undefined || !wasFirst);
+          const first: boolean = this.#firstPending.size > 0 && (update === undefined || firstsInRow < FIRSTS_BEFORE_UPDATE);
           const [key, entry] = first ? this.#firstPending.entries().next().value! : update!;
           (first ? this.#firstPending : this.#updatesPending).delete(key);
           if (this.#topics.get(key) !== entry || !entry.emitScheduled) continue;
-          wasFirst = first;
+          firstsInRow = first ? firstsInRow + 1 : 0;
           const topic = entry.topic;
           const t0 = this.host.monotonicMs();
           const spentFrom = this.#tracer !== null ? { ...spent } : null;
@@ -1347,17 +1350,30 @@ export class Store {
       const next = value.ok;
       const delta = (ops: Op[]): Out | null => (ops.length === 0 ? null : largerThan(ops, next) ? { value: next } : { delta: ops });
       const spec = specOf(topic);
-      out = subscribers.some(([, , k]) => !k || !spec) ? delta(diff(sent.ok, next)) : null;
+      out = subscribers.some(([, , k]) => !k || !spec) ? delta(timed(`${topic.topic}.diff`, () => diff(sent.ok, next))) : null;
       if (spec && subscribers.some(([, , k]) => k)) {
-        const ops = diffKeyed(sent.ok, next, spec);
+        const ops = timed(`${topic.topic}.diff`, () => diffKeyed(sent.ok, next, spec));
         keyedOut = ops.length === 0 ? null : heavier(ops, next) ? { value: next } : { delta: ops };
       } else keyedOut = out;
     } else if (sent !== undefined && sameValue(sent, value)) out = keyedOut = null;
     else out = keyedOut = whole(value);
     now.sent = value;
+    for (const w of changed) w();
+    const deviceGlobal = DEVICE_GLOBAL_TOPIC_SET.has(topic.topic);
+    const going = value;
+    timed(`${topic.topic}.emit`, () => {
+      for (const [client, id, keyed] of subscribers) {
+        const o = keyed ? keyedOut : out;
+        const gen = this.#wireGen(client, topic);
+        // (its first value: `same`, or what changed from what the client holds, where it says so)
+        const first = sent === undefined ? this.#first(client, id, topic, keyed, going, gen) : null;
+        if (first) this.emitClient(client, first, false, deviceGlobal);
+        else if (o) this.emitClient(client, to(o, id, gen), false, deviceGlobal);
+      }
+    });
     if (now.opening) {
-      // Its first value going out: how long it took, and how much of it was the core making it (the rest it waited:
-      // for what it is made from, or for the core busy with something else)
+      // Its first value gone out (its own `.emit` counted with it): how long it took, and how much of it was the core
+      // making and sending it (the rest it waited: for what it is made from, or for the core busy with something else)
       const { span } = now.opening;
       const work = now.opening.workMs + this.host.monotonicMs() - workFrom;
       span.set("stillfail.work_ms", Math.round(work));
@@ -1369,16 +1385,6 @@ export class Store {
       if ("err" in value) span.fail();
       span.end();
       now.opening = undefined;
-    }
-    for (const w of changed) w();
-    const deviceGlobal = DEVICE_GLOBAL_TOPIC_SET.has(topic.topic);
-    for (const [client, id, keyed] of subscribers) {
-      const o = keyed ? keyedOut : out;
-      const gen = this.#wireGen(client, topic);
-      // (its first value: `same`, or what changed from what the client holds, where it says so)
-      const first = sent === undefined ? this.#first(client, id, topic, keyed, value, gen) : null;
-      if (first) this.emitClient(client, first, false, deviceGlobal);
-      else if (o) this.emitClient(client, to(o, id, gen), false, deviceGlobal);
     }
     if (topic.topic === "chats" && !("err" in value) && this.onFirstChats !== null && subscribers.length > 0) {
       if (this.onFirstChats(String(topic.scope ?? ""))) this.onFirstChats = null;

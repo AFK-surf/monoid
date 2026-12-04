@@ -240,7 +240,8 @@ export class StationTopics implements Owner {
     this.resume(topic);
     // A job's log: what it is now read once; from then on the station says how it grows, on its stream.
     if (topic.topic === "jobLog") this.#sync.readLog(station, topic.job as string, topic.lines as number);
-    if (["host", "hostLive", "net", "live", "jobLog", "machineLoginScreen", "stationRates"].includes(topic.topic)) this.#sync.openEvents(station, false);
+    // (`live`, `host`, `hostLive`, `net` and `stationRates`: opened by resume above, not again)
+    if (topic.topic === "jobLog" || topic.topic === "machineLoginScreen") this.#sync.openEvents(station, false);
   }
 
   /// Shown, as it starts or again while kept after the last showed it: what is read only while shown is brought up to
@@ -295,9 +296,15 @@ export class StationTopics implements Owner {
     }
     // A transcript shown, or shown again: bring its latest page (what came after what is held, or a hole: nothing
     // tells of a transcript not shown, sync.ts `spare`). Earlier pages load on demand via `history.older`.
+    // Asked on a turn of its own once the page has what it waits on (the chat it is opened with made and gone out
+    // first: store.ts `turn`, `answered`), and only while still shown: a page left meanwhile asks nothing.
     if (topic.topic === "live") {
-      this.#sync.channels.bring(transcriptOf(station, topic.key as string), Priority.shown, "latest");
-      this.#sync.openEvents(station, false);
+      const core = this.#core;
+      core.runner.fork(Effect.andThen(core.store.turn(), Effect.sync(() => {
+        if (!core.store.inUse(topic)) return;
+        this.#sync.channels.bring(transcriptOf(station, topic.key as string), Priority.shown, "latest");
+        this.#sync.openEvents(station, false);
+      })));
     }
     if (topic.topic === "stationRates" || topic.topic === "hostLive" || topic.topic === "host" || topic.topic === "net") this.#sync.openEvents(station, false);
   }
