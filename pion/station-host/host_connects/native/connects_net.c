@@ -9,6 +9,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 static char *answer(hn_response *rs, int ok, int32_t *out_status, int32_t *out_len) {
   if (!ok) { hn_response_free(rs); return NULL; }
@@ -80,10 +82,13 @@ char *hc_http_multipart_upload(const char *url, const char *auth_header, const c
   if (out_status) *out_status = 0;
   if (out_len) *out_len = 0;
   if (!url || !file_path) return NULL;
-  FILE *f = fopen(file_path, "rb");
-  if (!f) return NULL;
+  // (O_NONBLOCK: a FIFO with no writer never holds the open; fstat then refuses it)
+  int fd = open(file_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return NULL;
   struct stat st;
-  if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || (uint64_t)st.st_size > HC_UPLOAD_MOST) { fclose(f); return NULL; }
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (uint64_t)st.st_size > HC_UPLOAD_MOST) { close(fd); return NULL; }
+  FILE *f = fdopen(fd, "rb");
+  if (!f) { close(fd); return NULL; }
   unsigned char r[12];
   char boundary[48];
   if (!hn_random(r, sizeof r)) { fclose(f); return NULL; }

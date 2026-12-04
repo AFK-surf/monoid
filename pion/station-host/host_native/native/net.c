@@ -107,7 +107,8 @@ static const char *close_op_of(const char *op) {
 
 // Lets go of an abandoned call's handle once both its answer came and its caller gave it up.
 static void close_abandoned(struct hn_call *c) {
-  if (!c->close_op || c->error || !atomic_load(&c->done) || !atomic_load(&c->abandoned)) return;
+  // (`done` first: the answer's fields are the shell thread's until it is set)
+  if (!c->close_op || !atomic_load(&c->done) || !atomic_load(&c->abandoned) || c->error) return;
   if (atomic_exchange(&c->closed, 1)) return;
   int64_t id = hn_int(c->json ? c->json : "{}", c->json_len, "id", -1);
   if (id < 0) return;
