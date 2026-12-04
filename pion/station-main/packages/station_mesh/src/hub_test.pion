@@ -250,10 +250,11 @@ test "client gateway: frames, sign message, iroh-only paths, and live channel cl
   check(hub_is_private_or_control_event("stars"), "stars private")
   check(hub_is_private_or_control_event("progress"), "progress private")
   check(!hub_is_private_or_control_event("overview-patch"), "overview-patch workspace-wide")
-  check(hub_live_channel("live", parse("{\"key\":\"s1\"}")) == Some("open:s1"), "live channel")
-  check(hub_live_channel("host", parse("{}")) == Some("host"), "host channel")
-  check(hub_live_channel("job-log", parse("{\"id\":\"j9\"}")) == Some("job:j9"), "job channel")
-  check(hub_live_channel("thread", parse("{\"id\":1}")) == None, "thread workspace-wide")
+  check(hub_live_channel("live", parse("{\"key\":\"s1\"}"), ["s1"]) == Some("open:s1"), "live channel")
+  check(hub_live_channel("live", parse("{\"key\":\"s2\"}"), ["s1"]) == None, "running live workspace-wide")
+  check(hub_live_channel("host", parse("{}"), []) == Some("host"), "host channel")
+  check(hub_live_channel("job-log", parse("{\"id\":\"j9\"}"), []) == Some("job:j9"), "job channel")
+  check(hub_live_channel("thread", parse("{\"id\":1}"), []) == None, "thread workspace-wide")
   check(
     some_json(hub_decode_from_hub("{\"type\":\"client.req.in\",\"id\":\"r1\",\"workspace\":\"w\",\"account\":\"a@example.com\",\"method\":\"GET\",\"path\":\"/chats\"}")),
     "client.req.in",

@@ -120,10 +120,11 @@ test("HubClientBridge: routes client.req to Admin.handle, enforces readOnly, cap
   assert.equal(isClientHubIrohOnlyPath("/admin/api/drive/read?path=x"), true);
   assert.equal(isClientHubIrohOnlyPath("/admin/api/preview/3000/"), true);
   assert.equal(isClientHubIrohOnlyPath("/admin/api/chats?shared=1"), false);
-  assert.equal(liveChannelOf("live", { key: "s1" }), "open:s1");
-  assert.equal(liveChannelOf("host", { cpu: 0.2 }), "host");
-  assert.equal(liveChannelOf("job-log", { id: "j1" }), "job:j1");
-  assert.equal(liveChannelOf("thread", { id: 1 }), null);
+  assert.equal(liveChannelOf("live", { key: "s1" }, new Set(["s1"])), "open:s1");
+  assert.equal(liveChannelOf("live", { key: "s2" }, new Set(["s1"])), null);
+  assert.equal(liveChannelOf("host", { cpu: 0.2 }, new Set()), "host");
+  assert.equal(liveChannelOf("job-log", { id: "j1" }, new Set()), "job:j1");
+  assert.equal(liveChannelOf("thread", { id: 1 }, new Set()), null);
 
   const hub = new MockHub();
   const timers = manualTimers();
@@ -291,6 +292,44 @@ test("HubClientBridge: fans out workspace SSE once, skips private events, and fo
   assert.deepEqual(opens[2]!.spare, []);
   assert.equal(opens[2]!.host, false);
 
+  c2.close();
+  bridge.stop();
+  station.stop();
+});
+
+test("HubClientBridge: a running session's live deltas reach every client without a focus naming it", async () => {
+  // The bridge's stream follows running sessions (`running`), as a direct `/events` stream does; the client names in
+  // `open` only the shown sessions that are not running, so a running session's `live` must not wait for a focus.
+  const hub = new MockHub();
+  const timers = manualTimers();
+  const cloud = fakeCloud({ ws: "ws-1" });
+  const { events, opens } = fakeEvents();
+  const admin = { async handle() { return { status: 200, headers: {}, body: Buffer.alloc(0) }; } } as any;
+  const station = new HubClient({ url: "ws://127.0.0.1/v1/hub/ws", station: "st-a", workspaces: () => ["ws-1"], cursorPath: null, dial: hub.dial, after: timers.after });
+  const bridge = new HubClientBridge(station, { cloud, admin, events, after: timers.after });
+  bridge.start();
+  station.start();
+  const c1 = connectMockClient(hub, { id: "cli-1", account: "a@example.com", workspaces: ["ws-1"] });
+  const c2 = connectMockClient(hub, { id: "cli-2", account: "b@example.com", workspaces: ["ws-1"] });
+  await settle(hub);
+
+  opens[0]!.push("id: 2.1\nevent: live\ndata: {\"key\":\"sess-run\",\"delta\":\"working\"}\n\n");
+  await settle(hub);
+  for (const c of [c1, c2]) {
+    const live = c.heard.filter((f) => f.type === "client.event" && (f as any).event === "live") as any[];
+    assert.equal(live.length, 1);
+    assert.equal(live[0].data.key, "sess-run");
+  }
+
+  // A session a client watches stays focus-gated to that client.
+  c1.send({ type: "client.focus", workspace: "ws-1", station: "st-a", open: ["sess-9"] });
+  await settle(hub);
+  opens[1]!.push("event: live\ndata: {\"key\":\"sess-9\",\"delta\":\"hi\"}\n\n");
+  await settle(hub);
+  assert.equal(c1.heard.filter((f) => f.type === "client.live").length, 1);
+  assert.equal(c2.heard.filter((f) => f.type === "client.live" || (f.type === "client.event" && (f as any).data?.key === "sess-9")).length, 0);
+
+  c1.close();
   c2.close();
   bridge.stop();
   station.stop();
