@@ -1374,8 +1374,8 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:client/hermes-host | sha256sum | cut -c1-12)"
-          test "${#src_hash}" -eq 12
+            HEAD:client/hermes-host | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Windows Pion toolchain
@@ -1641,7 +1641,7 @@ jobs:
             if [ "${{ steps.build.outcome }}" = "success" ]; then
               save_key="${base_key}-${{ steps.pin.outputs.src_hash }}"
             else
-              save_key="${base_key}-cut-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+              save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             fi
             echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
@@ -1745,8 +1745,8 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:client/hermes-host | sha256sum | cut -c1-12)"
-          test "${#src_hash}" -eq 12
+            HEAD:client/hermes-host | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Windows Pion toolchain
@@ -1947,7 +1947,7 @@ jobs:
             if [ "${{ steps.build.outcome }}" = "success" ]; then
               save_key="${base_key}-${{ steps.pin.outputs.src_hash }}"
             else
-              save_key="${base_key}-cut-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+              save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             fi
             echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
@@ -2041,8 +2041,8 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:client/hermes-host | sha256sum | cut -c1-12)"
-          test "${#src_hash}" -eq 12
+            HEAD:client/hermes-host | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Windows Pion toolchain
@@ -2253,7 +2253,7 @@ jobs:
             if [ "${{ steps.build.outcome }}" = "success" ]; then
               save_key="${base_key}-${{ steps.pin.outputs.src_hash }}"
             else
-              save_key="${base_key}-cut-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+              save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             fi
             echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
