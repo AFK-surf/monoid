@@ -1,8 +1,8 @@
 // What agents do in their own conversations (the Rust station's hub.rs: chat_post, chat_state, chat_history, slack_api and
 // what they rest on): post (with files and a card, ending the turn or not), record how the turn ends, read a thread,
 // and call Slack as their bot. What a tool says of the turn reaches its session's actor, in turn with the rest.
-import { mkdir, rm, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { mkdir, realpath, rm, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { PlaceRefused } from "../ops/places.ts";
 import { wall } from "../ops/fibers.ts";
 import { formatHistory, parseThreadAddress, threadAddress } from "../agents/instructions.ts";
@@ -38,6 +38,7 @@ import { shownFactsSoon } from "./image-size.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
 import { namedLocalPaths, prepare } from "./local-links.ts";
+import { isGuestName } from "./starter.ts";
 import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
 import { copyAttachment } from "./attachment-copy.ts";
@@ -213,6 +214,46 @@ async function recordPendingForTurn(hub: Hub, key: string, actor: Actor, turn: s
 const recentThreadIds = (hub: Hub, key: string) => hub.store.recentSessionThreads(key).threads.map((t) => t.thread.id);
 
 /// A thread of this session the agent named with to=, and how the session posts there.
+/// Why a chat a local guest started may not post or read this (null: it may): only in its own chat (the one whose
+/// `home` it is), with no card (none waits on a member), and files only from its own workspace, resolved through every
+/// link. Checked before anything is staged or posted, `send`'s held post included (it was checked as it was held).
+export async function guestChatRefusal(hub: Hub, key: string, args: Args, posting: boolean): Promise<string | null> {
+  if (!isGuestName(hub.store.starter(key) ?? "")) return null;
+  const own = "a chat a local guest started posts and reads only in its own chat";
+  if (feishuTargetOf(args.to) !== null) return own;
+  let thread: SessionThread;
+  try {
+    thread = target(hub, key, args.to);
+  } catch (e) {
+    return (e as Error).message;
+  }
+  const home = hub.store.homeChat(key);
+  if (home === null || thread.thread.id !== home.id) return own;
+  if (!posting) return null;
+  if (args.card !== undefined && args.card !== null) return "a chat a local guest started shows no card: ask in the text";
+  if (args.options !== undefined && args.options !== null) return "a chat a local guest started shows no card: ask in the text";
+  const row = hub.store.getSession(key);
+  if (row === null) return "unknown session";
+  const files = [...(Array.isArray(args.files) ? args.files.map(jsString) : []), ...(typeof args.text === "string" ? namedLocalPaths(args.text).map((n) => n.path) : [])];
+  if (files.length === 0) return null;
+  let room: string;
+  try {
+    room = await realpath(row.workspace);
+  } catch {
+    return "this chat's workspace is not there: post no files";
+  }
+  for (const f of files) {
+    let real: string;
+    try {
+      real = await realpath(isAbsolute(f) ? f : join(row.workspace, f));
+    } catch {
+      return `${f} is not a file of this chat's workspace`;
+    }
+    if (real !== room && !real.startsWith(room.endsWith(sep) ? room : `${room}${sep}`)) return `${f} is outside this chat's workspace: a chat a local guest started posts only its own files`;
+  }
+  return null;
+}
+
 export function target(hub: Hub, key: string, to: Json): SessionThread {
   if (hub.store.getSession(key) === null) throw new Error("unknown session");
   const known = () => {

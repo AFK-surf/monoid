@@ -40,6 +40,10 @@ export type GuestChange = { type: "session"; key: string } | { type: "message"; 
 /// What the API needs of the station (sessions/agents.ts makes it; tests fake it).
 export type GuestHost = {
   info(): Omit<GuestInfo, "guest">;
+  /// The station's home workspace now; null: in none, or removed (no token counts then).
+  home(): string | null;
+  /// Hears the home workspace change (a token made for another one stops counting at once).
+  onHomeChange(listener: () => void): () => void;
   /// Why chats cannot be made or written here now (a rig, not enrolled, removed); null: they can.
   writesRefused(): string | null;
   /// The home workspace's chats, newest first: only those `by` started, or all (null).
@@ -47,7 +51,7 @@ export type GuestHost = {
   /// A chat of the home workspace; null: none there.
   chat(key: string): GuestChat | null;
   messages(key: string, after: number | null, before: number | null, limit: number): GuestMessage[];
-  create(asked: { actor: string; title: string | null; runtime: string | null; model: string | null; effort: string | null; preset: string | null; key: string | null }):
+  create(asked: { actor: string; title: string | null; runtime: string | null; model: string | null; key: string | null }):
     Promise<{ session: string; thread: number; created: boolean }>;
   say(key: string, actor: string, text: string): number;
   stop(key: string): Promise<void>;
@@ -166,12 +170,14 @@ export class GuestApi {
     const why = this.host.writesRefused();
     if (why !== null) refuse(403, why);
     const text = i.text === undefined || i.text === null ? "" : typeof i.text === "string" ? i.text : refuse(400, "text must be a string");
+    // (a chat's effort and preset are not a guest's to choose yet: the Pion station makes no chat with them)
+    for (const k of ["effort", "preset"]) if (i[k] !== undefined && i[k] !== null) refuse(400, `${k} is not offered to guest chats: leave it out`);
     const key = str(i, "key", KEY_MOST) ?? (idempotency === null ? null : idempotency.trim() === "" ? null : idempotency.trim().slice(0, KEY_MOST));
     const actor = guestActor(token.id);
     let made;
     try {
       made = await this.host.create({
-        actor, title: str(i, "title"), runtime: str(i, "runtime", 40), model: str(i, "model", 200), effort: str(i, "effort", 40), preset: str(i, "preset", 200),
+        actor, title: str(i, "title"), runtime: str(i, "runtime", 40), model: str(i, "model", 200),
         key: key === null ? null : `${actor}:${key}`,
       });
     } catch (e) {
@@ -216,11 +222,13 @@ export class GuestApi {
     return { keys: chats.length === 0 ? null : new Set(chats), by: readsAll(token.scope) ? null : guestActor(token.id) };
   }
 
-  /// A change as this stream is told it (`event`, `data`), or nothing when it is not this stream's.
-  told(follow: GuestFollow, change: GuestChange): { event: string; data: unknown } | null {
+  /// A change as this stream is told it (`event`, `data`), or nothing when it is not this stream's. `chat`: the change's
+  /// chat as `host.chat` reads it, read once for every stream.
+  told(follow: GuestFollow, change: GuestChange, chat: GuestChat | null): { event: string; data: unknown } | null {
     if (follow.keys !== null && !follow.keys.has(change.key)) return null;
-    const chat = this.host.chat(change.key);
     if (chat === null || (follow.by !== null && chat.createdBy !== follow.by)) return null;
+    // (a message of another chat the session is in, or was: only its own chat's are a guest's)
+    if (change.type === "message" && change.thread !== chat.thread) return null;
     return change.type === "session"
       ? { event: "session", data: chat }
       : { event: "message", data: { session: chat.session, thread: change.thread, messages: change.messages } };
@@ -323,7 +331,7 @@ export const GUEST_TOOLS: { name: string; description: string; inputSchema: unkn
   guestTool("guest_chat_list", "Chats this token may read, newest first.", obj({ limit: { type: "integer" }, archived: { type: "boolean" } }), false),
   guestTool("guest_chat_get", "One chat and its turn state.", obj(chatParam, ["chat"]), false),
   guestTool("guest_chat_messages", "A chat's messages, oldest first.", obj({ ...chatParam, limit: { type: "integer" }, after: { type: "integer" }, before: { type: "integer" } }, ["chat"]), false),
-  guestTool("guest_chat_create", "Start a guest chat, optionally with its first message; the same key returns the same chat.", obj({ text: { type: "string" }, title: { type: "string" }, runtime: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, preset: { type: "string" }, key: { type: "string" } }), true),
+  guestTool("guest_chat_create", "Start a guest chat, optionally with its first message; the same key returns the same chat.", obj({ text: { type: "string" }, title: { type: "string" }, runtime: { type: "string" }, model: { type: "string" }, key: { type: "string" } }), true),
   guestTool("guest_chat_send", "Write in a guest chat this token started.", obj({ ...chatParam, text: { type: "string" } }, ["chat", "text"]), true),
   guestTool("guest_chat_stop", "Stop the turn of a guest chat this token started.", obj(chatParam, ["chat"]), true),
   guestTool("guest_chat_archive", "Archive (or restore) a guest chat this token started.", obj({ ...chatParam, archived: { type: "boolean" } }, ["chat"]), true),

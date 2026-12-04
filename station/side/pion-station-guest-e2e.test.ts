@@ -41,10 +41,10 @@ function runnerBinary(): string | null {
   return null;
 }
 
-async function until<T>(what: string, f: () => T | null | undefined | false, ms = 10_000): Promise<T> {
+async function until<T>(what: string, f: () => T | null | undefined | false | Promise<T | null | undefined | false>, ms = 10_000): Promise<T> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    const v = f();
+    const v = await f();
     if (v) return v;
     await new Promise((r) => setTimeout(r, 25));
   }
@@ -94,15 +94,44 @@ test("pion whole station: the local guest API end to end", { skip: process.platf
   writeFileSync(join(data, "mesh/cloud.json"), JSON.stringify({ origin: "", station: "st-guest-e2e", workspace: "ws-guest-e2e", workspace_name: "Guest E2E", name: "guest-e2e", relay_url: "", relay_urls: [], grant_keys: null, peers: [], revocations: [] }), { mode: 0o600 });
   const mockDir = join(data, "mock-bin");
   mkdirSync(mockDir);
-  // A mock Claude: keeps each prompt it is given, ends its turn with a state.
+  // A mock Claude: keeps each prompt it is given and ends its turn. Told PROBE, it calls the station's tools as a
+  // guest's chat's agent would, each answer kept in probe.log.
   writeFileSync(join(mockDir, "claude"), `#!/usr/bin/env node
 const fs = require("node:fs");
-require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+const http = require("node:http");
+let url = process.env.STILLFAIL_MCP_URL || "";
+const at = process.argv.indexOf("--mcp-config");
+if (!url && at >= 0) { try { url = JSON.parse(process.argv[at + 1]).mcpServers.stillfail.url; } catch {} }
+const token = process.env.STILLFAIL_MCP_TOKEN || "";
+const call = (name, args) => new Promise((resolve) => {
+  const u = new URL(url);
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+  const req = http.request({ hostname: u.hostname, port: Number(u.port), path: u.pathname, method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token, host: u.host } }, (res) => {
+    let t = ""; res.on("data", (c) => (t += c)); res.on("end", () => resolve(t));
+  });
+  req.on("error", (e) => resolve("error " + e.message));
+  req.end(body);
+});
+require("node:readline").createInterface({ input: process.stdin }).on("line", async (line) => {
   fs.appendFileSync(${JSON.stringify(join(data, "prompts.log"))}, line + "\\n");
+  if (line.includes("PROBE")) {
+    const to = (/thread=\\\\?"([^"\\\\]+)/.exec(line) || [])[1] || "";
+    const out = {};
+    out.feishu = await call("chat_post", { to: "oc_0123456789abcdef", text: "x" });
+    out.email = await call("chat_post", { to: "lin@example.com", text: "x" });
+    out.card = await call("chat_post", { to, text: "pick", card: { type: "options", options: [{ label: "a" }], assignee: "lin@example.com" } });
+    out.file = await call("chat_post", { to, text: "f", files: [${JSON.stringify(join(data, "outside.txt"))}] });
+    out.job = await call("job_start", { command: "sleep 100", name: "x" });
+    out.search = await call("search", { query: "x" });
+    out.tool = await call("station_tool", { name: "secret_use", arguments: {} });
+    out.own = await call("chat_post", { to, text: "probe answered", kind: "all_done", done: "probed" });
+    fs.writeFileSync(${JSON.stringify(join(data, "probe.json"))}, JSON.stringify(out));
+  }
   process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok", session_id: "mock-guest" }) + "\\n");
 });
 `, { mode: 0o755 });
   chmodSync(join(mockDir, "claude"), 0o755);
+  writeFileSync(join(data, "outside.txt"), "not the guest's");
   const home = join(data, "profiles", "p-guest");
   mkdirSync(home, { recursive: true });
   writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "pion", profiles: [{ id: "p-guest", runtime: "claude", enabled: true, home }], guestApi: { enabled: true, port: 0 } }) + "\n");
@@ -185,9 +214,49 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const forged = (await rpc(guest.token, "tools/call", { name: "guest_chat_send", arguments: { chat: key, text: "x", user: "lin@example.com" } })).body.result;
     assert.equal(forged.isError, true);
 
-    // revoked: no more
+    // a guest's chat's agent reaches only its own chat: no Feishu, no card, no files from outside, no job, no search
+    const probe = await ask(port, "POST", "/v1/guest/chats", { token: guest.token, body: { text: "PROBE", key: "probe" } });
+    assert.equal(probe.status, 201, JSON.stringify(probe.body));
+    const probed = await until("the probe ran", () => existsSync(join(data, "probe.json")) && JSON.parse(readFileSync(join(data, "probe.json"), "utf8")), 20_000);
+    for (const k of ["feishu", "email", "card", "file", "job", "search", "tool"]) {
+      assert.match(probed[k], /"isError":true/, `${k}: ${probed[k]}`);
+    }
+    assert.match(probed.job, /local guest/);
+    assert.match(probed.card, /no card/);
+    assert.match(probed.file, /outside/);
+    assert.match(probed.feishu, /its own chat/);
+    assert.doesNotMatch(probed.own, /"isError":true/, probed.own);
+
+    // 8 streams a token
+    const opened: Response[] = [];
+    for (let i = 0; i < 8; i++) {
+      const r = await fetch(`http://127.0.0.1:${port}/v1/guest/events`, { headers: { authorization: `Bearer ${other.token}` } });
+      assert.equal(r.status, 200);
+      opened.push(r);
+    }
+    assert.equal((await ask(port, "GET", "/v1/guest/events", { token: other.token })).status, 429);
+
+    // revoked: no more, and its streams end at the next thing told
     cli("token", "revoke", other.id);
     assert.equal((await ask(port, "GET", "/v1/guest/info", { token: other.token })).status, 401);
+    await ask(port, "POST", `/v1/guest/chats/${encodeURIComponent(key)}/messages`, { token: guest.token, body: { text: "after the revoke" } });
+    const r0 = opened[0]!.body!.getReader();
+    await until("a revoked token's stream ended", () => r0.read().then((x) => x.done || (async () => { for (;;) { const y = await r0.read(); if (y.done) return true; } })()), 10_000);
+    for (const r of opened.slice(1)) await r.body!.cancel().catch(() => {});
+
+    // the tokens' lock is the Node station's too: one held stops the CLI, one 30 s old is taken over
+    writeFileSync(join(data, "guest-tokens.lock"), JSON.stringify({ pid: 1, at: Date.now() }));
+    assert.throws(() => execFileSync(bin, ["guest", "token", "create", "--data", data], { encoding: "utf8", stdio: "pipe" }), /another process/);
+    writeFileSync(join(data, "guest-tokens.lock"), JSON.stringify({ pid: 1, at: Date.now() - 60_000 }));
+    assert.match(cli("token", "create", "--scope", "read").id, /^g_/);
+    assert.equal(existsSync(join(data, "guest-tokens.lock")), false);
+
+    // a new home workspace: a token made for the old one counts no more
+    const cloudFile = join(data, "mesh/cloud.json");
+    writeFileSync(cloudFile, readFileSync(cloudFile, "utf8").replace('"workspace":"ws-guest-e2e"', '"workspace":"ws-guest-e2e-b"'), { mode: 0o600 });
+    await until("the old home's token refused", async () => (await ask(port, "GET", "/v1/guest/info", { token: reader.token })).status === 401, 10_000);
+    writeFileSync(cloudFile, readFileSync(cloudFile, "utf8").replace('"workspace":"ws-guest-e2e-b"', '"workspace":"ws-guest-e2e"'), { mode: 0o600 });
+    await until("home again", async () => (await ask(port, "GET", "/v1/guest/info", { token: guest.token })).status === 200, 10_000);
 
     // archive its own, then the door closes with config.json
     assert.deepEqual((await ask(port, "POST", `/v1/guest/chats/${k}/archive`, { token: guest.token, body: {} })).body, { ok: true, archived: true });

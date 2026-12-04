@@ -21,6 +21,7 @@ fn dispatch_guest_api_op(
   params : Array[String],
   body : base_codec::Json,
   cfg_opt : Option[station_ops::ConfigFile],
+  hooks : WholeApiRuntimeHooks,
   random : (Int) -> Result[Bytes, String],
   now_ms : Int64,
 ) -> Option[Result[base_codec::Json, station_api::ApiError]] {
@@ -31,15 +32,25 @@ fn dispatch_guest_api_op(
     Ok(c) => c
     Err(e) => return Some(Err(e))
   }
+  let files = match hooks.guest_files {
+    Some(f) => f
+    None => return Some(Err(station_api::ApiError::new(503, "the station is starting: try again in a moment")))
+  }
   // The guest API is the station's home workspace's: members of a workspace it only joined neither read nor change it.
   if !req.viewer.home {
     return Some(Err(api_forbid("the local guest API is this station's home workspace's: ask there")))
   }
   if op == "guest.get" {
-    return Some(Ok(station_ops::guest_status_json(cfg.fs, cfg.raw(), cfg.data, sep=cfg.sep)))
+    return Some(Ok(station_ops::guest_status_json(files, cfg.raw())))
   }
   if !req.viewer.manages_station() {
     return Some(Err(api_forbid(GUEST_MANAGERS_ONLY)))
+  }
+  let told = fn() -> Unit {
+    match hooks.on_guest_tokens_changed {
+      Some(f) => f()
+      None => ()
+    }
   }
   if op == "guest.put" {
     let edit = match body {
@@ -51,19 +62,25 @@ fn dispatch_guest_api_op(
       Err(e) => return Some(Err(api_bad(e)))
     }
     return match cfg.update(fn(raw : base_codec::Json) -> base_codec::Json { json_obj_set(raw, "guestApi", Some(next)) }) {
-      Ok(_) => Some(Ok(station_ops::guest_status_json(cfg.fs, cfg.raw(), cfg.data, sep=cfg.sep)))
+      Ok(_) => Some(Ok(station_ops::guest_status_json(files, cfg.raw())))
       Err(e) => Some(Err(api_bad(station_ops::config_err_msg(e))))
     }
   }
   if op == "guest.tokens.create" {
-    return match station_ops::create_guest_token(cfg.fs, cfg.data, base_codec::json_get(body, "label"), base_codec::json_get(body, "scope"), now_ms, random, pid=cfg.pid, sep=cfg.sep) {
+    if req.viewer.workspace.length() == 0 {
+      return Some(Err(station_api::ApiError::new(409, "this station is in no workspace yet: enroll it before making guest tokens")))
+    }
+    return match station_ops::create_guest_token(files, base_codec::json_get(body, "label"), base_codec::json_get(body, "scope"), now_ms, random, req.viewer.workspace) {
       Ok(j) => Some(Ok(j))
       Err(e) => Some(Err(api_bad(e)))
     }
   }
   if op == "guest.tokens.revoke" && params.length() >= 1 {
-    return match station_ops::revoke_guest_token(cfg.fs, cfg.data, params[0], pid=cfg.pid, sep=cfg.sep) {
-      Ok(true) => Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    return match station_ops::revoke_guest_token(files, params[0]) {
+      Ok(true) => {
+        told()
+        Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+      }
       Ok(false) => Some(Err(api_not_found("no guest token " + params[0])))
       Err(e) => Some(Err(api_internal(e)))
     }

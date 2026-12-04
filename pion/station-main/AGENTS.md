@@ -216,7 +216,7 @@ Its helpers are split by concern into `packages/station_main/src/daemon_core_mux
 - `packages/station_main/src/whole_daemon_peer_rpc.pion`: peer RPCs and peer RPC streams;
 - `packages/station_main/src/whole_daemon_admin_door.pion` and `packages/station_main/src/whole_daemon_admin_routes.pion`: the `stillfail/admin/1` door and its request routing;
 - `packages/station_main/src/whole_daemon_mcp_door.pion`: the loopback `/mcp` door;
-- `packages/station_main/src/whole_daemon_guest_door.pion`: the local guest API's loopback door (opened once the agents' door is announced, `mux_door` token offsets `400 + 10·n`), its writes going through the admin routes as `guest:<token id>` and its event streams fed by `EventsHub::on_emit` and `setRunning`;
+- `packages/station_main/src/whole_daemon_guest_door.pion`: the local guest API's loopback door (opened once the agents' door is announced, `mux_door` token offsets `400 + 10·n`, a closed door's server kept until its completions are in), its writes going through the admin routes as `guest:<token id>` and its event streams fed by `EventsHub::on_emit` and `setRunning`, ended when their token no longer counts (`guest_door_recheck`: a revoke, a new home workspace); its token files are `packages/station_main/src/guest_files_os.pion` (the lock protocol Node's `station/src/guest/tokens.ts` keeps; the station's loop never waits on a held lock, the CLI waits 5 s). A guest's chats run as the station's OS user: `station/AGENTS.md` Local guest API says what that does and does not hold;
 - `packages/station_main/src/whole_daemon_port_forward.pion`: the `stillfail/http/1` port forward;
 - `packages/station_main/src/whole_daemon_role_done.pion`: `mux_role` completions.
 

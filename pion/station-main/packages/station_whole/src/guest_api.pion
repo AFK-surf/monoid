@@ -73,8 +73,8 @@ pub struct GuestHost {
   pub chat : (String) -> Option[GuestChat]
   /// `(key, after, before, limit)`: the chat's messages, oldest first.
   pub messages : (String, Option[Int64], Option[Int64], Int) -> Array[base_codec::Json]
-  /// `(actor, title, runtime, model, effort, preset, key)`: `(session, thread, made now)`.
-  pub create : (String, Option[String], Option[String], Option[String], Option[String], Option[String], Option[String]) -> Result[(String, Int64, Bool), String]
+  /// `(actor, title, runtime, model, key)`: `(session, thread, made now)`.
+  pub create : (String, Option[String], Option[String], Option[String], Option[String]) -> Result[(String, Int64, Bool), String]
   pub say : (String, String, String) -> Result[Int64, String]
   pub stop : (String) -> Result[Unit, String]
   pub archive : (String, Bool) -> Result[Unit, String]
@@ -278,6 +278,13 @@ pub fn guest_create(host : GuestHost, t : station_ops::GuestToken, i : base_code
     Some(base_codec::Json::Str(s)) => s
     Some(_) => return refusal(400, "text must be a string")
   }
+  // (a chat's effort and preset are not a guest's to choose yet: this engine makes no chat with them)
+  for k in ["effort", "preset"] {
+    match base_codec::json_get(i, k) {
+      None | Some(base_codec::Json::Null) => ()
+      Some(_) => return refusal(400, k + " is not offered to guest chats: leave it out")
+    }
+  }
   let field = fn(k : String, most : Int) -> Result[Option[String], GuestAnswer] { opt_field(i, k, most) }
   let res : Result[GuestAnswer, GuestAnswer] = (fn() -> Result[GuestAnswer, GuestAnswer] {
     let key = match field("key", GUEST_KEY_MOST)? {
@@ -294,15 +301,24 @@ pub fn guest_create(host : GuestHost, t : station_ops::GuestToken, i : base_code
     let title = field("title", GUEST_TITLE_MOST)?
     let runtime = field("runtime", 40)?
     let model = field("model", 200)?
-    let effort = field("effort", 40)?
-    let preset = field("preset", 200)?
-    let made = match (host.create)(actor, title, runtime, model, effort, preset, match key { Some(k) => Some(actor + ":" + k), None => None }) {
+    let made = match (host.create)(actor, title, runtime, model, match key { Some(k) => Some(actor + ":" + k), None => None }) {
       Ok(m) => m
       Err(e) => return Err(refusal(400, e))
     }
     let (session, thread, created) = made
     if created && station_common::trim_ascii(text).length() > 0 {
-      let _ = (host.say)(session, actor, text)
+      match (host.say)(session, actor, text) {
+        Ok(_) => ()
+        Err(e) => return Err(
+          ans(
+            502,
+            base_codec::json_obj([
+              ("error", base_codec::json_str("the chat was made but its first message was not said (" + e + "): send it with POST /v1/guest/chats/:key/messages")),
+              ("session", base_codec::json_str(session)),
+            ]),
+          ),
+        )
+      }
     }
     let chat = (host.chat)(session)
     Ok(
@@ -505,14 +521,18 @@ pub fn guest_follow(host : GuestHost, t : station_ops::GuestToken, chats : Array
 }
 
 /// A change as this stream is told it: `(event, data)`; `None` when it is not this stream's. `messages` `None`: the
-/// session's state changed.
-pub fn guest_told(host : GuestHost, f : GuestFollow, key : String, thread : Int64, messages : Option[Array[base_codec::Json]]) -> Option[(String, base_codec::Json)] {
+/// session's state changed. `read`: the change's chat as `host.chat` read it, once for every stream.
+pub fn guest_told(f : GuestFollow, key : String, thread : Int64, messages : Option[Array[base_codec::Json]], read : Option[GuestChat]) -> Option[(String, base_codec::Json)] {
   if f.keys.length() > 0 && !station_common::str_array_contains(f.keys, key) {
     return None
   }
-  let chat = match (host.chat)(key) {
+  let chat = match read {
     Some(c) => c
     None => return None
+  }
+  // (a message of another chat the session is in, or was: only its own chat's are a guest's)
+  if messages.is_some() && chat.thread != Some(thread) {
+    return None
   }
   match f.by {
     Some(by) => if !station_common::opt_str_is(chat.created_by, by) { return None }
@@ -576,7 +596,7 @@ pub fn guest_tools() -> Array[(base_codec::Json, Bool)] {
     tool(
       "guest_chat_create",
       "Start a guest chat, optionally with its first message; the same key returns the same chat.",
-      [("text", typed("string")), ("title", typed("string")), ("runtime", typed("string")), ("model", typed("string")), ("effort", typed("string")), ("preset", typed("string")), ("key", typed("string"))],
+      [("text", typed("string")), ("title", typed("string")), ("runtime", typed("string")), ("model", typed("string")), ("key", typed("string"))],
       [],
       true,
     ),

@@ -47,7 +47,11 @@ export function guestHost({ hub, cloud, version }: GuestHostDeps): GuestHost {
     const p = hub.config().profiles.find((x) => x.enabled !== false && x.runtimes.length > 0);
     return p?.runtimes[0] ?? null;
   };
+  /// Creations in flight by their key: a second asking with the same key waits for the first, then finds its chat.
+  const making = new Map<string, Promise<unknown>>();
   return {
+    home,
+    onHomeChange: (listener) => cloud.listen(() => listener()),
     info(): Omit<GuestInfo, "guest"> {
       const s = cloud.state;
       const profiles = hub.config().profiles.filter((p) => p.enabled !== false);
@@ -88,13 +92,24 @@ export function guestHost({ hub, cloud, version }: GuestHostDeps): GuestHost {
       const runtime = runtimeKind(asked.runtime ?? defaultRuntime() ?? "");
       if (runtime === undefined) throw new Error(asked.runtime === null ? "this station has no runtime to run a chat on" : `unknown runtime ${asked.runtime}`);
       const ws = home();
-      const was = asked.key === null ? null : clientSessionKey(hub, ws, asked.actor, asked.key);
-      const existed = was !== null && store.getSession(was) !== null;
-      const [session, thread] = await newSession(hub, {
-        runtime, model: asked.model, effort: asked.effort, preset: asked.preset, title: asked.title,
-        createdBy: asked.actor, createdBySub: null, clientKey: asked.key, ws,
+      const make = async () => {
+        const was = asked.key === null ? null : clientSessionKey(hub, ws, asked.actor, asked.key);
+        const existed = was !== null && store.getSession(was) !== null;
+        const [session, thread] = await newSession(hub, {
+          runtime, model: asked.model, title: asked.title, createdBy: asked.actor, createdBySub: null, clientKey: asked.key, ws,
+        });
+        return { session, thread: thread.id, created: !existed };
+      };
+      if (asked.key === null) return make();
+      // (one key at a time: two at once would both find no chat, and each say its first message)
+      const before = making.get(asked.key) ?? Promise.resolve();
+      const run = before.then(make, make);
+      const done = run.then(() => {}, () => {});
+      making.set(asked.key, done);
+      void done.then(() => {
+        if (making.get(asked.key!) === done) making.delete(asked.key!);
       });
-      return { session, thread: thread.id, created: !existed };
+      return run;
     },
     say(key, actor, text) {
       const thread = store.homeChat(key);
@@ -107,11 +122,11 @@ export function guestHost({ hub, cloud, version }: GuestHostDeps): GuestHost {
       return store.subscribe((change: StoreChange) => {
         if (change.type === "session") listener({ type: "session", key: change.key });
         else if (change.type === "thread" && change.entries.length > 0) {
-          const messages = change.entries.map(guestMessage);
-          for (const m of store.threadSessions(change.id)) {
-            const told: GuestChange = { type: "message", key: m.session, thread: change.id, messages };
-            listener(told);
-          }
+          // Only to the session whose own chat this is (`home`), while it is in it: never what another chat it is in says.
+          const own = store.getThread(change.id)?.home ?? null;
+          if (own === null || !store.threadSessions(change.id).some((m) => m.session === own && (m.leftAt ?? null) === null)) return;
+          const told: GuestChange = { type: "message", key: own, thread: change.id, messages: change.entries.map(guestMessage) };
+          listener(told);
         }
       });
     },

@@ -4,11 +4,13 @@ import { ConfigFile } from "../ops/config.ts";
 import { checkConfig } from "../accounts/check.ts";
 import { wall } from "../ops/fibers.ts";
 import { checkGuestApi } from "./config.ts";
-import { createGuestToken, revokeGuestToken } from "./tokens.ts";
+import { GUEST_WRITES_RUN_AS_USER, createGuestToken, guestScopeOf, revokeGuestToken } from "./tokens.ts";
+import { readState } from "../cloud/state.ts";
 import { guestStatus } from "../api/routes/guest-api.ts";
 
 export const GUEST_USAGE =
-  "usage: stillfail guest status | enable [--port N] | disable | token create [--label NAME] [--scope guest|read|workspace] | token list | token revoke <id>";
+  "usage: stillfail guest status | enable [--port N] | disable | token create [--label NAME] [--scope guest|read|workspace] | token list | token revoke <id>\n" +
+  "  read: reads the home workspace's chats and starts nothing. guest, workspace: start agents that run as this station's OS user (no OS sandbox); give them only to programs you trust as that user.";
 
 const valueOf = (args: string[], name: string): string | undefined => {
   const i = args.indexOf(name);
@@ -16,7 +18,7 @@ const valueOf = (args: string[], name: string): string | undefined => {
 };
 
 /// Runs `stillfail guest <args>` (args after `guest`); its exit code (2: usage).
-export async function guestCommand(args: string[], data: string, out: (line: string) => void = console.log): Promise<number> {
+export async function guestCommand(args: string[], data: string, out: (line: string) => void = console.log, note: (line: string) => void = console.error): Promise<number> {
   const words = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && ["--port", "--label", "--scope", "--data"].includes(args[i - 1]!)));
   const [what, sub, id] = words;
   const config = () => {
@@ -51,7 +53,11 @@ export async function guestCommand(args: string[], data: string, out: (line: str
     }
     case "token":
       if (sub === "create") {
-        const made = await createGuestToken(data, valueOf(args, "--label"), valueOf(args, "--scope"), wall.now());
+        // The home workspace a token is made for: a removed station has none.
+        const state = readState(data);
+        const home = state !== null && state.removed_at === undefined && state.workspace ? state.workspace : null;
+        const made = await createGuestToken(data, valueOf(args, "--label"), valueOf(args, "--scope"), wall.now(), home);
+        if (guestScopeOf(made.scope) !== "read") note(GUEST_WRITES_RUN_AS_USER);
         out(JSON.stringify(made, null, 2));
         return 0;
       }

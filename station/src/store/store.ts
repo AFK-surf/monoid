@@ -4596,14 +4596,14 @@ export class Store {
     ).map((r) => r.key as string);
   }
 
-  /// The keys of a workspace's sessions (`ws`; null rows are the home one's), the latest first: unarchived by when they
-  /// were last active (sessions_live), archived by when they were archived (sessions_put_away); at most `limit` rows looked
-  /// at, so a workspace with few of another's beside them stays bounded.
+  /// The keys of the home workspace's sessions (`ws` the home's, or none: the home one's), the latest first: unarchived
+  /// by when they were last active (sessions_live), archived by when they were archived (sessions_put_away); at most
+  /// `limit`, the workspace filtered before the limit.
   sessionsOfWorkspace(ws: string | null, archived: boolean, limit: number): string[] {
     const rows = archived
-      ? this.#all("SELECT key, ws FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL ORDER BY archived_at DESC LIMIT ?", limit * 4)
-      : this.#all("SELECT key, ws FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC LIMIT ?", limit * 4);
-    return rows.filter((r) => r.ws === null || r.ws === ws).slice(0, limit).map((r) => r.key as string);
+      ? this.#all("SELECT key FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND (ws IS NULL OR ws = '' OR ws = ?) ORDER BY archived_at DESC LIMIT ?", ws ?? "", limit)
+      : this.#all("SELECT key FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL AND (ws IS NULL OR ws = '' OR ws = ?) ORDER BY last_active_at DESC LIMIT ?", ws ?? "", limit);
+    return rows.map((r) => r.key as string);
   }
 
   /// The person session `key` works for, as a creator reference (lowercased): whoever its chat was started for, its

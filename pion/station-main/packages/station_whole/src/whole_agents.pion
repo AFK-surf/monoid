@@ -2614,6 +2614,90 @@ fn WholeAgents::resolve_caller_ws(
   }
 }
 
+/// Why a chat a local guest started may not post or read this (`None`: it may; Node `conversations.ts`
+/// `guestChatRefusal`): only in its own chat (the one whose `home` it is), with no card (none waits on a member), and
+/// files only from its own workspace, resolved through every link, those its text links to included.
+fn WholeAgents::guest_chat_refusal(
+  self : WholeAgents,
+  st : station_store::Store,
+  session : String,
+  args : base_codec::Json,
+  posting : Bool,
+  caller_ws : String,
+  home_ws : String,
+) -> Option[String] {
+  let guest = match self.is_guest_session {
+    Some(f) => f(session)
+    None => false
+  }
+  if !guest {
+    return None
+  }
+  let own = "a chat a local guest started posts and reads only in its own chat"
+  let to = station_common::json_str_field(args, "to")
+  match to {
+    Some(t) if t.starts_with("oc_") || t.starts_with("ou_") || t.contains("@") => return Some(own)
+    _ => ()
+  }
+  let tid = match resolve_owned_thread_id(st, session, to, caller_ws, home_ws) {
+    Ok(id) => id
+    Err(e) => return Some(e)
+  }
+  let home = match st.db.all("SELECT id FROM threads WHERE home = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(rows) if rows.length() > 0 => match rows[0].get("id") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    _ => None
+  }
+  if home != Some(tid) {
+    return Some(own)
+  }
+  if !posting {
+    return None
+  }
+  for k in ["card", "options"] {
+    match base_codec::json_get(args, k) {
+      None | Some(base_codec::Json::Null) => ()
+      Some(_) => return Some("a chat a local guest started shows no card: ask in the text")
+    }
+  }
+  let room = match st.get_session(session) {
+    Ok(Some(row)) => row.workspace
+    _ => return Some("unknown session")
+  }
+  let given = jstr_arr_field(args, "files")
+  let text = station_common::json_str_field(args, "text").unwrap_or("")
+  let named = match prepare_local_links(self.jobs.fs, text, given, room) {
+    Ok((_, paths)) => paths
+    Err(e) => return Some(e)
+  }
+  if named.length() == 0 && given.length() == 0 {
+    return None
+  }
+  let sep = self.jobs.fs.sep
+  let real_room = match (self.jobs.fs.realpath)(room) {
+    Some(r) => r
+    None => return Some("this chat's workspace is not there: post no files")
+  }
+  let all = given.copy()
+  for p in named {
+    all.push(p)
+  }
+  for f in all {
+    let full = if nodepath::is_absolute(sep, f) { f } else { nodepath::join(sep, [room, f]) }
+    let real = match (self.jobs.fs.realpath)(full) {
+      Some(r) => r
+      None => return Some(f + " is not a file of this chat's workspace")
+    }
+    let inside = real == real_room || real.starts_with(if real_room.ends_with(sep) { real_room } else { real_room + sep })
+    if !inside {
+      return Some(f + " is outside this chat's workspace: a chat a local guest started posts only its own files")
+    }
+  }
+  None
+}
+
 pub fn WholeAgents::build_domain_handlers(
   self : WholeAgents,
   whole_store : WholeStore,
@@ -2635,6 +2719,12 @@ pub fn WholeAgents::build_domain_handlers(
     let caller_ws = match self.resolve_caller_ws(st, session) {
       Ok(w) => w
       Err(e) => return station_tools::error_reply(e)
+    }
+    if tool == "chat_post" || tool == "chat_history" {
+      match self.guest_chat_refusal(st, session, args, tool == "chat_post", caller_ws, home_ws) {
+        Some(why) => return station_tools::error_reply(why)
+        None => ()
+      }
     }
     if tool == "chat_post" {
       // 1) `withdraw` path: withdraw one exact answer card without posting or ending the turn.
