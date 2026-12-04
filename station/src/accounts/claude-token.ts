@@ -6,7 +6,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writePrivateSoon } from "../ops/files.ts";
-import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, Said, stationLang } from "../ops/i18n.ts";
+import { code, type NoticeCode } from "../ops/notice-code.ts";
 import { saveClaudeToken } from "./oauth.ts";
 import { claudeAuthStatus, claudeModels, type Urls } from "./profiles.ts";
 
@@ -20,8 +21,8 @@ export function claudeTokenOf(pasted: string): string | null {
 /// Why a token is not taken: not one, refused by Anthropic, or not asked (Anthropic not reached: nothing was changed).
 export class ClaudeTokenRefused extends Said {
   readonly status: 400 | 502;
-  constructor(message: string, status: 400 | 502) {
-    super(message);
+  constructor(code: NoticeCode, status: 400 | 502, lang?: Lang) {
+    super(code, lang);
     this.status = status;
   }
 }
@@ -30,10 +31,10 @@ export class ClaudeTokenRefused extends Said {
 /// kept: the token, else ClaudeTokenRefused.
 export async function checkedClaudeToken(pasted: string, urls: Urls, version: string | null, lang: Lang = stationLang()): Promise<string> {
   const token = claudeTokenOf(pasted);
-  if (token === null) throw new ClaudeTokenRefused(tr(lang, "station.claudeToken.notToken"), 400);
+  if (token === null) throw new ClaudeTokenRefused(code("station.claudeToken.notToken"), 400, lang);
   const { status } = await claudeModels(urls, token, version);
-  if (status !== null && claudeAuthStatus(status)) throw new ClaudeTokenRefused(tr(lang, "station.claudeToken.refused", { status }), 400);
-  if (status !== 200) throw new ClaudeTokenRefused(tr(lang, "station.claudeToken.unchecked", { status: status ?? "-" }), 502);
+  if (status !== null && claudeAuthStatus(status)) throw new ClaudeTokenRefused(code("station.claudeToken.refused", { status }), 400, lang);
+  if (status !== 200) throw new ClaudeTokenRefused(code("station.claudeToken.unchecked", { status: status ?? "-" }), 502, lang);
   return token;
 }
 

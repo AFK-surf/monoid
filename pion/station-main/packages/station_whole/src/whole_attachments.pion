@@ -103,6 +103,10 @@ pub fn build_thread_entry_json(
   options : Option[base_codec::Json] = None,
   agent_identity : Option[base_codec::Json] = None,
   proposal : Option[base_codec::Json] = None,
+  profile : Option[String] = None,
+  runtime : Option[String] = None,
+  change : Option[base_codec::Json] = None,
+  notice_code : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
   let ts_json = if allow_null_ts && ts.length() == 0 {
     base_codec::json_null()
@@ -142,9 +146,13 @@ pub fn build_thread_entry_json(
     Some(c) => if c.length() > 0 { fields.push(("client", base_codec::json_str(c))) }
     None => ()
   }
+  jpush_opt_str(fields, "profile", profile)
+  jpush_opt_str(fields, "runtime", runtime)
   jpush_opt_json(fields, "options", options)
   jpush_opt_json(fields, "card", card)
   fields.push(("at", base_codec::json_int64(at)))
+  jpush_opt_json(fields, "change", change)
+  jpush_opt_json(fields, "noticeCode", notice_code)
   jpush_opt_json(fields, "proposal", proposal)
   base_codec::json_obj(fields)
 }

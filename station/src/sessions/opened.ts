@@ -10,6 +10,7 @@ import { modelSpeed } from "../../../client/core-ts/src/model-speed.ts";
 // was uncertain is the agent's to repeat with the same key, which gives the chat made then rather than another.
 import { log } from "../ops/log.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
+import { code, coded, reasonOf, unitsCut } from "../ops/notice-code.ts";
 import { threadAddress } from "../agents/instructions.ts";
 import type { SessionThread } from "../store/store.ts";
 import { type Args, jsString } from "./args.ts";
@@ -230,10 +231,10 @@ function opened(made: Made, station: string | null, again: boolean, led: boolean
 async function sayOpened(hub: Hub, key: string, title: string, link: string | null, led: boolean) {
   const latest = hub.store.latestThread(key);
   if (!latest) return;
-  const text = tr(stationLang(), led ? "station.session.opened" : "station.session.openedForPerson", { chat: chatNamed(latest.thread.surface, title, link) });
+  const { text, code: notice } = coded(code(led ? "station.session.opened" : "station.session.openedForPerson", { chat: chatNamed(latest.thread.surface, title, link) }));
   try {
     const ts = await hub.chat(latest.connect).post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
-    hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [] });
+    hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [], notice });
   } catch (error) {
     log.warn("hub", "an opened chat was not said in its opener's", { session: key, error: (error as Error).message });
   }
@@ -450,7 +451,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
     hub.store.insertOpened({ childStation: "", child, parentStation: "", parent: key, key: k, title, link, openerTitle: from, led });
     const thread: SessionThread = { thread: chat, connect: INTERNAL_CONNECT };
     await sendHere(child, thread);
-    await sayOpened(hub, key, title ?? text.split("\n")[0]!.slice(0, 60), link, led);
+    await sayOpened(hub, key, title ?? unitsCut(text.split("\n")[0]!, 60), link, led);
     return opened({ session: child, link, thread: addressOf(thread) }, null, false, led);
   }
 
@@ -499,7 +500,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   // (`noticeForPeer`, which finds it by this record), before the message's own answer comes back here.
   hub.store.insertOpened({ childStation: there, child, parentStation: "", parent: key, key: k, title, link, led });
   // Said once, with its record: a retry with this key finds the record and says nothing again.
-  await sayOpened(hub, key, title ?? text.split("\n")[0]!.slice(0, 60), link, led);
+  await sayOpened(hub, key, title ?? unitsCut(text.split("\n")[0]!, 60), link, led);
   // Its first message, unless it already came (an earlier call with this key opened the chat and sent it).
   await sendThere(call, made, child, link);
   return opened(result, there, false, led);
@@ -633,9 +634,10 @@ export function settled(hub: Hub, key: string, state: Settled, words: string | n
     const latest = hub.store.latestThread(key);
     if (!latest) return;
     const text = tr(stationLang(), "station.session.openerNotTold", { error: (error as Error).message });
+    const notice = code("station.session.openerNotTold", { error: reasonOf(error) });
     try {
       const ts = await hub.chat(latest.connect).post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
-      hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [] });
+      hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [], notice });
     } catch {}
   });
 }

@@ -21,7 +21,7 @@ Every literal op below is extracted from production Pion sources under `pion/sta
 | Worker → Host | Actor `store.*` RPCs | **27** | 26 handled locally on SQLite (`actor_store.pion`) when `db != null`; `latestThread` always RPC; all 27 may cross RPC when `db == null` |
 | Worker → Host | Actor `deps.*` RPCs | **20** | Reflection channel over `SessionDeps` |
 | Worker → Host | Actor `agent.*` RPCs | **13** | 6 explicit host cases + 7 `AgentSession` methods |
-| Worker → Host | Actor `node.*` + `"t"` RPCs | **24** | 23 `node.*` (incl. `node.open` via `rpc_open_k`) + bare `"t"` (`node.words` has **27** frozen sub-keys) |
+| Worker → Host | Actor `node.*` + `"t"` RPCs | **24** | 23 `node.*` (incl. `node.open` via `rpc_open_k`) + bare `"t"` (`node.words` has **29** frozen sub-keys) |
 | Worker → Host | Actor `tell` ops | **7** | Includes `trace` (`tell_trace`) and `store.deliverySettled` |
 | Worker → Host | `#jobs` `node.*` RPCs (`jnode_k`) | **17** | Prefix `"node."` |
 | Worker → Host | `#jobs` `store.*` RPCs (`jstore_k`) | **10** | Prefix `"store."` |
@@ -31,7 +31,7 @@ Every literal op below is extracted from production Pion sources under `pion/sta
 | Worker → Host | `#remote` `node.*` RPCs (`rnode_k`) | **28** | Prefix `"node."` |
 | Worker → Host | `#remote` `store.*` RPCs (`rstore_k`) | **6** | Prefix `"store."` |
 | Worker → Host | `#remote` `tell` ops | **6** | `log`, `trace`, `used`, `usedReady`, `writing`, `wrote` |
-| **Subtotal** | **Worker → Host RPC + tell ops** | **175** | **149 RPCs + 26 tells** (plus 9 actor envelopes + 8 agent frames = **192** total outbound message kinds; plus 27 `node.words` keys) |
+| **Subtotal** | **Worker → Host RPC + tell ops** | **175** | **149 RPCs + 26 tells** (plus 9 actor envelopes + 8 agent frames = **192** total outbound message kinds; plus 29 `node.words` keys) |
 | Host → Worker | Actors-routed top-level `post` | **9** | Matched by `sessions_core::actors_line(line)` |
 | Host → Worker | Agents-routed top-level `post` | **24** | 6 global/control + 18 per-session ops in `Agents::told` |
 | Host → Worker | Session Actor `call` methods | **38** | Dispatched in `actor_run_lifecycle.pion` |
@@ -99,11 +99,26 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 - **Host-handled cases (6)**: `busy`, `holding`, `background`, `mcpUrl`, `canCompact`, `dispose` (unregisters handle, unroutes, awaits `session.dispose()`).
 - **Runtime `AgentSession` methods (7)**: `abort`, `backgroundTools`, `compact`, `lentExpired`, `prompt`, `signInExpired`, `steer`.
 
-#### Channel 4: `node.*` + `"t"` (24 ops) & `node.words` (28 sub-keys)
+#### Channel 4: `node.*` + `"t"` (24 ops) & `node.words` (29 sub-keys)
 - **Actor `node.*` + `"t"` (24)**:
   `node.canUpdateCodex`, `node.cardAsks`, `node.codexBefore`, `node.keepAsk`, `node.limitAfter`, `node.notice`, `node.open`, `node.outlived`, `node.pendingAndFormat`, `node.profileId`, `node.prompt`, `node.read`, `node.retune`, `node.saidLast`, `node.stateWrite`, `node.timed`, `node.told`, `node.toolsHeard`, `node.toolsUnheard`, `node.updateCodex`, `node.uuid`, `node.withChoices`, `node.words`, `t`
-- **Frozen `node.words` keys (28)**:
-  `BACKGROUND_STOPPED_WAITING`, `GO_ON_AFTER_AUTH`, `GO_ON_AFTER_CODEX_UPDATE`, `GO_ON_AFTER_CONTINUE`, `GO_ON_AFTER_FAILED`, `GO_ON_AFTER_OVERLOADED`, `GO_ON_AFTER_REFILL`, `GO_ON_AFTER_SPENT`, `GO_ON_AFTER_STALL`, `GO_ON_AFTER_UNANSWERED`, `NUDGE`, `RESUME_AFTER_RESTART`, `TOOLS_LOST`, `cannotStartWords`, `codexStillOld`, `codexTooOld`, `compactFailed`, `compactFailedNotice`, `failureNotice`, `limitShownNotice`, `modelLimitOf`, `nameUntitled`, `quoted`, `runtimeLabel`, `shownLimitOf`, `silentProgress`, `spentBefore`, `waitOver`
+- **Frozen `node.words` keys (29)**:
+  `BACKGROUND_STOPPED_WAITING`, `GO_ON_AFTER_AUTH`, `GO_ON_AFTER_CODEX_UPDATE`, `GO_ON_AFTER_CONTINUE`, `GO_ON_AFTER_FAILED`, `GO_ON_AFTER_OVERLOADED`, `GO_ON_AFTER_REFILL`, `GO_ON_AFTER_SPENT`, `GO_ON_AFTER_STALL`, `GO_ON_AFTER_UNANSWERED`, `NUDGE`, `RESUME_AFTER_RESTART`, `TOOLS_LOST`, `cannotStartWords`, `codexStillOld`, `codexTooOld`, `coded`, `compactFailed`, `compactFailedNotice`, `failureNotice`, `limitShownNotice`, `modelLimitOf`, `nameUntitled`, `quoted`, `runtimeLabel`, `shownLimitOf`, `silentProgress`, `spentBefore`, `waitOver`
+- **Notice codes**: `node.notice` takes a 7th arg, the notice's `NoticeCode` (`client/i18n/notice-code.ts`) or null;
+  the host keeps it only when valid whole (`station_ops::valid_code`). `node.words ["coded", <name>, ...args]` answers
+  `{text, code}` for `cannotStartWords`, `codexStillOld`, `compactFailed`, `compactFailedNotice`, `failureNotice` and
+  `limitShownNotice`. An error the host tells the program carries `code` beside `said: true`, and the program gives it
+  back whole; its own open timeout carries `{"key": "station.notice.openTimedOut"}`. `{"codexUpdated"}` may carry
+  `whyCode`. `deps.stoppedNotice [key, true]` answers `{text, code}` only when its second arg is `true`, and the words
+  alone otherwise (the Pion station: null). The program marks a code `failed` exactly when the notice's text begins
+  with `⚠️ `. Both sides of a version step keep working:
+  - A new program on an old host (Node or Pion from before codes): `coded` fails with "no words named coded", and only
+    then does the program ask `<name>` alone and post the words with no code (any other failure is the failure);
+    `stoppedNotice` ignores the `true` and answers the words, which the program takes as before.
+  - An old program on a new host: it asks `stoppedNotice [key]` without the flag and gets the words alone; it never asks
+    `coded`; its `node.notice` has six args and keeps no code; an error it hands back `said: true` with no code (or
+    none valid) keeps its words in the headline as before codes (`cannotStartWhy` with them quoted as its `why`). An old
+    host ignores a new program's 7th `node.notice` arg.
 - **Actor `tell` (7)**:
   `chat.standsAt`, `log`, `node.cancelOpen`, `node.tasks`, `node.working`, `store.deliverySettled`, `trace`
 - **Post-forget cleanup allowlist (`CLEANUP_AFTER_FORGET_RPCS`)**:
@@ -239,7 +254,7 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 1. `WorkerTransport` + `InProcessSessionsTransport` (direct `SaidFrame` delivery via `on_direct_frame`, typed `InMsg::Actor` / `InMsg::Agent` ingress, re-entrancy-safe `drain` with 512-round cap and `host.flags.failed` -> `exit(70)` fail-stop).
 2. `ActorsHost` (`ActorsProgram` + `ActorShell` equivalent):
    - 9 Actors-routed `post`s, 38 Actor `call`s, `Mirror` sync, `handleOwners`, `stateWriteOwners`, `provisionalDeliveries`, `CLEANUP_AFTER_FORGET_RPCS`, 30 s `/mcp` pre-commit deadline & `StateWriteBusy` retry.
-   - Dispatch tables for all 27 `store.*`, 20 `deps.*`, 13 `agent.*`, 24 `node.*`+`"t"`, 27 `node.words`, and 7 Actor `tell`s.
+   - Dispatch tables for all 27 `store.*`, 20 `deps.*`, 13 `agent.*`, 24 `node.*`+`"t"`, 29 `node.words`, and 7 Actor `tell`s.
    - `{"changes":[...]}` SSE bridge + `{"after":id,"ms":ms[,"on":key]}` / `{"cancel":id}` timer bridge.
 3. `AgentsHost` + `HostedProcess`:
    - 24 Agents-routed `post`s and 8 outbound frames (including binary `lines` body slicing via `at`), `routed` batch handoff to `ActorsHost`.
