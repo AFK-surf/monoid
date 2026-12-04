@@ -47,6 +47,14 @@ fn runner_binary(w : World, assets : String) -> Option[String] {
 
 fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
 
+// The model a session's turn asks of its runtime: the chat's, else (Antigravity CLI: agy.ts `options.model ??
+// profileModel`) its profile's.
+fn asked_model(w : World, data : String, row : Map[String,base_codec::Json]) -> String {
+  let own = text_column(row,"model")
+  if own != "" || text_column(row,"runtime") != "agy" { return own }
+  match profile_config(w,data,text_column(row,"profile"),"agy") { Ok(p) => p.model.unwrap_or(""); Err(_) => "" }
+}
+
 fn profile_config(w : World, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
   let cfg = disk_json(w,data + "/config.json")?
   parse_profile_config(cfg,data,id,runtime)

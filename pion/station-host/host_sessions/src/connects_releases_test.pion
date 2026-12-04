@@ -1,3 +1,4 @@
+import "station_drivers"
 import "base_codec"
 import "crypto"
 import "host_connects"
@@ -349,7 +350,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   debug_assert(long_rid != "claude-" + long_key, "P1-4: long/special key hashes via runner_id")
   let _ = station_sys::write_file_atomic(runners_dir + "/" + long_rid + ".json", ("{\"runner\":" + rpid.to_string() + ",\"startedAt\":" + rstart.to_string() + "}").to_bytes())
   let left_map : Map[String, LeftRunner] = Map::new()
-  left_map.set(long_rid, LeftRunner::{ due: 9999999999L, key: "" })
+  left_map.set(long_rid, LeftRunner::{ due: 9999999999L, key: "", agent: "" })
 
   // P1-3 PID-reuse guard: a stale runner JSON whose startedAt does NOT match OS start time MUST NOT kill the process!
   let reuse_job = match jobs.start(station_jobs::JobStartRequest::{ session: "s-reuse", name: "reused-pid", command: "sleep 30", cwd: d1, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) {
@@ -366,10 +367,10 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let warm_stop = host_runtime::CancelToken::new()
   let warm_leave = host_runtime::CancelToken::new()
   let warm_joined : Channel[Bool] = Channel::new(1)
-  let warm_box_r : Result[host_runtime::Mailbox[ClaudeTurn], String] = host_runtime::Mailbox::new(4)
+  let warm_box_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
   let warm_box = match warm_box_r { Ok(m) => m; Err(e) => panic(e) }
   let warm_map : Map[String, WarmRunner] = Map::new()
-  warm_map.set("s-home", WarmRunner::{ stamp: "st1", signature: "sig", box: warm_box, stop: warm_stop, leave: warm_leave, joined: warm_joined, idle_at: 0L })
+  warm_map.set("s-home", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-home"), stamp: "st1", signature: "sig", box: warm_box, stop: warm_stop, leave: warm_leave, joined: warm_joined, told: Channel::new(1), idle_at: 0L })
 
   let owner = TurnOwner::{
     rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",

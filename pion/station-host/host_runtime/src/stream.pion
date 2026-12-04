@@ -2,9 +2,15 @@ import "net"
 
 extern "C" fn host_shutdown_write(fd : Int) -> Int
 extern "C" fn host_socketpair(out_a : Ptr, out_b : Ptr, nonblock : Int) -> Int
+extern "C" fn host_keep_from_children(fd : Int) -> Int
 
 pub fn shutdown_write(fd : Int) -> Int {
   host_shutdown_write(fd)
+}
+
+// `fd` kept from the processes this one starts (agents, their runners, jobs): a station's socket is never theirs.
+pub fn keep_from_children(fd : Int) -> Bool {
+  fd >= 0 && host_keep_from_children(fd) == 0
 }
 
 pub fn socketpair(nonblock : Bool = false) -> Result[(Int, Int), String] {
