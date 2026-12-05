@@ -256,11 +256,11 @@ fn npm_install(path : String, args : Array[String], name : String) -> Plan {
 }
 
 /// The latest version a registry (npm's, Devin's manifest) says.
-fn latest_of(w : World, kind : String) -> Option[String] {
+fn latest_of(w : World, stop : host_runtime::CancelToken, kind : String) -> Option[String] {
   // (the registry npm itself is told to use, `npm_config_registry`, else npm's own)
   let registry = match env_get(w, "npm_config_registry") { Some(r) if r != "" => if r.ends_with("/") { r.slice(0, r.length() - 1) } else { r }; _ => REGISTRY }
   let url = if kind == "devin" { DEVIN_MANIFEST } else { registry + "/" + kind_package(kind) + "/latest" }
-  match host_connects::http_request_cancel(w, host_runtime::CancelToken::new(), "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
+  match host_connects::http_request_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
     Ok((200, body, _)) => match base_codec::json_parse(body) { Ok(j) => match base_codec::json_get(j, "version") { Some(Str(v)) => Some(v); _ => None }; Err(_) => None }
     _ => { io_eprintln(w, "updates: the runtime's latest version not read: " + kind); None }
   }
@@ -277,7 +277,7 @@ fn codex_needs_repair(w : World, found : Found) -> Bool {
 }
 
 /// `readRuntime` (`readSdk` for Cursor's and Copilot's SDKs).
-fn read_runtime(w : World, data : String, _app : String, kind : String) -> Seen {
+fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, _app : String, kind : String) -> Seen {
   let path = host_upkeep::MachineLogins::new().command_path(w, kind_command(kind))
   if kind == "cursor" || kind == "copilot" {
     let prefix = data + "/runtimes/" + kind
@@ -285,7 +285,7 @@ fn read_runtime(w : World, data : String, _app : String, kind : String) -> Seen 
     let update = npm_install(path, ["install", "-g", "--prefix", prefix, kind_package(kind) + "@latest"], kind_name(kind))
     let removal = if version is Some(_) { Some(npm_install(path, ["uninstall", "-g", "--prefix", prefix, kind_package(kind)], kind_name(kind))) } else { None }
     return Seen::{
-      installed: version is Some(_), version: version, latest: latest_of(w, kind), how: plan_how(update),
+      installed: version is Some(_), version: version, latest: latest_of(w, stop, kind), how: plan_how(update),
       uninstall: match removal { Some(r) => plan_how(r); None => None }, unremovable: match removal { Some(r) => plan_why(r); None => None },
       at: None, repairable: false, note: plan_why(update),
     }
@@ -296,7 +296,7 @@ fn read_runtime(w : World, data : String, _app : String, kind : String) -> Seen 
   let mut repairable = false
   match found {
     Some(f) => {
-      match host_upkeep::run_output(w, host_runtime::CancelToken::new(), [f.on_path, "--version"], 20000) { Ok(out) => version = host_upkeep::version_in(out); Err(_) => () }
+      match host_upkeep::run_output(w, stop, [f.on_path, "--version"], 20000) { Ok(out) => version = host_upkeep::version_in(out); Err(_) => () }
       removal = Some(how_to_uninstall(w, path, kind, f))
       if kind == "codex" && version is Some(_) { repairable = codex_needs_repair(w, f) }
     }
@@ -308,7 +308,7 @@ fn read_runtime(w : World, data : String, _app : String, kind : String) -> Seen 
   if kind == "hermes" {
     return Seen::{ installed: found is Some(_), version: version, latest: None, how: None, uninstall: uninstall, unremovable: unremovable, at: at, repairable: false, note: Some(said("station.updates.hermesExternal", [])) }
   }
-  let latest = if kind != "agy" && kind != "kiro" { latest_of(w, kind) } else { None }
+  let latest = if kind != "agy" && kind != "kiro" { latest_of(w, stop, kind) } else { None }
   let plan = match found { Some(f) => how_to_update(w, path, kind, f); None => how_to_install(path, kind) }
   Seen::{ installed: found is Some(_), version: version, latest: latest, how: plan_how(plan), uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, note: plan_why(plan) }
 }
@@ -352,7 +352,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
     let failed : Option[host_upkeep::Said] = if code == -2 { Some(said("station.updates.timedOut", [])) } else if !ok {
       match plan.no_update { Some(n) if n == code => Some(said("station.updates.noApplicableUpdate", [("program", basename_of(plan.program)), ("said", tail_said(said_text, words))])); _ => Some(host_upkeep::Said::Text(tail_said(said_text, words))) }
     } else { None }
-    works.put(door, Work::RuntimeEnded(kind, failed, Some(read_runtime(w, data, app, kind)), removal))
+    works.put(door, Work::RuntimeEnded(kind, failed, Some(read_runtime(w, stop, data, app, kind)), removal))
   })
 }
 
@@ -388,7 +388,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
         _ => Some(said("station.updates.codexRepairIncomplete", []))
       }
     }
-    works.put(door, Work::RuntimeEnded("codex", failed, Some(read_runtime(w, data, app, "codex")), false))
+    works.put(door, Work::RuntimeEnded("codex", failed, Some(read_runtime(w, stop, data, app, "codex")), false))
   })
 }
 

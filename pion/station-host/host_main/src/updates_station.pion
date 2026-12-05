@@ -17,16 +17,16 @@ import "station_sys"
 
 /// `readStation`: what runs, and the feed of `channel` as it came (verified by the actor); the included manifest of
 /// its latest where wait conditions need it.
-fn read_station(w : World, data : String, app : String, channel : String, wants_included : Bool) -> Work {
+fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, wants_included : Bool) -> Work {
   let mut feed_text : Option[String] = None
   let mut included : Option[Included] = None
   match host_upkeep::release_source(w, data, app, channel) {
-    Some(src) => match src.feed(w, host_runtime::CancelToken::new()) {
+    Some(src) => match src.feed(w, stop) {
       Ok(feed) => {
         feed_text = Some(base_codec::json_stringify(feed))
         if wants_included {
           match station_cli::verify_feed(feed, src.trusted) {
-            Ok(r) => match r.included { Some(inc) => included = read_included(w, src, inc); None => () }
+            Ok(r) => match r.included { Some(inc) => included = read_included(w, stop, src, inc); None => () }
             Err(_) => ()
           }
         }
@@ -39,11 +39,11 @@ fn read_station(w : World, data : String, app : String, channel : String, wants_
 }
 
 /// `readIncluded`: a release's included manifest, its size and SHA-256 the signed words', read whole.
-fn read_included(w : World, src : host_upkeep::ReleaseSource, inc : station_cli::ReleaseIncludedRef) -> Option[Included] {
+fn read_included(w : World, stop : host_runtime::CancelToken, src : host_upkeep::ReleaseSource, inc : station_cli::ReleaseIncludedRef) -> Option[Included] {
   let dir = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/stillfail-included-" + random_hex8()
   if !fs_mkdir_p(w, dir) { return None }
   let path = dir + "/included.json"
-  let got = host_upkeep::fetch_file(w, host_runtime::CancelToken::new(), src.origin + "/releases/" + inc.file, "", path, inc.size, inc.sha256, 15000)
+  let got = host_upkeep::fetch_file(w, stop, src.origin + "/releases/" + inc.file, "", path, inc.size, inc.sha256, 15000)
   let text = if got.is_ok() { fs_read(w, path).unwrap_or("") } else { "" }
   let _ = fs_remove(w, path)
   let _ = fs_remove(w, dir)
@@ -79,10 +79,11 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
   let lang = words.lang
   let product = words.product
   let was_auto = self.auto(w)
+  let stop = self.stop
   spawn(s, fn() -> Unit {
     let outcome = match to {
-      None => start_update(w, data, app, base, channel, installed, override_meta, lang, product, at)
-      Some(v) => start_back(w, data, app, channel, v, lang, at, was_auto)
+      None => start_update(w, stop, data, app, base, channel, installed, override_meta, lang, product, at)
+      Some(v) => start_back(w, stop, data, app, channel, v, lang, at, was_auto)
     }
     works.put(door, Work::Started(at, outcome))
   })
@@ -91,7 +92,7 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
 
 // The station's installer of the latest release planned (release.ts `planUpdate`), handed what a delta made of the
 // release this one runs (`takeDelta`), and started apart from the station.
-fn start_update(w : World, data : String, app : String, base : String, channel : String, installed : String, override_meta : Option[station_cli::OverrideMeta], lang : station_ops::Lang, product : station_ops::Product, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
+fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app : String, base : String, channel : String, installed : String, override_meta : Option[station_cli::OverrideMeta], lang : station_ops::Lang, product : station_ops::Product, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
   let ports = build_host_cli_ports(w, data, app)
   let env : Map[String, String] = Map::new()
   match env_get(w, "STILLFAIL_RELEASE_KEYS") { Some(v) if v != "" => env.set("STILLFAIL_RELEASE_KEYS", v); _ => () }
@@ -103,17 +104,16 @@ fn start_update(w : World, data : String, app : String, base : String, channel :
   let given : Array[(String, String)] = [("STILLFAIL_DATA", data)]
   for kv in plan.env { given.push(kv) }
   for kv in handed { given.push(kv) }
-  start_installer(w, data, app, plan.script, given, plan.release.version, at)
+  start_installer(w, stop, data, app, plan.script, given, plan.release.version, at)
 }
 
 // `backStation`: the release to go back to planned and its archive downloaded and checked (host_upkeep `install_back`,
 // which holds updating by itself as it goes back and starts its installer).
-fn start_back(w : World, data : String, app : String, channel : String, version : String, lang : station_ops::Lang, at : Int64, _was_auto : Bool) -> Result[StartedUpdate, host_upkeep::Said] {
+fn start_back(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, version : String, lang : station_ops::Lang, at : Int64, _was_auto : Bool) -> Result[StartedUpdate, host_upkeep::Said] {
   let src = match host_upkeep::release_source(w, data, app, channel) { Some(x) => x; None => return Err(said("station.updates.notJoined", [])) }
-  let token = host_runtime::CancelToken::new()
-  let plan = match host_upkeep::plan_back(w, src, token, app, version, station_ops::installer_lang_code(lang)) { Ok(p) => p; Err(e) => return Err(host_upkeep::Said::Text(e)) }
+  let plan = match host_upkeep::plan_back(w, src, stop, app, version, station_ops::installer_lang_code(lang)) { Ok(p) => p; Err(e) => return Err(host_upkeep::Said::Text(e)) }
   let from = station_version_in(w, app)
-  match host_upkeep::install_back(w, data, plan, token) {
+  match host_upkeep::install_back(w, data, plan, stop) {
     Ok(_) => Ok(StartedUpdate::{ version: version, from: from, at: at })
     Err(e) => Err(said("station.updates.backNotDownloaded", [("version", version), ("why", e)]))
   }
@@ -207,7 +207,7 @@ fn start_installer_windows(w : World, data : String, app : String, script : Stri
 
 /// `startPlanned` (unix.ts / windows.ts `startInstaller`): run/update.started written, the installer copied and
 /// started apart from the station (outliving handover and restart), its exit to run/update.exit and log to run/update.log.
-fn start_installer(w : World, data : String, app : String, script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
+fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, app : String, script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
   if station_sys::os_name() == "win32" { return start_installer_windows(w, data, app, script, given, version, at) }
   let run_dir = data + "/run"
   let from = station_version_in(w, app)
@@ -230,7 +230,7 @@ fn start_installer(w : World, data : String, app : String, script : String, give
   }
   if !ok {
     let _ = fs_remove(w, run_dir + "/update.started")
-    for kv in given { if kv.0 == "STILLFAIL_ARCHIVE" { let _ = host_upkeep::run_output(w, host_runtime::CancelToken::new(), ["rm", "-rf", nodepath_dirname(kv.1)], 30000) } }
+    for kv in given { if kv.0 == "STILLFAIL_ARCHIVE" { let _ = host_upkeep::run_output(w, stop, ["rm", "-rf", nodepath_dirname(kv.1)], 30000) } }
     return Err(said("station.updates.couldNotStart", []))
   }
   io_eprintln(w, "updates: updating the station to " + version)

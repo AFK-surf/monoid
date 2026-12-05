@@ -137,11 +137,12 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, reply : 
   let wants_included = match when { Some(x) => needs_included(x.wait); None => false }
   let kinds : Array[String] = []
   for k in self.kinds { if k != "station" { kinds.push(k) } }
+  let stop = self.stop
   spawn(s, fn() -> Unit {
     let kinds_here = move kinds
     scope(w, fn(inner : Scope) -> Unit {
-      if station { spawn(inner, fn() -> Unit { works.put(door, read_station(w, data, app, channel, wants_included)) }) }
-      for kind in kinds_here { spawn(inner, fn() -> Unit { works.put(door, Work::RuntimeRead(kind, read_runtime(w, data, app, kind))) }) }
+      if station { spawn(inner, fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants_included)) }) }
+      for kind in kinds_here { spawn(inner, fn() -> Unit { works.put(door, Work::RuntimeRead(kind, read_runtime(w, stop, data, app, kind))) }) }
     })
     works.put(door, Work::Checked)
   })
@@ -159,7 +160,8 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         let door = self.door
         let works = self.works
         let wants = match self.auto_when(w) { Some(x) => needs_included(x.wait); None => false }
-        spawn(s, fn() -> Unit { works.put(door, read_station(w, data, app, channel, wants)) })
+        let stop = self.stop
+        spawn(s, fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants)) })
         return
       }
       let read = empty_item()
