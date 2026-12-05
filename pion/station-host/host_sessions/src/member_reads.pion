@@ -358,12 +358,18 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_card_post_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_cc_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_remote_runs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   station_store::install_said_state_index(db)?
   // (a store whose indexes are made is only read here: another process may hold its write lock, mb-station-e2e)
   if !made(db,"session_list_meta") { while true { match builders_index::session_list_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
   if !made(db,"session_binding_meta") { while true { match builders_core::session_bindings_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
+  if !remote_runs_done(db) { while true { match station_store::backfill_remote_runs(db, limit=32) { Ok((true, _)) => break; Ok((false, _)) => (); Err(e) => return Err(e.message) } } }
   let _ = READ_INDEXES_MADE.fetch_add(1)
   Ok(())
+}
+
+fn remote_runs_done(db : sql_db::Db) -> Bool {
+  match db.first("SELECT 1 FROM remote_run_progress WHERE id = 1 AND done = 1", []) { Ok(Some(_)) => true; _ => false }
 }
 
 // An index whose builder went all the way (its meta row `complete`).

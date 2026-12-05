@@ -257,18 +257,13 @@
   },
   {
     "ts_file": "station/test/legacy-edits-widget-gate.test.ts",
-    "status": "partial",
-    "pion_tests": [
-      {
-        "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
-        "test": "legacy-edits parity: bounded scan, bounded_edit_key largest n, merged_read_ready, dirty drain, i64 keys"
-      }
-    ],
+    "status": "deferred_gap",
+    "pion_tests": [],
     "bugs_fixed": [],
     "missing_assertions": [
       "widget_sources gated trigger parity across nested/mixed writes and cross-connection repair (legacy-edits-widget-gate.test.ts:25)"
     ],
-    "notes": "Core legacy edit maintenance verified; widget_sources gated trigger matrix remains partial."
+    "notes": "No Pion test currently reads or writes widget_sources under legacy edit gated triggers."
   },
   {
     "ts_file": "station/test/legacy-letter-recovery.test.ts",

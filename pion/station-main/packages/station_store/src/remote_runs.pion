@@ -5,10 +5,6 @@ pub let REMOTE_RUNS_MS : Int64 = 90L * 24L * 60L * 60L * 1000L
 pub let DELETE_EXPIRED_REMOTE_RUNS_SQL : String =
 "DELETE FROM remote_runs WHERE job IN (SELECT job FROM remote_run_by_time WHERE at < ?1 ORDER BY at, seq)"
 
-pub let REMOTE_RUNS_OF_SQL : String =
-"SELECT MAX(at) AS at, session, COUNT(*) AS n FROM remote_run_lookup WHERE ws = ?1 AND at >= ?2 AND at < ?3" +
-" GROUP BY strftime('%Y-%m-%d', (at + ?4 * 60000) / 1000.0, 'unixepoch'), session ORDER BY at, session"
-
 /// Fill up to `limit` legacy `remote_runs` rows into `remote_run_lookup` (`remote-runs.ts:backfillRemoteRuns`).
 pub fn backfill_remote_runs(db : sql_db::Db, limit : Int = 32) -> Result[(Bool, Int), sql_db::SqlError] {
   with_write_tx(db, "st_backfill_remote_runs", fn(t : sql_db::Db) -> Result[(Bool, Int), sql_db::SqlError] {

@@ -276,6 +276,59 @@ test "legacy-login parity: bounded scan, multi-key card staging, i64 keys, token
   lpe_must(lpe_count(db, "SELECT COUNT(*) AS n FROM login_card_keys WHERE login='lgbig' AND CAST(n AS TEXT)='9007199254740993'", []) == 1, "64-bit login card key preserved")
   let plan = lpe_plan(db, "SELECT thread, n FROM login_card_keys WHERE login=?1", [base_codec::json_str("lgbig")])
   lpe_must(plan.contains("PRIMARY KEY (login=?)"), "login_card_keys plan: " + plan)
+  // 3. Multi-token card (400 tokens in one card) + SQLite LIKE cross-check (legacy-login-tokens.test.ts)
+  let big_sb = StringBuilder::new()
+  big_sb.write_string("[")
+  for i in 0..<400 {
+    if i > 0 {
+      big_sb.write_string(",")
+    }
+    big_sb.write_string("{\"login\":\"tok" + i.to_string() + "\"}")
+  }
+  big_sb.write_string("]")
+  let multi_st = lpe_open()
+  let mdb = multi_st.db
+  lpe_exec(
+    mdb,
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'web','CHAT','t1',1);" +
+    "CREATE TABLE login_card_keys(login TEXT NOT NULL,thread INTEGER NOT NULL,n INTEGER NOT NULL,entry_rowid INTEGER NOT NULL,ts TEXT,PRIMARY KEY(login,thread,n)) WITHOUT ROWID;" +
+    "CREATE INDEX login_card_keys_by_entry ON login_card_keys(thread,n,login);" +
+    "CREATE INDEX login_card_keys_by_rowid ON login_card_keys(entry_rowid,login);" +
+    "CREATE INDEX login_card_keys_by_ts ON login_card_keys(thread,ts,login) WHERE ts IS NOT NULL;" +
+    "CREATE TABLE login_card_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,scanned INTEGER NOT NULL,end_thread INTEGER,end_n INTEGER,cursor_thread INTEGER,cursor_n INTEGER,offset INTEGER) WITHOUT ROWID;",
+  )
+  let _ = mdb.run(
+    "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,1,'message','agent','a','m',?1,1)",
+    [base_codec::json_str(big_sb.to_string())],
+  )
+  // Edge-case cards: uppercase LOGIN (ASCII case-insensitive LIKE), duplicate token, wildcard token rejected
+  let _ = mdb.run(
+    "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,2,'message','agent','a','m',?1,2)",
+    [base_codec::json_str("{\"LOGIN\":\"UP123\",\"login\":\"tok0\",\"x\":\"\\\"login\\\":\\\"bad_tok\\\"\"}")],
+  )
+  lpe_exec(mdb, "INSERT INTO login_card_meta VALUES(1,1,0,1,2,NULL,NULL,NULL);")
+  let mut msteps = 0
+  let mut mdone = false
+  while !mdone {
+    msteps = msteps + 1
+    match builders_legacy::login_cards_maintenance(mdb) {
+      Ok(d) => mdone = d
+      Err(e) => panic("multi-token login_cards_maintenance: " + lpe_step_err(e))
+    }
+    lpe_must(msteps <= 20, "bounded multi-token steps")
+  }
+  lpe_must(msteps >= 6, "400 tokens in one card must span multiple bounded batches, got " + msteps.to_string())
+  lpe_must(lpe_count(mdb, "SELECT COUNT(*) AS n FROM login_card_keys WHERE thread=1 AND n=1", []) == 400, "all 400 tokens extracted from single card")
+  lpe_must(lpe_count(mdb, "SELECT COUNT(*) AS n FROM login_card_keys WHERE login='tok399' AND thread=1 AND n=1", []) == 1, "last token tok399 indexed")
+  // SQLite LIKE cross-check on tok0, tok399, up123
+  let queries : Array[String] = ["tok0", "tok399", "up123"]
+  for qi in 0..<queries.length() {
+    let q = queries[qi]
+    let like_cnt = lpe_count(mdb, "SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND card LIKE ?1", [base_codec::json_str("%\"login\":\"" + q + "\"%")])
+    let idx_cnt = lpe_count(mdb, "SELECT COUNT(*) AS n FROM login_card_keys WHERE login=?1", [base_codec::json_str(q)])
+    lpe_must(like_cnt == idx_cnt && idx_cnt > 0, "SQLite LIKE vs login_card_keys mismatch for " + q)
+  }
+  mdb.close()
   db.close()
 }
 

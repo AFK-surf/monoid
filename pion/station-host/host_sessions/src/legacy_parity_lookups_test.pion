@@ -4,6 +4,7 @@
 import "base_codec"
 import "builders_core"
 import "builders_legacy"
+import "host_shim"
 import "readops_core"
 import "station_sys"
 import "sql_db"
@@ -316,11 +317,10 @@ test "legacy-letter-recovery parity: headed_from and pre-letter DB migration via
   let (t3, l3) = station_store::headed_from("From Plain Title:\nbody")
   lpl_must(t3 == "Plain Title" && l3 == None, "headed_from plain title")
 
-  // Real SQLite migration on a pre-letter entries table (no letter column)
-  let path = "/tmp/pion-legacy-letter-recovery-parity.db"
-  let _ = station_sys::unlink(path)
-  let _ = station_sys::unlink(path + "-wal")
-  let _ = station_sys::unlink(path + "-shm")
+  // Real SQLite migration on a pre-letter entries table (no letter column) in an isolated per-test directory
+  let dir = "/tmp/pion-legacy-letter-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  lpl_must(station_sys::mkdir_p(dir), "mkdir_p temp dir")
+  let path = dir + "/stillfail.db"
   let base = match station_store::Store::open(path) {
     Ok(s) => s
     Err(e) => panic("create base db: " + e.message)
@@ -367,4 +367,5 @@ test "legacy-letter-recovery parity: headed_from and pre-letter DB migration via
   let _ = station_sys::unlink(path)
   let _ = station_sys::unlink(path + "-wal")
   let _ = station_sys::unlink(path + "-shm")
+  let _ = station_sys::rmdir(dir)
 }
