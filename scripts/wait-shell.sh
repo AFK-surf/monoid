@@ -289,7 +289,7 @@ while :; do
       # are still building: verify whether those dead targets actually landed before failing fast.
       rc=0
       missing_dead="$(run_bounded node scripts/native.ts missing "${dead_specs[@]}")" || rc=$?
-      [ "$rc" -eq 124 ] && break
+      [ "$rc" -eq 124 ] && { all_remaining_building=0; break; }
       if [ "$rc" -eq 0 ]; then
         if [ -n "$missing_dead" ]; then
           echo "::error::same-SHA builders failed/cancelled without publishing ${dead_specs[*]} (pipeline=${pipe_run:-none}:${pipe_status:-none}/${pipe_conclusion:-none}, main-natives-linux=${mn_run:-none}:${mn_status:-none}/${mn_conclusion:-none}); failing fast"
@@ -381,7 +381,7 @@ while :; do
         # to rightly skip natives (`completed skipped`).
         rc=0
         missing_bad="$(run_bounded node scripts/native.ts missing "${bad_specs[@]}")" || rc=$?
-        [ "$rc" -eq 124 ] && break
+        [ "$rc" -eq 124 ] && { all_remaining_building=0; break; }
         if [ "$rc" -ne 0 ] || [ -n "$missing_bad" ]; then
           still_bad="${missing_bad:-${bad_specs[*]}}"
           still_bad="$(printf '%s' "$still_bad" | tr '\n' ' ' | sed 's/ *$//')"
