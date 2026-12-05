@@ -166,9 +166,13 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
   }
-  let resolved_station = match store::resolve_chat_now(self.db, raw_station, session) {
+  let src_station = match self.canonical_write_station(raw_station) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let resolved_station = match store::resolve_chat_now(self.db, src_station, session) {
     sql::SqlResult::Ok(Some(loc)) => loc.station
-    _ => raw_station
+    _ => src_station
   }
   let station = match self.canonical_write_station(resolved_station) {
     Ok(s) => s

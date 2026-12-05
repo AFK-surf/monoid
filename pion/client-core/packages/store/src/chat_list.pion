@@ -169,6 +169,10 @@ pub fn sql_account_doc_put() -> String {
   "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)"
 }
 
+pub fn sql_account_doc_delete() -> String {
+  "DELETE FROM account_doc WHERE name = ?"
+}
+
 pub fn sql_workspace_put() -> String {
   "INSERT OR REPLACE INTO workspace (id, json, confirmed) VALUES (?, ?, ?)"
 }
@@ -789,6 +793,14 @@ pub fn put_account_doc(
     base_codec::json_str(json),
     opt_i64_param(confirmed),
   ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Delete an `account_doc` row by `name`.
+pub fn delete_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
+  match db.run(sql_account_doc_delete(), params=[base_codec::json_str(name)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }

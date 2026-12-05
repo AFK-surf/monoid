@@ -3,8 +3,6 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
-    "core-views.present.net.relay" => Some(LangEntries::{ zh: CatalogEntry::Plain("中继"), zh_tw: CatalogEntry::Plain("中繼"), en: CatalogEntry::Plain("Relay"), ja: CatalogEntry::Plain("リレー"), ko: CatalogEntry::Plain("릴레이") })
-    "core-views.present.net.relay_host" => Some(LangEntries::{ zh: CatalogEntry::Plain("中继 {host}"), zh_tw: CatalogEntry::Plain("中繼 {host}"), en: CatalogEntry::Plain("Relay {host}"), ja: CatalogEntry::Plain("リレー {host}"), ko: CatalogEntry::Plain("릴레이 {host}") })
     "core-views.present.net.relay_named" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name}中继"), zh_tw: CatalogEntry::Plain("{name}中繼"), en: CatalogEntry::Plain("{name} relay"), ja: CatalogEntry::Plain("{name} リレー"), ko: CatalogEntry::Plain("{name} 릴레이") })
     "core-views.present.net.tailnet" => Some(LangEntries::{ zh: CatalogEntry::Plain("Tailscale"), zh_tw: CatalogEntry::Plain("Tailscale"), en: CatalogEntry::Plain("Tailscale"), ja: CatalogEntry::Plain("Tailscale"), ko: CatalogEntry::Plain("Tailscale") })
     "core-views.present.net.total_session" => Some(LangEntries::{ zh: CatalogEntry::Plain("本次共 ↓ {down} · ↑ {up}"), zh_tw: CatalogEntry::Plain("本次共 ↓ {down} · ↑ {up}"), en: CatalogEntry::Plain("Session ↓ {down} · ↑ {up}"), ja: CatalogEntry::Plain("今回 ↓ {down} · ↑ {up}"), ko: CatalogEntry::Plain("이번 세션 ↓ {down} · ↑ {up}") })
@@ -1403,6 +1401,8 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.slackApi.invalidRefreshToken" => Some(LangEntries::{ zh: CatalogEntry::Plain("refresh token 已失效，请重新生成配置 token"), zh_tw: CatalogEntry::Plain("refresh token 已失效，請重新產生設定 token"), en: CatalogEntry::Plain("Refresh token invalid; generate a new config token"), ja: CatalogEntry::Plain("リフレッシュトークンが無効です。設定トークンを再生成してください"), ko: CatalogEntry::Plain("리프레시 토큰이 만료되었습니다. 새 설정 토큰을 생성하세요") })
     "station.slackApi.noConfigToken" => Some(LangEntries::{ zh: CatalogEntry::Plain("尚未添加 Slack App 配置 token"), zh_tw: CatalogEntry::Plain("尚未新增 Slack App 設定 token"), en: CatalogEntry::Plain("No Slack app config token added yet"), ja: CatalogEntry::Plain("Slack アプリの設定トークンがまだ追加されていません"), ko: CatalogEntry::Plain("아직 추가된 Slack 앱 설정 토큰이 없습니다") })
     "station.slackApi.noTokenForTeam" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 Slack 工作区没有配置 token"), zh_tw: CatalogEntry::Plain("此 Slack 工作區沒有設定 token"), en: CatalogEntry::Plain("No config token for this Slack workspace"), ja: CatalogEntry::Plain("この Slack ワークスペースには設定トークンがありません"), ko: CatalogEntry::Plain("이 Slack 워크스페이스용 설정 토큰이 없습니다") })
+    "station.slackApi.notConfigToken" => Some(LangEntries::{ zh: CatalogEntry::Plain("这不是 App 配置 token"), zh_tw: CatalogEntry::Plain("這不是 App 設定 token"), en: CatalogEntry::Plain("Not an app config token"), ja: CatalogEntry::Plain("アプリ設定トークンではありません"), ko: CatalogEntry::Plain("앱 설정 토큰이 아닙니다") })
+    "station.slackApi.tokenExpired" => Some(LangEntries::{ zh: CatalogEntry::Plain("配置 token 已过期，请重新填写"), zh_tw: CatalogEntry::Plain("設定 token 已過期，請重新填寫"), en: CatalogEntry::Plain("Config token expired; enter it again"), ja: CatalogEntry::Plain("設定トークンの有効期限が切れています。再入力してください"), ko: CatalogEntry::Plain("설정 토큰이 만료되었습니다. 다시 입력하세요") })
     _ => catalog_entries_3(key)
   }
 }

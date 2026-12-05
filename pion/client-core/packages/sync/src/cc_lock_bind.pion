@@ -111,10 +111,32 @@ fn ClientCore::bound_leave(self : ClientCore, sub : String) -> Unit {
   })
 }
 
+fn is_valid_ed25519_sign_key(s : String) -> Bool {
+  if !s.starts_with("ed25519:") || s.length() != 72 {
+    return false
+  }
+  for i in 8..<72 {
+    let c = s[i]
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
 /// Sign keys of `sub`'s app devices from other owned workspaces bound to `root` (`views/lock.ts` `signKeysElsewhere`),
-/// supplemented by sign keys recorded on `sub`'s personal lock chain (`PersonalLock.signKeys`).
-fn ClientCore::keep_person_sign_keys(self : ClientCore, skip_ws : String, sub : String, root : String, now : Double) -> Map[String, (String, String)] {
-  let out : Map[String, (String, String)] = Map::new()
+/// supplemented by sign keys recorded on `sub`'s personal lock chain (`PersonalLock.signKeys`) ONLY for devices
+/// that do not already hold a live signing key on the target workspace lock.
+fn ClientCore::keep_person_sign_keys(
+  self : ClientCore,
+  skip_ws : String,
+  sub : String,
+  root : String,
+  in_lock : form::OrderedMap[lock::Device],
+  now : Double,
+) -> Map[String, (String, String, Bool)] {
+  let out : Map[String, (String, String, Bool)] = Map::new()
   let wss = self.personal_owned_workspaces()
   for i in 0..<wss.length() {
     let w = wss[i]
@@ -127,10 +149,10 @@ fn ClientCore::keep_person_sign_keys(self : ClientCore, skip_ws : String, sub : 
           let dks = st.devices.keys()
           for j in 0..<dks.length() {
             match st.devices.get(dks[j]) {
-              Some(d) => if d.sub == sub && d.kind == "app" && lock_dev_live(d, now) {
+              Some(d) => if d.sub == sub && d.kind == "app" && d.own && lock_dev_live(d, now) {
                 match d.sign_key {
-                  Some(sk) => if sk.length() > 0 && out.get(d.id).is_none() {
-                    out.set(d.id, (d.label, sk))
+                  Some(sk) => if is_valid_ed25519_sign_key(sk) && out.get(d.id).is_none() {
+                    out.set(d.id, (d.label, sk, false))
                   }
                   None => ()
                 }
@@ -145,14 +167,56 @@ fn ClientCore::keep_person_sign_keys(self : ClientCore, skip_ws : String, sub : 
     }
   }
   let log = self.personal_pinned()
-  for i in 0..<log.length() {
-    let body = form::json_field(Some(log[i]), "body")
-    match (bind_form_str(form::json_field(body, "id")), bind_form_str(form::json_field(body, "sign_key"))) {
-      (Some(did), Some(sk)) => if did.length() > 0 && sk.length() > 0 && out.get(did).is_none() {
-        let lbl = bind_form_str(form::json_field(body, "label")).unwrap_or("")
-        out.set(did, (lbl, sk))
+  if log.length() > 0 {
+    match lock::fold_person(log, sub, native_person_crypto()) {
+      Ok(pf) => if pf.sub == sub {
+        // 1:1 `personal-lock.ts` `#lastSaid`: iterate in order so the LAST entry naming each live key wins
+        // (including `genesis.body.device` and `device` entries).
+        let last_said : Map[String, (lock::PersonDevice, form::Json)] = Map::new()
+        for i in 0..<log.length() {
+          let e = log[i]
+          let kind = bind_form_str(form::json_field(Some(e), "kind")).unwrap_or("")
+          let body = form::json_field(Some(e), "body")
+          let said_opt : Option[form::Json] = if kind == "genesis" {
+            form::json_field(body, "device")
+          } else if kind == "device" {
+            body
+          } else {
+            None
+          }
+          match said_opt {
+            Some(said) => match bind_form_str(form::json_field(Some(said), "key")) {
+              Some(pk) => match pf.devices.get(pk) {
+                Some(pd) => last_said.set(pd.key, (pd, said))
+                None => ()
+              }
+              None => ()
+            }
+            None => ()
+          }
+        }
+        let lks = last_said.keys()
+        for i in 0..<lks.length() {
+          match last_said.get(lks[i]) {
+            Some((pd, said)) => {
+              let has_existing_signer = match in_lock.get(pd.id) {
+                Some(d) => lock_dev_live(d, now) && d.sign_key.is_some()
+                None => false
+              }
+              if !has_existing_signer && out.get(pd.id).is_none() {
+                match bind_form_str(form::json_field(Some(said), "sign_key")) {
+                  Some(sk) => if is_valid_ed25519_sign_key(sk) && pd.id.length() > 0 {
+                    out.set(pd.id, (pd.label, sk, true))
+                  }
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
+        }
       }
-      _ => ()
+      Err(_) => ()
     }
   }
   out
@@ -429,7 +493,7 @@ fn ClientCore::keep_to_person(self : ClientCore, ws : String) -> Unit {
     }
   }
   if !has_work {
-    let pre_sks = self.keep_person_sign_keys(ws, sub, root, now)
+    let pre_sks = self.keep_person_sign_keys(ws, sub, root, f.devices, now)
     let pks = pre_sks.keys()
     for i in 0..<pks.length() {
       let did = pks[i]
@@ -437,12 +501,17 @@ fn ClientCore::keep_to_person(self : ClientCore, ws : String) -> Unit {
         continue
       }
       match pre_sks.get(did) {
-        Some((_, sk)) => {
+        Some((_, sk, from_personal)) => {
           let existing_sk = match f.devices.get(did) {
             Some(d) => if lock_dev_live(d, now) { d.sign_key } else { None }
             None => None
           }
-          if existing_sk != Some(sk) {
+          if from_personal {
+            if existing_sk.is_none() {
+              has_work = true
+              break
+            }
+          } else if existing_sk != Some(sk) {
             has_work = true
             break
           }
@@ -545,8 +614,8 @@ fn ClientCore::keep_to_person_after_refresh(
       None => ()
     }
   }
-  let sign_keys = self.keep_person_sign_keys(ws, sub, root, now)
-  let to_put : Array[(String, String, String)] = []
+  let sign_keys = self.keep_person_sign_keys(ws, sub, root, f.devices, now)
+  let to_put : Array[(String, String, String, Bool)] = []
   let sks = sign_keys.keys()
   for i in 0..<sks.length() {
     let did = sks[i]
@@ -554,13 +623,17 @@ fn ClientCore::keep_to_person_after_refresh(
       continue
     }
     match sign_keys.get(did) {
-      Some((lbl, sk)) => {
+      Some((lbl, sk, from_personal)) => {
         let existing_sk = match f.devices.get(did) {
           Some(d) => if lock_dev_live(d, now) { d.sign_key } else { None }
           None => None
         }
-        if existing_sk != Some(sk) {
-          to_put.push((did, lbl, sk))
+        if from_personal {
+          if existing_sk.is_none() {
+            to_put.push((did, lbl, sk, true))
+          }
+        } else if existing_sk != Some(sk) {
+          to_put.push((did, lbl, sk, false))
         }
       }
       None => ()
@@ -582,7 +655,7 @@ fn ClientCore::keep_to_person_remove_k(
   key : String,
   epoch : Int64,
   gone : Array[String],
-  to_put : Array[(String, String, String)],
+  to_put : Array[(String, String, String, Bool)],
   idx : Int,
   did_any : Bool,
 ) -> Unit {
@@ -636,7 +709,7 @@ fn ClientCore::keep_to_person_put_k(
   root : String,
   key : String,
   epoch : Int64,
-  to_put : Array[(String, String, String)],
+  to_put : Array[(String, String, String, Bool)],
   idx : Int,
   did_any : Bool,
 ) -> Unit {
@@ -649,7 +722,7 @@ fn ClientCore::keep_to_person_put_k(
     }
     return
   }
-  let (did, lbl, sk) = to_put[idx]
+  let (did, lbl, sk, from_personal) = to_put[idx]
   self.lock_append_k(fence, "device", fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
     if self.account_epoch != epoch || self.is_bound_busy(sub) || self.personal_root() != Some(root) || self.personal_standing() != "member" {
       return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
@@ -663,8 +736,13 @@ fn ClientCore::keep_to_person_put_k(
     }
     let live_now = self.pair_now_secs()
     match st.devices.get(did) {
-      Some(d) => if lock_dev_live(d, live_now) && d.sign_key == Some(sk) {
-        return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+      Some(d) => if lock_dev_live(d, live_now) {
+        if from_personal && d.sign_key.is_some() {
+          return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+        }
+        if d.sign_key == Some(sk) {
+          return Err(protocol::CoreError::{ code: "keep_skip", message: "" })
+        }
       }
       None => ()
     }

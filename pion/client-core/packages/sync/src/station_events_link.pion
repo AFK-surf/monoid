@@ -203,10 +203,10 @@ pub fn StreamLink::too_old(self : StreamLink) -> Option[String] {
   match self.why {
     LinkWhy::Failed(e) => {
       let text = effect_error_text(e)
-      if text == "events stream status 426" || text.starts_with("events stream status 426") {
-        Some("app")
-      } else if text.contains("station_too_old") {
+      if text.contains("station_too_old") {
         Some("station")
+      } else if text == "events stream status 426" || text.starts_with("events stream status 426") {
+        Some("app")
       } else {
         None
       }

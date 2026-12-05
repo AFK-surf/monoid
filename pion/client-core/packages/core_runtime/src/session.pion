@@ -78,6 +78,8 @@ struct RuntimeSession {
   ws_confirm_401_rotated_count : Map[String, Int]
   ws_confirm_401_inflight_gen : Map[String, Int64]
   ws_confirm_401_transient_count : Map[String, Int]
+  ws_confirm_retry_attempt : Map[String, Int]
+  ws_confirm_retry_pending : Map[String, Bool]
   rejected_tuples_in_memory : Map[String, (String, String)]
   mut cloud : Option[sync::CloudSync]
   mut origin : String
@@ -383,6 +385,8 @@ fn new_runtime_session(
     ws_confirm_401_rotated_count: Map::new(),
     ws_confirm_401_inflight_gen: Map::new(),
     ws_confirm_401_transient_count: Map::new(),
+    ws_confirm_retry_attempt: Map::new(),
+    ws_confirm_retry_pending: Map::new(),
     rejected_tuples_in_memory: Map::new(),
     cloud: cloud_opt,
     origin: origin,

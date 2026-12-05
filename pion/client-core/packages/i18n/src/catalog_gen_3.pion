@@ -3,8 +3,6 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
-    "station.slackApi.notConfigToken" => Some(LangEntries::{ zh: CatalogEntry::Plain("这不是 App 配置 token"), zh_tw: CatalogEntry::Plain("這不是 App 設定 token"), en: CatalogEntry::Plain("Not an app config token"), ja: CatalogEntry::Plain("アプリ設定トークンではありません"), ko: CatalogEntry::Plain("앱 설정 토큰이 아닙니다") })
-    "station.slackApi.tokenExpired" => Some(LangEntries::{ zh: CatalogEntry::Plain("配置 token 已过期，请重新填写"), zh_tw: CatalogEntry::Plain("設定 token 已過期，請重新填寫"), en: CatalogEntry::Plain("Config token expired; enter it again"), ja: CatalogEntry::Plain("設定トークンの有効期限が切れています。再入力してください"), ko: CatalogEntry::Plain("설정 토큰이 만료되었습니다. 다시 입력하세요") })
     "station.slackApi.withDetails" => Some(LangEntries::{ zh: CatalogEntry::Plain("{error}：{details}"), zh_tw: CatalogEntry::Plain("{error}：{details}"), en: CatalogEntry::Plain("{error}: {details}"), ja: CatalogEntry::Plain("{error}: {details}"), ko: CatalogEntry::Plain("{error}: {details}") })
     "station.slackApp.already" => Some(LangEntries::{ zh: CatalogEntry::Plain("此连接已有 Slack app"), zh_tw: CatalogEntry::Plain("此連線已有 Slack app"), en: CatalogEntry::Plain("This connection already has a Slack app"), ja: CatalogEntry::Plain("この接続にはすでに Slack アプリがあります"), ko: CatalogEntry::Plain("이 연결에는 이미 Slack 앱이 있습니다") })
     "station.slackApp.badColor" => Some(LangEntries::{ zh: CatalogEntry::Plain("背景色格式应为 #RRGGBB"), zh_tw: CatalogEntry::Plain("背景色格式應為 #RRGGBB"), en: CatalogEntry::Plain("Background color must be #RRGGBB"), ja: CatalogEntry::Plain("背景色は #RRGGBB 形式で指定してください"), ko: CatalogEntry::Plain("배경색 형식은 #RRGGBB여야 합니다") })

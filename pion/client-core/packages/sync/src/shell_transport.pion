@@ -163,10 +163,12 @@ pub fn shell_http_transport(
             }
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Succeeded(head) => {
-              let status = if station_too_old(head.headers, path) { 426 } else { head.status }
+              let too_old = station_too_old(head.headers, path)
+              let status = if too_old { 426 } else { head.status }
               if status < 200 || status >= 300 {
                 sh.stream_close(head.id)
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
+                let msg = if too_old { "events stream status 426: station_too_old" } else { "events stream status " + status.to_string() }
+                k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
                 return
               }
               pump_stream_reads_k(sh, head.id, on_chunk, k)
@@ -212,10 +214,12 @@ pub fn shell_http_event_stream(
             }
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Succeeded(head) => {
-              let status = if station_too_old(head.headers, path) { 426 } else { head.status }
+              let too_old = station_too_old(head.headers, path)
+              let status = if too_old { 426 } else { head.status }
               if status < 200 || status >= 300 {
                 sh.stream_close(head.id)
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
+                let msg = if too_old { "events stream status 426: station_too_old" } else { "events stream status " + status.to_string() }
+                k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
                 return
               }
               on_headers(head.headers)

@@ -1,0 +1,292 @@
+// Permanent regression tests for PR #10340 R3 security review fixes:
+// - P1-2 (Astra P1-1 / Sol P1-2): verified moved-lock revocation absorbed via refusal (`from_refusal=true`)
+//   immediately advances `authGen` / `cred_epoch` and invalidates existing `VaultCapability` (without waking
+//   paused stations), and a subsequent regular read does not double-bump or miss invalidation.
+// - P1-3 (Astra P1-3 / Sol P1-3): `CloudSync::invalidate_workspace_credential` evicts SQLite `cred:<ws>`
+//   so the first normal `fetch_member_credential_k(..., fresh=false)` fetches from Cloud instead of reusing disk cache.
+// - P1-4 (Astra P1-2 / Sol P1-4): `keep_person_sign_keys` requires `d.own` on other workspaces, takes LAST-said
+//   entry on personal chain (including `genesis.body.device`), and NEVER overwrites an existing live signer on
+//   the target workspace lock.
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+import "shell"
+import "sql"
+import "store"
+
+fn r3_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("r3 test failed: " + msg)
+  }
+}
+
+fn r3_form_json(j : form::Json) -> base_codec::Json {
+  let s = match form::canonical(j) {
+    Ok(v) => v
+    Err(e) => panic("r3_form_json canonical: " + e)
+  }
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => panic("r3_form_json: " + e)
+  }
+}
+
+test "r3 P1-2: refusal-absorbed moved revocation advances authGen/cred_epoch and invalidates vault cap once" {
+  let rt = effect::Runtime::new()
+  let db = r2_open_db(rt)
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let st = MvStation::new(rt)
+  let core = mv_core(rt, db, k, st, mv_st(), fx.chain)
+
+  // Bob's device (k.b_sign) is trusted in the moved workspace, then revoked by Alice's root log.
+  let bob_base = lw_pub_hex(lw_seed(83))
+  let bob_sign_key = ed25519_key_id(k.b_sign)
+  let bob_pg = lw_entry(k.b_sign, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-bob")),
+    ("device", form::Json::Obj([
+      ("id", lw_s(bob_base)),
+      ("key", lw_s(bob_sign_key)),
+      ("label", lw_s("Bob Mac")),
+    ])),
+  ]))
+  let bob_root = lw_hash(bob_pg)
+
+  // Alice's root log adds Bob bound to `bob_root` at seq 2.
+  let c = native_lock_crypto()
+  let add_bob_body = form::Json::Obj([
+    ("ws", lw_s(LW_WS)),
+    ("kind", lw_s("member")),
+    ("sub", lw_s("u-bob")),
+    ("email", lw_s("bob@example.com")),
+    ("role", lw_s("member")),
+    ("lock", lw_s(bob_root)),
+    ("prev", form::Json::Null),
+    ("salt", lw_s("62626262626262626262626262626262")),
+  ])
+  let we_add_bob = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(fx.root_log[1])), 3.0, "ws", form::Json::Obj([
+    ("t", lw_s(lock::ws_tag(LW_WS, fx.root, c))),
+    ("h", lw_s(mv_body_hash(add_bob_body))),
+  ]))
+
+  // Switch core identity to Bob (`u-bob`, `bob_base`) holding Bob's personal log and initial moved state.
+  let _ = core.set_db_account_sub("u-bob")
+  core.set_viewer("bob@example.com", sub="u-bob", role="member")
+  core.membership.set_role(LW_WS, "member")
+  let _ = core.set_device_identity(bob_base, Some(bob_sign_key))
+  r3_must(core.load_person_lock_json(lw_codec([bob_pg]), "u-bob"), "pin bob personal log")
+  let _ = core.keep_moved_logs(LW_WS, [
+    mv_log_json(fx.root, [fx.root_log[0], fx.root_log[1], we_add_bob]),
+  ])
+  let _ = core.keep_moved_bodies(LW_WS, [r3_form_json(fx.open), r3_form_json(add_bob_body)])
+  core.refresh_moved_effective(LW_WS)
+
+  let mut wakes = 0
+  core.set_on_workspace_lock_changed(fn(_ws : String) -> Unit { wakes += 1 })
+
+  // Capture authGen, cred_epoch, and a live VaultCapability BEFORE revocation.
+  let ag_before = core.auth.workspace_auth_gen(LW_WS)
+  let ep_before = core.membership.cred_epoch_of(LW_WS)
+  let vcap_before = core.auth.capture_vault(LW_WS, "v-bob")
+  r3_must(vcap_before.is_valid(core.auth), "vault cap valid before revocation")
+
+  // Alice revokes Bob (`member.remove`) at seq 3 of Alice's root log.
+  let rm_bob_body = form::Json::Obj([
+    ("ws", lw_s(LW_WS)),
+    ("kind", lw_s("member.remove")),
+    ("sub", lw_s("u-bob")),
+    ("cancels", form::Json::Arr([lw_s(mv_body_hash(add_bob_body))])),
+    ("prev", lw_s(mv_body_hash(add_bob_body))),
+    ("salt", lw_s("63636363636363636363636363636363")),
+  ])
+  let we_rm_bob = lw_entry(k.a1_sign, "person:u-alice", 3, Some(lw_hash(we_add_bob)), 4.0, "ws", form::Json::Obj([
+    ("t", lw_s(lock::ws_tag(LW_WS, fx.root, c))),
+    ("h", lw_s(mv_body_hash(rm_bob_body))),
+  ]))
+
+  // 1. Revocation arrives FIRST via a station admission refusal (`out: { logs, bodies }`).
+  let refusal_raw = base_codec::json_obj([
+    ("code", base_codec::json_str("lock_unconfirmed")),
+    ("out", base_codec::json_obj([
+      ("logs", base_codec::json_arr([
+        mv_log_json(fx.root, [fx.root_log[0], fx.root_log[1], we_add_bob, we_rm_bob]),
+      ])),
+      ("bodies", base_codec::json_arr([r3_form_json(rm_bob_body)])),
+    ])),
+  ])
+  let adm = parse_mesh_admission(refusal_raw)
+  let advanced = core.absorb_mesh_admission_lock(LW_WS, adm)
+  r3_must(advanced, "refusal with verified revocation must advance moved state")
+
+  // Immediately after refusal absorption: authGen & cred_epoch MUST advance, VaultCapability MUST be invalid,
+  // and wake_paused_stations_on_lock_change MUST NOT fire (preserving refusal state on station topic).
+  let ag_after_refusal = core.auth.workspace_auth_gen(LW_WS)
+  let ep_after_refusal = core.membership.cred_epoch_of(LW_WS)
+  r3_must(ag_after_refusal > ag_before, "authGen must advance immediately on refusal revocation")
+  r3_must(ep_after_refusal > ep_before, "cred_epoch must advance immediately on refusal revocation")
+  r3_must(!vcap_before.is_valid(core.auth), "existing VaultCapability must be invalidated immediately on refusal revocation")
+  r3_must(wakes == 0, "refusal revocation must not trigger wake_paused_stations_on_lock_change")
+
+  // 2. Same verified revocation then arrives via a regular read (`from_refusal=false`):
+  // digest already matches so authGen & cred_epoch must NOT double-bump.
+  core.refresh_moved_effective(LW_WS)
+  r3_must(core.auth.workspace_auth_gen(LW_WS) == ag_after_refusal, "subsequent regular read must not double-bump authGen")
+  r3_must(core.membership.cred_epoch_of(LW_WS) == ep_after_refusal, "subsequent regular read must not double-bump cred_epoch")
+}
+
+test "r3 P1-3: invalidate_workspace_credential evicts SQLite persisted cred so next normal fetch hits cloud" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "acct-r3-p13") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db failed: " + e.to_string())
+  }
+  let pending : Array[(Int64, String, base_codec::Json)] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _b : Option[Bytes]) -> Unit {
+      pending.push((id, op, args))
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_arr([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let ws_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let cs = CloudSync::new(sh, db, "https://cloud.example", token="tok-1", bound_sub="u-alice", bound_session="sess-1")
+
+  // 1. Initial fetch populates memory cache AND SQLite `account_doc("cred:<ws>")`.
+  let mut got1 = ""
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cs.fetch_member_credential_k(ws_id, "dev-1", 1000L, fn(ex : effect::Exit[MemberCredential]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(c) => got1 = c.credential
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  r3_must(pending.length() == 1, "first fetch must hit cloud")
+  sh.answer(
+    pending[0].0,
+    base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
+    bytes=Some("{\"credential\":\"cred-v1\",\"issued_at\":1000,\"expires_at\":5000,\"relay_url\":\"https://r1.example\"}".to_bytes()),
+  )
+  let _ = rt.run_ready()
+  r3_must(got1 == "cred-v1", "got cred-v1")
+  r3_must(sim_db.account_docs.get("cred:" + ws_id).is_some(), "persisted cred:<ws> in SQLite")
+
+  // 2. Cold-start (new CloudSync over same DB, no invalidation) reuses SQLite cache without hitting cloud.
+  let cs_cold = CloudSync::new(sh, db, "https://cloud.example", token="tok-1", bound_sub="u-alice", bound_session="sess-1")
+  let mut got_cold = ""
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cs_cold.fetch_member_credential_k(ws_id, "dev-1", 1100L, fn(ex : effect::Exit[MemberCredential]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(c) => got_cold = c.credential
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  r3_must(got_cold == "cred-v1" && pending.length() == 1, "cold-start without invalidation reuses SQLite cred")
+
+  // 3. Explicit `invalidate_workspace_credential(ws_id)` clears BOTH memory AND SQLite persisted cred.
+  cs.invalidate_workspace_credential(ws_id)
+  r3_must(sim_db.account_docs.get("cred:" + ws_id).is_none(), "invalidate must delete SQLite cred:<ws>")
+
+  // 4. First normal fetch (`fresh=false`) on same device & session MUST hit Cloud again!
+  let mut got2 = ""
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cs.fetch_member_credential_k(ws_id, "dev-1", 1200L, fn(ex : effect::Exit[MemberCredential]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(c) => got2 = c.credential
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    }, fresh=false)
+  })
+  let _ = rt.run_ready()
+  r3_must(pending.length() == 2, "normal fetch after explicit invalidation must hit cloud")
+  sh.answer(
+    pending[1].0,
+    base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
+    bytes=Some("{\"credential\":\"cred-v2\",\"issued_at\":1200,\"expires_at\":6000,\"relay_url\":\"https://r1.example\"}".to_bytes()),
+  )
+  let _ = rt.run_ready()
+  r3_must(got2 == "cred-v2", "got fresh cred-v2 from cloud")
+  r3_must(sim_db.account_docs.get("cred:" + ws_id).is_some(), "fresh cred-v2 persisted back to SQLite")
+}
+
+test "r3 P1-4: keep_person_sign_keys enforces last-said on personal chain and never overwrites existing workspace signer" {
+  let rt = effect::Runtime::new()
+  let db = r2_open_db(rt)
+  let k = lw_keys()
+  let st = MvStation::new(rt)
+  let dev_id = lw_pub_hex(k.a1_base)
+  let key_a = ed25519_key_id(k.a1_sign)
+  let key_b = ed25519_key_id(k.a2_sign)
+  let core = mv_core(rt, db, k, st, mv_st(), [])
+
+  // Personal chain: genesis embeds `sign_key: key_a`, then seq 1 restates same personal key with `sign_key: key_b`.
+  let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([
+      ("id", lw_s(dev_id)),
+      ("key", lw_s(key_a)),
+      ("label", lw_s("Alice Mac")),
+      ("sign_key", lw_s(key_a)),
+    ])),
+  ]))
+  let root = lw_hash(pg)
+  let p1 = lw_entry(k.a1_sign, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(dev_id)),
+    ("key", lw_s(key_a)),
+    ("label", lw_s("Alice Mac")),
+    ("sign_key", lw_s(key_b)),
+  ]))
+  r3_must(core.load_person_lock_json(lw_codec([pg, p1]), "u-alice"), "pin alice personal log")
+
+  // Case 1: target workspace ALREADY has a live signer `key_b` for `dev_id` (and no other workspace provides one):
+  // `keep_person_sign_keys` MUST NOT propose overwriting `key_b` (returns nothing for `dev_id`).
+  let in_lock_with_b : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+  in_lock_with_b.set(dev_id, lock::Device::{
+    id: dev_id,
+    sub: "u-alice",
+    kind: "app",
+    label: "Alice Mac",
+    sign_key: Some(key_b),
+    exp: None,
+    own: true,
+    endpoints: None,
+    by: None,
+  })
+  let keys_existing = core.keep_person_sign_keys(LW_WS, "u-alice", root, in_lock_with_b, 100.0)
+  r3_must(keys_existing.get(dev_id).is_none(), "must not overwrite existing live signer on target workspace")
+
+  // Case 2: target workspace has `dev_id` WITHOUT a `sign_key`:
+  // `keep_person_sign_keys` MUST pick LAST-said `key_b` (not earlier genesis `key_a`).
+  let in_lock_no_signer : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+  in_lock_no_signer.set(dev_id, lock::Device::{
+    id: dev_id,
+    sub: "u-alice",
+    kind: "app",
+    label: "Alice Mac",
+    sign_key: None,
+    exp: None,
+    own: false,
+    endpoints: None,
+    by: None,
+  })
+  let keys_missing = core.keep_person_sign_keys(LW_WS, "u-alice", root, in_lock_no_signer, 100.0)
+  match keys_missing.get(dev_id) {
+    Some((_, sk, from_personal)) => {
+      r3_must(sk == key_b, "must pick last-said sign_key B, got: " + sk)
+      r3_must(from_personal, "must be marked from_personal=true")
+    }
+    None => panic("expected last-said sign_key B for device without existing signer")
+  }
+}

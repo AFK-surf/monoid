@@ -322,10 +322,17 @@ fn ClientCore::station_stream_opened(
       self.personal_read_soon(Some(st), join=!had_person)
     }
   }
+  let open_seq = self.vault.opening_seq
+  self.vault.opening_seq += 1L
   let read_personal = fn() -> Unit {
+    if self.vault.opening_read.get(st) != Some(open_seq) {
+      return
+    }
     self.vault.opening_read.remove(st)
-    let had_person = self.vault.opening_person.get(st) == Some(true)
-    self.vault.opening_person.remove(st)
+    let had_person = self.vault.opening_person.get(st) == Some(open_seq)
+    if had_person {
+      self.vault.opening_person.remove(st)
+    }
     if !resumed && was_reached && self.personal_pinned().length() > 0 {
       // Match `core-ts` `stations.also` Priority.background tail ordering behind initial station sync
       // (chats/overview/lock/vault/passwords/settings/ways/git-identity) so a station removed right after
@@ -338,9 +345,10 @@ fn ClientCore::station_stream_opened(
   if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
     self.vault_backfill_asks(st, [])
     self.vault_backfill_joins(st, None)
+    self.vault.opening_read.set(st, open_seq)
     read_personal()
   } else {
-    self.vault.opening_read.set(st, true)
+    self.vault.opening_read.set(st, open_seq)
     self.vault_read_station_k(st, false, read_personal)
   }
   self.passwords_station_opened(st, resumed=resumed)
@@ -435,10 +443,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
       None => false
     }
     if !(again && self.personal_read_since(st)) {
-      if self.vault.opening_read.get(st) == Some(true) {
-        self.vault.opening_person.set(st, true)
-      } else {
-        self.personal_read_soon(Some(st), join=false)
+      match self.vault.opening_read.get(st) {
+        Some(seq) => self.vault.opening_person.set(st, seq)
+        None => self.personal_read_soon(Some(st), join=false)
       }
     }
   } else if name == "live" {

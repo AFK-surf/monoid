@@ -687,6 +687,9 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
       None => ()
     }
+  } else if stmt == sql_account_doc_delete() {
+    self.account_doc.remove(param_str(p, 0))
+    changed = 1
   } else {
     return shell::AskResult::Err(shell::ShellError::{ message: "the fake database does not know: " + stmt })
   }

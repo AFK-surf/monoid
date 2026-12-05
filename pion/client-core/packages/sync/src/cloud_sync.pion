@@ -122,6 +122,7 @@ pub struct CloudHttpError {
   pub status : Int
   pub code : String
   pub message : String
+  pub retry_after_ms : Option[Int]
 }
 
 /// Real `AccountEvent` variants strictly matching `cloud/src/types.ts:49-63`
@@ -148,6 +149,7 @@ pub struct CloudSync {
   mut bound_session : String
   mut session_gen : Int64
   cred_cache : Map[String, (MemberCredential, Int64)]
+  cred_disk_invalidated : Map[String, Bool]
   mut ws_fiber : Option[effect::Fiber[Unit]]
   mut cred_epoch_getter : Option[(String) -> Int64]
   mut seq_provider : Option[() -> Int64]
@@ -179,6 +181,7 @@ pub fn CloudSync::new(
     bound_session: bound_session,
     session_gen: 1L,
     cred_cache: Map::new(),
+    cred_disk_invalidated: Map::new(),
     ws_fiber: None,
     cred_epoch_getter: None,
     seq_provider: None,
@@ -359,11 +362,14 @@ pub fn CloudSync::invalidate_workspace_credential(self : CloudSync, ws_id : Stri
       self.cred_cache.remove(ks[i])
     }
   }
+  self.cred_disk_invalidated.set(ws_id, true)
+  let _ = store::delete_account_doc(self.db, cred_doc_name(ws_id))
 }
 
 /// Evict all cached member credentials (e.g. on session invalidation / sign-out).
 pub fn CloudSync::clear_all_credentials(self : CloudSync) -> Unit {
   self.cred_cache.clear()
+  self.cred_disk_invalidated.clear()
 }
 
 /// Clear the in-memory bearer token on logout / session invalidation.
@@ -377,6 +383,7 @@ pub fn CloudSync::clear_token(self : CloudSync) -> Unit {
 pub fn CloudSync::switch_db(self : CloudSync, new_db : sql::Sql) -> Unit {
   self.stop()
   self.cred_cache.clear()
+  self.cred_disk_invalidated.clear()
   self.db = new_db
 }
 
@@ -455,6 +462,9 @@ fn encode_kept_member_credential_text(device : String, session : String, c : Mem
 }
 
 fn CloudSync::load_persisted_cred(self : CloudSync, ws_id : String, device : String, session : String) -> Option[MemberCredential] {
+  if self.cred_disk_invalidated.get(ws_id) == Some(true) {
+    return None
+  }
   match store::get_account_doc(self.db, cred_doc_name(ws_id)) {
     sql::SqlResult::Ok(Some(raw)) => parse_kept_member_credential_text(raw, device, session)
     _ => None
@@ -463,7 +473,10 @@ fn CloudSync::load_persisted_cred(self : CloudSync, ws_id : String, device : Str
 
 fn CloudSync::save_persisted_cred(self : CloudSync, ws_id : String, device : String, session : String, c : MemberCredential) -> Unit {
   let raw = encode_kept_member_credential_text(device, session, c)
-  let _ = store::put_account_doc(self.db, cred_doc_name(ws_id), raw)
+  match store::put_account_doc(self.db, cred_doc_name(ws_id), raw) {
+    sql::SqlResult::Ok(_) => self.cred_disk_invalidated.remove(ws_id)
+    sql::SqlResult::Err(_) => ()
+  }
 }
 
 /// Get a cached member credential or fetch & cache a fresh one when missing, a day old or near expiry
@@ -743,7 +756,7 @@ pub fn CloudSync::start_events_ws(
         return
       }
       match self.on_unauthorized_err {
-        Some(cb) => cb(CloudHttpError::{ status: 401, code: "unauthorized", message: "events ws unauthorized" })
+        Some(cb) => cb(CloudHttpError::{ status: 401, code: "unauthorized", message: "events ws unauthorized", retry_after_ms: None })
         None => ()
       }
     }),

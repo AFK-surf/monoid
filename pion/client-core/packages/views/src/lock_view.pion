@@ -1005,6 +1005,7 @@ pub fn project_safe_mode(
   station_waiting : Bool = false,
   station_left : Bool = false,
   station_needs_app : Bool = false,
+  now_secs : Double = 0.0,
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1275,6 +1276,11 @@ pub fn project_safe_mode(
           if d.sub != m.sub {
             continue
           }
+          let mine = d.id == inp.device_id
+          let renew_soon = match d.exp {
+            Some(ex) => now_secs > 0.0 && ex - now_secs < 432000.0
+            None => false
+          }
           let dev_fields : Array[(String, base_codec::Json)] = [
             ("id", base_codec::json_str(d.id)),
             ("sub", base_codec::json_str(d.sub)),
@@ -1282,10 +1288,10 @@ pub fn project_safe_mode(
             ("label", base_codec::json_str(d.label)),
             ("signs", base_codec::json_bool(d.sign_key.is_some())),
             ("older", base_codec::json_bool(false)),
-            ("mine", base_codec::json_bool(d.id == inp.device_id)),
-            ("renewSoon", base_codec::json_bool(false)),
+            ("mine", base_codec::json_bool(mine)),
+            ("renewSoon", base_codec::json_bool(renew_soon)),
             ("recent", base_codec::json_bool(false)),
-            ("removable", base_codec::json_bool(false)),
+            ("removable", base_codec::json_bool(signs && !mine && d.sub == inp.viewer_sub)),
             ("nameText", base_codec::json_str(d.label)),
             ("fullText", base_codec::json_str(d.label)),
             ("metaText", base_codec::json_str("")),

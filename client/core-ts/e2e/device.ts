@@ -659,6 +659,11 @@ export class Device {
     await this.call("client.device", this.#about());
     if (process.env.STILLFAIL_CORE === "pion") {
       await this.call("dev.signIn", { user: this.user });
+      try {
+        const raw = JSON.parse(readFileSync(join(dir, this.name, "core", "accounts"), "utf8"));
+        const first = Array.isArray(raw) ? raw[0] : null;
+        if (typeof first?.access === "string") this.tokenTail = first.access.slice(-6);
+      } catch {}
     } else {
       // (the dev cloud's sign-in: one over the account's requests a minute is a finding, not tried again)
       const r = await fetch(`${origin}/__dev/account?user=${this.user}`);
