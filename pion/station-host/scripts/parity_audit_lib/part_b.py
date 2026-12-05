@@ -11,12 +11,24 @@ import of Node's `read`/`store` is never evidence."""
 
 from __future__ import annotations
 
+import ast
 import collections
+import json
+import posixpath
 import re
 from pathlib import Path
 from typing import Any
 
-from .common import blank_comments, read_text, walk_files
+from .common import _regex_context, _regex_end, blank_comments, blank_pion_multiline_strings, match_close, read_text, rel, walk_files
+
+LEDGER_STATUSES = ("ported_new", "covered_existing", "partial", "deferred_gap", "deferred_parity4", "node_only")
+BURNDOWN_BUCKETS = (*LEDGER_STATUSES, "unmapped")
+MAX_LEDGER_LINES = 800
+TEST_SOURCE_EXTS = frozenset({".pion", ".ts", ".mjs", ".js", ".py"})
+LEDGER_DIRS = (
+    "pion/station-host/scripts/parity_audit_lib",
+    "pion/station-host/tests",
+)
 
 _NOT_LAUNCH = re.compile(r"^(?:assert\w*|ok|equal|notEqual|strictEqual|deepEqual|notStrictEqual|existsSync|statSync|String|skip|log|warn|error|basename|dirname|join|resolve|t\.skip|JSON\.stringify)$")
 
@@ -135,19 +147,310 @@ def classify(name: str, txt: str, resolvers: dict[str, str], e2e: dict[str, str]
     return {"path": f"station/test/{name}", "imports": imports, "test_type": test_type, "pion_status": status, "sub_status": sub, "criterion": crit}
 
 
+def discover_ledger_files(repo: Path) -> list[Path]:
+    out: list[Path] = []
+    for d in LEDGER_DIRS:
+        base = repo / d
+        if base.is_dir():
+            out.extend(sorted(base.rglob("test_coverage_*.json"), key=lambda p: p.as_posix()))
+    return out
+
+
+def _extract_ledger_entries(data: Any, fname: str, errors: list[str]) -> list[dict[str, Any]]:
+    raw: Any = None
+    if isinstance(data, list):
+        raw = data
+    elif isinstance(data, dict):
+        raw = data.get("entries")
+        if raw is None:
+            raw = data.get("files")
+    if not isinstance(raw, list):
+        errors.append(f"{fname}: expected top-level list or dict with 'entries'/'files' list")
+        return []
+    out: list[dict[str, Any]] = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            errors.append(f"{fname}[{i}]: expected entry object, got {type(item).__name__}")
+            continue
+        out.append(item)
+    return out
+
+
+def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
+    """Lexically extract declared test names (`test "..."` in Pion, `test("...")`/`it("...")`/`describe("...")` in TS),
+    skipping comments and string literals so a docstring like `'test("imaginary", () => {})'` never matches."""
+    clean = blank_comments(text, ts=is_ts)
+    if not is_ts:
+        clean = blank_pion_multiline_strings(clean)
+    names: set[str] = set()
+    i, n = 0, len(clean)
+    quotes = "\"'`" if is_ts else "\""
+    while i < n:
+        ch = clean[i]
+        if ch in quotes:
+            q = ch
+            i += 1
+            while i < n and clean[i] != q:
+                if clean[i] == "\\":
+                    i += 2
+                    continue
+                i += 1
+            i += 1
+            continue
+        if is_ts and ch == "/" and _regex_context(clean, i):
+            j = _regex_end(clean, i)
+            if j > 0:
+                i = j
+                continue
+        if ch.isalpha() or ch == "_":
+            start = i
+            while i < n and (clean[i].isalnum() or clean[i] == "_"):
+                i += 1
+            ident = clean[start:i]
+            # Must not be a member access like `foo.test(...)`
+            prev_ch = clean[start - 1] if start > 0 else ""
+            if prev_ch == ".":
+                continue
+            if not is_ts and ident == "test":
+                j = i
+                while j < n and clean[j] in " \t":
+                    j += 1
+                if j < n and clean[j] == '"':
+                    k = j + 1
+                    buf: list[str] = []
+                    while k < n and clean[k] != '"':
+                        if clean[k] == "\\" and k + 1 < n:
+                            buf.append(clean[k:k + 2])
+                            k += 2
+                            continue
+                        buf.append(clean[k])
+                        k += 1
+                    names.add("".join(buf))
+                    i = k + 1
+            elif is_ts and ident in ("test", "it"):
+                j = i
+                # Optional modifier (`.only` allowed; `.skip` / `.todo` are non-runnable and rejected).
+                if j < n and clean[j] == ".":
+                    j += 1
+                    mod_start = j
+                    while j < n and (clean[j].isalnum() or clean[j] == "_"):
+                        j += 1
+                    if clean[mod_start:j] in ("skip", "todo"):
+                        continue
+                while j < n and clean[j] in " \t\r\n":
+                    j += 1
+                if j < n and clean[j] == "(":
+                    j += 1
+                    while j < n and clean[j] in " \t\r\n":
+                        j += 1
+                    if j < n and clean[j] in quotes:
+                        q = clean[j]
+                        k = j + 1
+                        buf = []
+                        while k < n and clean[k] != q:
+                            if clean[k] == "\\" and k + 1 < n:
+                                buf.append(clean[k:k + 2])
+                                k += 2
+                                continue
+                            buf.append(clean[k])
+                            k += 1
+                        # Static scope: reject explicit literal `skip`/`todo` (`true` or non-empty string); dynamic
+                        # runtime expressions (e.g. `{ skip: skip }`) are left to the CI test runner.
+                        skipped = False
+                        m = k + 1
+                        while m < n and clean[m] in " \t\r\n":
+                            m += 1
+                        if m < n and clean[m] == ",":
+                            m += 1
+                            while m < n and clean[m] in " \t\r\n":
+                                m += 1
+                            if m < n and clean[m] == "{":
+                                opts = clean[m:match_close(clean, m, ts=True)]
+                                if re.search(r"""(?:(?:\b(?:skip|todo))|"(?:skip|todo)"|'(?:skip|todo)')\s*:\s*(?:true\b|"[^"]+"|'[^']+'|`[^`]+`)""", opts):
+                                    skipped = True
+                        if not skipped:
+                            names.add("".join(buf))
+                        i = k + 1
+            continue
+        i += 1
+    return names
+
+
+def _parse_pion_ref(item: Any) -> tuple[str | None, str | None]:
+    if isinstance(item, dict):
+        return item.get("file"), item.get("test")
+    if isinstance(item, str):
+        if "::" in item:
+            f, t = item.split("::", 1)
+            return f.strip(), t.strip()
+        return item.strip(), None
+    return None, None
+
+
+def validate_ledgers(
+    repo: Path,
+    valid_node_tests: set[str],
+    ledger_files: list[Path] | None = None,
+    pion_covered_node_tests: set[str] | None = None,
+) -> dict[str, Any]:
+    """Machine-check all `test_coverage_*.json` ledgers: <= 800 lines, no duplicate node_test, every node_test exists
+    in `station/test/*.test.ts`, and every cited `pion_ref` (file + test name) exists in the repo and is not a
+    Node-only self-citation."""
+    files = discover_ledger_files(repo) if ledger_files is None else ledger_files
+    errors: list[str] = []
+    seen_tests: dict[str, str] = {}
+    entries_by_test: dict[str, dict[str, Any]] = {}
+    file_summaries: list[dict[str, Any]] = []
+    names_cache: dict[Path, set[str]] = {}
+
+    def _declared_names(p: Path) -> set[str]:
+        got = names_cache.get(p)
+        if got is None:
+            if p.suffix == ".py":
+                try:
+                    tree = ast.parse(read_text(p))
+                except SyntaxError:
+                    got = set()
+                else:
+                    got = {
+                        node.name
+                        for node in ast.walk(tree)
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+                    }
+            else:
+                is_ts = p.suffix in (".ts", ".mjs", ".js")
+                got = _find_declared_test_names(read_text(p), is_ts=is_ts)
+            names_cache[p] = got
+        return got
+
+    for p in files:
+        fname = rel(repo, p)
+        raw = read_text(p)
+        line_count = len(raw.splitlines())
+        if line_count > MAX_LEDGER_LINES:
+            errors.append(f"{fname}: {line_count} lines exceeds limit {MAX_LEDGER_LINES}")
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            errors.append(f"{fname}: invalid JSON ({exc})")
+            continue
+        entries = _extract_ledger_entries(data, fname, errors)
+        file_summaries.append({"file": fname, "lines": line_count, "entries": len(entries)})
+        for idx, e in enumerate(entries):
+            ts_raw = e.get("ts_file") or e.get("node_test") or e.get("file") or ""
+            if not isinstance(ts_raw, str) or not ts_raw.strip():
+                errors.append(f"{fname}[{idx}]: missing ts_file/node_test")
+                continue
+            ts_path = ts_raw if ts_raw.startswith("station/test/") else f"station/test/{ts_raw}"
+            if ts_path in seen_tests:
+                errors.append(f"{fname}: duplicate node_test {ts_path} (already in {seen_tests[ts_path]})")
+            else:
+                seen_tests[ts_path] = fname
+            if ts_path not in valid_node_tests:
+                errors.append(f"{fname}: node_test {ts_path} does not exist in station/test/*.test.ts")
+            status = e.get("status", "")
+            if status not in LEDGER_STATUSES:
+                errors.append(f"{fname}: {ts_path} has invalid status {status!r}")
+            refs = e.get("pion_tests")
+            if refs is None:
+                refs = e.get("pion_refs") or []
+            if not isinstance(refs, list):
+                errors.append(f"{fname}: {ts_path} pion_tests/pion_refs must be a list")
+                refs = []
+            if status in ("ported_new", "covered_existing") and not refs:
+                errors.append(f"{fname}: {ts_path} has status {status!r} with no pion_tests/pion_refs evidence")
+            for ref in refs:
+                pf, tn = _parse_pion_ref(ref)
+                if not pf:
+                    errors.append(f"{fname}: {ts_path} has empty pion_ref")
+                    continue
+                if ".." in Path(pf).parts or pf.startswith("/"):
+                    errors.append(f"{fname}: {ts_path} has non-canonical pion_ref path {pf}")
+                    continue
+                pf_rel = posixpath.normpath(pf)
+                target = repo / pf_rel
+                if not target.is_file():
+                    errors.append(f"{fname}: {ts_path} cites missing pion_ref file {pf}")
+                    continue
+                if target.suffix not in TEST_SOURCE_EXTS:
+                    errors.append(f"{fname}: {ts_path} cites non-test source file {pf} (expected one of {sorted(TEST_SOURCE_EXTS)})")
+                    continue
+                if target.suffix == ".py" and not (target.name.startswith("test_") or target.name.endswith("_test.py")):
+                    errors.append(f"{fname}: {ts_path} cites non-test Python file {pf}")
+                    continue
+                if pf_rel == ts_path:
+                    errors.append(f"{fname}: {ts_path} cannot cite itself as pion_ref")
+                    continue
+                if pion_covered_node_tests is not None:
+                    is_pion_root = (
+                        pf_rel.startswith("pion/")
+                        or pf_rel in pion_covered_node_tests
+                        or (pf_rel.startswith("station/side/pion-station-") and pf_rel.endswith(".test.ts"))
+                    )
+                    if not is_pion_root:
+                        errors.append(f"{fname}: {ts_path} cites non-Pion evidence path {pf_rel} (must be under pion/, station/side/pion-station-*.test.ts, or a direct Pion-running station/test)")
+                        continue
+                elif pf_rel.startswith("station/test/") and pf_rel.endswith(".test.ts"):
+                    errors.append(f"{fname}: {ts_path} cites non-Pion station/test file {pf_rel}")
+                    continue
+                declared = _declared_names(target)
+                if tn:
+                    if tn not in declared:
+                        errors.append(f"{fname}: {ts_path} cites missing test {tn!r} in {pf}")
+                elif not declared:
+                    errors.append(f"{fname}: {ts_path} cites {pf} which declares no tests")
+            if ts_path not in entries_by_test and status in LEDGER_STATUSES:
+                entries_by_test[ts_path] = {"status": status, "ledger": fname, "pion_refs_count": len(refs)}
+
+    by_status = {st: sum(1 for v in entries_by_test.values() if v["status"] == st) for st in LEDGER_STATUSES}
+    return {
+        "files": file_summaries,
+        "total_entries": len(entries_by_test),
+        "by_status": by_status,
+        "errors": errors,
+        "entries_by_test": entries_by_test,
+    }
+
+
 def audit_station_tests(repo: Path) -> dict[str, Any]:
     resolvers = binary_resolvers(repo)
     e2e_dir = repo / "pion" / "station-host" / "tests" / "e2e"
     e2e = {p.name: read_text(p) for p in walk_files(e2e_dir, (".test.ts",))}
     tests = sorted((repo / "station" / "test").glob("*.test.ts"), key=lambda p: p.name)
     rows = [classify(p.name, read_text(p), resolvers, e2e) for p in tests]
+    valid_paths = {r["path"] for r in rows}
+    pion_covered = {r["path"] for r in rows if r["sub_status"] in ("already_runs_pion_bin", "runs_pion_reader_bin")}
+    ledger = validate_ledgers(repo, valid_paths, pion_covered_node_tests=pion_covered)
+    by_test = ledger.pop("entries_by_test")
+    bucket_counts: dict[str, int] = {b: 0 for b in BURNDOWN_BUCKETS}
+    for r in rows:
+        le = by_test.get(r["path"])
+        if le is not None:
+            bucket = le["status"]
+            r["ledger_status"] = le["status"]
+            r["ledger_file"] = le["ledger"]
+        elif r["pion_status"] == "ALREADY_COVERED_ON_PION":
+            bucket = "covered_existing"
+        elif r["pion_status"] == "NODE_ONLY":
+            bucket = "node_only"
+        else:
+            bucket = "unmapped"
+        r["burndown_bucket"] = bucket
+        bucket_counts[bucket] += 1
+    total = len(rows)
+    burndown = {
+        b: {"count": bucket_counts[b], "pct": round(100.0 * bucket_counts[b] / total, 2) if total else 0.0}
+        for b in BURNDOWN_BUCKETS
+    }
     return {
-        "total_tests": len(rows),
+        "total_tests": total,
         "binary_resolvers": dict(sorted(resolvers.items())),
         "by_test_type": dict(sorted(collections.Counter(r["test_type"] for r in rows).items())),
         "by_pion_status": dict(sorted(collections.Counter(r["pion_status"] for r in rows).items())),
         "by_sub_status": dict(sorted(collections.Counter(r["sub_status"] for r in rows).items())),
         "pion_host_e2e_count": len(e2e),
+        "ledger": ledger,
+        "burndown": burndown,
         "tests": rows,
     }
 

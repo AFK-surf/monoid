@@ -94,6 +94,7 @@ fn register_devices_connects(
   data : String,
   devices : host_devices::DevicesService,
   connects : host_connects::ConnectsHandle,
+  pool : AdminPool,
   _local_admin : Bool,
   plane : Option[host_mesh::PlaneInbox] = None,
 ) -> Unit {
@@ -104,7 +105,7 @@ fn register_devices_connects(
   }))
 
   routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Respond(parts_json_ok(connects.desktop_screens()))
+    local_screen_handler(pool,"GET","/screens")
   }))
 }
 

@@ -278,14 +278,21 @@ pub fn StationMesh::retune(self : StationMesh, relays : Array[String], entries :
 }
 
 /// A wake told to the mesh, once whatever the stations on it (`Mesh::wake`); whether a mesh was up to tell.
-pub fn StationMesh::wake(self : StationMesh, network : Bool, retry : Bool, away_ms : Int64, checks : Bool) -> Bool {
+pub fn StationMesh::wake(
+  self : StationMesh,
+  network : Bool,
+  retry : Bool,
+  away_ms : Int64,
+  checks : Bool,
+  target : String = "",
+) -> Bool {
   if self.closed {
     return false
   }
   match self.mesh_inst {
     Some(m) => {
       self.wakes += 1
-      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks)
+      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks, target=target)
       true
     }
     None => false

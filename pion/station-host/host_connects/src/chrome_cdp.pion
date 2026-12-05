@@ -5,19 +5,22 @@ import "station_common"
 let GATE_OWN_IDS : Int64 = 900000000L
 
 fn chrome_cdp_call(w : World, chrome : ChromeProcess, method : String, params : base_codec::Json) -> Result[base_codec::Json,String] {
-  let url = chrome.ws
+  chrome_cdp_call_on(w,chrome.ws,chrome.stop,method,params)
+}
+
+fn chrome_cdp_call_on(w : World, url : String, stop : host_runtime::CancelToken, method : String, params : base_codec::Json) -> Result[base_codec::Json,String] {
   let con = hc_ws_connect(url.as_cstr(),3000)
   let _ = url.length()
   if con == 0L { return Err("the browser's DevTools connection did not answer") }
-  let wake = host_runtime::subscribe(chrome.stop)
+  let wake = host_runtime::subscribe(stop)
   if wake < 0 { hc_ws_close(con); return Err("the browser has stopped") }
   let result = chrome_cdp_exchange(con,wake,method,params)
-  host_runtime::unsubscribe(w,chrome.stop,wake)
+  host_runtime::unsubscribe(w,stop,wake)
   hc_ws_close(con)
   result
 }
 
-fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_codec::Json, call_id : Int = 1, session : String = "") -> Result[base_codec::Json,String] {
+fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_codec::Json, call_id : Int = 1, session : String = "", heard : (base_codec::Json) -> Unit = fn(_ : base_codec::Json) -> Unit { () }) -> Result[base_codec::Json,String] {
   let fields = [("id",base_codec::json_int(call_id)),("method",base_codec::json_str(method)),("params",params)]
   if session != "" { fields.push(("sessionId",base_codec::json_str(session))) }
   let msg = base_codec::json_obj(fields)
@@ -36,16 +39,24 @@ fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_
         }
         return Ok(base_codec::json_get(doc,"result").unwrap_or(base_codec::json_obj([])))
       }
+      if tab_string(doc,"method") != "" { heard(doc) }
     }
   }
   Err("the browser's DevTools did not answer "+method)
 }
 
-fn ChromeHost::context(self : ChromeHost, w : World, p : ChromeProcess, session : String) -> Result[String,String] {
+fn ChromeHost::context(self : ChromeHost, w : World, s : Scope, p : ChromeProcess, session : String) -> Result[String,String] {
+  self.ensure_site_authenticator(w,s,p.ws)?
   if let Some(id) = self.contexts.get(session) { return Ok(id) }
   let result = chrome_cdp_call(w,p,"Target.createBrowserContext",base_codec::json_obj([("disposeOnDetach",base_codec::json_bool(false))]))?
   match station_common::json_str_field(result,"browserContextId") {
-    Some(id) if id != "" => { self.contexts.set(session,id); Ok(id) }
+    Some(id) if id != "" => {
+      self.contexts.set(session,id)
+      let states = self.site_passkeys.lock()
+      states.set(id,Mutex::new(Map::new()))
+      self.site_passkeys.unlock()
+      Ok(id)
+    }
     _ => Err("Chrome did not create the chat's browser context")
   }
 }
@@ -91,7 +102,7 @@ pub struct ChromeProxyInfo {
 
 fn ChromeHost::proxy(self : ChromeHost, w : World, s : Scope, session : String) -> Result[ChromeProxyInfo,String] {
   let p = self.ensure(w,s)?
-  let context = self.context(w,p,session)?
+  let context = self.context(w,s,p,session)?
   let tabs : Array[String] = []
   for tab in chrome_tabs(w,p,context)? {
     if let Some(id) = station_common::json_str_field(tab,"targetId") { tabs.push(id) }

@@ -81,13 +81,16 @@ fn cloud_of(data : String) -> base_codec::Json {
   match station_sys::read_file_strict(data + "/mesh/cloud.json") { Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }; Err(_) => base_codec::json_null() }
 }
 
-// Where a chat's page is (agents.ts `pages`): still.fail cloud's, of this station in its home workspace.
-fn comma_pages_of(cloud : base_codec::Json) -> Option[base_codec::Json] {
-  let station = field(cloud, "station")
-  let ws = field(cloud, "workspace")
-  let origin = match field(cloud, "origin") { "https://app.youdid.wtf" => "https://app.still.fail"; "https://app.monoid.zone" => "https://app.monoid.build"; o => o }
-  if station == "" || ws == "" || origin == "" || !matches_null(prop(cloud, "removed_at")) { return None }
-  Some(base_codec::json_obj([("origin", base_codec::json_str(origin)), ("workspace", base_codec::json_str(ws)), ("station", base_codec::json_str(station))]))
+// Where a chat's page is (agents.ts `pages`): still.fail cloud's, on the requested workspace's lock origin.
+fn comma_pages_of(data : String, ws : Option[String], now_secs : Double) -> Option[base_codec::Json] {
+  match pages_for_workspace(data, ws, now_secs) {
+    Some((origin, home_ws, station)) => Some(base_codec::json_obj([
+      ("origin", base_codec::json_str(origin)),
+      ("workspace", base_codec::json_str(home_ws)),
+      ("station", base_codec::json_str(station)),
+    ]))
+    None => None
+  }
 }
 
 fn step_err(e : builders_core::StepError) -> String { match e { Sql(x) => x.message; _ => "the outflow chat index failed" } }
@@ -123,8 +126,10 @@ fn comma_read_here(w : World, data : String, db : sql_db::Db, op : String, args 
     ("localPage", base_codec::json_str(words.tr("station.creator.localPage", []))), ("admin", base_codec::json_str(words.tr("station.author.admin", []))),
     ("untitled", base_codec::json_str(words.tr("station.chat.untitled", []))), ("directMessage", base_codec::json_str(words.tr("station.chat.directMessage", []))),
   ]))
-  base_codec::json_obj_set(fields, "now", base_codec::json_int64(clock_now_ms(w)))
-  match comma_pages_of(cloud_of(data)) { Some(p) => base_codec::json_obj_set(fields, "pages", p); None => () }
+  let now_ms = clock_now_ms(w)
+  base_codec::json_obj_set(fields, "now", base_codec::json_int64(now_ms))
+  let req_ws = optional(field(prop(args, "ws"), "workspace"))
+  match comma_pages_of(data, req_ws, now_ms.to_double() / 1000.0) { Some(p) => base_codec::json_obj_set(fields, "pages", p); None => () }
   let ask = base_codec::json_obj([("args", base_codec::json_obj(fields))])
   let mut made = false
   while true {
@@ -455,7 +460,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
       let sync = match (if stats { x.stats_syncs } else { x.task_syncs }).get(token) { Some(y) => y; None => { let _ = reply.send(Err("not followed")); return } }
       let station = field(cloud_of(self.data), "station")
       let wire = if stats { index_stats_wire } else { fn(row : IndexRow) -> Option[base_codec::Json] { comma_task_wire(row, connect, station) } }
-      let _ = reply.send(match sync.next(index, IndexHeld::{ epoch: epoch, through: through }, wire) {
+      let _ = reply.send(match sync.next(index, IndexHeld::{ epoch: epoch, through: through }, wire, omit_tombstone_body=true) {
         Ok(Some(p)) => Ok(p)
         Ok(None) => Ok(if what == host_connects::INDEX_NEXT_OR_PROBE { index_probe_page(index) } else { "" })
         Err(e) => Err(e)

@@ -13,6 +13,7 @@ import "i18n"
 import "protocol"
 import "present"
 import "store"
+import "sql"
 
 /// Items a page of a transcript (`channel-kinds.ts` `TRANSCRIPT_PAGE`).
 pub let TRANSCRIPT_PAGE : Int = 200
@@ -383,7 +384,7 @@ pub fn ClientCore::transcript_next(self : ClientCore, st : String, key : String)
   if !self.transcript_watched(st, key) {
     return None
   }
-  let held = store::transcript_numbers(self.db, st, key)
+  let held = self.session_numbers(st, key)
   if held.length() == 0 {
     return Some(TRead::Latest)
   }
@@ -410,7 +411,7 @@ pub fn ClientCore::transcript_behind(self : ClientCore, st : String, key : Strin
   if !self.transcript_watched(st, key) {
     return false
   }
-  let held = store::transcript_numbers(self.db, st, key)
+  let held = self.session_numbers(st, key)
   if self.transcript_whole(st, key) {
     return fill_behind(held, self.transcript_head(st, key))
   }
@@ -562,7 +563,7 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
     return
   }
   self.transcripts.running.set(tkey, true)
-  let before = store::transcript_numbers(self.db, st, key).length()
+  let before = self.session_numbers(st, key).length()
   let fence = self.tr_fence(st)
   self.transcript_read_k(st, key, read, false, fn(r : Result[Int, protocol::CoreError]) -> Unit {
     if !self.tr_stands(st, fence) {
@@ -573,7 +574,7 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
     self.transcripts.again.remove(tkey)
     match r {
       Ok(_) => {
-        let brought = store::transcript_numbers(self.db, st, key).length() > before
+        let brought = self.session_numbers(st, key).length() > before
         let more = if whole { self.transcript_next(st, key).is_some() } else { self.transcript_behind(st, key) }
         if brought && more {
           self.transcript_bring(st, key, whole || asked == Some(true))
@@ -800,7 +801,16 @@ fn ClientCore::transcript_told(self : ClientCore, st : String, key : String, ite
 /// `putLog` of a transcript: its items written, what is past `cut_after` cut, and what they say of Slack kept with them in
 /// the same transaction (`cc_elsewhere.pion` `transcript_slack`). The one way this core writes a transcript.
 fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int]) -> Unit {
-  let _ = store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key))
+  let cached = log_index_key(st, base_codec::json_stringify(base_codec::json_str(key)), false)
+  let before = self.db.write_generation()
+  match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key)) {
+    sql::SqlResult::Ok(_) if !self.db.is_read_only() => {
+      let added : Array[Int] = []
+      for item in items { added.push(item.0) }
+      self.log_indices.committed(cached, before, self.db.write_generation(), added, cut_after)
+    }
+    _ => self.log_indices.drop(cached)
+  }
 }
 
 /// `forgetLog` of a transcript: its items and what they said in Slack gone.

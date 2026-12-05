@@ -40,6 +40,14 @@ pub fn native_person_crypto() -> lock::Crypto {
   vault_core::person_lock_crypto()
 }
 
+fn ClientCore::verified_lock_crypto(self : ClientCore) -> lock::Crypto {
+  vault_core::lock_crypto(cache=Some(self.lock_writes.verified))
+}
+
+fn ClientCore::verified_person_crypto(self : ClientCore) -> lock::Crypto {
+  vault_core::person_lock_crypto(cache=Some(self.lock_writes.verified))
+}
+
 /// The rules' vault cryptography (`vault_core::vault_crypto`).
 pub fn native_vault_crypto() -> vault::Crypto {
   vault_core::vault_crypto()
@@ -153,8 +161,8 @@ pub fn verify_workspace_lock(
   root_hash : String,
   votes : lock::Votes = lock::Votes::Roles,
   now : Option[Double] = None,
+  c : lock::Crypto = native_lock_crypto(),
 ) -> Result[VerifiedWorkspaceLock, String] {
-  let c = native_lock_crypto()
   let ch = match lock::lock_chain(entries, root_hash, votes, now, c) {
     Ok(x) => x
     Err(e) => return Err(lock::error_msg(e))

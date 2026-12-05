@@ -299,6 +299,7 @@ fn serve_rig(
   let failed = AtomicInt::new(0)
   let mut dev_handle : Option[host_devices::DevicesService] = None
   scope(w, fn(owners : Scope) -> Unit {
+    let read_indexes_bg = host_sessions::ReadIndexBuilder::start(w, owners, data + "/stillfail.db", token)
     spawn(owners, fn() -> Unit {
       match host_mesh::run_mesh_actor(w, cfg, mesh, mesh_ready) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     })
@@ -384,6 +385,7 @@ fn serve_rig(
       failed.store(1)
     }
     plane.input.close()
+    read_indexes_bg.stop()
     host_runtime::cancel(shell_stop)
     host_sessions::wake()
     mesh.stop()

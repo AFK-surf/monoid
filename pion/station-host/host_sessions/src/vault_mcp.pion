@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_devices"
 import "host_http"
 import "host_mesh"
@@ -54,7 +55,7 @@ enum GrantJob {
   // secret_use: the caller, home workspace, arguments.
   Ask(host_vault::Caller,String,String,String,host_http::Pending)
   // secret_save / secret_describe / secret_delete persisted via host_vault + card posted in chat.
-  Mutate(String,String,host_vault::Caller,String,String,String,host_http::Pending)
+  Mutate(String,String,host_vault::Caller,String,String,String,host_http::Pending,Option[host_connects::BrowserVault])
   // secret_cancel persisted via host_vault.
   Cancel(host_vault::Caller,String,String,String,host_http::Pending)
   // secret_list { other_workspaces }: the caller, home workspace, arguments.
@@ -70,7 +71,7 @@ fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
     List(_,_,_,rid,done) => answer(rid,Err(why),done)
     Run(_,rid,done) => answer(rid,Err(why),done)
     Ask(_,_,_,rid,done) => answer(rid,Err(why),done)
-    Mutate(_,_,_,_,_,rid,done) => answer(rid,Err(why),done)
+    Mutate(_,_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
     Cancel(_,_,_,rid,done) => answer(rid,Err(why),done)
     Browse(_,_,_,rid,done) => answer(rid,Err(why),done)
     Reask(_,_,_,rid,done) => answer(rid,Err(why),done)
@@ -96,10 +97,10 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
       let asked = self.door.ask(w,caller,home,match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() })
       answer(rid,match asked { Ok(a) => self.use_card(w,caller,a); Err(e) => Err(e) },done)
     }
-    Mutate(op,session,caller,home,args,rid,done) => {
+    Mutate(op,session,caller,home,args,rid,done,browser) => {
       let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
       let res = match op {
-        "secret_save" => self.door.save(w, caller, home, parsed)
+        "secret_save" => self.save_secret(w, session, caller, home, parsed, browser)
         "secret_describe" => self.door.describe(w, caller, home, parsed)
         "secret_delete" => self.door.delete(w, caller, home, parsed)
         _ => Err("unknown vault tool: " + op)
@@ -286,7 +287,7 @@ fn post_system_card(w : World, db : sql_db::Db, session : String, text : String,
 
 // secret_list, secret_use, secret_cancel, secret_run (vault/tool.ts):
 // checked here; short requests run on waits' pool, commands (which may run an hour) on grants'.
-fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending) -> Result[Unit,String] {
+fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending, connects : Option[host_connects::ConnectsHandle] = None) -> Result[Unit,String] {
   let home = home_workspace(w,data).unwrap_or("")
   let ws = workspace.unwrap_or(home)
   let rid = base_codec::json_stringify(id)
@@ -300,7 +301,8 @@ fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,nam
     return Ok(())
   }
   if name == "secret_save" || name == "secret_describe" || name == "secret_delete" {
-    if !waits.submit(Grant(Mutate(name,session,caller,home,base_codec::json_stringify(args),rid,done))) {
+    let browser = match connects { Some(h) => Some(h.browser_vault()); None => None }
+    if !waits.submit(Grant(Mutate(name,session,caller,home,base_codec::json_stringify(args),rid,done,browser))) {
       return Err("the station is busy with grant commands; ask again shortly")
     }
     return Ok(())

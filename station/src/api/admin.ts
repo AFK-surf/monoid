@@ -647,6 +647,8 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
           place: () => agents.place(),
           entry: (kind) => agents.connectKinds?.get(kind)?.entry,
           heldBy: agents.heldBy,
+          busy: (id) => agents.workspaceConnects?.busy(id) ?? false,
+          claimedElsewhere: (ws, id) => agents.workspaceConnects?.claimedElsewhere(ws, id) ?? null,
           reconnect: async (kind, id) => void (await agents.connectKinds?.get(kind)?.reconnect(id)),
         })
       : []),

@@ -1,13 +1,13 @@
 import "host_runtime"
 import "net"
 
-struct SocketStream {
-  fd : Int
-  reactor : host_runtime::Reactor[Int]
-  stream : host_runtime::Stream
-  stop : host_runtime::CancelToken
-  mut received : String
-  mut eof : Bool
+pub struct SocketStream {
+  pub fd : Int
+  pub reactor : host_runtime::Reactor[Int]
+  pub stream : host_runtime::Stream
+  pub stop : host_runtime::CancelToken
+  pub mut received : String
+  pub mut eof : Bool
 }
 
 fn SocketStream::write(self : SocketStream, w : World, text : String) -> Result[Unit,String] {

@@ -346,7 +346,7 @@ pub fn project_settings(
   lang : String = "zh",
 ) -> sql::SqlResult[base_codec::Json] {
   let st_rows = if include_workspace_doc {
-    match store::list_workspace_stations_merged(db, ws_scope) {
+    match store::list_workspace_station_documents(db, ws_scope) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => rs
     }
@@ -710,7 +710,7 @@ pub fn project_station_updates(
       ("titleText", base_codec::json_str(i18n::tr(lang, "core-views.stationUpdates.title"))),
     ]))
   }
-  let st_rows = match store::list_workspace_stations_merged(db, ws_scope) {
+  let st_rows = match store::list_workspace_station_documents(db, ws_scope) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }

@@ -208,7 +208,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let id = public_id(seed(w,data + "/mesh")?)?
   let token = host_runtime::CancelToken::new()
-  with_actors(w,data,id,token,fn(actors : Actors) -> Unit {
+  with_actors(w,data,app,id,token,fn(actors : Actors) -> Unit {
     let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token))
   })?
   result.recv().unwrap_or(Err("station actors stopped"))
@@ -257,6 +257,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     next_proxy_id: AtomicInt::new(1),
   }
   scope(w, fn(owners : Scope) -> Unit {
+    let read_indexes_bg = host_sessions::ReadIndexBuilder::start(w, owners, data + "/stillfail.db", token)
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
     let workload = host_sessions::WorkloadSampler::new()
     let elevation : Option[host_upkeep::ElevationDoor] = if station_sys::os_name() == "win32" {
@@ -267,6 +268,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       None
     }
     spawn(owners, fn() -> Unit { host_sessions::run_host_load(w,data,plane,token,workload=Some(workload)) })
+    spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w,data + "/stillfail.db",token) })
     let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
     // (the watches of the skills it shares and copies: edits to them followed)
     spawn(owners, fn() -> Unit { host_connects::follow_shared_skills(w,token,share) })
@@ -275,6 +277,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
     let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
     let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
+    // (a lost station's copy brought here: the station started again to take it back, copies_restore.pion)
+    let restarts = copies.restarts
+    spawn(owners, fn() -> Unit { while restarts.recv().is_some() { if !request_launcher_handover(data) { io_eprintln(w, "copies: a copy brought is taken back as this station next starts") } } })
     // (other stations' reads of the drive with its grants, and the copies into it: drive/module.ts)
     let drives = host_connects::DriveService::start(w,owners,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)
@@ -362,7 +367,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_copilot_door(routes,data,share)
               register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
               register_drive_routes(w,routes,data,admin_pool,drive_state,local_admin)
-              register_screens_browser_routes(w,routes,data,move scr_connects,local_admin)
+              register_screens_browser_routes(w,routes,data,move scr_connects,admin_pool,local_admin)
               register_ui_ask(w,routes,admin_pool)
               if parts {
                 register_memory_parts(w,routes,data,memory)
@@ -374,7 +379,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_loopback(w,routes,data)
             }
             if i == 1 || (i == 0 && local_admin) {
-              register_devices_connects(w,routes,data,move door_devices,move door_connects,local_admin,plane=Some(plane))
+              register_devices_connects(w,routes,data,move door_devices,move door_connects,admin_pool,local_admin,plane=Some(plane))
             }
             let result = host_http::serve_routes(w,carry,token,fd,door,box,report,ready,routes,shown=shown)
             match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
@@ -418,6 +423,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     xshare.stop()
     move_items.stop()
     admin_pool.stop()
+    read_indexes_bg.stop()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
   })

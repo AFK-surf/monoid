@@ -14,10 +14,23 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { checkDeclaredReads } from "./declared-chat-reads.mjs";
+import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
-import { LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
+
+// `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
+// (`pnpm install` there): without them the suites made of it are skipped, the DDL's checked all the same.
+let SlackSaidStore = null;
+let noSlackStore = false;
+try {
+  ({ SlackSaidStore } = await import("../../../client/core-ts/src/db/slack-said.ts"));
+} catch (e) {
+  if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
+  noSlackStore = `client/core-ts packages not installed: ${e.message.split("\n")[0]}`;
+}
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const pioncBin = process.env.PIONC || path.join(os.homedir(), ".pion/bin/pionc");
@@ -35,6 +48,18 @@ function nodeSql(file) {
     },
     close: () => db.close(),
   };
+}
+
+// Commit fixture rows together. The tests below exercise the production transactions separately.
+function seedRows(db, fill) {
+  db.exec("BEGIN");
+  try {
+    fill();
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 // `parity_cli`, its `sql.*` asks answered by the database given to `call`.
@@ -406,16 +431,6 @@ const SLACK_NAMES = ["slack_said", "slack_who", "slack_said_user"];
 const slackMade = (sql) => Object.fromEntries(sql.all("SELECT name, sql FROM sqlite_master WHERE name IN (?, ?, ?)", SLACK_NAMES).map(([n, q]) => [n, String(q)]));
 const saidRows = (sql) => sql.all("SELECT station, session, i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said ORDER BY station, session, i, k").map((r) => r.map(num));
 const whoRows = (sql) => sql.all("SELECT station, user, first, who, at FROM slack_who ORDER BY station, user").map((r) => r.map(num));
-// `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
-// (`pnpm install` there): without them the suites made of it are skipped, the DDL's checked all the same.
-let SlackSaidStore = null;
-let noSlackStore = false;
-try {
-  ({ SlackSaidStore } = await import("../../../client/core-ts/src/db/slack-said.ts"));
-} catch (e) {
-  if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
-  noSlackStore = `client/core-ts packages not installed: ${e.message.split("\n")[0]}`;
-}
 const tsSlack = (sql) => {
   const store = new SlackSaidStore({ sql });
   store.open();
@@ -637,7 +652,9 @@ test("letting go of jobs over: the same rows left, those shown spared, a step at
   const b = await made("prune-pion.db");
   const total = CLOSED_JOBS_KEPT + 730;
   for (const sql of [a, b]) {
-    for (let i = 0; i < total; i++) putRow(sql, i % 2 ? "w/s" : "w/t", `j${i}`, i % 97 === 0 ? 1 : 0);
+    seedRows(sql, () => {
+      for (let i = 0; i < total; i++) putRow(sql, i % 2 ? "w/s" : "w/t", `j${i}`, i % 97 === 0 ? 1 : 0);
+    });
   }
   const spared = new Set(["w/s\nj3", "w/t\nj10"]);
   const ts = tsJobs(a);
@@ -667,7 +684,9 @@ test("letting go of jobs over: the same rows left, those shown spared, a step at
   assert.deepEqual(jobRows(b), jobRows(a), "nothing more let go of");
   // within what is kept: one short look, nothing let go of
   const c = await made("prune-few.db");
-  for (let i = 0; i < CLOSED_JOBS_KEPT; i++) putRow(c, "w/s", `j${i}`, 0);
+  seedRows(c, () => {
+    for (let i = 0; i < CLOSED_JOBS_KEPT; i++) putRow(c, "w/s", `j${i}`, 0);
+  });
   assert.equal(await pion.call(c, "l5real.jobsKept", { what: "prune", after: 0, most: 500, spared: [] }), null);
   assert.equal(jobRows(c).length, CLOSED_JOBS_KEPT);
   c.close();
@@ -710,12 +729,16 @@ test("room given back after letting go: auto_vacuum INCREMENTAL, free pages cut 
   const sql = await made("room.db");
   const pad = "x".repeat(2000);
   const big = (id) => sql.run("INSERT INTO job (station, id, session, open, ord, chat, json) VALUES ('w/s', ?, 's', 0, 0, NULL, ?)", [id, pad]);
-  for (let i = 0; i < 3000; i++) big(`j${i}`);
+  seedRows(sql, () => {
+    for (let i = 0; i < 3000; i++) big(`j${i}`);
+  });
   sql.run("DELETE FROM job");
   // a database made before: rewritten once to keep its free pages at the end
   await pion.call(sql, "l5real.jobsKept", { what: "giveBack", pages: 256 });
   assert.equal(num(sql.all("PRAGMA auto_vacuum")[0][0]), 2);
-  for (let i = 0; i < 3000; i++) big(`k${i}`);
+  seedRows(sql, () => {
+    for (let i = 0; i < 3000; i++) big(`k${i}`);
+  });
   sql.run("DELETE FROM job");
   const free = num(sql.all("PRAGMA freelist_count")[0][0]);
   assert.ok(free > 256, `free pages to give back: ${free}`);
@@ -767,8 +790,6 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     const rng = makeRng(0xcac4e + seed);
     const fill = (sql) => {
       const r = makeRng(0xf111 + seed);
-      ensureFilesKept(sql);
-      ensureMdKept(sql);
       for (const st of ["w/a", "w/b"]) {
         for (let th = 1; th <= 5; th++) {
           if (r.next() < 0.8) sql.run("INSERT INTO thread (station, id, listed, json) VALUES (?, ?, 1, ?)", [st, th, JSON.stringify(r.pick(TITLES))]);
@@ -790,8 +811,11 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     const b = nodeSql(path.join(dir, `cache-pion-${seed}.db`));
     await pion.open(a);
     await pion.open(b);
-    fill(a);
-    fill(b);
+    for (const db of [a, b]) {
+      ensureFilesKept(db);
+      ensureMdKept(db);
+      seedRows(db, () => fill(db));
+    }
     const ts = tsCache(a);
     const want = ts.cacheUsage().map((c) => ({ station: c.station, thread: c.thread, view: c.view, sessions: c.sessions, bytes: c.bytes }));
     const got = await pion.call(b, "l5real.cache", { what: "usage" });
@@ -839,4 +863,393 @@ test("a chat_listed from before is made again as schema.ts makes it, and the lis
     sql.close();
   }
   ts.close();
+});
+
+test("an old database counts logs on demand, including writes between count transactions", async (t) => {
+  const db = await made("lazy-cache.db");
+  t.after(() => db.close());
+  const put = (station, body) => db.run("INSERT OR REPLACE INTO entry(station,thread,n,json) VALUES (?,1,1,?)", [station, JSON.stringify(body)]);
+  const usage = () => pion.call(db, "l5real.cache", { what: "usage" });
+  for (const [name] of db.all("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'log_bytes_%'")) db.exec(`DROP TRIGGER ${name}`);
+  db.exec("DROP TABLE log_bytes; DROP TABLE log_bytes_done");
+  put("w/a", "first");
+  put("w/b", "second");
+  const opening = await pion.open(db);
+  assert.deepEqual(opening.filter((s) => /sum\(length\(json\)\)/i.test(s)), []);
+  assert.deepEqual(db.all("SELECT * FROM log_bytes"), []);
+  const exec = db.exec;
+  let changed = false;
+  db.exec = (stmt) => {
+    exec(stmt);
+    if (!changed && stmt === "COMMIT" && db.all("SELECT 1 FROM log_bytes_done WHERE tbl='entry' AND station='w/a'").length) {
+      changed = true;
+      put("w/a", "counted station changed");
+      db.run("DELETE FROM entry WHERE station='w/b'");
+      put("w/c", "new station");
+    }
+  };
+  const expected = () => db.all("SELECT station,sum(length(json)) FROM entry GROUP BY station ORDER BY station");
+  const actual = (chats) => chats.map((c) => [c.station, c.bytes]).sort();
+  assert.deepEqual(actual(await usage()), expected());
+  assert.equal(changed, true);
+  assert.deepEqual(db.all("SELECT station,bytes FROM log_bytes WHERE tbl='entry' ORDER BY station"), expected());
+  db.exec = exec;
+  await pion.open(db);
+  pion.ran = [];
+  assert.deepEqual(actual(await usage()), expected());
+  assert.deepEqual(pion.ran.filter((s) => /\bFROM (entry|transcript)\b/i.test(s)), []);
+});
+
+test("cache usage falls back to rows when a count write or its commit fails", async (t) => {
+  for (const fault of ["insert", "commit"]) {
+    const db = await made(`full-count-${fault}.db`);
+    t.after(() => db.close());
+    db.run("INSERT INTO entry(station,thread,n,json) VALUES ('w/a',7,1,'{}')");
+    db.exec("DELETE FROM log_bytes_done; DELETE FROM log_bytes");
+    const method = fault === "insert" ? "run" : "exec";
+    const original = db[method];
+    let failures = 0;
+    db[method] = (stmt, ...args) => {
+      if (fault === "insert" ? /^INSERT INTO log_bytes\b/.test(stmt) : stmt === "COMMIT") {
+        failures++;
+        throw new Error("SQLITE_FULL: database or disk is full");
+      }
+      return original(stmt, ...args);
+    };
+    const chats = await pion.call(db, "l5real.cache", { what: "usage" });
+    assert.deepEqual(chats.map((c) => [c.station, c.thread, c.bytes]), [["w/a", 7, 2]]);
+    assert.equal(failures, 1);
+    assert.equal(db.raw.isTransaction, false);
+    assert.deepEqual(db.all("SELECT * FROM log_bytes_done"), []);
+    assert.deepEqual(db.all("SELECT * FROM log_bytes"), []);
+    db[method] = original;
+    assert.deepEqual(await pion.call(db, "l5real.cache", { what: "usage" }), chats);
+    assert.deepEqual(db.all("SELECT bytes FROM log_bytes WHERE tbl='entry'"), [[2]]);
+  }
+});
+
+test("upgrade reads old Markdown in unopened historical entries and transcripts over multiple pages", async () => {
+  const sql = await made("md-upgrade.db");
+  ensureMdKept(sql);
+  const texts = ["**older**", "**recent**", "**thought**"];
+  for (let n = 1; n <= 52; n++) {
+    const text = n === 1 ? texts[0] : n === 52 ? texts[1] : "not kept " + n;
+    sql.run("INSERT INTO entry VALUES ('ws/st',7,?,?)", [n, JSON.stringify({ kind: "message", text })]);
+  }
+  sql.run("INSERT INTO transcript VALUES ('ws/st','session',1,?)", [JSON.stringify({ kind: "thought", text: texts[2] })]);
+  const keys = [];
+  for (const [i, text] of texts.entries()) {
+    const key = await pion.call(sql, "store.mdKey", { text });
+    keys.push(key);
+    const old = key.replace(/^\d+\./, [1, 4, Number(key.split(".")[0]) - 1][i] + ".");
+    sql.run("INSERT INTO md_kept VALUES ('ws/st', ?, ?, 2, 1, '[]')", [old, i === 2 ? "s:session" : "t:7"]);
+  }
+  await pion.call(sql, "l5real.room", { what: "mdUpgrade" });
+  assert.equal(sql.all("SELECT count(*) FROM md_kept")[0][0], 3);
+  for (const [i, key] of keys.entries()) {
+    const [[tree]] = sql.all("SELECT json FROM md_kept WHERE key=?", [key]);
+    assert.deepEqual(JSON.parse(tree), await pion.call(sql, "md.ast", { text: texts[i] }));
+  }
+  assert.ok(pion.ran.filter(q => q.startsWith("SELECT n, json FROM entry") && q.includes("LIMIT 50")).length >= 2);
+  pion.ran = [];
+  await pion.call(sql, "l5real.room", { what: "mdUpgrade" });
+  assert.ok(!pion.ran.some(q => q.includes("SELECT station, of FROM md_kept")), "completed reading survives restart");
+  sql.close();
+});
+
+test("giveBackRoomStep stops without checkpoint when no page is returned", async () => {
+  const sql = await made("no-pages-returned.db");
+  sql.exec("PRAGMA auto_vacuum=INCREMENTAL; VACUUM; CREATE TABLE pad (x); INSERT INTO pad VALUES (zeroblob(32768)); DROP TABLE pad");
+  assert.ok(sql.all("PRAGMA freelist_count")[0][0] > 0);
+  const exec = sql.exec;
+  sql.exec = q => { if (!q.startsWith("PRAGMA incremental_vacuum")) exec(q); };
+  pion.ran = [];
+  assert.equal(await pion.call(sql, "l5real.jobsKept", { what: "giveBack", pages: 256 }), false);
+  assert.equal(pion.ran.filter(q => q === "PRAGMA incremental_vacuum(256)").length, 1);
+  assert.ok(!pion.ran.some(q => q.includes("wal_checkpoint")));
+  sql.close();
+});
+
+test("legacy FTS storage is reclaimed on open and message edits survive backfill and truncation", async () => {
+  const sql = await made("said-index.db");
+  const put = (n, body) => sql.run("INSERT INTO entry (station,thread,n,json) VALUES ('w/a',7,?,?)", [n, JSON.stringify(body)]);
+  const words = () => sql.all("SELECT seq,text,at FROM said ORDER BY seq");
+  put(2, { kind: "edit", target: 1, text: "edited" });
+  put(1, { kind: "message", text: "original", at: 123 });
+  assert.deepEqual(words(), [[1, "edited", 123]]);
+  sql.exec("DROP TRIGGER said_put; DROP TRIGGER said_drop; DROP TABLE said");
+  await pion.open(sql);
+  assert.deepEqual(words(), [[1, "edited", 123]]);
+  sql.exec("DELETE FROM entry WHERE n > 1");
+  assert.deepEqual(words(), [[1, "original", 123]]);
+  sql.exec("CREATE VIRTUAL TABLE said_index USING fts5(text,content='said',content_rowid='id',tokenize='trigram'); CREATE TRIGGER said_index_put AFTER INSERT ON said BEGIN INSERT INTO said_index(rowid,text) VALUES(new.id,new.text); END");
+  for (let i = 0; i < 30; i++) put(i + 2, { kind: "message", text: "heavy words ".repeat(128), at: i });
+  sql.exec("INSERT INTO log_use(kind,station,id,evicted) VALUES ('entry','w/a','7',1),('transcript','w/a','s',1)");
+  const used = () => sql.all("SELECT page_count-freelist_count FROM pragma_page_count, pragma_freelist_count")[0][0];
+  const before = used();
+  await pion.open(sql);
+  await pion.call(sql, "l5real.room", { what: "openEvicted" });
+  assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'said_index%'"), []);
+  assert.ok(used() < before);
+  assert.deepEqual(sql.all("SELECT kind,evicted FROM log_use ORDER BY kind"), [["entry", 0], ["transcript", 1]]);
+  assert.deepEqual(words()[0], [1, "original", 123]);
+  sql.close();
+});
+
+test("repeated db_used reads reuse the measurement until a write, then reuse the page size", async () => {
+  const sql = await made("cached-size.db");
+  const row = JSON.stringify({ text: "words".repeat(8192) });
+  for (let i = 0; i < 50; i++) sql.run("INSERT INTO transcript VALUES ('w/a','s',?,?)", [i, row]);
+  pion.ran = [];
+  const sizes = await pion.call(sql, "l5real.room", { what: "used", station: "w/a", session: "s" });
+  assert.equal(sizes.length, 52);
+  assert.ok(sizes.slice(0, 51).every(n => n === sizes[0] && n > 0));
+  assert.ok(sizes[51] < sizes[0]);
+  assert.deepEqual(pion.ran.filter(q => q.startsWith("PRAGMA ")), ["PRAGMA page_size", "PRAGMA page_count", "PRAGMA freelist_count", "PRAGMA page_count", "PRAGMA freelist_count"]);
+  sql.close();
+});
+
+test("overview writes tell exactly the projections that changed and retain unchanged profile pages", async () => {
+  const db = await made("part-all-columns.db");
+  try {
+    const old = { profiles: [{ id: "p", name: "Old" }], updates: [{ id: "station", latest: "1" }] };
+    const changes = {
+      part: { slackUsers: ["U"] }, row: { viewer: { name: "Lin" } }, chat: { context: { afreshAbove: 0.3 } },
+      formerly: { copies: { formerly: ["w/old"] } }, profiles: { profiles: [{ id: "p", name: "New" }] },
+      profiled: { mesh: { name: "Desk" } }, software: { updates: [{ id: "station", latest: "2" }] },
+      connects: { slackApps: [{ appId: "A" }] }, settings: { archiving: { days: 120 } },
+      origin: { mesh: { name: "Desk", origin: "https://example.com" } },
+    };
+    const cols = PART_COLUMNS.map(([name]) => name);
+    assert.deepEqual(Object.keys(changes).sort(), [...cols].sort());
+    const profile = new Set(PROFILE_PART_COLUMNS.map(([c]) => c));
+    const projection = suffix => db.all("SELECT " + cols.map(c => (profile.has(c) ? "p." : "h.") + c + suffix).join(",") +
+      " FROM station_part h JOIN station_part_profiles p USING(address) WHERE h.address='w/s'")[0];
+    const send = async doc => {
+      const reply = await pion.call(db, "l5real.sseApply", { station: "w/s", workspace: "w", batches: ["event: overview\ndata: " + JSON.stringify(doc) + "\n\n"] });
+      assert.equal(reply.results[0].ok, true, JSON.stringify(reply));
+      return reply.overviewChanged.sort();
+    };
+    const expectProjection = () => db.all("SELECT " + PART_COLUMNS.map(([, of]) => of("st.json")).join(",") +
+      " FROM station st WHERE address='w/s' AND kind='overview'")[0];
+    const tsWrites = [];
+    ensureOverviewParts({ ...db, exec: q => { tsWrites.push(q); db.exec(q); } });
+    assert.deepEqual(tsWrites, []);
+    await send(old);
+    db.exec("CREATE TEMP TABLE writes (part TEXT); CREATE TEMP TRIGGER hot AFTER UPDATE ON station_part BEGIN INSERT INTO writes VALUES ('hot'); END; CREATE TEMP TRIGGER cold AFTER UPDATE ON station_part_profiles BEGIN INSERT INTO writes VALUES ('cold'); END");
+    let doc = old;
+    for (const [column, patch] of Object.entries(changes)) {
+      const before = projection("");
+      const revisions = projection("_rev");
+      doc = { ...doc, ...patch };
+      db.exec("DELETE FROM writes");
+      const told = await send(doc);
+      const after = projection("");
+      assert.deepEqual(after, expectProjection(), column);
+      const changed = cols.filter((_, i) => before[i] !== after[i]);
+      assert.ok(changed.includes(column), column);
+      assert.deepEqual(told, [...changed, "fit"].sort(), column);
+      assert.deepEqual(projection("_rev"), revisions.map((n, i) => n + Number(before[i] !== after[i])), column);
+      assert.deepEqual(db.all("SELECT part FROM writes ORDER BY part").flat(),
+        [...new Set(changed.map(c => profile.has(c) ? "cold" : "hot"))].sort(), column);
+    }
+    assert.deepEqual(await send(doc), []);
+    assert.deepEqual(await send({...doc, name:"Renamed desk", icon:"laptop"}),["fit"]);
+    db.exec("DROP TRIGGER station_part_set; CREATE TRIGGER station_part_set AFTER UPDATE ON station BEGIN UPDATE station_part SET part_rev=NULL WHERE address=new.address; END");
+    db.run("UPDATE station SET json=? WHERE address='w/s'", [JSON.stringify({ ...doc, counts: { running: 11 } })]);
+    assert.notDeepEqual(projection(""), expectProjection());
+    await pion.open(db);
+    assert.deepEqual(projection(""), expectProjection());
+    assert.ok(projection("_rev").every(n => Number.isSafeInteger(n)));
+  } finally { db.close(); }
+});
+
+test("MdAhead prepares a reply again after the account's LRU evicts it from disk and memory", async () => {
+  const db = await made("md-evicted.db");
+  try {
+    ensureMdKept(db);
+    const text = "A **cached** reply.";
+    const key = await pion.call(db, "store.mdKey", { text });
+    const put = (station, thread, text) => db.run("INSERT INTO entry VALUES (?,?,1,?)",
+      [station, thread, JSON.stringify({ n: 1, kind: "message", authorKind: "agent", text })]);
+    put("w/a", 7, text);
+    put("w/b", 8, "Another **reply**");
+    db.run("INSERT INTO md_kept VALUES ('w/a',?,'t:7',2,-2,'[]')", [key]);
+    const limit = 32 * 1024 * 1024;
+    db.run("INSERT INTO md_kept VALUES ('w/b','padding','t:10',?,-1,printf('%*s',?,' '))", [limit - 2, limit - 2]);
+    assert.deepEqual(await pion.call(db, "l5real.room", { what: "mdEviction", text }), [false, true, true]);
+    const [[tree]] = db.all("SELECT json FROM md_kept WHERE station='w/a' AND key=?", [key]);
+    assert.deepEqual(JSON.parse(tree), await pion.call(db, "md.ast", { text }));
+  } finally { db.close(); }
+});
+
+test("a waiting chat is told once when its last block is ready, including shared blocks and separate stations", async () => {
+  const db = await made("md-waiters.db");
+  try {
+    ensureMdKept(db);
+    const reads = Array.from({ length: 18 }, (_, i) => ({ station: "w/a", thread: 1, text: "reply **" + i + "**" }));
+    reads.push(reads[0], { ...reads[17], thread: 2 }, { ...reads[17], station: "w/b" });
+    for (const { station, thread, text } of reads) {
+      const old = (await pion.call(db, "store.mdKey", { text })).replace(/^\d+\./, "1.");
+      db.run("INSERT OR IGNORE INTO md_kept VALUES (?,?,?,2,-1,'[]')", [station, old, "t:" + thread]);
+    }
+    const frames = await pion.call(db, "l5real.room", { what: "mdWaiters", reads });
+    assert.deepEqual(frames.slice(0, -1), [[], []]);
+    assert.deepEqual(frames.at(-1).sort(), ["w/a:1", "w/a:2", "w/b:1"]);
+    assert.equal(db.all("SELECT COUNT(*) FROM md_kept WHERE key LIKE '1.%'")[0][0], 0);
+  } finally { db.close(); }
+});
+
+test("entry page numbers reuse their tail across arrivals, older reads and a cut below the window", async () => {
+  const sql = await made("log-window.db");
+  try {
+    const seq = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+    const put = (lo, hi) => ({ op: "put", last: hi, entries: seq(lo, hi).map(n => ({ thread: 7, n })) });
+    const read = (from, to, tail = true) => ({ op: "read", from, to, tail });
+    const rowsRead = [];
+    const observed = { ...sql, all(query, args) {
+      const rows = sql.all(query, args);
+      if (query.startsWith("SELECT n FROM entry")) rowsRead.push(rows.length);
+      return rows;
+    }};
+    const ops = [put(1, 300), read(251, 300), put(301, 301), read(252, 301), read(201, 301),
+      read(101, 150, false), read(201, 301), { op: "cut", to: 100 }, put(101, 120),
+      read(71, 120), put(121, 121), read(72, 121), read(0, 121)];
+    const got = await pion.call(observed, "l5real.room", { what: "logWindow", ops });
+    assert.deepEqual(got, ops.filter(op => op.op === "read").map(({ from, to }) => seq(Math.max(1, from), to)));
+    assert.deepEqual(rowsRead, [50, 50, 50, 50, 70]);
+  } finally { sql.close(); }
+});
+
+test("cold topics reuse every kept declaration and an older writer invalidates only its owners", async () => {
+  const db = await made("cold-kept.db");
+  const cells = new Set();
+  const traced = { ...db, all(q, params) {
+    const rows = db.all(q, params);
+    for (const r of rows) for (const v of r) if (typeof v === "string") cells.add(v);
+    return rows;
+  } };
+  const read = (topic, lang = "en") => pion.call(traced, "l5real.kept", { topic, lang });
+  const topics = { chat_row: "chats", station_fit: "stations", profile_row: "profiles" };
+  const count = d => Number(db.all("SELECT count(*) FROM " + d.table)[0][0]);
+  try {
+    assert.deepEqual(Object.keys(topics).sort(), KEPT_ALL.map(d => d.table).sort());
+    putChat(db, "7", { id: "7", thread: 7, title: "Kept chat", unused: "raw chat only" });
+    const doc = { id: "st", name: "Station", online: true, profiles: [{ id: "p", name: "Kept profile", email: "lin@example.com" }], extra: "raw overview only" };
+    db.run("INSERT INTO station(address,kind,json) VALUES ('ws/st','overview',?)", [JSON.stringify(doc)]);
+    for (const d of KEPT_ALL) {
+      const first = await read(topics[d.table]);
+      assert.ok(JSON.stringify(first).includes({chat_row: "Kept chat", station_fit: "Station", profile_row: "Kept profile"}[d.table]), JSON.stringify(first));
+      assert.equal(count(d), 1, d.table);
+      const source = db.all("SELECT " + (d.source.by ?? "json") + " FROM " + d.source.table)[0][0];
+      cells.clear();
+      assert.deepEqual(await read(topics[d.table]), first, d.table);
+      assert.ok(!cells.has(source), d.name + " returned its original record from SQLite");
+    }
+    const event = async (name, data) => {
+      const reply = await pion.call(db,"l5real.sseApply",{ station:"ws/st", workspace:"ws",openAccount:true,batches:[`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`] });
+      assert.ok(reply.results[0].ok,JSON.stringify(reply));
+    };
+    const updated = {...doc, profiles:[{...doc.profiles[0],name:"Updated profile"}]};
+    await event("overview",updated);
+    await event("chat-shared",{ id:"7",thread:7,title:"Updated chat" });
+    assert.ok(db.all("SELECT sent FROM chat_row")[0]?.[0].includes("Updated chat"));
+    assert.ok(db.all("SELECT rows FROM profile_row")[0]?.[0].includes("Updated profile"));
+    await event("chat-shared",{ id:"other",thread:88,title:"Cold owner" });
+    assert.deepEqual(db.all("SELECT id FROM chat_row"),[["7"]]);
+    await pion.open(db);
+    for (const d of KEPT_ALL) assert.equal(count(d), 1);
+    for (const d of KEPT_ALL) {
+      const before = KEPT_ALL.map(count);
+      db.run("UPDATE meta SET value=? WHERE key=?", [String(d.making + 1), "kept " + d.table]);
+      await pion.open(db);
+      assert.deepEqual(KEPT_ALL.map(count), KEPT_ALL.map((other,i) => d===other ? 0 : before[i]), d.table);
+      await read(topics[d.table]);
+    }
+    db.run("INSERT INTO chat_row VALUES ('untouched','offscreen','pion/1/en/x',NULL,'{}','{}')");
+    db.run("INSERT INTO profile_row(address,key,rows) VALUES ('untouched','pion/1/en/false','[]')");
+    db.run("INSERT INTO station_fit VALUES ('untouched','pion/0/old',1)");
+    await read("chats","zh");
+    for (const d of KEPT_ALL) assert.equal(db.all("SELECT count(*) FROM " + d.table + " WHERE " + d.owner[0] + "='untouched'")[0][0],0,d.name);
+    await read("profiles","zh");
+    await read("stations","zh");
+    db.run("UPDATE chat SET json=json_set(json,'$.title','Renamed chat')");
+    assert.equal(count(KEPT_ALL.find(d => d.table === "chat_row")), 0);
+    assert.ok(JSON.stringify(await read("chats","zh")).includes("Renamed chat"));
+    db.run("UPDATE station SET json=json_set(json,'$.profiles[0].name','Renamed profile')");
+    assert.equal(db.all("SELECT count(*) FROM station_fit")[0][0],0);
+    assert.equal(db.all("SELECT count(*) FROM profile_row")[0][0],0);
+    assert.ok(JSON.stringify(await read("profiles","zh")).includes("Renamed profile"));
+  } finally { db.close(); }
+});
+
+test("each declared chat read sends exactly its changed answers after a station commit", async () => {
+  const db = await made("declared.db");
+  try { await checkDeclaredReads(db, pion); } finally { db.close(); }
+});
+
+test("a full disk rolls back the station burst, reports its trouble and keeps the local message", async () => {
+  const db = await made("full-burst.db");
+  try {
+    const { exec, run } = db;
+    let writing = false;
+    let refused = false;
+    let afterRollback;
+    db.run = (sql, params) => {
+      if (/\bINTO chat\s*\(/i.test(sql)) writing = true;
+      return run(sql, params);
+    };
+    db.exec = sql => {
+      if (!refused && writing && sql === "COMMIT") {
+        refused = true;
+        throw new Error("SQLITE_FULL: database or disk is full");
+      }
+      exec(sql);
+      if (sql === "ROLLBACK" && refused) afterRollback = db.all("SELECT id FROM chat");
+    };
+    const [first, failed, recovered] = await pion.call(db, "l5real.fullStationBurst", {});
+    assert.equal(refused, true);
+    assert.deepEqual(afterRollback, []);
+    assert.equal(failed.items.filter(x => x.state === "trouble").length, 1);
+    assert.deepEqual(recovered, first);
+    assert.deepEqual(db.all("SELECT id FROM chat"), [["new-row"]]);
+    assert.match(db.all("SELECT json FROM outbox WHERE station='ws/st' AND thread=7")[0][0], /queued here/);
+  } finally { db.close(); }
+});
+
+test("SQLite rolling back a derived cache write aborts the whole station batch", async () => {
+  const db = await made("derived-full.db");
+  try {
+    db.exec("CREATE INDEX allocate_fit ON station_fit(zeroblob(4194304))");
+    const pages = db.all("PRAGMA page_count")[0][0];
+    db.exec("PRAGMA max_page_count=" + (pages + 16));
+    const run = db.run;
+    let autoRollback = false;
+    const writesAfterFull = [];
+    let inFailedBatch = false;
+    db.run = (sql, params) => {
+      if (inFailedBatch) writesAfterFull.push(sql);
+      try { return run(sql, params); }
+      catch (error) {
+        assert.equal(error.errcode, 13);
+        assert.match(sql, /INTO station_fit/i);
+        autoRollback = !db.raw.isTransaction;
+        inFailedBatch = true;
+        db.exec("PRAGMA max_page_count=1073741823");
+        db.exec("DROP INDEX allocate_fit");
+        throw error;
+      }
+    };
+    const exec = db.exec;
+    db.exec = sql => {
+      if (sql === "ROLLBACK" && inFailedBatch) inFailedBatch = false;
+      exec(sql);
+    };
+    const [first, failed, recovered] = await pion.call(db, "l5real.fullStationBurst", {});
+    assert.equal(autoRollback, true);
+    assert.deepEqual(writesAfterFull, []);
+    assert.equal(failed.items.filter(x => x.state === "trouble").length, 1);
+    assert.deepEqual(recovered, first);
+    assert.deepEqual(db.all("SELECT id FROM chat"), [["new-row"]]);
+  } finally { db.close(); }
 });

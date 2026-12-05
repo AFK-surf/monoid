@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -12,12 +12,15 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { isolatedScreen, verifyMemberScreen, verifyMemberBrowser } from "./member_screen.mjs";
+import { isolatedScreen, verifyMemberScreen, verifyMemberBrowser, verifyAgentBrowser, verifyAgentFarview } from "./member_screen.mjs";
+import { verifyAndroidRemote } from "./android_remote_fixture.mjs";
+import { signInSlack, signInSlackPage, sitePasskeyFixture, siteSigninPage, verifyExternalSignin, verifySiteSignin } from "./site_signin_fixture.mjs";
+import { openProfileBrowser, profileBrowserPage, profileState, verifyMachineLoginBrowser } from "./profile_browser_fixture.mjs";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./e2e/member-door.ts";
 
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
-const [binary, meshPath, screenHelper] = process.argv.slice(2);
+const [binary, meshPath, screenHelper, farview] = process.argv.slice(2);
 const addon = require(meshPath);
 
 async function jsonWhen(path, accept) {
@@ -48,16 +51,24 @@ function stop(child, exit) {
 }
 
 const data = await mkdtemp(join(tmpdir(), "pion-device-registry-"));
-let didClick;
-const clicked = new Promise(resolve => { didClick = resolve; });
-const server = createServer((req, res) => {
-  if (req.url === "/browser-screen-fixture") {
-    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Screen fixture</title><button style="position:fixed;inset:0" onclick="fetch('/browser-screen-clicked')">Click</button>`);
-  } else if (req.url === "/browser-screen-clicked") {
+const clicks = new EventTarget();
+const profileEvents = new EventEmitter();
+const siteEvents = new EventEmitter();
+const siteSignin = process.env.STILLFAIL_TEST_SITE_SIGNIN === "1";
+const profileBrowser = process.env.STILLFAIL_TEST_PROFILE_BROWSER === "1";
+const browserPages = createServer((req, res) => {
+  if (siteSignin && (siteSigninPage(siteEvents, req, res) || signInSlackPage(siteEvents, req, res))) return;
+  if (profileBrowser && profileBrowserPage(profileEvents, req, res)) return;
+  const page = /^\/(browser|farview)-screen-fixture$/.exec(req.url.split("?")[0]);
+  const click = /^\/(browser|farview)-screen-clicked$/.exec(req.url);
+  if (page) {
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Screen fixture</title><button style="position:fixed;inset:0" onclick="fetch('/${page[1]}-screen-clicked')">Click</button>`);
+  } else if (click) {
     res.writeHead(204).end();
-    didClick();
+    clicks.dispatchEvent(new Event(click[1]));
   } else { res.writeHead(404).end(); }
 });
+const server = createServer();
 const cloud = new WebSocketServer({ server });
 let peer;
 let station;
@@ -66,20 +77,25 @@ let stationExit;
 let ptyExit;
 let tv;
 let display;
+let sitePasskey;
 try {
   peer = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const id = execFileSync(binary, ["id", "--data", data], { encoding: "utf8" }).trim();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = "http://127.0.0.1:" + server.address().port;
+  browserPages.listen(0, "127.0.0.1");
+  await once(browserPages, "listening");
+  const pageOrigin = "http://127.0.0.1:" + browserPages.address().port;
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const hello = {
     workspace: "team", workspace_name: "Team", name: "station",
     peers: [{ id: peer.id(), name: "test-peer" }], revocations: [],
     grant_keys: grantKeys, relay_url: "", relay_urls: [],
+    ...(profileBrowser ? { joined: [{ workspace: "team-other", workspace_name: "Other", peers: [{ id: peer.id(), name: "test-peer" }], revocations: [] }] } : {}),
   };
   cloud.on("connection", ws => {
-    ws.send(JSON.stringify({ type: "state", ...hello }));
+    ws.send(JSON.stringify({ type: "state", ...hello, ...(hello.joined ? { workspaces: hello.joined } : {}) }));
     ws.on("message", message => { if (String(message) === "ping") ws.send("pong"); });
   });
   await mkdir(join(data, "mesh"), { recursive: true });
@@ -88,8 +104,13 @@ try {
   const profileHome = join(data, "account");
   await mkdir(profileHome);
   await writeFile(join(profileHome, "existing"), "existing profile data");
+  if (siteSignin && process.env.STILLFAIL_TEST_SITE_PASSKEY) {
+    sitePasskey = await sitePasskeyFixture(data, siteEvents, process.env.STILLFAIL_TEST_SITE_PASSKEY);
+  }
   await writeFile(join(data, "config.json"), JSON.stringify({
     language: "en",
+    ...(siteSignin ? { connects: [signInSlack] } : {}),
+    ...(sitePasskey ? { browser: { binary: sitePasskey.wrapper } } : {}),
     profiles: [{ id: "local", runtime: "claude", access: { kind: "subscription" }, home: profileHome }],
   }));
 
@@ -157,10 +178,20 @@ esac
   await writeFile(join(bin, "claude"), `#!/bin/sh
 set -eu
 test "$1" = auth && test "$2" = login
+if test -n "$STILLFAIL_TEST_LOGIN_PAGE"; then
+  "$BROWSER" "https://example.test/previous?redirect_uri=http%3A%2F%2Flocalhost%3A7331%2Fcallback"
+  "$BROWSER" "$STILLFAIL_TEST_LOGIN_PAGE?redirect_uri=http%3A%2F%2F127.0.0.1%3A7332%2Fcallback"
+fi
 printf '%s\n' 'Go to https://example.test/oauth/authorize?state=local-fixture and paste code'
 IFS= read -r code
 test "$code" = 'fake-code#local-fixture'
 printf 'code received\n' > "$CLAUDE_CONFIG_DIR/accepted"
+`, { mode: 0o700 });
+  await writeFile(join(bin, "machine-login-fixture"), `#!/bin/sh
+set -eu
+"$BROWSER" "$STILLFAIL_TEST_LOGIN_PAGE"
+printf 'Open the login page in your browser\n'
+IFS= read -r ready
 `, { mode: 0o700 });
   const adbBin = join(bin, "adb");
   await writeFile(adbBin, `#!/usr/bin/env python3
@@ -184,11 +215,33 @@ if args == ["server", "nodaemon"]:
         server.listen()
         while True:
             conn, _ = server.accept()
-            conn.close()
+            with conn, conn.makefile("rb") as packet:
+                prefix = packet.read(4)
+                if not prefix: continue
+                command = packet.read(int(prefix, 16)).decode()
+                devices = {"192.0.2.21:5555", "192.0.2.22:5555"}
+                if command == "host:version":
+                    conn.sendall(b"OKAY00040029")
+                elif any(command == "host-serial:" + device + ":get-state" for device in devices):
+                    conn.sendall(b"OKAY0006device")
+                elif command.removeprefix("host:transport:") in devices:
+                    conn.sendall(b"OKAY")
+                    prefix = packet.read(4)
+                    if not prefix: continue
+                    if packet.read(int(prefix,16)) == b"shell:echo fixture":
+                        conn.sendall(b"OKAYfixture")
+                    else:
+                        conn.sendall(b"OKAYunexpected-service")
+                else:
+                    conn.sendall(b"OKAYunexpected-host-request")
 assert Path(socket_path).is_socket()
 serial = "192.0.2.21:5555"
 if args == ["connect", serial]:
     print("connected to " + serial)
+elif args == ["pair", "192.0.2.21:37000"]:
+    assert sys.stdin.read() == "123456\\n"
+    (keys / "paired").touch()
+    print("Successfully paired to 192.0.2.21:37000")
 elif args[:2] != ["-s", serial]:
     sys.exit("unexpected ADB target or command " + repr(args))
 elif args[2:] == ["get-state"]:
@@ -206,7 +259,7 @@ else:
 `, { mode: 0o700 });
   if (screenHelper) display = await isolatedScreen(screenHelper);
   station = spawn(binary, ["run", "--data", data, "--app", data], {
-    env: { ...(display?.env ?? process.env), PATH: bin + ":" + process.env.PATH, PYTHONPATH: modules, STILLFAIL_ADB: adbBin, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+    env: { ...(display?.env ?? process.env), PATH: bin + ":" + process.env.PATH, PYTHONPATH: modules, STILLFAIL_ADB: adbBin, STILLFAIL_SLACK_API: pageOrigin + "/slack-api", STILLFAIL_FARVIEW_BIN: farview ?? "", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_TEST_LOGIN_PAGE: profileBrowser ? pageOrigin.replace("127.0.0.1", "localhost") + "/profile-browser" : "" },
     stdio: ["ignore", "ignore", "pipe"],
   });
   stationExit = once(station, "exit");
@@ -265,6 +318,23 @@ else:
     assert.equal(relog.status, 200, relog.body);
     const profileJob = overview => overview.profiles.find(profile => profile.id === "local")?.login;
     assert.equal((await awaitLogin(profileJob)).state, "needs_code");
+    let firstProfileBrowser;
+    if (profileBrowser) {
+      const other = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team-other", peer.id(), "member"));
+      const readonly = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id(), "viewer"));
+      try {
+        assert.ok(other.helloReply.ok && readonly.helloReply.ok);
+        const foreignOverview = await adminCall(other.conn, "GET", "/overview");
+        assert.equal(foreignOverview.status, 200, foreignOverview.body);
+        assert.equal(profileJob(JSON.parse(foreignOverview.body)) ?? null, null);
+        assert.equal((await adminCall(other.conn, "POST", "/profiles/local/login-browser")).status, 409);
+        firstProfileBrowser = await openProfileBrowser({ member: member.conn, foreign: other.conn, readonly: readonly.conn,
+          path: "/profiles/local/login-browser", events: profileEvents });
+      } finally {
+        other.conn.close(0, "done");
+        readonly.conn.close(0, "done");
+      }
+    }
     const mismatch = await account("/profiles/local/login-code", { code: "fake-code#another-flow" });
     assert.equal(mismatch.status, 400, mismatch.body);
     assert.match(JSON.parse(mismatch.body).error, /state/);
@@ -274,12 +344,37 @@ else:
     assert.equal(JSON.parse(accepted.body).job.state, "verifying");
     assert.equal((await awaitLogin(profileJob, "done")).state, "done");
     assert.equal(await readFile(join(profileHome, "accepted"), "utf8"), "code received\n");
+    if (firstProfileBrowser) {
+      const stateFile = join(profileHome, ".stillfail-login-state.json");
+      const initial = await profileState(stateFile, firstProfileBrowser.credential);
+      assert.equal(initial.passkeys[0].signCount, 1);
+      assert.equal((await account("/profiles/local/login", {})).status, 200);
+      assert.equal((await awaitLogin(profileJob)).state, "needs_code");
+      const reused = await openProfileBrowser({ member: member.conn, path: "/profiles/local/login-browser", events: profileEvents });
+      assert.equal(reused.credential, firstProfileBrowser.credential);
+      assert.notEqual(reused.screen, firstProfileBrowser.screen);
+      assert.equal((await account("/profiles/local/login-code", { code: "fake-code#local-fixture" })).status, 200);
+      assert.equal((await awaitLogin(profileJob, "done")).state, "done");
+      await profileState(stateFile, reused.credential, initial.passkeys[0].signCount + 1);
+    }
 
     const newLogin = await account("/logins", { runtime: "claude" });
     assert.equal(newLogin.status, 200, newLogin.body);
     const { id: loginId } = JSON.parse(newLogin.body);
     const pendingJob = overview => overview.logins.find(login => login.id === loginId)?.job;
     assert.equal((await awaitLogin(pendingJob)).state, "needs_code");
+    if (profileBrowser) {
+      const foreign = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team-other", peer.id(), "member"));
+      try {
+        const path = "/logins/" + loginId + "/browser";
+        assert.equal((await adminCall(foreign.conn, "POST", path)).status, 404);
+        const overview = await adminCall(foreign.conn, "GET", "/overview");
+        assert.equal(overview.status, 200, overview.body);
+        assert.equal(pendingJob(JSON.parse(overview.body)), undefined);
+        const fresh = await openProfileBrowser({ member: member.conn, path, events: profileEvents });
+        assert.notEqual(fresh.credential, firstProfileBrowser.credential);
+      } finally { foreign.conn.close(0, "done"); }
+    }
     const newCode = await account("/logins/" + loginId + "/code", { code: "https://example.test/callback?code=fake-code&state=local-fixture#finished" });
     assert.equal(newCode.status, 200, newCode.body);
     assert.equal(JSON.parse(newCode.body).job.state, "verifying");
@@ -365,6 +460,62 @@ else:
     const deleteAdded = await adminCall(member.conn, "DELETE", "/devices/" + newDevice.id);
     assert.equal(deleteAdded.status, 200, deleteAdded.body);
 
+    const wireless = await pair("pair/start", {
+      kind: "android_tv", identifier: "192.0.2.21:5555", protocols: ["adb", "adb"], adbMode: "tls_wireless",
+    });
+    assert.equal(wireless.status, 200, wireless.body);
+    const androidPair = JSON.parse(wireless.body).pairId;
+    assert.match(androidPair, /^atv_[a-f0-9]{24}$/);
+    assert.deepEqual(JSON.parse(wireless.body), {
+      pairId: androidPair, done: false, step: 1, total: 1, protocol: "adb", adbMode: "tls_wireless",
+      adbPort: 5555, deviceProvidesPin: true, pairedProtocols: [],
+    });
+    const badAndroidPin = await pair("pair/finish", { pairId: androidPair, pin: "123", pairPort: 37000 });
+    assert.equal(badAndroidPin.status, 422, badAndroidPin.body);
+    assert.equal(JSON.parse(badAndroidPin.body).code, "invalid_pin");
+    const noPort = await pair("pair/finish", { pairId: androidPair, pin: "123456" });
+    assert.equal(noPort.status, 422, noPort.body);
+    assert.match(JSON.parse(noPort.body).error, /pairPort/);
+    const pairedAndroid = await pair("pair/finish", { pairId: androidPair, pin: "123456", pairPort: 37000 });
+    assert.equal(pairedAndroid.status, 200, pairedAndroid.body);
+    assert.deepEqual(JSON.parse(pairedAndroid.body), {
+      pairId: androidPair, done: true, protocols: ["adb"], pairedProtocols: ["adb"], model: "Android TV fixture",
+    });
+    await access(join(data, "devices/adb-keys/paired"));
+
+    const attachedAndroid = await attach({ name: "Wireless TV", kind: "android_tv", target: "192.0.2.21", pairId: androidPair });
+    assert.equal(attachedAndroid.status, 200, attachedAndroid.body);
+    const newAndroid = JSON.parse(attachedAndroid.body).device;
+    assert.equal(newAndroid.paired, true);
+    assert.deepEqual(newAndroid.protocols, ["adb"]);
+    const adbEnvelope = JSON.parse(await readFile(join(credentials, newAndroid.id + ".enc"), "utf8"));
+    const adbKey = hkdfSync("sha256", seed, Buffer.from(adbEnvelope.salt, "base64"), "stillfail-device-credentials/v1", 32);
+    const adbCipher = createDecipheriv("aes-256-gcm", adbKey, Buffer.from(adbEnvelope.iv, "base64"));
+    adbCipher.setAAD(Buffer.from("team\0" + newAndroid.id));
+    adbCipher.setAuthTag(Buffer.from(adbEnvelope.tag, "base64"));
+    assert.deepEqual(JSON.parse(Buffer.concat([adbCipher.update(Buffer.from(adbEnvelope.ciphertext, "base64")), adbCipher.final()])), {
+      adb: { host: "192.0.2.21", port: 5555, mode: "tls_wireless", serial: "192.0.2.21:5555" },
+    });
+    assert.equal((await pair("pair/finish", { pairId: androidPair })).status, 422);
+
+    const legacy = await pair("pair/start", {
+      kind: "android_tv", identifier: "192.0.2.21:5555", protocols: ["adb"], adbMode: "legacy_tcp",
+    });
+    assert.equal(legacy.status, 200, legacy.body);
+    const legacyPair = JSON.parse(legacy.body);
+    assert.equal(legacyPair.deviceProvidesPin, false);
+    assert.equal((await pair("pair/finish", { pairId: legacyPair.pairId })).status, 200);
+    const rebindAndroid = await pair(newAndroid.id + "/pair", { pairId: legacyPair.pairId });
+    assert.equal(rebindAndroid.status, 200, rebindAndroid.body);
+    assert.deepEqual(JSON.parse(rebindAndroid.body).device.protocols, ["adb"]);
+    assert.equal((await adminCall(member.conn, "DELETE", "/devices/" + newAndroid.id)).status, 200);
+
+    const cancelledAndroid = await pair("pair/start", { kind: "android_tv", identifier: "192.0.2.21", protocols: ["adb"], pairPort: 37000 });
+    assert.equal(cancelledAndroid.status, 200, cancelledAndroid.body);
+    const cancelledId = JSON.parse(cancelledAndroid.body).pairId;
+    assert.equal((await pair("pair/cancel", { pairId: cancelledId })).status, 200);
+    assert.equal((await pair("pair/finish", { pairId: cancelledId, pin: "123456" })).status, 422);
+
     tv = createTcpServer(socket => socket.end());
     tv.listen(0, "127.0.0.1");
     await once(tv, "listening");
@@ -385,6 +536,17 @@ else:
 
   const { port: mcpPort } = await jsonWhen(join(data, "run/mcp.json"), info => info.port > 0);
   const mcpBase = "http://127.0.0.1:" + mcpPort;
+  if (siteSignin) {
+    const owner = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id()));
+    const other = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id(), "member", { sub: "user-chen", email: "chen@example.com" }));
+    try {
+      await verifySiteSignin({ member: owner.conn, other: other.conn, origin: mcpBase, page: pageOrigin, passkeyOrigin: sitePasskey?.origin, data, events: siteEvents, farview });
+      await verifyExternalSignin({ member: owner.conn, other: other.conn, origin: mcpBase, page: pageOrigin, data, events: siteEvents });
+    } finally {
+      owner.conn.close(0, "done");
+      other.conn.close(0, "done");
+    }
+  }
   const openSession = await fetch(mcpBase + "/admin-api/sessions", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -400,18 +562,49 @@ else:
   } finally {
     tokenDb.close();
   }
+  if (profileBrowser) {
+    const member = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id()));
+    const foreign = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team-other", peer.id(), "member"));
+    const readonly = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id(), "viewer"));
+    try {
+      await verifyMachineLoginBrowser({ member: member.conn, foreign: foreign.conn, readonly: readonly.conn, origin: mcpBase, token, command: join(bin, "machine-login-fixture"), events: profileEvents });
+    } finally {
+      member.conn.close(0, "done");
+      foreign.conn.close(0, "done");
+      readonly.conn.close(0, "done");
+    }
+  }
   if (display) {
     const rw = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id()));
+    const other = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team-other", peer.id(), "member"));
     const ro = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id(), "viewer", {
       sub: "user-chen", email: "chen@example.com",
     }));
     try {
       await verifyMemberScreen({ member: rw.conn, readonly: ro.conn, origin: mcpBase, token, env: display.env });
-      const signal = AbortSignal.timeout(12000);
-      const observed = Promise.race([clicked, new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("the Chrome fixture was not clicked")), { once: true }))]);
-      await Promise.all([observed, verifyMemberBrowser({ member: rw.conn, readonly: ro.conn, url: origin + "/browser-screen-fixture", clicked: observed })]);
+      const observed = once(clicks, "browser", { signal: AbortSignal.timeout(12000) });
+      await Promise.all([observed, verifyMemberBrowser({ member: rw.conn, readonly: ro.conn, url: pageOrigin + "/browser-screen-fixture", clicked: observed })]);
+      const response = await fetch(mcpBase + "/admin-api/sessions", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "Other workspace browser fixture", profile: "local", runtime: "claude" }),
+      });
+      const created = await response.text();
+      assert.equal(response.status, 200, created);
+      const foreign = JSON.parse(created).key;
+      const db = new DatabaseSync(join(data, "stillfail.db"));
+      let foreignToken;
+      try {
+        db.prepare("UPDATE sessions SET ws=? WHERE key=?").run("team-other", foreign);
+        ({ token: foreignToken } = db.prepare("SELECT token FROM sessions WHERE key=?").get(foreign));
+      } finally { db.close(); }
+      await verifyAgentBrowser({ member: rw.conn, foreignMember: other.conn, origin: mcpBase, page: pageOrigin + "/browser-screen-fixture", token, foreignToken });
+      if (farview) {
+        const click = () => once(clicks, "farview", { signal: AbortSignal.timeout(8000) });
+        await verifyAgentFarview({ member: rw.conn, readonly: ro.conn, origin: mcpBase, page: pageOrigin + "/farview-screen-fixture", token, click });
+      }
     } finally {
       rw.conn.close(0, "done");
+      other.conn.close(0, "done");
       ro.conn.close(0, "done");
     }
   }
@@ -442,6 +635,12 @@ else:
   assert.equal(savedImage.height, 1);
   assert.equal((await readFile(savedImage.path))[0], 0x89);
 
+  if (process.env.STILLFAIL_TEST_ANDROID_REMOTE === "1") {
+    const remoteMember = await openAdminConn(peer, id, addr.ips[0], signMemberJwt("team", peer.id()));
+    try { await verifyAndroidRemote({ member: remoteMember.conn, origin: mcpBase, token, data }); }
+    finally { remoteMember.conn.close(0, "done"); }
+  }
+
   const rpc = await peer.connect(addr, Buffer.from("stillfail/station/2"), []);
   try {
     const list = await rpc.openBi();
@@ -454,6 +653,46 @@ else:
 
   const device = await peer.connect(addr, Buffer.from("stillfail/http/1"), []);
   try {
+    const rawAdb = await device.openBi();
+    const adbHead = JSON.stringify({ workspace: "team", device: existingAndroid.id, session: "test", tcp: true });
+    await rawAdb.write(Buffer.from(adbHead + "\n00"));
+    assert.equal((await head(rawAdb)).status, 200);
+    await rawAdb.write(Buffer.from("0chost:version"));
+    await rawAdb.finish();
+    const adbChunks = [];
+    for (;;) {
+      const chunk = await rawAdb.read();
+      if (!chunk) break;
+      adbChunks.push(chunk);
+    }
+    assert.equal(Buffer.concat(adbChunks).toString(), "OKAY00040029");
+
+    const adbFrame = command => Buffer.from(command.length.toString(16).padStart(4, "0") + command);
+    const adbRequest = async (command, service) => {
+      const stream = await device.openBi();
+      await stream.write(Buffer.from(adbHead + "\n"));
+      assert.equal((await head(stream)).status, 200);
+      await stream.write(adbFrame(command));
+      const body = [];
+      if (service) {
+        const bound = await stream.read();
+        assert.equal(String(bound), "OKAY");
+        await stream.write(adbFrame(service));
+      }
+      await stream.finish();
+      for (;;) {
+        const chunk = await stream.read();
+        if (!chunk) break;
+        body.push(chunk);
+      }
+      return Buffer.concat(body).toString();
+    };
+    assert.equal(await adbRequest("host-serial:192.0.2.21:5555:get-state"), "OKAY0006device");
+    assert.equal(await adbRequest("host:transport:192.0.2.21:5555", "shell:echo fixture"), "OKAYfixture");
+    for (const command of ["host:devices", "host:transport-any", "host:transport:192.0.2.22:5555", "host-serial:192.0.2.22:5555:get-state"]) {
+      assert.match(await adbRequest(command), /^FAIL[0-9A-F]{4}ADB request is outside this device grant$/);
+    }
+    assert.match(await adbRequest("host:transport:192.0.2.21:5555", "host:transport:192.0.2.22:5555"), /^FAIL/);
     const deviceHttp = async (method, path, body, headers = {}, selected = existingAirplay) => {
       const stream = await device.openBi();
       await stream.write(Buffer.from(JSON.stringify({ workspace: "team", device: selected.id, session: "test", tcp: true }) + "\n"));
@@ -550,5 +789,7 @@ else:
   for (const ws of cloud.clients) ws.terminate();
   cloud.close();
   server.close();
+  browserPages.close();
+  sitePasskey?.server.close();
   await rm(data, { recursive: true, force: true });
 }

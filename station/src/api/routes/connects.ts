@@ -71,6 +71,11 @@ export type ConnectEditDeps = {
   /// The station of workspace `ws` a connect of `kind` with this part (its tokens) runs on already, by its name (null:
   /// none): one being added there is refused (connects/workspace.ts). Absent: none is asked.
   heldBy?: (ws: string | null, kind: string, own: unknown) => Promise<string | null>;
+  /// Whether a connect is moving now (connects/workspace.ts `busy`): not edited nor deleted meanwhile (409).
+  busy?: (id: string) => boolean;
+  /// The station of `ws` that holds a connect of this id added here, as the workspace's directory says (connects/
+  /// workspace.ts `claimedElsewhere`; null: none): one added again here is refused.
+  claimedElsewhere?: (ws: string | null, id: string) => string | null;
 };
 
 export function connectEdits(deps: ConnectEditDeps) {
@@ -187,6 +192,11 @@ export function connectEdits(deps: ConnectEditDeps) {
     // A connect runs on one station of its workspace: one added here that runs on another already is refused.
     const adding = !(Array.isArray(raw().connects) ? raw().connects : []).some((c: Json) => c?.id === id);
     const addedKind = str(i.kind) ?? "slack";
+    if (adding) {
+      const there = deps.claimedElsewhere?.(r.viewer.workspace || home(), id) ?? null;
+      if (there !== null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: there }));
+    }
+    if (!adding && deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: edit it once it is there`);
     if (adding && deps.heldBy !== undefined) {
       const held = await deps.heldBy(r.viewer.workspace || home(), addedKind, deps.entry(addedKind)?.(i[addedKind], null) ?? null);
       if (held !== null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: held }));
@@ -353,6 +363,7 @@ export const connectRoutes = (deps: ConnectRoutesDeps): Route[] => {
       pattern: /^\/*connects\/+([^/]+)\/*$/,
       handle: answer(async (r, [raw]) => {
         const id = mine(r, segment(raw!));
+        if (deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: delete it once it is there`);
         return ok(
           await save(r, `delete connect ${id}`, (raw) => {
             const connects = connectsRaw(raw);

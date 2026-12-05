@@ -2609,7 +2609,7 @@ export class CloudSync {
               ),
             ];
             racers.push(Effect.sleep(SOCKET_IDLE_MS).pipe(Effect.as<Ev>({ idle: true })));
-            racers.push(beside ?? core.wakes.until((w) => w.suspectsConnections()).pipe(Effect.as<Ev>({ suspect: true })));
+            racers.push(beside ?? core.wakes.until((w) => w.target === null && w.suspectsConnections()).pipe(Effect.as<Ev>({ suspect: true })));
             const ev = yield* Effect.raceAllFirst(racers);
             if ("frame" in ev) {
               if (ev.frame === null) break;
@@ -2674,7 +2674,7 @@ export class CloudSync {
         }
         core.status.socketDown(sub, down, core.host.nowMs() + wait.ms);
         // A UI back after being away wants it now: the wait starts over.
-        const woken = yield* Effect.raceFirst(Effect.sleep(wait.ms).pipe(Effect.as(false)), core.wakes.next.pipe(Effect.as(true)));
+        const woken = yield* Effect.raceFirst(Effect.sleep(wait.ms).pipe(Effect.as(false)), core.wakes.until((w) => w.target === null).pipe(Effect.as(true)));
         wait.ms = woken ? SOCKET_RETRY_MS : Math.min(wait.ms * 2, SOCKET_RETRY_MAX_MS);
       }
     });

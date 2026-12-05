@@ -1166,6 +1166,11 @@ test "move_kept KeptLog::from_jsonl LentLog and HandoffCache" {
   let replayed = KeptLog::from_jsonl(l1 + l2 + "{\"k\":\"truncated")
   assert(replayed.has("a") && replayed.has("b"))
   assert(replayed.get("a") == Some("{\"x\":1}"))
+  assert(replayed.keys() == ["a", "b"])
+  let del = replayed.remove("a")
+  assert(!replayed.has("a") && replayed.keys() == ["b"])
+  let after_del = KeptLog::from_jsonl(l1 + l2 + del)
+  assert(!after_del.has("a") && after_del.has("b"))
   assert(replayed.compact_jsonl().length() > 0)
 
   let lent = LentLog::new()

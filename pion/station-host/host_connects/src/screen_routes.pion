@@ -4,8 +4,14 @@ import "host_upkeep"
 import "station_sys"
 
 pub fn ConnectsHandle::desktop_screens(self : ConnectsHandle) -> base_codec::Json {
+  self.screen_listing([])
+}
+
+pub fn ConnectsHandle::screen_listing(self : ConnectsHandle, agents : Array[BrowserScreenInfo], simulators : Array[SimulatorScreen] = []) -> base_codec::Json {
   let screens = [self.screen_views.screen("desktop","desktop",station_sys::hostname())]
   for screen in self.user_screens.listed(self.screen_views) { screens.push(screen) }
+  for screen in agents { screens.push(screen.shape(self.screen_views)) }
+  for screen in simulators { screens.push(screen.shape(self.screen_views)) }
   let fields = [("screens",base_codec::json_arr(screens))]
   if self.user_screens.available { fields.push(("browser",base_codec::json_bool(true))) }
   base_codec::json_obj(fields)
@@ -15,7 +21,7 @@ fn screen_admin_error(status : Int, error : String) -> host_http::Reply {
   host_http::Reply::{status,body:base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(error))]))}
 }
 
-pub fn ConnectsHandle::desktop_screen_route(self : ConnectsHandle, words : host_upkeep::Words, method : String, path : String, read_only : Bool, by : String) -> Option[host_http::Reply] {
+pub fn ConnectsHandle::desktop_screen_route(self : ConnectsHandle, words : host_upkeep::Words, method : String, path : String, read_only : Bool, by : String, agent_screen : String = "") -> Option[host_http::Reply] {
   if method == "GET" && path == "/screens" {
     return Some(host_http::Reply::{status:200,body:base_codec::json_stringify(self.desktop_screens())})
   }
@@ -34,8 +40,9 @@ pub fn ConnectsHandle::desktop_screen_route(self : ConnectsHandle, words : host_
   if !(debug_get || debug_post || debug_more || chrome || tab || end_all || view_op) { return None }
   let id = if raw_id == "desktop" { raw_id } else {
     let key = browser_screen_key(raw_id).unwrap_or("")
-    if key == "" || self.user_screens.get(key).is_none() { return Some(screen_admin_error(404,words.tr("station.screen.notFound",[]))) }
-    "browser:"+key
+    if key != "" && self.user_screens.get(key).is_some() { "browser:"+key }
+    else if agent_screen != "" && agent_browser_screen_id(raw_id) == Some(agent_screen) { agent_screen }
+    else { return Some(screen_admin_error(404,words.tr("station.screen.notFound",[]))) }
   }
   if debug_get || debug_post || debug_more || chrome {
     if read_only && !chrome { return Some(screen_admin_error(403,"a read-only member does not read an app's logs")) }

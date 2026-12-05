@@ -52,6 +52,7 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
     } else {
       st.unheld = true
       self.pair_told(false, true)
+      self.pair_personal_moved()
       k(self.personal_unheld_err())
     }
   }
@@ -66,6 +67,7 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
       if self.personal_fence_broken(fence).is_none() {
         let _ = self.personal_heard_of(no, kept, rd.fresh_answered, rd.reached_answered, self.personal_others_in(kept))
         self.pair_told(false, true)
+        self.pair_personal_moved()
       }
       held(true)
     }, record=Some((kept, false)))

@@ -14,6 +14,7 @@ enum PendingKind {
   Post(String, Channel[Result[String, String]])
   // (task, session, seq, msg_id_opt, index, expected_size, dest_path, tmp_path, offset, reply)
   FileChunk(String, String, Int64, Option[String], Int, Int64, String, String, Int64, Channel[Result[Unit, String]])
+  Raw(Channel[Result[String, String]])
 }
 
 struct PendingAsk {
@@ -57,7 +58,9 @@ fn cmd_timeout_ms(cmd : CommaOutboundCmd) -> Int64 {
   match cmd {
     PostTask(_, _, _, _, _, _, _, files, _) => if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_TIMEOUT_MS }
     DownloadFile(_, _, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
+    Ask(_, _, _, ms, _) => ms
     PushMetadata | Disconnect(_) => COMMA_ASK_TIMEOUT_MS
+    Notify(method, _) => comma_notice_timeout_ms(method)
   }
 }
 
@@ -65,7 +68,8 @@ fn cmd_workspace(cmd : CommaOutboundCmd) -> String {
   match cmd {
     PostTask(ws, _, _, _, _, _, _, _, _) => ws
     DownloadFile(ws, _, _, _, _, _, _, _, _) => ws
-    PushMetadata | Disconnect(_) => ""
+    Ask(ws, _, _, _, _) => ws
+    PushMetadata | Disconnect(_) | Notify(_, _) => ""
   }
 }
 
@@ -73,7 +77,8 @@ fn reject_cmd(cmd : CommaOutboundCmd, reason : String) -> Unit {
   match cmd {
     PostTask(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DownloadFile(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    PushMetadata | Disconnect(_) => ()
+    Ask(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    PushMetadata | Disconnect(_) | Notify(_, _) => ()
   }
 }
 
@@ -85,6 +90,7 @@ fn drain_to_queue(now_ms : Int64, cur_gen : Int64, bridge : CommaBridge, out_ch 
         let ws = cmd_workspace(cmd)
         let dl = now_ms + cmd_timeout_ms(cmd)
         queued.push(QueuedOutbound::{ gen: cur_gen, workspace: ws, deadline_ms: dl, cmd: move cmd })
+        comma_notices_bound(queued)
       }
       _ => break
     }
@@ -96,6 +102,7 @@ fn fail_stale_queued(queued : Array[QueuedOutbound], cur_gen : Int64, eff_ws : S
   for item in queued {
     match item.cmd {
       Disconnect(_) => kept.push(item)
+      Notify(method, _) if comma_notice_kept(method) => kept.push(item)
       PushMetadata => ()
       _ => {
         let wrong_gen = item.gen != cur_gen
@@ -117,6 +124,7 @@ fn expire_queued(now_ms : Int64, queued : Array[QueuedOutbound]) -> Unit {
   for item in queued {
     match item.cmd {
       PushMetadata | Disconnect(_) => kept.push(item)
+      Notify(method, _) if comma_notice_kept(method) => kept.push(item)
       _ => if now_ms >= item.deadline_ms {
         reject_cmd(item.cmd, "comma request timed out")
       } else {
@@ -151,6 +159,7 @@ fn fail_all_pending(pending : Map[String, PendingAsk], posting : Map[String, Pos
           let _ = hc_path_unlink(tmp_path.as_cstr())
           let _ = ch.send(Err(reason))
         }
+        Raw(ch) => { let _ = ch.send(Err(reason)) }
         Hello => ()
       }
       None => ()
@@ -179,6 +188,7 @@ fn expire_pending(now_ms : Int64, pending : Map[String, PendingAsk], posting : M
           let _ = hc_path_unlink(tmp_path.as_cstr())
           let _ = ch.send(Err("comma file download timed out"))
         }
+        Raw(ch) => { let _ = ch.send(Err("comma request timed out")) }
         Hello => ()
       }
       None => ()
@@ -243,6 +253,8 @@ fn dispatch_outbound_item(
   }
   match item.cmd {
     Disconnect(_) => (next_req_id, true, true, last_meta)
+    // (sent by the worker's loop itself: comma_notices.pion)
+    Notify(_, _) => (next_req_id, false, false, last_meta)
     PushMetadata => {
       let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
       let frame = build_metadata_frame(cfg, host, caps)
@@ -290,6 +302,22 @@ fn dispatch_outbound_item(
       pending.set(rid, PendingAsk::{ deadline_ms: item.deadline_ms, kind: PendingKind::Post(key, reply) })
       (next_req_id + 1, false, false, last_meta)
     }
+    Ask(_, method, params_json, _, reply) => {
+      let params = match base_codec::json_parse(params_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+      let rid = "st-" + next_req_id.to_string()
+      let frame = base_codec::json_obj([
+        ("type", base_codec::json_str("request")),
+        ("id", base_codec::json_str(rid)),
+        ("method", base_codec::json_str(method)),
+        ("params", params),
+      ])
+      if !ws_send_json(ws, frame) {
+        let _ = reply.send(Err("comma websocket write failed"))
+        return (next_req_id + 1, true, false, last_meta)
+      }
+      pending.set(rid, PendingAsk::{ deadline_ms: item.deadline_ms, kind: PendingKind::Raw(reply) })
+      (next_req_id + 1, false, false, last_meta)
+    }
     DownloadFile(_, task, session, seq, msg_id_opt, index, expected_size, dest_path, reply) => {
       if expected_size <= 0L {
         if write_atomic_bytes(dest_path, Bytes::new(0)) { let _ = reply.send(Ok(())) }
@@ -331,6 +359,15 @@ fn handle_pending_reply(
   let _ = pending.remove(rid)
   match p.kind {
     Hello => (next_req_id, false)
+    Raw(ch) => {
+      if mtype == "error" {
+        let err = j_str(msg, "error")
+        let _ = ch.send(Err(if err != "" { err } else { "Comma refused it" }))
+      } else {
+        let _ = ch.send(Ok(base_codec::json_stringify(base_codec::json_get(msg, "result").unwrap_or(base_codec::json_null()))))
+      }
+      (next_req_id, false)
+    }
     Post(pkey, ch) => {
       let _ = posting.remove(pkey)
       if mtype == "error" {
@@ -572,6 +609,11 @@ pub fn run_comma_worker(
         let mut close_now = false
         let mut bi = 0
         while bi < batch.length() {
+          if batch[bi].cmd is Notify(_, _) {
+            if !comma_notice_send(ws, batch[bi], queued) { close_now = true; bi = bi + 1; while bi < batch.length() { queued.push(batch[bi]); bi = bi + 1 }; break }
+            bi = bi + 1
+            continue
+          }
           let (nid, close_ws, perm_stop, next_meta) = dispatch_outbound_item(
             ws, cfg, eff_ws, conn_gen, host, bridge, pending, posting, next_req_id, last_meta_json, batch[bi],
           )

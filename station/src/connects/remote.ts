@@ -12,7 +12,8 @@
 // RemoteSurface asking the station it runs on, and whose people and channels go into its own names books; one it was
 // moved to has it in config.json under that same id. So a chat's session, and the thread it is in, keep the connect's
 // id as the connect moves. A Comma connect's Tasks run where the connect is (its protocol keeps them in its station's
-// store), as does a single-session connect's one session.
+// store), but those Comma asks to run on another station (comma/relayed.ts, on its own requests), as does a
+// single-session connect's one session.
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -49,6 +50,13 @@ export const ROUTE = "connect.route";
 export const BOTS = "connect.bots";
 /// The connects a station runs, as another of the workspace asks before one is added (one connect, one station).
 export const LIST = "connect.list";
+/// Claims of the workspace's connect directory (connects/directory.ts) a station made or took: told to the others.
+export const CLAIM = "connect.claim";
+/// The workspace's connect directory exchanged both ways (the asker's in the request, the other's in the answer): as a
+/// station starts before it connects its connects, and as it hears from one it did not tell its latest.
+export const DIRECTORY = "connect.directory";
+/// The threads of a connect whose chats run on the station asked, as a station that took the connect over asks them.
+export const THREADS_OWNED = "connect.threadsOwned";
 
 /// The kinds whose chats run on other stations: Slack's and Feishu's. A Comma connect's Tasks stay where it is.
 export const ROUTED: readonly ConnectKind[] = ["slack", "feishu"];

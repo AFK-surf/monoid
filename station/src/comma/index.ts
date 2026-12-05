@@ -10,7 +10,7 @@ import { NAMES_FILE } from "../connects/keys.ts";
 import type { NameBook } from "../connects/names.ts";
 import { log } from "../ops/log.ts";
 import { type CommaPeerInfo, type CommaProduct, commaDisplayName, commaPeerFromConfig, commaTeamLabel } from "./identity.ts";
-import { type CommaChats, type CommaCmftBridge, type CommaIndexes, type CommaWorkspaceMeta, CommaSurface } from "./surface.ts";
+import { type CommaChats, type CommaCmftBridge, type CommaIndexes, type CommaTaskPeers, type CommaWorkspaceMeta, CommaSurface } from "./surface.ts";
 import { CommaTasks } from "./tasks.ts";
 
 type Json = any;
@@ -105,6 +105,9 @@ export type CommaOptions = ConnectsOptions & {
   stationId?: () => string | null;
   /// CMFT v2 `/v1/connect` dispatch bridge.
   cmft?: CommaCmftBridge | null;
+  /// How connect `connect` of workspace `workspace` reaches the workspace's other stations for the Tasks Comma asks to
+  /// run there (`start.station`); none, every Task runs here.
+  peers?: (workspace: string, connect: string) => CommaTaskPeers;
 };
 
 export type CommaParts = ReturnType<typeof makeComma>;
@@ -151,7 +154,8 @@ export function makeComma(options: CommaOptions) {
         ownerActiveAt: isIn && options.ownerActiveAt ? () => options.ownerActiveAt!(c.workspace ?? null, c.resolvedOwnerEmail) : undefined,
         onOwnerActiveChange: isIn ? options.onOwnerActiveChange : undefined,
         stationId: options.stationId,
-        cmft: isIn ? (options.cmft ?? null) : null });
+        cmft: isIn ? (options.cmft ?? null) : null,
+        peers: isIn && workspace !== null && options.peers ? options.peers(workspace, c.id) : null });
     });
   let livePeerOf = (_id: string): CommaPeerInfo | null => null;
   const connects = makeConnects<ScopedConnect>(options, {

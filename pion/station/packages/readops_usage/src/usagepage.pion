@@ -17,6 +17,8 @@ import "readops_core"
 import "readops_local"
 import "sql_db"
 
+pub let REMOTE_RUNS_OF_SQL : String = "SELECT MAX(at) AS at, session, COUNT(*) AS n FROM remote_run_lookup WHERE ws = ?1 AND at >= ?2 AND at < ?3\n  GROUP BY strftime('%Y-%m-%d', (at + ?4 * 60000) / 1000.0, 'unixepoch'), session ORDER BY at, session"
+
 /// MoonBit `String::compare` semantics: shortlex on UTF-16 code units
 /// (shorter UTF-16 length first; equal length compared by UTF-16 code unit order `js_compare`).
 pub fn shortlex_compare(a : String, b : String) -> Int {
@@ -945,7 +947,7 @@ struct Asked {
   metadata : Bool
 }
 
-fn remote_runs_since(
+pub fn remote_runs_since(
   db : sql_db::Db,
   from : Int64,
   to : Int64,
@@ -972,7 +974,7 @@ fn remote_runs_since(
     }
     Some(v) => {
       match db.all(
-        "SELECT MAX(at) AS at, session, COUNT(*) AS n FROM remote_run_lookup WHERE ws = ?1 AND at >= ?2 AND at < ?3\n  GROUP BY strftime('%Y-%m-%d', (at + ?4 * 60000) / 1000.0, 'unixepoch'), session ORDER BY at, session",
+        REMOTE_RUNS_OF_SQL,
         [
           base_codec::json_str(v.workspace),
           readops_local::i64_json(from),

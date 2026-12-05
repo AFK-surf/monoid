@@ -817,12 +817,31 @@ fn job_name_items(
       }
     }
   }
-  let listed = fn(t : Map[String, base_codec::Json]) -> Bool {
+  let put_away = fn(t : Map[String, base_codec::Json]) -> Bool {
     let is_hidden = match readops_core::field(t, "hidden_at") {
       base_codec::Json::Null => false
       _ => true
     }
-    is_hidden == archived
+    if is_hidden {
+      return true
+    }
+    match readops_core::field(t, "home") {
+      base_codec::Json::Str(home) => {
+        match all.get(home) {
+          Some(x) => {
+            match readops_core::field(x, "archived_at") {
+              base_codec::Json::Null => false
+              _ => true
+            }
+          }
+          None => false
+        }
+      }
+      _ => false
+    }
+  }
+  let listed = fn(t : Map[String, base_codec::Json]) -> Bool {
+    put_away(t) == archived
   }
   // store.ts `threadsForChatNames`, of the scope's threads with the members it found
   let selected : Array[(Map[String, base_codec::Json], Array[Map[String, base_codec::Json]], Double)] = []
@@ -928,10 +947,11 @@ fn job_name_items(
   for i in 0..<threads.length() {
     let t = threads[i]
     let own = readops_chats::mb_json_eq(readops_core::field(t.0, "surface"), base_codec::json_str("chat"))
+    let home = readops_core::field(t.0, "home")
     for j in 0..<t.1.length() {
       let s = readops_core::js_text(readops_core::field(t.1[j], "session"))
       if own {
-        if listed(t.0) {
+        if listed(t.0) || readops_chats::mb_json_eq(home, base_codec::json_str(s)) {
           chatted.set(s, true)
         }
       } else if !origins.contains(s) {
@@ -940,16 +960,20 @@ fn job_name_items(
     }
   }
   let in_chat = fn(t : Map[String, base_codec::Json], members : Array[Map[String, base_codec::Json]]) -> Array[String] {
-    let home_null = match readops_core::field(t, "home") {
-      base_codec::Json::Null => true
-      _ => false
+    let home_opt = match readops_core::field(t, "home") {
+      base_codec::Json::Str(h) => Some(h)
+      _ => None
     }
-    let alone = archived && home_null
+    let alone = archived && home_opt.is_none()
     let pool = if alone { all } else { shown }
     let out : Array[String] = []
     for i in 0..<members.length() {
       let s = readops_core::js_text(readops_core::field(members[i], "session"))
-      if pool.contains(s) {
+      let is_home = match home_opt {
+        Some(h) if archived => s == h && all.contains(s)
+        _ => false
+      }
+      if pool.contains(s) || is_home {
         out.push(s)
       }
     }

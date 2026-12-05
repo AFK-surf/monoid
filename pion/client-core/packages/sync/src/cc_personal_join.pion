@@ -79,9 +79,14 @@ fn ClientCore::personal_unverified_in(self : ClientCore) -> Bool {
 fn ClientCore::personal_unverified_of(self : ClientCore, y : Option[PairTry]) -> Bool {
   let sub = self.membership.effective_sub()
   match y {
-    Some(t) => match t.personal {
-      Some(p) => return p.elsewhere == Some(sub) || p.unverified.contains(sub)
-      None => ()
+    Some(t) => {
+      if t.adopt.is_some() {
+        return false
+      }
+      match t.personal {
+        Some(p) => return p.elsewhere == Some(sub) || p.unverified.contains(sub) || self.personal_approvers_unverified()
+        None => ()
+      }
     }
     None => ()
   }
@@ -92,7 +97,7 @@ fn ClientCore::personal_unverified_of(self : ClientCore, y : Option[PairTry]) ->
 /// `elsewhere`: on its person's own lock already, it asks to join the one their stations keep beside it, dialling these
 /// devices as the read that decided it told them. Answered once the try is under way (its keys made where none is
 /// kept); what comes of it is `personal.pair` (`personalPairState`).
-fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock::PersonDevice]], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock::PersonDevice]], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, still : () -> Bool = fn() -> Bool { true }) -> Unit {
   let sub = self.membership.effective_sub()
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -145,6 +150,10 @@ fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock
       }
       if self.account_epoch != epoch {
         k(Err(signed_out_error(self.lang)))
+        return
+      }
+      if !still() {
+        k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
         return
       }
       let person = lock::person_ws(sub)
@@ -202,6 +211,7 @@ fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock
         active: 0,
         credentialed: [],
         hello: None,
+        hello_parts: None,
         boxed: None,
         oversized: false,
         on_signed: None,
@@ -338,10 +348,15 @@ fn ClientCore::personal_approved_now_k(
   self : ClientCore,
   y : PairTry,
   by : Option[String],
+  met_wss : Option[Array[String]],
   approved_in : Array[String],
   chains : Option[base_codec::Json],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
 ) -> Unit {
+  if !pair_personal_allowed(y, met_wss) {
+    k(Ok(()))
+    return
+  }
   let sub = self.membership.effective_sub()
   let person = lock::person_ws(sub)
   if !approved_in.contains(person) {
@@ -364,15 +379,15 @@ fn ClientCore::personal_approved_now_k(
   }
   let fence = self.personal_fence()
   let unverified = match y.personal {
-    Some(p) => p.elsewhere == Some(sub) || p.unverified.contains(sub)
-    None => false
+    Some(p) => p.elsewhere == Some(sub) || p.unverified.contains(sub) || self.personal_approvers_unverified()
+    None => self.personal_approvers_unverified()
   }
   if !unverified {
     self.personal_joined_k(fence, chain, None, k)
   } else {
     match by {
       Some(b) => self.personal_joined_k(fence, chain, Some([b]), k)
-      None => k(Ok(()))
+      None => k(Err(self.personal_outside_err()))
     }
   }
 }
@@ -437,9 +452,15 @@ fn ClientCore::personal_joined_in_turn_k(self : ClientCore, fence : PersonalFenc
         return
       }
     }
-    None => if other && self.personal_standing() == "member" {
-      k(Ok(()))
-      return
+    None => {
+      if self.personal_approvers_unverified() {
+        k(Err(self.personal_outside_err()))
+        return
+      }
+      if other && self.personal_standing() == "member" {
+        k(Ok(()))
+        return
+      }
     }
   }
   self.personal_pin_k(fence, entries, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -592,21 +613,23 @@ fn ClientCore::personal_recover_joined_k(
 fn ClientCore::personal_gone_roots(self : ClientCore, y : PairTry, results : Array[(PairMet, PairTried)]) -> (Array[String], Array[String]) {
   let roots : Array[String] = []
   let gone : Array[String] = []
-  if y.personal.is_none() {
+  if !pair_personal_requested(y) {
     return (roots, gone)
   }
-  let sub = self.membership.effective_sub()
+  let sub = if y.sub.length() > 0 { y.sub } else { self.membership.effective_sub() }
   for i in 0..<results.length() {
     let (m, r) = results[i]
     match r {
-      PairTried::Ended(e) => if m.confirmed && e.code == "pair_gone" {
+      PairTried::Ended(e) => if m.confirmed && e.code == "pair_gone" && pair_personal_allowed(y, Some(m.workspaces)) {
         match m.roots {
           Some(rs) => match base_codec::json_get(rs, sub) {
             Some(base_codec::Json::Str(root)) => {
               if !roots.contains(root) {
                 roots.push(root)
               }
-              gone.push(m.id)
+              if !gone.contains(m.id) {
+                gone.push(m.id)
+              }
             }
             _ => ()
           }

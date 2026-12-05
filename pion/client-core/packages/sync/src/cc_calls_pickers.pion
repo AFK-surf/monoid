@@ -571,7 +571,7 @@ fn ClientCore::bring_stands(self : ClientCore, st : String, epoch : Int64, ws : 
 /// One page of `bring` read onto the device, then the next, till none is left or its station is down; then `done` says
 /// what the call answers (`bring`'s `held`, or what `chat.find` finds in what is held then).
 fn ClientCore::bring_step(self : ClientCore, id : Int64, st : String, th : Int, epoch : Int64, ws : String, gen : Int, done : () -> protocol::CoreEvent) -> Option[protocol::CoreEvent] {
-  let numbers = store::history_entry_numbers(self.db, st, th)
+  let numbers = self.entry_numbers(st, th)
   let page = match present::said_next_page(numbers, store::history_thread_last(self.db, st, th), SAID_PAGE) {
     Some(q) => q
     None => return Some(done())
@@ -586,7 +586,7 @@ fn ClientCore::bring_step(self : ClientCore, id : Int64, st : String, th : Int, 
       return
     }
     let came = match r {
-      Ok(_) => store::history_entry_numbers(self.db, st, th).length() > had
+      Ok(_) => self.entry_numbers(st, th).length() > had
       Err(_) => false
     }
     let ev = if came { self.bring_step(id, st, th, epoch, ws, gen, done) } else { Some(done()) }

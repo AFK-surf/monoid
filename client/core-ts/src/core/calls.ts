@@ -44,7 +44,7 @@ export type Call =
   | { kind: "clientShown"; page: string }
   | { kind: "clientNetwork"; cellular: boolean }
   | { kind: "clientSyncAuth" }
-  | { kind: "wake"; away: number; network: boolean; retry: boolean }
+  | { kind: "wake"; away: number; network: boolean; retry: boolean; station: string | null }
   | { kind: "authBegin"; redirectUri: string; returnTo: string; deviceName: string | null }
   | { kind: "authComplete"; query: string }
   | { kind: "authPassword"; email: string; password: string; deviceName: string | null }
@@ -634,8 +634,9 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["away", "f64", "default"],
         ["network", "bool", "default"],
         ["retry", "bool", "default"],
+        ["station", S, "opt"],
       ]);
-      return { kind: "wake", away: p.away as number, network: p.network as boolean, retry: p.retry as boolean };
+      return { kind: "wake", away: p.away as number, network: p.network as boolean, retry: p.retry as boolean, station: (p.station as string | undefined) ?? null };
     }
     case "push.key":
       return { kind: "pushKey" };

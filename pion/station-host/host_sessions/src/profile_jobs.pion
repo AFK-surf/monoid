@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_connects"
 import "host_runtime"
 import "host_upkeep"
 import "station_jobs"
@@ -11,6 +12,7 @@ import "station_sys"
 // token it keeps them by: what crosses threads names them alone).
 
 enum ProfileWork {
+  OpenLoginPage(host_connects::ConnectsHandle,host_connects::LoginPageAsk,String,String)
   // A token pasted for a new profile, and the sign-in for a new profile it replaces ("": none).
   NewToken(String,String)
   // A token pasted over profile `id`'s login (its home).
@@ -47,6 +49,7 @@ struct ProfileJob {
 
 // What a job came to, for the sessions actor (`Request::Profiled`).
 pub enum ProfileDone {
+  LoginPageOpened(Int64,String,Int64,String,String)
   // A token taken for a new profile: kept as the login of home `trial`, made a profile there by the actor; the sign-in
   // it replaces.
   Made(Int64,String,String)
@@ -81,6 +84,10 @@ fn ProfileJob::refused(self : ProfileJob, status : Int, words : String) -> Unit 
 
 fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
   match self.work {
+    OpenLoginPage(connects,ask,failed,nothing) => match connects.open_login_page(ask) {
+      Ok(screen) => self.told(LoginPageOpened(self.ask,ask.id,ask.generation,screen,nothing))
+      Err(e) => self.refused(409,failed.replace("{error}",e))
+    }
     NewToken(pasted,login) => match checked_claude_token(w,self.stop,self.data,pasted) {
       Err((status,words)) => self.refused(status,words)
       Ok(token) => {

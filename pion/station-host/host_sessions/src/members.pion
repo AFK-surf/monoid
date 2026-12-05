@@ -59,6 +59,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
+  if path.starts_with("/browser/sign-ins/") { return Some(site_signin_member(w,db,owner,pool,connects,ask,path)) }
   if path.starts_with("/vault/") {
     let job = Grant(Member(ask,path.slice(6,path.length()),query))
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
@@ -72,7 +73,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if ask.method == "DELETE" && path.starts_with("/devices/") { return Some(remoting.delete_device(ask.viewer, path.slice(9,path.length()))) }
   if ask.method == "POST" && path == "/devices" { return Some(remoting.attach_device(ask)) }
   if ask.method == "POST" && path.starts_with("/devices/pair/") {
-    return remoting.airplay_pair_route(s,owner.stop,ask,path.slice(14,path.length()))
+    return remoting.device_pair_route(s,owner.stop,ask,path.slice(14,path.length()))
   }
   if ask.method == "POST" && path.starts_with("/devices/") && path.ends_with("/pair") {
     return Some(remoting.rebind_device(ask,path.slice(9,path.length()-5)))
@@ -80,12 +81,22 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if ask.method == "POST" && path == "/devices/scan" { return device_scan_route(db,pool,owner,ask) }
   if ask.method == "POST" && path == "/devices/airplay/install" { return remoting.airplay_installs.submit(pool, owner, ask) }
   if ask.method == "POST" && path == "/permissions/request" { return remoting.member_permission(pool,owner,ask) }
+  if ask.method == "PUT" && path == "/screen-service" {
+    if let Some(h) = connects {
+      if let Some(service) = h.screen_service { return member_screen_service(pool,service,ask,owner.data) }
+    }
+  }
   if ask.method == "POST" && (path == "/screens/browser" || host_connects::is_browser_screen_action(path)) {
     let live = match connects { Some(c) => c; None => return Some(said(503,"No Chrome browser is available on this station")) }
     let job = BrowserScreenAsked(BrowserScreenAsked::{connects:live,ask,path})
     return if pool.submit(job) { None } else { Some(said(503,"the station's browser is busy")) }
   }
   if let Some(connects) = connects {
+    let bits = path.split("/")
+    if (ask.method == "GET" && path == "/screens") || (bits.length() >= 4 && bits[1] == "screens" && (host_connects::agent_browser_screen_id(bits[2]).is_some() || host_connects::simulator_screen_id(bits[2]).is_some())) {
+      let job = MemberScreens(MemberScreens::{connects,ask,path,data:owner.data})
+      return if pool.submit(job) { None } else { Some(said(503,"the station's browser is busy")) }
+    }
     let viewer = ask.viewer
     let name = if viewer.name != "" { viewer.name } else { viewer.email }
     if let Some(response) = connects.desktop_screen_route(host_upkeep::config_lang(w,owner.data),ask.method,path,viewer.read_only(),name) {
@@ -100,11 +111,19 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
-  if path == "/move" || path == "/move/back" || path == "/moved" || path == "/retire" || path == "/retire/preview" {
+  if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
     if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins retire a station")) }
     if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
+    let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
+    return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+  }
+  // (an owner's or admin's takeover of a connect whose station is down, and a drain of this station's connects before
+  // maintenance: connects/workspace.ts)
+  if ask.method == "POST" && (path == "/connects/takeover" || path == "/connects/drain") {
+    let m = match moves { Some(m) => m; None => return Some(said(404,"taking connects over is not available on this station")) }
+    if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins do that")) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
@@ -121,6 +140,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
+  if path.starts_with("/copies/") && !(ask.method == "GET" && path == "/copies/settings") { return copies_route(owner,pool,remoting,ask,path,query) }
   match session_files_route(w,s,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
   match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w)) { Some(r) => return Some(r); None => () }
   let parts = path.split("/")
@@ -311,6 +331,13 @@ fn terminal_route(connects : Option[host_connects::ConnectsHandle], ask : host_m
 // host_connects' drive answered on the wait pool, its headers (a read's `stillfail-total`) as it gives them.
 fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
   let c = match connects { Some(c) => c; None => return Some(said(404,"no drive on this station")) }
+  let parts : Array[String] = []
+  for p in path.split("/") { if p != "" { parts.push(p) } }
+  // (POST /drive/transfers/<id>/cancel or /retry, transfers.ts: the id handed on as `id`, a member's own transfers alone)
+  if ask.method == "POST" && parts.length() == 4 && parts[0] == "drive" && parts[1] == "transfers" && (parts[3] == "cancel" || parts[3] == "retry") {
+    let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:"transfer_" + parts[3],query:"id=" + parts[2],watches:None})
+    return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+  }
   let action = match (ask.method,path) {
     ("GET","/drive") => "get"
     ("PUT","/drive/roots") => "put_roots"
@@ -325,14 +352,12 @@ fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool
     ("POST","/drive/zip") => "zip"
     ("POST","/drive/stage") => "stage"
     ("POST","/drive/grant") => "grant"
+    ("GET","/drive/watch") => "watch"
     ("POST","/drive/transfers") => "transfers_post"
     ("GET","/drive/transfers") => "transfers"
-    // (POST /drive/transfers/<id>/cancel or /retry: the id handed on as `id`)
-    ("POST",p) if p.starts_with("/drive/transfers/") && (p.ends_with("/cancel") || p.ends_with("/retry")) && p.split("/").length() == 5 => if p.ends_with("/cancel") { "transfer_cancel" } else { "transfer_retry" }
     _ => return Some(said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }
-  let query = if action == "transfer_cancel" || action == "transfer_retry" { "id=" + path.split("/")[3] } else { query }
-  let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:action,query:query})
+  let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:action,query:query,watches:c.watches})
   if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
 }
 

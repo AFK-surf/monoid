@@ -176,7 +176,7 @@ fn finish_verified_auth_complete_k(
                     return
                   }
                 }
-                match install_staged_account_db(sess, st, new_stored.sub) {
+                match install_staged_account_db(sess, st, new_stored.sub, session_id) {
                   Err(e) => {
                     emit_call_err(id, "sql_error", e)
                     done()

@@ -105,3 +105,28 @@ pub fn android_tv_protocols(row : base_codec::Json) -> Array[String] {
   }
   out
 }
+
+// The raw ADB client reaches the private server only through a device-bound guard.
+pub fn with_android_tv_adb_socket(w : World, stop : host_runtime::CancelToken, data : String, device : AndroidTvDevice, use : (Int) -> Result[Unit,String]) -> Result[Unit,station_devices::AndroidTvError] {
+  let target = android_adb_target(data,device,false)?
+  with_android_adb(w,stop,data,fn(adb : AndroidAdb) -> Result[Unit,station_devices::AndroidTvError] {
+    let serial = adb.ensure_connected(w,stop,target)?
+    let server = adb.socket_connect(w)
+    if server < 0 { return Err(android_error("adb_failed","the isolated ADB server did not take a connection")) }
+    let (mesh,peer) = match host_runtime::socketpair() {
+      Ok(fds) => fds
+      Err(e) => { tcp_close(w,server); return Err(android_error("adb_failed",e)) }
+    }
+    let mut result = Ok(())
+    scope(w,fn(s : Scope) -> Unit {
+      spawn(s,fn() -> Unit {
+        let _ = serve_android_adb_guard(w,stop,peer,server,serial)
+        tcp_close(w,peer)
+        tcp_close(w,server)
+      })
+      result = use(mesh)
+      host_runtime::cancel(stop)
+    })
+    match result { Ok(_) => Ok(()); Err(e) => Err(android_error("adb_failed",e)) }
+  })
+}

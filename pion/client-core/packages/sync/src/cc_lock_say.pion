@@ -154,6 +154,7 @@ fn ClientCore::personal_say_k(
   reason : String,
   k : (Result[Unit, protocol::CoreError]) -> Unit,
   stands : Option[() -> Bool] = None,
+  key_in_hand : Option[Int] = None,
 ) -> Unit {
   match self.personal_blocked_err() {
     Some(e) => {
@@ -178,7 +179,7 @@ fn ClientCore::personal_say_k(
       return
     }
   }
-  self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
+  let with_key = fn(u : Result[Int, String]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {
@@ -187,7 +188,9 @@ fn ClientCore::personal_say_k(
       }
     }
     let finish = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-      (host.release)(handle)
+      if key_in_hand.is_none() {
+        (host.release)(handle)
+      }
       k(r)
     }
     match self.personal_fence_broken(fence) {
@@ -225,7 +228,11 @@ fn ClientCore::personal_say_k(
         }, stands=stands)
       })
     })
-  })
+  }
+  match key_in_hand {
+    Some(handle) => with_key(Ok(handle))
+    None => self.personal_unseal_k(host, reason, with_key)
+  }
 }
 
 /// In the turn (`#state`): `make`'s statements signed one after another after the chain pinned, their bodies kept

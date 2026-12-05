@@ -154,6 +154,7 @@ fn Copies::level_once(self : Copies, w : World, ws : String, peer : String, k : 
       k.answers = false
       k.tries = 0
       self.prune_non_targets(ws)
+      if !self.handle.history.record(ws,clock_now_ms(w),"sync","station",peer,peer_name_in(w,self.data,ws,peer),true,(h.chats,h.messages,h.batches.length(),h.bytes),"",None) { io_eprintln(w,"copies: backup history not saved") }
     }
     Ok((_,Behind)) => ()
     Err(f) => {
@@ -162,6 +163,9 @@ fn Copies::level_once(self : Copies, w : World, ws : String, peer : String, k : 
       if refused_copies { self.accepts.set(peer,false) }
       let (reason, answers) = self.failed_why(w,ws,peer,f,was_error is Some(_) && was_reason == "offline")
       if reason != "old" && was_error is None { io_eprintln(w,"copies: a place not brought level (" + ws + ", " + peer + "): " + f.why) }
+      if was_error is None || reason != was_reason {
+        if !self.handle.history.record(ws,clock_now_ms(w),"sync","station",peer,peer_name_in(w,self.data,ws,peer),false,(0,0,0,0L),reason,Some(f.why)) { io_eprintln(w,"copies: backup history not saved") }
+      }
       k.error = Some(f.why)
       k.reason = reason
       k.answers = answers

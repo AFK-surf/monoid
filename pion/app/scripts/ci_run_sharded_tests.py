@@ -346,6 +346,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("pkg_dir")
     ap.add_argument("--shard", required=True, help="1-indexed k/N (e.g. 1/4)")
+    ap.add_argument("--include-file", action="append", default=[])
     ap.add_argument("--include-file-substr", action="append", default=[])
     ap.add_argument("--exclude-file-substr", action="append", default=[])
     ap.add_argument("--known-fail-file", default=None)
@@ -377,18 +378,48 @@ def main() -> int:
         sys.stderr.write(f"FAIL: 0 tests discovered in {args.pkg_dir}\n")
         return 2
 
-    selected: list[tuple[int, str]] = []
+    eligible: list[tuple[int, str, str]] = []
     for idx, fn, name in all_tests:
-        if args.include_file_substr and not any(s in fn for s in args.include_file_substr):
-            continue
         if args.exclude_file_substr and any(s in fn for s in args.exclude_file_substr):
+            continue
+        eligible.append((idx, fn, name))
+
+    if args.include_file:
+        unmatched_exact = [
+            f for f in args.include_file if not any(fn == f for _, fn, _ in eligible)
+        ]
+        if unmatched_exact:
+            sys.stderr.write(
+                f"FAIL: --include-file selector(s) matched 0 tests in {args.pkg_dir}: {unmatched_exact} "
+                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            return 2
+
+    if args.include_file_substr:
+        unmatched = [
+            s for s in args.include_file_substr if not any(s in fn for _, fn, _ in eligible)
+        ]
+        if unmatched:
+            sys.stderr.write(
+                f"FAIL: --include-file-substr selector(s) matched 0 tests in {args.pkg_dir}: {unmatched} "
+                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            return 2
+
+    has_include = bool(args.include_file or args.include_file_substr)
+    exact_files = set(args.include_file)
+    selected: list[tuple[int, str]] = []
+    for idx, fn, name in eligible:
+        if has_include and not (
+            fn in exact_files or any(s in fn for s in args.include_file_substr)
+        ):
             continue
         selected.append((idx, name))
 
     if not selected:
         sys.stderr.write(
             f"FAIL: 0 tests matched filters in {args.pkg_dir} "
-            f"(include={args.include_file_substr}, exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
+            f"(include_file={args.include_file}, include={args.include_file_substr}, exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
         )
         return 2
 

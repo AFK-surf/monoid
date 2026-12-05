@@ -41,6 +41,24 @@ pub struct CommaTaskRecord {
   pub extra : Array[(String, base_codec::Json)]
 }
 
+// A field the record keeps beside its own (tasks.ts `TaskPlace`: `targetStation`, `relayStation`), "" when none.
+pub fn CommaTaskRecord::extra_str(self : CommaTaskRecord, key : String) -> String {
+  for pair in self.extra {
+    if pair.0 == key { return match pair.1 { Str(v) => v.trim(); _ => "" } }
+  }
+  ""
+}
+
+// `extra` without the place fields, with `place` instead (a Task invited anew is where it is invited now).
+fn placed(extra : Array[(String, base_codec::Json)], place : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for pair in extra {
+    if pair.0 != "targetStation" && pair.0 != "relayStation" { out.push(pair) }
+  }
+  for pair in place { out.push(pair) }
+  out
+}
+
 pub struct CommaTasksStore {
   pub path : String
   pub by_connect : Map[String, Map[String, CommaTaskRecord]]
@@ -572,6 +590,7 @@ pub fn comma_tasks_invited(
   answered : Int64,
   links_opt : Option[CommaTaskLinks],
   workspace : String = "",
+  place : Array[(String, base_codec::Json)] = [],
 ) -> Result[CommaTaskRecord, String] {
   let _ = COMMA_TASKS_LOCK.lock()
   let res = match load_strict_unlocked(path) {
@@ -623,7 +642,7 @@ pub fn comma_tasks_invited(
               memory: next_mem, extra: old.start.extra,
             },
             fetched: old.fetched, answered: max_ans, left: false,
-            links: next_links, extra: old.extra,
+            links: next_links, extra: placed(old.extra, place),
           })
         }
         None => Ok(CommaTaskRecord::{
@@ -635,7 +654,7 @@ pub fn comma_tasks_invited(
           answered: if answered > 0L { answered } else { 0L },
           left: false,
           links: links_opt,
-          extra: [],
+          extra: placed([], place),
         })
       }
       match rec_res {

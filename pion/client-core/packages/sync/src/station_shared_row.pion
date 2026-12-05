@@ -435,6 +435,8 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
     return
   }
   self.lang = lang
+  self.rows_memo.pending_listed.clear()
+  store::kept_for_language(self.db, lang)
   let burst = sql::Burst::new(self.db)
   let updated : Map[String, Array[String]] = Map::new()
   let chats = match self.db.all(

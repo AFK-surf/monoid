@@ -13,8 +13,10 @@ import { Agents } from "../sessions/agents.ts";
 import { ControlPlane, Parts, Paths, Peers, Previous, Readers, StationConfig, Store } from "../services.ts";
 import { commaConnects, makeComma } from "./index.ts";
 import { CmftConnectRuntime } from "./cmft.ts";
-import { type CommaChats, OwnerActivity, workspaceMetaOf } from "./surface.ts";
-import { CHANGED, READ, READ_FILE, SAY, type WorkspaceReads, answerText, peerChangeNotifier, peerRead, workspaceRead } from "./peer.ts";
+import { type CommaChats, CommaSurface, OwnerActivity, workspaceMetaOf } from "./surface.ts";
+import { CHANGED, READ, READ_FILE, SAY, TASK, TASK_BACK, type WorkspaceReads, answerText, peerChangeNotifier, peerRead, workspaceRead } from "./peer.ts";
+import { RelayedTasks } from "./relayed.ts";
+import { candidates as modelsRun } from "../sessions/model-choice.ts";
 import { routerReadFile, routerReads, routerSaysAfter } from "./chats.ts";
 import { CommaStats, RevIndex, chatOf, connectScope, validRequesterEmail } from "./stats.ts";
 import { workspaceIndex } from "./workspace-index.ts";
@@ -289,7 +291,40 @@ export const CommaLive = Layer.effectDiscard(
       onOwnerActiveChange,
       modelsVersion: () => agents.hub.config().profiles,
       stationId: () => cloud.state?.station ?? null,
+      // A Task Comma asks to run on another station of the connect's workspace: asked there, as long as it is one.
+      peers: (ws, connect) => ({
+        self: () => cloud.state?.station ?? null,
+        check: (station) => {
+          if (!within(ws)) throw new Error("the workspace changed; retry");
+          member(cloud, station, ws);
+        },
+        ask: (station, op, params) => bus.ask(station, { method: TASK, workspace: ws, connect, op, params }),
+      }),
       cmft }), { kind: "comma", shown: (c, raw) => c.shown(raw), entry: commaEntry });
+    // The Tasks other stations' connects hand this one (relayed.ts): their connects the hub's, their surfaces asking
+    // Comma through those stations.
+    const relayed = new RelayedTasks({
+      tasks: comma.tasks, store,
+      models: (ws) => modelsRun(agents.hub.profilesIn(ws), null),
+      within,
+      receive: (connect, event) => agents.receive(connect, event),
+      ask: (station, request) => bus.ask(station, request),
+    });
+    agents.surfaces((id) => relayed.surface(id));
+    agents.connects(() => relayed.connects());
+    bus.on(TASK, async (peer: string, request: Json, workspace?: string) => {
+      if (typeof workspace !== "string" || !within(workspace)) throw new Error("not this workspace");
+      member(cloud, peer, workspace);
+      return await relayed.serve(peer, workspace, String(request?.connect ?? ""), String(request?.op ?? ""), request?.params ?? {});
+    });
+    // The station a Task of a connect here runs on asking Comma of it: only that station, of that Task.
+    bus.on(TASK_BACK, async (peer: string, request: Json, workspace?: string) => {
+      if (typeof workspace !== "string" || !within(workspace)) throw new Error("not this workspace");
+      member(cloud, peer, workspace);
+      const surface = comma.chat(String(request?.connect ?? ""));
+      if (!(surface instanceof CommaSurface)) throw new Error("that connect does not run on this station");
+      return await surface.answerBack(peer, workspace, String(request?.op ?? ""), request?.params ?? {});
+    });
     sendCommaNotification = (connectId, method, params) => comma.sendNotification(connectId, method, params);
     yield* Effect.acquireRelease(
       Effect.sync(() => agents.hub.setTaskMemory((key) => comma.tasks.memoryBySession(key))),
