@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { FakeFeishu } from "../../../../station/test/feishu-fake.ts";
 import { WebSocketServer } from "../../../../station/node_modules/ws/wrapper.mjs";
-import { setupRetireHarness, skip, closers, pair, readJson, rows, given, movePage, http } from "./fault-replica-retire-harness.ts";
+import { setupRetireHarness, skip, closers, pair, readJson, rows, given, movePage, http, type Launched } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -24,6 +24,16 @@ const ended = (door: number, to: string) => async () => {
   const p = await movePage(door, to);
   return p?.moving === null && p?.last?.station === to && p.last;
 };
+
+// Wait for `dest`'s startup connect-directory fence to settle (`dirLocal = []`) before injecting a colliding
+// `f1@<a>` entry out of band into `b/config.json`; otherwise `dest`'s initial `refresh_directory`/`directory_yields`
+// can either yield the injected entry away or claim it and cause `source` to yield `f1`.
+async function waitTargetDirectorySettled(source: Launched, dest: Launched, originId: string, connectId = "f1") {
+  await given("target directory settled before collision injection", async () => {
+    const o = await http(dest.door, "/admin-api/overview");
+    return (o.json?.connectDirectory ?? []).some((x: any) => x?.id === connectId && x?.origin === originId) || null;
+  }, () => `source: ${source.err()}\ndest: ${dest.err()}`, 30_000);
+}
 
 test("a whole move with a chat of a Feishu thread is refused before anything goes, the thread still heard here", { skip, timeout: 120_000 }, async () => {
   const feishu = await FakeFeishu.start();
@@ -134,6 +144,7 @@ test("a whole move asked again after a refused connect binds it to the login mov
   const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [{ language: "en", profiles: [login("source")], connects: [connect], maxNudges: 0 }, { language: "en", profiles: [login("target")], maxNudges: 0 }], [{ STILLFAIL_FEISHU_API: feishu.base }, { STILLFAIL_FEISHU_API: feishu.base }]);
   const log = () => `${source.err().slice(-600)}\n${dest.err().slice(-600)}`;
   await given("Feishu connected here", () => feishu.sockets.some((s) => s.readyState === 1), log);
+  await waitTargetDirectorySettled(source, dest, a.id);
   const targetPath = b.data + "/config.json";
   const initial = readJson(targetPath);
   writeFileSync(targetPath, JSON.stringify({...initial, connects:[{...connect,id:"f1@"+a.id, enabled:false}]}));
@@ -209,7 +220,8 @@ test("a whole move whose login's id there could not be kept here finishes once i
 });
 
 test("a station that lost the login a connect is bound to there since does not take the connect", { skip }, async () => {
-  const { a, b, stations: [source] } = await r5Stations();
+  const { a, b, stations: [source, dest] } = await r5Stations();
+  await waitTargetDirectorySettled(source, dest, a.id);
   const path = join(b.data, "config.json");
   const initial = readJson(path);
   writeFileSync(path, JSON.stringify({ ...initial, connects: [{ ...r5Connect, id: "f1@" + a.id }] }));
@@ -314,6 +326,7 @@ const retriedAfter = async (change: (login: any) => void) => {
     assert.equal((await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } })).status, 202);
     return given("the whole move ended", async () => { const p = await ended(source.door, b.id)(); return p && p.at !== previous && p; }, source.err, 90_000);
   };
+  await waitTargetDirectorySettled(source, dest, a.id);
   writeFileSync(targetFile, JSON.stringify({ ...readJson(targetFile), connects: [{ ...connect, id: "f1@" + a.id }] }));
   const first = await run();
   assert.match(first.failed?.error ?? "", /already/);
