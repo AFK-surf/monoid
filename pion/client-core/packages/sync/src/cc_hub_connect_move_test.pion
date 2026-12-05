@@ -1,0 +1,103 @@
+import "base_codec"
+import "effect"
+import "protocol"
+
+test "Hub Slack OAuth state identifies its workspace without changing Station callbacks" {
+  let hub = hub_test_json("{\"state\":\"ws/hub~A123~nonce\"}")
+  let station = hub_test_json("{\"state\":\"ws/st~A123~nonce\"}")
+  hub_must(hub_slack_workspace("slack.installed", hub) == "ws", "Hub OAuth is scoped to ws")
+  hub_must(hub_slack_workspace("slack.installed", station) == "", "Station OAuth keeps its existing path")
+  hub_must(hub_slack_workspace("slack.installed", hub_test_json("{\"state\":\"ws/hub~A123\"}")) == "", "missing nonce")
+}
+
+test "Station transfer imports threads before enabling Hub and rolls back on refusal" {
+  for reject in [false, true] {
+    let steps : Array[String] = []
+    let complete : Array[Bool] = []
+    let io = HubConnectIo::{
+      lang: "en",
+      hub: fn(method, fields, reply) {
+        let json = base_codec::json_obj(fields)
+        steps.push(method)
+        match method {
+          "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
+          "connect.upsert" if j_bool(hub_field(json, "config"), "enabled") && reject =>
+          reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "duplicate", message: "duplicate" }, refused: true }))
+          "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":4}")))
+          "connect.admin" => {
+            hub_must(j_str(json, "action") == "importThreads", "provider thread import")
+            reply(Ok(base_codec::Json::Null))
+          }
+          "connect.route" => {
+            hub_must(j_str(json, "station") == "st1", "thread route")
+            reply(Ok(base_codec::Json::Null))
+          }
+          _ => reply(Ok(base_codec::Json::Null))
+        }
+      },
+      station: fn(id, phase, body, reply) {
+        hub_must(id == "local", "original Station connector")
+        steps.push(phase)
+        if phase == "prepare" {
+          reply(Ok(hub_test_json("{\"id\":\"shared\",\"token\":\"demo\",\"config\":{},\"feishuThreads\":{},\"threads\":[{\"channel\":\"channel\",\"threadTs\":\"ts\",\"station\":\"st1\"}]}")))
+        } else {
+          hub_must(j_str(body, "token") == "demo", "Station handoff token")
+          reply(Ok(base_codec::Json::Null))
+        }
+      },
+    }
+    hub_move_in(io, "local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+      complete.push(match r { Ok(json) => j_str(json, "id") == "shared"; Err(_) => false })
+    })
+    let prefix = ["prepare", "connect.list", "connect.upsert", "connect.admin", "connect.route", "connect.upsert"]
+    if reject { prefix.push("abort"); prefix.push("connect.delete") }
+    else { prefix.push("finish") }
+    hub_must(steps == prefix && complete == [!reject], "transfer and rollback sequence")
+  }
+}
+
+test "Hub transfer waits for lease release before exporting and deleting" {
+  let rt = effect::Runtime::new()
+  let steps : Array[String] = []
+  let completed : Array[String] = []
+  let mut reads = 0
+  let io = HubConnectIo::{
+    lang: "en",
+    hub: fn(method, fields, reply) {
+      steps.push(method)
+      match method {
+        "connect.list" => {
+          reads += 1
+          let row = base_codec::json_obj([
+            ("connectId", base_codec::json_str("shared")), ("revision", base_codec::json_int(if reads == 1 { 4 } else { 5 })),
+            ("enabled", base_codec::json_bool(reads == 1)), ("leaseHeld", base_codec::json_bool(reads < 3)),
+          ])
+          reply(Ok(base_codec::json_obj([("connects", base_codec::json_arr([row]))])))
+        }
+        "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":5}")))
+        "connect.admin" => reply(Ok(hub_test_json("{\"result\":{\"connectId\":\"shared\",\"revision\":5,\"config\":{},\"feishuThreads\":{}}}")))
+        "connect.delete" => {
+          hub_must(j_int64(base_codec::json_obj(fields), "expectedRev") == 5L, "delete uses exported revision")
+          reply(Ok(base_codec::Json::Null))
+        }
+        _ => panic("unexpected Hub call")
+      }
+    },
+    station: fn(id, phase, body, reply) {
+      steps.push(phase)
+      hub_must(id == "shared" && hub_field(body, "feishuThreads") is base_codec::Json::Obj(_), "Station imports provider threads")
+      reply(Ok(hub_test_json("{\"id\":\"local\"}")))
+    },
+  }
+  let _ = rt.fork(fn(end : (effect::Exit[Unit]) -> Unit) {
+    hub_move_out(io, "shared", 4L, fn(r : Result[base_codec::Json, HubConnectFault]) {
+      match r { Ok(value) => completed.push(j_str(value, "id")); Err(_) => panic("transfer failed") }
+      end(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  hub_must(steps == ["connect.list", "connect.upsert", "connect.list"], "lease is still held")
+  rt.advance(250)
+  hub_must(steps == ["connect.list", "connect.upsert", "connect.list", "connect.list", "connect.admin", "import", "connect.delete"], "lease cleared before import")
+  hub_must(completed == ["local"], "local connector is returned")
+}

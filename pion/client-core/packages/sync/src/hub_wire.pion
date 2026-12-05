@@ -7,6 +7,7 @@ import "shell"
 
 let HUB_UNAVAILABLE : String = "hub_unavailable"
 let HUB_HANDSHAKE_MS : Int = 10000
+let HUB_CONNECTOR_MS : Int = 30000
 let HUB_PING_MS : Int = 25000
 let HUB_SILENT_MS : Int64 = 60000L
 
@@ -16,6 +17,12 @@ pub struct HubClientPool {
   links : Map[String, SharedHubLink]
   mut routes : Map[String, String]
   cold_events : effect::Semaphore
+  mut connector_changed : (String, Bool) -> Unit
+}
+
+struct HubConnectorCall {
+  kind : String
+  reply : effect::Deferred[base_codec::Json]
 }
 
 struct SharedHubLink {
@@ -28,12 +35,16 @@ struct SharedHubLink {
   streams : Map[Int64, HubStream]
   online : Map[String, Bool]
   rosters : Map[String, effect::Deferred[Unit]]
+  connector_calls : Map[String, HubConnectorCall]
+  connector_changed : (String, Bool) -> Unit
+  mut next_connector : Int64
   mut pending_rosters : Int
   mut handle : Int64
   mut next_sid : Int64
   mut closed : Bool
   mut hello_sent : Bool
   mut welcomed : Bool
+  mut connectors : Bool
   mut heard_at : Int64
   mut hello_sent_at : Int64
   mut ping_id : String
@@ -57,7 +68,12 @@ pub fn HubClientPool::new(
     links: Map::new(),
     routes: Map::new(),
     cold_events: effect::Semaphore::new(8),
+    connector_changed: fn(_, _) {},
   }
+}
+
+pub fn HubClientPool::set_connector_changed(self : HubClientPool, changed : (String, Bool) -> Unit) -> Unit {
+  self.connector_changed = changed
 }
 
 fn hub_workspaces(routes : Map[String, String], url : String) -> Array[String] {
@@ -102,6 +118,17 @@ fn SharedHubLink::close(self : SharedHubLink, why : String) -> Unit {
     self.handle = 0L
   }
   let _ = self.ready.fail(hub_error(why))
+  if self.connectors {
+    self.connectors = false
+    for ws in self.workspaces { self.connector_changed(ws, false) }
+  }
+  for id in self.connector_calls.keys() {
+    match self.connector_calls.get(id) {
+      Some(call) => { let _ = call.reply.fail(hub_error(why)) }
+      None => ()
+    }
+  }
+  self.connector_calls.clear()
   for sid in self.streams.keys() {
     match self.streams.get(sid) {
       Some(st) => st.stop(hub_error(why))
@@ -208,12 +235,21 @@ fn hub_hello(
     ("signature", base_codec::json_str(signature)),
     ("token", base_codec::json_str(j_str(grant, "token"))),
     ("readOnly", base_codec::json_bool(j_bool(grant, "read_only"))),
-    ("caps", base_codec::json_arr([base_codec::json_str("streams-v1")])),
+    ("caps", base_codec::json_arr([base_codec::json_str("streams-v1"), base_codec::json_str("connectors")])),
   ]))
 }
 
-fn SharedHubLink::send_text_k(self : SharedHubLink, frame : base_codec::Json, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+fn SharedHubLink::send_text_k(
+  self : SharedHubLink,
+  frame : base_codec::Json,
+  k : (effect::Exit[Unit]) -> Unit,
+  may_send : () -> Bool = fn() -> Bool { true },
+) -> Unit {
   self.outgoing.with_permit_k(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !may_send() {
+      done(effect::Exit::Interrupted)
+      return
+    }
     if self.closed || self.handle == 0L {
       done(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       return
@@ -266,6 +302,9 @@ fn SharedHubLink::roster(self : SharedHubLink, frame : base_codec::Json) -> Unit
   self.pending_rosters -= 1
   if self.pending_rosters == 0 {
     let _ = self.ready.succeed(())
+    if self.connectors {
+      for ws in self.workspaces { self.connector_changed(ws, true) }
+    }
   }
 }
 
@@ -316,6 +355,7 @@ fn SharedHubLink::control_k(
         return
       }
       self.welcomed = true
+      self.connectors = json_strs(frame, "caps").contains("connectors")
       let dt = self.sh.rt.now() - self.hello_sent_at
       self.rtt_ms = Some(if dt < 1L { 1.0 } else { dt.to_double() })
       self.query_k(0, k)
@@ -344,9 +384,24 @@ fn SharedHubLink::control_k(
       }
       k(effect::Exit::Succeeded(()))
     }
+    "connect.status.event" => {
+      let ws = j_str(frame, "workspace")
+      if self.connectors && self.workspaces.contains(ws) && j_str(frame, "connectId") != "" {
+        self.connector_changed(ws, true)
+      }
+      k(effect::Exit::Succeeded(()))
+    }
     "kicked" => k(effect::Exit::Failed(hub_error("hub_kicked")))
     // The ongoing receive deadline also covers PONG and any other valid control traffic.
-    _ => k(effect::Exit::Succeeded(()))
+    kind => {
+      match self.connector_calls.get(j_str(frame, "id")) {
+        Some(call) if kind == "error" || kind == call.kind + ".ok" => {
+          let _ = call.reply.succeed(frame)
+        }
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    }
   }
 }
 
@@ -528,6 +583,88 @@ fn HubClientPool::active_link(self : HubClientPool, workspace : String) -> Optio
   }
 }
 
+pub fn HubClientPool::connectors_available(self : HubClientPool, workspace : String) -> Bool {
+  match self.active_link(workspace) {
+    Some(link) => link.connectors && link.pending_rosters == 0
+    None => false
+  }
+}
+
+pub fn HubClientPool::probe_connectors(self : HubClientPool, workspace : String) -> Unit {
+  let _ = self.link(workspace)
+}
+
+pub fn HubClientPool::connector_request_k(
+  self : HubClientPool,
+  workspace : String,
+  kind : String,
+  body : Array[(String, base_codec::Json)],
+  may_send : () -> Bool,
+  k : (effect::Exit[base_codec::Json]) -> Unit,
+) -> Unit {
+  if !may_send() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  let link = match self.link(workspace) {
+    Some(value) => value
+    None => {
+      k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+      return
+    }
+  }
+  link.ready.wait_k(fn(ready : effect::Exit[Unit]) -> Unit {
+    match ready {
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Succeeded(_) => link.connector_send_k(workspace, kind, body, may_send, k)
+    }
+  })
+}
+
+fn SharedHubLink::connector_send_k(
+  self : SharedHubLink,
+  workspace : String,
+  kind : String,
+  body : Array[(String, base_codec::Json)],
+  may_send : () -> Bool,
+  k : (effect::Exit[base_codec::Json]) -> Unit,
+) -> Unit {
+  if self.closed || !self.connectors {
+    k(effect::Exit::Failed(hub_error("hub_connectors_unavailable")))
+    return
+  }
+  self.next_connector += 1L
+  let id = "c:" + self.next_connector.to_string()
+  let reply : effect::Deferred[base_codec::Json] = effect::Deferred::new()
+  let fields = [
+    ("type", base_codec::json_str(kind)),
+    ("id", base_codec::json_str(id)),
+    ("workspace", base_codec::json_str(workspace)),
+  ]
+  for field in body {
+    if field.0 != "type" && field.0 != "id" && field.0 != "workspace" { fields.push(field) }
+  }
+  self.connector_calls.set(id, HubConnectorCall::{ kind: kind, reply: reply })
+  effect::timeout_k(HUB_CONNECTOR_MS, fn(done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+    self.send_text_k(base_codec::json_obj(fields), fn(sent : effect::Exit[Unit]) -> Unit {
+      match sent {
+        effect::Exit::Succeeded(_) => reply.wait_k(done)
+        effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+        effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+      }
+    }, may_send=may_send)
+  }, fn(ex : effect::Exit[Option[base_codec::Json]]) -> Unit {
+    self.connector_calls.remove(id)
+    match ex {
+      effect::Exit::Succeeded(Some(frame)) => k(effect::Exit::Succeeded(frame))
+      effect::Exit::Succeeded(None) => k(effect::Exit::Failed(hub_error("hub_timeout")))
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+  })
+}
+
 fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[SharedHubLink] {
   let url = match self.routes.get(workspace) {
     Some(value) => value
@@ -552,12 +689,16 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     streams: Map::new(),
     online: Map::new(),
     rosters: rosters,
+    connector_calls: Map::new(),
+    connector_changed: self.connector_changed,
+    next_connector: 0L,
     pending_rosters: workspaces.length(),
     handle: 0L,
     next_sid: 0L,
     closed: false,
     hello_sent: false,
     welcomed: false,
+    connectors: false,
     heard_at: 0L,
     hello_sent_at: 0L,
     ping_id: "",

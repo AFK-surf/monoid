@@ -42,6 +42,10 @@ export class CoreError extends Error {
     return new CoreError("invalid_params", message);
   }
 
+  static unsupported(): CoreError {
+    return new CoreError("unsupported", t("core-logic.mesh.unsupported"));
+  }
+
   /// What a host said went wrong (`From<HostError>`): what wake.rs gives up with, and what the core said itself
   /// (`HostError.said`), in the person's language; anything else (a system's, the network's, in its own words) as what
   /// kind of failure it was (`plainly`).

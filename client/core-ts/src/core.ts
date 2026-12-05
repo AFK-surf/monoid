@@ -53,6 +53,7 @@ import { StationsSync } from "./station/sync.ts";
 import { SendTrace } from "./station/send-trace.ts";
 import { StationTopics } from "./station/topics.ts";
 import type { StationWire } from "./station/wire.ts";
+import { HubConnectors } from "./station/hub-connectors.ts";
 import type { Mesh } from "./mesh.ts";
 import { credentialsFor, meshWire } from "./station/mesh-wire.ts";
 import type { Iroh } from "./iroh.ts";
@@ -189,6 +190,7 @@ export class Inner {
   scheduler!: Scheduler;
   cloudSync!: CloudSync;
   stations!: StationsSync;
+  hubConnectors!: HubConnectors;
   stationTopics!: StationTopics;
   views!: Views;
   /// The iroh this host has, and the mesh over it once up (mesh.ts).
@@ -501,6 +503,7 @@ export class Core {
       store.setSource(inner.router);
       inner.iroh = options.iroh ?? null;
       inner.stations = new StationsSync(inner, options.wire ? options.wire(inner) : meshWire(inner));
+      inner.hubConnectors = new HubConnectors(inner);
       inner.stationTopics = new StationTopics(inner, inner.stations);
       inner.router.owners.push(inner.stationTopics);
       installStationCalls();
@@ -1511,6 +1514,8 @@ function callAuthTarget(
       const account = "cloud" in call.op.target && call.op.target.cloud ? call.op.target.cloud : undefined;
       return { protectedWrite: true, ...(ws ? { workspace: ws } : {}), ...(account ? { account } : {}) };
     }
+    case "hubConnect":
+      return { protectedWrite: true, workspace: call.op.workspace };
     default: {
       if (name.startsWith("vault.") || name.startsWith("lock.")) {
         const st = callStation(call);
@@ -1596,6 +1601,7 @@ export function syncWorkspaceAuth(inner: Inner, ws: string): void {
   const alreadySeeded = prevDigest !== undefined;
   const deps = vaultCalls.dependentVaultWorkspaces(inner, ws);
   if (owner === null || wsView === undefined) {
+    inner.hubConnectors?.discover(ws);
     if (!alreadySeeded) return;
     const nextTuple: [string | null, unknown, boolean, boolean, boolean] = [owner, null, false, false, false];
     const digest = JSON.stringify(nextTuple);
@@ -1646,6 +1652,7 @@ export function syncWorkspaceAuth(inner: Inner, ws: string): void {
       inner.pendingAuthConfirm.delete(ws);
     }
   }
+  inner.hubConnectors?.discover(ws);
 }
 
 export function gone(): CoreError {

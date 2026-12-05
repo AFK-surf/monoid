@@ -56,6 +56,7 @@ import { passwordCardAnswer } from "./passwords.ts";
 import * as logins from "../station/machine-logins.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { StationAddr } from "../station/addr.ts";
+import { hubConnectProjection, type HubConnectors } from "../station/hub-connectors.ts";
 import type { LinkDiag } from "../station/link.ts";
 import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
@@ -1146,6 +1147,7 @@ const SETTINGS_PARTS = new Set(["automaticDecisions", "archiving"]);
 
 /// What the views are put together with: the core's store and data, and what the accounts say of a workspace.
 export type ViewsEnv = {
+  hubConnectorsOf?: HubConnectors["shown"];
   host: Host;
   runner: Runner;
   store: Store;
@@ -1241,6 +1243,7 @@ function vaultAskOf(card: J): VaultAskOf | null {
 export function envOf(core: Inner): ViewsEnv {
   const owner = (workspace: string) => core.workspaces.of(workspace).owner;
   return {
+    hubConnectorsOf: (workspace) => core.hubConnectors.shown(workspace),
     host: core.host,
     runner: core.runner,
     store: core.store,
@@ -5012,6 +5015,7 @@ export class Views implements Owner {
     // takes is let go of there), each on its station; and whether the first step is a profile: a connect runs a
     // profile's model, and no station has one (each read). Whatever `mine` is.
     const slackApps: J[] = [];
+    const hub = this.#core.hubConnectorsOf?.(scope);
     let noProfile = stations.length > 0;
     for (const s of stations) {
       const part = this.#connectsPart(s.address);
@@ -5031,7 +5035,11 @@ export class Views implements Owner {
         if (shown !== null) items.push({ station: s.address, stationName: s.name, connect: shown });
       }
     }
-    return { ok: { me, items, wait: looks.waitNote(waiting, failing, items.length === 0), slackApps, noProfile } };
+    if (!mine) for (const row of hub?.rows ?? []) {
+      items.push({ station: "hub", stationName: "Monoid Hub", hubHosted: true, connect: present.connect(hubConnectProjection(row)) });
+    }
+    const hubFlags = hub?.hubConnectorsAvailable ? { hubConnectorsAvailable: true, hubCanManage: hub.hubCanManage } : {};
+    return { ok: { me, items, wait: looks.waitNote(waiting, failing, items.length === 0), slackApps, noProfile, ...hubFlags } };
   }
 
   /// Connect `connect` as it is shown (Connect): its owner said as the viewer `me` knows them among the workspace's
@@ -5058,6 +5066,20 @@ export class Views implements Owner {
   #connectOf(scope: string, station: string, id: string, kind: "page" | "candidates"): Value | undefined {
     const stations = this.#stationsOr(scope);
     if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
+    const hub = this.#core.hubConnectorsOf?.(scope);
+    const hubFlags = hub?.hubConnectorsAvailable ? { hubConnectorsAvailable: true, hubCanManage: hub.hubCanManage } : {};
+    if (station === "hub") {
+      if (kind === "candidates") return { ok: { candidates: [] } };
+      const row = hub?.rows.find((r) => r.connectId === id);
+      if (row === undefined) return { ok: null };
+      return { ok: {
+        station, stationName: "Monoid Hub", hubHosted: true, ...hubFlags,
+        leaseHeld: row.leaseHeld, revision: row.revision, fingerprint: row.fingerprint,
+        allowlist: row.allowlist, autoStation: row.autoStation,
+        connect: present.connect(hubConnectProjection(row)),
+        sessions: [], bound: null, running: 0, changes: [], runtimeChanges: false,
+      } };
+    }
     const s = stations.find((x) => x.address === station);
     if (s === undefined || !s.online) return { ok: null };
     // (of what is kept of its overview beside it, data.ts overviewConnects: never the whole)
@@ -5072,7 +5094,7 @@ export class Views implements Owner {
     const me = this.me(scope);
     const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
     const threads = arr(this.ok({ topic: "threads", station }));
-    return { ok: { station, stationName: s.name, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...connectSessions(connect, sessions, threads) } };
+    return { ok: { station, stationName: s.name, ...hubFlags, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...connectSessions(connect, sessions, threads) } };
   }
 
   // ── a chat ──

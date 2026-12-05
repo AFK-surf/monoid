@@ -736,6 +736,7 @@ export function meshWire(inner: Inner): StationWire {
   return new HubStationWire(wire, {
     host: inner.host,
     runner: inner.runner,
+    connectorsChanged: (workspace, available) => inner.hubConnectors?.changed(workspace, available),
     hubFor: (workspace) => inner.cloudSync.workspaceHub(workspace),
     workspacesForUrl: (url) => inner.cloudSync.workspacesForHubUrl(url),
     fetchHubToken: (workspace, pkSha256) =>

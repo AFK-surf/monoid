@@ -121,6 +121,14 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   }
   let st = topic_text(topic, "station")
   let cid = topic_text(topic, "id")
+  if st == "hub" {
+    let value = if topic.name == "connectCandidates" {
+      base_codec::json_obj([("candidates", base_codec::json_arr([]))])
+    } else {
+      self.hub_connect_page(ws, cid)
+    }
+    return Some(protocol::CoreEvent::Value(id, value, None))
+  }
   let mut found : Option[present::StationInfo] = None
   for s in infos {
     if s.address == st && self.can_read_station(st) {
@@ -176,5 +184,6 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   for f in present::connect_sessions(connect, sessions, shown, chat_of, self.lang) {
     fs.push(f)
   }
+  for f in self.hub_connect_flags(ws) { fs.push(f) }
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ConnectView", base_codec::json_obj(fs)), None))
 }

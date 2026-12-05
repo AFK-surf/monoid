@@ -51,6 +51,7 @@ export type Call =
   | { kind: "signOut"; account: string }
   | { kind: "deleteAccount"; account: string }
   | { kind: "op"; op: ops.Request }
+  | { kind: "hubConnect"; op: ops.HubConnectOperation }
   | { kind: "profileModels"; op: ops.Request; id: string; models?: unknown; disabledModels?: unknown }
   | { kind: "profilesReorder"; scope: string; station: string | null; keys: string[] }
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
@@ -291,6 +292,8 @@ export function callStation(call: Call): string | null {
 /// Whether a call is one a person does and waits on.
 export function counts(call: Call, name: string): boolean {
   switch (call.kind) {
+    case "hubConnect":
+      return call.op.action !== "admin";
     case "decisionForm":
     case "policyForm":
     case "agentEnvForm":
@@ -1546,6 +1549,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     };
   }
   const p = orEmpty(params);
+  const hub = ops.hubOperation(name, p);
+  if (hub !== null) return { kind: "hubConnect", op: hub };
   const adb = parseAdb(name, p);
   if (adb) return { kind: "adb", call: adb };
   const rig = parseRig(name, p);

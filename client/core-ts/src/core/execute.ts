@@ -223,6 +223,8 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
         });
       case "pushKey":
         return inner.provider.pushKey();
+      case "hubConnect":
+        return inner.hubConnectors.run(call.op);
       case "op":
         if ("cloud" in call.op.target) {
           const op = call.op;

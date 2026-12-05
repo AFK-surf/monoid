@@ -3,7 +3,7 @@
 // (the effects declared beside each operation).
 import { CoreError } from "./error.ts";
 import { current, t } from "./i18n.ts";
-import { utf8 } from "./util.ts";
+import { isObject, utf8 } from "./util.ts";
 
 /// Where an operation goes: a station (its address), or still.fail cloud as a signed-in account.
 export type Target = { station: string } | { cloud: string };
@@ -149,6 +149,14 @@ export const PARAMS: Record<string, string> = {
   "connect.delete": "id:string",
   "connect.reconnect": "id:string",
   "connect.move": "id:string to:string",
+  "connect.hubUpsert": "workspace:string id?:string revision?:number config:json",
+  "connect.hubDelete": "workspace:string id:string revision:number",
+  "connect.hubVerify": "workspace:string id:string",
+  "connect.hubReconnect": "workspace:string id:string",
+  "connect.hubAdmin": "workspace:string kind:string action:string id?:string params?:json",
+  "connect.hubMoveIn": "workspace:string station:string id:string",
+  "connect.hubMoveOut": "workspace:string station:string id:string revision:number",
+  "connect.hubResume": "workspace:string station:string id:string resume:string",
   "connect.bindSession": "connect:string session?:string title?:string",
   "connect.putSlackApp": "connect:string input?:json from?:json",
   "feishu.register": "domain?:string name?:string bind?:json mode?:string requireMention?:boolean threads?:boolean",
@@ -161,7 +169,7 @@ export const PARAMS: Record<string, string> = {
   "slack.verify": "connect?:string install?:string appToken?:string botToken?:string",
   "slack.makeApp": "team?:string settings?:json icon?:string",
   "slack.dropApp": "appId:string",
-  "slack.installed": "code?:string state?:string",
+  "slack.installed": "code?:string state?:string workspace?:string",
   "slack.addConfigToken": "refreshToken?:string",
   "slack.removeConfigToken": "team:string",
   "slack.people": "",
@@ -297,6 +305,83 @@ export const PARAMS: Record<string, string> = {
   "admin.hubRotateReportToken": "",
   "admin.workspaceSetHub": "workspace:string enabled:boolean",
 };
+
+type HubFields = Record<string, unknown>;
+
+export type HubConnectOperation = { workspace: string } & (
+  | { action: "admin"; body: HubFields }
+  | { action: "upsert"; id: string; revision: number; config: HubFields }
+  | { action: "delete"; id: string; revision: number }
+  | { action: "verify"; id: string }
+  | { action: "reconnect"; id: string }
+  | { action: "toHub"; station: string; id: string }
+  | { action: "toStation"; station: string; id: string; revision: number }
+  | { action: "resume"; station: string; id: string; resume: "finish" | "abort" }
+);
+
+const HUB_OPS = new Set([
+  "connect.hubUpsert", "connect.hubDelete", "connect.hubVerify", "connect.hubReconnect",
+  "connect.hubAdmin", "connect.hubMoveIn", "connect.hubMoveOut", "connect.hubResume",
+]);
+
+const HUB_SLACK_ACTIONS = new Set([
+  "createAppUrl", "groups", "overview", "addConfigToken", "deleteConfigToken", "verifySlackTokens",
+  "createApp", "deleteApp", "appSettings", "exportManifest", "editManifest", "updateManifest", "setIcon", "upgradeApp",
+]);
+const HUB_FEISHU_ACTIONS = new Set(["register.start", "register.status", "register.list", "register.cancel", "register.complete", "verify"]);
+
+export function hubOperation(name: string, raw: unknown): HubConnectOperation | null {
+  const params = isObject(raw) ? raw : {};
+  if (name === "slack.installed") {
+    const state = typeof params.state === "string" ? params.state : "";
+    const match = /^([^/~]+)\/hub~[^/~]+~[^/~]+$/.exec(state);
+    if (!match) {
+      if (state.split("~")[0]?.endsWith("/hub")) throw CoreError.invalid(t("core-logic.hubConnect.invalid"));
+      return null;
+    }
+    if (typeof params.code !== "string" || params.code === "") throw CoreError.invalid(t("core-logic.hubConnect.invalid"));
+    return { workspace: match[1]!, action: "admin", body: { kind: "slack", action: "installApp", params: { state, code: params.code } } };
+  }
+  if (!HUB_OPS.has(name)) return null;
+  const { workspace, station, config, resume } = params;
+  const action = typeof params.action === "string" ? params.action : "";
+  const id = typeof params.id === "string" ? params.id : "";
+  const revision = typeof params.revision === "number" && Number.isSafeInteger(params.revision) && params.revision > 0 ? params.revision : 0;
+  const validId = /^[A-Za-z0-9_-]{1,128}$/.test(id);
+  if (typeof workspace !== "string" || workspace === "" || workspace.includes("/")) throw CoreError.invalid(t("core-logic.hubConnect.invalid"));
+  switch (name) {
+    case "connect.hubUpsert":
+      if ((id === "" || validId && revision > 0) && isObject(config)) return { workspace, action: "upsert", id, revision, config };
+      break;
+    case "connect.hubDelete":
+      if (validId && revision > 0) return { workspace, action: "delete", id, revision };
+      break;
+    case "connect.hubVerify":
+    case "connect.hubReconnect":
+      if (validId) return { workspace, action: name === "connect.hubVerify" ? "verify" : "reconnect", id };
+      break;
+    case "connect.hubAdmin": {
+      const kind = params.kind;
+      const actions = kind === "slack" ? HUB_SLACK_ACTIONS : kind === "feishu" || kind === "lark" ? HUB_FEISHU_ACTIONS : null;
+      if (actions?.has(action) && (id === "" || validId)) {
+        return { workspace, action: "admin", body: { kind, action, ...(id !== "" ? { connectId: id } : {}), params: params.params ?? {} } };
+      }
+      break;
+    }
+    case "connect.hubMoveIn":
+      if (id !== "" && typeof station === "string") return { workspace, action: "toHub", station, id };
+      break;
+    case "connect.hubMoveOut":
+      if (validId && typeof station === "string" && revision > 0) return { workspace, action: "toStation", station, id, revision };
+      break;
+    case "connect.hubResume":
+      if (id !== "" && typeof station === "string" && (resume === "finish" || resume === "abort")) {
+        return { workspace, action: "resume", station, id, resume };
+      }
+      break;
+  }
+  throw CoreError.invalid(t("core-logic.hubConnect.invalid"));
+}
 
 /// Writes that are not shown as under way (`doing`): quick and quiet.
 export const QUIET_WRITES = ["session.warm", "widget.setState", "login.drop", "signin.fill"];

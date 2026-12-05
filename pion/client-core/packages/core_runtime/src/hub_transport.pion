@@ -36,8 +36,19 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
             }
           }, may_send=current)
       })
+      pool.set_connector_changed(fn(ws : String, available : Bool) -> Unit {
+        if !sess.stopped && sess.core.db_account_sub == Some(account) {
+          sess.core.hub_connector_changed(ws, available)
+        }
+      })
       pool.configure(sess.core.hub_routes())
       sess.hub_pool = Some(pool)
+      sess.core.set_hub_connector_pool(Some(pool), fn() -> Unit {
+        if !sess.stopped {
+          emit_topic_refresh(sess, "connects")
+          emit_topic_refresh(sess, "connect")
+        }
+      })
       pool
     }
   }
@@ -46,6 +57,7 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
 fn clear_hub_pool(sess : RuntimeSession) -> Unit {
   let pool = sess.hub_pool
   sess.hub_pool = None
+  sess.core.set_hub_connector_pool(None, fn() {})
   match pool {
     Some(value) => value.close()
     None => ()
@@ -53,9 +65,14 @@ fn clear_hub_pool(sess : RuntimeSession) -> Unit {
 }
 
 fn reconcile_hub_routes(sess : RuntimeSession) -> Unit {
-  match sess.hub_pool {
-    Some(pool) => pool.configure(sess.core.hub_routes())
-    None => ()
+  let routes = sess.core.hub_routes()
+  if routes.length() == 0 && sess.hub_pool.is_none() {
+    return
+  }
+  let pool = hub_client_pool(sess)
+  pool.configure(routes)
+  for ws in routes.keys() {
+    pool.probe_connectors(ws)
   }
 }
 
