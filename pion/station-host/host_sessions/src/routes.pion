@@ -48,6 +48,7 @@ pub enum Command {
   DeleteLogin(String)
   SubmitLoginCode(String, String)
   PostMachineProfile(String)
+  ParityRoute(String, String, String, String)
 }
 
 pub enum Request {
@@ -99,6 +100,8 @@ pub enum Request {
   MachineProfileFinish(String, String, host_http::Pending)
   // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
   Profiled(ProfileDone)
+  // Internal station notice to an agent's private inbox (`InboxNotices`, never written to visible `entries`).
+  StationNotice(String, String)
 }
 
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
@@ -300,6 +303,14 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let viewer_email = req.head.header("stillfail-viewer-email").unwrap_or("")
       host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
         dispatch_later(box, Command::SignInAction(sid, act, viewer_email, raw), done)
+      })
+    }))
+    routes.prefix_any("/admin-api/", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let m = req.head.method
+      let sub = req.path.slice(10, req.path.length())
+      let q = req.query
+      host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+        dispatch_later(box, Command::ParityRoute(m, sub, q, raw), done)
       })
     }))
   }

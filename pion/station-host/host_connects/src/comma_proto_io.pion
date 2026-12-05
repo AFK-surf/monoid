@@ -51,6 +51,8 @@ pub enum CommaRpcKind {
   RouterReadFile(String, String, Int64, String, Int64)
   // (connect_ws, task_ref, text, key, requester, close_card, expected_card_seq, requester_email)
   RouterSay(String, String, String, String, String, Bool, Option[Int64], String)
+  // (connect_ws, comma_server, params_json)
+  CmftDispatch(String, String, String)
 }
 
 pub struct CommaInboundRpc {
@@ -693,6 +695,13 @@ fn handle_comma_request(
     let say_key = j_str(params, "key").trim()
     let close_card = j_bool(params, "close_card", false)
     enqueue_async_rpc(inflight, ws, req_id, conn_gen, eff_ws, bridge, cfg.id, CommaRpcKind::RouterSay(eff_ws, task_ref, said, say_key, who, close_card, expected_card_seq, req_email), "the workspace changed while writing")
+    return
+  }
+
+  if method == "cmft.dispatch" {
+    let thread_key = j_str(params, "thread_key").trim()
+    if thread_key == "" { ws_send_error(ws, req_id, "cmft.dispatch: thread_key is required"); return }
+    enqueue_async_rpc(inflight, ws, req_id, conn_gen, eff_ws, bridge, cfg.id, CommaRpcKind::CmftDispatch(eff_ws, cfg.comma_server, base_codec::json_stringify(params)), "the workspace changed while dispatching")
     return
   }
 

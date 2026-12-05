@@ -48,6 +48,8 @@ struct WaysSyncState {
   mut relay_retry : Int64
   // The relay token the endpoint and its relays are given (relay_token.pion).
   relay : RelayToken
+  // Mesh directory peer RPC state (`meshRelays.*`, `meshScopes.exchange`).
+  mut mesh_dir : MeshDirectoryState
 }
 
 fn WaysSyncState::new() -> WaysSyncState {
@@ -69,6 +71,7 @@ fn WaysSyncState::new() -> WaysSyncState {
     relay_failed: false,
     relay_retry: 0L,
     relay: RelayToken::new(),
+    mesh_dir: MeshDirectoryState::new(),
   }
 }
 

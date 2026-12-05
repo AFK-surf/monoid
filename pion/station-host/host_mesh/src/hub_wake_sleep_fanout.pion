@@ -1,0 +1,338 @@
+import "base_codec"
+import "host_shim"
+import "station_common"
+import "station_mesh"
+
+// Extended Monoid Hub wire frames: `state.put.ok`, `state.put.err`, `fanout.ask`, `fanout.ask.ok`,
+// `sleep.req`, `sleep.ok`, `sleep.rejected`, `wake.task`, `wake.pending`, `wake.fail`,
+// `client.stations`, `client.stations.ok`, `client.life`.
+// Mirrors `station/src/mesh/hub-protocol.ts`, `hub-client.ts`, and `hub-sleep.ts`.
+
+struct HubStatePutPending {
+  ws : String
+  kind : String
+  key : String
+  deadline : Int64
+  reply : Option[Reply]
+}
+
+struct HubFanoutPending {
+  ws : String
+  answer : Reply
+  deadline : Int64
+}
+
+struct HubClientStationsPending {
+  ws : String
+  answer : Reply
+  deadline : Int64
+}
+
+pub fn hub_wake_pending_frame(task_id : String, delay_ms : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("wake.pending")),
+    ("taskId", base_codec::json_str(task_id)),
+    ("delayMs", base_codec::json_int64(if delay_ms < 0L { 0L } else { delay_ms })),
+  ])
+}
+
+pub fn hub_wake_fail_frame(task_id : String, error : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("wake.fail")),
+    ("taskId", base_codec::json_str(task_id)),
+    ("error", base_codec::json_str(error)),
+  ])
+}
+
+pub fn hub_client_stations_frame(id : String, ws : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("client.stations")),
+    ("id", base_codec::json_str(id)),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+}
+
+fn Plane::hub_is_idle_for_sleep(self : Plane) -> Bool {
+  let h = self.hub
+  h.inbound.length() == 0 && h.asks.length() == 0 && h.fanouts.length() == 0 &&
+  !h.machine.inbox.busy() && h.streams.length() == 0
+}
+
+fn Plane::hub_send_wake_pending(self : Plane, task_id : String, delay_ms : Int64) -> Unit {
+  if !self.hub.machine.welcomed || task_id == "" { return }
+  self.hub_send_text(hub_wake_pending_frame(task_id, delay_ms))
+}
+
+fn Plane::hub_send_wake_fail(self : Plane, task_id : String, error : String) -> Unit {
+  if !self.hub.machine.welcomed || task_id == "" { return }
+  self.hub_send_text(hub_wake_fail_frame(task_id, error))
+}
+
+fn Plane::hub_fanout_ask(
+  self : Plane,
+  ws : String,
+  request : base_codec::Json,
+  timeout_ms : Int64,
+  answer : Reply,
+  now : Int64,
+  secs : Int64,
+) -> Bool {
+  let h = self.hub
+  if h.settings.is_none() || !h.workspaces.contains(ws) || self.hub_locked(ws, secs) { return false }
+  if !h.machine.welcomed || !h.announced.contains(ws) || h.fanouts.length() >= MAX_EXCHANGES {
+    answer.tell_unreached("the Hub is not connected or is busy")
+    return true
+  }
+  let dur = if timeout_ms > 0L { timeout_ms } else { 30000L }
+  self.serial -= 1L
+  let id = "f" + self.serial.to_string()
+  let frame = station_mesh::hub_fanout_ask(id, ws, request, dur)
+  match station_mesh::hub_encode(frame) {
+    Ok(text) => {
+      h.fanouts.set(id, HubFanoutPending::{ ws: ws, answer: answer, deadline: now + dur })
+      let _ = self.hub_enqueue(HubText(text), text.length())
+    }
+    Err(_) => answer.tell_unreached("fanout request is too large for the Hub")
+  }
+  true
+}
+
+fn Plane::hub_request_client_stations(self : Plane, ws : String, answer : Reply, now : Int64) -> Bool {
+  let h = self.hub
+  if !h.machine.welcomed || ws == "" {
+    answer.tell_unreached("the Hub is not connected")
+    return false
+  }
+  self.serial -= 1L
+  let id = "cs" + self.serial.to_string()
+  let frame = hub_client_stations_frame(id, ws)
+  match station_mesh::hub_encode(frame) {
+    Ok(text) => {
+      h.client_stations_asks.set(id, HubClientStationsPending::{ ws: ws, answer: answer, deadline: now + 15000L })
+      let _ = self.hub_enqueue(HubText(text), text.length())
+      true
+    }
+    Err(_) => {
+      answer.tell_unreached("client.stations request is too large")
+      false
+    }
+  }
+}
+
+fn Plane::hub_sleep_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  let h = self.hub
+  let cfg = match h.settings { Some(s) => s; None => return }
+  if cfg.mode != "serverless" { return }
+  if h.sleep_req_id != "" && now >= h.sleep_req_deadline {
+    h.sleep_req_id = ""
+    h.sleep_req_deadline = 0L
+    let _ = h.sleep.answered(false, self.hub_is_idle_for_sleep())
+    return
+  }
+  let idle = self.hub_is_idle_for_sleep()
+  if h.sleep.sample(idle, h.machine.welcomed, now) {
+    self.serial -= 1L
+    let id = "sl" + self.serial.to_string()
+    h.sleep_req_id = id
+    h.sleep_req_deadline = now + 15000L
+    self.hub_send_text(station_mesh::hub_sleep_req(id, h.machine.cursor.last_inbox_seq, h.machine.cursor.epoch))
+  }
+  let _ = secs
+}
+
+fn Plane::hub_extended_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  let h = self.hub
+  for id in h.state_puts.keys() {
+    let p = h.state_puts[id]
+    if now >= p.deadline {
+      let _ = h.state_puts.remove(id)
+      match p.reply { Some(r) => r.tell_unreached("Hub state.put timed out"); None => () }
+    }
+  }
+  for id in h.fanouts.keys() {
+    let f = h.fanouts[id]
+    if now >= f.deadline {
+      let _ = h.fanouts.remove(id)
+      f.answer.tell_unreached("Hub fanout.ask timed out")
+    }
+  }
+  for id in h.client_stations_asks.keys() {
+    let c = h.client_stations_asks[id]
+    if now >= c.deadline {
+      let _ = h.client_stations_asks.remove(id)
+      c.answer.tell_unreached("Hub client.stations timed out")
+    }
+  }
+  self.hub_sleep_tick(now, secs)
+}
+
+fn Plane::hub_extended_lost(self : Plane, why : String) -> Unit {
+  let h = self.hub
+  for id in h.state_puts.keys() {
+    let p = h.state_puts[id]
+    let _ = h.state_puts.remove(id)
+    match p.reply { Some(r) => r.tell_unreached(why); None => () }
+  }
+  for id in h.fanouts.keys() {
+    let f = h.fanouts[id]
+    let _ = h.fanouts.remove(id)
+    f.answer.tell_unreached(why)
+  }
+  for id in h.client_stations_asks.keys() {
+    let c = h.client_stations_asks[id]
+    let _ = h.client_stations_asks.remove(id)
+    c.answer.tell_unreached(why)
+  }
+  h.sleep_req_id = ""
+  h.sleep_req_deadline = 0L
+  if h.sleep.disconnected() {
+    h.machine.cursor.epoch = station_mesh::hub_cursor_next_epoch(h.machine.cursor, host_shim::wall_ms())
+    let _ = h.save_cursor()
+  }
+}
+
+fn Plane::hub_handle_extended_frame(self : Plane, frame : base_codec::Json, kind : String, now : Int64, secs : Int64) -> Bool {
+  let h = self.hub
+  match kind {
+    "state.put.ok" => {
+      let id = hub_text(frame, "id")
+      let seq = hub_number(frame, "seq")
+      match h.state_puts.get(id) {
+        Some(p) => {
+          let _ = h.state_puts.remove(id)
+          if seq > h.heads.get(p.ws).unwrap_or(0L) { h.heads.set(p.ws, seq) }
+          match p.reply {
+            Some(r) => r.tell(Ok(PeerAnswer::of(base_codec::json_obj([("seq", base_codec::json_int64(seq))]), None)))
+            None => ()
+          }
+        }
+        None => ()
+      }
+      true
+    }
+    "state.put.err" => {
+      let id = hub_text(frame, "id")
+      let code = hub_text(frame, "code")
+      let err = station_common::json_str_field(frame, "error").unwrap_or(code)
+      match h.state_puts.get(id) {
+        Some(p) => {
+          let _ = h.state_puts.remove(id)
+          match p.reply {
+            Some(r) => r.tell(Err(if err != "" { err } else { "state.put failed: " + code }))
+            None => ()
+          }
+        }
+        None => ()
+      }
+      true
+    }
+    "fanout.ask.ok" => {
+      let id = hub_text(frame, "id")
+      match h.fanouts.get(id) {
+        Some(f) => {
+          let _ = h.fanouts.remove(id)
+          let answers = base_codec::json_get(frame, "answers").unwrap_or(base_codec::json_obj([]))
+          f.answer.tell(Ok(PeerAnswer::of(answers, None)))
+        }
+        None => ()
+      }
+      true
+    }
+    "sleep.ok" => {
+      let id = hub_text(frame, "id")
+      if h.sleep_req_id == id {
+        h.sleep_req_id = ""
+        h.sleep_req_deadline = 0L
+      }
+      match h.sleep.answered(true, self.hub_is_idle_for_sleep()) {
+        Sleep => {
+          self.hub_disconnect(now, secs, "sleeping")
+          h.retry = 9223372036854775807L
+        }
+        AwakeAgain => {
+          h.machine.cursor.epoch = station_mesh::hub_cursor_next_epoch(h.machine.cursor, secs * 1000L)
+          let _ = h.save_cursor()
+          self.hub_disconnect(now, secs, "waking")
+          h.backoff = 0L
+          h.retry = now
+        }
+        _ => ()
+      }
+      true
+    }
+    "sleep.rejected" => {
+      let id = hub_text(frame, "id")
+      if h.sleep_req_id == id {
+        h.sleep_req_id = ""
+        h.sleep_req_deadline = 0L
+      }
+      let _ = h.sleep.answered(false, self.hub_is_idle_for_sleep())
+      true
+    }
+    "wake.task" => {
+      let task_id = hub_text(frame, "taskId")
+      let target = hub_text(frame, "station")
+      if task_id != "" {
+        if h.wake_tasks.length() >= 64 {
+          h.wake_tasks = hub_array_part(h.wake_tasks, 1, h.wake_tasks.length())
+        }
+        h.wake_tasks.push(frame)
+        if target != "" && target != self.client.key.id {
+          // Non-waker station cannot wake another station directly.
+          self.hub_send_wake_fail(task_id, "this station does not run a waker for " + target)
+        }
+      }
+      true
+    }
+    "client.stations.ok" => {
+      let id = hub_text(frame, "id")
+      let ws = hub_text(frame, "workspace")
+      let stations = match base_codec::json_get(frame, "stations") {
+        Some(Arr(xs)) => xs
+        _ => []
+      }
+      if ws != "" { h.client_stations_cache.set(ws, stations) }
+      match h.client_stations_asks.get(id) {
+        Some(ask) => {
+          let _ = h.client_stations_asks.remove(id)
+          ask.answer.tell(Ok(PeerAnswer::of(base_codec::json_obj([
+            ("workspace", base_codec::json_str(ws)),
+            ("stations", base_codec::json_arr(stations)),
+          ]), None)))
+        }
+        None => ()
+      }
+      true
+    }
+    "client.life" => {
+      let ws = hub_text(frame, "workspace")
+      let st = hub_text(frame, "station")
+      let status = hub_text(frame, "status")
+      if ws != "" && st != "" && status != "" {
+        let entry_fields : Array[(String, base_codec::Json)] = [
+          ("station", base_codec::json_str(st)),
+          ("status", base_codec::json_str(status)),
+        ]
+        match station_common::json_str_field(frame, "mode") { Some(m) => entry_fields.push(("mode", base_codec::json_str(m))); None => () }
+        match station_common::json_strict_int64_field(frame, "epoch") { Some(e) => entry_fields.push(("epoch", base_codec::json_int64(e))); None => () }
+        match station_common::json_strict_int64_field(frame, "at") { Some(a) => entry_fields.push(("at", base_codec::json_int64(a))); None => () }
+        let entry = base_codec::json_obj(entry_fields)
+        let cur = h.client_stations_cache.get(ws).unwrap_or([])
+        let next : Array[base_codec::Json] = []
+        let mut replaced = false
+        for item in cur {
+          if hub_text(item, "station") == st {
+            next.push(entry)
+            replaced = true
+          } else {
+            next.push(item)
+          }
+        }
+        if !replaced { next.push(entry) }
+        h.client_stations_cache.set(ws, next)
+      }
+      true
+    }
+    _ => false
+  }
+}

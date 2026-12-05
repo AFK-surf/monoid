@@ -1,0 +1,417 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "http"
+import "sql_db"
+import "station_common"
+import "station_sys"
+
+// HTTP routes for Git Identities (3), Projects (5), Presets & Preset-Projects (7), and Board (3).
+// Total: 18 routes, aligned with Node `station/src/git-identity/module.ts`, `api/routes/projects.ts`,
+// `api/routes/presets.ts`, and `api/routes/board.ts`.
+
+fn split_non_empty(path : String) -> Array[String] {
+  let out : Array[String] = []
+  for p in path.split("/") {
+    if p != "" { out.push(p) }
+  }
+  out
+}
+
+fn parse_body_obj(body : String) -> base_codec::Json {
+  match base_codec::json_parse(body) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => base_codec::json_obj([])
+  }
+}
+
+fn json_ok(j : base_codec::Json) -> host_http::Reply {
+  reply(200, base_codec::json_stringify(j))
+}
+
+// ── Git Identities (3): GET/PUT/DELETE /git-identities ──
+
+fn handle_git_identities_http(w : World, data : String, viewer : host_mesh::Viewer, method : String, query : String, body : String) -> host_http::Reply {
+  let ws_opt = normalize_git_workspace(if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") })
+  let viewer_email = normalize_git_email(viewer.email)
+  if method == "GET" {
+    let ws = match ws_opt {
+      Some(v) => v
+      None => {
+        let fs : Array[(String, base_codec::Json)] = [("members", base_codec::json_arr([]))]
+        match viewer_email {
+          Some(em) => fs.push(("me", git_identity_status_json(em, None)))
+          None => ()
+        }
+        return json_ok(base_codec::json_obj(fs))
+      }
+    }
+    let members = list_git_identities_for_ws(w, data, ws)
+    let fs : Array[(String, base_codec::Json)] = [
+      ("workspace", base_codec::json_str(ws)),
+      ("members", base_codec::json_arr(members)),
+    ]
+    match viewer_email {
+      Some(em) => fs.push(("me", git_identity_status_json(em, find_git_identity(w, data, ws, em))))
+      None => ()
+    }
+    return json_ok(base_codec::json_obj(fs))
+  }
+  if viewer.read_only() { return said(403, "read-only") }
+  let ws = match ws_opt { Some(v) => v; None => return said(400, "workspace is required") }
+  let j = parse_body_obj(body)
+  let given = if method == "DELETE" {
+    let q = query_param(query, "email").unwrap_or("")
+    if q != "" { q } else { field(j, "email") }
+  } else {
+    field(j, "email")
+  }
+  let target_email = match (if given.trim() != "" { normalize_git_email(given) } else { viewer_email }) {
+    Some(e) => e
+    None => return said(400, "invalid member email")
+  }
+  if Some(target_email) != viewer_email && !viewer.manages() {
+    return said(403, "only a station admin may change another member's Git identity")
+  }
+  if method == "PUT" {
+    let gn = station_common::json_str_field(j, "gitName")
+    let ge = station_common::json_str_field(j, "gitEmail")
+    return match set_git_identity_record(w, data, ws, target_email, gn, ge) {
+      Ok(saved) => json_ok(base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("member", git_identity_status_json(target_email, Some(saved))),
+      ]))
+      Err(e) => said(400, e)
+    }
+  }
+  if method == "DELETE" {
+    return match delete_git_identity_record(w, data, ws, target_email) {
+      Ok(removed) => json_ok(base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("email", base_codec::json_str(target_email)),
+        ("removed", base_codec::json_bool(removed)),
+      ]))
+      Err(e) => said(500, e)
+    }
+  }
+  said(405, "method not allowed")
+}
+
+// ── Presets kept/others/clones & preset-projects (<data>/presets-state.json) ──
+
+fn presets_state_path(data : String) -> String { data + "/presets-state.json" }
+
+fn load_presets_state(w : World, data : String) -> base_codec::Json {
+  match fs_read(w, presets_state_path(data)) {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(Obj(fs)) => base_codec::json_obj(fs)
+      _ => base_codec::json_obj([])
+    }
+    Err(_) => base_codec::json_obj([])
+  }
+}
+
+fn save_presets_state(w : World, data : String, obj : base_codec::Json) -> Result[Unit, String] {
+  match fs_write(w, presets_state_path(data), base_codec::json_stringify(obj) + "\n") {
+    Ok(_) => Ok(())
+    Err(_) => Err("failed to save presets state")
+  }
+}
+
+fn handle_presets_ext_http(w : World, data : String, viewer : host_mesh::Viewer, method : String, path : String, parts : Array[String], body : String) -> Option[host_http::Reply] {
+  let n = parts.length()
+  if path == "/presets/kept" {
+    let st = load_presets_state(w, data)
+    let key = if viewer.email != "" { viewer.email } else { "local" }
+    let by_user = match base_codec::json_get(st, "kept") { Some(Obj(fs)) => fs; _ => [] }
+    if method == "GET" {
+      let cur = base_codec::json_get(base_codec::json_obj(by_user), key).unwrap_or(base_codec::json_arr([]))
+      return Some(json_ok(base_codec::json_obj([("presets", cur)])))
+    }
+    if method == "PUT" {
+      let j = parse_body_obj(body)
+      let items = base_codec::json_get(j, "presets").unwrap_or(base_codec::json_arr([]))
+      base_codec::json_obj_set(by_user, key, items)
+      let next = match st { Obj(fs) => fs; _ => [] }
+      base_codec::json_obj_set(next, "kept", base_codec::json_obj(by_user))
+      return Some(match save_presets_state(w, data, base_codec::json_obj(next)) {
+        Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("presets", items)]))
+        Err(e) => said(500, e)
+      })
+    }
+    return Some(said(405, "method not allowed"))
+  }
+  if method == "GET" && path == "/presets/others" {
+    let st = load_presets_state(w, data)
+    let me = if viewer.email != "" { viewer.email } else { "local" }
+    let others : Array[base_codec::Json] = []
+    match base_codec::json_get(st, "kept") {
+      Some(Obj(kvs)) => {
+        for kv in kvs {
+          if kv.0 != me {
+            others.push(base_codec::json_obj([("owner", base_codec::json_str(kv.0)), ("presets", kv.1)]))
+          }
+        }
+      }
+      _ => ()
+    }
+    return Some(json_ok(base_codec::json_obj([("others", base_codec::json_arr(others))])))
+  }
+  if method == "POST" && path == "/presets/clone" {
+    let j = parse_body_obj(body)
+    let name = field(j, "name").trim()
+    let cid = match station_sys::random_hex(8) { Ok(h) => "clone-" + h; Err(_) => "clone-" + clock_now_ms(w).to_string() }
+    let st = load_presets_state(w, data)
+    let clones = match base_codec::json_get(st, "clones") { Some(Arr(xs)) => xs; _ => [] }
+    let item = base_codec::json_obj([
+      ("id", base_codec::json_str(cid)),
+      ("name", base_codec::json_str(if name != "" { name } else { cid })),
+      ("source", base_codec::json_get(j, "source").unwrap_or(base_codec::json_null())),
+      ("createdAt", base_codec::json_int64(clock_now_ms(w))),
+    ])
+    clones.push(item)
+    let next = match st { Obj(fs) => fs; _ => [] }
+    base_codec::json_obj_set(next, "clones", base_codec::json_arr(clones))
+    return Some(match save_presets_state(w, data, base_codec::json_obj(next)) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("clone", item)]))
+      Err(e) => said(500, e)
+    })
+  }
+  if method == "DELETE" && n == 3 && parts[0] == "presets" && parts[1] == "clones" {
+    let id = http::url_decode(parts[2].replace("+", "%2B"))
+    let st = load_presets_state(w, data)
+    let clones = match base_codec::json_get(st, "clones") { Some(Arr(xs)) => xs; _ => [] }
+    let kept : Array[base_codec::Json] = []
+    let mut removed = false
+    for c in clones {
+      if field(c, "id") == id { removed = true } else { kept.push(c) }
+    }
+    let next = match st { Obj(fs) => fs; _ => [] }
+    base_codec::json_obj_set(next, "clones", base_codec::json_arr(kept))
+    let _ = save_presets_state(w, data, base_codec::json_obj(next))
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("removed", base_codec::json_bool(removed))])))
+  }
+  if path == "/preset-projects" {
+    let st = load_presets_state(w, data)
+    if method == "GET" {
+      let projects = base_codec::json_get(st, "presetProjects").unwrap_or(base_codec::json_obj([]))
+      return Some(json_ok(base_codec::json_obj([("projects", projects)])))
+    }
+    if method == "PUT" {
+      let j = parse_body_obj(body)
+      let projects = base_codec::json_get(j, "projects").unwrap_or(j)
+      let next = match st { Obj(fs) => fs; _ => [] }
+      base_codec::json_obj_set(next, "presetProjects", projects)
+      return Some(match save_presets_state(w, data, base_codec::json_obj(next)) {
+        Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("projects", projects)]))
+        Err(e) => said(500, e)
+      })
+    }
+    return Some(said(405, "method not allowed"))
+  }
+  None
+}
+
+// ── Board (3): GET /board/files, POST /board/files, POST /board/stage ──
+
+fn board_dir(data : String, ws : String) -> String {
+  let safe = if ws == "" { "home" } else { ws.replace("/", "_").replace("..", "_") }
+  data + "/board/" + safe
+}
+
+fn handle_board_http(w : World, data : String, viewer : host_mesh::Viewer, method : String, path : String, body : String) -> Option[host_http::Reply] {
+  if path != "/board/files" && path != "/board/stage" { return None }
+  let ws = if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") }
+  let dir = board_dir(data, ws)
+  if method == "GET" && path == "/board/files" {
+    let files : Array[base_codec::Json] = []
+    if fs_exists(w, dir) {
+      let entries = fs_list_dir(w, dir)
+      entries.sort()
+      for name in entries {
+        if name.starts_with(".") { continue }
+        let p = dir + "/" + name
+        files.push(base_codec::json_obj([
+          ("name", base_codec::json_str(name)),
+          ("path", base_codec::json_str(p)),
+        ]))
+      }
+    }
+    return Some(json_ok(base_codec::json_obj([("files", base_codec::json_arr(files))])))
+  }
+  if method == "POST" && path == "/board/files" {
+    let j = parse_body_obj(body)
+    let raw_name = field(j, "name").trim()
+    if raw_name == "" || raw_name.contains("/") || raw_name.contains("\\") || raw_name == "." || raw_name == ".." {
+      return Some(said(400, "invalid board file name"))
+    }
+    let content = field(j, "content")
+    let _ = fs_mkdir_p(w, dir)
+    let target = dir + "/" + raw_name
+    return Some(match fs_write(w, target, content) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("name", base_codec::json_str(raw_name)), ("path", base_codec::json_str(target))]))
+      Err(_) => said(500, "failed to write board file")
+    })
+  }
+  if method == "POST" && path == "/board/stage" {
+    let j = parse_body_obj(body)
+    let name = field(j, "name").trim()
+    if name == "" || name.contains("/") || name.contains("\\") || name == "." || name == ".." {
+      return Some(said(400, "invalid board file name"))
+    }
+    let src = dir + "/" + name
+    if !fs_exists(w, src) { return Some(said(404, "board file not found")) }
+    let sid = match station_sys::random_hex(12) { Ok(h) => h; Err(_) => "b-" + clock_now_ms(w).to_string() }
+    let uploads_dir = data + "/uploads"
+    let _ = fs_mkdir_p(w, uploads_dir)
+    let dst = uploads_dir + "/" + sid + "-" + name
+    let content = fs_read(w, src).unwrap_or("")
+    return Some(match fs_write(w, dst, content) {
+      Ok(_) => json_ok(base_codec::json_obj([
+        ("id", base_codec::json_str(sid)),
+        ("name", base_codec::json_str(name)),
+        ("path", base_codec::json_str(dst)),
+      ]))
+      Err(_) => said(500, "failed to stage board file")
+    })
+  }
+  Some(said(405, "method not allowed"))
+}
+
+// ── Projects (5) + Dispatcher ──
+
+pub fn try_projects_presets_route(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  viewer : host_mesh::Viewer,
+  method : String,
+  path : String,
+  query : String,
+  body : String,
+) -> Option[host_http::Reply] {
+  if path == "/git-identities" || path == "/git-identities/" {
+    return Some(handle_git_identities_http(w, data, viewer, method, query, body))
+  }
+  let parts = split_non_empty(path)
+  let n = parts.length()
+  match handle_presets_ext_http(w, data, viewer, method, path, parts, body) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+  match handle_board_http(w, data, viewer, method, path, body) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+  // Projects (5):
+  // 1) POST /threads/:id/proposals/:pid/resolve
+  if method == "POST" && n == 5 && parts[0] == "threads" && parts[2] == "proposals" && parts[4] == "resolve" {
+    let tid = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+    let pid = http::url_decode(parts[3].replace("+", "%2B"))
+    let j = parse_body_obj(body)
+    let decision = match optional(field(j, "decision")) { Some(d) => d; None => if station_common::json_bool_field(j, "approved") == Some(true) { "approved" } else { "rejected" } }
+    let now_ms = clock_now_ms(w)
+    let _ = db.run(
+      "INSERT OR REPLACE INTO proposal_outcomes(thread,proposal_id,decision,decided_by,decided_at) VALUES(?1,?2,?3,?4,?5)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(pid), base_codec::json_str(decision), base_codec::json_str(viewer.email), sql_db::int64_to_json(now_ms)],
+    )
+    if decision == "approved" {
+      match db.first("SELECT body FROM entry_proposals WHERE thread=?1 AND proposal_id=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(pid)]) {
+        Ok(Some(r)) => {
+          let pb = parse_body_obj(text_column(r, "body"))
+          let pname = field(pb, "name").trim()
+          if pname != "" {
+            let m = load_projects_info_map(w, data)
+            if !m.contains(pname) {
+              m.set(pname, base_codec::json_obj([("description", base_codec::json_str(field(pb, "description")))]))
+              let _ = save_projects_info_map(w, data, m)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(pid)), ("decision", base_codec::json_str(decision))])))
+  }
+  // 2) PUT /threads/:id/classification
+  if method == "PUT" && n == 3 && parts[0] == "threads" && parts[2] == "classification" {
+    let tid = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+    if tid <= 0L { return Some(said(400, "invalid thread id")) }
+    let j = parse_body_obj(body)
+    match base_codec::json_get(j, "project") {
+      Some(Null) => { let _ = db.run("UPDATE threads SET project=NULL WHERE id=?1", [sql_db::int64_to_json(tid)]) }
+      Some(Str(p)) => {
+        let trimmed = p.trim()
+        let v = if trimmed == "" { base_codec::json_null() } else { base_codec::json_str(trimmed) }
+        let _ = db.run("UPDATE threads SET project=?1 WHERE id=?2", [v, sql_db::int64_to_json(tid)])
+      }
+      _ => ()
+    }
+    match base_codec::json_get(j, "projectLocked") {
+      Some(Bool(b)) => { let _ = db.run("UPDATE threads SET project_locked=?1 WHERE id=?2", [base_codec::json_int(if b { 1 } else { 0 }), sql_db::int64_to_json(tid)]) }
+      _ => ()
+    }
+    match base_codec::json_get(j, "tags") {
+      Some(Arr(xs)) => {
+        let tags : Array[String] = []
+        for x in xs { match x { Str(s) if s.trim() != "" && !tags.contains(s.trim()) => tags.push(s.trim()); _ => () } }
+        let _ = db.run("UPDATE threads SET tags=?1 WHERE id=?2", [base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(tags))), sql_db::int64_to_json(tid)])
+      }
+      _ => ()
+    }
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("thread", sql_db::int64_to_json(tid))])))
+  }
+  // 3-4) GET/PUT /projects/info
+  if path == "/projects/info" {
+    if method == "GET" {
+      let m = load_projects_info_map(w, data)
+      let kvs : Array[(String, base_codec::Json)] = []
+      for k in m.keys() { kvs.push((k, m[k])) }
+      return Some(json_ok(base_codec::json_obj([("projects", base_codec::json_obj(kvs))])))
+    }
+    if method == "PUT" {
+      let j = parse_body_obj(body)
+      let m = load_projects_info_map(w, data)
+      let name = field(j, "name").trim()
+      if name != "" {
+        let info = base_codec::json_get(j, "info").unwrap_or(j)
+        m.set(name, info)
+      } else {
+        match base_codec::json_get(j, "projects") {
+          Some(Obj(kvs)) => { for kv in kvs { m.set(kv.0, kv.1) } }
+          _ => ()
+        }
+      }
+      return Some(match save_projects_info_map(w, data, m) {
+        Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+        Err(e) => said(500, e)
+      })
+    }
+    return Some(said(405, "method not allowed"))
+  }
+  // 5) POST /projects/:name (rename/merge/create-info)
+  if method == "POST" && n == 2 && parts[0] == "projects" && parts[1] != "info" {
+    let name = http::url_decode(parts[1].replace("+", "%2B")).trim()
+    if name == "" { return Some(said(400, "project name is required")) }
+    let j = parse_body_obj(body)
+    let action = field(j, "action").trim()
+    let ws = if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") }
+    if action == "rename" || action == "merge" {
+      let to = field(j, "to").trim()
+      if to == "" { return Some(said(400, "to is required")) }
+      let _ = db.run("UPDATE threads SET project=?1 WHERE project=?2 AND (ws=?3 OR (?3='' AND ws IS NULL))", [base_codec::json_str(to), base_codec::json_str(name), base_codec::json_str(ws)])
+      let m = load_projects_info_map(w, data)
+      match m.get(name) {
+        Some(v) => { let _ = m.remove(name); if !m.contains(to) { m.set(to, v) }; let _ = save_projects_info_map(w, data, m) }
+        None => ()
+      }
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("from", base_codec::json_str(name)), ("to", base_codec::json_str(to))])))
+    }
+    let m = load_projects_info_map(w, data)
+    m.set(name, j)
+    let _ = save_projects_info_map(w, data, m)
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("name", base_codec::json_str(name))])))
+  }
+  None
+}

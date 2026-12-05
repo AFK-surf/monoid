@@ -1,0 +1,215 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_sys"
+
+fn pt_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn pt_test_db(path : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ddl = [
+    "CREATE TABLE sessions(key TEXT PRIMARY KEY, ws TEXT, connect TEXT, runtime TEXT, model TEXT, effort TEXT, speed TEXT, fast INT, context INT, preset TEXT, profile TEXT, cwd TEXT, created_by TEXT, running INT DEFAULT 0, archived_at INT, interrupted_at INT, created_at INT, updated_at INT)",
+    "CREATE TABLE threads(id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT, channel TEXT, thread_ts TEXT, title TEXT, home TEXT, ws TEXT, project TEXT, project_locked INT DEFAULT 0, tags TEXT, created_at INT, updated_at INT)",
+    "CREATE TABLE thread_sessions(thread INT, session TEXT, joined_at INT, left_at INT, PRIMARY KEY(thread, session))",
+    "CREATE TABLE entries(seq INTEGER PRIMARY KEY AUTOINCREMENT, thread INT, ts TEXT, author TEXT, text TEXT, created_at INT)",
+    "CREATE TABLE entry_proposals(thread INT, proposal_id TEXT, body TEXT, created_at INT, PRIMARY KEY(thread, proposal_id))",
+    "CREATE TABLE proposal_outcomes(thread INT, proposal_id TEXT, decision TEXT, decided_by TEXT, decided_at INT, PRIMARY KEY(thread, proposal_id))",
+    "CREATE TABLE runtime_sessions(session TEXT, runtime TEXT, runtime_id TEXT, updated_at INT, PRIMARY KEY(session, runtime))",
+    "CREATE TABLE reads(thread INT, person TEXT, seq INT, updated_at INT, PRIMARY KEY(thread, person))",
+    "CREATE TABLE hidden_chats(thread INT, person TEXT, hidden_at INT, PRIMARY KEY(thread, person))",
+    "CREATE TABLE muted_chats(thread INT, person TEXT, muted_at INT, PRIMARY KEY(thread, person))",
+    "CREATE TABLE kept_chats(thread INT, person TEXT, kept_at INT, PRIMARY KEY(thread, person))",
+    "CREATE TABLE dismissed(thread INT, person TEXT, dismissed_at INT, PRIMARY KEY(thread, person))",
+    "CREATE TABLE pins(thread INT, person TEXT, pinned_at INT, PRIMARY KEY(thread, person))",
+    "CREATE TABLE session_usage(session TEXT PRIMARY KEY, usage TEXT)",
+    "CREATE TABLE usage(id TEXT PRIMARY KEY, session TEXT, model TEXT, input_tokens REAL, cached_tokens REAL, output_tokens REAL, cost REAL)",
+    "CREATE TABLE opened_chats(child_station TEXT, child TEXT, parent_station TEXT, parent TEXT, key TEXT, created_at INT, led INT, PRIMARY KEY(child_station, child))",
+  ]
+  for stmt in ddl {
+    let _ = db.run(stmt, [])
+  }
+  db
+}
+
+test "parity5: git_identity validation & status json" {
+  pt_assert(normalize_git_workspace(" ws-1 ") == Some("ws-1"), "workspace trim")
+  pt_assert(normalize_git_workspace("") == None, "empty workspace rejected")
+  pt_assert(normalize_git_workspace("a\nb") == None, "newline workspace rejected")
+  pt_assert(normalize_git_email(" Lin@Example.COM ") == Some("lin@example.com"), "email lowercased")
+  pt_assert(normalize_git_email("local") == None, "non-email rejected")
+  pt_assert(check_git_line("gitName", "Lin Example") == Ok("Lin Example"), "valid line")
+  pt_assert(check_git_line("gitName", "").is_err(), "empty line rejected")
+  pt_assert(check_git_line("gitName", "a\nb").is_err(), "multiline rejected")
+
+  let st_none = git_identity_status_json("lin@example.com", None)
+  pt_assert(field(st_none, "email") == "lin@example.com", "status email")
+  pt_assert(match base_codec::json_get(st_none, "gitName") { Some(Null) => true; _ => false }, "status null gitName")
+}
+
+test "parity5: station_rescue all 16 params fail-closed validation" {
+  // Refuses targeting self
+  pt_assert(
+    validate_station_rescue_args("st-self", base_codec::json_obj([
+      ("station", base_codec::json_str("st-self")),
+      ("action", base_codec::json_str("ping")),
+    ])).is_err(),
+    "rescue refuses self",
+  )
+  // force: true requires reason
+  pt_assert(
+    validate_station_rescue_args("st-self", base_codec::json_obj([
+      ("station", base_codec::json_str("st-peer")),
+      ("action", base_codec::json_str("exec")),
+      ("force", base_codec::json_bool(true)),
+      ("command", base_codec::json_str("ls")),
+    ])).is_err(),
+    "rescue force requires reason",
+  )
+  // file_write with path, content, content_base64, mode, force, reason, timeout_ms
+  pt_assert(
+    validate_station_rescue_args("st-self", base_codec::json_obj([
+      ("station", base_codec::json_str("st-peer")),
+      ("action", base_codec::json_str("file_write")),
+      ("path", base_codec::json_str("/tmp/a")),
+      ("content", base_codec::json_str("hi")),
+      ("mode", base_codec::json_int(420)),
+      ("force", base_codec::json_bool(true)),
+      ("reason", base_codec::json_str("fix config")),
+      ("timeout_ms", base_codec::json_int(5000)),
+    ])).is_ok(),
+    "rescue file_write valid",
+  )
+  // file_read with offset + max_bytes
+  pt_assert(
+    validate_station_rescue_args("st-self", base_codec::json_obj([
+      ("station", base_codec::json_str("st-peer")),
+      ("action", base_codec::json_str("file_read")),
+      ("path", base_codec::json_str("/tmp/a")),
+      ("offset", base_codec::json_int(0)),
+      ("max_bytes", base_codec::json_int(4096)),
+    ])).is_ok(),
+    "rescue file_read valid",
+  )
+  // exec with command + cwd
+  pt_assert(
+    validate_station_rescue_args("st-self", base_codec::json_obj([
+      ("station", base_codec::json_str("st-peer")),
+      ("action", base_codec::json_str("exec")),
+      ("command", base_codec::json_str("uname -a")),
+      ("cwd", base_codec::json_str("/tmp")),
+    ])).is_ok(),
+    "rescue exec valid",
+  )
+  // service with restart/status + invalid refusal
+  pt_assert(
+    validate_station_rescue_args("st-self", base_codec::json_obj([
+      ("station", base_codec::json_str("st-peer")),
+      ("action", base_codec::json_str("service")),
+      ("service_action", base_codec::json_str("restart")),
+    ])).is_ok(),
+    "rescue service restart valid",
+  )
+  pt_assert(
+    validate_station_rescue_args("st-self", base_codec::json_obj([
+      ("station", base_codec::json_str("st-peer")),
+      ("action", base_codec::json_str("service")),
+      ("service_action", base_codec::json_str("destroy")),
+    ])).is_err(),
+    "rescue service invalid action rejected",
+  )
+  // config_patch with patch object
+  pt_assert(
+    validate_station_rescue_args("st-self", base_codec::json_obj([
+      ("station", base_codec::json_str("st-peer")),
+      ("action", base_codec::json_str("config_patch")),
+      ("patch", base_codec::json_obj([("mode", base_codec::json_str("full"))])),
+    ])).is_ok(),
+    "rescue config_patch valid",
+  )
+  // rollback_app with allow_downgrade
+  pt_assert(
+    validate_station_rescue_args("st-self", base_codec::json_obj([
+      ("station", base_codec::json_str("st-peer")),
+      ("action", base_codec::json_str("rollback_app")),
+      ("allow_downgrade", base_codec::json_bool(true)),
+    ])).is_ok(),
+    "rescue rollback_app valid",
+  )
+}
+
+test "parity5: session_usage aggregates totals and per-model breakdown" {
+  let dir = scratch("parity5-usage")
+  let db = pt_test_db(dir + "/u.db")
+  let _ = db.run("INSERT INTO sessions(key,ws,runtime,model,created_by,created_at,updated_at) VALUES('s-1','ws-test','claude','sonnet','lin@example.com',1,1)", [])
+  let _ = db.run("INSERT INTO usage(id,session,model,input_tokens,cached_tokens,output_tokens,cost) VALUES('u-1','s-1','sonnet',100,20,50,0.01)", [])
+  let _ = db.run("INSERT INTO usage(id,session,model,input_tokens,cached_tokens,output_tokens,cost) VALUES('u-2','s-1','opus',200,40,80,0.05)", [])
+  let su = mcp_session_usage(db, "s-1")
+  let inner = match base_codec::json_get(su, "content") {
+    Some(Arr(xs)) if xs.length() > 0 => field(xs[0], "text")
+    _ => ""
+  }
+  pt_assert(inner.contains("sonnet") && inner.contains("opus"), "session_usage contains both models")
+  pt_assert(inner.contains("\"calls\":2"), "session_usage sums calls")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity5: mcp_visible_decls exposes all 7 newly dispatched tools" {
+  let decls = mcp_visible_decls(None, None, None, None, None)
+  let names : Array[String] = []
+  for d in decls { names.push(d.name) }
+  pt_assert(names.contains("feedback_send"), "feedback_send exposed")
+  pt_assert(names.contains("feedback_reply"), "feedback_reply exposed")
+  pt_assert(names.contains("git_identity"), "git_identity exposed")
+  pt_assert(names.contains("project_manage"), "project_manage exposed")
+  pt_assert(names.contains("session_usage"), "session_usage exposed")
+  pt_assert(find_tool_decl("relays").is_some(), "relays declared")
+  pt_assert(find_tool_decl("station_rescue").is_some(), "station_rescue declared")
+}
+
+test "parity5: pending_turns trigger_ts takes last visible message ts even when letter comes first" {
+  let b = InputBatch::{
+    session: Map::new(),
+    deliveries: [],
+    messages: [],
+    trigger: base_codec::json_int(1),
+    trigger_ts: "",
+    notices_upto: 0L,
+  }
+  let letter_row : Map[String, base_codec::Json] = Map::new()
+  letter_row.set("letter", base_codec::json_int(1))
+  letter_row.set("thread", base_codec::json_int(1))
+  letter_row.set("n", base_codec::json_int(1))
+  letter_row.set("channel", base_codec::json_str("CHAT"))
+  letter_row.set("thread_ts", base_codec::json_str("1.0"))
+  letter_row.set("trigger_ts", base_codec::json_str(""))
+  letter_row.set("incoming", base_codec::json_str("from peer"))
+  b.add_delivery(letter_row)
+  pt_assert(b.trigger_ts == "", "letter alone leaves trigger_ts empty")
+
+  let msg_row : Map[String, base_codec::Json] = Map::new()
+  msg_row.set("letter", base_codec::json_int(0))
+  msg_row.set("thread", base_codec::json_int(1))
+  msg_row.set("n", base_codec::json_int(2))
+  msg_row.set("channel", base_codec::json_str("CHAT"))
+  msg_row.set("thread_ts", base_codec::json_str("1.0"))
+  msg_row.set("trigger_ts", base_codec::json_str("1796444000.000001"))
+  msg_row.set("incoming", base_codec::json_str("hello"))
+  b.add_delivery(msg_row)
+  pt_assert(b.trigger_ts == "1796444000.000001", "visible message after letter updates trigger_ts")
+
+  let msg_row2 : Map[String, base_codec::Json] = Map::new()
+  msg_row2.set("letter", base_codec::json_int(0))
+  msg_row2.set("thread", base_codec::json_int(1))
+  msg_row2.set("n", base_codec::json_int(3))
+  msg_row2.set("channel", base_codec::json_str("CHAT"))
+  msg_row2.set("thread_ts", base_codec::json_str("1.0"))
+  msg_row2.set("trigger_ts", base_codec::json_str("1796444000.000002"))
+  msg_row2.set("incoming", base_codec::json_str("second"))
+  b.add_delivery(msg_row2)
+  pt_assert(b.trigger_ts == "1796444000.000002", "later visible message updates trigger_ts to last")
+}

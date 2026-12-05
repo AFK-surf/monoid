@@ -1041,6 +1041,11 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       Some(Err(why)) => { self.reply(q, station_mesh::encode_peer_answer_err(why, true), None); return }
       None => ()
     }
+    match self.handle_peer_mesh_directory_rpc(env.workspace, q.peer, env.request, now, secs) {
+      Some(Ok(res)) => { self.reply(q, station_mesh::encode_peer_answer_ok(res, false, true), None); return }
+      Some(Err(why)) => { self.reply(q, station_mesh::encode_peer_answer_err(why, true), None); return }
+      None => ()
+    }
   }
   if !env.has_bytes {
     match self.hub_marks_peer(env.workspace,env.request,secs) {

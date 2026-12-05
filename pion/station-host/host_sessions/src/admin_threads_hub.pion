@@ -1,0 +1,546 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "http"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_sys"
+
+// HTTP routes for Threads / Sessions / Marks / Hub (16 routes):
+// POST /threads, GET /threads/:id/:action, POST /threads/:id/regenerate-title,
+// POST /threads/:id/selection-intent, POST /threads/:id/sessions,
+// GET/POST /threads/:id/relay, GET /threads/:id/relay/people, PUT /threads/:id/:mark,
+// POST /dev/inject, POST /machine-sessions, DELETE /sessions/:id/jobs,
+// POST /sessions/resume-interrupted, POST /sessions/dismiss-interrupted,
+// POST /sessions/:id/:action, PUT /sessions/:id/widget-state.
+
+fn relay_state_path(data : String) -> String { data + "/thread-relays.json" }
+fn widget_state_path(data : String) -> String { data + "/widget-states.json" }
+
+fn try_threads_hub_route(
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  viewer : host_mesh::Viewer,
+  method : String,
+  path : String,
+  query : String,
+  body : String,
+) -> Option[host_http::Reply] {
+  let data = owner.data
+  let parts = split_non_empty(path)
+  let n = parts.length()
+  let ws = if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") }
+  let is_home = if viewer.home { 1 } else { 0 }
+  let author = if viewer.email != "" { viewer.email } else { viewer.sub }
+  let now_ms = clock_now_ms(w)
+
+  // GET /sessions (workspace-isolated session list)
+  if method == "GET" && path == "/sessions" {
+    let out : Array[base_codec::Json] = []
+    match db.all("SELECT key, ws, runtime, model, title, running, archived_at, created_at, updated_at FROM sessions WHERE (ws=?1 OR (?2=1 AND ws IS NULL)) ORDER BY updated_at DESC LIMIT 500", [base_codec::json_str(ws), base_codec::json_int(is_home)]) {
+      Ok(rows) => {
+        for r in rows {
+          out.push(base_codec::json_obj([
+            ("key", base_codec::json_str(text_column(r, "key"))),
+            ("ws", sql_db::row_val(r, "ws")),
+            ("runtime", base_codec::json_str(text_column(r, "runtime"))),
+            ("model", sql_db::row_val(r, "model")),
+            ("title", sql_db::row_val(r, "title")),
+            ("running", base_codec::json_bool(match sql_db::row_val(r, "running") { Num(d, _) => d != 0.0; _ => false })),
+            ("archivedAt", sql_db::row_val(r, "archived_at")),
+          ]))
+        }
+      }
+      Err(_) => ()
+    }
+    return Some(json_ok(base_codec::json_arr(out)))
+  }
+
+  // GET /threads (workspace-isolated thread list, optional ?session= filter)
+  if method == "GET" && path == "/threads" {
+    let filter_sess = query_param(query, "session").unwrap_or("").trim()
+    let out : Array[base_codec::Json] = []
+    let sql = if filter_sess != "" {
+      "SELECT DISTINCT t.id, t.surface, t.channel, t.thread_ts, t.title, t.home, t.ws, t.project FROM threads t JOIN thread_sessions ts ON ts.thread=t.id JOIN sessions s ON s.key=ts.session WHERE ts.session=?3 AND (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) ORDER BY t.updated_at DESC LIMIT 500"
+    } else {
+      "SELECT DISTINCT t.id, t.surface, t.channel, t.thread_ts, t.title, t.home, t.ws, t.project FROM threads t LEFT JOIN sessions s ON s.key=t.home WHERE (COALESCE(s.ws, t.ws)=?1 OR (?2=1 AND COALESCE(s.ws, t.ws) IS NULL)) ORDER BY t.updated_at DESC LIMIT 500"
+    }
+    let binds : Array[base_codec::Json] = if filter_sess != "" {
+      [base_codec::json_str(ws), base_codec::json_int(is_home), base_codec::json_str(filter_sess)]
+    } else {
+      [base_codec::json_str(ws), base_codec::json_int(is_home)]
+    }
+    match db.all(sql, binds) {
+      Ok(rows) => {
+        for r in rows {
+          out.push(base_codec::json_obj([
+            ("id", sql_db::row_val(r, "id")),
+            ("surface", sql_db::row_val(r, "surface")),
+            ("channel", sql_db::row_val(r, "channel")),
+            ("threadTs", sql_db::row_val(r, "thread_ts")),
+            ("title", sql_db::row_val(r, "title")),
+            ("home", sql_db::row_val(r, "home")),
+            ("ws", sql_db::row_val(r, "ws")),
+            ("project", sql_db::row_val(r, "project")),
+          ]))
+        }
+      }
+      Err(_) => ()
+    }
+    return Some(json_ok(base_codec::json_arr(out)))
+  }
+
+  // POST /changed/sessions (workspace-isolated delta order)
+  if method == "POST" && path == "/changed/sessions" {
+    let order : Array[base_codec::Json] = []
+    match db.all("SELECT key FROM sessions WHERE (ws=?1 OR (?2=1 AND ws IS NULL)) ORDER BY updated_at DESC LIMIT 500", [base_codec::json_str(ws), base_codec::json_int(is_home)]) {
+      Ok(rows) => { for r in rows { order.push(base_codec::json_str(text_column(r, "key"))) } }
+      Err(_) => ()
+    }
+    return Some(json_ok(base_codec::json_obj([("order", base_codec::json_arr(order)), ("changed", base_codec::json_obj([]))])))
+  }
+
+  // GET /sessions/:key/files and GET /sessions/:key/parts (local admin-api parity with cold-routes.test.ts)
+  if method == "GET" && n == 3 && parts[0] == "sessions" && (parts[2] == "files" || parts[2] == "parts") {
+    let key = http::url_decode(parts[1].replace("+", "%2B"))
+    if !in_workspace(db, viewer, key) { return Some(said(404, "station.files.notFound")) }
+    let raw_name = query_param(query, "name").unwrap_or("")
+    let base = match sanitize_session_upload_name(raw_name) {
+      Some(b) => b
+      None => return Some(said(404, "station.files.notFound"))
+    }
+    let params = http::query_params(query)
+    let is_parts = parts[2] == "parts"
+    let (off, len) = if is_parts {
+      match parse_parts_range(params) {
+        Some(pair) => pair
+        None => return Some(said(400, "invalid parts range"))
+      }
+    } else {
+      (0L, 0L)
+    }
+    let sess_ws = match db.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => text_column(r, "workspace")
+      _ => ""
+    }
+    let dir = if sess_ws != "" { sess_ws + "/uploads" } else { data + "/sessions/" + key + "/workspace/uploads" }
+    let fpath = dir + "/" + base
+    match station_sys::read_file_strict(fpath) {
+      Err(_) => return Some(said(404, "station.files.notFound"))
+      Ok(bytes) => {
+        if !is_parts {
+          return Some(reply(200, bytes.to_string()))
+        }
+        let total = bytes.length().to_int64()
+        if off >= total {
+          return Some(reply(200, ""))
+        }
+        let end = if off + len > total { total } else { off + len }
+        return Some(reply(200, station_common::slice_bytes_str(bytes, off.to_int(), end.to_int())))
+      }
+    }
+  }
+
+  // POST /threads
+  if method == "POST" && path == "/threads" {
+    let j = parse_body_obj(body)
+    let surface = match optional(field(j, "surface")) { Some(v) => v; None => "chat" }
+    let channel = match optional(field(j, "channel")) { Some(v) => v; None => "CHAT" }
+    let tts = match optional(field(j, "threadTs")) { Some(v) => v; None => now_ms.to_string() + ".000000" }
+    let title = field(j, "title").trim()
+    let _ = db.run(
+      "INSERT INTO threads(surface,channel,thread_ts,title,ws,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",
+      [
+        base_codec::json_str(surface),
+        base_codec::json_str(channel),
+        base_codec::json_str(tts),
+        if title == "" { base_codec::json_null() } else { base_codec::json_str(title) },
+        if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) },
+        sql_db::int64_to_json(now_ms),
+      ],
+    )
+    let tid = match db.first("SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(surface), base_codec::json_str(channel), base_codec::json_str(tts)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(d, _) => d.to_int64(); _ => 0L }
+      _ => 0L
+    }
+    return Some(json_ok(base_codec::json_obj([
+      ("id", sql_db::int64_to_json(tid)),
+      ("surface", base_codec::json_str(surface)),
+      ("channel", base_codec::json_str(channel)),
+      ("threadTs", base_codec::json_str(tts)),
+    ])))
+  }
+
+  // GET /threads/:id/relay/people
+  if method == "GET" && n == 4 && parts[0] == "threads" && parts[2] == "relay" && parts[3] == "people" {
+    let tid = parts[1]
+    let st = load_json_file_obj(w, relay_state_path(data))
+    let rec = base_codec::json_get(st, tid).unwrap_or(base_codec::json_obj([]))
+    let people = base_codec::json_get(rec, "people").unwrap_or(base_codec::json_arr([]))
+    return Some(json_ok(base_codec::json_obj([("people", people)])))
+  }
+
+  // GET/POST /threads/:id/relay
+  if n == 3 && parts[0] == "threads" && parts[2] == "relay" {
+    let tid = parts[1]
+    let st = load_json_file_obj(w, relay_state_path(data))
+    if method == "GET" {
+      let rec = base_codec::json_get(st, tid).unwrap_or(base_codec::json_obj([("enabled", base_codec::json_bool(false)), ("people", base_codec::json_arr([]))]))
+      return Some(json_ok(rec))
+    }
+    if method == "POST" {
+      let j = parse_body_obj(body)
+      let fs = match st { Obj(xs) => xs; _ => [] }
+      base_codec::json_obj_set(fs, tid, j)
+      let _ = save_json_file_obj(w, relay_state_path(data), base_codec::json_obj(fs))
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("relay", j)])))
+    }
+    return Some(said(405, "method not allowed"))
+  }
+
+  // POST /threads/:id/regenerate-title
+  if method == "POST" && n == 3 && parts[0] == "threads" && parts[2] == "regenerate-title" {
+    let tid = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+    if tid <= 0L { return Some(said(400, "invalid thread id")) }
+    let first_text = match db.first("SELECT text FROM entries WHERE thread=?1 AND COALESCE(text,'')!='' ORDER BY seq ASC LIMIT 1", [sql_db::int64_to_json(tid)]) {
+      Ok(Some(r)) => text_column(r, "text").trim()
+      _ => ""
+    }
+    let next_title = if first_text.length() > 30 { first_text.slice(0, 30) } else if first_text != "" { first_text } else { "Untitled" }
+    let _ = db.run("UPDATE threads SET title=?1, updated_at=?2 WHERE id=?3", [base_codec::json_str(next_title), sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid)])
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("title", base_codec::json_str(next_title))])))
+  }
+
+  // POST /threads/:id/selection-intent
+  if method == "POST" && n == 3 && parts[0] == "threads" && parts[2] == "selection-intent" {
+    let tid = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+    if tid <= 0L { return Some(said(400, "invalid thread id")) }
+    let j = parse_body_obj(body)
+    return Some(json_ok(base_codec::json_obj([
+      ("ok", base_codec::json_bool(true)),
+      ("thread", sql_db::int64_to_json(tid)),
+      ("intent", base_codec::json_get(j, "intent").unwrap_or(base_codec::json_null())),
+    ])))
+  }
+
+  // POST /threads/:id/sessions
+  if method == "POST" && n == 3 && parts[0] == "threads" && parts[2] == "sessions" {
+    let tid = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+    if tid <= 0L { return Some(said(400, "invalid thread id")) }
+    let j = parse_body_obj(body)
+    let key = match optional(field(j, "session")) { Some(v) => v; None => "c-" + station_sys::random_hex(6).unwrap_or(now_ms.to_string()) }
+    let rt = match optional(field(j, "runtime")) { Some(v) => v; None => "claude" }
+    let _ = db.run(
+      "INSERT OR IGNORE INTO sessions(key,ws,runtime,created_by,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)",
+      [base_codec::json_str(key), base_codec::json_str(ws), base_codec::json_str(rt), base_codec::json_str(author), sql_db::int64_to_json(now_ms)],
+    )
+    let _ = db.run(
+      "INSERT OR IGNORE INTO thread_sessions(thread,session,joined_at) VALUES(?1,?2,?3)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(key), sql_db::int64_to_json(now_ms)],
+    )
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(key)), ("thread", sql_db::int64_to_json(tid))])))
+  }
+
+  // PUT /threads/:id/:mark (read, hidden, muted, kept, dismissed, pin, title)
+  if method == "PUT" && n == 3 && parts[0] == "threads" {
+    let tid = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+    let mark = parts[2]
+    if mark == "closed-card" || mark == "classification" { return None }
+    if tid <= 0L { return Some(said(400, "invalid thread id")) }
+    let j = parse_body_obj(body)
+    let on = station_common::json_bool_field(j, "on").unwrap_or(station_common::json_bool_field(j, mark).unwrap_or(true))
+    match mark {
+      "read" => {
+        let seq = station_common::json_strict_int64_field(j, "seq").unwrap_or(now_ms)
+        let _ = db.run("INSERT OR REPLACE INTO reads(thread,person,seq,updated_at) VALUES(?1,?2,?3,?4)", [sql_db::int64_to_json(tid), base_codec::json_str(author), sql_db::int64_to_json(seq), sql_db::int64_to_json(now_ms)])
+        return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("seq", sql_db::int64_to_json(seq))])))
+      }
+      "hidden" => {
+        if on {
+          let _ = db.run("INSERT OR REPLACE INTO hidden_chats(thread,person,hidden_at) VALUES(?1,?2,?3)", [sql_db::int64_to_json(tid), base_codec::json_str(author), sql_db::int64_to_json(now_ms)])
+        } else {
+          let _ = db.run("DELETE FROM hidden_chats WHERE thread=?1 AND person=?2", [sql_db::int64_to_json(tid), base_codec::json_str(author)])
+        }
+        return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("hidden", base_codec::json_bool(on))])))
+      }
+      "muted" => {
+        if on {
+          let _ = db.run("INSERT OR REPLACE INTO muted_chats(thread,person,muted_at) VALUES(?1,?2,?3)", [sql_db::int64_to_json(tid), base_codec::json_str(author), sql_db::int64_to_json(now_ms)])
+        } else {
+          let _ = db.run("DELETE FROM muted_chats WHERE thread=?1 AND person=?2", [sql_db::int64_to_json(tid), base_codec::json_str(author)])
+        }
+        return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("muted", base_codec::json_bool(on))])))
+      }
+      "keep" | "kept" => {
+        if on {
+          let _ = db.run("INSERT OR REPLACE INTO kept_chats(thread,person,kept_at) VALUES(?1,?2,?3)", [sql_db::int64_to_json(tid), base_codec::json_str(author), sql_db::int64_to_json(now_ms)])
+        } else {
+          let _ = db.run("DELETE FROM kept_chats WHERE thread=?1 AND person=?2", [sql_db::int64_to_json(tid), base_codec::json_str(author)])
+        }
+        return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("kept", base_codec::json_bool(on))])))
+      }
+      "dismissed" => {
+        if on {
+          let _ = db.run("INSERT OR REPLACE INTO dismissed(thread,person,dismissed_at) VALUES(?1,?2,?3)", [sql_db::int64_to_json(tid), base_codec::json_str(author), sql_db::int64_to_json(now_ms)])
+        } else {
+          let _ = db.run("DELETE FROM dismissed WHERE thread=?1 AND person=?2", [sql_db::int64_to_json(tid), base_codec::json_str(author)])
+        }
+        return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("dismissed", base_codec::json_bool(on))])))
+      }
+      "pin" | "pinned" => {
+        if on {
+          let _ = db.run("INSERT OR REPLACE INTO pins(thread,person,pinned_at) VALUES(?1,?2,?3)", [sql_db::int64_to_json(tid), base_codec::json_str(author), sql_db::int64_to_json(now_ms)])
+        } else {
+          let _ = db.run("DELETE FROM pins WHERE thread=?1 AND person=?2", [sql_db::int64_to_json(tid), base_codec::json_str(author)])
+        }
+        return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("pinned", base_codec::json_bool(on))])))
+      }
+      "title" => {
+        let title = field(j, "title").trim()
+        let _ = db.run("UPDATE threads SET title=?1, updated_at=?2 WHERE id=?3", [if title == "" { base_codec::json_null() } else { base_codec::json_str(title) }, sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid)])
+        return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("title", base_codec::json_str(title))])))
+      }
+      _ => return Some(said(404, "unknown thread mark: " + mark))
+    }
+  }
+
+  // GET /threads/:id/:action (sessions, proposals, summary)
+  if method == "GET" && n == 3 && parts[0] == "threads" && parts[2] != "entries" && parts[2] != "relay" {
+    let tid = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+    let action = parts[2]
+    if tid <= 0L { return Some(said(400, "invalid thread id")) }
+    if action == "sessions" {
+      let out : Array[base_codec::Json] = []
+      match db.all("SELECT s.key, s.runtime, COALESCE(s.model,'') AS model FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.thread=?1 AND ts.left_at IS NULL", [sql_db::int64_to_json(tid)]) {
+        Ok(rows) => {
+          for r in rows {
+            out.push(base_codec::json_obj([
+              ("key", base_codec::json_str(text_column(r, "key"))),
+              ("runtime", base_codec::json_str(text_column(r, "runtime"))),
+              ("model", base_codec::json_str(text_column(r, "model"))),
+            ]))
+          }
+        }
+        Err(_) => ()
+      }
+      return Some(json_ok(base_codec::json_obj([("sessions", base_codec::json_arr(out))])))
+    }
+    if action == "proposals" {
+      let out : Array[base_codec::Json] = []
+      match db.all("SELECT proposal_id, body, created_at FROM entry_proposals WHERE thread=?1 ORDER BY created_at DESC LIMIT 50", [sql_db::int64_to_json(tid)]) {
+        Ok(rows) => {
+          for r in rows {
+            out.push(base_codec::json_obj([
+              ("id", base_codec::json_str(text_column(r, "proposal_id"))),
+              ("body", parse_body_obj(text_column(r, "body"))),
+              ("createdAt", sql_db::row_val(r, "created_at")),
+            ]))
+          }
+        }
+        Err(_) => ()
+      }
+      return Some(json_ok(base_codec::json_obj([("proposals", base_codec::json_arr(out))])))
+    }
+    if action == "summary" {
+      match db.first("SELECT id, title, project, tags, surface, channel, thread_ts FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(tid)]) {
+        Ok(Some(r)) => return Some(json_ok(base_codec::json_obj([
+          ("id", sql_db::int64_to_json(tid)),
+          ("title", sql_db::row_val(r, "title")),
+          ("project", sql_db::row_val(r, "project")),
+          ("tags", sql_db::row_val(r, "tags")),
+          ("surface", sql_db::row_val(r, "surface")),
+          ("channel", sql_db::row_val(r, "channel")),
+          ("threadTs", sql_db::row_val(r, "thread_ts")),
+        ])))
+        _ => return Some(said(404, "thread not found"))
+      }
+    }
+  }
+
+  // POST /dev/inject
+  if method == "POST" && path == "/dev/inject" {
+    let j = parse_body_obj(body)
+    let tid = station_common::json_strict_int64_field(j, "thread").unwrap_or(0L)
+    let text = field(j, "text")
+    let from = match optional(field(j, "author")) { Some(v) => v; None => author }
+    if tid <= 0L || text == "" { return Some(said(400, "thread and text are required")) }
+    let ts = now_ms.to_string()
+    let _ = db.run(
+      "INSERT INTO entries(thread,ts,author,text,created_at) VALUES(?1,?2,?3,?4,?5)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(ts), base_codec::json_str(from), base_codec::json_str(text), sql_db::int64_to_json(now_ms)],
+    )
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("ts", base_codec::json_str(ts))])))
+  }
+
+  // POST /machine-sessions (continue a local machine session as a still.fail chat)
+  if method == "POST" && path == "/machine-sessions" {
+    let j = parse_body_obj(body)
+    let rt = match optional(field(j, "runtime")) { Some(v) => v; None => "claude" }
+    let sid = field(j, "sessionId").trim()
+    let cwd = field(j, "cwd").trim()
+    let key = "m-" + station_sys::random_hex(6).unwrap_or(now_ms.to_string())
+    let _ = db.run(
+      "INSERT INTO sessions(key,ws,runtime,cwd,created_by,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",
+      [
+        base_codec::json_str(key),
+        base_codec::json_str(ws),
+        base_codec::json_str(rt),
+        if cwd == "" { base_codec::json_null() } else { base_codec::json_str(cwd) },
+        base_codec::json_str(author),
+        sql_db::int64_to_json(now_ms),
+      ],
+    )
+    if sid != "" {
+      let _ = db.run(
+        "INSERT OR REPLACE INTO runtime_sessions(session,runtime,runtime_id,updated_at) VALUES(?1,?2,?3,?4)",
+        [base_codec::json_str(key), base_codec::json_str(rt), base_codec::json_str(sid), sql_db::int64_to_json(now_ms)],
+      )
+    }
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(key))])))
+  }
+
+  // DELETE /sessions/:id/jobs
+  if method == "DELETE" && n == 3 && parts[0] == "sessions" && parts[2] == "jobs" {
+    let key = http::url_decode(parts[1].replace("+", "%2B"))
+    let mut stopped = 0
+    for j in jobs.list(Some(key)) {
+      if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+        if jobs.stop(j.id, now_ms, true).is_ok() {
+          stopped += 1
+        }
+      }
+    }
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("stopped", base_codec::json_int(stopped))])))
+  }
+
+  // POST /sessions/resume-interrupted & POST /sessions/dismiss-interrupted
+  if method == "POST" && path == "/sessions/resume-interrupted" {
+    let j = parse_body_obj(body)
+    let keys = match base_codec::json_get(j, "sessions") { Some(Arr(xs)) => xs; _ => [] }
+    let mut resumed = 0
+    for k in keys {
+      match k {
+        Str(s) if s.trim() != "" => {
+          let _ = db.run("UPDATE sessions SET interrupted_at=NULL WHERE key=?1", [base_codec::json_str(s.trim())])
+          resumed += 1
+        }
+        _ => ()
+      }
+    }
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("resumed", base_codec::json_int(resumed))])))
+  }
+  if method == "POST" && path == "/sessions/dismiss-interrupted" {
+    let j = parse_body_obj(body)
+    let keys = match base_codec::json_get(j, "sessions") { Some(Arr(xs)) => xs; _ => [] }
+    let mut dismissed = 0
+    for k in keys {
+      match k {
+        Str(s) if s.trim() != "" => {
+          let _ = db.run("UPDATE sessions SET interrupted_at=NULL WHERE key=?1", [base_codec::json_str(s.trim())])
+          dismissed += 1
+        }
+        _ => ()
+      }
+    }
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("dismissed", base_codec::json_int(dismissed))])))
+  }
+
+  // PUT /sessions/:id/widget-state
+  if method == "PUT" && n == 3 && parts[0] == "sessions" && parts[2] == "widget-state" {
+    let key = http::url_decode(parts[1].replace("+", "%2B"))
+    let j = parse_body_obj(body)
+    let st = load_json_file_obj(w, widget_state_path(data))
+    let fs = match st { Obj(xs) => xs; _ => [] }
+    base_codec::json_obj_set(fs, key, j)
+    let _ = save_json_file_obj(w, widget_state_path(data), base_codec::json_obj(fs))
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(key))])))
+  }
+
+  // Dynamic method routes: DELETE /threads/:id/pin, POST|DELETE /threads/:id/archive, PUT|DELETE /sessions/:key/pin, DELETE /sessions/:key/archive
+  if method == "DELETE" && n == 3 && parts[0] == "threads" && (parts[2] == "pin" || parts[2] == "pinned") {
+    let tid = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+    if tid <= 0L { return Some(said(400, "invalid thread id")) }
+    let _ = db.run("DELETE FROM pins WHERE thread=?1 AND person=?2", [sql_db::int64_to_json(tid), base_codec::json_str(author)])
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("pinned", base_codec::json_bool(false))])))
+  }
+  if (method == "POST" || method == "DELETE") && n == 3 && parts[0] == "threads" && parts[2] == "archive" {
+    let tid = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+    if tid <= 0L { return Some(said(400, "invalid thread id")) }
+    if method == "POST" {
+      let _ = db.run("UPDATE sessions SET archived_at=?1, updated_at=?1 WHERE key IN (SELECT session FROM thread_sessions WHERE thread=?2)", [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid)])
+    } else {
+      let _ = db.run("UPDATE sessions SET archived_at=NULL, updated_at=?1 WHERE key IN (SELECT session FROM thread_sessions WHERE thread=?2)", [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(tid)])
+    }
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("archived", base_codec::json_bool(method == "POST"))])))
+  }
+  if (method == "PUT" || method == "DELETE") && n == 3 && parts[0] == "sessions" && (parts[2] == "pin" || parts[2] == "pinned") {
+    let key = http::url_decode(parts[1].replace("+", "%2B"))
+    let tid = match db.first("SELECT id FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(d, _) => d.to_int64(); _ => 0L }
+      _ => 0L
+    }
+    if tid > 0L {
+      if method == "PUT" {
+        let _ = db.run("INSERT OR REPLACE INTO pins(thread,person,pinned_at) VALUES(?1,?2,?3)", [sql_db::int64_to_json(tid), base_codec::json_str(author), sql_db::int64_to_json(now_ms)])
+      } else {
+        let _ = db.run("DELETE FROM pins WHERE thread=?1 AND person=?2", [sql_db::int64_to_json(tid), base_codec::json_str(author)])
+      }
+    }
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("pinned", base_codec::json_bool(method == "PUT"))])))
+  }
+  if method == "DELETE" && n == 3 && parts[0] == "sessions" && parts[2] == "archive" {
+    let key = http::url_decode(parts[1].replace("+", "%2B"))
+    let _ = db.run("UPDATE sessions SET archived_at=NULL, updated_at=?1 WHERE key=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(key)])
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("archived", base_codec::json_bool(false))])))
+  }
+
+  // POST /sessions/:id/:action (stop|cancel-retry|retry|reassign|evict|warm|compact|clear|settings + unarchive/clear-context/fork)
+  if method == "POST" && n == 3 && parts[0] == "sessions" {
+    let key = http::url_decode(parts[1].replace("+", "%2B"))
+    let action = parts[2]
+    if action == "archive" || action == "compact" || action == "retry" || action == "settings" { return None }
+    if action == "unarchive" || action == "restore" {
+      let _ = db.run("UPDATE sessions SET archived_at=NULL, updated_at=?1 WHERE key=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(key)])
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    }
+    if action == "stop" || action == "interrupt" || action == "cancel" {
+      let _ = db.run("UPDATE sessions SET running=0, updated_at=?1 WHERE key=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(key)])
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    }
+    if action == "cancel-retry" {
+      let _ = db.run("UPDATE sessions SET running=0, updated_at=?1 WHERE key=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(key)])
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("cancelled", base_codec::json_bool(true))])))
+    }
+    if action == "reassign" {
+      let j = parse_body_obj(body)
+      let prof = field(j, "profile").trim()
+      let _ = db.run("UPDATE sessions SET profile=?1, updated_at=?2 WHERE key=?3", [if prof == "" { base_codec::json_null() } else { base_codec::json_str(prof) }, sql_db::int64_to_json(now_ms), base_codec::json_str(key)])
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    }
+    if action == "evict" {
+      let _ = owner.warm.remove(key)
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("evicted", base_codec::json_bool(true))])))
+    }
+    if action == "warm" {
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("warm", base_codec::json_bool(owner.warm.contains(key)))])))
+    }
+    if action == "clear" || action == "clear-context" {
+      let _ = db.run("DELETE FROM runtime_sessions WHERE session=?1", [base_codec::json_str(key)])
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    }
+    if action == "fork" {
+      let new_key = "c-" + station_sys::random_hex(6).unwrap_or(now_ms.to_string())
+      let _ = db.run(
+        "INSERT INTO sessions(key,ws,runtime,model,effort,speed,fast,created_by,created_at,updated_at) SELECT ?1,ws,runtime,model,effort,speed,fast,?2,?3,?3 FROM sessions WHERE key=?4",
+        [base_codec::json_str(new_key), base_codec::json_str(author), sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
+      )
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(new_key))])))
+    }
+    return Some(said(404, "unknown session action: " + action))
+  }
+
+  None
+}

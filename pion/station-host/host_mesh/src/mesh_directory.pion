@@ -1,0 +1,229 @@
+import "base_codec"
+import "crypto"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+
+// Mesh directory peer RPCs: `meshRelays.exchange`, `meshRelays.revoke`, `meshScopes.exchange`.
+// Aligned 1:1 with `station/src/mesh/scope-sync.ts` and `station/src/mesh/peer.ts:754-757`.
+
+struct MeshDirectoryState {
+  // scope -> node_id -> signed JSON record `{ body, signature }`
+  relays : Map[String, Map[String, base_codec::Json]]
+  scopes : Map[String, Map[String, base_codec::Json]]
+}
+
+fn MeshDirectoryState::new() -> MeshDirectoryState {
+  MeshDirectoryState::{ relays: Map::new(), scopes: Map::new() }
+}
+
+fn mesh_dir_scope(origin : String, ws : String) -> String {
+  if origin == "" || ws == "" { return "" }
+  crypto::sha256_hex((origin + "\n" + ws).to_bytes())
+}
+
+fn mesh_dir_relays_path(data : String) -> String { data + "/mesh/relay-records.json" }
+fn mesh_dir_scopes_path(data : String) -> String { data + "/mesh/scope-announcements.json" }
+
+fn load_mesh_directory(data : String, fs : station_cloud::CloudFs) -> MeshDirectoryState {
+  let st = MeshDirectoryState::new()
+  load_mesh_dir_map((fs.read_text)(mesh_dir_relays_path(data)), st.relays)
+  load_mesh_dir_map((fs.read_text)(mesh_dir_scopes_path(data)), st.scopes)
+  st
+}
+
+fn load_mesh_dir_map(res : Result[Option[String], String], target : Map[String, Map[String, base_codec::Json]]) -> Unit {
+  match res {
+    Ok(Some(text)) => match base_codec::json_parse(text) {
+      Ok(Obj(scopes)) => {
+        for kv in scopes {
+          match kv.1 {
+            Obj(nodes) => {
+              let m : Map[String, base_codec::Json] = Map::new()
+              for nkv in nodes { m.set(nkv.0, nkv.1) }
+              target.set(kv.0, m)
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+}
+
+fn save_mesh_dir_map(fs : station_cloud::CloudFs, path : String, src : Map[String, Map[String, base_codec::Json]]) -> Result[Unit, String] {
+  let scopes : Array[(String, base_codec::Json)] = []
+  for sc in src.keys() {
+    let m = src[sc]
+    let nodes : Array[(String, base_codec::Json)] = []
+    for n in m.keys() { nodes.push((n, m[n])) }
+    scopes.push((sc, base_codec::json_obj(nodes)))
+  }
+  (fs.write_private_text)(path, base_codec::json_stringify(base_codec::json_obj(scopes)))
+}
+
+fn signed_record_field_str(signed : base_codec::Json, key : String) -> String {
+  let body_str = station_common::json_str_field(signed, "body").unwrap_or("")
+  if body_str == "" { return "" }
+  match base_codec::json_parse(body_str) {
+    Ok(j) => station_common::json_str_field(j, key).unwrap_or("")
+    Err(_) => ""
+  }
+}
+
+fn signed_record_field_i64(signed : base_codec::Json, key : String) -> Int64 {
+  let body_str = station_common::json_str_field(signed, "body").unwrap_or("")
+  if body_str == "" { return 0L }
+  match base_codec::json_parse(body_str) {
+    Ok(j) => station_common::json_strict_int64_field(j, key).unwrap_or(0L)
+    Err(_) => 0L
+  }
+}
+
+fn validate_want_list(req : base_codec::Json) -> Result[Array[String], String] {
+  let out : Array[String] = []
+  match base_codec::json_get(req, "want") {
+    None | Some(Null) => Ok(out)
+    Some(Arr(xs)) => {
+      if xs.length() > 16 { return Err("invalid mesh exchange want list") }
+      for x in xs {
+        match x {
+          Str(id) if is_hex64(id) => out.push(id)
+          _ => return Err("invalid mesh exchange node id")
+        }
+      }
+      Ok(out)
+    }
+    _ => Err("invalid mesh exchange want list")
+  }
+}
+
+fn validate_give_list(req : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  match base_codec::json_get(req, "give") {
+    None | Some(Null) => Ok([])
+    Some(Arr(xs)) => {
+      if xs.length() > 16 { return Err("invalid mesh exchange give list") }
+      Ok(xs)
+    }
+    _ => Err("invalid mesh exchange give list")
+  }
+}
+
+fn Plane::handle_peer_mesh_directory_rpc(
+  self : Plane,
+  ws : String,
+  peer : String,
+  req : base_codec::Json,
+  _now : Int64,
+  secs : Int64,
+) -> Option[Result[base_codec::Json, String]] {
+  let method = station_common::json_str_field(req, "method").unwrap_or("")
+  if method != "meshRelays.exchange" && method != "meshRelays.revoke" && method != "meshScopes.exchange" {
+    return None
+  }
+  let store = self.client.store
+  // Disallow when this station is a rig in `ws` or peer is not an admitted member station.
+  let mut is_full = false
+  let mut peer_admitted = false
+  for m in store.full_memberships(secs.to_double()) {
+    if m.workspace == ws {
+      is_full = true
+      for p in m.peers {
+        if station_common::json_str_field(p, "id") == Some(peer) { peer_admitted = true }
+      }
+    }
+  }
+  if !is_full || !peer_admitted {
+    return Some(Err("mesh workspace membership required"))
+  }
+  let origin = match store.state { Some(s) => s.origin; None => "" }
+  let sc = mesh_dir_scope(origin, ws)
+  if sc == "" {
+    return Some(Err("mesh workspace membership required"))
+  }
+  if method == "meshRelays.revoke" {
+    let node = station_common::json_str_field(req, "node").unwrap_or("")
+    if !is_hex64(node) {
+      return Some(Err("invalid relay workspace or identity"))
+    }
+    let scope_map = self.ways_sync.mesh_dir.relays.get(sc).unwrap_or(Map::new())
+    let existing = match scope_map.get(node) {
+      Some(r) => r
+      None => return Some(Err("relay is not registered in this workspace"))
+    }
+    let issuer = signed_record_field_str(existing, "issuer")
+    if issuer != self.client.key.id {
+      return Some(Err("only the issuing station can revoke this relay"))
+    }
+    let prev_gen = signed_record_field_i64(existing, "generation")
+    let next_gen = prev_gen + 1L
+    let body_obj = base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("scope", base_codec::json_str(sc)),
+      ("node", base_codec::json_str(node)),
+      ("issuer", base_codec::json_str(self.client.key.id)),
+      ("generation", base_codec::json_int64(next_gen)),
+      ("revoked", base_codec::json_int(1)),
+      ("at", base_codec::json_int64(secs * 1000L)),
+    ])
+    let body_str = base_codec::json_stringify(body_obj)
+    let sig_hex = match self.client.key.sign(body_str) {
+      Ok(h) => h
+      Err(e) => return Some(Err(e))
+    }
+    let signed = base_codec::json_obj([
+      ("body", base_codec::json_str(body_str)),
+      ("signature", base_codec::json_str(sig_hex)),
+    ])
+    scope_map.set(node, signed)
+    self.ways_sync.mesh_dir.relays.set(sc, scope_map)
+    let _ = save_mesh_dir_map(self.client.store.fs, mesh_dir_relays_path(self.tools.data_dir), self.ways_sync.mesh_dir.relays)
+    return Some(Ok(signed))
+  }
+  let give = match validate_give_list(req) { Ok(xs) => xs; Err(e) => return Some(Err(e)) }
+  let want = match validate_want_list(req) { Ok(xs) => xs; Err(e) => return Some(Err(e)) }
+  let is_relays = method == "meshRelays.exchange"
+  let ver_field = if is_relays { "generation" } else { "revision" }
+  let table = if is_relays { self.ways_sync.mesh_dir.relays } else { self.ways_sync.mesh_dir.scopes }
+  let scope_map = table.get(sc).unwrap_or(Map::new())
+  let mut changed = false
+  for signed in give {
+    let body_str = station_common::json_str_field(signed, "body").unwrap_or("")
+    let sig = station_common::json_str_field(signed, "signature").unwrap_or("")
+    if body_str == "" || sig == "" { return Some(Err("invalid signed mesh record")) }
+    let node = signed_record_field_str(signed, "node")
+    let rec_scope = signed_record_field_str(signed, "scope")
+    let ver = signed_record_field_i64(signed, ver_field)
+    if !is_hex64(node) || (rec_scope != "" && rec_scope != sc) || ver < 0L {
+      return Some(Err("invalid mesh record fields"))
+    }
+    let keep = match scope_map.get(node) {
+      Some(cur) => ver > signed_record_field_i64(cur, ver_field)
+      None => true
+    }
+    if keep {
+      scope_map.set(node, signed)
+      changed = true
+    }
+  }
+  if changed {
+    table.set(sc, scope_map)
+    let path = if is_relays { mesh_dir_relays_path(self.tools.data_dir) } else { mesh_dir_scopes_path(self.tools.data_dir) }
+    let _ = save_mesh_dir_map(self.client.store.fs, path, table)
+  }
+  let versions : Array[(String, base_codec::Json)] = []
+  let records : Array[base_codec::Json] = []
+  for node in scope_map.keys() {
+    let signed = scope_map[node]
+    versions.push((node, base_codec::json_int64(signed_record_field_i64(signed, ver_field))))
+    if station_common::str_array_contains(want, node) {
+      records.push(signed)
+    }
+  }
+  Some(Ok(base_codec::json_obj([
+    ("versions", base_codec::json_obj(versions)),
+    ("records", base_codec::json_arr(records)),
+  ])))
+}

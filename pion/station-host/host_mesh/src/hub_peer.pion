@@ -120,6 +120,7 @@ fn Plane::hub_peer_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
       let _ = self.hub_peer_answer(token, Err("station did not answer the Hub request"), now, secs)
     }
   }
+  self.hub_extended_tick(now, secs)
 }
 
 fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -> Unit {
@@ -152,7 +153,9 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
 fn Plane::hub_state_put(self : Plane, ws : String, kind : String, key : String, value : base_codec::Json) -> Unit {
   if !self.hub.machine.welcomed || !self.hub.announced.contains(ws) { return }
   self.serial -= 1L
-  self.hub_send_text(station_mesh::hub_state_put("s" + self.serial.to_string(), ws, kind, key, value, None))
+  let id = "s" + self.serial.to_string()
+  self.hub.state_puts.set(id, HubStatePutPending::{ ws: ws, kind: kind, key: key, deadline: clock_monotonic_us() / 1000L + 30000L, reply: None })
+  self.hub_send_text(station_mesh::hub_state_put(id, ws, kind, key, value, None))
 }
 
 fn Plane::hub_publish_ways(self : Plane, ws : String) -> Unit {
@@ -181,7 +184,7 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
       if seq > self.hub.heads.get(ws).unwrap_or(0L) { self.hub.heads.set(ws, seq) }
     }
     "ask.ok" | "ask.err" | "tell.ok" | "tell.err" | "error" => self.hub_peer_result(frame, kind, now, secs)
-    _ => ()
+    _ => { let _ = self.hub_handle_extended_frame(frame, kind, now, secs) }
   }
 }
 
@@ -280,6 +283,10 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
     None => ()
   }
   match self.handle_peer_ways_rpc(ws, request, now, secs) {
+    Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
+    None => ()
+  }
+  match self.handle_peer_mesh_directory_rpc(ws, from, request, now, secs) {
     Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
     None => ()
   }

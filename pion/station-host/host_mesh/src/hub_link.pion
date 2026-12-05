@@ -68,6 +68,14 @@ struct HubRuntime {
   heads : Map[String, Int64]
   state : Map[String, Int64]
   marks : Map[String, base_codec::Json]
+  state_puts : Map[String, HubStatePutPending]
+  fanouts : Map[String, HubFanoutPending]
+  client_stations_asks : Map[String, HubClientStationsPending]
+  client_stations_cache : Map[String, Array[base_codec::Json]]
+  sleep : station_mesh::HubSleepState
+  mut sleep_req_id : String
+  mut sleep_req_deadline : Int64
+  mut wake_tasks : Array[base_codec::Json]
 }
 
 fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64) -> HubRuntime {
@@ -80,6 +88,8 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(),
     packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
     asks: Map::new(), inbound: Map::new(), heads: Map::new(), state: Map::new(), marks: load_hub_marks(fs, data),
+    state_puts: Map::new(), fanouts: Map::new(), client_stations_asks: Map::new(), client_stations_cache: Map::new(),
+    sleep: station_mesh::HubSleepState::new(station_mesh::HUB_IDLE_MS), sleep_req_id: "", sleep_req_deadline: 0L, wake_tasks: [],
   }
 }
 
@@ -194,6 +204,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.machine.lost()
   self.hub_close_members()
   self.hub_peer_lost(now, secs, why)
+  self.hub_extended_lost(why)
   h.backoff = if h.backoff == 0L { station_mesh::HUB_RECONNECT_MS } else { hub_smaller64(h.backoff * 2L, station_mesh::HUB_RECONNECT_MOST_MS) }
   h.retry = now + h.backoff
 }
@@ -384,7 +395,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
 fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, secs : Int64) -> Unit {
   match input {
     Challenge(nonce) => self.hub_challenge(nonce, now, secs)
-    Welcome => { self.hub.backoff = 0L; self.hub_peer_welcome(secs) }
+    Welcome => { self.hub.backoff = 0L; self.hub.sleep.connected(); self.hub_peer_welcome(secs) }
     Send(json) => self.hub_send_text(json)
     Control(json) => self.hub_peer_frame(json, now, secs)
     Stream(frame) => self.hub_member_frame(frame, now, secs)

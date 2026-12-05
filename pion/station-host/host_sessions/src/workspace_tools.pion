@@ -14,19 +14,15 @@ fn workspace_station(plane : Option[host_mesh::PlaneInbox],workspace : Option[St
   match prop(row,"here") { Bool(true) => Ok(""); _ => match optional(field(row,"id")) { Some(id) => Ok(id); None => Err("station not found") } }
 }
 
-fn measure_working(w : World,db : sql_db::Db,limits : host_upkeep::WorkspaceWatch,now : Int64,stop : host_runtime::CancelToken) -> Result[Unit,String] {
+fn measure_working(w : World,db : sql_db::Db,box : host_runtime::Mailbox[Request],limits : host_upkeep::WorkspaceWatch,now : Int64,stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let working = fn(session : String) -> Bool {
     match db.first("SELECT 1 FROM sessions WHERE key=? AND running=1 AND archived_at IS NULL",[base_codec::json_str(session)]) { Ok(Some(_)) => true; _ => false }
   }
   let tell = fn(session : String,path : String,size : Int64,limit : Int64,complete : Bool) -> Result[Unit,String] {
-    let result = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-      let thread = match t.first("SELECT th.id FROM sessions s JOIN threads th ON th.home=s.key WHERE s.key=?1 AND s.running=1 AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(session)])? { Some(r) => row_id(r,"id")?; None => return Ok(()) }
-      let text = "Your workspace (" + path + ") uses " + (if complete { "" } else { "at least " }) + size.to_string() + " bytes, above its " + (limit/1073741824L).to_string() + " GiB limit. Inspect it or raise the limit with workspace_limit."
-      let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
-      let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[session])?
-      Ok(())
-    })
-    match result { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    if !working(session) { return Ok(()) }
+    let text = "Your workspace (" + path + ") uses " + (if complete { "" } else { "at least " }) + size.to_string() + " bytes, above its " + (limit/1073741824L).to_string() + " GiB limit. Inspect it or raise the limit with workspace_limit."
+    if box.try_send(Request::StationNotice(session, text)) { wake() }
+    Ok(())
   }
   let mut after = ""
   while !host_runtime::cancelled(stop) {

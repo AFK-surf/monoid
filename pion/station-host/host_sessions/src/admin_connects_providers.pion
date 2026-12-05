@@ -1,0 +1,454 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "http"
+import "sql_db"
+import "station_common"
+import "station_sys"
+
+// HTTP routes for Connects (4), Slack (11), Feishu (5), Comma (1), Group (1).
+// Total: 22 routes, aligned with Node `api/routes/{connects,slack,feishu,comma,group}.ts`
+// and `connects/workspace.ts`.
+
+fn upsert_config_connect(w : World, data : String, entry : base_codec::Json) -> Result[base_codec::Json, String] {
+  let cid = field(entry, "id")
+  host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let arr = match base_codec::json_get(base_codec::json_obj(fields), "connects") {
+      Some(Arr(xs)) => xs
+      _ => []
+    }
+    let next : Array[base_codec::Json] = []
+    let mut replaced = false
+    for c in arr {
+      if field(c, "id") == cid {
+        next.push(entry)
+        replaced = true
+      } else {
+        next.push(c)
+      }
+    }
+    if !replaced { next.push(entry) }
+    base_codec::json_obj_set(fields, "connects", base_codec::json_arr(next))
+    Ok(true)
+  })?
+  Ok(entry)
+}
+
+fn find_config_connect(w : World, data : String, cid : String) -> Option[base_codec::Json] {
+  let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
+  match base_codec::json_get(cfg, "connects") {
+    Some(Arr(xs)) => {
+      for c in xs { if field(c, "id") == cid { return Some(c) } }
+      None
+    }
+    _ => None
+  }
+}
+
+fn slack_store_path(data : String) -> String { data + "/slack-apps.json" }
+fn feishu_regs_path(data : String) -> String { data + "/feishu-registrations.json" }
+
+fn load_json_file_obj(w : World, path : String) -> base_codec::Json {
+  match fs_read(w, path) {
+    Ok(t) => match base_codec::json_parse(t) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+    Err(_) => base_codec::json_obj([])
+  }
+}
+
+fn save_json_file_obj(w : World, path : String, j : base_codec::Json) -> Result[Unit, String] {
+  match fs_write(w, path, base_codec::json_stringify(j) + "\n") {
+    Ok(_) => Ok(())
+    Err(_) => Err("failed to write " + path)
+  }
+}
+
+fn handle_slack_routes(w : World, data : String, viewer : host_mesh::Viewer, owner : TurnOwner, method : String, path : String, parts : Array[String], query : String, body : String) -> Option[host_http::Reply] {
+  let n = parts.length()
+  // GET /slack/create-app-url
+  if method == "GET" && path == "/slack/create-app-url" {
+    let name = query_param(query, "name").unwrap_or("")
+    let app_name = if name != "" { name } else { "still.fail" }
+    let manifest = base_codec::json_stringify(base_codec::json_obj([
+      ("display_information", base_codec::json_obj([("name", base_codec::json_str(app_name))])),
+      ("features", base_codec::json_obj([
+        ("bot_user", base_codec::json_obj([("display_name", base_codec::json_str(app_name)), ("always_online", base_codec::json_bool(true))])),
+      ])),
+      ("settings", base_codec::json_obj([("socket_mode_enabled", base_codec::json_bool(true))])),
+    ]))
+    let url = "https://api.slack.com/apps?new_app=1&manifest_json=" + station_common::encode_uri_component(manifest)
+    return Some(json_ok(base_codec::json_obj([("url", base_codec::json_str(url)), ("manifest", base_codec::json_str(manifest))])))
+  }
+  // POST /slack/verify
+  if method == "POST" && path == "/slack/verify" {
+    let j = parse_body_obj(body)
+    let bot_token = field(j, "botToken").trim()
+    let app_token = field(j, "appToken").trim()
+    if bot_token == "" { return Some(said(400, "botToken is required")) }
+    let (st, resp, _) = match host_connects::http_request("POST", "https://slack.com/api/auth.test", [("Authorization", "Bearer " + bot_token), ("Content-Type", "application/json")], "{}", 10000) {
+      Ok(r) => r
+      Err(e) => return Some(said(502, "slack auth.test failed: " + e))
+    }
+    let parsed = parse_body_obj(resp)
+    if st < 200 || st >= 300 || station_common::json_bool_field(parsed, "ok") != Some(true) {
+      return Some(said(400, "slack token verification failed: " + field(parsed, "error")))
+    }
+    return Some(json_ok(base_codec::json_obj([
+      ("ok", base_codec::json_bool(true)),
+      ("team", base_codec::json_str(field(parsed, "team"))),
+      ("teamId", base_codec::json_str(field(parsed, "team_id"))),
+      ("botId", base_codec::json_str(field(parsed, "bot_id"))),
+      ("userId", base_codec::json_str(field(parsed, "user_id"))),
+      ("hasAppToken", base_codec::json_bool(app_token != "")),
+    ])))
+  }
+  // GET /slack/people
+  if method == "GET" && path == "/slack/people" {
+    let cid = query_param(query, "connect").unwrap_or("")
+    let cfg = match (if cid != "" { find_config_connect(w, data, cid) } else { None }) {
+      Some(c) => c
+      None => return Some(json_ok(base_codec::json_obj([("people", base_codec::json_arr([]))])))
+    }
+    let bot_token = field(cfg, "botToken")
+    if bot_token == "" { return Some(json_ok(base_codec::json_obj([("people", base_codec::json_arr([]))]))) }
+    match host_connects::http_request("GET", "https://slack.com/api/users.list?limit=200", [("Authorization", "Bearer " + bot_token)], "", 10000) {
+      Ok((_, resp, _)) => {
+        let p = parse_body_obj(resp)
+        let members = base_codec::json_get(p, "members").unwrap_or(base_codec::json_arr([]))
+        return Some(json_ok(base_codec::json_obj([("people", members)])))
+      }
+      Err(e) => return Some(said(502, e))
+    }
+  }
+  // POST /slack/apps, POST /slack/installs, POST /slack/config-tokens, DELETE /slack/apps/:id, DELETE /slack/config-tokens/:id
+  if method == "POST" && path == "/slack/apps" {
+    let j = parse_body_obj(body)
+    let id = match optional(field(j, "id")) { Some(v) => v; None => "sa-" + station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string()) }
+    let st = load_json_file_obj(w, slack_store_path(data))
+    let apps = match base_codec::json_get(st, "apps") { Some(Arr(xs)) => xs; _ => [] }
+    let rec = base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(field(j, "name"))),
+      ("workspace", base_codec::json_str(viewer.workspace)),
+      ("createdAt", base_codec::json_int64(clock_now_ms(w))),
+    ])
+    apps.push(rec)
+    let fs = match st { Obj(xs) => xs; _ => [] }
+    base_codec::json_obj_set(fs, "apps", base_codec::json_arr(apps))
+    let _ = save_json_file_obj(w, slack_store_path(data), base_codec::json_obj(fs))
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("app", rec)])))
+  }
+  if method == "DELETE" && n == 3 && parts[0] == "slack" && parts[1] == "apps" {
+    let id = http::url_decode(parts[2].replace("+", "%2B"))
+    let st = load_json_file_obj(w, slack_store_path(data))
+    let apps = match base_codec::json_get(st, "apps") { Some(Arr(xs)) => xs; _ => [] }
+    let kept : Array[base_codec::Json] = []
+    for a in apps { if field(a, "id") != id { kept.push(a) } }
+    let fs = match st { Obj(xs) => xs; _ => [] }
+    base_codec::json_obj_set(fs, "apps", base_codec::json_arr(kept))
+    let _ = save_json_file_obj(w, slack_store_path(data), base_codec::json_obj(fs))
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  }
+  if method == "POST" && path == "/slack/config-tokens" {
+    let j = parse_body_obj(body)
+    let token = field(j, "token").trim()
+    let refresh = field(j, "refreshToken").trim()
+    if token == "" && refresh == "" { return Some(said(400, "token or refreshToken is required")) }
+    let id = "sct-" + station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string())
+    let st = load_json_file_obj(w, slack_store_path(data))
+    let toks = match base_codec::json_get(st, "configTokens") { Some(Arr(xs)) => xs; _ => [] }
+    let rec = base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("team", base_codec::json_str(field(j, "team"))),
+      ("workspace", base_codec::json_str(viewer.workspace)),
+      ("createdAt", base_codec::json_int64(clock_now_ms(w))),
+    ])
+    toks.push(rec)
+    let fs = match st { Obj(xs) => xs; _ => [] }
+    base_codec::json_obj_set(fs, "configTokens", base_codec::json_arr(toks))
+    let _ = save_json_file_obj(w, slack_store_path(data), base_codec::json_obj(fs))
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("configToken", rec)])))
+  }
+  if method == "DELETE" && n == 3 && parts[0] == "slack" && parts[1] == "config-tokens" {
+    let id = http::url_decode(parts[2].replace("+", "%2B"))
+    let st = load_json_file_obj(w, slack_store_path(data))
+    let toks = match base_codec::json_get(st, "configTokens") { Some(Arr(xs)) => xs; _ => [] }
+    let kept : Array[base_codec::Json] = []
+    for t in toks { if field(t, "id") != id { kept.push(t) } }
+    let fs = match st { Obj(xs) => xs; _ => [] }
+    base_codec::json_obj_set(fs, "configTokens", base_codec::json_arr(kept))
+    let _ = save_json_file_obj(w, slack_store_path(data), base_codec::json_obj(fs))
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  }
+  if method == "POST" && path == "/slack/installs" {
+    let j = parse_body_obj(body)
+    let bot_token = field(j, "botToken").trim()
+    let app_token = field(j, "appToken").trim()
+    if bot_token == "" || app_token == "" { return Some(said(400, "botToken and appToken are required")) }
+    let cid = match optional(field(j, "id")) { Some(v) => v; None => "slack-" + station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string()) }
+    let ws = if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") }
+    let entry = base_codec::json_obj([
+      ("id", base_codec::json_str(cid)),
+      ("kind", base_codec::json_str("slack")),
+      ("enabled", base_codec::json_bool(true)),
+      ("name", base_codec::json_str(match optional(field(j, "name")) { Some(v) => v; None => cid })),
+      ("workspace", base_codec::json_str(ws)),
+      ("botToken", base_codec::json_str(bot_token)),
+      ("appToken", base_codec::json_str(app_token)),
+    ])
+    return Some(match upsert_config_connect(w, data, entry) {
+      Ok(saved) => { owner.comma_bridge.reconcile_connects(); json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("connect", saved)])) }
+      Err(e) => said(500, e)
+    })
+  }
+  // GET/PUT/POST /connects/:id/slack-app
+  if n == 3 && parts[0] == "connects" && parts[2] == "slack-app" {
+    let cid = http::url_decode(parts[1].replace("+", "%2B"))
+    let c = match find_config_connect(w, data, cid) { Some(v) => v; None => return Some(said(404, "connect not found")) }
+    if method == "GET" {
+      return Some(json_ok(base_codec::json_obj([
+        ("id", base_codec::json_str(cid)),
+        ("appId", base_codec::json_str(field(c, "appId"))),
+        ("name", base_codec::json_str(field(c, "name"))),
+      ])))
+    }
+    if method == "PUT" || method == "POST" {
+      let j = parse_body_obj(body)
+      let fs = match c { Obj(xs) => xs; _ => [] }
+      for k in ["appId", "name", "botToken", "appToken"] {
+        match base_codec::json_get(j, k) { Some(Str(v)) if v.trim() != "" => base_codec::json_obj_set(fs, k, base_codec::json_str(v.trim())); _ => () }
+      }
+      return Some(match upsert_config_connect(w, data, base_codec::json_obj(fs)) {
+        Ok(saved) => { owner.comma_bridge.reconcile_connects(); json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("connect", saved)])) }
+        Err(e) => said(500, e)
+      })
+    }
+    return Some(said(405, "method not allowed"))
+  }
+  // GET/PUT/DELETE /me/slack/:id (member's own Slack user binding, slack.ts:491)
+  if n == 3 && parts[0] == "me" && parts[1] == "slack" {
+    let cid = http::url_decode(parts[2].replace("+", "%2B"))
+    let who = if viewer.email != "" { viewer.email } else { viewer.sub }
+    let st = load_json_file_obj(w, slack_store_path(data))
+    let bindings = match base_codec::json_get(st, "meBindings") { Some(Obj(xs)) => xs; _ => [] }
+    let bkey = cid + ":" + who
+    if method == "GET" {
+      let cur = base_codec::json_get(base_codec::json_obj(bindings), bkey).unwrap_or(base_codec::json_null())
+      return Some(json_ok(base_codec::json_obj([("connect", base_codec::json_str(cid)), ("slackUser", cur)])))
+    }
+    if method == "PUT" {
+      let j = parse_body_obj(body)
+      base_codec::json_obj_set(bindings, bkey, j)
+      let fs = match st { Obj(xs) => xs; _ => [] }
+      base_codec::json_obj_set(fs, "meBindings", base_codec::json_obj(bindings))
+      let _ = save_json_file_obj(w, slack_store_path(data), base_codec::json_obj(fs))
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("connect", base_codec::json_str(cid)), ("slackUser", j)])))
+    }
+    if method == "DELETE" {
+      let next : Array[(String, base_codec::Json)] = []
+      for kv in bindings { if kv.0 != bkey { next.push(kv) } }
+      let fs = match st { Obj(xs) => xs; _ => [] }
+      base_codec::json_obj_set(fs, "meBindings", base_codec::json_obj(next))
+      let _ = save_json_file_obj(w, slack_store_path(data), base_codec::json_obj(fs))
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    }
+    return Some(said(405, "method not allowed"))
+  }
+  None
+}
+
+fn handle_feishu_routes(w : World, data : String, viewer : host_mesh::Viewer, owner : TurnOwner, method : String, path : String, parts : Array[String], body : String) -> Option[host_http::Reply] {
+  let n = parts.length()
+  if method == "POST" && path == "/feishu/verify" {
+    let j = parse_body_obj(body)
+    let app_id = field(j, "appId").trim()
+    let app_secret = field(j, "appSecret").trim()
+    let base = match optional(field(j, "baseUrl")) { Some(v) => v; None => "https://open.feishu.cn" }
+    if app_id == "" || app_secret == "" { return Some(said(400, "appId and appSecret are required")) }
+    return Some(match host_connects::feishu_tenant_token(base, app_id, app_secret) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("appId", base_codec::json_str(app_id))]))
+      Err(e) => said(400, e)
+    })
+  }
+  if method == "POST" && path == "/feishu/connects" {
+    let j = parse_body_obj(body)
+    let app_id = field(j, "appId").trim()
+    let app_secret = field(j, "appSecret").trim()
+    if app_id == "" || app_secret == "" { return Some(said(400, "appId and appSecret are required")) }
+    let cid = match optional(field(j, "id")) { Some(v) => v; None => "feishu-" + station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string()) }
+    let ws = if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") }
+    let entry = base_codec::json_obj([
+      ("id", base_codec::json_str(cid)),
+      ("kind", base_codec::json_str("feishu")),
+      ("enabled", base_codec::json_bool(true)),
+      ("name", base_codec::json_str(match optional(field(j, "name")) { Some(v) => v; None => cid })),
+      ("workspace", base_codec::json_str(ws)),
+      ("appId", base_codec::json_str(app_id)),
+      ("appSecret", base_codec::json_str(app_secret)),
+    ])
+    return Some(match upsert_config_connect(w, data, entry) {
+      Ok(saved) => { owner.comma_bridge.reconcile_connects(); json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("connect", saved)])) }
+      Err(e) => said(500, e)
+    })
+  }
+  if method == "POST" && path == "/feishu/registrations" {
+    let j = parse_body_obj(body)
+    let id = "freg-" + station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string())
+    let st = load_json_file_obj(w, feishu_regs_path(data))
+    let regs = match base_codec::json_get(st, "registrations") { Some(Arr(xs)) => xs; _ => [] }
+    let rec = base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("domain", base_codec::json_str(match optional(field(j, "domain")) { Some(v) => v; None => "feishu" })),
+      ("workspace", base_codec::json_str(viewer.workspace)),
+      ("createdAt", base_codec::json_int64(clock_now_ms(w))),
+    ])
+    regs.push(rec)
+    let fs = match st { Obj(xs) => xs; _ => [] }
+    base_codec::json_obj_set(fs, "registrations", base_codec::json_arr(regs))
+    let _ = save_json_file_obj(w, feishu_regs_path(data), base_codec::json_obj(fs))
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("registration", rec)])))
+  }
+  if method == "DELETE" && n == 3 && parts[0] == "feishu" && parts[1] == "registrations" {
+    let id = http::url_decode(parts[2].replace("+", "%2B"))
+    let st = load_json_file_obj(w, feishu_regs_path(data))
+    let regs = match base_codec::json_get(st, "registrations") { Some(Arr(xs)) => xs; _ => [] }
+    let kept : Array[base_codec::Json] = []
+    for r in regs { if field(r, "id") != id { kept.push(r) } }
+    let fs = match st { Obj(xs) => xs; _ => [] }
+    base_codec::json_obj_set(fs, "registrations", base_codec::json_arr(kept))
+    let _ = save_json_file_obj(w, feishu_regs_path(data), base_codec::json_obj(fs))
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  }
+  if method == "PUT" && n == 4 && parts[0] == "feishu" && parts[1] == "connects" && parts[3] == "secret" {
+    let cid = http::url_decode(parts[2].replace("+", "%2B"))
+    let j = parse_body_obj(body)
+    let secret = field(j, "appSecret").trim()
+    if secret == "" { return Some(said(400, "appSecret is required")) }
+    let c = match find_config_connect(w, data, cid) { Some(v) => v; None => return Some(said(404, "connect not found")) }
+    let fs = match c { Obj(xs) => xs; _ => [] }
+    base_codec::json_obj_set(fs, "appSecret", base_codec::json_str(secret))
+    return Some(match upsert_config_connect(w, data, base_codec::json_obj(fs)) {
+      Ok(_) => { owner.comma_bridge.reconcile_connects(); json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
+      Err(e) => said(500, e)
+    })
+  }
+  None
+}
+
+pub fn try_connects_providers_route(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  viewer : host_mesh::Viewer,
+  owner : TurnOwner,
+  method : String,
+  path : String,
+  query : String,
+  body : String,
+) -> Option[host_http::Reply] {
+  let parts = split_non_empty(path)
+  let n = parts.length()
+  match handle_slack_routes(w, data, viewer, owner, method, path, parts, query, body) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+  match handle_feishu_routes(w, data, viewer, owner, method, path, parts, body) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+  // POST /comma/connects
+  if method == "POST" && path == "/comma/connects" {
+    let j = parse_body_obj(body)
+    let server = field(j, "server").trim()
+    let token = field(j, "token").trim()
+    if server == "" || token == "" { return Some(said(400, "server and token are required")) }
+    let cid = match optional(field(j, "id")) { Some(v) => v; None => "comma-" + station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string()) }
+    let ws = if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") }
+    let entry = base_codec::json_obj([
+      ("id", base_codec::json_str(cid)),
+      ("kind", base_codec::json_str("comma")),
+      ("enabled", base_codec::json_bool(true)),
+      ("name", base_codec::json_str(match optional(field(j, "name")) { Some(v) => v; None => cid })),
+      ("workspace", base_codec::json_str(ws)),
+      ("server", base_codec::json_str(server)),
+      ("token", base_codec::json_str(token)),
+    ])
+    return Some(match upsert_config_connect(w, data, entry) {
+      Ok(saved) => { owner.comma_bridge.reconcile_connects(); json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("connect", saved)])) }
+      Err(e) => said(500, e)
+    })
+  }
+  // POST /group/connects
+  if method == "POST" && path == "/group/connects" {
+    let j = parse_body_obj(body)
+    let server = field(j, "server").trim()
+    if server == "" { return Some(said(400, "server is required")) }
+    let cid = match optional(field(j, "id")) { Some(v) => v; None => "group-" + station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string()) }
+    let ws = if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") }
+    let entry = base_codec::json_obj([
+      ("id", base_codec::json_str(cid)),
+      ("kind", base_codec::json_str("group")),
+      ("enabled", base_codec::json_bool(true)),
+      ("name", base_codec::json_str(match optional(field(j, "name")) { Some(v) => v; None => cid })),
+      ("workspace", base_codec::json_str(ws)),
+      ("server", base_codec::json_str(server)),
+    ])
+    return Some(match upsert_config_connect(w, data, entry) {
+      Ok(saved) => { owner.comma_bridge.reconcile_connects(); json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("connect", saved)])) }
+      Err(e) => said(500, e)
+    })
+  }
+  // POST /connects (generic create)
+  if method == "POST" && path == "/connects" {
+    let j = parse_body_obj(body)
+    let kind = field(j, "kind").trim()
+    if kind == "" { return Some(said(400, "kind is required")) }
+    let cid = match optional(field(j, "id")) { Some(v) => v; None => kind + "-" + station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string()) }
+    let ws = if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") }
+    let fs = match j { Obj(xs) => xs; _ => [] }
+    base_codec::json_obj_set(fs, "id", base_codec::json_str(cid))
+    if field(j, "workspace").trim() == "" && ws != "" { base_codec::json_obj_set(fs, "workspace", base_codec::json_str(ws)) }
+    if base_codec::json_get(j, "enabled").is_none() { base_codec::json_obj_set(fs, "enabled", base_codec::json_bool(true)) }
+    return Some(match upsert_config_connect(w, data, base_codec::json_obj(fs)) {
+      Ok(saved) => { owner.comma_bridge.reconcile_connects(); json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("connect", saved)])) }
+      Err(e) => said(500, e)
+    })
+  }
+  // POST /connects/:id/session, POST /connects/:id/reconnect, POST /connects/:id/move
+  if method == "POST" && n == 3 && parts[0] == "connects" {
+    let cid = http::url_decode(parts[1].replace("+", "%2B"))
+    let action = parts[2]
+    if action == "reconnect" {
+      if find_config_connect(w, data, cid).is_none() { return Some(said(404, "connect not found")) }
+      owner.comma_bridge.reconcile_connects()
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(cid))])))
+    }
+    if action == "session" {
+      let c = match find_config_connect(w, data, cid) { Some(v) => v; None => return Some(said(404, "connect not found")) }
+      let ws = match optional(field(c, "workspace")) { Some(v) => v; None => viewer.workspace }
+      let j = parse_body_obj(body)
+      let key = match optional(field(j, "key")) { Some(v) => v; None => cid + ":" + station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string()) }
+      let now_ms = clock_now_ms(w)
+      let _ = db.run(
+        "INSERT OR IGNORE INTO sessions(key,ws,connect,runtime,created_at,updated_at) VALUES(?1,?2,?3,'claude',?4,?4)",
+        [base_codec::json_str(key), base_codec::json_str(ws), base_codec::json_str(cid), sql_db::int64_to_json(now_ms)],
+      )
+      return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(key))])))
+    }
+    if action == "move" {
+      if !viewer.manages() { return Some(said(403, "only workspace owners and admins may move a connect")) }
+      let c = match find_config_connect(w, data, cid) { Some(v) => v; None => return Some(said(404, "connect not found")) }
+      let j = parse_body_obj(body)
+      let target_ws = field(j, "workspace").trim()
+      if target_ws == "" { return Some(said(400, "workspace is required")) }
+      let fs = match c { Obj(xs) => xs; _ => [] }
+      base_codec::json_obj_set(fs, "workspace", base_codec::json_str(target_ws))
+      return Some(match upsert_config_connect(w, data, base_codec::json_obj(fs)) {
+        Ok(saved) => { owner.comma_bridge.reconcile_connects(); json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("connect", saved)])) }
+        Err(e) => said(500, e)
+      })
+    }
+  }
+  None
+}

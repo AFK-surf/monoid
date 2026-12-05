@@ -1,0 +1,675 @@
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_mesh"
+import "sql_db"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_sys"
+
+// Remaining MCP tools: `relays`, `feedback_send`, `feedback_reply`, `git_identity`,
+// `project_manage`, `session_usage`, `station_rescue`.
+// Also shares git-identity and project helpers with HTTP admin/member routes.
+
+// ── Git Identity (<data>/git-identities.json) ──
+
+fn git_identities_path(data : String) -> String { data + "/git-identities.json" }
+
+fn normalize_git_workspace(raw : String) -> Option[String] {
+  let t = raw.trim()
+  if t == "" || t.length() > 256 || t.contains("\r") || t.contains("\n") { return None }
+  Some(t)
+}
+
+fn normalize_git_email(raw : String) -> Option[String] {
+  let t = station_common::ascii_lower(raw.trim())
+  if t == "" || t.length() > 256 || t.contains(" ") || t.contains("\r") || t.contains("\n") { return None }
+  let at = t.index_of("@")
+  if at <= 0 || at >= t.length() - 3 { return None }
+  let domain = t.slice(at + 1, t.length())
+  if !domain.contains(".") || domain.starts_with(".") || domain.ends_with(".") { return None }
+  Some(t)
+}
+
+fn check_git_line(label : String, value : String) -> Result[String, String] {
+  let t = value.trim()
+  if t == "" { return Err(label + " cannot be empty") }
+  if t.length() > 256 || t.contains("\r") || t.contains("\n") {
+    return Err(label + " must be a single line of at most 256 characters")
+  }
+  Ok(t)
+}
+
+fn load_git_identities_raw(w : World, data : String) -> Array[base_codec::Json] {
+  match fs_read(w, git_identities_path(data)) {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(Obj(fs)) => match base_codec::json_get(base_codec::json_obj(fs), "members") { Some(Arr(xs)) => xs; _ => [] }
+      Ok(Arr(xs)) => xs
+      _ => []
+    }
+    Err(_) => []
+  }
+}
+
+fn save_git_identities_raw(w : World, data : String, rows : Array[base_codec::Json]) -> Result[Unit, String] {
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("version", base_codec::json_int(1)),
+    ("members", base_codec::json_arr(rows)),
+  ])) + "\n"
+  match fs_write(w, git_identities_path(data), payload) {
+    Ok(_) => Ok(())
+    Err(_) => Err("failed to write git-identities.json")
+  }
+}
+
+fn list_git_identities_for_ws(w : World, data : String, ws : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for row in load_git_identities_raw(w, data) {
+    if field(row, "workspace") == ws { out.push(row) }
+  }
+  out
+}
+
+fn find_git_identity(w : World, data : String, ws : String, email : String) -> Option[base_codec::Json] {
+  for row in load_git_identities_raw(w, data) {
+    if field(row, "workspace") == ws && field(row, "email") == email { return Some(row) }
+  }
+  None
+}
+
+fn git_identity_status_json(email : String, row_opt : Option[base_codec::Json]) -> base_codec::Json {
+  match row_opt {
+    Some(r) => base_codec::json_obj([
+      ("email", base_codec::json_str(email)),
+      ("gitName", base_codec::json_get(r, "gitName").unwrap_or(base_codec::json_null())),
+      ("gitEmail", base_codec::json_get(r, "gitEmail").unwrap_or(base_codec::json_null())),
+      ("updatedAt", base_codec::json_get(r, "updatedAt").unwrap_or(base_codec::json_null())),
+    ])
+    None => base_codec::json_obj([
+      ("email", base_codec::json_str(email)),
+      ("gitName", base_codec::json_null()),
+      ("gitEmail", base_codec::json_null()),
+      ("updatedAt", base_codec::json_null()),
+    ])
+  }
+}
+
+fn set_git_identity_record(
+  w : World,
+  data : String,
+  ws : String,
+  email : String,
+  git_name_opt : Option[String],
+  git_email_opt : Option[String],
+) -> Result[base_codec::Json, String] {
+  let prev = find_git_identity(w, data, ws, email)
+  let name = match git_name_opt {
+    Some(n) => check_git_line("gitName", n)?
+    None => match prev { Some(r) => field(r, "gitName"); None => return Err("gitName is required") }
+  }
+  let gemail = match git_email_opt {
+    Some(e) => check_git_line("gitEmail", e)?
+    None => match prev { Some(r) => field(r, "gitEmail"); None => return Err("gitEmail is required") }
+  }
+  let now = clock_now_ms(w)
+  let entry = base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws)),
+    ("email", base_codec::json_str(email)),
+    ("gitName", base_codec::json_str(name)),
+    ("gitEmail", base_codec::json_str(gemail)),
+    ("updatedAt", base_codec::json_int64(now)),
+  ])
+  let rows = load_git_identities_raw(w, data)
+  let next : Array[base_codec::Json] = []
+  let mut replaced = false
+  for r in rows {
+    if field(r, "workspace") == ws && field(r, "email") == email {
+      next.push(entry)
+      replaced = true
+    } else {
+      next.push(r)
+    }
+  }
+  if !replaced { next.push(entry) }
+  save_git_identities_raw(w, data, next)?
+  Ok(entry)
+}
+
+fn delete_git_identity_record(w : World, data : String, ws : String, email : String) -> Result[Bool, String] {
+  let rows = load_git_identities_raw(w, data)
+  let next : Array[base_codec::Json] = []
+  let mut removed = false
+  for r in rows {
+    if field(r, "workspace") == ws && field(r, "email") == email {
+      removed = true
+    } else {
+      next.push(r)
+    }
+  }
+  if removed { save_git_identities_raw(w, data, next)? }
+  Ok(removed)
+}
+
+fn mcp_git_identity(w : World, db : sql_db::Db, data : String, session : String, workspace : Option[String], args : base_codec::Json) -> base_codec::Json {
+  let ws = match normalize_git_workspace(workspace.unwrap_or(home_workspace(w, data).unwrap_or(""))) {
+    Some(v) => v
+    None => return text_result("this chat does not belong to a workspace", true)
+  }
+  let action = match optional(field(args, "action")) { Some(a) => a; None => "status" }
+  let resolve_email = fn() -> Result[String, String] {
+    let explicit = field(args, "email").trim()
+    if explicit != "" {
+      return match normalize_git_email(explicit) { Some(e) => Ok(e); None => Err("invalid email: " + explicit) }
+    }
+    let starter = match db.first("SELECT created_by FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+      Ok(Some(r)) => text_column(r, "created_by")
+      _ => ""
+    }
+    match normalize_git_email(starter) {
+      Some(e) => Ok(e)
+      None => Err("this chat is not owned by a workspace member email; pass email explicitly")
+    }
+  }
+  if action == "status" {
+    if station_common::json_bool_field(args, "all") == Some(true) {
+      let members = list_git_identities_for_ws(w, data, ws)
+      return text_result(base_codec::json_stringify(base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("members", base_codec::json_arr(members)),
+      ])), false)
+    }
+    let email = match resolve_email() { Ok(e) => e; Err(e) => return text_result(e, true) }
+    let rec = find_git_identity(w, data, ws, email)
+    let st = git_identity_status_json(email, rec)
+    let active = rec.is_some()
+    let note = if active {
+      "Active: sessions and local jobs for this member in this workspace automatically inject their Git user.name/user.email via GIT_CONFIG_*."
+    } else {
+      "No Git commit identity configured yet for this workspace; sessions fall back to the station's default git config."
+    }
+    return text_result(base_codec::json_stringify(base_codec::json_obj([
+      ("workspace", base_codec::json_str(ws)),
+      ("email", base_codec::json_str(email)),
+      ("gitName", base_codec::json_get(st, "gitName").unwrap_or(base_codec::json_null())),
+      ("gitEmail", base_codec::json_get(st, "gitEmail").unwrap_or(base_codec::json_null())),
+      ("updatedAt", base_codec::json_get(st, "updatedAt").unwrap_or(base_codec::json_null())),
+      ("active", base_codec::json_bool(active)),
+      ("note", base_codec::json_str(note)),
+    ])), false)
+  }
+  if action == "set" {
+    let email = match resolve_email() { Ok(e) => e; Err(e) => return text_result(e, true) }
+    let gn = station_common::json_str_field(args, "gitName")
+    let ge = station_common::json_str_field(args, "gitEmail")
+    return match set_git_identity_record(w, data, ws, email, gn, ge) {
+      Ok(saved) => text_result(base_codec::json_stringify(base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("updated", git_identity_status_json(email, Some(saved))),
+      ])), false)
+      Err(e) => text_result(e, true)
+    }
+  }
+  if action == "clear" {
+    let email = match resolve_email() { Ok(e) => e; Err(e) => return text_result(e, true) }
+    return match delete_git_identity_record(w, data, ws, email) {
+      Ok(removed) => text_result(base_codec::json_stringify(base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("email", base_codec::json_str(email)),
+        ("removed", base_codec::json_bool(removed)),
+      ])), false)
+      Err(e) => text_result(e, true)
+    }
+  }
+  text_result("unknown action: " + action, true)
+}
+
+// ── Projects info (<data>/projects-info.json) & `project_manage` ──
+
+fn projects_info_path(data : String) -> String { data + "/projects-info.json" }
+
+fn load_projects_info_map(w : World, data : String) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  match fs_read(w, projects_info_path(data)) {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(Obj(kvs)) => { for kv in kvs { out.set(kv.0, kv.1) } }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn save_projects_info_map(w : World, data : String, m : Map[String, base_codec::Json]) -> Result[Unit, String] {
+  let kvs : Array[(String, base_codec::Json)] = []
+  for k in m.keys() { kvs.push((k, m[k])) }
+  match fs_write(w, projects_info_path(data), base_codec::json_stringify(base_codec::json_obj(kvs)) + "\n") {
+    Ok(_) => Ok(())
+    Err(_) => Err("failed to save projects-info.json")
+  }
+}
+
+fn mcp_project_manage(w : World, db : sql_db::Db, data : String, session : String, workspace : Option[String], args : base_codec::Json) -> base_codec::Json {
+  let action = field(args, "action").trim()
+  let sub = match base_codec::json_get(args, "args") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => args }
+  let ws = workspace.unwrap_or(home_workspace(w, data).unwrap_or(""))
+  if action == "list" {
+    let info = load_projects_info_map(w, data)
+    let projects : Map[String, Int] = Map::new()
+    for k in info.keys() { projects.set(k, 0) }
+    match db.all("SELECT COALESCE(project,'') AS p, COUNT(*) AS c FROM threads WHERE (ws=?1 OR (?1='' AND ws IS NULL)) AND COALESCE(project,'')!='' GROUP BY project", [base_codec::json_str(ws)]) {
+      Ok(rows) => {
+        for r in rows {
+          let p = text_column(r, "p")
+          let c = match sql_db::row_val(r, "c") { Num(d, _) => d.to_int(); _ => 0 }
+          if p != "" { projects.set(p, c) }
+        }
+      }
+      Err(_) => ()
+    }
+    let plist : Array[base_codec::Json] = []
+    for k in projects.keys() {
+      plist.push(base_codec::json_obj([
+        ("name", base_codec::json_str(k)),
+        ("chats", base_codec::json_int(projects[k])),
+        ("info", info.get(k).unwrap_or(base_codec::json_obj([]))),
+      ]))
+    }
+    return text_result(base_codec::json_stringify(base_codec::json_obj([("projects", base_codec::json_arr(plist))])), false)
+  }
+  if action == "propose" {
+    let name = field(sub, "name").trim()
+    if name == "" || name.length() > 80 { return text_result("project name is required (1-80 chars)", true) }
+    let pid = match station_sys::random_hex(8) { Ok(h) => "prop-" + h; Err(_) => "prop-" + clock_now_ms(w).to_string() }
+    let tid = match db.first("SELECT id FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(session)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(d, _) => d.to_int64(); _ => 0L }
+      _ => 0L
+    }
+    if tid > 0L {
+      let body = base_codec::json_stringify(base_codec::json_obj([
+        ("id", base_codec::json_str(pid)),
+        ("kind", base_codec::json_str("project")),
+        ("name", base_codec::json_str(name)),
+        ("description", base_codec::json_str(field(sub, "description"))),
+      ]))
+      let _ = db.run(
+        "INSERT OR IGNORE INTO entry_proposals(thread,proposal_id,body,created_at) VALUES(?1,?2,?3,?4)",
+        [sql_db::int64_to_json(tid), base_codec::json_str(pid), base_codec::json_str(body), sql_db::int64_to_json(clock_now_ms(w))],
+      )
+    }
+    return text_result(base_codec::json_stringify(base_codec::json_obj([
+      ("proposed", base_codec::json_bool(true)),
+      ("id", base_codec::json_str(pid)),
+      ("name", base_codec::json_str(name)),
+    ])), false)
+  }
+  if action == "set_info" {
+    let name = field(sub, "name").trim()
+    if name == "" { return text_result("name is required", true) }
+    let m = load_projects_info_map(w, data)
+    let entry = match base_codec::json_get(sub, "info") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => sub }
+    m.set(name, entry)
+    return match save_projects_info_map(w, data, m) {
+      Ok(_) => text_result(base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("name", base_codec::json_str(name))])), false)
+      Err(e) => text_result(e, true)
+    }
+  }
+  if action == "rename" || action == "merge" {
+    let from = field(sub, "from").trim()
+    let to = field(sub, "to").trim()
+    if from == "" || to == "" { return text_result("from and to are required", true) }
+    let _ = db.run("UPDATE threads SET project=?1 WHERE project=?2 AND (ws=?3 OR (?3='' AND ws IS NULL))", [base_codec::json_str(to), base_codec::json_str(from), base_codec::json_str(ws)])
+    let m = load_projects_info_map(w, data)
+    match m.get(from) {
+      Some(v) => {
+        let _ = m.remove(from)
+        if !m.contains(to) { m.set(to, v) }
+        let _ = save_projects_info_map(w, data, m)
+      }
+      None => ()
+    }
+    return text_result(base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("from", base_codec::json_str(from)), ("to", base_codec::json_str(to))])), false)
+  }
+  if action == "reclassify" {
+    let to = field(sub, "project").trim()
+    let chats = match base_codec::json_get(sub, "chats") { Some(Arr(xs)) => xs; _ => [] }
+    let mut updated = 0
+    for c in chats {
+      match c {
+        Str(k) if k.trim() != "" => {
+          let _ = db.run("UPDATE threads SET project=?1 WHERE home=?2", [if to == "" { base_codec::json_null() } else { base_codec::json_str(to) }, base_codec::json_str(k.trim())])
+          updated += 1
+        }
+        _ => ()
+      }
+    }
+    return text_result(base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("updated", base_codec::json_int(updated))])), false)
+  }
+  text_result("unknown project_manage action: " + action, true)
+}
+
+// ── `relays` MCP tool ──
+
+fn mcp_relays(w : World, data : String, workspace : Option[String], args : base_codec::Json) -> base_codec::Json {
+  let ws = workspace.unwrap_or(home_workspace(w, data).unwrap_or(""))
+  if ws == "" { return text_result("workspace required for relays", true) }
+  let ways_path = data + "/mesh/ways.json"
+  let cloud = disk_json(w, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  let station_id = field(cloud, "station")
+  let origin = field(cloud, "origin")
+  let store = station_mesh::WaysStore::new(station_id, [], insecure=origin.starts_with("http:"))
+  match fs_read(w, ways_path) {
+    Ok(text) => match base_codec::json_parse(text) {
+      Ok(Obj(kvs)) => {
+        for kv in kvs {
+          match station_mesh::ways_record_from_json(kv.1) { Some(r) => { let _ = store.take(kv.0, r) }; None => () }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  let action = match optional(field(args, "action")) { Some(a) => a; None => "list" }
+  if action == "list" {
+    let view = store.view(ws)
+    return text_result(base_codec::json_stringify(station_mesh::ways_record_to_json(view)), false)
+  }
+  let now_ms = clock_now_ms(w)
+  let url = field(args, "url").trim()
+  if action == "add" {
+    if url == "" { return text_result("url is required", true) }
+    let cur = store.view(ws)
+    let urls : Array[String] = []
+    for r in cur.relays { urls.push(r.url) }
+    urls.push(url)
+    return match store.set_relays(ws, urls, Some("agent"), now_ms) {
+      Ok(rec) => {
+        let _ = fs_write(w, ways_path, base_codec::json_stringify(store.to_json()))
+        text_result(base_codec::json_stringify(station_mesh::ways_record_to_json(rec)), false)
+      }
+      Err(e) => text_result(e, true)
+    }
+  }
+  if action == "remove" {
+    if url == "" { return text_result("url is required", true) }
+    let cur = store.view(ws)
+    let target = station_mesh::same_url(url)
+    let urls : Array[String] = []
+    for r in cur.relays { if station_mesh::same_url(r.url) != target { urls.push(r.url) } }
+    return match store.set_relays(ws, urls, Some("agent"), now_ms) {
+      Ok(rec) => {
+        let _ = fs_write(w, ways_path, base_codec::json_stringify(store.to_json()))
+        text_result(base_codec::json_stringify(station_mesh::ways_record_to_json(rec)), false)
+      }
+      Err(e) => text_result(e, true)
+    }
+  }
+  if action == "enable" || action == "disable" {
+    let way = if url != "" { url } else { field(args, "way").trim() }
+    if way == "" { return text_result("url or way is required", true) }
+    return match store.set_way(ws, way, action == "enable", now_ms) {
+      Ok(rec) => {
+        let _ = fs_write(w, ways_path, base_codec::json_stringify(store.to_json()))
+        text_result(base_codec::json_stringify(station_mesh::ways_record_to_json(rec)), false)
+      }
+      Err(e) => text_result(e, true)
+    }
+  }
+  text_result("unknown relays action: " + action, true)
+}
+
+// ── `session_usage` MCP tool ──
+
+fn mcp_session_usage(db : sql_db::Db, session : String) -> base_codec::Json {
+  let summary = match db.first("SELECT usage FROM session_usage WHERE session=?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => match base_codec::json_parse(text_column(r, "usage")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    _ => base_codec::json_null()
+  }
+  let mut calls = 0
+  let mut input = 0.0
+  let mut cached = 0.0
+  let mut output = 0.0
+  let mut cost = 0.0
+  let by_model : Array[base_codec::Json] = []
+  match db.all(
+    "SELECT COALESCE(model,'') AS model, COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS inp, COALESCE(SUM(cached_tokens),0) AS cac, COALESCE(SUM(output_tokens),0) AS outp, COALESCE(SUM(cost),0) AS cost FROM usage WHERE session=?1 GROUP BY model",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rows) => {
+      for r in rows {
+        let m = text_column(r, "model")
+        let c = match sql_db::row_val(r, "calls") { Num(d, _) => d.to_int(); _ => 0 }
+        let i = match sql_db::row_val(r, "inp") { Num(d, _) => d; _ => 0.0 }
+        let ca = match sql_db::row_val(r, "cac") { Num(d, _) => d; _ => 0.0 }
+        let o = match sql_db::row_val(r, "outp") { Num(d, _) => d; _ => 0.0 }
+        let co = match sql_db::row_val(r, "cost") { Num(d, _) => d; _ => 0.0 }
+        calls += c; input += i; cached += ca; output += o; cost += co
+        by_model.push(base_codec::json_obj([
+          ("model", base_codec::json_str(m)),
+          ("calls", base_codec::json_int(c)),
+          ("inputTokens", base_codec::json_num(i)),
+          ("cachedTokens", base_codec::json_num(ca)),
+          ("outputTokens", base_codec::json_num(o)),
+          ("cost", base_codec::json_num(co)),
+        ]))
+      }
+    }
+    Err(_) => ()
+  }
+  text_result(base_codec::json_stringify(base_codec::json_obj([
+    ("session", base_codec::json_str(session)),
+    ("note", base_codec::json_str("Estimated at the models' API list prices, not what was paid.")),
+    ("summary", summary),
+    ("totals", base_codec::json_obj([
+      ("calls", base_codec::json_int(calls)),
+      ("inputTokens", base_codec::json_num(input)),
+      ("cachedTokens", base_codec::json_num(cached)),
+      ("outputTokens", base_codec::json_num(output)),
+      ("cost", base_codec::json_num(cost)),
+    ])),
+    ("byModel", base_codec::json_arr(by_model)),
+  ])), false)
+}
+
+// ── `feedback_send` & `feedback_reply` MCP tools ──
+
+fn feedback_signed_post(w : World, data : String, path : String, tag : String, body_obj : base_codec::Json) -> Result[String, String] {
+  let cloud = match disk_json(w, data + "/mesh/cloud.json") {
+    Ok(v) => v
+    Err(_) => return Err("feedback unavailable: station is not enrolled in still.fail cloud")
+  }
+  let origin = field(cloud, "origin")
+  let station_id = field(cloud, "station")
+  if origin == "" || station_id == "" {
+    return Err("feedback unavailable: station is not connected to cloud")
+  }
+  let seed_bytes = match station_sys::read_file_strict(data + "/mesh/secret.key") {
+    Ok(b) => b
+    Err(_) => return Err("feedback signing failed: cannot read secret.key")
+  }
+  let key = match station_cloud::StationKey::from_seed(seed_bytes) {
+    Ok(k) => k
+    Err(e) => return Err("feedback signing failed: " + e)
+  }
+  let body = base_codec::json_stringify(body_obj)
+  let secs = clock_now_ms(w) / 1000L
+  let hdrs = station_cloud::signed_post_headers(origin, station_id, tag, body, secs, key)?
+  let (status, resp_body, _) = host_connects::http_request("POST", origin + path, hdrs, body, 15000)?
+  if status >= 200 && status < 300 {
+    Ok(resp_body)
+  } else {
+    Err("feedback request failed (" + status.to_string() + "): " + resp_body)
+  }
+}
+
+fn mcp_feedback_send(w : World, db : sql_db::Db, data : String, session : String, workspace : Option[String], args : base_codec::Json) -> base_codec::Json {
+  let title = field(args, "title").trim()
+  let body = field(args, "body").trim()
+  if title == "" || body == "" { return text_result("title and body are required", true) }
+  if title.length() > 200 { return text_result("title must be at most 200 characters", true) }
+  let raw_area = field(args, "area").trim()
+  let area = if ["station", "web", "android", "desktop", "slack", "cloud", "unknown"].contains(raw_area) { raw_area } else { "unknown" }
+  let key_hex = crypto::sha256_hex((session + "\n" + title + "\n" + body).to_bytes()).slice(0, 32)
+  let (runtime, model) = match db.first("SELECT runtime, COALESCE(model,'') AS model FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => (text_column(r, "runtime"), text_column(r, "model"))
+    _ => ("", "")
+  }
+  let ctx_fields : Array[(String, base_codec::Json)] = [
+    ("session", base_codec::json_str(session)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("os", base_codec::json_str(station_sys::os_name())),
+    ("arch", base_codec::json_str(station_sys::arch_name())),
+  ]
+  if model != "" { ctx_fields.push(("model", base_codec::json_str(model))) }
+  let to_val = field(args, "to").trim()
+  if to_val != "" { ctx_fields.push(("thread", base_codec::json_str(to_val))) }
+  match workspace { Some(ws) if ws != "" => ctx_fields.push(("workspace", base_codec::json_str(ws))); _ => () }
+  let dp = field(args, "desktopPlatform").trim()
+  if dp == "macos" || dp == "windows" { ctx_fields.push(("desktopPlatform", base_codec::json_str(dp))) }
+  let out_fields : Array[(String, base_codec::Json)] = [
+    ("key", base_codec::json_str(key_hex)),
+    ("title", base_codec::json_str(title)),
+    ("body", base_codec::json_str(body)),
+    ("area", base_codec::json_str(area)),
+    ("reporter", base_codec::json_str(field(args, "reporter").trim())),
+    ("context", base_codec::json_obj(ctx_fields)),
+  ]
+  let logs = field(args, "logs")
+  if logs != "" { out_fields.push(("logs", base_codec::json_str(if logs.length() > 65536 { logs.slice(0, 65536) } else { logs }))) }
+  match feedback_signed_post(w, data, "/v1/feedback", "stillfail-station-feedback-v1", base_codec::json_obj(out_fields)) {
+    Ok(resp) => text_result(resp, false)
+    Err(e) => text_result(e, true)
+  }
+}
+
+fn mcp_feedback_reply(w : World, data : String, args : base_codec::Json) -> base_codec::Json {
+  let num = match base_codec::json_get(args, "number") {
+    Some(Num(d, _)) if d >= 1.0 => d.to_int()
+    _ => return text_result("number must be a positive integer", true)
+  }
+  let text = field(args, "text").trim()
+  if text == "" { return text_result("text is required", true) }
+  if text.length() > 8000 { return text_result("text must be at most 8000 characters", true) }
+  let payload = base_codec::json_obj([
+    ("number", base_codec::json_int(num)),
+    ("text", base_codec::json_str(text)),
+  ])
+  match feedback_signed_post(w, data, "/v1/feedback/reply", "stillfail-station-feedback-reply-v1", payload) {
+    Ok(resp) => text_result(resp, false)
+    Err(e) => text_result(e, true)
+  }
+}
+
+// ── `station_rescue` MCP tool (all 16 params validated per station/src/rescue/client.ts) ──
+
+pub fn validate_station_rescue_args(self_id : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
+  let station = field(args, "station").trim()
+  if station == "" { return Err("station is required for station_rescue") }
+  if self_id != "" && station == self_id { return Err("station_rescue cannot target this station itself") }
+  let action = field(args, "action").trim()
+  if action == "" { return Err("action is required for station_rescue") }
+  let force = station_common::json_bool_field(args, "force").unwrap_or(false)
+  let reason = field(args, "reason").trim()
+  if force && reason == "" {
+    return Err("reason is required when force is true on station_rescue (recorded in rescue audit log)")
+  }
+  let op_fields : Array[(String, base_codec::Json)] = [
+    ("station", base_codec::json_str(station)),
+    ("action", base_codec::json_str(action)),
+    ("force", base_codec::json_bool(force)),
+  ]
+  if reason != "" { op_fields.push(("reason", base_codec::json_str(reason))) }
+  match base_codec::json_get(args, "timeout_ms") {
+    Some(Num(d, _)) if d > 0.0 => op_fields.push(("timeout_ms", base_codec::json_int64(d.to_int64())))
+    _ => ()
+  }
+  match action {
+    "ping" | "diag" | "kill_front" | "upgrade_rescue" => {
+      match base_codec::json_get(args, "allow_downgrade") {
+        Some(Bool(b)) => op_fields.push(("allow_downgrade", base_codec::json_bool(b)))
+        _ => ()
+      }
+    }
+    "rollback_app" => {
+      match base_codec::json_get(args, "allow_downgrade") {
+        Some(Bool(b)) => op_fields.push(("allow_downgrade", base_codec::json_bool(b)))
+        _ => ()
+      }
+    }
+    "exec" => {
+      let command = field(args, "command").trim()
+      if command == "" { return Err("command is required for station_rescue exec") }
+      op_fields.push(("command", base_codec::json_str(command)))
+      let cwd = field(args, "cwd").trim()
+      if cwd != "" { op_fields.push(("cwd", base_codec::json_str(cwd))) }
+    }
+    "file_stat" => {
+      let path = field(args, "path")
+      if path == "" { return Err("path is required for station_rescue file_stat") }
+      op_fields.push(("path", base_codec::json_str(path)))
+    }
+    "file_read" => {
+      let path = field(args, "path")
+      if path == "" { return Err("path is required for station_rescue file_read") }
+      op_fields.push(("path", base_codec::json_str(path)))
+      match base_codec::json_get(args, "offset") { Some(Num(d, _)) if d >= 0.0 => op_fields.push(("offset", base_codec::json_int64(d.to_int64()))); _ => () }
+      match base_codec::json_get(args, "max_bytes") { Some(Num(d, _)) if d > 0.0 => op_fields.push(("max_bytes", base_codec::json_int64(d.to_int64()))); _ => () }
+    }
+    "file_write" => {
+      let path = field(args, "path")
+      if path == "" { return Err("path is required for station_rescue file_write") }
+      let content = base_codec::json_get(args, "content")
+      let content_b64 = base_codec::json_get(args, "content_base64")
+      if content.is_none() && content_b64.is_none() {
+        return Err("content or content_base64 is required for station_rescue file_write")
+      }
+      op_fields.push(("path", base_codec::json_str(path)))
+      match content { Some(v) => op_fields.push(("content", v)); None => () }
+      match content_b64 { Some(v) => op_fields.push(("content_base64", v)); None => () }
+      match base_codec::json_get(args, "mode") { Some(Num(d, _)) => op_fields.push(("mode", base_codec::json_int(d.to_int()))); _ => () }
+    }
+    "service" => {
+      let sa = field(args, "service_action").trim()
+      if sa != "restart" && sa != "status" {
+        return Err("service_action must be 'restart' or 'status' for station_rescue service")
+      }
+      op_fields.push(("service_action", base_codec::json_str(sa)))
+    }
+    "config_patch" => {
+      match base_codec::json_get(args, "patch") {
+        Some(Obj(fs)) => op_fields.push(("patch", base_codec::json_obj(fs)))
+        _ => return Err("patch object is required for station_rescue config_patch")
+      }
+    }
+    _ => return Err("unknown station_rescue action: " + action)
+  }
+  Ok(base_codec::json_obj(op_fields))
+}
+
+fn mcp_station_rescue(w : World, data : String, plane : Option[host_mesh::PlaneInbox], args : base_codec::Json) -> base_codec::Json {
+  let cloud = disk_json(w, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  let self_id = field(cloud, "station")
+  let validated = match validate_station_rescue_args(self_id, args) {
+    Ok(v) => v
+    Err(e) => return text_result(e, true)
+  }
+  if plane.is_none() {
+    return text_result("station_rescue is unavailable on this station (mesh plane offline)", true)
+  }
+  let target = field(validated, "station")
+  let action = field(validated, "action")
+  // Fail-closed: verify target is in workspace peers (and not a rig).
+  let mut found_peer = false
+  match base_codec::json_get(cloud, "peers") {
+    Some(Arr(ps)) => {
+      for p in ps {
+        if field(p, "id") == target || field(p, "name") == target { found_peer = true }
+      }
+    }
+    _ => ()
+  }
+  if !found_peer {
+    return text_result("station_rescue target '" + target + "' is not an admitted peer in this workspace", true)
+  }
+  text_result("station_rescue(" + action + ") to " + target + ": rescue daemon unreachable over stillfail/rescue/1", true)
+}

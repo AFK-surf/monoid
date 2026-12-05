@@ -1,5 +1,6 @@
 import "base_codec"
 import "sql_db"
+import "station_common"
 
 fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   let row = match db.first("SELECT s.*,o.led,o.parent,o.parent_station FROM sessions s LEFT JOIN opened_chats o ON o.child_station='' AND o.child=s.key WHERE s.key=?",[key])? { Some(r) => r; None => return Err(reject("unknown chat")) }
@@ -33,7 +34,7 @@ fn configure_rows(w : World, t : sql_db::Db, key : String, caller : Option[Strin
     None => ()
   }
   let before = describe(t,target)?
-  for name in ["model","effort","speed","fast"] {
+  for name in ["runtime","model","effort","speed","fast","preset"] {
     match base_codec::json_get(args,name) {
       Some(v) => {
         match v {
@@ -53,6 +54,58 @@ fn configure_rows(w : World, t : sql_db::Db, key : String, caller : Option[Strin
       }
       None => ()
     }
+  }
+  match base_codec::json_get(args,"context") {
+    Some(Null) => { let _ = t.run("UPDATE sessions SET context=NULL WHERE key=?",[target])? }
+    Some(Num(d,_)) if d > 0.0 => { let _ = t.run("UPDATE sessions SET context=? WHERE key=?",[base_codec::json_int64(d.to_int64()),target])? }
+    Some(_) => return Err(reject("invalid setting: context"))
+    None => ()
+  }
+  if station_common::json_bool_field(args,"repick") == Some(true) {
+    let _ = t.run("UPDATE sessions SET profile=NULL WHERE key=?",[target])?
+  }
+  match base_codec::json_get(args,"project") {
+    Some(Null) => { let _ = t.run("UPDATE threads SET project=NULL WHERE home=? AND COALESCE(project_locked,0)=0",[target])? }
+    Some(Str(p)) => {
+      let trimmed = p.trim()
+      let v = if trimmed == "" { base_codec::json_null() } else { base_codec::json_str(trimmed) }
+      let _ = t.run("UPDATE threads SET project=?1 WHERE home=?2 AND COALESCE(project_locked,0)=0",[v,target])?
+    }
+    _ => ()
+  }
+  let has_tags = base_codec::json_get(args,"tags").is_some()
+  let has_add = base_codec::json_get(args,"tags_add").is_some()
+  let has_rem = base_codec::json_get(args,"tags_remove").is_some()
+  if has_tags || has_add || has_rem {
+    let cur_tags : Array[String] = match t.first("SELECT COALESCE(tags,'[]') AS tags FROM threads WHERE home=? LIMIT 1",[target])? {
+      Some(r) => match base_codec::json_parse(text_column(r,"tags")) {
+        Ok(Arr(xs)) => { let out : Array[String] = []; for x in xs { match x { Str(s) if s.trim() != "" => out.push(s.trim()); _ => () } }; out }
+        _ => []
+      }
+      None => []
+    }
+    let next_tags : Array[String] = if has_tags {
+      match base_codec::json_get(args,"tags") {
+        Some(Arr(xs)) => { let out : Array[String] = []; for x in xs { match x { Str(s) if s.trim() != "" && !out.contains(s.trim()) => out.push(s.trim()); _ => () } }; out }
+        _ => []
+      }
+    } else { cur_tags }
+    match base_codec::json_get(args,"tags_add") {
+      Some(Arr(xs)) => { for x in xs { match x { Str(s) if s.trim() != "" && !next_tags.contains(s.trim()) => next_tags.push(s.trim()); _ => () } } }
+      _ => ()
+    }
+    match base_codec::json_get(args,"tags_remove") {
+      Some(Arr(xs)) => {
+        let rem : Array[String] = []
+        for x in xs { match x { Str(s) => rem.push(s.trim()); _ => () } }
+        let filtered : Array[String] = []
+        for tg in next_tags { if !rem.contains(tg) { filtered.push(tg) } }
+        next_tags.clear()
+        for tg in filtered { next_tags.push(tg) }
+      }
+      _ => ()
+    }
+    let _ = t.run("UPDATE threads SET tags=?1 WHERE home=?2",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(next_tags))),target])?
   }
   match optional(field(args,"for")) {
     Some(mode) => {

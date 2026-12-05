@@ -1,0 +1,85 @@
+import "base_codec"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+
+fn hw_assert(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+test "hub_wake_sleep_fanout: wake.pending, wake.fail, client.stations, sleep.req frame encoding & decoding" {
+  let wp = hub_wake_pending_frame("t-1", 2500L)
+  hw_assert(station_common::json_str_field(wp, "type") == Some("wake.pending"), "wake.pending type")
+  hw_assert(station_common::json_str_field(wp, "taskId") == Some("t-1"), "wake.pending taskId")
+  hw_assert(station_common::json_strict_int64_field(wp, "delayMs") == Some(2500L), "wake.pending delayMs")
+
+  let wf = hub_wake_fail_frame("t-2", "host offline")
+  hw_assert(station_common::json_str_field(wf, "type") == Some("wake.fail"), "wake.fail type")
+  hw_assert(station_common::json_str_field(wf, "error") == Some("host offline"), "wake.fail error")
+
+  let cs = hub_client_stations_frame("cs-1", "ws-1")
+  hw_assert(station_common::json_str_field(cs, "type") == Some("client.stations"), "client.stations type")
+  hw_assert(station_common::json_str_field(cs, "workspace") == Some("ws-1"), "client.stations ws")
+
+  let fo = station_mesh::hub_fanout_ask("f-1", "ws-1", base_codec::json_obj([("method", base_codec::json_str("describe"))]), 5000L)
+  hw_assert(station_common::json_str_field(fo, "type") == Some("fanout.ask"), "fanout.ask type")
+
+  let sr = station_mesh::hub_sleep_req("sl-1", 42L, 7L)
+  hw_assert(station_common::json_str_field(sr, "type") == Some("sleep.req"), "sleep.req type")
+  hw_assert(station_common::json_strict_int64_field(sr, "lastInboxSeq") == Some(42L), "sleep.req seq")
+  hw_assert(station_common::json_strict_int64_field(sr, "epoch") == Some(7L), "sleep.req epoch")
+}
+
+test "hub_wake_sleep_fanout: W17B-5.7 S2/S4 serverless sleep, reject, disconnect-while-draining & wake" {
+  let st = station_mesh::HubSleepState::new(1000L)
+  hw_assert(st.takes_work(), "starts awake")
+  // First idle sample records idle_since, not yet draining
+  hw_assert(!st.sample(true, true, 100L), "not draining before idle_ms")
+  // Past idle_ms while connected -> transitions to Draining
+  hw_assert(st.sample(true, true, 1200L), "draining after idle_ms")
+  hw_assert(!st.takes_work(), "draining does not take new work")
+  // Rejected -> back to Awake
+  match st.answered(false, true) {
+    Awake => ()
+    _ => panic("expected Awake on sleep.rejected")
+  }
+  hw_assert(st.takes_work(), "awake after rejection")
+  // Drain again, then disconnect while draining -> unknown + bump epoch (W17B-5.7 S4)
+  hw_assert(!st.sample(true, true, 2000L), "record idle_since 2")
+  hw_assert(st.sample(true, true, 3100L), "draining 2")
+  hw_assert(st.disconnected(), "disconnect while draining requires epoch bump")
+  // Late sleep.ok while unknown is ignored
+  match st.answered(true, true) {
+    Nothing => ()
+    _ => panic("expected Nothing for late sleep.ok while unknown")
+  }
+  // Reconnected (welcomed on new epoch) -> awake again
+  st.connected()
+  hw_assert(st.takes_work(), "awake after welcome on later epoch")
+  // Drain again and accept sleep.ok while idle -> Sleep
+  hw_assert(!st.sample(true, true, 4000L), "record idle_since 3")
+  hw_assert(st.sample(true, true, 5100L), "draining 3")
+  match st.answered(true, true) {
+    Sleep => ()
+    _ => panic("expected Sleep on sleep.ok while idle")
+  }
+}
+
+test "mesh_directory: scope hash and give/want validation" {
+  let sc1 = mesh_dir_scope("https://app.still.fail", "ws-alpha")
+  hw_assert(sc1.length() == 64, "scope is 64-char sha256 hex")
+  hw_assert(mesh_dir_scope("", "ws-alpha") == "", "empty origin -> empty scope")
+
+  let valid_node = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let ok_req = base_codec::json_obj([
+    ("want", base_codec::json_arr([base_codec::json_str(valid_node)])),
+    ("give", base_codec::json_arr([])),
+  ])
+  hw_assert(validate_want_list(ok_req).is_ok(), "valid 64-hex want accepted")
+  hw_assert(validate_give_list(ok_req).is_ok(), "valid give accepted")
+
+  let bad_req = base_codec::json_obj([
+    ("want", base_codec::json_arr([base_codec::json_str("not-hex")])),
+  ])
+  hw_assert(validate_want_list(bad_req).is_err(), "non-64-hex want rejected")
+}

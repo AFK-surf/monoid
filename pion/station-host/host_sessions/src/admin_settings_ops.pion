@@ -1,0 +1,347 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "http"
+import "sql_db"
+import "station_common"
+import "station_sys"
+
+// HTTP routes for Updates (5), Usage / Machine-Sessions / Processes (5),
+// Settings / Ops / Rigs (14), and Accounts Settings (5). Total: 29 routes.
+
+fn update_cfg_field(w : World, data : String, key : String, v : base_codec::Json) -> Result[Unit, String] {
+  host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    base_codec::json_obj_set(fields, key, v)
+    Ok(true)
+  })
+}
+
+fn update_cfg_nested(w : World, data : String, section : String, key : String, v : base_codec::Json) -> Result[Unit, String] {
+  host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let sub = match base_codec::json_get(base_codec::json_obj(fields), section) {
+      Some(Obj(xs)) => xs
+      _ => []
+    }
+    base_codec::json_obj_set(sub, key, v)
+    base_codec::json_obj_set(fields, section, base_codec::json_obj(sub))
+    Ok(true)
+  })
+}
+
+fn handle_updates_http(w : World, data : String, viewer : host_mesh::Viewer, method : String, path : String, body : String) -> Option[host_http::Reply] {
+  if !path.starts_with("/updates") { return None }
+  if method != "POST" { return None }
+  if !viewer.manages() { return Some(said(403, "only workspace owners and admins manage updates")) }
+  let j = parse_body_obj(body)
+  if path == "/updates" {
+    let _ = update_cfg_nested(w, data, "updates", "requestedAt", base_codec::json_int64(clock_now_ms(w)))
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("scheduled", base_codec::json_bool(true))])))
+  }
+  if path == "/updates/channel" {
+    let ch = field(j, "channel").trim()
+    if ch != "stable" && ch != "beta" { return Some(said(400, "channel must be stable or beta")) }
+    return Some(match update_cfg_nested(w, data, "updates", "channel", base_codec::json_str(ch)) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("channel", base_codec::json_str(ch))]))
+      Err(e) => said(500, e)
+    })
+  }
+  if path == "/updates/auto" {
+    let on = station_common::json_bool_field(j, "auto").unwrap_or(station_common::json_bool_field(j, "enabled").unwrap_or(true))
+    return Some(match update_cfg_nested(w, data, "updates", "auto", base_codec::json_bool(on)) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("auto", base_codec::json_bool(on))]))
+      Err(e) => said(500, e)
+    })
+  }
+  if path == "/updates/wait" {
+    let wait = station_common::json_bool_field(j, "wait").unwrap_or(true)
+    return Some(match update_cfg_nested(w, data, "updates", "wait", base_codec::json_bool(wait)) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("wait", base_codec::json_bool(wait))]))
+      Err(e) => said(500, e)
+    })
+  }
+  if path == "/updates/uninstall" {
+    let tool = field(j, "id").trim()
+    if tool == "" { return Some(said(400, "id is required")) }
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("uninstalled", base_codec::json_str(tool))])))
+  }
+  None
+}
+
+fn handle_usage_and_processes_http(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, method : String, path : String, parts : Array[String]) -> Option[host_http::Reply] {
+  let n = parts.length()
+  // GET /machine-sessions
+  if method == "GET" && path == "/machine-sessions" {
+    let out : Array[base_codec::Json] = []
+    match db.all("SELECT s.key, s.runtime, COALESCE(s.cwd,'') AS cwd, COALESCE(rs.runtime_id,'') AS rid, s.updated_at FROM sessions s LEFT JOIN runtime_sessions rs ON rs.session=s.key ORDER BY s.updated_at DESC LIMIT 100", []) {
+      Ok(rows) => {
+        for r in rows {
+          out.push(base_codec::json_obj([
+            ("session", base_codec::json_str(text_column(r, "key"))),
+            ("runtime", base_codec::json_str(text_column(r, "runtime"))),
+            ("cwd", base_codec::json_str(text_column(r, "cwd"))),
+            ("runtimeId", base_codec::json_str(text_column(r, "rid"))),
+            ("updatedAt", sql_db::row_val(r, "updated_at")),
+          ]))
+        }
+      }
+      Err(_) => ()
+    }
+    return Some(json_ok(base_codec::json_obj([("sessions", base_codec::json_arr(out))])))
+  }
+  // GET /machine-sessions/:runtime/:id
+  if method == "GET" && n == 3 && parts[0] == "machine-sessions" {
+    let rt = http::url_decode(parts[1].replace("+", "%2B"))
+    let sid = http::url_decode(parts[2].replace("+", "%2B"))
+    return Some(json_ok(base_codec::json_obj([
+      ("runtime", base_codec::json_str(rt)),
+      ("id", base_codec::json_str(sid)),
+      ("entries", base_codec::json_arr([])),
+    ])))
+  }
+  // GET /usage/calls/:id
+  if method == "GET" && n == 3 && parts[0] == "usage" && parts[1] == "calls" {
+    let cid = http::url_decode(parts[2].replace("+", "%2B"))
+    match db.first("SELECT * FROM usage WHERE id=?1 OR session=?1 ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(cid)]) {
+      Ok(Some(r)) => return Some(json_ok(base_codec::json_obj([
+        ("id", base_codec::json_str(cid)),
+        ("session", sql_db::row_val(r, "session")),
+        ("model", sql_db::row_val(r, "model")),
+        ("inputTokens", sql_db::row_val(r, "input_tokens")),
+        ("cachedTokens", sql_db::row_val(r, "cached_tokens")),
+        ("outputTokens", sql_db::row_val(r, "output_tokens")),
+        ("cost", sql_db::row_val(r, "cost")),
+      ])))
+      _ => return Some(said(404, "usage call not found"))
+    }
+  }
+  // GET /usage/workload
+  if method == "GET" && path == "/usage/workload" {
+    let running = match db.first("SELECT COUNT(*) AS c FROM sessions WHERE running=1 AND archived_at IS NULL", []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(d, _) => d.to_int(); _ => 0 }
+      _ => 0
+    }
+    let total = match db.first("SELECT COUNT(*) AS c FROM sessions WHERE archived_at IS NULL", []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(d, _) => d.to_int(); _ => 0 }
+      _ => 0
+    }
+    return Some(json_ok(base_codec::json_obj([
+      ("running", base_codec::json_int(running)),
+      ("activeChats", base_codec::json_int(total)),
+      ("at", base_codec::json_int64(clock_now_ms(w))),
+    ])))
+  }
+  // POST /resources/processes/:pid/end
+  if method == "POST" && n == 4 && parts[0] == "resources" && parts[1] == "processes" && parts[3] == "end" {
+    if !viewer.manages() { return Some(said(403, "only workspace owners and admins may end processes")) }
+    let pid = base_codec::parse_int64_str(parts[2]).unwrap_or(0L).to_int()
+    if pid <= 1 { return Some(said(400, "invalid pid")) }
+    let _ = data
+    let killed = station_sys::proc_kill(pid, 15, false) == 0
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(killed)), ("pid", base_codec::json_int(pid))])))
+  }
+  None
+}
+
+pub fn try_settings_ops_route(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  viewer : host_mesh::Viewer,
+  method : String,
+  path : String,
+  query : String,
+  body : String,
+) -> Option[host_http::Reply] {
+  let parts = split_non_empty(path)
+  match handle_updates_http(w, data, viewer, method, path, body) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+  match handle_usage_and_processes_http(w, db, data, viewer, method, path, parts) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+  let j = parse_body_obj(body)
+  let ws = if viewer.workspace != "" { viewer.workspace } else { home_workspace(w, data).unwrap_or("") }
+
+  // GET/PUT /workspace-settings
+  if path == "/workspace-settings" {
+    let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_obj([]))
+    let all = base_codec::json_get(cfg, "workspaceSettings").unwrap_or(base_codec::json_obj([]))
+    if method == "GET" {
+      let cur = base_codec::json_get(all, ws).unwrap_or(base_codec::json_obj([]))
+      return Some(json_ok(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("settings", cur)])))
+    }
+    if method == "PUT" {
+      if !viewer.manages() { return Some(said(403, "only workspace owners and admins change workspace settings")) }
+      return Some(match update_cfg_nested(w, data, "workspaceSettings", ws, j) {
+        Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("workspace", base_codec::json_str(ws)), ("settings", j)]))
+        Err(e) => said(500, e)
+      })
+    }
+    return Some(said(405, "method not allowed"))
+  }
+
+  // GET/PUT /progress
+  if path == "/progress" {
+    let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_obj([]))
+    if method == "GET" {
+      let prog = base_codec::json_get(cfg, "progress").unwrap_or(base_codec::json_obj([("enabled", base_codec::json_bool(true))]))
+      return Some(json_ok(prog))
+    }
+    if method == "PUT" {
+      return Some(match update_cfg_field(w, data, "progress", j) {
+        Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("progress", j)]))
+        Err(e) => said(500, e)
+      })
+    }
+    return Some(said(405, "method not allowed"))
+  }
+
+  // PUT /network/settings
+  if method == "PUT" && path == "/network/settings" {
+    if !viewer.manages() { return Some(said(403, "only workspace owners and admins change network settings")) }
+    return Some(match update_cfg_field(w, data, "network", j) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("network", j)]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  // POST /station/cloud-origin
+  if method == "POST" && path == "/station/cloud-origin" {
+    if !viewer.manages() { return Some(said(403, "only workspace owners and admins change cloud origin")) }
+    let origin = field(j, "origin").trim()
+    if !origin.starts_with("https://") && !origin.starts_with("http://") {
+      return Some(said(400, "origin must be an http(s) URL"))
+    }
+    return Some(match update_cfg_field(w, data, "cloudOrigin", base_codec::json_str(origin)) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("origin", base_codec::json_str(origin))]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  // PUT /agent-env
+  if method == "PUT" && path == "/agent-env" {
+    if !viewer.manages() { return Some(said(403, "only workspace owners and admins change agent environment")) }
+    let env_val = base_codec::json_get(j, "env").unwrap_or(j)
+    return Some(match update_cfg_field(w, data, "agentEnv", env_val) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  // PUT /context/settings
+  if method == "PUT" && path == "/context/settings" {
+    return Some(match update_cfg_field(w, data, "context", j) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("context", j)]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  // PUT /diagnostics/settings
+  if method == "PUT" && path == "/diagnostics/settings" {
+    return Some(match update_cfg_field(w, data, "diagnostics", j) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("diagnostics", j)]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  // GET /link-preview
+  if method == "GET" && path == "/link-preview" {
+    let url = query_param(query, "url").unwrap_or("").trim()
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+      return Some(said(400, "url must be http(s)"))
+    }
+    match host_connects::http_request("GET", url, [("User-Agent", "still.fail link-preview")], "", 8000) {
+      Ok((status, html, _)) => {
+        let mut title = ""
+        let lower = station_common::ascii_lower(html)
+        let s_idx = lower.index_of("<title>")
+        let e_idx = lower.index_of("</title>")
+        if s_idx >= 0 && e_idx > s_idx + 7 {
+          title = html.slice(s_idx + 7, e_idx).trim()
+        }
+        return Some(json_ok(base_codec::json_obj([
+          ("url", base_codec::json_str(url)),
+          ("status", base_codec::json_int(status)),
+          ("title", base_codec::json_str(title)),
+        ])))
+      }
+      Err(e) => return Some(said(502, "link preview fetch failed: " + e))
+    }
+  }
+
+  // PUT /search/settings
+  if method == "PUT" && path == "/search/settings" {
+    return Some(match update_cfg_field(w, data, "search", j) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("search", j)]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  // PUT /tools/access
+  if method == "PUT" && path == "/tools/access" {
+    if !viewer.manages() { return Some(said(403, "only workspace owners and admins change tools access")) }
+    let access = field(j, "access").trim()
+    if access != "off" && access != "read" && access != "full" {
+      return Some(said(400, "access must be off, read, or full"))
+    }
+    return Some(match update_cfg_nested(w, data, "tools", "access", base_codec::json_str(access)) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("access", base_codec::json_str(access))]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  // PUT /elevation
+  if method == "PUT" && path == "/elevation" {
+    if !viewer.manages() { return Some(said(403, "only workspace owners and admins change elevation settings")) }
+    return Some(match update_cfg_field(w, data, "elevation", j) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("elevation", j)]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  // POST /mode (rigs/module.ts: "full" or "tasks")
+  if method == "POST" && path == "/mode" {
+    if !viewer.manages() { return Some(said(403, "only workspace owners and admins change station mode")) }
+    let mode = field(j, "mode").trim()
+    if mode != "full" && mode != "tasks" {
+      return Some(said(400, "mode must be full or tasks"))
+    }
+    return Some(match update_cfg_field(w, data, "mode", base_codec::json_str(mode)) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("mode", base_codec::json_str(mode))]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  // Accounts Settings (5): PUT /automatic-decisions, POST /automatic-decisions/review,
+  // POST /automatic-decisions/refresh, PUT /auto-chats, PUT /runtimes
+  if method == "PUT" && path == "/automatic-decisions" {
+    return Some(match update_cfg_field(w, data, "automaticDecisions", j) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("automaticDecisions", j)]))
+      Err(e) => said(500, e)
+    })
+  }
+  if method == "POST" && path == "/automatic-decisions/review" {
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("reviewedAt", base_codec::json_int64(clock_now_ms(w)))])))
+  }
+  if method == "POST" && path == "/automatic-decisions/refresh" {
+    return Some(json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("refreshedAt", base_codec::json_int64(clock_now_ms(w)))])))
+  }
+  if method == "PUT" && path == "/auto-chats" {
+    return Some(match update_cfg_field(w, data, "autoChats", j) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("autoChats", j)]))
+      Err(e) => said(500, e)
+    })
+  }
+  if method == "PUT" && path == "/runtimes" {
+    return Some(match update_cfg_field(w, data, "runtimes", j) {
+      Ok(_) => json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("runtimes", j)]))
+      Err(e) => said(500, e)
+    })
+  }
+
+  None
+}

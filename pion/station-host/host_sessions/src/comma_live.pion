@@ -538,6 +538,51 @@ fn handle_comma_rpc(
       }
     }
     RouterRead(_, _, _, _) | RouterReadFile(_, _, _, _, _) | RouterSay(_, _, _, _, _, _, _, _) => Ok("{}")
+    CmftDispatch(cws, _server, params_json) => {
+      let target_ws = match verify_comma_connect_scope(w, data, rpc.connect_id, cws) {
+        Ok(ws_opt) => ws_opt
+        Err(e) => { let _ = rpc.reply.send(Err(e)); return }
+      }
+      let p = match base_codec::json_parse(params_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+      let thread_key = field(p, "thread_key").trim()
+      if thread_key == "" { let _ = rpc.reply.send(Err("cmft.dispatch: missing thread_key")); return }
+      let msg_id = field(p, "id").trim()
+      let text = field(p, "text")
+      let eff_ws = target_ws.unwrap_or(home_workspace(w, data).unwrap_or(""))
+      let chan_key = "channel:c:" + rpc.connect_id + ":" + thread_key
+      let now_ms = clock_now_ms(w)
+      let _ = db.run(
+        "INSERT OR IGNORE INTO sessions(key,ws,runtime,model,created_at,updated_at) VALUES(?1,?2,'claude','',?3,?3)",
+        [base_codec::json_str(chan_key), base_codec::json_str(eff_ws), sql_db::int64_to_json(now_ms)],
+      )
+      let _ = db.run(
+        "INSERT OR IGNORE INTO threads(surface,channel,thread_ts,ws,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)",
+        [base_codec::json_str("comma:" + rpc.connect_id), base_codec::json_str("CMFT"), base_codec::json_str(thread_key), base_codec::json_str(eff_ws), sql_db::int64_to_json(now_ms)],
+      )
+      let tid = match db.first("SELECT id FROM threads WHERE surface=?1 AND channel='CMFT' AND thread_ts=?2 LIMIT 1", [base_codec::json_str("comma:" + rpc.connect_id), base_codec::json_str(thread_key)]) {
+        Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(d, _) => d.to_int64(); _ => 0L }
+        _ => 0L
+      }
+      if tid > 0L {
+        let _ = db.run(
+          "INSERT OR IGNORE INTO thread_sessions(thread,session,joined_at) VALUES(?1,?2,?3)",
+          [sql_db::int64_to_json(tid), base_codec::json_str(chan_key), sql_db::int64_to_json(now_ms)],
+        )
+        if text.trim() != "" {
+          let ts = if msg_id != "" { msg_id } else { now_ms.to_string() }
+          let _ = db.run(
+            "INSERT OR IGNORE INTO entries(thread,ts,author,text,created_at) VALUES(?1,?2,?3,?4,?5)",
+            [sql_db::int64_to_json(tid), base_codec::json_str(ts), base_codec::json_str("cmft"), base_codec::json_str(text), sql_db::int64_to_json(now_ms)],
+          )
+        }
+      }
+      Ok(base_codec::json_stringify(base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("accepted", base_codec::json_bool(true)),
+        ("session", base_codec::json_str(chan_key)),
+        ("thread", base_codec::json_str("CMFT/" + thread_key)),
+      ])))
+    }
   }
   let _ = rpc.reply.send(res)
 }

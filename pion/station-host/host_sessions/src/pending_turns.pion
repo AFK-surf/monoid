@@ -20,7 +20,7 @@ struct InputBatch {
   deliveries : Array[InputMark]
   messages : Array[String]
   trigger : base_codec::Json
-  trigger_ts : String
+  mut trigger_ts : String
   mut notices_upto : Int64
 }
 
@@ -30,6 +30,8 @@ fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json
     thread:sql_db::row_val(row,"thread"),n:sql_db::row_val(row,"n"),
   }
   self.deliveries.push(mark)
+  let tts = text_column(row,"trigger_ts")
+  if tts != "" { self.trigger_ts = tts }
   let address = text_column(row,"channel")+"/"+text_column(row,"thread_ts")
   self.messages.push("<message thread=\""+address+"\">\n"+text_column(row,"incoming")+"\n</message>")
 }
