@@ -8,7 +8,9 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
+import "signals"
 
 // Sandboxed WebAssembly 1.0 bytecode interpreter for mbui mini-programs and plugins.
 //
@@ -313,7 +315,7 @@ struct WasmLabel {
 
 ///|
 pub struct VizWasmHost {
-  state_map : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
+  state_map : collections::OrderedMap[String, mbt_compat::MbtJson]
   mut state_dirty : Bool
   mut out_tree : Option[String]
   mut out_state : Option[mbt_compat::MbtJson]
@@ -330,8 +332,8 @@ pub struct VizWasmInstance {
   priv mem : Array[Byte]
   priv max_pages : Int
   priv globals : Array[Int64]
-  priv exports_func : mbt_compat::OrderedMap[String, Int]
-  priv exports_global : mbt_compat::OrderedMap[String, Int]
+  priv exports_func : collections::OrderedMap[String, Int]
+  priv exports_global : collections::OrderedMap[String, Int]
   priv data_segments : Array[Array[Byte]]
   host : VizWasmHost
   mut last_gas_used : Int
@@ -695,7 +697,7 @@ fn decode_function_body(r : WasmReader, body_end : Int, type_idx : Int, types : 
 }
 
 ///|
-pub fn viz_wasm_instantiate(bytes : Bytes, init_state : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], max_pages? : Int) -> Result[VizWasmInstance, String] {
+pub fn viz_wasm_instantiate(bytes : Bytes, init_state : collections::OrderedMap[String, mbt_compat::MbtJson], max_pages? : Int) -> Result[VizWasmInstance, String] {
   let max_pages = match max_pages { Some(__mbt_v) => __mbt_v, None => viz_wasm_max_pages }
 
   if !is_wasm_bytes(bytes) {
@@ -711,8 +713,8 @@ pub fn viz_wasm_instantiate(bytes : Bytes, init_state : mbt_compat::OrderedMap[S
   let mut actual_max_pages = max_pages
   let mut initial_pages = 1
   let globals : Array[Int64] = []
-  let exports_func : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let exports_global : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let exports_func : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let exports_global : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let data_segments : Array[Array[Byte]] = []
   let active_data : Array[(Int, Array[Byte])] = []
   let mut start_func = -1
@@ -1102,7 +1104,7 @@ pub fn viz_wasm_instantiate(bytes : Bytes, init_state : mbt_compat::OrderedMap[S
     }
   }
 
-  let state_copy : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let state_copy : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   { let __mbt_mit_1099 = mbt_compat::ordered_map_iter_lazy(init_state); while true { match (__mbt_mit_1099.next)() { Some((k, v)) => {
     state_copy.set(k, v)
   }, None => break } } }
@@ -1522,7 +1524,7 @@ fn run_host_import(inst : VizWasmInstance, imp : WasmImportFunc, args : Array[In
 }
 
 ///|
-fn exec_wasm_func(inst : VizWasmInstance, func_idx : Int, args : Array[Int64], gas_ref : mbt_compat::Ref[Int], depth : Int) -> Result[Array[Int64], String] {
+fn exec_wasm_func(inst : VizWasmInstance, func_idx : Int, args : Array[Int64], gas_ref : signals::Ref[Int], depth : Int) -> Result[Array[Int64], String] {
   if depth > viz_wasm_max_call_depth {
     return Err("wasm call stack depth limit exceeded")
   }
@@ -2403,7 +2405,7 @@ fn exec_wasm_func(inst : VizWasmInstance, func_idx : Int, args : Array[Int64], g
 
 ///|
 pub fn viz_wasm_call_index(inst : VizWasmInstance, func_idx : Int, args : Array[Int64], gas_limit : Int) -> Result[Array[Int64], String] {
-  let gas_ref : mbt_compat::Ref[Int] = mbt_compat::ref_new(gas_limit)
+  let gas_ref : signals::Ref[Int] = mbt_compat::ref_new(gas_limit)
   let res = exec_wasm_func(inst, func_idx, args, gas_ref, 0)
   let used = gas_limit - gas_ref.v
   inst.last_gas_used = used

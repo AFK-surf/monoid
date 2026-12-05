@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "halt"
 import "hostapi"
 import "mbt_compat"
@@ -66,7 +67,7 @@ fn peek_faults(t : ui::Tester) -> Array[String] {
 
 ///|
 test "a page's tile: its title over where it goes, its address to copy saying so a while once copied" {
-  let copied : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let copied : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   let t = peek_rig(fn(card) {
     card.box(fn(b) {
       sf::style_node(b, fn() { peek_card_part }, loc="src/sfbase/peek_cards_node_wbtest.mbt:52:7-52:49@stillfail")

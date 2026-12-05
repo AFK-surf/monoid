@@ -123,7 +123,7 @@ fn mini_curve_box(parent : view::View, samples : Array[Double]) -> Unit {
 fn motion_curves_play() -> Play {
   let dist = signals::signal(240.0)
   let at_end = signals::signal(false)
-  let run_ref : mbt_compat::Ref[(Bool) -> Unit] = mbt_compat::ref_new(fn(_) { })
+  let run_ref : signals::Ref[(Bool) -> Unit] = mbt_compat::ref_new(fn(_) { })
   Play::{
     controls: fn(v) {
       control(v, "distance", fn(c) {
@@ -409,7 +409,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
       }), ("长按蓄力 HoldButton 与拒绝抖动 RefusedShake", fn(card) {
         let done_count = kept(0)
         let shake = motion::ShakeWay::new()
-        let box_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let box_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         side_by_side(card, fn(r) {
           sf::hold_button_node(r, fn() { "按住确认" }, fn() { done_count.set(done_count.get() + 1) }, danger=false, loc="src/sfstorybook/stories_motion.mbt:488:15-493:16@stillfail")
           |> ignore
@@ -662,7 +662,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
       cases: [("光绘逐字揭幕 SpatialReveal", fn(card) {
         let reveal_at = kept(-1.0)
         let salt = kept(7)
-        let box_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let box_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         card.box(fn(b) {
           box_ref.v = Some(b)
           b
@@ -1098,7 +1098,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         let x_val = kept(0.0)
         let start_x = mbt_compat::ref_new(0.0)
         let start_wx = mbt_compat::ref_new(0.0)
-        let knob_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let knob_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         card.box(fn(track) {
           track
           .height(.Is(Some(52.0)), loc="src/sfstorybook/stories_motion.mbt:1529:15-1530:38@stillfail")
@@ -1178,7 +1178,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         let z = motion::Zoom::new(enlarge=true, margin=fn(_) { 12.0 })
         let nat_w = 200.0
         let nat_h = 120.0
-        let stage_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let stage_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let stage_size = mbt_compat::ref_new((320.0, 220.0))
         let last_drag = mbt_compat::ref_new((0.0, 0.0))
         card.box(fn(stage) {
@@ -1349,8 +1349,8 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         let changing : signals::Signal[Option[(String, String, motion::TextMorph)]] = kept(Option::None)
         let reveal = motion::Way::new(1.0)
         let swap = motion::Way::new(1.0)
-        let due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
-        let host_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+        let host_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let visible_w = mbt_compat::ref_new(260.0)
         let switch_to = fn(next : Int) {
           let cur = idx.untracked()
@@ -1558,7 +1558,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
       cases: [("边界过拉橡皮筋 EdgePull", fn(card) {
         let pull = motion::EdgePull::new(limit=18.0)
         let raw_past = kept(0.0)
-        let bar_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let bar_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let down_wx = mbt_compat::ref_new(0.0)
         card.box(fn(stage) {
           stage
@@ -1636,7 +1636,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
       }), ("2D 速度跟随形变胶囊 SpringFollow2D", fn(card) {
         let follow = motion::SpringFollow2D::new()
         let anchor = kept(1)
-        let cap_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let cap_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let stage_w = mbt_compat::ref_new(280.0)
         let cap_w = 72.0
         let cap_h = 34.0
@@ -1753,7 +1753,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         let verdict = kept("尚未拖拽")
         let drag_y = motion::NodeWay::new(0.0)
         let drag_pos = kept(0.0)
-        let sheet_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let sheet_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let down_wy = mbt_compat::ref_new(0.0)
         let stage_h = 152.0
         card.box(fn(stage) {
@@ -1875,7 +1875,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         let expanded = kept(false)
         let letterbox = kept(false)
         let fly = motion::NodeWay::new(0.0)
-        let hero_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let hero_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let stage_h = 200.0
         card.box(fn(stage) {
           stage
@@ -1984,7 +1984,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
           backward: motion::tween(120.0, ease=.Leave),
         }])
         let dir_note = kept("就绪（4 轨并行编排）")
-        let choreo_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let choreo_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let tracks : Array[(String, String)] = [("fold", "折叠 fold"), ("fly", "起飞 fly"), ("reveal", "浮现 reveal"), ("settle", "落位 settle")]
         // Choreography stage with flying badge + 4 track bars
         card.box(fn(panel) {
@@ -2076,7 +2076,7 @@ fn motion_stories(tips : sf::TipLayer) -> Array[Story] {
         let queue = motion::SerialQueue::new()
         let q_ways = [motion::NodeWay::new(0.0), motion::NodeWay::new(0.0), motion::NodeWay::new(0.0)]
         let q_note = kept("异源任务自动错峰排队（同源不阻塞）")
-        let q_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let q_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         card.box(fn(qpanel) {
           q_ref.v = Some(qpanel)
           qpanel

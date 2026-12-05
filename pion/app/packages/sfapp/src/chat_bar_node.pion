@@ -533,7 +533,7 @@ fn bar_middle_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 /// (as Moves' laid_before_causes would).
 fn bar_slides[T : Eq](row : view::View, by : () -> T) -> (view::View) -> Unit {
   // (each part, its way, where the change that set it off laid it out, and whether drawn_off is bound yet)
-  let parts : Array[(view::View, motion::NodeWay, mbt_compat::Ref[Double], mbt_compat::Ref[Bool])] = []
+  let parts : Array[(view::View, motion::NodeWay, signals::Ref[Double], signals::Ref[Bool])] = []
   row.reacts(by, at_start=false, fn(_) {
     guard !view::answering_now() else { return }
     let at = row.cause_at()
@@ -873,7 +873,7 @@ fn bar_small_breadcrumb_node(s : view::View, openers : () -> Array[sfbase::Opene
       crumb_item(bc, list[0])
       chevron(bc)
       let middle = mbt_compat::array_slice_clamp(list, 1, n - 1)
-      let more_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let more_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       let more_btn = sf::action_box_node(bc, fn() { sf::t("web-pages.chat.breadcrumbMore") }, fn(_) {
         let items : Array[Option[sf::MenuItem]] = mbt_compat::arr_map(middle, fn(o) {
           let label = if o.archived && o.note != "" { o.chat.title + " (" + o.note + ")" } else { o.chat.title }

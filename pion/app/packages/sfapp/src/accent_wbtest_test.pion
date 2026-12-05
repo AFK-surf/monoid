@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -166,7 +167,7 @@ test "主题色 五彩色: chosen saves rainbow and applies its picked hue in li
     new_run()
     settings::reset()
     let base = sffixture::fixture("settings")
-    let src : sfbase::Source = { let __mbt_su_b_103 = base; let __mbt_su_f_104 : () -> Double = fn() { ms }; let __mbt_su_f_105 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    let src : sfbase::Source = { let __mbt_su_b_103 = base; let __mbt_su_f_104 : () -> Double = fn() { ms }; let __mbt_su_f_105 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
       let got = (base.topic_read)(name, params)
       if name == "prefs" {
         match got.value {

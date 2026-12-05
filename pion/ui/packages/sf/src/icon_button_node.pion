@@ -13,6 +13,7 @@ import "headless"
 import "mbt_compat"
 import "motion"
 import "paint"
+import "signals"
 import "ui"
 import "view"
 
@@ -63,7 +64,7 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
 
   let in_back_bar = parent.lent(back_bar_lent).unwrap_or(false)
   if in_back_bar && !glass::in_liquid_pill(parent) {
-    let btn_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let btn_v : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     bar_pill_group_node(loc=loc, parent, height=pg_back_pill_h, pad=3.0, gap=0.0, adaptive=true, fn(pill) {
       btn_v.v = Some(icon_button_by(loc=loc, pill, icon, label, press, tips, 34.0, 20.0, icon_now, disabled, linked?=linked, shortcut=shortcut, ink?=ink, hover_bg?=hover_bg, grounded=grounded, on=on, lit=lit, dark_surface?=dark_surface),)
     })
@@ -75,9 +76,9 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
   // (what it is to the hand, the keyboard and a screen reader is mbui's headless button's: read out a button called by
   // its label, pressed and focused only while not disabled, its tip held up by a finger's long press via Hold. Here,
   // its look)
-  let tip : mbt_compat::Ref[Option[TipHand]] = mbt_compat::ref_new(Option::None)
+  let tip : signals::Ref[Option[TipHand]] = mbt_compat::ref_new(Option::None)
   // (its press's feel, told how big it is as the press goes down by the gesture: nothing read of its layout)
-  let feel_of : mbt_compat::Ref[Option[motion::PressFeel]] = mbt_compat::ref_new(Option::None)
+  let feel_of : signals::Ref[Option[motion::PressFeel]] = mbt_compat::ref_new(Option::None)
   headless::button(made_for=loc, parent, label, press, disabled=disabled, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if tip.v is Some(h) { (h.hold)() } }, on_lift=fn() { if tip.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if tip.v is Some(h) { (h.cancel)() } }, down=fn(d) { if feel_of.v is Some(f) { f.down(d) } }), fn(v, b) {
     // (the hand on it: a pointer over it, a finger or the pointer held on it; the keyboard's focus shown on it. Pressed,
     // sunk a little and springing back as it is let go (@motion.press_feel); pressed where it was lit already (a

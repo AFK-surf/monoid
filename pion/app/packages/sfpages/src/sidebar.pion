@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "sf"
@@ -253,7 +254,7 @@ pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_
 /// Switch the board to the chosen list when its first local answer is available. The open project
 /// panel can pick another scope before that answer comes.
 fn board_scope_choice(src : sfbase::Source, ws : String, pressed : signals::Signal[Option[String]], go : (String) -> Unit) -> (String) -> Unit {
-  let pending : mbt_compat::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
+  let pending : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
   fn(scope_) {
     if pending.v is Some(wait) {
       pending.v = Option::None
@@ -641,7 +642,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           |> ignore
           let quick_projects = fn() -> Array[String] {
             let out : Array[String] = []
-            let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+            let seen : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
             let add = fn(name : String) {
               if name != "" && !mbt_compat::ordered_map_contains_mapkey(seen, name) && out.length() < 6 {
                 seen.set(name, true)
@@ -704,7 +705,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           |> ignore
           let quick_tags = fn() -> Array[String] {
             let out : Array[String] = []
-            let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+            let seen : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
             let add = fn(tg : String) {
               if tg != "" && !mbt_compat::ordered_map_contains_mapkey(seen, tg) && out.length() < 6 {
                 seen.set(tg, true)
@@ -768,7 +769,7 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
   let query : signals::Signal[String] = signals::signal("")
   let field = ui::Field::new()
   let prev_serial = filter_menu_serial.v
-  let sub_serial : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+  let sub_serial : signals::Ref[Int] = mbt_compat::ref_new(-1)
   sf::panel_nodes(sf::t("web-main.projects.filter_project"), fn(pv, close) {
     if from_menu {
       pv.owns(fn() {
@@ -926,7 +927,7 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
   let retry_tick : signals::Signal[Int] = signals::signal(0)
   let field = ui::Field::new()
   let prev_serial = filter_menu_serial.v
-  let sub_serial : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+  let sub_serial : signals::Ref[Int] = mbt_compat::ref_new(-1)
   sf::panel_nodes(sf::t("web-main.projects.filter_tag"), fn(pv, close) {
     if from_menu {
       pv.owns(fn() {
@@ -1028,7 +1029,7 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
               .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.mbt:1131:17-1134:42@stillfail")
               |> ignore
               sf::panel_link_button_node(row, fn() { sf::t("common.retry") }, fn() {
-                let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(ws))])
+                let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(ws))])
                 if q != "" {
                   p.set("q", mbt_compat::MbtJson::String(q))
                 }

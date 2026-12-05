@@ -3,6 +3,7 @@
 import "base_codec"
 import "effect"
 import "protocol"
+import "views"
 
 fn ClientCore::resolve_station_workspace(
   self : ClientCore,
@@ -680,12 +681,15 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  let _ = self.drive_folders.clear()
   self.software_batches_stop()
   self.pause_station_contacts()
   self.chat_move_reads.clear()
   self.profile_pace_reads.clear()
   self.cache_usage_requests.clear()
   self.chat_pages.clear()
+  self.transcripts.histories.clear()
+  self.rows_memo = views::RowsMemo::new()
   self.md_ahead_reset()
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None

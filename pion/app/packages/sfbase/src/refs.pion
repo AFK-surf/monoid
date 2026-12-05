@@ -9,6 +9,7 @@
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "codec"
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -417,7 +418,7 @@ fn refs_ask_styles(src : Source, key : String, now : String) -> Unit {
 pub fn refs_sets_by(key : String, mark_ink : () -> Int64) -> (String) -> Array[ui::WordsSet] {
   // (made once of what the core said and the ink, given again while both are the same: asked each time the field is
   // measured, laid out and drawn)
-  let made : mbt_compat::Ref[Option[(Array[(Int, Int, Int)], Int64, Array[ui::WordsSet])]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[(Array[(Int, Int, Int)], Int64, Array[ui::WordsSet])]] = mbt_compat::ref_new(Option::None)
   fn(s) {
     let f = ref_field(key)
     f.styles_of.get() |> ignore
@@ -661,7 +662,7 @@ pub fn refs_at(key : String) -> Option[(Int, String)] {
 /// What the `@words` of draft `key` find (the core's `chatSearch` with `params`): while the core looks up the next
 /// words, what the last ones found (the menu's chats stay till the next are there, not gone for a line saying it is
 /// reading); what it says when it has none yet, or failed.
-pub fn refs_search(src : Source, key : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Topic {
+pub fn refs_search(src : Source, key : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Topic {
   let f = ref_field(key)
   let topic = src.topic("chatSearch", params).get().snapshot()
   match (topic.value, f.found) {

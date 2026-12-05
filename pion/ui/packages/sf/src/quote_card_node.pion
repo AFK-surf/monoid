@@ -10,6 +10,7 @@
 
 import "glass"
 import "mbt_compat"
+import "signals"
 import "text"
 import "ui"
 import "view"
@@ -116,7 +117,7 @@ fn quote_source_node(card : view::View, tips : TipLayer, author : () -> String, 
     // over it), its tip saying where, as a control's; lit, its words take the text's ink. `hit`: the button as it is
     // now, made before the words' ink reads it (the pick asked for first, so made again first as jumps() changes);
     // a Ref, setting it wakes nothing: what reads it reads jumps() and the button's hand, signals both)
-    let hit : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let hit : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     button_while_node(source, jumps, fn() { t("web-main.quote.jump") }, fn(_) { jump() }, fn(b, pressed) {
       hit.v = if pressed { Some(b) } else { Option::None }
       if pressed {
@@ -186,7 +187,7 @@ pub fn composer_quote_card_node(parent : view::View, tips : TipLayer, author : (
   let whole = match whole { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let pin = fn() { pin_of(author(), role()) }
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let held = with_corner_remove_node(parent, remove_label, composer_inner(), fn(hung) {
     hung.box(made_for=loc, fn(card) {
       made.v = Some(card)

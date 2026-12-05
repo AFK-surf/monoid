@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 1cf0bc81ff372ae0da229430e9f659e781520bb7b246074317ccaf7e371f24b4
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "settings"
@@ -998,7 +999,7 @@ fn land_chat(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
 ///|
 /// The page the chats' place of workspace `ws` lands on with nothing open, the first time it does (land's): the chat
 /// the core's marks say was open last there, else a new chat; None till the marks, asked of `ask`, are read.
-fn land_page(ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Option[sfbase::Page] {
+fn land_page(ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Option[sfbase::Page] {
   let marks = ask("workspaceMarks", sfbase::marks_asked())
   guard marks.value is Some(_) else { return Option::None }
   let chat = settings::field(settings::field(settings::field(marks.value, "workspaces"), ws), "chat")
@@ -1019,7 +1020,7 @@ fn land_page(ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_comp
 /// beside a settings' page; a place with a list of its own, what is picked in it: place_reads), else nothing waited
 /// for. The pane shows a page come on top once it is answered (sfapp's pane_ready), a workspace switched waits for the
 /// page its pane lands on (frame_opens).
-pub fn pane_opens(src : sfbase::Source, ws : String, p : sfbase::Page, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+pub fn pane_opens(src : sfbase::Source, ws : String, p : sfbase::Page, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
   let whole = (src.gates_opens)()
   match p {
     .Chat(r) => sfbase::chat_opens(r, ask, whole=whole)
@@ -1040,7 +1041,7 @@ pub fn pane_opens(src : sfbase::Source, ws : String, p : sfbase::Page, ask : (St
 /// opens with nothing open, asked of `ask`: the rail's (rail_opens), the chats' sidebar's (side_opens), and the page the
 /// pane lands on (land_page) with what that opens on (pane_opens). Whether all of it is answered. A workspace switched
 /// waits for it (sfapp's tape_shell.mbt: sfbase's workspace_switch_node).
-pub fn frame_opens(src : sfbase::Source, ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+pub fn frame_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
   // (come back to a workspace landed on last: a new chat, as land has it)
   // (the board where the workspace shows it: Home itself, landing nowhere)
   let landed : Option[sfbase::Page] = if sfbase::board_on_of(src, ws) {
@@ -1058,14 +1059,14 @@ pub fn frame_opens(src : sfbase::Source, ws : String, ask : (String, mbt_compat:
 /// lands on (land_page) whether or not it has landed on it yet (frame_opens' before landing: what opens_ahead_node
 /// declared), for what waits for the first screen as it is answered, not as a frame lands the pane (sfapp's
 /// first_page_node).
-pub fn landing_opens(src : sfbase::Source, ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+pub fn landing_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
   frame_opens_on(src, ws, if sfbase::board_on_of(src, ws) { Some(.Home) } else { land_page(ws, ask) }, ask)
 }
 
 ///|
 /// What the wide frame shows of workspace `ws` with page `landed` in its pane (None: the marks could not say which),
 /// asked of `ask`: frame_opens's, the page the pane shows given (a run that opens on a page already open, not landing).
-pub fn frame_opens_on(src : sfbase::Source, ws : String, landed : Option[sfbase::Page], ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+pub fn frame_opens_on(src : sfbase::Source, ws : String, landed : Option[sfbase::Page], ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
   let rail = rail_opens(ask)
   let side = side_opens(src, ws, ask)
   let pane = match landed {

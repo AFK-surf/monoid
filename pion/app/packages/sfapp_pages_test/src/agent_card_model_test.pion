@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfapp"
@@ -66,7 +67,7 @@ test "a phone's agent card: 6-char tiles ($1,911, 430.5K) and long history line 
     let src : sfbase::Source = { let __mbt_su_b_15 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
       let got = base.topic(topic, params).get().snapshot()
       if topic == "agentCard" {
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = match got.value {
+        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = match got.value {
           Some(mbt_compat::MbtJson::Object(m)) => m.copy()
           _ => mbt_compat::ordered_map_new()
         }

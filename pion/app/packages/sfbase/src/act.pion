@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -146,7 +147,7 @@ pub fn doing(key : String) -> Bool {
 
 ///|
 /// What the core's `doing` is asked by (a topic and its params): what core_doing and core_failed read by.
-pub fn doing_ask() -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+pub fn doing_ask() -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("doing", mbt_compat::ordered_map_new())
 }
 
@@ -206,7 +207,7 @@ fn doing_of(d : mbt_compat::MbtJson, calls : Array[String], on : Array[(String, 
 ///|
 /// What the toast saying a chat went into the archive offers (its 撤销): the chat archived by `params` (the
 /// `chat.archive` asked) back in the list, said at once (the core's list has it back), or why not.
-pub fn archive_undo(src : Source, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> () -> Unit {
+pub fn archive_undo(src : Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> () -> Unit {
   fn() {
     let p = params.copy()
     p.set("archived", mbt_compat::MbtJson::False)
@@ -218,7 +219,7 @@ pub fn archive_undo(src : Source, params : mbt_compat::OrderedMap[String, mbt_co
 /// Whether `key` failed within the last 6 s (failed_lately's, for nodes of the window's tree): read as `v` holds it, its
 /// red mark let go at its moment 6 s after the failure was first seen there.
 pub fn failed_lately_node(v : view::View, key : String) -> () -> Bool {
-  let stop : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let stop : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   v.reacts(fn() { acting.failed.get(key) }, fn(n) {
     (stop.v)()
     stop.v = fn() { }

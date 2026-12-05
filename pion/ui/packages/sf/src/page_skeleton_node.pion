@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -89,7 +90,7 @@ enum ListPageState {
 /// `grow(1.0)` + `min_height(Some(0.0))`, derives `Look` from `opts.width`, lends `part_at`, renders safe-area insets,
 /// standard narrow/wide header with back & actions, loading skeleton, centered empty state, and `TipLayer`.
 
-pub fn list_page_node[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](v : view::View, title : () -> String, keys : () -> Array[K], item : (view::View, () -> K) -> Unit, on_back~ : () -> Unit, opts? : ListPageOpts[K], loc~ : String = "") -> Unit {
+pub fn list_page_node[K : collections::Hash + Eq + collections::MapKey](v : view::View, title : () -> String, keys : () -> Array[K], item : (view::View, () -> K) -> Unit, on_back~ : () -> Unit, opts? : ListPageOpts[K], loc~ : String = "") -> Unit {
   let opts = mbt_compat::opt_unwrap_or_else(opts, fn() { ListPageOpts::default() })
   v.grow(.Is(1.0), loc="src/controls/page_skeleton_node.mbt:103:3-103:18@ui").min_height(.Is(Some(0.0)), loc="src/controls/page_skeleton_node.mbt:103:3-103:44@ui") |> ignore
   let look = match opts.width {
@@ -98,7 +99,7 @@ pub fn list_page_node[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](v : vie
   }
   let own_scroll = view::Scroll::list()
   let scroll = opts.scroll.unwrap_or(own_scroll)
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = TipLayer::new(fn() { tips_at.v })
   v.lends(skeleton_tips_lent, tips) |> ignore
   let is_loading = opts.loading.unwrap_or(fn() { false })
@@ -167,7 +168,7 @@ pub fn detail_page_node(v : view::View, title : () -> String, body : (view::View
     Option::None => fn() { Look::Narrow }
   }
   let scroll = view::Scroll::list()
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = TipLayer::new(fn() { tips_at.v })
   v.lends(skeleton_tips_lent, tips) |> ignore
   v.pick(look, fn(p, l) {
@@ -228,7 +229,7 @@ fn skeleton_page_head(parent : view::View, look : Look, title : () -> String, on
         .lines_up(.Is(Some(.Middle)), loc="src/controls/page_skeleton_node.mbt:256:9-265:36@ui")
         |> ignore
         let left_extra : signals::Signal[Double] = signals::signal(0.0)
-        let balance_owner : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+        let balance_owner : signals::Ref[Int] = mbt_compat::ref_new(0)
         b.box(fn(left) {
           // (the room mirroring the trailing pill gives way first where the bar is short of room, so the title goes off
           // its centre before the trailing actions are cut: pg_balance_yields)

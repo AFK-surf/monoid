@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 
 // The text a reader shows (lineAt, TextBody): the file decoded here
@@ -156,7 +157,7 @@ fn tx_lead(chunk : String, start : Int, end : Int) -> Int {
 /// A block as it is laid out: each paragraph's own leading spacing replaced by two
 /// ideographic spaces (not a heading's: `heads`, where the core says the text's heading lines start; the block starts at
 /// `start` of it), a line of spacing alone drawn empty.
-fn render_chunk(chunk : String, start : Int, heads : mbt_compat::OrderedMap[Int, Bool], indent : Bool) -> String {
+fn render_chunk(chunk : String, start : Int, heads : collections::OrderedMap[Int, Bool], indent : Bool) -> String {
   if !indent {
     return chunk
   }
@@ -184,7 +185,7 @@ fn render_chunk(chunk : String, start : Int, heads : mbt_compat::OrderedMap[Int,
 
 ///|
 /// An offset of the raw block where it is in render_chunk's text.
-fn render_offset(chunk : String, start : Int, heads : mbt_compat::OrderedMap[Int, Bool], raw : Int, indent : Bool) -> Int {
+fn render_offset(chunk : String, start : Int, heads : collections::OrderedMap[Int, Bool], raw : Int, indent : Bool) -> Int {
   if !indent || raw <= 0 {
     return raw
   }
@@ -242,7 +243,7 @@ pub struct Book {
   parts : Array[Array[mbt_compat::MbtJson]]
   length : Int
   chapters : Array[(String, Int, Int)]
-  heads : mbt_compat::OrderedMap[Int, Bool]
+  heads : collections::OrderedMap[Int, Bool]
   encoding : String
   truncated : Bool
   markdown : Bool
@@ -334,7 +335,7 @@ fn book_of(title : String, book : ReadBook, encoding : String, truncated : Bool,
     let (chunks, starts) = chunk_text(words)
     ([], chunks, starts)
   }
-  let heads : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let heads : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   for h in book.heads {
     heads.set(h, true)
   }

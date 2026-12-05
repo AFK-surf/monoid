@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 3136ed9f406169f247d13583dd0a21e50d9b40e7a0c6dc75d1a53a2baf7cbdb2
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfapp"
@@ -74,7 +75,7 @@ fn sd_source(list_ms : Double, three? : Bool, again? : Bool) -> sfbase::Source {
   } else {
     base
   }
-  let late = fn(name : String, _ : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Double {
+  let late = fn(name : String, _ : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Double {
     match name {
       "chats" => list_ms
       "changelog" | "longJobs" => mbt_compat::cmp_minimum(list_ms, 15.0)

@@ -190,7 +190,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
         // (what it shows as it was while open, held so as it leaves: the press settles the message, and what the open
         // side reads of it (who decides, its options, whether it is asked, 忽略) is not read again till it is gone, so it
         // fades whole where it was, never a part of it gone at the press's first frame)
-        let held_m : mbt_compat::Ref[Option[sfbase::Message]] = mbt_compat::ref_new(Option::None)
+        let held_m : signals::Ref[Option[sfbase::Message]] = mbt_compat::ref_new(Option::None)
         let open_m = fn() -> sfbase::Message {
           match held_m.v {
             Some(h) if settled() => h
@@ -550,7 +550,7 @@ fn chat_state_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   v.pick(done, leave=msg_part_leave_ms, fn(p, is_done) {
     if !is_done {
       // (what it says as it was before it was let go, held so as it leaves: never the line's words in it as it fades)
-      let held : mbt_compat::Ref[Option[(String, String, Double)]] = mbt_compat::ref_new(Option::None)
+      let held : signals::Ref[Option[(String, String, Double)]] = mbt_compat::ref_new(Option::None)
       let shown = fn() -> (String, String, Double) {
         match held.v {
           Some(h) if done() => h

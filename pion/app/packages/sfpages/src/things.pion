@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "gallery"
 import "mbt_compat"
 import "paint"
@@ -77,10 +78,10 @@ fn thing_kind_name(kind : String) -> String {
 ///|
 /// The params of a chat's things (the core's `chatThings` view): on `station`, its thread `thread`, those that have
 /// the words `q` (all of them with none).
-pub fn things_params(station : String, thread : Double, q? : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn things_params(station : String, thread : Double, q? : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let q = match q { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
   if mbt_compat::str_trim(q, chars=" ") != "" {
     p.set("q", mbt_compat::MbtJson::String(q))
   }
@@ -463,7 +464,7 @@ fn things_row_same(a : ThingsRow, b : ThingsRow) -> Bool {
 
 ///|
 /// Whether a list's rows by key `b` are those of `a` (`same` of each row): its keys in order, each row by its key.
-fn rows_table_same[R](a : (Array[String], mbt_compat::OrderedMap[String, R]), b : (Array[String], mbt_compat::OrderedMap[String, R]), same : (R, R) -> Bool) -> Bool {
+fn rows_table_same[R](a : (Array[String], collections::OrderedMap[String, R]), b : (Array[String], collections::OrderedMap[String, R]), same : (R, R) -> Bool) -> Bool {
   if physical_equal(a, b) {
     return true
   }
@@ -525,7 +526,7 @@ pub fn things_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, th
 /// another kind's in place of the one before (@sf.pg_blocks_read of its things' keys and its kind: another kind came and
 /// the one before went), so read again in the same change as it was; a thing come or gone of the same kind (the last one
 /// too, its place none found) only came or went.
-fn things_kind_read(was : mbt_compat::Ref[mbt_compat::OrderedSet[String]], other : mbt_compat::Ref[Bool], keys : Array[String], kind : String) -> Array[String] {
+fn things_kind_read(was : signals::Ref[collections::OrderedSet[String]], other : signals::Ref[Bool], keys : Array[String], kind : String) -> Array[String] {
   let set = mbt_compat::arr_filter(keys, fn(k) { k.starts_with("thing/") })
   set.push("kind/" + kind)
   sf::pg_blocks_read(was, other, set) |> ignore
@@ -546,14 +547,14 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
     let room = fn() { given.width() - 2.0 * sides }
     // (its things' keys and its kind as last read, and whether their last change was another kind shown: its rows
     // another list, there at once; one thing come or gone of the same kind, the last one too, its way: things_kind_read)
-    let keys_was : mbt_compat::Ref[mbt_compat::OrderedSet[String]] = mbt_compat::ref_new(mbt_compat::ordered_set_from_array([]))
+    let keys_was : signals::Ref[collections::OrderedSet[String]] = mbt_compat::ref_new(mbt_compat::ordered_set_from_array([]))
     let kind_other = mbt_compat::ref_new(false)
     // (its rows by their keys, as the core has its things now, the kind shown, the room the tiles have)
-    let table : signals::Computed[(Array[String], mbt_compat::OrderedMap[String, ThingsRow])] = signals::computed_by(fn(_) {
+    let table : signals::Computed[(Array[String], collections::OrderedMap[String, ThingsRow])] = signals::computed_by(fn(_) {
       let v = value()
       let k = kind()
       let keys : Array[String] = []
-      let rows : mbt_compat::OrderedMap[String, ThingsRow] = mbt_compat::ordered_map_new()
+      let rows : collections::OrderedMap[String, ThingsRow] = mbt_compat::ordered_map_new()
       let put = fn(name : String, row : ThingsRow) {
         keys.push(name)
         rows.set(name, row)
@@ -640,7 +641,7 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
       }
     }, make_reused=fn(row, name) {
       // (what its key is now, the last it was where it is gone from the list: what it shows as it goes)
-      let last : mbt_compat::Ref[Option[ThingsRow]] = mbt_compat::ref_new(Option::None)
+      let last : signals::Ref[Option[ThingsRow]] = mbt_compat::ref_new(Option::None)
       let now = fn() {
         match mbt_compat::ordered_map_get_mapkey(table.get().1, name()) {
           Some(r) => {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "pixels"
@@ -472,7 +473,7 @@ fn writing_adopt(key : String, w : WritingState, v : Option[mbt_compat::MbtJson]
 /// Has the core do `what` to the draft (`composer.<what>`), what the page shows of it meanwhile done by `show`; `done`
 /// its answer. `moves`: what `show` does is a person's act on the draft (a file or a quote put in or taken out), its
 /// change shown on its way where the page moves only for a cause (@view.transition); else at once.
-fn writing_act(src : Source, w : Writing, what : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], show? : (Writing) -> Unit, done? : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit, bytes? : Bytes, moves? : Bool) -> Unit {
+fn writing_act(src : Source, w : Writing, what : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], show? : (Writing) -> Unit, done? : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit, bytes? : Bytes, moves? : Bool) -> Unit {
   let show = match show { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
   let done = match done { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
   let moves = match moves { Some(__mbt_v) => __mbt_v, None => false }
@@ -632,8 +633,8 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
   }
   writing_went.set(id, (station, name, bytes))
   writing_stations.set(id, station)
-  let blob : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("hostBytes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None)])), ("type", mbt_compat::MbtJson::String(file_type(name)))])
-  let one : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None)), ("blob", mbt_compat::MbtJson::Object(blob))])
+  let blob : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("hostBytes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None)])), ("type", mbt_compat::MbtJson::String(file_type(name)))])
+  let one : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None)), ("blob", mbt_compat::MbtJson::Object(blob))])
   match media_dims {
     Some((mw, mh)) => writing_sizes.set(id, (mw, mh))
     Option::None => ()
@@ -645,7 +646,7 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
   if quote != "" {
     one.set("quote", mbt_compat::MbtJson::String(quote))
   }
-  let shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None))])
+  let shown : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None))])
   match media_dims {
     Some((mw, mh)) => {
       shown.set("width", mbt_compat::MbtJson::Number(mw.to_double(), Option::None))
@@ -706,8 +707,8 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
     Option::None => ()
   }
   writing_stations.set(id, station)
-  let one : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(f.name)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None)), ("blob", mbt_compat::MbtJson::Object(({ let __mbt_pairs_699_26 : Array[(String, mbt_compat::MbtJson)] = [("hostFile", mbt_compat::MbtJson::Number(f.held.to_double(), Option::None)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None)), ("type", mbt_compat::MbtJson::String(file_type(f.name)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_699_26) })))])
-  let shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(f.name)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None))])
+  let one : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(f.name)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None)), ("blob", mbt_compat::MbtJson::Object(({ let __mbt_pairs_699_26 : Array[(String, mbt_compat::MbtJson)] = [("hostFile", mbt_compat::MbtJson::Number(f.held.to_double(), Option::None)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None)), ("type", mbt_compat::MbtJson::String(file_type(f.name)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_699_26) })))])
+  let shown : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(f.name)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None))])
   match held_dims {
     Some((mw, mh)) => {
       shown.set("width", mbt_compat::MbtJson::Number(mw.to_double(), Option::None))
@@ -744,7 +745,7 @@ fn draft_station_offline(src : Source, key : String, station : String) -> Bool {
 ///|
 /// A file as the page shows it until the core has it: a new chat's or a down station's waits locally, nothing going up
 /// yet (composer.ts `waits`).
-fn shown_waiting(src : Source, w : Writing, station : String, shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn shown_waiting(src : Source, w : Writing, station : String, shown : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   if w.key.starts_with("new:") || draft_station_offline(src, w.key, station) {
     shown.set("waits", mbt_compat::MbtJson::True)
   }
@@ -827,7 +828,7 @@ pub fn writing_drop(src : Source, d : Writing, station : String, dropped : Array
       _ => mbt_compat::ordered_map_new()
     }
     r.set("mode", mbt_compat::MbtJson::String(if as_files && !settings::flag(Some(mbt_compat::MbtJson::Object(r)), "dir") { "file" } else { "path" }))
-    let one : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("f" + upload_id(d.key + "\u{1}" + settings::text(v, "name"), writing_n.v))), ("name", mbt_compat::MbtJson::String(settings::text(v, "name"))), ("size", mbt_compat::MbtJson::Number(settings::number(v, "size"), Option::None)), ("ref", mbt_compat::MbtJson::Object(r))])
+    let one : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("f" + upload_id(d.key + "\u{1}" + settings::text(v, "name"), writing_n.v))), ("name", mbt_compat::MbtJson::String(settings::text(v, "name"))), ("size", mbt_compat::MbtJson::Number(settings::number(v, "size"), Option::None)), ("ref", mbt_compat::MbtJson::Object(r))])
     match settings::field(v, "drive") {
       Option::Some(dr) if (match dr { .Object(_) => true, _ => false }) => one.set("drive", dr)
       _ => ()
@@ -873,7 +874,7 @@ pub fn writing_quote(src : Source, w : Writing, quote : mbt_compat::MbtJson, fil
   writing_n.v += 1
   let id = "q" + writing_n.v.to_string()
   let ask = settings::text(Some(quote), "comment") == ""
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("quote", quote), ("focus", (if ask { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("quote", quote), ("focus", (if ask { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
   match file {
     Some(f) => {
       p.set("attachment", f)
@@ -883,7 +884,7 @@ pub fn writing_quote(src : Source, w : Writing, quote : mbt_compat::MbtJson, fil
   }
   // (shown at once as the core will have it (composer.ts `quote`, `quoteOf`): the quote, by its id, with what is said
   // of it)
-  let shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = match quote {
+  let shown : collections::OrderedMap[String, mbt_compat::MbtJson] = match quote {
     mbt_compat::MbtJson::Object(m) => m.copy()
     _ => mbt_compat::ordered_map_new()
   }
@@ -1070,7 +1071,7 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
 
   let snap = (w.state.text.get(), w.state.quotes.get(), w.state.files.get())
   w.taken = Some(snap)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   if station != "" {
     params.set("station", mbt_compat::MbtJson::String(station))
   }
@@ -1643,7 +1644,7 @@ pub fn compose_mp4_size(b : Bytes) -> Option[(Int, Int)] {
 ///|
 /// A file as the core gives it (Attachment), kept by `owner`'s workspace.
 pub fn attachment_json(a : Attachment, owner : String) -> mbt_compat::MbtJson {
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(a.name)), ("path", mbt_compat::MbtJson::String(a.path)), ("size", mbt_compat::MbtJson::Number(a.size, Option::None))])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(a.name)), ("path", mbt_compat::MbtJson::String(a.path)), ("size", mbt_compat::MbtJson::Number(a.size, Option::None))])
   if a.width > 0.0 && a.height > 0.0 {
     o.set("width", mbt_compat::MbtJson::Number(a.width, Option::None))
     o.set("height", mbt_compat::MbtJson::Number(a.height, Option::None))

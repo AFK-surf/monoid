@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -52,7 +53,7 @@ pub struct ServicePage {
   pub job : String
   pub mut site : Option[ui::NativeView]
   pub mut port : Int
-  pub cookies : mbt_compat::OrderedMap[String, String]
+  pub cookies : collections::OrderedMap[String, String]
   pub viewport : signals::Signal[Option[Viewport]]
   pub mut restarting : Bool
   pub calls : sf::LiveMap[Int, Int]
@@ -313,7 +314,7 @@ pub fn service_serve(src : Source, p : ServicePage, req : ui::SiteRequest, reply
     headers.push(("Content-Type", typed))
   }
   // a page of the service gets its script first (its sockets, its bodies, its marks)
-  let tagging : mbt_compat::Ref[Option[Tagging]] = mbt_compat::ref_new(Option::None)
+  let tagging : signals::Ref[Option[Tagging]] = mbt_compat::ref_new(Option::None)
   let sink : Sink = Sink::{
     head: fn(status, hs, _, _) {
       let kind = match mbt_compat::arr_iter(hs).find_first(fn(h) { mbt_compat::str_to_lower(h.0) == "content-type" }) {
@@ -393,10 +394,10 @@ pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, 
     }, None => break } } }
     sent.push(("Cookie", jar.join("; ")))
   }
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(p.station)), ("port", mbt_compat::MbtJson::Number(p.port.to_double(), Option::None)), ("method", mbt_compat::MbtJson::String(verb)), ("path", mbt_compat::MbtJson::String(path)), ("headers", mbt_compat::MbtJson::Array(mbt_compat::arr_map(sent, fn(h) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(h.0), mbt_compat::MbtJson::String(h.1)]) }))), ("stream", mbt_compat::MbtJson::True)])
-  let headed : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let followed : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let id : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(p.station)), ("port", mbt_compat::MbtJson::Number(p.port.to_double(), Option::None)), ("method", mbt_compat::MbtJson::String(verb)), ("path", mbt_compat::MbtJson::String(path)), ("headers", mbt_compat::MbtJson::Array(mbt_compat::arr_map(sent, fn(h) { mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(h.0), mbt_compat::MbtJson::String(h.1)]) }))), ("stream", mbt_compat::MbtJson::True)])
+  let headed : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let followed : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let id : signals::Ref[Int] = mbt_compat::ref_new(0)
   id.v = (src.stream)(
     "station.preview",
     mbt_compat::MbtJson::Object(params),
@@ -516,7 +517,7 @@ pub fn service_unanswered(sink : Sink, path : String, status : Int, words : Stri
 /// emptied or expired one left out).
 pub fn cookie_jar(header : String, set : Array[(String, String)]) -> String {
   let names : Array[String] = []
-  let values : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let values : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
   for one in header.split(";") {
     let one = one.trim()
     match mbt_compat::str_find(one, "=") {

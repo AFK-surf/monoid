@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "settings"
@@ -75,12 +76,12 @@ fn usage_reset() -> Unit {
 /// What the page asks of the core (a topic and its params): its `usage` view of its workspace's `days`, `split` ("" the
 /// core's choice), of the one picked alone (`only`: its list and key), of the day picked (`day`). The chart's is asked
 /// with neither: it keeps the whole period and all its parts, so picks do not replace its legend or scale.
-fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String, String), day? : String, all? : Bool) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String, String), day? : String, all? : Bool) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   let only = match only { Some(__mbt_v) => __mbt_v, None => ("", "") }
   let day = match day { Some(__mbt_v) => __mbt_v, None => "" }
   let all = match all { Some(__mbt_v) => __mbt_v, None => false }
 
-  let args : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))])
+  let args : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))])
   if only.0 != "" {
     args.set("only", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("list", settings::str(only.0)), ("key", settings::str(only.1))])))
   }
@@ -98,11 +99,11 @@ fn usage_ask(here : settings::Here, days : Int, split : String, only? : (String,
 
 ///|
 /// Synchronized concurrency and machine resource workload subscription (`usageWorkload`).
-fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station? : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station? : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   let day = match day { Some(__mbt_v) => __mbt_v, None => "" }
   let station = match station { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let args : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))])
+  let args : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", settings::str(here.workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))])
   if day != "" {
     args.set("day", settings::str(day))
   }
@@ -114,7 +115,7 @@ fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station?
 
 ///|
 /// What the page reads as it is drawn with these picks (usage_ask's): what was spent, then the chart's, and the workload's.
-fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
   let out = [usage_ask(here, days, split, only=only, day=day, all?=all), usage_ask(here, days, split)]
   if (sfbase::usage_workload_enabled.v)() {
     out.push(usage_workload_ask(here, days, day=day, station=station))

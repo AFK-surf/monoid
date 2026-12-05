@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 73ed131e23348bc4fb11387132b4f7feb8738e446e70536a279a8ae7598e58e4
 
+import "collections"
 import "mbt_compat"
 
 // Pure MoonBit state machine for `bar_switch` timing across non-Android hosts (iOS, macOS, Windows, Web):
@@ -41,14 +42,14 @@ struct BarSwitch {
   away_ms : Option[Double]
   placed_at : Double
   mut built_at : Double
-  topics : mbt_compat::OrderedMap[Int, BarTopic]
+  topics : collections::OrderedMap[Int, BarTopic]
   topic_order : Array[Int]
 }
 
 ///|
 pub struct BarSwitchTracker {
-  priv seen : mbt_compat::OrderedMap[String, Bool]
-  priv left : mbt_compat::OrderedMap[String, Double]
+  priv seen : collections::OrderedMap[String, Bool]
+  priv left : collections::OrderedMap[String, Double]
   priv mut current : Option[BarSwitch]
 }
 
@@ -71,7 +72,7 @@ fn bar_round2(ms : Double) -> Double {
 fn BarSwitchTracker::finish(self : BarSwitchTracker, cut : Bool) -> Option[String] {
   guard self.current is Some(s) else { return Option::None }
   self.current = Option::None
-  let obj : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let obj : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   obj.set("from", match s.from {
     Some(f) => mbt_compat::MbtJson::String(f)
     Option::None => mbt_compat::MbtJson::Null
@@ -93,7 +94,7 @@ fn BarSwitchTracker::finish(self : BarSwitchTracker, cut : Bool) -> Option[Strin
   for id in s.topic_order {
     match mbt_compat::ordered_map_get_mapkey(s.topics, id) {
       Some(t) => {
-        let j : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let j : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         j.set("topic", mbt_compat::MbtJson::String(t.name))
         j.set("core_ms", if t.arrived >= 0.0 {
           mbt_compat::MbtJson::Number(bar_round2(t.arrived - t.at), Option::None)

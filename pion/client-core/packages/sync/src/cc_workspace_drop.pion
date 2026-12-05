@@ -57,6 +57,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
       }
     }
   }
+  self.forget_drawn_workspace(ws)
   self.forget_chat_pages(ws + "/")
   self.drop_md_stores_for(stations)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
@@ -86,7 +87,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (its stations as the drop names them, and any other of it by its address, as the watches below are)
   self.browse_held.forget_stations(of_ws)
   self.profile_models.drop_stations(of_ws)
-  self.drive_folders.forget_stations(of_ws)
+  self.drive_replies_stale(self.drive_folders.forget_stations(of_ws))
   self.drive_folders.stop_watches(fn(w : DriveWatch) -> Bool {
     let st = topic_text(w.topic, "station")
     stations.contains(st) || adb_ws_of(st) == Some(ws)

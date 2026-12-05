@@ -266,7 +266,7 @@ test "大屏: 侧栏折叠途中快速折返打开，前 2 帧平滑减速转向
 ///|
 test "大屏 W1: 非 Chat 主页在展开与收窄折页动画期高度满格、以终态宽随 col 连续滑动无 Δcol 跳变，中途拖边线连续接管" {
   let calls : Array[Made] = []
-  let src_ref : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src_ref : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t2 = wide_tester(calls, mode="chat", w=1440.0, h=900.0, before=fn(s) { src_ref.v = Some(s) })
   t2.host_says_finger(Some(false))
   let base = mbt_compat::opt_unwrap(src_ref.v)

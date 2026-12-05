@@ -156,19 +156,7 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
 /// `views.ts` `chatTitleOfLink`: the title of a chat a link names (`here`: the history's station; none, `""`, for a
 /// link alone, as `history.tool` asks), as the device's lists have it (where it is now).
 pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : String) -> Option[String] {
-  // (a link naming no station of its own, `…/chats/<id>`, is one of the history's station's: `chatsLinked`'s `ownChat`)
-  let (station0, id) = match present::chat_of_link(link) {
-    Some((ws, st, id)) => (ws + "/" + st, id)
-    None =>
-    if here.length() > 0 && views::is_chat_link(link) && !tl_has_space(link) {
-      match tl_own_chat(link) {
-        Some(raw) => match views::decode_uri_component(raw) { Some(d) => (here, d); None => return None }
-        None => return None
-      }
-    } else {
-      return None
-    }
-  }
+  let (station0, id) = match chat_link_target(link, here) { Some(x) => x; None => return None }
   let station = views::resolve_station_now(self.db, station0)
   // (the database holds every workspace's chats: one read only of a station the account may read now, confirmed)
   if !self.can_read_workspace(present::choose_scope_of(station)) || !self.can_read_station(station) || !self.can_read_station_key(station, "chats:" + station) {
@@ -189,6 +177,22 @@ pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : S
       base_codec::JsonParseResult::Err(_) => None
     }
     None => None
+  }
+}
+
+fn chat_link_target(link : String, here : String) -> Option[(String, String)] {
+  // (a link naming no station of its own, `…/chats/<id>`, is one of the history's station's: `chatsLinked`'s `ownChat`)
+  match present::chat_of_link(link) {
+    Some((ws, st, id)) => Some((ws + "/" + st, id))
+    None =>
+    if here.length() > 0 && views::is_chat_link(link) && !tl_has_space(link) {
+      match tl_own_chat(link) {
+        Some(raw) => match views::decode_uri_component(raw) { Some(d) => Some((here, d)); None => return None }
+        None => return None
+      }
+    } else {
+      return None
+    }
   }
 }
 
@@ -259,6 +263,17 @@ fn ClientCore::evaluate_history_topic(self : ClientCore, id : Int64, topic : pro
 /// What the `history` topic says of `key` on `st`.
 pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -> base_codec::Json {
   let detail = match self.session_value(st, key) { Some(Ok(d)) => d; _ => base_codec::Json::Null }
+  let owner = tk(st, key)
+  let memo = match self.transcripts.histories.get(owner) {
+    Some(m) => m
+    None => {
+      let kept = self.transcripts.histories
+      if kept.length() >= 8 { kept.remove(kept.keys()[0]) }
+      let m = present::HistoryMemo::new(fixed_markdown=true)
+      kept.set(owner, m)
+      m
+    }
+  }
   present::history_topic_value(
     self.live_value(st, key),
     detail,
@@ -276,6 +291,7 @@ pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -
       (tree, present::md_line_of(tree, text))
     },
     slack_names=self.slack_names_of(st),
+    memo=Some(memo),
   )
 }
 

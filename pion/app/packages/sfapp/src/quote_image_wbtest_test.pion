@@ -259,7 +259,7 @@ test "the same picture quoted twice opens and closes at each quote" {
 ///|
 test "a quoted picture opened as it is sent returns to its row after the core takes it over" {
   let has = signals::signal(false)
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let calls : Array[Made] = []
   let name = "handoff-preview.png"
   let path = "/w/uploads/" + name
@@ -338,7 +338,7 @@ test "the pictures before and after a quote can be separate occurrences of the s
 ///|
 test "a quoted picture remains visible over its card as they fly to the message" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = mbt_compat::opt_unwrap(made.v)
   let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("quoted-order.png")), ("path", mbt_compat::MbtJson::String("/w/uploads/quoted-order.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
@@ -475,7 +475,7 @@ test "a quoted local video cover is never covered as its card flies to the messa
 ///|
 fn quoted_media_handoff(name : String) -> Result[Unit, MbtFailure] {
   let has = signals::signal(false)
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let calls : Array[Made] = []
   let path = "/w/uploads/" + name
   let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))
@@ -554,7 +554,7 @@ test "a quoted video cover that arrives during the flight is shown on that same 
 ///|
 test "the same picture quoted twice flies to each quote's own place" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made)
   let src = mbt_compat::opt_unwrap(made.v)
   let file : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("twice.png")), ("path", mbt_compat::MbtJson::String("/w/uploads/twice.png")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4089000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1"))]))

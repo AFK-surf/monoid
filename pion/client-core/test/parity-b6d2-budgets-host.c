@@ -11,9 +11,11 @@
 extern void pion_pkg_0L13_core_uruntime_init_consts(void);
 extern void pion_rt_test_accounts_set(const char *, int64_t);
 extern const char *pion_rt_test_emitted_data(void);
+extern void pion_rt_test_emitted_clear(void);
 extern int32_t pion_core_runtime_start(const char *, int64_t, const char *, int64_t, int32_t);
 extern void pion_core_runtime_send(const char *, int64_t, const uint8_t *, int64_t);
 extern int64_t pion_core_runtime_on_wake(void);
+extern int32_t budget_station_event(const char *, int64_t);
 
 static sf_complete complete;
 static void *context;
@@ -89,7 +91,14 @@ int main(int argc, char **argv) {
         printf("{\"requestIndex\":%d}\n", i - 3);
         fflush(stdout);
         if (strcmp(argv[i], "--wake") == 0) (void)pion_core_runtime_on_wake();
-        else pion_core_runtime_send(argv[i], (int64_t)strlen(argv[i]), NULL, 0);
+        else if (strncmp(argv[i], "--station-event=", 16) == 0) {
+            const char *data = argv[i] + 16;
+            int made = budget_station_event(data, (int64_t)strlen(data));
+            printf("{\"messagesMade\":%d}\n", made);
+            fflush(stdout);
+        } else pion_core_runtime_send(argv[i], (int64_t)strlen(argv[i]), NULL, 0);
+        fputs(pion_rt_test_emitted_data(), stdout);
+        pion_rt_test_emitted_clear();
     }
     for (int i = 0; i < 100 && pion_core_runtime_on_wake() == 0; ++i) {}
     fputs(pion_rt_test_emitted_data(), stdout);

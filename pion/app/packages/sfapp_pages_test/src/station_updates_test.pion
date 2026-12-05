@@ -34,7 +34,7 @@ test "the stations' newer releases, in a wide window and a phone's: their key sa
     let known = base.audit()
     let added = fn(faults : Array[String]) { mbt_compat::arr_filter(faults, fn(f) { !known.contains(f) }) }
     let calls : Array[sfapptest::Made] = []
-    let core : mbt_compat::Ref[Option[settings::Core]] = mbt_compat::ref_new(Option::None)
+    let core : signals::Ref[Option[settings::Core]] = mbt_compat::ref_new(Option::None)
     let t = sfapptest::wide_tester(calls, mode="home-station-updates", w=w, h=h, platform=platform, before=fn(src) {
       core.v = Some(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }))
     }, loc="src/sfapp_pages_test/station_updates_test.mbt:17:13-19:7@stillfail")

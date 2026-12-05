@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -21,12 +22,12 @@ import "view"
 ///|
 fn lease_test_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = sfbase::wire_topic_key; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_4 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = sfbase::wire_topic_key; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let sub = client.follow_topic(name, params=params)
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_5 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) { client.follow_topic(name, params=params).waiting }; let __mbt_su_f_6 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
+  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) { client.follow_topic(name, params=params).waiting }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
-    client.leave_topic(name, params=params) }; let __mbt_su_f_7 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { client.release_topic(name, params=params) }; sfbase::Source::{ ..__mbt_su_b_1, topic_key: __mbt_su_f_2, topic_keyed: __mbt_su_f_3, topic_read: __mbt_su_f_4, waits: __mbt_su_f_5, leave: __mbt_su_f_6, release: __mbt_su_f_7 } }
+    client.leave_topic(name, params=params) }; let __mbt_su_f_7 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { client.release_topic(name, params=params) }; sfbase::Source::{ ..__mbt_su_b_1, topic_key: __mbt_su_f_2, topic_keyed: __mbt_su_f_3, topic_read: __mbt_su_f_4, waits: __mbt_su_f_5, leave: __mbt_su_f_6, release: __mbt_su_f_7 } }
 }
 
 ///|
@@ -43,8 +44,8 @@ test "moving a lease keeps the same watch and makes the old handle harmless" {
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = lease_test_source(client)
-  let source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let target : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let source : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let target : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let row = view::Tree::new(fn(v) { source.v = Some(base.owned_by(v)) })
   let root = view::Tree::new(fn(v) { target.v = Some(v) })
   let early = mbt_compat::opt_unwrap(source.v).lease_topic("chat", mbt_compat::ordered_map_new())
@@ -78,26 +79,26 @@ test "an independent lease follows a wrapper outside its view source through han
     inner_leaves.push((name, mbt_compat::MbtJson::Object(params).stringify()))
     (underlying.leave)(name, params, why)
   }, release: __mbt_su_b_20.release, refresh: __mbt_su_b_20.refresh, read_only: __mbt_su_b_20.read_only, reads_ahead: __mbt_su_b_20.reads_ahead, asks_devices: __mbt_su_b_20.asks_devices, asks_outline: __mbt_su_b_20.asks_outline, switches_ahead: __mbt_su_b_20.switches_ahead, asks_station_updates: __mbt_su_b_20.asks_station_updates, asks_station_move: __mbt_su_b_20.asks_station_move, asks_station_workspaces: __mbt_su_b_20.asks_station_workspaces, asks_terminals: __mbt_su_b_20.asks_terminals, asks_agent_rates: __mbt_su_b_20.asks_agent_rates, swr_views: __mbt_su_b_20.swr_views, gates_opens: __mbt_su_b_20.gates_opens } }
-  let owner : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let target : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let owner : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let target : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let row = view::Tree::new(fn(v) { owner.v = Some(base.owned_by(v)) })
   let root = view::Tree::new(fn(v) { target.v = Some(v) })
   let inner = mbt_compat::opt_unwrap(owner.v)
-  let raw : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("session", mbt_compat::MbtJson::String("s"))])
-  let rewrite = fn(p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let raw : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("session", mbt_compat::MbtJson::String("s"))])
+  let rewrite = fn(p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     let params = p.copy()
     params.set("scope", mbt_compat::MbtJson::String("rewritten"))
     params
   }
   let wire = rewrite(raw)
-  let wrapped : sfbase::Source = { let __mbt_su_b_21 = inner; let __mbt_su_f_22 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (inner.topic_key)("wire-chat", rewrite(p)) }; let __mbt_su_f_23 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_24 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
+  let wrapped : sfbase::Source = { let __mbt_su_b_21 = inner; let __mbt_su_f_22 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (inner.topic_key)("wire-chat", rewrite(p)) }; let __mbt_su_f_23 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_24 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
     let value = (inner.topic_read)("wire-chat", rewrite(p))
     { let __mbt_su_b_25 : sfbase::Topic = value; sfbase::Topic::{ value: mbt_compat::opt_map(value.value, fn(v) { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("mapped:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_25.error, version: __mbt_su_b_25.version } }
-  }; let __mbt_su_f_26 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (inner.waits)("wire-chat", rewrite(p)) }; let __mbt_su_f_27 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, why) {
+  }; let __mbt_su_f_26 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (inner.waits)("wire-chat", rewrite(p)) }; let __mbt_su_f_27 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, why) {
     calls.push("leave")
     outer_leaves.push((name, mbt_compat::MbtJson::Object(p).stringify()))
     (inner.leave)("wire-chat", rewrite(p), why)
-  }; let __mbt_su_f_28 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { calls.push("release"); (inner.release)("wire-chat", rewrite(p)) }; sfbase::Source::{ ..__mbt_su_b_21, topic_key: __mbt_su_f_22, topic_keyed: __mbt_su_f_23, topic_read: __mbt_su_f_24, waits: __mbt_su_f_26, leave: __mbt_su_f_27, release: __mbt_su_f_28 } }
+  }; let __mbt_su_f_28 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { calls.push("release"); (inner.release)("wire-chat", rewrite(p)) }; sfbase::Source::{ ..__mbt_su_b_21, topic_key: __mbt_su_f_22, topic_keyed: __mbt_su_f_23, topic_read: __mbt_su_f_24, waits: __mbt_su_f_26, leave: __mbt_su_f_27, release: __mbt_su_f_28 } }
   let legacy = signals::untracked(fn() { client.follow_topic("wire-chat", params=wire) })
   let topic = wrapped.topic("chat", raw)
   let graph = signals::watch(fn() { })
@@ -135,12 +136,12 @@ test "a lease keeps the projection and remapping of a wrapper inside its view so
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = lease_test_source(client)
-  let wrapped : sfbase::Source = { let __mbt_su_b_56 = base; let __mbt_su_f_57 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (base.topic_key)("renamed", p) }; let __mbt_su_f_58 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_59 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
+  let wrapped : sfbase::Source = { let __mbt_su_b_56 = base; let __mbt_su_f_57 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(_, p) { (base.topic_key)("renamed", p) }; let __mbt_su_f_58 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_59 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(_, p) {
     let value = (base.topic_read)("renamed", p)
     { let __mbt_su_b_60 : sfbase::Topic = value; sfbase::Topic::{ value: mbt_compat::opt_map(value.value, fn(v) { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("inner:" + settings::text(Some(v), "text")))])) }), error: __mbt_su_b_60.error, version: __mbt_su_b_60.version } }
-  }; let __mbt_su_f_61 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (base.waits)("renamed", p) }; let __mbt_su_f_62 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(_, p, why) { (base.leave)("renamed", p, why) }; let __mbt_su_f_63 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { (base.release)("renamed", p) }; sfbase::Source::{ ..__mbt_su_b_56, topic_key: __mbt_su_f_57, topic_keyed: __mbt_su_f_58, topic_read: __mbt_su_f_59, waits: __mbt_su_f_61, leave: __mbt_su_f_62, release: __mbt_su_f_63 } }
-  let source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let target : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  }; let __mbt_su_f_61 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(_, p) { (base.waits)("renamed", p) }; let __mbt_su_f_62 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(_, p, why) { (base.leave)("renamed", p, why) }; let __mbt_su_f_63 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(_, p) { (base.release)("renamed", p) }; sfbase::Source::{ ..__mbt_su_b_56, topic_key: __mbt_su_f_57, topic_keyed: __mbt_su_f_58, topic_read: __mbt_su_f_59, waits: __mbt_su_f_61, leave: __mbt_su_f_62, release: __mbt_su_f_63 } }
+  let source : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let target : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let row = view::Tree::new(fn(v) { source.v = Some(wrapped.owned_by(v)) })
   let root = view::Tree::new(fn(v) { target.v = Some(v) })
   let early = mbt_compat::opt_unwrap(source.v).lease_topic("chat", mbt_compat::ordered_map_new())
@@ -161,8 +162,8 @@ test "destroying the destination during source cleanup cannot orphan the moved w
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = lease_test_source(client)
-  let source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let target : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let source : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let target : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let row = view::Tree::new(fn(v) { source.v = Some(base.owned_by(v)) })
   let root = view::Tree::new(fn(v) { target.v = Some(v) })
   let inner = mbt_compat::opt_unwrap(source.v)
@@ -184,8 +185,8 @@ test "nested source owners end a lease until it is explicitly moved" {
   sfapp::fresh_app()
   let client = core::Client::new(fn(_) { })
   let base = lease_test_source(client)
-  let outer : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let inner : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let outer : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let inner : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let first = view::Tree::new(fn(v) { outer.v = Some(base.owned_by(v)) })
   let second = view::Tree::new(fn(v) { inner.v = Some(mbt_compat::opt_unwrap(outer.v).owned_by(v)) })
   let early = mbt_compat::opt_unwrap(inner.v).lease_topic("chat", mbt_compat::ordered_map_new())
@@ -202,9 +203,9 @@ test "a moved lease survives both nested source views and ends with its new view
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = lease_test_source(client)
-  let outer : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let inner : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let destination : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let outer : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let inner : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let destination : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let first = view::Tree::new(fn(v) { outer.v = Some(base.owned_by(v)) })
   let second = view::Tree::new(fn(v) { inner.v = Some(mbt_compat::opt_unwrap(outer.v).owned_by(v)) })
   let root = view::Tree::new(fn(v) { destination.v = Some(v) })
@@ -228,7 +229,7 @@ test "a lease cannot move to a view that already ended" {
   sfapp::fresh_app()
   let client = core::Client::new(fn(_) { })
   let source = lease_test_source(client)
-  let target : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let target : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) { target.v = Some(v) })
   tree.dispose()
   let early = source.lease_topic("chat", mbt_compat::ordered_map_new())
@@ -287,7 +288,7 @@ test "a temporary reader leaves the separate page reader and its updates intact"
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let source = lease_test_source(client)
-  let page : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let page : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) { page.v = Some(source.owned_by(v)) })
   tree.frame(300.0, 300.0) |> ignore
   mbt_compat::opt_unwrap(page.v).topic("chat", mbt_compat::ordered_map_new()).get() |> ignore
@@ -310,7 +311,7 @@ test "a temporary reader of the same view leaves that view's existing reader int
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let source = lease_test_source(client)
-  let page : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let page : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) { page.v = Some(source.owned_by(v)) })
   tree.frame(300.0, 300.0) |> ignore
   mbt_compat::opt_unwrap(page.v).topic("chat", mbt_compat::ordered_map_new()).get() |> ignore
@@ -329,8 +330,8 @@ test "an early reader made by a view ends when that view ends" {
   sfapp::fresh_app()
   let client = core::Client::new(fn(_) { })
   let source = lease_test_source(client)
-  let page : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let owner : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let page : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let owner : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) { owner.v = Some(v); page.v = Some(source.owned_by(v)) })
   tree.frame(300.0, 300.0) |> ignore
   let early = mbt_compat::opt_unwrap(page.v).lease_topic("chat", mbt_compat::ordered_map_new())
@@ -349,8 +350,8 @@ test "releasing or transferring a temporary reader removes the old view cleanup"
   sfapp::fresh_app()
   let client = core::Client::new(fn(_) { })
   let source = lease_test_source(client)
-  let first : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let second : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let first : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let second : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tree_a = view::Tree::new(fn(v) { first.v = Some(v) })
   let tree_b = view::Tree::new(fn(v) { second.v = Some(v) })
   tree_a.frame(300.0, 300.0) |> ignore
@@ -404,10 +405,10 @@ test "an early reader can hand its subscription to a different view before the o
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let source = lease_test_source(client)
-  let row : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let page : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let row_source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let page_source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let row : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let page : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let row_source : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let page_source : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let row_tree = view::Tree::new(fn(v) { row.v = Some(v); row_source.v = Some(source.owned_by(v)) })
   let page_tree = view::Tree::new(fn(v) { page.v = Some(v); page_source.v = Some(source.owned_by(v)) })
   row_tree.frame(300.0, 300.0) |> ignore
@@ -436,9 +437,9 @@ test "a handover to a disposed source does not drop the current reader" {
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let source = lease_test_source(client)
-  let old_view : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let dead_source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let destination : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let old_view : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let dead_source : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let destination : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let old_tree = view::Tree::new(fn(v) { old_view.v = Some(v) })
   let dead_tree = view::Tree::new(fn(v) { dead_source.v = Some(source.owned_by(v)) })
   let next_tree = view::Tree::new(fn(v) { destination.v = Some(v) })
@@ -465,8 +466,8 @@ test "a transferred reader uses the destination source projection" {
     let value = (source.topic_read)(name, params)
     if value.value is Some(_) { { let __mbt_su_b_175 : sfbase::Topic = value; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("page projection"))]))), error: __mbt_su_b_175.error, version: __mbt_su_b_175.version } } } else { value }
   }, topic_key: __mbt_su_b_174.topic_key, topic_keyed: __mbt_su_b_174.topic_keyed, topic_scope: __mbt_su_b_174.topic_scope, topic_alive: __mbt_su_b_174.topic_alive, topic_lease_own: __mbt_su_b_174.topic_lease_own, waits: __mbt_su_b_174.waits, generation: __mbt_su_b_174.generation, call: __mbt_su_b_174.call, call_bytes: __mbt_su_b_174.call_bytes, read_bytes: __mbt_su_b_174.read_bytes, read_going: __mbt_su_b_174.read_going, stream: __mbt_su_b_174.stream, cancel: __mbt_su_b_174.cancel, sign_in: __mbt_su_b_174.sign_in, signing_in: __mbt_su_b_174.signing_in, sign_in_step: __mbt_su_b_174.sign_in_step, picture: __mbt_su_b_174.picture, picture_waits: __mbt_su_b_174.picture_waits, fatal: __mbt_su_b_174.fatal, file: __mbt_su_b_174.file, poster: __mbt_su_b_174.poster, draft_picture: __mbt_su_b_174.draft_picture, images: __mbt_su_b_174.images, now: __mbt_su_b_174.now, leave: __mbt_su_b_174.leave, release: __mbt_su_b_174.release, refresh: __mbt_su_b_174.refresh, read_only: __mbt_su_b_174.read_only, reads_ahead: __mbt_su_b_174.reads_ahead, asks_devices: __mbt_su_b_174.asks_devices, asks_outline: __mbt_su_b_174.asks_outline, switches_ahead: __mbt_su_b_174.switches_ahead, asks_station_updates: __mbt_su_b_174.asks_station_updates, asks_station_move: __mbt_su_b_174.asks_station_move, asks_station_workspaces: __mbt_su_b_174.asks_station_workspaces, asks_terminals: __mbt_su_b_174.asks_terminals, asks_agent_rates: __mbt_su_b_174.asks_agent_rates, swr_views: __mbt_su_b_174.swr_views, gates_opens: __mbt_su_b_174.gates_opens } }
-  let row : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let page : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let row : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let page : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let row_tree = view::Tree::new(fn(v) { row.v = Some(v) })
   let page_tree = view::Tree::new(fn(v) { page.v = Some(v) })
   let early = source.lease_topic("chat", mbt_compat::ordered_map_new())
@@ -490,8 +491,8 @@ test "a reentrant old view disposal aborts a handover without an orphan reader" 
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let source = lease_test_source(client)
-  let old : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let next : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let old : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let next : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let old_tree = view::Tree::new(fn(v) { old.v = Some(v) })
   let next_tree = view::Tree::new(fn(v) { next.v = Some(v) })
   let early = source.lease_topic("chat", mbt_compat::ordered_map_new())
@@ -518,8 +519,8 @@ test "a reentrant destination disposal keeps the original reader until it ends" 
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let source = lease_test_source(client)
-  let old : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let next : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let old : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let next : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let old_tree = view::Tree::new(fn(v) { old.v = Some(v) })
   let next_tree = view::Tree::new(fn(v) { next.v = Some(v) })
   let early = source.lease_topic("chat", mbt_compat::ordered_map_new())
@@ -547,13 +548,13 @@ test "a nested handover wins and the outer attempt leaves no orphan" {
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let source = lease_test_source(client)
-  let old : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let outer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let inner : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let old : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let outer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let inner : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let old_tree = view::Tree::new(fn(v) { old.v = Some(v) })
   let outer_tree = view::Tree::new(fn(v) { outer.v = Some(v) })
   let inner_tree = view::Tree::new(fn(v) { inner.v = Some(v) })
-  let early : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
+  let early : signals::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let nested_ok = mbt_compat::ref_new(false)
   let fired = mbt_compat::ref_new(false)
   let inner_source : sfbase::Source = sfbase::Source::{ ..source }
@@ -587,7 +588,7 @@ test "a reader released synchronously while being read returns no live value" {
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = lease_test_source(client)
-  let early : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
+  let early : signals::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let triggered = mbt_compat::ref_new(false)
   let source : sfbase::Source = { let __mbt_su_b_211 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let value = (base.topic_read)(name, params)
@@ -614,7 +615,7 @@ test "a temporary reader released in a callback retires exactly once" {
   let events : Array[String] = []
   let client = core::Client::new(fn(s) { events.push("\{phase.v}:wire \{s}") })
   let base = lease_test_source(client)
-  let early : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
+  let early : signals::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let triggered = mbt_compat::ref_new(false)
   let source : sfbase::Source = { let __mbt_su_b_216 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     events.push("\{phase.v}:read before")
@@ -659,7 +660,7 @@ test "a reader released in its explicit read returns no value and leaves no subs
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = lease_test_source(client)
-  let early : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
+  let early : signals::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let triggered = mbt_compat::ref_new(false)
   let source : sfbase::Source = { let __mbt_su_b_227 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let value = (base.topic_read)(name, params)
@@ -689,11 +690,11 @@ fn lease_end_during_handover(dispose_view : Bool) -> Unit {
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = lease_test_source(client)
-  let old : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let next : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let old : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let next : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let old_tree = view::Tree::new(fn(v) { old.v = Some(v) })
   let next_tree = view::Tree::new(fn(v) { next.v = Some(v) })
-  let early : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
+  let early : signals::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let released = mbt_compat::ref_new(0)
   let source : sfbase::Source = { let __mbt_su_b_234 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_234.topic_read, topic_key: __mbt_su_b_234.topic_key, topic_keyed: __mbt_su_b_234.topic_keyed, topic_scope: __mbt_su_b_234.topic_scope, topic_alive: __mbt_su_b_234.topic_alive, topic_lease_own: __mbt_su_b_234.topic_lease_own, waits: __mbt_su_b_234.waits, generation: __mbt_su_b_234.generation, call: __mbt_su_b_234.call, call_bytes: __mbt_su_b_234.call_bytes, read_bytes: __mbt_su_b_234.read_bytes, read_going: __mbt_su_b_234.read_going, stream: __mbt_su_b_234.stream, cancel: __mbt_su_b_234.cancel, sign_in: __mbt_su_b_234.sign_in, signing_in: __mbt_su_b_234.signing_in, sign_in_step: __mbt_su_b_234.sign_in_step, picture: __mbt_su_b_234.picture, picture_waits: __mbt_su_b_234.picture_waits, fatal: __mbt_su_b_234.fatal, file: __mbt_su_b_234.file, poster: __mbt_su_b_234.poster, draft_picture: __mbt_su_b_234.draft_picture, images: __mbt_su_b_234.images, now: __mbt_su_b_234.now, leave: __mbt_su_b_234.leave, release: fn(name, params) {
     (base.release)(name, params)

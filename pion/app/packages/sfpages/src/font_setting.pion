@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -72,14 +73,14 @@ struct FontPreset {
 // moved to 00_init_order.pion: font_presets
 
 ///|
-fn preset_patch(p : FontPreset) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn preset_patch(p : FontPreset) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let as_json = fn(v : Option[String]) -> mbt_compat::MbtJson {
     match v {
       Some(s) => mbt_compat::mbt_to_json(s)
       Option::None => mbt_compat::MbtJson::Null
     }
   }
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   m.set("ui", as_json(p.ui))
   m.set("uiCjk", as_json(p.ui_cjk))
   m.set("text", as_json(p.text))
@@ -584,7 +585,7 @@ fn FontPageCtx::any_customized(self : FontPageCtx) -> Bool {
 fn sanitize_typography_snapshot(typo : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   match typo {
     Some(mbt_compat::MbtJson::Object(m)) => {
-      let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       let scale_own = font_typo_bool(typo, "textCjkScaleOwn", true)
       let weight_own = font_typo_bool(typo, "textCjkWeightOwn", true)
       let allowed = [
@@ -625,7 +626,7 @@ fn FontPageCtx::undo_reset(self : FontPageCtx) -> Unit {
   match self.fonts_undo_snap.untracked() {
     Some((old_fonts, old_typo)) => {
       self.fonts_undo_snap.set(Option::None)
-      let patch : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let patch : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       patch.set("fonts", match old_fonts {
         Some(f) => f
         None => mbt_compat::MbtJson::Null

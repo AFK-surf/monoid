@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -140,8 +141,8 @@ fn mcp_map_to_lines(m : Option[mbt_compat::MbtJson], sep : String) -> String {
 }
 
 ///|
-fn mcp_parse_kv_lines(raw : String, sep : Char) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
-  let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+fn mcp_parse_kv_lines(raw : String, sep : Char) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+  let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for part in raw.split("\n") {
     let line = mbt_compat::str_trim(part, chars=" \t\r")
     if line == "" || line.starts_with("#") {
@@ -178,7 +179,7 @@ fn mcp_parse_args_lines(raw : String) -> Array[mbt_compat::MbtJson] {
 /// Rebuilds a server entry JSON from its overview representation with `enabled` and `shared` set,
 /// keeping masked `env`/`headers` intact so the station preserves stored secrets.
 fn mcp_entry_with_flags(srv : Option[mbt_compat::MbtJson], enabled : Bool, shared : Bool) -> mbt_compat::MbtJson {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   let transport = settings::text(srv, "transport")
   if transport == "http" || transport == "sse" {
     m.set("type", settings::str(transport))
@@ -259,7 +260,7 @@ fn mcp_station_card_node(slot : view::View, core : settings::Core, address : Str
               if name == "" {
                 return
               }
-              let servers : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+              let servers : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
               servers.set(name, mcp_entry_with_flags(cur, next, settings::flag(cur, "shared")))
               settings::act(core, sf::t("web-pages.stations.mcpToggleWhat"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", mbt_compat::MbtJson::Object(servers))]))
             }
@@ -269,7 +270,7 @@ fn mcp_station_card_node(slot : view::View, core : settings::Core, address : Str
               if name == "" {
                 return
               }
-              let servers : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+              let servers : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
               servers.set(name, mcp_entry_with_flags(cur, settings::flag(cur, "enabled"), next))
               settings::act(core, sf::t("web-pages.stations.mcpShareWhat"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", mbt_compat::MbtJson::Object(servers))]))
             }
@@ -282,7 +283,7 @@ fn mcp_station_card_node(slot : view::View, core : settings::Core, address : Str
                 return
               }
               sf::confirm(sf::t("web-pages.stations.mcpDeleteTitle"), sf::t("web-pages.stations.mcpDeleteBody"), sf::t("web-pages.stations.mcpDelete"), fn() {
-                let servers : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+                let servers : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
                 servers.set(name, mbt_compat::MbtJson::Null)
                 settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", mbt_compat::MbtJson::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"))
               }, danger=true, facts=[(sf::t("common.confirmFact.mcp"), name)])
@@ -457,7 +458,7 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
           return
         }
         sf::confirm(sf::t("web-pages.stations.mcpDeleteTitle"), sf::t("web-pages.stations.mcpDeleteBody"), sf::t("web-pages.stations.mcpDelete"), fn() {
-          let servers : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let servers : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           servers.set(edit_name, mbt_compat::MbtJson::Null)
           settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", mbt_compat::MbtJson::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"))
           shut()
@@ -484,7 +485,7 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
         return
       }
       let t = transport.untracked()
-      let entry : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let entry : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       if t == "http" || t == "sse" {
         let url = mbt_compat::str_trim(f_url.text(), chars=" \t\r\n")
         if url == "" {
@@ -519,7 +520,7 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
       if shared.untracked() {
         entry.set("shared", mbt_compat::MbtJson::True)
       }
-      let servers : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let servers : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       servers.set(name, mbt_compat::MbtJson::Object(entry))
       settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", mbt_compat::MbtJson::Object(servers))]), done=sf::t("web-pages.stations.mcpSaved"))
       shut()

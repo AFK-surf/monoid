@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "signals"
@@ -448,7 +449,7 @@ test "a table's copy key in a list's block taken for another key's table: copied
 fn tn_cells_tree() -> mbt_compat::MbtJson {
   let s = fn(w : String) { mbt_compat::MbtJson::String(w) }
   let el = fn(name : String, kids : Array[mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s(name), mbt_compat::MbtJson::Array(kids)]) }
-  let code = fn(attrs : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s("code"), mbt_compat::MbtJson::Object(attrs)]) }
+  let code = fn(attrs : collections::OrderedMap[String, mbt_compat::MbtJson]) { mbt_compat::MbtJson::Array([s("code"), mbt_compat::MbtJson::Object(attrs)]) }
   let chip = code(({ let __mbt_pairs_481_19 : Array[(String, mbt_compat::MbtJson)] = [("content", s("libs/ui/src/controls/table_node.mbt:152")), ("path", s("libs/ui/src/controls/table_node.mbt")), ("line", mbt_compat::MbtJson::Number(152.0, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_481_19) }))
   let chat = mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array([s(tn_cells_href)]), mbt_compat::MbtJson::Object(({ let __mbt_pairs_482_81 : Array[(String, mbt_compat::MbtJson)] = [("href", s(tn_cells_href)), ("bare", mbt_compat::MbtJson::True), ("to", mbt_compat::MbtJson::Object(({ let __mbt_pairs_482_157 : Array[(String, mbt_compat::MbtJson)] = [("chat", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_482_157) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_482_81) }))])
   let formula = code(({ let __mbt_pairs_483_22 : Array[(String, mbt_compat::MbtJson)] = [("content", s("|x| \\le 1")), ("math", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_483_22) }))

@@ -221,6 +221,11 @@ pub fn reader_of(v : base_codec::Json) -> base_codec::Json {
     if s == "follow" || s == "white" || s == "green" || s == "grey" || s == "night" { s } else { "follow" }
     _ => "follow"
   }
+  let width = match m.get("width") {
+    Some(base_codec::Json::Str("wide")) => "wide"
+    Some(base_codec::Json::Str("full")) => "full"
+    _ => "standard"
+  }
   base_codec::json_obj([
     ("size", base_codec::json_int(size)),
     ("line", base_codec::json_num(line)),
@@ -228,6 +233,7 @@ pub fn reader_of(v : base_codec::Json) -> base_codec::Json {
     ("face", base_codec::json_str(face)),
     ("indent", base_codec::json_bool(indent)),
     ("paper", base_codec::json_str(paper)),
+    ("width", base_codec::json_str(width)),
   ])
 }
 

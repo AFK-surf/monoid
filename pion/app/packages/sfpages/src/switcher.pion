@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -111,7 +112,7 @@ struct Finder {
   picks : signals::Signal[Array[Int]]
   keyed : signals::Signal[Int]
   to_top : signals::Signal[Int]
-  mut held : Option[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]]
+  mut held : Option[collections::OrderedMap[String, mbt_compat::MbtJson]]
 }
 
 ///|
@@ -233,8 +234,8 @@ pub fn finder_enter(close : () -> Unit) -> Unit {
 
 ///|
 /// What the `search` topic is asked for `query` over workspace `scope`, of the kind looked at alone where there is one.
-fn search_params(scope_ : String, query : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("query", mbt_compat::MbtJson::String(query))])
+fn search_params(scope_ : String, query : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("query", mbt_compat::MbtJson::String(query))])
   let kind = finder.kind.untracked()
   if kind != "" {
     params.set("kind", mbt_compat::MbtJson::String(kind))
@@ -245,7 +246,7 @@ fn search_params(scope_ : String, query : String) -> mbt_compat::OrderedMap[Stri
 ///|
 /// The `search` topic asked with `params` held from now: the one held before let go of where it was asked otherwise,
 /// this one as the search closes (finder_cleared).
-fn search_hold(src : sfbase::Source, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   match finder.held {
     Some(before) if before != params => (src.leave)("search", before, sfbase::TopicLeave::Legacy)
     Some(_) => return
@@ -533,7 +534,7 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
   }
   // (the key a press made active, chosen at once after it: opened whether or not the screen shows what is chosen;
   // whether the keys' last move changed the line chosen, brought into view then)
-  let pressed : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let pressed : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   let changed = mbt_compat::ref_new(false)
   sf::search_combo_node(v, label, picked, active, fn(k) {
     changed.v = false
@@ -654,7 +655,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   let lines = signals::computed_by(fn(_) { lines_of(finder.kept.get(), query.get() != "", idle_chats, commands.get()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/switcher.mbt:678:15-682:4@stillfail")
   let place : view::ListPlace[String] = view::ListPlace::new()
   // (the words the lines were last made for: other words, the list from its top)
-  let made_for : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let made_for : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   v.reacts(fn() { lines.get() }, fn(ls) {
     let picks : Array[Int] = []
     for i, l in ls {
@@ -693,7 +694,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   })
   let keys = signals::computed(fn(_) { mbt_compat::arr_map(lines.get(), finder_key) }, loc="src/sfpages/switcher.mbt:722:14-722:70@stillfail")
   let of_key = signals::computed_by(fn(_) {
-    let m : mbt_compat::OrderedMap[String, (FindLine, Int)] = mbt_compat::ordered_map_new()
+    let m : collections::OrderedMap[String, (FindLine, Int)] = mbt_compat::ordered_map_new()
     let mut k = 0
     for l in lines.get() {
       let pick = if pickable(l) { k } else { -1 }
@@ -863,7 +864,7 @@ fn finder_line_shape(held : Option[(FindLine, Int)]) -> Int {
 /// all but what is only found by typing).
 fn commands_params(query : String, offered : Array[Offered]) -> mbt_compat::MbtJson {
   mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("query", mbt_compat::MbtJson::String(query)), ("offered", mbt_compat::MbtJson::Array(mbt_compat::arr_map(offered, fn(o) {
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(o.id))])
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(o.id))])
     if o.label != "" {
       m.set("label", mbt_compat::MbtJson::String(o.label))
     }

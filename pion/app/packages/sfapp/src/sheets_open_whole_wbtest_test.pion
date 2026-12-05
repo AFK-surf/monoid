@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -18,7 +19,7 @@ import "ui"
 /// What opens by `act` (after `before`, over fixture `mode`, on 小屏 or 大屏) where what `late` names comes
 /// `open_late_ms` late, `gates` as open_whole_tester's: how long from the press its first words are seen in the window,
 /// and the most bones any frame draws on the way, till `ms` after.
-fn first_seen_after(wide : Bool, gates : Bool, mode : String, late : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool, before : () -> Unit, act : (ui::Tester, sfbase::Source) -> Unit, ms~ : Double) -> (Option[Double], Int) {
+fn first_seen_after(wide : Bool, gates : Bool, mode : String, late : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool, before : () -> Unit, act : (ui::Tester, sfbase::Source) -> Unit, ms~ : Double) -> (Option[Double], Int) {
   new_run()
   before()
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = sffixture::round_trip_again(sffixture::fixture(mode), 0.0, late=fn(name, params) { if late(name, params) { open_late_ms } else { 0.0 } }); sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: __mbt_su_b_1.call, call_bytes: __mbt_su_b_1.call_bytes, read_bytes: __mbt_su_b_1.read_bytes, read_going: __mbt_su_b_1.read_going, stream: __mbt_su_b_1.stream, cancel: __mbt_su_b_1.cancel, sign_in: __mbt_su_b_1.sign_in, signing_in: __mbt_su_b_1.signing_in, sign_in_step: __mbt_su_b_1.sign_in_step, picture: __mbt_su_b_1.picture, picture_waits: __mbt_su_b_1.picture_waits, fatal: __mbt_su_b_1.fatal, file: __mbt_su_b_1.file, poster: __mbt_su_b_1.poster, draft_picture: __mbt_su_b_1.draft_picture, images: __mbt_su_b_1.images, now: __mbt_su_b_1.now, leave: __mbt_su_b_1.leave, release: __mbt_su_b_1.release, refresh: __mbt_su_b_1.refresh, read_only: __mbt_su_b_1.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_1.asks_devices, asks_outline: __mbt_su_b_1.asks_outline, switches_ahead: __mbt_su_b_1.switches_ahead, asks_station_updates: __mbt_su_b_1.asks_station_updates, asks_station_move: __mbt_su_b_1.asks_station_move, asks_station_workspaces: __mbt_su_b_1.asks_station_workspaces, asks_terminals: __mbt_su_b_1.asks_terminals, asks_agent_rates: __mbt_su_b_1.asks_agent_rates, swr_views: __mbt_su_b_1.swr_views, gates_opens: fn() { gates } } }
@@ -77,7 +78,7 @@ test "the chat's sheets made as nodes over a core 40 ms late, on 小屏 and 大�
 test "大屏 往来 over a core that never answers its letters: its bones shown open_hold_ms on, every frame keeping the corner rule (the Tester's own, as each is drawn)" {
   let on_chat = fn() { sfbase::app.nav.replace_above(0, [.Home, .Chat(layer_chat)]) }
   for gates in [false, true] {
-    let src_late = fn(n : String, _ : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { n == "chatLetters" }
+    let src_late = fn(n : String, _ : collections::OrderedMap[String, mbt_compat::MbtJson]) { n == "chatLetters" }
     let (first, bones) = first_seen_after(true, gates, "settings", src_late, on_chat, fn(t, src) {
       mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { open_letters(src, layer_chat, 0.0) })
     }, ms=sf::open_hold_ms + ui::move_most_ms * 2.0)
@@ -88,7 +89,7 @@ test "大屏 往来 over a core that never answers its letters: its bones shown 
 
 ///|
 test "小屏 任务 over a core that answers its jobs 40 ms late, MBUI_OPEN_WHOLE off: the sheet rising on their bones goes on from as tall as it is seen to as tall as its jobs make it, at their answer, never a step" {
-  let jobs_whole = fn(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { name == "chatJobs" && !mbt_compat::ordered_map_contains_mapkey(params, "summary") }
+  let jobs_whole = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) { name == "chatJobs" && !mbt_compat::ordered_map_contains_mapkey(params, "summary") }
   let on_chat = fn() { sfbase::app.nav.replace_above(0, [.Home, .Chat(layer_chat)]) }
   // (each frame on the way judged as it is drawn: sizes_steady's, at every rate)
   let (first, bones) = first_seen_after(false, false, "settings", jobs_whole, on_chat, fn(t, src) {

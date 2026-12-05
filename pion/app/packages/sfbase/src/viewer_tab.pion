@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "player"
@@ -184,7 +185,7 @@ struct TabViewer {
   mut drawn : Int
   mut closing : Bool
   mut goes_on : Bool
-  near : mbt_compat::OrderedMap[String, Viewer]
+  near : collections::OrderedMap[String, Viewer]
 }
 
 ///|
@@ -757,7 +758,7 @@ pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String
         vw.marks_finish_came()
       }
     })
-    let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = sf::TipLayer::new(fn() { tips_at.v })
     if tools && !is_mbui_viz(vw.file.name) {
       q.box(fn(row) { tab_tools_node(row, src, vw, full, tips) }, loc="src/sfbase/viewer_tab.mbt:777:5-777:64@stillfail") |> ignore
@@ -876,11 +877,11 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   if !gives {
     r.row(.Is(true), loc="src/sfbase/viewer_tab.mbt:898:5-898:20@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tab.mbt:898:5-898:47@stillfail").gap(.Is(sf::keys_apart()), loc="src/sfbase/viewer_tab.mbt:898:5-898:73@stillfail").shrink(.Is(0.0), loc="src/sfbase/viewer_tab.mbt:898:5-898:89@stillfail") |> ignore
   }
-  let slots : Array[(mbt_compat::Ref[Option[view::View]], () -> Bool, () -> Option[sf::MenuItem])] = []
+  let slots : Array[(signals::Ref[Option[view::View]], () -> Bool, () -> Option[sf::MenuItem])] = []
   // each of its keys there while `!vw.marks_here() && there()` says so, the `k`-th to leave where it gives
   // (tab_keys_drop_*), what it is in its ⋯ once it left
   let slot = fn(k : Int, there : () -> Bool, menu : () -> Option[sf::MenuItem], make : (view::View) -> Unit) {
-    let held : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let held : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let shown = fn() { !vw.marks_here() && there() }
     r.show(shown, fn(x) {
       held.v = Some(x)
@@ -964,7 +965,7 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   if gives {
     r.box(fn(x) {
       x.drops(.Is(-1), loc="src/sfbase/viewer_tab.mbt:1064:7-1064:22@stillfail") |> ignore
-      let at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       at.v = Some(sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "more", label: sf::t("web-main.menu.more"), on: false, disabled: false } }, ink, corner, fn() {
         let gone : Array[Option[sf::MenuItem]] = []
         for s in slots {
@@ -1132,11 +1133,11 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
   }
   // two fingers' last middle and how far apart they were (0: one finger), one finger's last place, whether two were on
   // it since the first went down (a mark being drawn called off then)
-  let fingers : mbt_compat::OrderedMap[Int, (Double, Double)] = mbt_compat::ordered_map_new()
-  let pinch : mbt_compat::Ref[(Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0))
-  let pinched : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let last : mbt_compat::Ref[(Double, Double)] = mbt_compat::ref_new((0.0, 0.0))
-  let moved : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let fingers : collections::OrderedMap[Int, (Double, Double)] = mbt_compat::ordered_map_new()
+  let pinch : signals::Ref[(Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0))
+  let pinched : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let last : signals::Ref[(Double, Double)] = mbt_compat::ref_new((0.0, 0.0))
+  let moved : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   let apart = fn() {
     let at = mbt_compat::ordered_map_values_iter(fingers).to_array()
     if at.length() < 2 {
@@ -1337,7 +1338,7 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
     stage.show(fn() { marked() && vw.marks_shown() && marking.writing is Some(_) }, fn(h) { marks_writing_node(h, vw) }, loc="src/sfbase/viewer_tab.mbt:1479:5-1479:121@stillfail")
     // the ways to the pictures beside it (its chat's, its folder's), there while the pointer is over it (a finger's
     // always), none while it is marked; pressed, a step of the tab at that moment
-    let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = sf::TipLayer::new(fn() { tips_at.v })
     stage.box(fn(h) {
       h.over(.Is(true), loc="src/sfbase/viewer_tab.mbt:1485:7-1485:23@stillfail") |> ignore
@@ -1392,7 +1393,7 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
 /// asked for): marking's foot over the whole window (marks_foot_node), laid under the picture, 8 under them.
 fn tab_marks_foot_node(f : view::View) -> Unit {
   f.shrink(.Is(0.0), loc="src/sfbase/viewer_tab.mbt:1545:3-1545:20@stillfail").padding(.Is((12.0, 8.0, 12.0, 0.0)), loc="src/sfbase/viewer_tab.mbt:1545:3-1545:56@stillfail") |> ignore
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   f.show(at_once=true, fn() {
     marks_said()

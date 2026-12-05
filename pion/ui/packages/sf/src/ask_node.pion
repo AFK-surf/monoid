@@ -48,7 +48,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
   dialog_layer_node(parent, open, cancel, outside=true, shown=shown, gone=gone, dims=dims, covered=covered, fn(across, layer, look, veil) {
     let theme = fn() { ui::tree_theme() }
     // (its field: given the keyboard's focus as it opens, back to what had it as it goes)
-    let field : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let field : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     across.box(fn(d) {
       d
       .width(.By(fn() { Some(dmin(dialog_w, over_room(layer).0 - dialog_margin)) }), loc="src/controls/ask_node.mbt:49:7-50:84@ui")

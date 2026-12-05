@@ -33,7 +33,7 @@ import "view"
 /// it goes along `list`; its buttons' tips in `tips`. The bar's node.
 pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : () -> Option[Double], list : FindList, tips : sf::TipLayer) -> view::View {
   let key = chat_key(r)
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   // (what it shows of the find: as it is while it is open in this chat, held as it was once it closes, so the bar going
   // fades out as it was; sfpages' find_close empties the find at once)
   let open_here = fn() { finding.chat.get() == key }

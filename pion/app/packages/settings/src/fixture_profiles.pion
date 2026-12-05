@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
+import "collections"
 import "mbt_compat"
 
 // The workspace's accounts as the core gives them (client/core-ts views.ts), out of a `profiles` value whose items are
@@ -77,7 +78,7 @@ pub fn profiles_rows(v : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJ
 /// One account out of the `profiles` value `all` (whole items, every one's), as `profile` answers what it is asked
 /// (`params`: its `key`, else `station` and `id`, a profile of it there): no value while the accounts are not known;
 /// null where it is not there.
-pub fn profile_said(all : Option[mbt_compat::MbtJson], params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn profile_said(all : Option[mbt_compat::MbtJson], params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   match all {
     Some(mbt_compat::MbtJson::Object(_)) => {
 

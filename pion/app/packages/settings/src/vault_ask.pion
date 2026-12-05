@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "signals"
@@ -762,7 +763,7 @@ fn vault_browse_picker_show(request : String, v : mbt_compat::MbtJson) -> Unit {
   let existing = signals::untracked(fn() { vault_browse_picked.get(request) })
   match existing {
     Some(prev) => {
-      let kept : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let kept : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
       for p in prev.items {
         kept.set(p.workspace + "/" + p.vault + "/" + p.item, true)
       }

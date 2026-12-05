@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -93,7 +94,7 @@ fn pf_src(read : () -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]
       Some(h) => h.push((name, params, done))
       Option::None => (made.read_bytes)(name, params, done)
     }
-  }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "filePeek" {
       let (value, error) = read()
       sfbase::Topic::{ value: value, error: error, version: if value is Option::None && error is Option::None { 0 } else { 1 } }
@@ -110,7 +111,7 @@ fn pf_src(read : () -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]
 
 ///|
 /// The params the card is read by.
-fn pf_params(path : String, line : Option[Int]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn pf_params(path : String, line : Option[Int]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   file_peek_params(pf_station, pf_session, path, line)
 }
 

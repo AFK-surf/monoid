@@ -336,10 +336,10 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           // (a read; `memory.put`, where a 409 refusal must reach the page; `move.start`/`move.back`/`move.stop`,
           // which go to the station at once and surface 409 refusals; and `signin.fill`, which carries
           // credentials that must never enter the outbox and whose station refusal must reach the sign-in card)
-          if req.method == "GET" || call_name == "memory.put" || call_name == "signin.fill" || call_name == "move.start" || call_name == "move.back" || call_name == "move.stop" {
+          if req.method == "GET" || req.effect is OpEffect::Drive(_, _) || call_name == "memory.put" || call_name == "signin.fill" || call_name == "move.start" || call_name == "move.back" || call_name == "move.stop" {
             return Some(self.call_station_read(id, call_name, req, st_target))
           }
-          if is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body) {
+          if call_name == "copies.restore" || is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body) {
             self.choose_perform_k(call_name, with_lang, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
               match r {
                 Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))

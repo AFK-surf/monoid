@@ -116,7 +116,7 @@ fn stories_display(tips : sf::TipLayer) -> Array[Story] {
       }
       card.box(fn(col) {
         let shown : signals::Signal[Array[(String, String, Int)]] = signals::signal([])
-        let links : mbt_compat::Ref[Option[ui::RunsLinks]] = mbt_compat::ref_new(Option::None)
+        let links : signals::Ref[Option[ui::RunsLinks]] = mbt_compat::ref_new(Option::None)
         let words = col.box(fn(w) {
           w.words_runs(.By(runs), loc="src/sfstorybook/stories_display.mbt:153:17-153:39@stillfail").ink(.By(fn() { sf::theme().p.text }), loc="src/sfstorybook/stories_display.mbt:153:17-153:76@stillfail") |> ignore
           links.v = Some(ui::runs_links(w, runs, fn(_) { }, shown=fn(now) { shown.set(now) }))

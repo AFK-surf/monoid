@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "signals"
@@ -118,7 +119,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   }
   // (what is typed in for each request, kept by it: the one kept from before, else one of its own here till something
   // is typed in it, then kept)
-  let fields : mbt_compat::OrderedMap[String, ui::Field] = mbt_compat::ordered_map_new()
+  let fields : collections::OrderedMap[String, ui::Field] = mbt_compat::ordered_map_new()
   let field_of = fn(part : String) {
     let key = request() + part
     match mbt_compat::ordered_map_get_mapkey(fields, key) {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -35,7 +36,7 @@ pub fn preview_shown(src : sfbase::Source, place : String) -> Bool {
 ///|
 /// The preview shown or not (`prefs.set {driveViews: {preview | tabPreview}}`).
 pub fn set_preview_shown(src : sfbase::Source, place : String, on : Bool) -> Unit {
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   o.set(if place == "page" { "preview" } else { "tabPreview" }, if on { mbt_compat::MbtJson::String("shown") } else { mbt_compat::MbtJson::Null })
   (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(o))])), sfbase::answer_unread)
 }
@@ -496,7 +497,7 @@ fn __mbt_local_fpane_read_next_1(__mbt_cap_1_e : sfbase::DvEntry, __mbt_cap_1_ke
   } else {
     sfbase::drive_part
   }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_1_station)), ("root", mbt_compat::MbtJson::String(__mbt_cap_1_root)), ("path", mbt_compat::MbtJson::String(__mbt_cap_1_path)), ("offset", mbt_compat::MbtJson::Number(got.to_double(), Option::None)), ("length", mbt_compat::MbtJson::Number(want.to_double(), Option::None))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_1_station)), ("root", mbt_compat::MbtJson::String(__mbt_cap_1_root)), ("path", mbt_compat::MbtJson::String(__mbt_cap_1_path)), ("offset", mbt_compat::MbtJson::Number(got.to_double(), Option::None)), ("length", mbt_compat::MbtJson::Number(want.to_double(), Option::None))])
   sfbase::drive_keep(p, "file", __mbt_cap_1_e.mtime, __mbt_cap_1_e.size)
   (__mbt_cap_1_src.read_bytes)("drive.read", mbt_compat::MbtJson::Object(p), fn(r) {
     // (another file chosen since: what comes is let go)

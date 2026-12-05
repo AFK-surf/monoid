@@ -9,9 +9,13 @@ fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], Strin
     Ok(db) => db
     Err(e) => return Err(e.message)
   }
+  let mut fresh_schema = false
   let check = match station_store::user_version(db) {
     Ok(v) if v >= station_store::SCHEMA_VERSION => Ok(v)
-    Ok(_) => station_store::init_schema(db,now_ms=now_ms)
+    Ok(_) => {
+      fresh_schema = true
+      station_store::init_schema(db,now_ms=now_ms)
+    }
     Err(e) => Err(e)
   }
   if check.is_ok() {
@@ -19,6 +23,11 @@ fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], Strin
     let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
     let _ = db.exec("CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session,status)")
     let _ = host_sessions::install_site_signin_save_index(db)
+    if fresh_schema {
+      // Fresh empty DB: initialize session_count_meta (complete=1 when sessions is empty) before any background writers start.
+      // Existing DBs (>= SCHEMA_VERSION) skip this so hot handovers never contend for a write lock here.
+      let _ = station_store::install_session_counts(db)
+    }
   }
   let indexed = match check { Ok(_) => host_sessions::read_indexes(db); Err(e) => Err(e.message) }
   db.close()

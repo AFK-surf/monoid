@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "signals"
@@ -35,7 +36,7 @@ pub fn devices_listed(core : Core, here : Here) -> Array[mbt_compat::MbtJson] {
 
 ///|
 /// What the core is asked for the workspace's devices (devices_listed's, where the core asks them at all): its `devices`.
-pub fn devices_ask(here : Here) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+pub fn devices_ask(here : Here) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("devices", ({ let __mbt_pairs_23_15 : Array[(String, mbt_compat::MbtJson)] = [("workspace", str(here.workspace))]; mbt_compat::ordered_map_from_array(__mbt_pairs_23_15) }))
 }
 
@@ -299,7 +300,7 @@ fn add_airplay_scan(core : Core, here : Here, station : String, from : sf::Ancho
   let env_error : signals::Signal[String] = signals::signal("")
   let scan_error : signals::Signal[String] = signals::signal("")
   let candidates : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
-  let alive : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let alive : signals::Ref[Bool] = mbt_compat::ref_new(true)
 
   let do_scan = fn() {
     signals::start_batch()
@@ -480,8 +481,8 @@ fn open_airplay_pin_panel(core : Core, here : Here, station : String, pair_id : 
   let proto_sig : signals::Signal[String] = signals::signal(initial_protocol)
   let busy : signals::Signal[Bool] = signals::signal(false)
   let err : signals::Signal[String] = signals::signal("")
-  let finished : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let alive : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let finished : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let alive : signals::Ref[Bool] = mbt_compat::ref_new(true)
   let pin_field = ui::Field::new()
 
   let finish_step = fn(pin : String, skip : Bool, close : () -> Unit) {
@@ -594,8 +595,8 @@ fn ask_paired_device_name(core : Core, here : Here, station : String, kind : Str
   name_field.set(default_name)
   let busy : signals::Signal[Bool] = signals::signal(false)
   let err : signals::Signal[String] = signals::signal("")
-  let added : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let alive : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let added : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let alive : signals::Ref[Bool] = mbt_compat::ref_new(true)
 
   let submit = fn(close : () -> Unit) {
     if busy.untracked() {
@@ -801,7 +802,7 @@ fn add_android_tv_scan(core : Core, here : Here, station : String, from : sf::An
   let scanning : signals::Signal[Bool] = signals::signal(true)
   let scan_error : signals::Signal[String] = signals::signal("")
   let candidates : signals::Signal[Array[mbt_compat::MbtJson]] = signals::signal([])
-  let alive : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let alive : signals::Ref[Bool] = mbt_compat::ref_new(true)
 
   let do_scan = fn() {
     signals::start_batch()
@@ -906,7 +907,7 @@ fn add_android_tv_manual(core : Core, here : Here, station : String, from : sf::
   let host_field = ui::Field::new()
   let probing : signals::Signal[Bool] = signals::signal(false)
   let err : signals::Signal[String] = signals::signal("")
-  let alive : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let alive : signals::Ref[Bool] = mbt_compat::ref_new(true)
 
   let do_probe = fn(close : () -> Unit) {
     if probing.untracked() {
@@ -1053,8 +1054,8 @@ fn open_android_tv_pair_panel(core : Core, here : Here, station : String, pair_i
   let adb_mode_sig : signals::Signal[String] = signals::signal(initial_adb_mode)
   let busy : signals::Signal[Bool] = signals::signal(false)
   let err : signals::Signal[String] = signals::signal("")
-  let finished : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let alive : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let finished : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let alive : signals::Ref[Bool] = mbt_compat::ref_new(true)
   let pin_field = ui::Field::new()
   let pair_port_field = ui::Field::new()
   let adb_port_field = ui::Field::new()

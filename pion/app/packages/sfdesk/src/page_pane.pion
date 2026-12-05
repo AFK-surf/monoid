@@ -536,7 +536,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     Some((sfbase::chat_page_kind(), fn(v, _page, _under, stint, k) {
       // (beside it its side panel, the tree's, reading by the page's source, let go with it: side_panel_node)
       v.row(.Is(true), loc="src/sfdesk/page_pane.mbt:553:13-553:28@stillfail").grow(.Is(1.0), loc="src/sfdesk/page_pane.mbt:553:13-553:42@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.mbt:553:13-553:68@stillfail") |> ignore
-      let page_src : mbt_compat::Ref[sfbase::Source] = mbt_compat::ref_new(src)
+      let page_src : signals::Ref[sfbase::Source] = mbt_compat::ref_new(src)
       match signals::untracked(fn() {
         match sfbase::app.nav.page_of(k) {
           Some((.Chat(r), _)) => Some(settings::workspace_of(r.station))

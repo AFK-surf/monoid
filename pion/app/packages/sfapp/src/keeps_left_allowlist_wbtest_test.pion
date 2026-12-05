@@ -26,7 +26,7 @@ import "ui"
 
 ///|
 fn b3c_open_wide(w : Double, h : Double, platform : Int) -> (ui::Tester, sfbase::Source, String, Array[sfbase::ChatRef]) {
-  let src_ref : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src_ref : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src_ref.v {
       Some(s) => s

@@ -83,6 +83,7 @@ fn ClientCore::chat_part_k(
           },
           heard=heard,
           sink=sink,
+          held=held,
         )
       }
     }
@@ -178,6 +179,7 @@ fn ClientCore::drive_part_k(
         },
         heard=heard,
         sink=sink,
+        held=held,
       )
     }
   }
@@ -267,6 +269,7 @@ fn ClientCore::part_open(self : ClientCore, id : Int64, st : String, stream : Bo
   }
   let c = self.open_call_begin(id, st)
   c.stop = fn() -> Unit { held.stop() }
+  c.on_cancel = Some(fn() -> Unit { held.stop(keep_partial=true) })
   Some(c)
 }
 

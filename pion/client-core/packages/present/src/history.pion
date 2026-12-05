@@ -350,8 +350,9 @@ pub struct HistoryPage {
 }
 
 /// `itemsOf`: a page's items.
-pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryContext) -> HistoryPage {
+pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo] = None) -> HistoryPage {
   let lang = cx.lang
+  match memo { Some(m) => match m.take_page(held, from, cx) { Some(page) => return page; None => () }; None => () }
   let carried = if from > 0 { carried_over(held) } else { 0 }
   let timeline : Array[base_codec::Json] = []
   for i in carried..<held.length() {
@@ -364,7 +365,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
     stations: cx.stations,
     tasks: tasks_of(timeline),
     agents: agents_of(timeline, cx.threads),
-    agents_known: true,
+    agents_known: true, name_reads: None,
     chat_title: cx.chat_title,
   }
   let mut grouping = false
@@ -610,8 +611,12 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
       None => base_codec::Json::Null
     }
   }
-  let md_of = cx.md_of
-  let render = fn(it : ItemAt) -> base_codec::Json {
+  let render = fn(it : ItemAt, inputs : HistoryInputs) -> base_codec::Json {
+    let md_of = fn(text : String) -> (base_codec::Json, String) {
+      let value = (cx.md_of)(text)
+      match memo { Some(m) if !m.fixed_markdown => inputs.markdown.push((text, value.0, value.1)); _ => () }
+      value
+    }
     let first = it.first
     let last = it.last
     let mut kind = ""
@@ -755,7 +760,9 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
             from_of(name, None, false)
           }
           let agy = fn(path : String) -> Option[String] {
-            match cx.agy_text { Some(f) => f(path); None => None }
+            let result = hi_input_name(cx.agy_text, path)
+            inputs.names.push((false, path, result))
+            result
           }
           let said = mentions_of(views::clean_received_message_text(m.text, agy, lang=lang))
           let mfields : Array[(String, base_codec::Json)] = [
@@ -880,7 +887,12 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
       }
       HistItem::Group(rows) => {
         kind = "group"
-        match hist_group(timeline, steps, rows, base, known, md_of, lang) {
+        let tracked = ActKnown::{ ..known, name_reads: Some(inputs.local_names), chat_title: Some(fn(key : String) -> Option[String] {
+          let result = hi_input_name(cx.chat_title, key)
+          inputs.names.push((true, key, result))
+          result
+        }) }
+        match hist_group(timeline, steps, rows, base, tracked, md_of, lang) {
           base_codec::Json::Obj(fs) => {
             for f in fs {
               if f.0 != "kind" {
@@ -905,8 +917,26 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
   let gap = 300000.0
   let mut last_turn_at : Option[Double] = None
   let shown : Array[base_codec::Json] = []
+  let next : Map[Int, HistoryShown] = Map::new()
   for it in items {
-    let out = render(it)
+    let inputs = HistoryInputs::{ markdown: [], names: [], local_names: [] }
+    let out = match memo {
+      None => render(it, inputs)
+      Some(m) => {
+        let key = base + it.first
+        let deps = history_deps(it, base, timeline, steps, unsent_of)
+        let item = match m.items.get(key) {
+          Some(old) if hi_inputs_equal(deps, old.deps) && old.inputs.current(cx, Some(known)) => old
+          _ => {
+            m.made += 1
+            let out = render(it, inputs)
+            HistoryShown::{ deps, inputs, out, final: out, turn: None }
+          }
+        }
+        next.set(key, item)
+        item.out
+      }
+    }
     let is_turn = match it.item {
       HistItem::Received(ri) => !hw_flag(timeline[ri], "subagent")
       _ => false
@@ -939,9 +969,21 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
       let av = at.unwrap_or(0.0)
       turn.push(("time", base_codec::json_str(match cx.now { Some(n) => fmt_day_clock(av, n, cx.offset_min); None => fmt_clock(av, cx.offset_min) })))
     }
-    shown.push(cj_with(out, "turn", base_codec::json_obj(turn)))
+    let when = base_codec::json_obj(turn)
+    match next.get(base + it.first) {
+      Some(item) => {
+        match item.turn {
+          Some(was) if base_codec::json_eq(was, when) => ()
+          _ => { item.turn = Some(when); item.final = cj_with(out, "turn", when) }
+        }
+        shown.push(item.final)
+      }
+      None => shown.push(cj_with(out, "turn", when))
+    }
   }
-  HistoryPage::{ shown, base }
+  let page = HistoryPage::{ shown, base }
+  match memo { Some(m) => { m.items = next; m.page = Some(page) }; None => () }
+  page
 }
 
 // ── the history whole ──
@@ -1075,11 +1117,11 @@ fn hi_is_open_wait(item : base_codec::Json) -> Bool {
 }
 
 /// `presentHistoryUncached`: an agent's history as the clients show it, of its `live` topic's value.
-pub fn present_history(live : base_codec::Json, cx : HistoryContext) -> base_codec::Json {
+pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo] = None) -> base_codec::Json {
   let lang = cx.lang
   let held = hw_arr(live, "timeline")
   let from = match hw_num(live, "first") { Some(f) => f.to_int(); None => 0 }
-  let page = history_items(held, from, cx)
+  let page = history_items(held, from, cx, memo=memo)
   let base = page.base
   let mut shown = page.shown
   if cx.turn_open && shown.length() > 0 && hi_is_open_wait(shown[shown.length() - 1]) {
@@ -1162,7 +1204,7 @@ pub fn history_activity(live : base_codec::Json, stations : Array[(String, Strin
   let mut call : Option[(String, String, Bool)] = None
   let mut loading = false
   let mut replying = false
-  let known = ActKnown::{ stations, tasks: tasks_of(timeline), agents: agents_of(timeline, []), agents_known: true, chat_title: None }
+  let known = ActKnown::{ stations, tasks: tasks_of(timeline), agents: agents_of(timeline, []), agents_known: true, name_reads: None, chat_title: None }
   let (steps, _) = hist_pair(timeline)
   for st in steps {
     let e = timeline[st.call]
@@ -1254,6 +1296,7 @@ pub fn history_topic_value(
   agy_text : (String) -> Option[String],
   md_of : (String) -> (base_codec::Json, String),
   slack_names : Array[(String, String)] = [],
+  memo : Option[HistoryMemo] = None,
 ) -> base_codec::Json {
   let session = hw_at(detail, "session")
   let threads = hw_arr(detail, "threads")
@@ -1296,5 +1339,5 @@ pub fn history_topic_value(
     lang,
     brand,
   }
-  present_history(cj_with(live, "usage", usage_now(session, live)), cx)
+  present_history(cj_with(live, "usage", usage_now(session, live)), cx, memo=memo)
 }

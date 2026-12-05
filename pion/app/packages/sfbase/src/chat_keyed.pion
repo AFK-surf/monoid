@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -25,7 +26,7 @@ import "signals"
 /// only as its item changes (the same item, the same Message).
 pub struct ChatMessages {
   priv list : signals::KeyedList[String, mbt_compat::MbtJson]
-  priv read : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson, Message)]
+  priv read : collections::OrderedMap[String, (mbt_compat::MbtJson, Message)]
 }
 
 ///|
@@ -130,8 +131,8 @@ pub fn chat_messages(src : Source, r : ChatRef) -> Option[ChatMessages] {
 
 ///|
 /// What `ms` read of its messages that its list holds now (ChatMessages' `read`, those gone from it left out).
-fn chat_messages_read_of(ms : ChatMessages) -> mbt_compat::OrderedMap[String, (mbt_compat::MbtJson, Message)] {
-  let read : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson, Message)] = mbt_compat::ordered_map_new()
+fn chat_messages_read_of(ms : ChatMessages) -> collections::OrderedMap[String, (mbt_compat::MbtJson, Message)] {
+  let read : collections::OrderedMap[String, (mbt_compat::MbtJson, Message)] = mbt_compat::ordered_map_new()
   for k in ms.list.peek_keys() {
     match mbt_compat::ordered_map_get_mapkey(ms.read, k) {
       Some(p) => read.set(k, p)
@@ -342,7 +343,7 @@ pub fn chat_head_json(src : Source, r : ChatRef) -> Option[mbt_compat::MbtJson] 
     match was {
       Option::Some(Option::Some(before)) if (match before { .Object(w) => (w.length() == n && mbt_compat::ordered_map_iter_lazy(o).all(fn(kv) { kv.0 == "messages" || (mbt_compat::ordered_map_get_mapkey(w, kv.0) is Some(x) && physical_equal(x, kv.1)) })), _ => false }) => match before { .Object(w) => Some(before), _ => panic("unreachable") }
       _ => {
-        let head : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let head : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         { let __mbt_mit_343 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_343.next)() { Some((k, x)) => {
           if k != "messages" {
             head.set(k, x)

@@ -152,8 +152,8 @@ fn player_read(file : ViewerFile) -> (Double, Int, (Bytes, Double, Bool) -> Unit
       fn() { }
     }
     (None, None) => {
-      let whole : mbt_compat::Ref[Option[Bytes]] = mbt_compat::ref_new(Option::None)
-      let waiting : Array[(Double, Int, (Bytes, Double, Bool) -> Unit, mbt_compat::Ref[Bool])] = []
+      let whole : signals::Ref[Option[Bytes]] = mbt_compat::ref_new(Option::None)
+      let waiting : Array[(Double, Int, (Bytes, Double, Bool) -> Unit, signals::Ref[Bool])] = []
       let asked = mbt_compat::ref_new(false)
       fn(offset, length, answer) {
         match whole.v {

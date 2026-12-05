@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "sfbase"
 import "sffixture"
@@ -15,8 +16,8 @@ import "sffixture"
 // What a chats list row is drawn from (sfbase's rows.mbt): its mark's tone, its agents by their mark, the list's filter.
 
 ///|
-fn row_json(fields : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::ChatItem {
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c1")), ("session", mbt_compat::MbtJson::String("s-c1")), ("title", mbt_compat::MbtJson::String("整理发布清单")), ("station", mbt_compat::MbtJson::String("ws1/st1"))])
+fn row_json(fields : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::ChatItem {
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c1")), ("session", mbt_compat::MbtJson::String("s-c1")), ("title", mbt_compat::MbtJson::String("整理发布清单")), ("station", mbt_compat::MbtJson::String("ws1/st1"))])
   { let __mbt_mit_5 = mbt_compat::ordered_map_iter_lazy(fields); while true { match (__mbt_mit_5.next)() { Some((k, v)) => {
     o.set(k, v)
   }, None => break } } }

@@ -116,7 +116,7 @@ fn stories_wave3(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Arra
     play: Option::None,
     about: "锚定在触发器旁的交互式悬停浮层面板：关闭时 0 节点懒创建，支持鼠标悬停延迟打开、点击/长按固定打开、Esc 与外部点击收起。",
     cases: [("悬停或点击开关（支持内部按钮与 Esc 关闭）", fn(card) {
-      let hand_ref : mbt_compat::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
+      let hand_ref : signals::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
       let picked = kept("悬停面板未打开")
       side_by_side(card, fn(r) {
         r.box(fn(anchor) {
@@ -165,7 +165,7 @@ fn stories_wave3(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Arra
       let open = kept(false)
       let compact = kept(false)
       let status = kept("侧浮层已关闭")
-      let anchor_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let anchor_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       side_by_side(card, fn(r) {
         let btn = sf::button_node(r, fn() { "自定义侧边栏" }, fn() {
           let next = !open.get()

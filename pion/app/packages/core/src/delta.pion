@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
+import "collections"
 import "mbt_compat"
 
 // A subscription's deltas applied as the core applies them (client/core-ts/src/collections.ts `applyKeyed`, which the
@@ -66,21 +67,21 @@ fn json_same(a : mbt_compat::MbtJson, b : mbt_compat::MbtJson) -> Bool {
 /// of both the input `value` and `ops`.
 enum Cow {
   Shared(mbt_compat::MbtJson)
-  Obj(mbt_compat::OrderedMap[String, mbt_compat::MbtJson], mbt_compat::OrderedMap[String, Cow])
+  Obj(collections::OrderedMap[String, mbt_compat::MbtJson], collections::OrderedMap[String, Cow])
   Arr(CowArr)
 }
 
 ///|
 struct CowArr {
   mut items : Array[mbt_compat::MbtJson]
-  children : mbt_compat::OrderedMap[Int, Cow]
+  children : collections::OrderedMap[Int, Cow]
   mut key_fields : Option[Array[mbt_compat::MbtJson]]
-  mut key_index : Option[mbt_compat::OrderedMap[String, Int]]
+  mut key_index : Option[collections::OrderedMap[String, Int]]
   mut index_owned : Bool
 }
 
 ///|
-fn cow_arr_new(items : Array[mbt_compat::MbtJson], key_fields? : Option[Array[mbt_compat::MbtJson]], key_index? : Option[mbt_compat::OrderedMap[String, Int]], index_owned? : Bool) -> CowArr {
+fn cow_arr_new(items : Array[mbt_compat::MbtJson], key_fields? : Option[Array[mbt_compat::MbtJson]], key_index? : Option[collections::OrderedMap[String, Int]], index_owned? : Bool) -> CowArr {
   let key_fields = match key_fields { Some(__mbt_v) => __mbt_v, None => Option::None }
   let key_index = match key_index { Some(__mbt_v) => __mbt_v, None => Option::None }
   let index_owned = match index_owned { Some(__mbt_v) => __mbt_v, None => false }
@@ -199,7 +200,7 @@ pub fn apply_delta(value : mbt_compat::MbtJson, ops : Array[mbt_compat::MbtJson]
 ///|
 /// How many ops from `at` (`first`, its own) are unambiguous keyed drops at the same path by the same key:
 /// ops also carrying `remove` or `set` are excluded because object descent rules treat them specially.
-fn drop_run(ops : Array[mbt_compat::MbtJson], at : Int, first : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Int {
+fn drop_run(ops : Array[mbt_compat::MbtJson], at : Int, first : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Int {
   guard mbt_compat::ordered_map_get_mapkey(first, "drop") is Some(_) &&
   !mbt_compat::ordered_map_contains_mapkey(first, "remove") &&
   !mbt_compat::ordered_map_contains_mapkey(first, "set") &&
@@ -229,7 +230,7 @@ fn drop_run(ops : Array[mbt_compat::MbtJson], at : Int, first : mbt_compat::Orde
 ///   (even interleaved) ops on this list and the next delta via `keyed_ats`.
 /// - `put` with `before: null` only builds on the final op or when another op on the same list follows.
 /// - `drop`, `move`, and `put` with a non-null `before` shift indices and never build a throwaway index.
-fn should_build_index(ops : Array[mbt_compat::MbtJson], at : Int, cur : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+fn should_build_index(ops : Array[mbt_compat::MbtJson], at : Int, cur : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
   guard mbt_compat::ordered_map_get_mapkey(cur, "key") is Some(mbt_compat::MbtJson::Array(_)) else { return false }
   guard mbt_compat::ordered_map_get_mapkey(cur, "drop") is Option::None && mbt_compat::ordered_map_get_mapkey(cur, "move") is Option::None else { return false }
   if mbt_compat::ordered_map_get_mapkey(cur, "patch") is Some(_) {
@@ -255,7 +256,7 @@ fn should_build_index(ops : Array[mbt_compat::MbtJson], at : Int, cur : mbt_comp
 
 ///|
 /// Apply a consecutive run of unambiguous keyed `drop` ops at `path` in a single O(N + K) pass.
-fn cow_drop_run(node : Cow, path : Array[mbt_compat::MbtJson], depth : Int, run : Array[mbt_compat::MbtJson], first : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> (Cow, Bool) {
+fn cow_drop_run(node : Cow, path : Array[mbt_compat::MbtJson], depth : Int, run : Array[mbt_compat::MbtJson], first : collections::OrderedMap[String, mbt_compat::MbtJson]) -> (Cow, Bool) {
   if depth == path.length() {
     let fields = match mbt_compat::ordered_map_get_mapkey(first, "key") {
       Some(mbt_compat::MbtJson::Array(f)) => f
@@ -269,7 +270,7 @@ fn cow_drop_run(node : Cow, path : Array[mbt_compat::MbtJson], depth : Int, run 
       .Shared(mbt_compat::MbtJson::Array(list)) => list
       _ => return (node, false)
     }
-    let counts : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let counts : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     for op in run {
       guard op is mbt_compat::MbtJson::Object(o) && mbt_compat::ordered_map_get_mapkey(o, "drop") is Some(k) else { continue }
       let ks = json_key_text(k)
@@ -349,7 +350,7 @@ fn cow_drop_run(node : Cow, path : Array[mbt_compat::MbtJson], depth : Int, run 
             return (node, false)
           }
           let c = m.copy()
-          let children : mbt_compat::OrderedMap[String, Cow] = mbt_compat::ordered_map_new()
+          let children : collections::OrderedMap[String, Cow] = mbt_compat::ordered_map_new()
           match child {
             .Shared(j) => c.set(k, j)
             _ => children.set(k, child)
@@ -389,7 +390,7 @@ fn cow_drop_run(node : Cow, path : Array[mbt_compat::MbtJson], depth : Int, run 
 ///|
 /// Apply one op into the Copy-on-Write tree, returning `(next_node, changed)`.
 /// Untouched ancestors stay `Shared` when an op is skipped (invalid/missing path).
-fn cow_apply_op(node : Cow, op : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], path : Array[mbt_compat::MbtJson], depth : Int, build_index : Bool) -> (Cow, Bool) {
+fn cow_apply_op(node : Cow, op : collections::OrderedMap[String, mbt_compat::MbtJson], path : Array[mbt_compat::MbtJson], depth : Int, build_index : Bool) -> (Cow, Bool) {
   if depth == path.length() {
     if mbt_compat::ordered_map_contains_mapkey(op, "key") {
       return match node {
@@ -570,7 +571,7 @@ fn cow_apply_op(node : Cow, op : mbt_compat::OrderedMap[String, mbt_compat::MbtJ
           return (node, false)
         }
         let c = m.copy()
-        let children : mbt_compat::OrderedMap[String, Cow] = mbt_compat::ordered_map_new()
+        let children : collections::OrderedMap[String, Cow] = mbt_compat::ordered_map_new()
         match child {
           .Shared(j) => c.set(k, j)
           _ => {
@@ -632,7 +633,7 @@ fn cow_apply_op(node : Cow, op : mbt_compat::OrderedMap[String, mbt_compat::MbtJ
 /// Look up the first index in `list` whose wire key matches `k`, using authoritative `idx` in O(1) when present
 /// (with an O(1) `key_match` hit verification so any external mutation self-heals) and falling back to
 /// zero-allocation `key_match` linear scan when `idx` is `None`.
-fn keyed_find_in(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson], idx : Option[mbt_compat::OrderedMap[String, Int]], k : mbt_compat::MbtJson) -> Int {
+fn keyed_find_in(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson], idx : Option[collections::OrderedMap[String, Int]], k : mbt_compat::MbtJson) -> Int {
   match idx {
     Some(at) =>
     match mbt_compat::ordered_map_get_mapkey(at, json_key_text(k)) {
@@ -654,7 +655,7 @@ fn keyed_find_in(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat::M
 /// Apply one keyed op directly onto an owned `CowArr` (no array copy).
 /// Reuses an existing authoritative key index when valid, builds one lazily for index-preserving ops,
 /// and falls back to zero-allocation `key_match` linear scan on shifting ops (`drop`, `move`, `put` with `before`).
-fn cow_apply_keyed(ca : CowArr, op : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson], build_index : Bool) -> Bool {
+fn cow_apply_keyed(ca : CowArr, op : collections::OrderedMap[String, mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson], build_index : Bool) -> Bool {
   let out = ca.items
   let has_valid_index = match (ca.key_fields, ca.key_index) {
     (Some(kf), Some(_)) => kf == fields
@@ -743,7 +744,7 @@ fn cow_apply_keyed(ca : CowArr, op : mbt_compat::OrderedMap[String, mbt_compat::
 }
 
 ///|
-fn apply_op(node : mbt_compat::MbtJson, op : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], path : Array[mbt_compat::MbtJson], depth : Int) -> mbt_compat::MbtJson {
+fn apply_op(node : mbt_compat::MbtJson, op : collections::OrderedMap[String, mbt_compat::MbtJson], path : Array[mbt_compat::MbtJson], depth : Int) -> mbt_compat::MbtJson {
   if depth == path.length() {
     if mbt_compat::ordered_map_contains_mapkey(op, "key") {
       return match node {
@@ -1022,7 +1023,7 @@ fn same_key(a : mbt_compat::MbtJson, b : mbt_compat::MbtJson, fields : Array[mbt
 }
 
 ///|
-fn apply_keyed(list : Array[mbt_compat::MbtJson], op : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn apply_keyed(list : Array[mbt_compat::MbtJson], op : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
   let fields = match mbt_compat::ordered_map_get_mapkey(op, "key") {
     Some(mbt_compat::MbtJson::Array(f)) => f
     _ => return list
@@ -1131,7 +1132,7 @@ fn apply_keyed(list : Array[mbt_compat::MbtJson], op : mbt_compat::OrderedMap[St
 struct KeyedAt {
   list : Array[mbt_compat::MbtJson]
   fields : Array[mbt_compat::MbtJson]
-  at : mbt_compat::OrderedMap[String, Int]
+  at : collections::OrderedMap[String, Int]
 }
 
 ///|
@@ -1144,7 +1145,7 @@ struct KeyedAt {
 
 ///|
 /// Look up a cached key index for `list` (by exact array identity and key fields).
-fn keyed_at_lookup(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson]) -> Option[mbt_compat::OrderedMap[String, Int]] {
+fn keyed_at_lookup(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson]) -> Option[collections::OrderedMap[String, Int]] {
   for a in keyed_ats {
     if physical_equal(a.list, list) && a.fields == fields {
       return Some(a.at)
@@ -1155,8 +1156,8 @@ fn keyed_at_lookup(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat:
 
 ///|
 /// Build a fresh canonical-wire-key-to-first-index map for `list`.
-fn build_key_index(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[String, Int] {
-  let at : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+fn build_key_index(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson]) -> collections::OrderedMap[String, Int] {
+  let at : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   for i, item in list {
     let k = key_text(item, fields)
     if !mbt_compat::ordered_map_contains_mapkey(at, k) {
@@ -1168,7 +1169,7 @@ fn build_key_index(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat:
 
 ///|
 /// `at` kept for `list` (made from the list it was of, each key where it was), the oldest let go past keyed_ats_most.
-fn keyed_at_keep(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson], at : Option[mbt_compat::OrderedMap[String, Int]]) -> Unit {
+fn keyed_at_keep(list : Array[mbt_compat::MbtJson], fields : Array[mbt_compat::MbtJson], at : Option[collections::OrderedMap[String, Int]]) -> Unit {
   guard at is Some(at) else { return }
   if keyed_ats.length() >= keyed_ats_most {
     mbt_compat::arr_remove(keyed_ats, 0) |> ignore

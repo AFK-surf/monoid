@@ -132,7 +132,7 @@ class Pion {
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_archive", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
 const madeOf = (sql) =>
@@ -175,9 +175,16 @@ test("chat_tag, its indexes and triggers, and chat_project are the same whicheve
   for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project"]) assert.ok(columns(pn, "chat").includes(c), `chat.${c}`);
   assert.deepEqual(columns(pn, "chat_tag"), columns(ts, "chat_tag"));
 
-  // Pion opening schema.ts's database writes nothing; schema.ts opening Pion's makes none of these again.
+  // Pion adds its per-station archive index once, alongside the shared indexes.
+  const archiveIndex = db => db.all("SELECT sql FROM sqlite_master WHERE name = 'chat_station_archive'");
+  assert.deepEqual(archiveIndex(ts), []);
   const ranOnTs = await pion.open(ts);
-  assert.deepEqual(writes(ranOnTs).filter((s) => /chat_tag|chat_agent|chat_made_set|ALTER TABLE chat/.test(s)), [], "nothing of chat_tag or chat_agent made again on schema.ts's database");
+  assert.deepEqual(archiveIndex(ts), archiveIndex(pn));
+  assert.equal(archiveIndex(ts).length, 1);
+  const chatWrites = writes(ranOnTs).flatMap(q => q.split(";")).map(q => q.trim())
+    .filter(q => /chat_tag|chat_agent|chat_made_set|ALTER TABLE chat/.test(q));
+  assert.ok(chatWrites.every(q => /^CREATE (TABLE|INDEX) IF NOT EXISTS /.test(q)), JSON.stringify(chatWrites));
+  assert.deepEqual(writes(await pion.open(ts)), [], "next Pion open writes nothing");
   assert.deepEqual(madeOf(ts), tsMade);
   ensureChatColumns(pn, derive);
   assert.deepEqual(madeOf(pn), tsMade);
@@ -230,10 +237,10 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   assert.equal(cols.filter((c) => c === "hidden").length, 1, "hidden kept, not added twice");
   const rows = sql.all("SELECT id, project, hidden, title, archived_mark, archived_at, made FROM chat ORDER BY id").map((r) => r.map(num));
   assert.deepEqual(rows, [
-    ["c1", "Alpha", 1, null, 0, null, null],
-    ["c2", null, 0, null, 0, null, null],
-    ["c3", null, 0, "T", 1, 9, null],
-  ], "derived as schema.ts CHAT_COLUMNS; made left for the TypeScript core");
+    ["c1", "Alpha", 1, null, 0, null, 3],
+    ["c2", null, 0, null, 0, null, 3],
+    ["c3", null, 0, "T", 1, 9, 3],
+  ], "derived and marked current as schema.ts does");
   assert.deepEqual(tags(sql), [
     ["blue", "ws/st", "c1", "Alpha", 1],
     ["red", "ws/st", "c1", "Alpha", 1],
@@ -1274,4 +1281,63 @@ test("SQLite rolling back a derived cache write aborts the whole station batch",
     assert.deepEqual(recovered, first);
     assert.deepEqual(db.all("SELECT id FROM chat"), [["new-row"]]);
   } finally { db.close(); }
+});
+
+test("DriveKept part_bytes backfills and tracks replacements, moves, and removals on SQLite", () => {
+  const sync = path.join(repoRoot, "pion/client-core/packages/sync/src");
+  const kept = fs.readFileSync(path.join(sync, "drive_kept.pion"), "utf8");
+  const counts = fs.readFileSync(path.join(sync, "drive_kept_counts.pion"), "utf8");
+  const sqlConstant = (src, name) => {
+    const match = src.match(new RegExp('^let ' + name + ' : String = "([^"]+)"$', "m"));
+    assert.ok(match, name);
+    return match[1];
+  };
+  const triggers = [...counts.matchAll(/^[ \t]+#\|CREATE TRIGGER[^\n]+\n(?:[ \t]+#\|[^\n]+\n)+/gm)]
+    .map(([block]) => block.replace(/^[ \t]+#\|/gm, ""));
+  assert.equal(triggers.length, 4);
+
+  const db = nodeSql(":memory:");
+  try {
+    db.exec(sqlConstant(kept, "KEPT_DDL"));
+    db.exec("INSERT INTO part VALUES ('a', 0, 13, 'first'), ('b', 0, 3, 'other')");
+    db.exec("BEGIN IMMEDIATE");
+    db.exec(sqlConstant(counts, "KEPT_COUNT_TABLE"));
+    for (const ddl of triggers) db.exec(ddl);
+    db.exec(sqlConstant(counts, "KEPT_COUNT_REFILL"));
+    db.exec("COMMIT");
+
+    const expect = (rows) => assert.deepEqual(db.all("SELECT id, bytes FROM part_bytes ORDER BY id"), rows);
+    expect([["a", 13], ["b", 3]]);
+    db.exec("INSERT INTO part VALUES ('a', 13, 7, 'next')");
+    expect([["a", 20], ["b", 3]]);
+    db.exec("INSERT OR REPLACE INTO part VALUES ('a', 13, 7, 'replacement')");
+    expect([["a", 20], ["b", 3]]);
+    db.exec("UPDATE part SET id = 'c' WHERE id = 'a'");
+    expect([["b", 3], ["c", 20]]);
+    db.exec("DELETE FROM part WHERE id = 'c' AND at = 0");
+    expect([["b", 3], ["c", 7]]);
+    db.exec("DELETE FROM part");
+    expect([]);
+  } finally {
+    db.close();
+  }
+});
+
+test("copies settings bypass the real SQLite changing table while the call waits", async () => {
+  const db = nodeSql(":memory:");
+  try {
+    await pion.open(db);
+    const workspace = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const station = workspace + "/st1";
+    const call = {
+      id: 1,
+      call: "copies.setSettings",
+      params: { station, s3: [{ id: "example", secretAccessKey: "test-secret" }] },
+    };
+    const actual = await pion.call(db, "l5real.pendingCopiesSettings", { workspace, station, call });
+    assert.deepEqual(actual, { waiting: true, changing: 0, requests: ["PUT /copies/settings"], replied: true });
+    assert.deepEqual(db.all("SELECT count(*) FROM changing"), [[0]]);
+  } finally {
+    db.close();
+  }
 });

@@ -78,8 +78,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           sess.core.note_station_link(st, state)
           // (a history and its transcript say whether their station is reached: `offline`)
           refresh_live = true
-          all_chats_dirty = true
-          refresh_chats = true
+          refresh_chats_head = true
           refresh_chat = true
           refresh_chat_all = true
           refresh_stations = true
@@ -110,7 +109,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::OverviewChanged(_, changed) => {
           refresh_stations = true
           for col in changed {
-            if col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
+            if col == "formerly" || col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
               refresh_chat = true
               refresh_chat_all = true
             }
@@ -120,6 +119,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         }
         sync::CoreEvent::ChatsChanged(st, ids) => {
           chat_commit = true
+          sess.core.forget_drawn_chats(st, ids)
           // (what was classified from here and is done: shown as the station says it from now on)
           sess.core.classify_rows_changed(st)
           refresh_chats = true
@@ -152,6 +152,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
             Some(th_i64) => touched_chat_threads.set(thread_touch_key(at, th_i64.to_int()), true)
             None => { refresh_chat_all = true }
           }
+        } else if kind == "history_catching" {
+          refresh_chats_head = true
         } else if kind == "move" {
           // (a move or a move back taken: what it stands at read again where shown)
           sess.core.moves_again(at)
@@ -224,7 +226,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "chatFeedback")
     }
     if refresh_chats_head && !refresh_chats {
-      emit_topic_refresh(sess, "chats", changed_keys=Some([]))
+      emit_topic_refresh(sess, "chats", changed_keys=Some([]), header_only=true)
     }
     if refresh_chats {
       let ck_opt : Option[Array[(String, String)]] = if all_chats_dirty || changed_chat_keys.length() == 0 {

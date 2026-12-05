@@ -24,3 +24,23 @@ fn wait_peer_reply(stop : host_runtime::CancelToken, queue : ReplyQueue, timeout
   }
   Err("peer request timed out")
 }
+
+fn spool_size_refusal(method : String, req : base_codec::Json) -> Option[String] {
+  let size_val = if method == "file.put" {
+    base_codec::json_get(req, "size")
+  } else if method == "connect.call" {
+    match base_codec::json_get(req, "args") {
+      Some(Arr(args)) if args.length() > 0 => base_codec::json_get(args[0], "size")
+      _ => None
+    }
+  } else {
+    None
+  }
+  match size_val {
+    Some(Num(n, _)) => {
+      let sz = n.to_int64()
+      if sz < 0L || sz > 1073741824L { Some("file limit exceeded") } else { None }
+    }
+    _ => None
+  }
+}

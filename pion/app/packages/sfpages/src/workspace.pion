@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -90,7 +91,7 @@ pub fn open_workspaces(src : sfbase::Source, from : sf::Anchor, compact? : Bool,
 ///|
 struct WorkspaceDrag {
   opener : view::View
-  rows : mbt_compat::OrderedMap[String, (view::View, () -> Unit)]
+  rows : collections::OrderedMap[String, (view::View, () -> Unit)]
   over : signals::Signal[Option[String]]
 }
 
@@ -107,7 +108,7 @@ fn WorkspaceDrag::row_at(self : WorkspaceDrag, x : Double, y : Double) -> Option
 ///|
 /// Claim a downward touch on the Home button. The panel owns the rows for this drag.
 pub fn workspace_pull_node(button : view::View, src : sfbase::Source) -> Unit {
-  let active : mbt_compat::Ref[Option[WorkspaceDrag]] = mbt_compat::ref_new(Option::None)
+  let active : signals::Ref[Option[WorkspaceDrag]] = mbt_compat::ref_new(Option::None)
   button.claims(sf::menu_pull_down)
   .on_drag(fn(d) {
     match d.kind {
@@ -223,7 +224,7 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     }
     // (listed no more, it closes its way down the list showing what it showed last, not a blank row: as the
     // transfers' list keeps its last as it goes (#5160's `last`), a row's own)
-    let seen : mbt_compat::Ref[sfbase::Workspace] = mbt_compat::ref_new(signals::untracked(find).unwrap_or(sfbase::Workspace::{ id: id, name: "", emoji: "", icon: "", email: "" }),)
+    let seen : signals::Ref[sfbase::Workspace] = mbt_compat::ref_new(signals::untracked(find).unwrap_or(sfbase::Workspace::{ id: id, name: "", emoji: "", icon: "", email: "" }),)
     let w = fn() {
       match find() {
         Some(x) => {
@@ -593,7 +594,7 @@ fn make_workspace(view : view::View, src : sfbase::Source, owner : String, name 
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::String(owner)), ("name", mbt_compat::MbtJson::String(name))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::String(owner)), ("name", mbt_compat::MbtJson::String(name))])
   if code != "" {
     params.set("invite_code", mbt_compat::MbtJson::String(code))
   }

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "player"
 import "sf"
@@ -17,7 +18,7 @@ import "ui"
 ///|
 test "a thumbnail gives up on a stalled decoder only after all bytes arrive" {
   pv_first.clear()
-  let image : mbt_compat::Ref[() -> String] = mbt_compat::ref_new(fn() { "" })
+  let image : signals::Ref[() -> String] = mbt_compat::ref_new(fn() { "" })
   let t = ui::Tester::new(fn(_) { }, tree=fn(root) { image.v = bytes_first_frame_node(root, "first-frame-test", "clip.webm", "file".to_bytes()) }, finish=false, loc="src/sfbase/viewer_first_frame_wbtest.mbt:5:11-9:4@stillfail")
   let n = mbt_compat::opt_unwrap(mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(pv_first, "first-frame-test")).view)
   let id = n.id()
@@ -44,7 +45,7 @@ test "a thumbnail node unmounted before its first-frame grab settles closes its 
   pv_first_used.clear()
   pv_first_shown.clear()
   let on = signals::signal(true)
-  let image : mbt_compat::Ref[() -> String] = mbt_compat::ref_new(fn() { "" })
+  let image : signals::Ref[() -> String] = mbt_compat::ref_new(fn() { "" })
   let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
     root.show(at_once=true, fn() { on.get() }, fn(v) {
       image.v = bytes_first_frame_node(v, "first-frame-unmount", "clip.mp4", "file".to_bytes())
@@ -79,7 +80,7 @@ test "a shared first-frame grab stays open when one of two thumbnail nodes unmou
   pv_first_shown.clear()
   let show_a = signals::signal(true)
   let show_b = signals::signal(true)
-  let image_b : mbt_compat::Ref[() -> String] = mbt_compat::ref_new(fn() { "" })
+  let image_b : signals::Ref[() -> String] = mbt_compat::ref_new(fn() { "" })
   let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
     root.show(at_once=true, fn() { show_a.get() }, fn(v) {
       bytes_first_frame_node(v, "first-frame-shared", "clip.mp4", "file".to_bytes()) |> ignore
@@ -281,8 +282,8 @@ test "beside_open on an already-open named file tab re-checks the station and re
   }
   let chat = "ws1/st1:s-c1"
   let tab = view_tab_key("ws1/st1", "s-c1", file, Option::None, true)
-  let current : mbt_compat::Ref[String] = mbt_compat::ref_new("TAB_CONTENT_V1\n")
-  let same_reply : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let current : signals::Ref[String] = mbt_compat::ref_new("TAB_CONTENT_V1\n")
+  let same_reply : signals::Ref[Bool] = mbt_compat::ref_new(false)
   let base_src = made_source()
   let src = Source::{
     ..base_src,
@@ -293,7 +294,7 @@ test "beside_open on an already-open named file tab re-checks the station and re
           return
         }
         let b = mbt_compat::utf8_encode(current.v)
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([
+        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([
           ("name", mbt_compat::MbtJson::String("notes.log")),
           ("path", mbt_compat::MbtJson::String("logs/notes.log")),
           ("type", mbt_compat::MbtJson::String("text/plain")),

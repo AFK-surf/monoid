@@ -13,6 +13,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
@@ -222,7 +223,7 @@ test "a new chat with its 文件 tab: the empty part of its bar drags the window
 ///|
 test "a window of its own, a station's screen live alone in it (the window's tree's frame round the page, an old view hosted): its top row drags it but for what is pressed there; 控制中心's panel (快捷操作, 画面: 画质) a modal: a blank part of it pressed sends the screen nothing, nor drags the window; the bar's 组合键 panel's 任务管理器 sends its keys, the panel open after it; closed, the same point pressed sent to the screen; open, the top row's empty part pressed lets the panel go, the window not dragged till the next press" {
   let calls : Array[Made] = []
-  let shell : mbt_compat::Ref[ShellIs] = mbt_compat::ref_new(.Unsized)
+  let shell : signals::Ref[ShellIs] = mbt_compat::ref_new(.Unsized)
   let t = wide_tester(calls, mode="screen-live", window_inset=true, before=fn(src) {
     // (the fixture's screen live, driven: what its stream says; it is put on the app's stack too, which a window of
     // its own does not show)

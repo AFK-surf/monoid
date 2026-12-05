@@ -32,6 +32,20 @@ fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : proto
   self.answer_chats_topic(id, topic, self.own_topic_host())
 }
 
+/// A link changed. Read the header through the same topic gates and keep the subscriber's keyed delta.
+pub fn ClientCore::refresh_chats_headers(self : ClientCore) -> Array[(protocol::Topic, protocol::CoreEvent)] {
+  let out : Array[(protocol::Topic, protocol::CoreEvent)] = []
+  for pair in self.router.active_subs_snapshot() {
+    let (id, topic) = pair
+    if topic.name != "chats" { continue }
+    let read = fn() -> protocol::CoreEvent {
+      self.answer_chats_topic(id,topic,self.own_topic_host(),changed_keys=Some([]),header_only=true).unwrap_or(protocol::CoreEvent::Waiting(id))
+    }
+    match self.router.refresh_sub(id,read_value=Some(read)) { Some(ev) => out.push((topic,ev)); None => () }
+  }
+  out
+}
+
 /// The rows to rebuild as the `chats` topic is answered: `changed_keys` (all where `None`) and the rows the
 /// stations' marks touched since it was last answered (`mark_row_dirty`), which are taken here whoever answers it
 /// (the core, or a runtime answering it itself with its own changed keys), so none is left stale or kept for ever.
@@ -90,6 +104,7 @@ pub fn ClientCore::answer_chats_topic(
   topic : protocol::Topic,
   host : TopicHost,
   changed_keys : Option[Array[(String, String)]] = None,
+  header_only : Bool = false,
 ) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -134,6 +149,7 @@ pub fn ClientCore::answer_chats_topic(
     unread_only=unread_only,
     tz_offset_ms=host.utc_offset_min.to_int64() * 60000L,
     changed_keys=changed_keys,
+    header_only=header_only,
     lang=host.lang,
     syncing=self.history_syncing(brief_addresses(briefs)),
     filter=filter,
@@ -252,6 +268,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
   }
   let part = self.chat_overview(final_st)
   let profile = self.chat_profile_reader(final_st, part)
+  let settlements : Array[(String, Int, views::SettledOutbox)] = []
   match views::project_chat_by_params(
     self.db,
     final_st,
@@ -262,6 +279,8 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
     host.now_ms,
     rows=window.rows,
     page_entries=entries,
+    message_memo=Some(page.messages),
+    settle=Some(fn(st : String, th : Int, result : views::SettledOutbox) -> sql::SqlResult[Unit] { settlements.push((st, th, result)); sql::SqlResult::Ok(()) }),
     newer=page.last.is_some() || page.has_gap,
     at=page.at,
     at_offset=page.at_offset,
@@ -276,9 +295,9 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
-      let j = present::chat_drawn(j0)
+      let j = present::chat_drawn(self.draw_files_and_links(j0, final_st, page.draw, host.lang))
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`)
-      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang)
+      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw))
       // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
       // (and its password cards: `views.ts` `#passwordCard`)
       let carded = self.with_password_cards(self.with_vault_cards(shown, final_st), final_st)
@@ -288,7 +307,12 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
       let asked_by = if th_opt.is_none() { sess_opt } else { None }
       let kept = self.chat_outbox_kept(final_st, eff_th)
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
-      return Some(protocol::CoreEvent::Value(id, self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part), None))
+      let value = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
+      for pending in settlements {
+        // A failed write leaves the FIFO and its disk row for the next draw.
+        let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2)
+      }
+      return Some(protocol::CoreEvent::Value(id, value, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -524,7 +548,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     _ => 50
   }
   let briefs = self.confirmed_station_briefs(ws_scope)
-  match views::project_archive(self.db, ws_scope, briefs, self.rt.now(), query=q, limit=lim, lang=self.lang) {
+  match views::project_archive(self.db, ws_scope, briefs, self.rt.now(), counts=self.rows_memo.archive_counts, query=q, limit=lim, lang=self.lang) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }

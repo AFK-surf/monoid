@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8c5d0fd4096156fcb5715700300ddfb6769b028c507586d5adc4b9f7f3aabde8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "signals"
@@ -130,7 +131,7 @@ test "a table's cell of only the message's images: them side by side, 160 wide a
 ///|
 test "a paragraph of only the message's images: side by side as one row's height, onto the next row when they don't fit" {
   let text = signals::signal("左边是新做法，右边是现在的：\n\n![](a.png) ![](b.png)\n")
-  let widths : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let widths : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   let t = md_node_tester(390.0, 844.0, fn(col) {
     sf::markdown_node(col, fn() { text.get() }, files=fn(name : String) {
       // a.png and b.png a little taller than wide, the wide ones twice as wide as high

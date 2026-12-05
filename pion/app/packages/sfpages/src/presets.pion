@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -49,7 +50,7 @@ fn preset_picked_own(v : Option[mbt_compat::MbtJson]) -> Bool {
 
 ///|
 /// What the preset `id` of workspace `scope` is asked by, whole (the core's `preset`: whose it is, its folders).
-fn preset_asked(scope_ : String, id : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn preset_asked(scope_ : String, id : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_35_3 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_35_3) })
 }
 
@@ -216,7 +217,7 @@ fn preset_picker_row_node(parent : view::View, name : () -> String, summary : ()
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/presets.mbt:223:11-227:38@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/presets.mbt:223:11-228:34@stillfail")
         |> ignore
-        let more_btn_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let more_btn_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let more_btn = sf::icon_button_node(slot, icon, label, fn() {
           match more_btn_ref.v {
             Some(b) => act(b)
@@ -270,12 +271,12 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
   let own = fn() { own_sig.get() }
   let query_field = ui::Field::new()
   let search_at : signals::Signal[Int] = signals::signal(0)
-  let in_small : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let in_small : signals::Ref[Bool] = mbt_compat::ref_new(false)
   // (what closes it, for 不用预设 at the end of a sheet's title line, made outside what it holds)
-  let closes : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
-  let new_btn_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let foot_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let row_btns : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+  let closes : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let new_btn_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let foot_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let row_btns : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
   let one_summary = if opened_picked != "" { settings::text(one, "summary") } else { "" }
   let one_maker_id = if opened_picked != "" { settings::text(settings::field(one, "maker"), "id") } else { "" }
   let one_dirs = if opened_picked != "" { settings::items(one, "dirs") } else { [] }
@@ -319,8 +320,8 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
     let searching = fn() { query_field.text().trim() != "" }
     let show_search = fn() { all().length() >= 5 || searching() }
     let is_empty_all = fn() { picked() == "" && all().is_empty() }
-    let deleting_key : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-    let deleting_idx : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+    let deleting_key : signals::Ref[String] = mbt_compat::ref_new("")
+    let deleting_idx : signals::Ref[Int] = mbt_compat::ref_new(-1)
     let rows = fn() -> Array[PresetPickRow] {
       let q = query_field.text().trim()
       let out : Array[PresetPickRow] = []
@@ -853,7 +854,7 @@ fn preset_pick(src : sfbase::Source, w : sfbase::Workspace, id : String, at : St
 /// Copy another member's preset `id` into one's own on `address`, pick the copy, and open its edit dialog once ready.
 fn preset_copy_run(src : sfbase::Source, w : sfbase::Workspace, address : String, id : String, stations : Array[mbt_compat::MbtJson], close : () -> Unit) -> Unit {
   let copied : signals::Signal[Option[Result[String, String]]] = signals::signal(Option::None)
-  let asked : mbt_compat::Ref[(() -> Bool, Array[sfbase::TopicLease])] = mbt_compat::ref_new((fn() { true }, []))
+  let asked : signals::Ref[(() -> Bool, Array[sfbase::TopicLease])] = mbt_compat::ref_new((fn() { true }, []))
   let let_go = fn() { mbt_compat::arr_each(asked.v.1, fn(l) { l.cancel() }) }
   (src.call)("preset.copy", mbt_compat::MbtJson::Object(({ let __mbt_pairs_1001_42 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address)), ("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1001_42) })), fn(r) {
     match r {
@@ -1049,7 +1050,7 @@ struct PresetEditing {
   then : signals::Signal[String]
   mut depth : Int
   project : signals::Signal[Option[String]]
-  initial_project : mbt_compat::Ref[Option[String]]
+  initial_project : signals::Ref[Option[String]]
   created_id : signals::Signal[String]
 }
 
@@ -1654,7 +1655,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
   sf::button_node(v, fn() { if id == "" { sf::t("web-main.preset.create") } else { sf::t("common.save") } }, fn() {
     e.saving.set(true)
     e.error.set("")
-    let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(address)), ("name", mbt_compat::MbtJson::String(signals::untracked(named))), (// (this station's by their paths; another's as it was read there, with its station)
+    let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(address)), ("name", mbt_compat::MbtJson::String(signals::untracked(named))), (// (this station's by their paths; another's as it was read there, with its station)
       "dirs", mbt_compat::MbtJson::Array(mbt_compat::arr_map(e.dirs.untracked(), fn(d) {
         let one = Some(d)
         if settings::text(one, "station") == "" {
@@ -1681,7 +1682,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
       _ => Option::None
     }
     if settings::text(pick_val, "model") != "" {
-      let pm : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(settings::text(pick_val, "model")))])
+      let pm : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String(settings::text(pick_val, "model")))])
       if settings::text(pick_val, "runtime") != "" {
         pm.set("runtime", mbt_compat::MbtJson::String(settings::text(pick_val, "runtime")))
       }
@@ -2449,7 +2450,7 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
         if state_was != 2 {
           match (state_was, e.initial_model.untracked()) {
             (0, Some(.Object(m))) if settings::text(Some(mbt_compat::MbtJson::Object(m)), "model") != "" => {
-              let save_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(address)), ("of", mbt_compat::MbtJson::String("connect-new:preset")), ("model", mbt_compat::MbtJson::String(settings::text(Some(mbt_compat::MbtJson::Object(m)), "model")))])
+              let save_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(address)), ("of", mbt_compat::MbtJson::String("connect-new:preset")), ("model", mbt_compat::MbtJson::String(settings::text(Some(mbt_compat::MbtJson::Object(m)), "model")))])
               for k in ["runtime", "effort", "fast", "speed", "context", "tui", "profile", "profiles"] {
                 match mbt_compat::ordered_map_get_mapkey(m, k) {
                   Some(v) => save_p.set(k, v)

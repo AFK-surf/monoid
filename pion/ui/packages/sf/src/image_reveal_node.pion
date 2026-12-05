@@ -109,7 +109,7 @@ pub fn image_reveal_node(parent : view::View, key : () -> String, likeness : () 
     let phase = signals::signal(Waiting)
     let way = motion::NodeWay::new(0.0)
     // (the end of the way of the picture being brushed in, called off when it is given another)
-    let ends : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+    let ends : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
     // (how far in, eased out, at the moment drawn: reveal's `e`)
     let e = fn() { ui::Out.at(way.shown(b)) }
     // (the picture and what is laid over it all of its box, each a share of it: its size bound once, on it alone)

@@ -10,6 +10,7 @@
 
 import "glass"
 import "mbt_compat"
+import "signals"
 import "text"
 import "ui"
 import "view"
@@ -107,7 +108,7 @@ pub fn ask_buttons_node(parent : view::View, body : (view::View) -> Unit, loc~ :
 pub fn foot_chooser_node(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, press? : () -> Unit, disabled? : () -> Bool, icon_of? : (String) -> String, loc~ : String = "") -> view::View {
   let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(h) {
     h
     .row(.Is(true), loc="src/controls/ask_card_node.mbt:121:5-122:19@ui")

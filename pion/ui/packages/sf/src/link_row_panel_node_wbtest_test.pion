@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "ui"
 import "view"
@@ -41,10 +42,10 @@ fn node_link_row(col : view::View, i : Int, count : (String) -> Unit) -> Unit {
 /// What each row stood as in a panel's body (its title: where and how big, read out, drawn at rest, its words), and how
 /// many times each was pressed: the rows of a node panel's body (panel_nodes), opened on a window `at` by its 打开 (`pressed`) or by nothing, in a list a share of the window tall where `listed`; at rest;
 /// each tapped once in its middle.
-fn panel_link_rows(at : (Int, Double, Double), pressed : Bool, listed? : Bool) -> Result[(Array[String], mbt_compat::OrderedMap[String, Int]), MbtFailure] {
+fn panel_link_rows(at : (Int, Double, Double), pressed : Bool, listed? : Bool) -> Result[(Array[String], collections::OrderedMap[String, Int]), MbtFailure] {
   let listed = match listed { Some(__mbt_v) => __mbt_v, None => false }
   Ok({
-    let count : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let count : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     let tally = fn(k : String) { count.set(k, mbt_compat::ordered_map_get_mapkey(count, k).unwrap_or(0) + 1) }
     let n = link_rows.length()
     let open = fn(from : Anchor) {

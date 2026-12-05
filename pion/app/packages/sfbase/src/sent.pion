@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -96,7 +97,7 @@ pub fn sent_reset() -> Unit {
 /// either: taken for it, it left the list and its words had nowhere to fly, pengxiao 2026-10-25.)
 pub struct LocalSent {
   pub row : Outgoing
-  pub before : mbt_compat::OrderedMap[String, Bool]
+  pub before : collections::OrderedMap[String, Bool]
   pub newest : Double
 }
 
@@ -148,8 +149,8 @@ pub fn local_sent(o : Outgoing) -> Bool {
 ///|
 /// The rows of the view `v` there when words were sent: an outbox entry's, a message's, and the outbox entry it was
 /// (rows are keyed by it: row_keys).
-fn sent_before(v : ChatView) -> mbt_compat::OrderedMap[String, Bool] {
-  let before : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+fn sent_before(v : ChatView) -> collections::OrderedMap[String, Bool] {
+  let before : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for o in v.outbox {
     before.set("o:" + o.id, true)
   }
@@ -194,7 +195,7 @@ fn going_up(going : Array[mbt_compat::MbtJson]) -> (Array[mbt_compat::MbtJson], 
     if (match preview_kind(settings::text(s, "name")).0 { Option::Some(.KImage) | Option::Some(.KVideo) => true, _ => false }) {
       let id = settings::text(s, "id")
       let name = settings::text(s, "name")
-      let a : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(upload_path(id))), ("size", mbt_compat::MbtJson::Number(settings::number(s, "size"), Option::None)), ("upload", mbt_compat::MbtJson::String(id))])
+      let a : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(upload_path(id))), ("size", mbt_compat::MbtJson::Number(settings::number(s, "size"), Option::None)), ("upload", mbt_compat::MbtJson::String(id))])
       let mut w = settings::number(s, "width")
       let mut h = settings::number(s, "height")
       if !(w > 0.0 && h > 0.0) && id != "" {
@@ -344,10 +345,10 @@ fn sent_joins(rk : String, v : Option[ChatView], now : Double) -> Bool {
 /// goes on by that key in the list that took it. Kept, every word sent from a chat stayed on its way for the rest of the
 /// run, and a list made again (the chat opened again) matched them anew against rows it no longer read, the last ones
 /// sent left under the rest as sending (the user, 2026-11-15: 「这他妈又是什么 bug」).
-pub fn sent_local_taken(rk : String, sent_as : mbt_compat::OrderedMap[String, String]) -> Unit {
+pub fn sent_local_taken(rk : String, sent_as : collections::OrderedMap[String, String]) -> Unit {
   let sending = sending_of(rk)
   guard !sending.is_empty() && !sent_as.is_empty() else { return }
-  let taken : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let taken : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for k in sent_as.values() {
     taken.set(k, true)
   }

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "sfbase"
 import "sffixture"
@@ -33,7 +34,7 @@ struct VaultChat {
 /// The chat at ws1/st1 (s-v1): the viewer asking, then an agent's post asking to keep a login (r1), its card as the
 /// core says it, answered here (`answer`) and, decided, how it went.
 fn vault_chat_view(status : String, use_secret : Bool) -> mbt_compat::MbtJson {
-  let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = if use_secret {
+  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = if use_secret {
     ({ let __mbt_pairs_21_5 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("Axiom 查询 token")), ("reason", mbt_compat::MbtJson::String("查询中继连接日志，定位拨号失败的原因")), ("mode", mbt_compat::MbtJson::String("env")), ("howText", mbt_compat::MbtJson::String("环境变量")), ("command", mbt_compat::MbtJson::String("query --since=1d --filter=service.name=stillfail --output=the-final-argument")), ("station", mbt_compat::MbtJson::String("Willow")), ("scope", mbt_compat::MbtJson::String("chat")), ("answer", mbt_compat::MbtJson::String("approve"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_21_5) })
   } else {
     ({ let __mbt_pairs_32_5 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("测试服务登录")), ("reason", mbt_compat::MbtJson::String("把测试服务密码安全保存，方便以后登录")), ("mode", mbt_compat::MbtJson::String("env")), ("save", mbt_compat::MbtJson::Object(({ let __mbt_pairs_36_28 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("login")), ("username", mbt_compat::MbtJson::String("demo-user"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_36_28) }))), ("answer", mbt_compat::MbtJson::String("approve"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_32_5) })

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -36,7 +37,7 @@ import "ui"
 /// whether a time line or 正在发送 is drawn between the two sent rows.
 struct StFrame {
   at : Double
-  over : mbt_compat::OrderedMap[String, Double]
+  over : collections::OrderedMap[String, Double]
   line : Option[Double]
   foot_top : Option[Double]
   first : Option[(Double, Double, Double)]
@@ -58,12 +59,12 @@ fn st_look(t : ui::Tester) -> StFrame {
   let working = sfbase::tr("android-chat.chat.working")
   let sending = sf::t("web-main.chat.sending")
   let line = mbt_compat::opt_map(t.drawn_of(working), fn(d) { d.1 })
-  let n : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let n : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let said = t.words_said()
   for w in said {
     n.set(w.0, mbt_compat::ordered_map_get_mapkey(n, w.0).unwrap_or(0) + 1)
   }
-  let over : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let over : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   let first = st_row(st_first)
   let second = st_row(st_second)
   let foot_top = cr_foot_top(t)
@@ -157,7 +158,7 @@ fn st_faults(frames : Array[StFrame], second : Int, at : String) -> Array[String
     }
   }
   let before = frames[second]
-  let high : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let high : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   { let __mbt_mit_150 = mbt_compat::ordered_map_iter_lazy(before.over); while true { match (__mbt_mit_150.next)() { Some((k, y)) => {
     high.set(k, y)
   }, None => break } } }

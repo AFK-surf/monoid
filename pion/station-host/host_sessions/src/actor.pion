@@ -53,7 +53,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),cmft:CmftState::new()}
+    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,mcp:match mcp { Some(m) => Some(McpServers::new(m)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),interrupted:Map::new(),read_back:Map::new(),waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new()}
     match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
@@ -68,6 +68,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
     let connect_pool = WaitPool::new(8,32)
     owner.cmft.pool = Some(connect_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
+    owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page) })
     let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
     let awake = AwakeHolder::new()
@@ -254,6 +255,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (Slack cards that stopped waiting since the last look, changed where they show: card-ends.ts)
         slack_shown.look(w, db, data, connect_pool, slack_answered)
         let now_tick = clock_now_ms(w)
+        let now_mono = clock_monotonic_us() / 1000L
+        let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
+        profiles.pending_overviews.expire_local(now_mono)
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
         awake.sync(w, data, jobs, owner)
         // (a serverless station sleeps only while no turn or job runs here: host_mesh hub_fanout.pion)
@@ -286,6 +290,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if signin_due >= 0L && (wait_ms < 0L || signin_due < wait_ms) { wait_ms = signin_due }
         let round_ms = profiles.round_delay(clock_now_ms(w))
         if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
+        let local_ov_ms = profiles.pending_overviews.local_delay_ms(clock_monotonic_us() / 1000L)
+        if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
         if serving {
           let wait_timer_ms = waiting_delay_ms(owner,clock_monotonic_us()/1000L)
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
@@ -302,7 +308,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         match ev {
           None => ()
           Some(Sys(id, _)) if id == MESH_WAKE => {
-            remoting.drain(w, s, engine, owner, waits)
+            remoting.drain(w, s, engine, owner, waits, connect_pool)
             drain_archived(w,db,owner,remoting,passwords,connects)
             owner.borrow.renew(owner)
             owner.borrow.homes_made(w,data)
@@ -435,12 +441,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             // (a pause's end: what the paused connects took before it is in the store now)
             Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => match pausing.get(ev.connect_id) { Some(reply) => { let _ = pausing.remove(ev.connect_id); let _ = reply.send(ev.kind == "drained") }; None => () }
             Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {
-              if slack_pressed(w, db, data, connect_pool, slack_answered, ev) {
+              if slack_pressed(w, db, data, remoting, connects, plane, connect_pool, waits, stop, slack_answered, ev) {
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               }
             }
             Some(ConnectInbound(ev)) => {
-              if handle_connect_inbound(w, db, data, ev) {
+              if dispatch_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, ev) {
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               }
             }
@@ -448,7 +454,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)
             }
             Some(GroupRpc(rpc)) => {
-              handle_group_rpc(w, s, engine, db, data, owner, rpc)
+              handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
             }
             Some(TarLockAcquired(req_id, res)) => {
               match take_tar_lock_waiter(owner, req_id) {
@@ -524,7 +530,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 PutArchiving(body) => admin_put_archiving(w,data,body)
                 PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)
-                GetOverview(ws) => admin_get_overview_full(w,db,data,ws,connects,owner,profile_logins=Some(profile_logins),machine_logins=machine_logins)
+                GetOverview(_) => match admin_get_overview_or_park(w,data,overview_for,profiles.pending_overviews,done,clock_monotonic_us()/1000L) {
+                  Some(rep) => rep
+                  None => continue
+                }
                 PutConnect(cid, body) => {
                   let path = "/connects/" + cid
                   if connects_door.hub_enable_route(w,"PUT",path,body) {
@@ -718,6 +727,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = owner.nudging.remove(key)
                 counter.changed(key)
                 match finish_stopped(w,engine,db,data,key,turn) { Err(e) => io_eprintln(w,e); _ => () }
+                group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
                 remoting.events.end_live(key)
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 continue
@@ -726,7 +736,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let usage_gen = counter.changed_seq(key)
               comma_bridge.nudge_index(false)
               if error.is_some() { let _ = owner.nudging.remove(key) } else if nudge_undeclared(w,s,engine,db,owner,key,run) { continue }
-              match finish(w,engine,db,key,turn,error,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener) { Err(e) => io_eprintln(w,e); _ => () }
+              match finish(w,engine,db,key,turn,error,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener,remote_live=owner.remote_live) { Err(e) => io_eprintln(w,e); _ => () }
               cmft_turn_ended(w,db,owner,key,turn,usage_gen)
               if error.is_none() { arm_waiting_after_turn(db,owner,key,turn,clock_monotonic_us()/1000L) }
               // (followers told the turn is over once the store says so: one that reads it on `clear` finds it ended)

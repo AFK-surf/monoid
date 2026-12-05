@@ -40,6 +40,7 @@ pub struct TOlder {
 
 /// What this run holds of the transcripts read, by `<station>\n<key>`: the account's.
 pub struct TranscriptState {
+  histories : Map[String, present::HistoryMemo]
   // each session's live view (`link.lives`)
   views : Map[String, present::LiveView]
   // how far each goes as streams and reads said, past its summary (`#transcriptHeads`' `last`)
@@ -83,6 +84,7 @@ pub struct TranscriptState {
 
 pub fn TranscriptState::new() -> TranscriptState {
   TranscriptState::{
+    histories: Map::new(),
     views: Map::new(),
     heads: Map::new(),
     skipped: Map::new(),
@@ -124,6 +126,7 @@ fn tk_station_of(k : String) -> String {
 
 /// All of it let go of with the account.
 pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
+  self.histories.clear()
   self.views.clear()
   self.heads.clear()
   self.skipped.clear()
@@ -152,6 +155,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
 /// every map by its key; what was asked of them answers nothing (their turns move, the others' stay).
 pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[String]) -> Unit {
   let of = fn(k : String) -> Bool { stations.contains(tk_station_of(k)) }
+  for k in self.histories.keys() { if of(k) { self.histories.remove(k) } }
   for k in self.views.keys() { if of(k) { self.views.remove(k) } }
   for k in self.heads.keys() { if of(k) { self.heads.remove(k) } }
   for k in self.skipped.keys() { if of(k) { self.skipped.remove(k) } }

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -28,7 +29,7 @@ import "ui"
 ///|
 /// The app over the fixture's `mode` at width `w` on `platform`'s screen, its calls of the landing's kept and answered
 /// by `answer`, the sign-in's counted in `signed`.
-fn gate_tester(mode : String, w : Double, platform : Int, regular : Bool, calls : Array[(String, mbt_compat::MbtJson)], signed : mbt_compat::Ref[Int], answer? : (String, mbt_compat::MbtJson) -> Result[mbt_compat::MbtJson, mbt_compat::MbtJson], step? : signals::Signal[sfbase::SignInStep]) -> ui::Tester {
+fn gate_tester(mode : String, w : Double, platform : Int, regular : Bool, calls : Array[(String, mbt_compat::MbtJson)], signed : signals::Ref[Int], answer? : (String, mbt_compat::MbtJson) -> Result[mbt_compat::MbtJson, mbt_compat::MbtJson], step? : signals::Signal[sfbase::SignInStep]) -> ui::Tester {
   let answer = match answer { Some(__mbt_v) => __mbt_v, None => fn(_, _) { Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())) } }
   let step = match step { Some(__mbt_v) => __mbt_v, None => signals::signal(.Idle, same=fn(a, b) { a == b }) }
 
@@ -210,7 +211,7 @@ fn gate_cold(lang? : String, locale? : String) -> (ui::Tester, signals::Signal[s
   sf::set_words(fn(key, _) { key })
   let base = sffixture::fixture("signin")
   let step : signals::Signal[sfbase::SignInStep] = signals::signal(.Idle, same=fn(a, b) { a == b })
-  let src : sfbase::Source = { let __mbt_su_b_87 = base; let __mbt_su_f_88 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_89 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_87 = base; let __mbt_su_f_88 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_89 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name == "prefs" && lang != "" {
       let prefs = match got.value {

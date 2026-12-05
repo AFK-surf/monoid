@@ -12,6 +12,7 @@ import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 import "view"
 
@@ -76,7 +77,7 @@ fn rp_margin_line(screen : String) -> Double {
 ///|
 /// The fixture's chat opened as nodes on `screen`, its clock `clock`, its rows on pixels; words sent, taken by the
 /// station, its agent at work (its line shown) as the answer is to come.
-fn rp_open(screen : (String, Double, Double, Int), clock : mbt_compat::Ref[Double]) -> ui::Tester {
+fn rp_open(screen : (String, Double, Double, Int), clock : signals::Ref[Double]) -> ui::Tester {
   let (_, w, h, platform) = screen
   new_run()
   sffixture::fix_clock.v = Some(fn() { clock.v })
@@ -115,7 +116,7 @@ fn rp_send(t : ui::Tester, words : String) -> Unit {
 ///|
 /// Where `words` are drawn at each frame drawn while `ms` go by from `cause` (done at the clock's moment + 1, between
 /// frames), none where they are not drawn.
-fn rp_frames(t : ui::Tester, clock : mbt_compat::Ref[Double], cause : () -> Unit, words : String, ms : Double) -> Array[Option[Double]] {
+fn rp_frames(t : ui::Tester, clock : signals::Ref[Double], cause : () -> Unit, words : String, ms : Double) -> Array[Option[Double]] {
   let ys : Array[Option[Double]] = []
   t.each_frame(Some(fn() { ys.push(mbt_compat::opt_map(t.drawn_of(words), fn(d) { d.1 })) }))
   sffixture::fix_later(1.0, cause)
@@ -196,7 +197,7 @@ fn rp_field_top(t : ui::Tester) -> Double {
 ///|
 /// The answer `text` come on `screen`, `mode`: "work" while its agent's line shows, "ends" the line going as it comes,
 /// "over" the turn over and its line gone before it: every frame from its cause to rest, and where its words rest.
-fn rp_answer(screen : (String, Double, Double, Int), text : String, mode : String) -> (ui::Tester, mbt_compat::Ref[Double], Array[Option[Double]]) {
+fn rp_answer(screen : (String, Double, Double, Int), text : String, mode : String) -> (ui::Tester, signals::Ref[Double], Array[Option[Double]]) {
   let clock = mbt_compat::ref_new(0.0)
   let t = rp_open(screen, clock)
   if mode == "over" {
@@ -340,7 +341,7 @@ test "chat as nodes: two tall answers one after the other, the list held by the 
 ///|
 /// Each frame drawn while `ms` go by from `cause` (done at the fixture's clock's moment + 1, between frames): its moment
 /// and the words drawn in it (Tester::words).
-fn rp_watch(t : ui::Tester, clock : mbt_compat::Ref[Double], cause : () -> Unit, ms : Double) -> Array[(Double, Array[(String, Double, Double, Double, Double, Double)])] {
+fn rp_watch(t : ui::Tester, clock : signals::Ref[Double], cause : () -> Unit, ms : Double) -> Array[(Double, Array[(String, Double, Double, Double, Double, Double)])] {
   let frames : Array[(Double, Array[(String, Double, Double, Double, Double, Double)])] = []
   t.each_frame(Some(fn() { frames.push((t.time(), t.words())) }))
   sffixture::fix_later(1.0, cause)
