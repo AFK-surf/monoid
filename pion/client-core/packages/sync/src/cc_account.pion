@@ -106,6 +106,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.classify_let_go()
   // (what waits its turn in the vaults is the account's: told it is stale, its turns' slots let go of)
   self.vault_turns_let_go()
+  self.log_indices.logs.clear()
+  self.log_indices.total = 0
   self.account_epoch += 1L
   // (the update notices a page held open, and a chat's wait for its agent's cache to run out, are the account's)
   self.device_pages.notices_open.clear()

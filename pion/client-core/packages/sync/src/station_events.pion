@@ -21,6 +21,7 @@ pub enum ConnectionState {
 /// Strongly typed core-to-UI events pushed directly into `outbox::FrameOutbox[CoreEvent]`
 /// without JSON serialization.
 pub enum CoreEvent {
+  OverviewChanged(String, Array[String])
   ChatsChanged(String, Array[String])
   EntryAdded(String, Int, store::Entry, Option[String])
   ThreadReadChanged(String, Int, Int, Int)
@@ -43,7 +44,7 @@ pub fn core_event_scope(ev : CoreEvent) -> (String, String) {
   match ev {
     CoreEvent::LockUpdated(ws, _, _, _) => (ws, "")
     CoreEvent::LockRejected(ws, _) => (ws, "")
-    CoreEvent::ChatsChanged(st, _) => ("", st)
+    CoreEvent::OverviewChanged(st, _) | CoreEvent::ChatsChanged(st, _) => ("", st)
     CoreEvent::EntryAdded(st, _, _, _) => ("", st)
     CoreEvent::ThreadReadChanged(st, _, _, _) => ("", st)
     CoreEvent::SessionChanged(st, _, _) => ("", st)
@@ -300,7 +301,7 @@ pub fn sql_job_upsert() -> String {
 }
 
 pub fn sql_station_overview_upsert() -> String {
-  "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, NULL) ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed)"
+  "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, NULL) ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed) WHERE station.json IS NOT excluded.json"
 }
 
 fn j_str(j : base_codec::Json, k : String, fallback : String = "") -> String {
@@ -865,7 +866,8 @@ pub struct StationEvents {
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
   // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
-  mut on_overview_written : (String) -> Unit
+  mut log_indices : Option[LogIndices]
+  mut on_overview_written : (String, Bool) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
   rows_told : Array[RowTold]
@@ -930,6 +932,7 @@ pub fn StationEvents::new(
   transport : StationTransport,
 ) -> StationEvents {
   StationEvents::{
+    log_indices: None,
     workspace: workspace,
     station: station,
     db: db,
@@ -981,7 +984,7 @@ pub fn StationEvents::new(
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
-    on_overview_written: fn(_st : String) -> Unit {},
+    on_overview_written: fn(_st : String, _origin : Bool) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     rows_told: [],
     rows_told_at: Map::new(),
@@ -1025,7 +1028,7 @@ pub fn StationEvents::set_on_memory_event(self : StationEvents, cb : (String, ba
 }
 
 /// What is told as the station's overview is written (by its stream, a patch or a read whole), once committed.
-pub fn StationEvents::set_on_overview_written(self : StationEvents, cb : (String) -> Unit) -> Unit {
+pub fn StationEvents::set_on_overview_written(self : StationEvents, cb : (String, Bool) -> Unit) -> Unit {
   self.on_overview_written = cb
 }
 
@@ -1260,7 +1263,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
   self.clear_woke_callbacks()
-  self.on_overview_written = fn(_st : String) -> Unit { }
+  self.on_overview_written = fn(_st : String, _origin : Bool) -> Unit { }
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
   self.admitted_gate = None

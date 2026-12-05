@@ -31,21 +31,50 @@ struct MdAheadItem {
 
 struct MdAheadState {
   queue : Array[MdAheadItem]
+  mut upgrade : Option[MdUpgrade]
   mut queue_head : Int
   queued : Map[String, Bool]
+  replaced : Map[String, String]
+  waiting : Map[String, Array[Int]]
+  counts : Map[String, Int]
 }
 
 fn MdAheadState::new() -> MdAheadState {
   MdAheadState::{
     queue: [],
     queue_head: 0,
+    upgrade: None,
     queued: Map::new(),
+    replaced: Map::new(),
+    waiting: Map::new(),
+    counts: Map::new(),
   }
 }
 
 fn MdAheadState::remaining(self : MdAheadState) -> Int {
   let rem = self.queue.length() - self.queue_head
   if rem > 0 { rem } else { 0 }
+}
+
+fn MdAheadState::enqueue(self : MdAheadState, item : MdAheadItem) -> Unit {
+  let id = item.station + "\u{01}" + item.key
+  if !self.queued.contains(id) {
+    self.queued.set(id, true)
+    self.queue.push(item)
+  }
+}
+
+fn MdAheadState::refresh(self : MdAheadState, station : String, thread : Int, text : String, key : String, old : String) -> Unit {
+  let id = station + "\u{01}" + key
+  let owners = self.waiting.get(id).unwrap_or([])
+  if !owners.contains(thread) {
+    owners.push(thread)
+    self.waiting.set(id, owners)
+    let owner = chat_page_key(station, thread)
+    self.counts.set(owner, self.counts.get(owner).unwrap_or(0) + 1)
+  }
+  self.replaced.set(id, old)
+  self.enqueue(MdAheadItem::{ station, of_: "t:" + thread.to_string(), text, key })
 }
 
 /// Persistent per-station `MdStore` from the shared account-level `store::MdStores` registry.
@@ -68,6 +97,9 @@ fn ClientCore::md_ahead_reset(self : ClientCore) -> Unit {
   self.md_ahead.queue.clear()
   self.md_ahead.queue_head = 0
   self.md_ahead.queued.clear()
+  self.md_ahead.replaced.clear()
+  self.md_ahead.waiting.clear()
+  self.md_ahead.counts.clear()
 }
 
 /// Remove queued `MdAhead` items for `(station, thread)` when `cache.clear` forgets that chat,
@@ -78,13 +110,33 @@ fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread 
   let mut removed = false
   for i in self.md_ahead.queue_head..<self.md_ahead.queue.length() {
     let item = self.md_ahead.queue[i]
-    if item.station == station && item.of_ == target_of {
-      self.md_ahead.queued.remove(item.station + "\u{01}" + item.key)
-      removed = true
-    } else {
+    let id = item.station + "\u{01}" + item.key
+    if item.station != station {
       kept.push(item)
+      continue
+    }
+    let owners : Array[Int] = []
+    for th in self.md_ahead.waiting.get(id).unwrap_or([]) {
+      if th != thread { owners.push(th) }
+    }
+    if owners.length() > 0 {
+      self.md_ahead.waiting.set(id, owners)
+    } else {
+      self.md_ahead.waiting.remove(id)
+    }
+    if item.of_ != target_of {
+      kept.push(item)
+    } else {
+      removed = true
+      if owners.length() > 0 {
+        kept.push(MdAheadItem::{ ..item, of_: "t:" + owners[0].to_string() })
+      } else {
+        self.md_ahead.queued.remove(id)
+        self.md_ahead.replaced.remove(id)
+      }
     }
   }
+  self.md_ahead.counts.remove(chat_page_key(station, thread))
   if removed {
     self.md_ahead.queue.clear()
     self.md_ahead.queue_head = 0
@@ -97,6 +149,7 @@ fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread 
 /// Clear all `MdStore` caches and cancel `MdAhead` (account switch / DB switch / sign-out).
 pub fn ClientCore::clear_all_md_stores(self : ClientCore) -> Unit {
   self.md_ahead_reset()
+  self.md_ahead.upgrade = None
   self.md_stores.clear_all()
 }
 
@@ -269,11 +322,7 @@ pub fn ClientCore::md_ahead_thread(
     if kept.get(mk).is_some() {
       continue
     }
-    let qid = station + "\u{01}" + mk
-    if self.md_ahead.queued.get(qid).is_none() {
-      self.md_ahead.queued.set(qid, true)
-      self.md_ahead.queue.push(MdAheadItem::{ station, of_, text, key: mk })
-    }
+    self.md_ahead.enqueue(MdAheadItem::{ station, of_, text, key: mk })
   }
 }
 
@@ -291,6 +340,7 @@ pub fn ClientCore::md_ahead_step(self : ClientCore) -> Bool {
   let batch_n = if rem < MD_AHEAD_STEP { rem } else { MD_AHEAD_STEP }
   let now = self.choose_now()
   let touched_stations : Map[String, Bool] = Map::new()
+  let ready : Array[(String, Int)] = []
   let start = self.md_ahead.queue_head
   for i in 0..<batch_n {
     let item = self.md_ahead.queue[start + i]
@@ -299,9 +349,21 @@ pub fn ClientCore::md_ahead_step(self : ClientCore) -> Bool {
     let md = self.md_store_for(item.station)
     if !md.has(item.key) {
       let parsed = views::parse_md_ast(item.text)
-      md.put_prepared(item.key, base_codec::json_stringify(parsed), item.of_, now)
+      md.put_prepared(item.key, base_codec::json_stringify(parsed), item.of_, now, replaces=self.md_ahead.replaced.get(qid))
       touched_stations.set(item.station, true)
     }
+    self.md_ahead.replaced.remove(qid)
+    for thread in self.md_ahead.waiting.get(qid).unwrap_or([]) {
+      let owner = chat_page_key(item.station, thread)
+      let left = self.md_ahead.counts.get(owner).unwrap_or(1) - 1
+      if left == 0 {
+        self.md_ahead.counts.remove(owner)
+        ready.push((item.station, thread))
+      } else {
+        self.md_ahead.counts.set(owner, left)
+      }
+    }
+    self.md_ahead.waiting.remove(qid)
   }
   self.md_ahead.queue_head = start + batch_n
   if self.md_ahead.queue_head >= self.md_ahead.queue.length() {
@@ -310,7 +372,13 @@ pub fn ClientCore::md_ahead_step(self : ClientCore) -> Bool {
   }
   let st_keys = touched_stations.keys()
   for i in 0..<st_keys.length() {
-    let _ = self.md_store_for(st_keys[i]).flush_turn()
+    match self.md_store_for(st_keys[i]).flush_turn() {
+      sql::SqlResult::Err(_) => self.md_ahead.upgrade = None
+      _ => ()
+    }
+  }
+  for owner in ready {
+    self.outbox.tell(CoreEvent::OverlayApplied(owner.0, owner.1.to_string(), "chat_window"))
   }
   self.md_ahead.remaining() > 0
 }

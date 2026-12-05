@@ -37,6 +37,7 @@ struct DesiredMeshStation {
 }
 
 struct RuntimeSession {
+  device_writes : DeviceWrites
   dir : String
   owner_lock_handle : Int64
   sh : shell::Shell
@@ -157,6 +158,7 @@ fn is_loopback_http_url(url : String) -> Bool {
 
 fn flush_session_md_stores(sess : RuntimeSession) -> Unit {
   sess.core.flush_all_md_stores()
+  sess.core.rows_memo.flush_listed(sess.core.db)
   sess.core.router.flush_md_stores()
   let ks = sess.md_stores.keys()
   for i in 0..<ks.length() {
@@ -293,14 +295,19 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.ws_detail_inflight.clear()
   ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
-  // (what the changelog said and could not write yet, written before the shell goes: `Device`'s `close`)
-  runtime_flush_changelog(sess, fn(done : () -> Bool, ms : Int64) -> Bool { shell_native::drain_until(sess.sh, done, timeout_ms=ms) })
   match sess.cloud {
     Some(cs) => cs.stop()
     None => ()
   }
+  match sess.core.db_account_sub {
+    Some(sub) if !sess.core.db.temporary && !sess.core.db.is_read_only() => { let _ = sess.core.replay_pending_me(sub, session_now(sess, sub).unwrap_or("")) }
+    _ => ()
+  }
   sess.core.clear_all_md_stores()
   sess.core.stop()
+  for err in runtime_flush_device(sess, fn(done : () -> Bool, ms : Int64) -> Bool { shell_native::drain_until(sess.sh, done, timeout_ms=ms) }) {
+    log_runtime_warn(err)
+  }
   close_session_dbs(sess)
   match sess.identity {
     Some(identity) => identity.forget()
@@ -335,11 +342,13 @@ fn new_runtime_session(
   device_conn_seq : Int64,
   startup_sync_pending : Bool,
   checked_db : Bool = false,
+  device_writes : Option[DeviceWrites] = None,
 ) -> RuntimeSession {
   let refresh_coord = sync::AccountRefreshCoordinator::new()
-  let pool = AccountDbPool::new()
+  let pool = AccountDbPool::new(dir=dir)
   pool.adopt(core.db_account_sub, db, checked=checked_db)
   RuntimeSession::{
+    device_writes: match device_writes { Some(w) => w; None => DeviceWrites::new(sh) },
     dir: dir,
     owner_lock_handle: owner_lock,
     sh: sh,
@@ -415,16 +424,3 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
 }
-
-/// The changelog's writes waited for before the session stops (`changelog_flush`, then `drain` run until none waits:
-/// a write on its way and the one after it), `CHANGELOG_STOP_MS` at most; what is left said and let go.
-fn runtime_flush_changelog(sess : RuntimeSession, drain : (() -> Bool, Int64) -> Bool) -> Unit {
-  sess.core.changelog_flush()
-  let _ = sess.core.rt.run_ready()
-  if !drain(fn() -> Bool { !sess.core.changelog_pending() }, CHANGELOG_STOP_MS) {
-    log_runtime_warn("changelog not written as the session stopped")
-  }
-}
-
-/// How long a stopping session waits for the changelog's writes.
-let CHANGELOG_STOP_MS : Int64 = 2000L

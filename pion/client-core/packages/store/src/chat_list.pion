@@ -1038,11 +1038,13 @@ pub fn merge_workspace_stations_rows(
 /// Merge Cloud `workspace.json` `stations` roster with live `station(addr, "overview")` rows.
 /// Strictly isolated to `workspace` (Gate #9: zero cross-workspace leakage when `workspace != ""`).
 /// When `workspace == ""`, merges across all known workspaces and overview rows.
-pub fn list_workspace_stations_merged(
+pub fn list_workspace_station_documents(
   db : sql::Sql,
   workspace : String,
+  overviews : Option[Array[StationDocRow]] = None,
 ) -> sql::SqlResult[Array[StationDocRow]] {
-  let ov_rows = match list_stations(db, kind="overview") {
+  let source = match overviews { Some(rows) => sql::SqlResult::Ok(rows); None => list_stations(db, kind="overview") }
+  let ov_rows = match source {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }

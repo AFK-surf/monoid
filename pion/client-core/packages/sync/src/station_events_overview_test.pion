@@ -17,7 +17,7 @@ fn ov_told(core : ClientCore) -> Bool {
   let evs = core.drain_frame()
   for i in 0..<evs.length() {
     match evs[i] {
-      CoreEvent::OverlayApplied(_, "overview", "overview") => return true
+      CoreEvent::OverviewChanged(_, _) | CoreEvent::OverlayApplied(_, _, "overview") => return true
       _ => ()
     }
   }

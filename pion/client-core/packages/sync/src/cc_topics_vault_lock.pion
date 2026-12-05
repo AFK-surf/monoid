@@ -104,10 +104,15 @@ fn ClientCore::vault_shaped(self : ClientCore, id : Int64, shape : String, j : b
 fn ClientCore::evaluate_status_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let now = self.rt.now()
   let (recent, window) = self.status_recent(now)
+  let notes = self.status_db_notes.copy()
+  match self.db.full_error {
+    Some(e) => notes.push(views::StatusDbNote::{ kind: "full", detail: Some(e) })
+    None => ()
+  }
   let j = views::project_status(
     self.status_waits,
     self.status_downs,
-    self.status_db_notes,
+    notes,
     recent,
     window,
     now,
