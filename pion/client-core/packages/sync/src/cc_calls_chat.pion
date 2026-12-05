@@ -114,7 +114,7 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     cc=cc_opt,
     extra=as_file,
   ) {
-    sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("station", base_codec::json_str(target_st)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
+    sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(ck)), ("station", base_codec::json_str(target_st)), ("thread", base_codec::json_int(th)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

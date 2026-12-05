@@ -99,6 +99,30 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.ways_drop_stations(stations)
   self.gi_drop_stations(stations)
   self.composer_uploads.drop_stations(stations)
+  self.pills.drop_stations(stations, ws)
+  self.attend.drop_workspace(ws, stations)
+  let next_uh_order : Array[String] = []
+  for i in 0..<self.uploaded_here_order.length() {
+    let uk = self.uploaded_here_order[i]
+    let mut drop_uk = ws.length() > 0 && uk.starts_with(ws + "/")
+    if !drop_uk {
+      for j in 0..<stations.length() {
+        if uk.starts_with(stations[j] + "\n") {
+          drop_uk = true
+          break
+        }
+      }
+    }
+    if drop_uk {
+      self.uploaded_here.remove(uk)
+    } else {
+      next_uh_order.push(uk)
+    }
+  }
+  self.uploaded_here_order.clear()
+  for i in 0..<next_uh_order.length() {
+    self.uploaded_here_order.push(next_uh_order[i])
+  }
   self.station_host.drop_stations(stations)
   self.chat_page_reads.drop_stations(stations)
   self.station_cards.drop_stations(stations)

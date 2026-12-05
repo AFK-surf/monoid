@@ -192,15 +192,27 @@ fn ClientCore::evaluate_chat_topic(self : ClientCore, id : Int64, topic : protoc
 /// The `chat` topic: one chat by `thread` or `session`/`key`, following moves, shown once both the station asked
 /// for and the one it moved to may be read and the chat's key is confirmed there; a `new:` chat by
 /// `answer_pending_chat_topic`.
-pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
+pub fn ClientCore::answer_chat_topic(
+  self : ClientCore,
+  id : Int64,
+  topic : protocol::Topic,
+  host : TopicHost,
+  attend_session : Option[String] = None,
+) -> Option[protocol::CoreEvent] {
   // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`)
-  match self.answer_chat_view(id, topic, host) {
+  match self.answer_chat_view(id, topic, host, attend_session=attend_session) {
     Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, self.with_chat_tabs(v, topic), extra))
     other => other
   }
 }
 
-fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
+fn ClientCore::answer_chat_view(
+  self : ClientCore,
+  id : Int64,
+  topic : protocol::Topic,
+  host : TopicHost,
+  attend_session : Option[String] = None,
+) -> Option[protocol::CoreEvent] {
   let st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
@@ -269,6 +281,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
   let part = self.chat_overview(final_st)
   let profile = self.chat_profile_reader(final_st, part)
   let settlements : Array[(String, Int, views::SettledOutbox)] = []
+  let tr_read_cell : Array[Option[Int]] = []
   match views::project_chat_by_params(
     self.db,
     final_st,
@@ -291,6 +304,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
     notices=Some(self.notice_context(final_st, part, profile)),
     reads=with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, chat_ident(topic), host.lang, part)),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
+    out_thread_read=Some(tr_read_cell),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
@@ -304,10 +318,14 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
       // (its agents' Slack, Feishu, Comma and group threads, each ticked or not: `compute`'s `cc`)
       let shared = self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang), final_st, eff_th, host.lang)
       // (what it says of its station: its link, update, screens, projects, a move, its agent's cache: `compute`)
-      let asked_by = if th_opt.is_none() { sess_opt } else { None }
+      let asked_by = match attend_session {
+        Some(asess) => Some(asess)
+        None => sess_opt
+      }
       let kept = self.chat_outbox_kept(final_st, eff_th)
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
-      let value = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
+      let passed_tr = if tr_read_cell.length() > 0 { Some(tr_read_cell[0]) } else { None }
+      let value = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part, passed_thread_read=passed_tr)
       for pending in settlements {
         // A failed write leaves the FIFO and its disk row for the next draw.
         let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2)
@@ -449,7 +467,7 @@ fn ClientCore::answer_pending_chat_topic(
         if compact {
           params.push(("compact", base_codec::json_bool(true)))
         }
-        return match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host) {
+        return match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
           Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
           other => other
         }
@@ -463,7 +481,7 @@ fn ClientCore::answer_pending_chat_topic(
       if compact {
         params.push(("compact", base_codec::json_bool(true)))
       }
-      match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host) {
+      match self.answer_chat_topic(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
         Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
         other => other
       }
@@ -511,7 +529,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   }
 }
 
-/// The `chatSearch` topic.
+/// The `chatSearch` topic (`views.ts` `#chatSearch` + `refs.ts` `search`).
 fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -525,9 +543,29 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => 20
   }
+  let st_opt = match topic.param("station") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
+  let ex_opt = match topic.param("exclude") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.confirmed_station_briefs(ws_scope)
-  match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok, lang=self.lang) {
+  let opened = if scope_ok && ws_scope.length() > 0 { self.refs_opened_in(ws_scope) } else { [] }
+  match views::project_chat_search(
+    self.db,
+    ws_scope,
+    briefs,
+    q,
+    limit=lim,
+    include_workspace_doc=scope_ok,
+    lang=self.lang,
+    station=st_opt,
+    exclude=ex_opt,
+    opened=opened,
+  ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }

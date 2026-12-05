@@ -193,18 +193,29 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
       let files = present::hw_arr(m, "attachments")
       if files.length() > 0 {
         let owned = files.copy()
+        let mut files_changed = false
         for j in 0..<files.length() {
           let path = present::hw_str(files[j], "path")
-          let owner = match present::attachment_owner(agents, path, author) { Some(s) => s; None => continue }
-          owned[j] = present::cj_with(files[j], "owner", base_codec::json_str(owner))
           let p = path.unwrap_or("")
+          if p.length() > 0 && present::hw_str(files[j], "upload").is_none() {
+            match self.upload_of(station, p) {
+              Some(uid) if uid.length() > 0 => {
+                owned[j] = present::cj_with(owned[j], "upload", base_codec::json_str(uid))
+                files_changed = true
+              }
+              _ => ()
+            }
+          }
+          let owner = match present::attachment_owner(agents, path, author) { Some(s) => s; None => continue }
+          owned[j] = present::cj_with(owned[j], "owner", base_codec::json_str(owner))
+          files_changed = true
           if p.length() == 0 { continue }
           let name = views::chat_file_name(p)
           let key = station + "\u{1}" + owner + "\u{1}" + name
           let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
           let kept = match was {
             Some(b) => b
-            None => match self.db.all("SELECT 1 FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind IN ('thumb','poster') LIMIT 1", [kj_str(station), kj_str(owner), kj_str(name)]) {
+            None => match self.db.all(FILE_KEPT_HAS, [kj_str(station), kj_str(owner), kj_str(name)]) {
               sql::SqlResult::Ok(rs) => rs.length() > 0
               sql::SqlResult::Err(e) => if e.to_string().contains("no such table") { false } else { continue }
             }
@@ -212,7 +223,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           held.set(key, kept)
           if kept { owned[j] = present::cj_with(owned[j], "held", base_codec::json_bool(true)) }
         }
-        item = present::cj_with(item, "attachments", base_codec::json_arr(owned))
+        if files_changed { item = present::cj_with(item, "attachments", base_codec::json_arr(owned)) }
       }
       if field == "messages" && refs[i].length() > 0 {
         let chats : Array[base_codec::Json] = []

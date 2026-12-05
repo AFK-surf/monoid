@@ -152,6 +152,56 @@ pub fn update_thread_read(
   })
 }
 
+/// Advance a thread's read cursor up to `read_seq` without regressing (`sessions-threads.ts` `setRead`):
+/// when `read_seq < last`, preserves remaining non-zero `unread` (`min(prev_unread, last - read_seq)`);
+/// when `read_seq >= last` (or `last` is unknown), clears `unread = 0`.
+pub fn advance_thread_read(
+  db : sql::Sql,
+  station : String,
+  thread : Int,
+  read_seq : Int,
+) -> sql::SqlResult[(Int, Int)] {
+  match get_thread(db, station, thread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(tr)) => {
+      let cur_read = tr.read.unwrap_or(0)
+      let cur_unread = tr.unread.unwrap_or(0)
+      if cur_read >= read_seq {
+        return sql::SqlResult::Ok((cur_read, cur_unread))
+      }
+      let last_opt = match tr.last {
+        Some(l) if l > 0 => Some(l)
+        _ => match base_codec::json_parse(tr.json) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "last") {
+            Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => Some(n.to_int())
+            _ => None
+          }
+          base_codec::JsonParseResult::Err(_) => None
+        }
+      }
+      let rem_unread = match last_opt {
+        Some(last_v) if read_seq < last_v => {
+          let span = last_v - read_seq
+          if cur_unread > 0 {
+            if span < cur_unread { span } else { cur_unread }
+          } else {
+            0
+          }
+        }
+        _ => 0
+      }
+      match update_thread_read(db, station, thread, read_seq, rem_unread) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok((read_seq, rem_unread))
+      }
+    }
+    sql::SqlResult::Ok(None) => match update_thread_read(db, station, thread, read_seq, 0) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((read_seq, 0))
+    }
+  }
+}
+
 /// Read one workspace preference key from `workspace_pref`.
 pub fn get_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sql::SqlResult[Option[String]] {
   match db.all(sql_pref_get(), params=[base_codec::json_str(workspace), base_codec::json_str(key)]) {

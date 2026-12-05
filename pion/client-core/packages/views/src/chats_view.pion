@@ -15,41 +15,6 @@ let day_ms_i64 : Int64 = 86400000.to_int64()
 // Internal JSON helpers shared across `packages/views`
 // ---------------------------------------------------------------------------
 
-fn j_str(j : base_codec::Json, k : String) -> String {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
-fn j_opt_str(j : base_codec::Json, k : String) -> Option[String] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-    _ => None
-  }
-}
-
-fn j_opt_str_any(j : base_codec::Json, k : String) -> Option[String] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn j_bool(j : base_codec::Json, k : String) -> Bool {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-}
-
-fn j_opt_bool(j : base_codec::Json, k : String) -> Option[Bool] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
 fn j_opt_int64(j : base_codec::Json, k : String) -> Option[Int64] {
   match base_codec::json_get(j, k) {
     Some(base_codec::Json::Num(n, repr)) => {
@@ -936,6 +901,7 @@ pub fn project_chats(
   }
   let changing_by_station : Map[String, Array[store::ChangingRow]] = Map::new()
   for row in changing {
+    if j_bool(parse_json_or_null(row.json), "restoreGuard") { continue }
     let at = changing_by_station.get(row.station).unwrap_or([])
     at.push(row)
     changing_by_station.set(row.station, at)
@@ -1285,6 +1251,77 @@ pub fn project_chats(
   }
   memo.whole = whole_sig
   memo.scope_wholes.set(workspace, whole_sig)
+
+  // Project optimistic `restore` rows (`archived: false` on a row currently only in `archived = 1`, `local.ts:840-881`).
+  for st_brief in stations {
+    let chs = match changing_by_station.get(st_brief.address) {
+      Some(rs) => rs
+      None => continue
+    }
+    let cid_m = changing_id_map.get(st_brief.address).unwrap_or(Map::new())
+    let cth_m = changing_th_map.get(st_brief.address).unwrap_or(Map::new())
+    for j in 0..<chs.length() {
+      let cj = parse_json_or_null(chs[j].json)
+      let restore_raw = match base_codec::json_get(cj, "restore") {
+        Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+        _ => continue
+      }
+      let rid = match j_opt_str(restore_raw, "id") {
+        Some(s) if s.length() > 0 => s
+        _ => match j_opt_str(cj, "session") {
+          Some(s) if s.length() > 0 => s
+          _ => continue
+        }
+      }
+      let dk = memo_key(st_brief.address, rid)
+      if seen_rows.get(dk).is_some() {
+        continue
+      }
+      let r_sess = j_opt_str(restore_raw, "session").unwrap_or(rid)
+      let r_th = j_opt_int(restore_raw, "thread")
+      let mut ov = empty_change_overlay()
+      match cid_m.get(rid) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }
+      match cid_m.get(r_sess) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }
+      match r_th { Some(th) => match cth_m.get(th) { Some(x) => { ov = merge_overlays(ov, x) }; None => () }; None => () }
+      if ov.archive_override != Some(false) {
+        continue
+      }
+      seen_rows.set(dk, true)
+      let has_draft = draft_set.get(st_brief.address + "\u{01}" + rid).is_some() || draft_set.get(st_brief.address + "\u{01}" + r_sess).is_some()
+      let r_last = j_opt_int64(restore_raw, "lastActiveAt").unwrap_or(now_ms)
+      let r_pin = match base_codec::json_get(restore_raw, "pinned") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+        _ => None
+      }
+      let (row_json, eff_pin, eff_last, eff_arch, _) = build_listed_chat(
+        st_brief,
+        multi_station,
+        rid,
+        restore_raw,
+        r_pin,
+        r_last,
+        ov,
+        has_draft,
+        marks,
+        db_unread=None,
+        now_ms=now_ms,
+        lang=lang,
+      )
+      if !eff_arch && chat_row_matches(row_json, filter) {
+        total += 1
+        if filter.group_by_project {
+          group_totals_add_row(totals, row_json, eff_last, Some(false))
+        }
+        projected.push(ProjectedItem::{
+          station: st_brief.address,
+          id: rid,
+          pinned_at: eff_pin,
+          last_active: eff_last,
+          row: row_json,
+        })
+      }
+    }
+  }
 
   // Merge pending local new-chat placeholders (deduplicated against confirmed station rows by clientKey), those the
   // filter keeps (`#chatsMade`'s `asked`, made as any row: of no project, no tag and read), counted as they show.
