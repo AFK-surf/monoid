@@ -412,6 +412,15 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   // its buttons: `grouped`, one part of the foot's row (across from how long, beside them); else each a part of the
   // foot's own row, as an ask's are (@sf.ask_buttons_node): where they have not the room on one line, the one after goes
   // on to a line over the first, the first kept in the foot's start corner
+  let can_bw_save = fn() {
+    if !(save() && !remove() && !describe() && !browse() && signs_in() == "") {
+      return false
+    }
+    match bitwarden_save() {
+      Some((sk, _, _)) => bitwarden_save_kind_supported(sk) && bitwarden_save_available(core, ws())
+      Option::None => false
+    }
+  }
   let primary = fn(p : view::View, kind : Int) {
     if kind == 1 {
       // (kept only in a vault that is on here: the way to turn it on first)
@@ -430,17 +439,8 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         }
       }, approve, tone=if signals::untracked(remove) { .DangerSolid } else { .Primary }, busy=fn() { busy(true) }, disabled=fn() { under() || empty() || !valid_time() }, card_words=foot, loc="src/sfapp/settings/vault_ask_node.mbt:458:7-473:8@stillfail")
       |> ignore
-      let can_bw_save = fn() {
-        if !(save() && !remove() && !describe() && !browse() && signs_in() == "") {
-          return false
-        }
-        match bitwarden_save() {
-          Some((sk, _, _)) => bitwarden_save_kind_supported(sk) && bitwarden_save_available(core, ws())
-          Option::None => false
-        }
-      }
-      p.show(can_bw_save, fn(bw) {
-        sf::button_node(bw, fn() { tr("web-pages.plugins.bitwarden.saveAction") }, fn() {
+      if kind == 4 {
+        sf::button_node(p, fn() { tr("web-pages.plugins.bitwarden.saveAction") }, fn() {
           signals::untracked(fn() {
             match bitwarden_save() {
               Some((sk, item_name, reason)) => {
@@ -458,7 +458,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           })
         }, tone=.Ghost, disabled=fn() { under() || empty() }, card_words=foot)
         |> ignore
-      })
+      }
     }
   }
   let deny = fn(p : view::View) {
@@ -478,7 +478,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         Some(.SetUp) => 1
         Some(.NoKey) => 2
         Some(.Empty) => 3
-        _ => 0
+        _ => if can_bw_save() { 4 } else { 0 }
       }
     }, fn(p, kind) {
       if grouped {
