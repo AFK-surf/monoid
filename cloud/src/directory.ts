@@ -690,6 +690,14 @@ export class Directory extends DurableObject<Env> {
     return this.#hub.rotateKey(by, this.env.PUBLIC_ORIGIN);
   }
 
+  adminRotateHubReportToken() {
+    return this.#hub.rotateReportToken(this.env.PUBLIC_ORIGIN);
+  }
+
+  verifyHubReportToken(hashHex: string): boolean {
+    return this.#hub.verifyHubReportToken(hashHex);
+  }
+
   adminSetWorkspaceHub(workspace: string, enabled: boolean): { id: string; hub_enabled: boolean } {
     return this.#hub.setWorkspaceHub(workspace, enabled);
   }

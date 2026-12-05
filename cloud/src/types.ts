@@ -77,7 +77,7 @@ export type AccountEvent =
   | { type: "feedback"; workspace: string };
 
 /** The operator's console's lists (AccountEvent `admin`). */
-export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub";
+export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" | "hub/load";
 
 /** How Monoid Hub rollout is controlled from the admin console. */
 export type AdminHubMode = "off" | "allowlist" | "all";
@@ -102,6 +102,17 @@ export interface AdminHubConfig {
   enabled_workspaces: number;
   updated_at: number;
   updated_by: string;
+  report_url: string;
+  report_token_configured: boolean;
+  report_token_prefix: string | null;
+  report_token_at: number | null;
+}
+
+export interface AdminHubReportToken {
+  report_token: string;
+  report_token_prefix: string;
+  report_token_at: number;
+  report_url: string;
 }
 
 /** An Admin API key listed in the console (never includes the secret or its hash). Times in seconds. */

@@ -294,6 +294,7 @@ export const PARAMS: Record<string, string> = {
   "admin.revokeKey": "id:string",
   "admin.hubSet": "url?:string mode?:string",
   "admin.hubRotateKey": "",
+  "admin.hubRotateReportToken": "",
   "admin.workspaceSetHub": "workspace:string enabled:boolean",
 };
 
@@ -1050,6 +1051,8 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("POST", () => "/v1/admin/hub", p.pick(["url", "mode"]));
     case "admin.hubRotateKey":
       return op("POST", () => "/v1/admin/hub/rotate-key", null);
+    case "admin.hubRotateReportToken":
+      return op("POST", () => "/v1/admin/hub/rotate-report-token", null);
     case "admin.workspaceSetHub":
       return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/hub`, { enabled: p.bool("enabled") });
     default:

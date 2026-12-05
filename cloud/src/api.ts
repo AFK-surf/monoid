@@ -25,6 +25,7 @@ import { FEEDBACK_LIMITS, receiveFeedback, receiveReply } from "./feedback";
 import { pushKey, registration, stationNotify } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
+import { receiveHubLoad } from "./hub-load";
 import { receiveLoad, relaysLoad } from "./relay-load";
 import { receiveIncidents, receiveReleased, serveStatus } from "./status";
 import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUnreached, type SpanNotes } from "./tracing";
@@ -201,6 +202,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/.well-known/monoid-hub-keys" && method === "GET") {
     return reply(await env.DIRECTORY.getByName("primary").hubKeys(), 200, { "cache-control": "public, max-age=60" });
   }
+
+  if (path === "/v1/hub/load" && method === "POST") return receiveHubLoad(request, env);
 
   // ── the relays on machines of their own: their counters, a minute apart (relay-load.ts) ──
   if (path === "/v1/relays/load" && method === "POST") return receiveLoad(request, env);
@@ -945,6 +948,12 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   }
   if (path === "/v1/admin/hub/rotate-key" && method === "POST") {
     return audited(env, by, "hub.rotate_key", "monoid-hub", "", () => directory(() => dir.adminRotateHubKey(by)));
+  }
+  if (path === "/v1/admin/hub/rotate-report-token" && method === "POST") {
+    return audited(env, by, "hub.rotate_report_token", "monoid-hub", "", () => directory(() => dir.adminRotateHubReportToken()));
+  }
+  if (path === "/v1/admin/hub/load" && method === "GET") {
+    return reply(await env.RELAY_LOAD.getByName("primary").hubView());
   }
   // Each with its sign-up link: that is the web app's, on the other origin (each product's, `links`, where it is two).
   if (path === "/v1/admin/invite-codes" && method === "GET") return directory(async () => ({ codes: (await dir.inviteCodes()).map((c) => ({ ...c, ...inviteLinks(env, c.code) })) }));

@@ -3337,5 +3337,18 @@
   "web-pages.security.mixedBrandsBodyMonoid": "你的账号同时存在 {legacy} 与 monoid 受信任设备，长期混用会导致审批弹窗发错应用、重复推送或设备状态割裂。确认 monoid 正常后，建议在下方移除旧的 {legacy} 设备。",
   "web-pages.security.mixedBrandsGuide": "查看迁移指引",
   "web-pages.admin.hub.allConfirm": "确认对所有未上锁 workspace 开启 Monoid Hub？",
-  "web-pages.admin.hub.allConfirmBody": "所有未上锁的 workspace 将立即通过已配置的 Hub 转发流量；已上锁（安全模式）的 workspace 仍严格仅走端到端直连。"
+  "web-pages.admin.hub.allConfirmBody": "所有未上锁的 workspace 将立即通过已配置的 Hub 转发流量；已上锁（安全模式）的 workspace 仍严格仅走端到端直连。",
+  "web-pages.admin.hub.stats": "运行统计",
+  "web-pages.admin.hub.statsEmpty": "尚未收到 Hub 上报。请将下方的上报地址和令牌配置到每个 Hub Pod。",
+  "web-pages.admin.hub.podHealth": "Pod 健康状态",
+  "web-pages.admin.hub.podsEmpty": "最近 24 小时内没有 Pod 上报。",
+  "web-pages.admin.hub.reportCredentials": "指标上报凭证",
+  "web-pages.admin.hub.reportUrl": "上报地址",
+  "web-pages.admin.hub.reportUrlHint": "将指标以 JSON 发送到此地址，并将上报令牌作为 Bearer 凭证。",
+  "web-pages.admin.hub.reportToken": "上报令牌",
+  "web-pages.admin.hub.reportRotate": "轮换上报令牌",
+  "web-pages.admin.hub.reportGenerate": "生成上报令牌",
+  "web-pages.admin.hub.reportCopyHint": "请复制此令牌并配置到每个 Hub Pod。令牌仅显示一次。",
+  "web-pages.admin.hub.reportRotateHint": "轮换后，使用旧令牌的上报会被拒绝。请在每个 Hub Pod 上更新令牌。",
+  "web-pages.admin.hub.reportGenerateHint": "生成令牌，以授权 Hub Pod 上报指标。"
 }

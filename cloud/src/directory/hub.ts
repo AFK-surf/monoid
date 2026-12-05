@@ -1,9 +1,10 @@
 // Monoid Hub configuration, dynamic ML-DSA-87 signing key lifecycle, and per-workspace allowlist,
 // all managed in Directory SQLite (zero Cloudflare Workers env vars).
 import { ulid } from "ulid";
-import { nowSeconds } from "../auth";
+import { nowSeconds, randomSecret } from "../auth";
 import { generateHubSigningSeed, hubPublicKeyFromSeed, normalizeHubUrl } from "../grants";
-import type { AdminHubConfig, AdminHubMode, HubPublicKeyEntry } from "../types";
+import { hubReportTokenHash, hubReportUrl } from "../hub-load";
+import type { AdminHubConfig, AdminHubMode, AdminHubReportToken, HubPublicKeyEntry } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LIST, fail } from "./types";
 
@@ -22,6 +23,8 @@ type HubRow = {
   prev_expires_at: number | null;
   updated_at: number;
   updated_by: string;
+  report_token_prefix: string | null;
+  report_token_at: number | null;
 };
 
 export interface HubTokenMaterial {
@@ -52,7 +55,7 @@ export class DirectoryHub {
   /** Reads the singleton `hub_config` row, lazily generating a fresh 32-byte ML-DSA-87 seed on first access. */
   #row(): HubRow {
     const existing = this.#db.one(
-      "SELECT url, mode, signing_seed, key_id, prev_public_key, prev_key_id, prev_expires_at, updated_at, updated_by FROM hub_config WHERE id = 1",
+      "SELECT url, mode, signing_seed, key_id, prev_public_key, prev_key_id, prev_expires_at, updated_at, updated_by, report_token_prefix, report_token_at FROM hub_config WHERE id = 1",
     );
     if (existing) {
       return {
@@ -65,6 +68,8 @@ export class DirectoryHub {
         prev_expires_at: (existing.prev_expires_at as number | null) ?? null,
         updated_at: existing.updated_at as number,
         updated_by: existing.updated_by as string,
+        report_token_prefix: existing.report_token_prefix as string | null,
+        report_token_at: existing.report_token_at as number | null,
       };
     }
     const seed = generateHubSigningSeed();
@@ -143,6 +148,10 @@ export class DirectoryHub {
       enabled_workspaces: enabledCount,
       updated_at: row.updated_at,
       updated_by: row.updated_by,
+      report_url: hubReportUrl(publicOrigin),
+      report_token_configured: row.report_token_prefix !== null,
+      report_token_prefix: row.report_token_prefix,
+      report_token_at: row.report_token_at,
     };
   }
 
@@ -210,6 +219,24 @@ export class DirectoryHub {
     this.#pubCache = { keyId: nextKeyId, publicKey: hubPublicKeyFromSeed(nextSeed) };
     this.#host.adminChanged("hub");
     return this.adminConfig(publicOrigin);
+  }
+
+  async rotateReportToken(publicOrigin: string): Promise<AdminHubReportToken> {
+    const report_token = `mhrep_${randomSecret()}`;
+    const hash = await hubReportTokenHash(report_token);
+    const report_token_prefix = report_token.slice(0, 14);
+    const report_token_at = nowSeconds();
+    this.#row();
+    this.#db.run("UPDATE hub_config SET report_token_hash = ?, report_token_prefix = ?, report_token_at = ? WHERE id = 1", hash, report_token_prefix, report_token_at);
+    this.#host.adminChanged("hub");
+    return { report_token, report_token_prefix, report_token_at, report_url: hubReportUrl(publicOrigin) };
+  }
+
+  verifyHubReportToken(hashHex: string): boolean {
+    const stored = this.#db.one("SELECT report_token_hash FROM hub_config WHERE id = 1")?.report_token_hash;
+    if (typeof stored !== "string" || !/^[0-9a-f]{64}$/.test(hashHex) || stored.length !== 64) return false;
+    const encoder = new TextEncoder();
+    return crypto.subtle.timingSafeEqual(encoder.encode(stored), encoder.encode(hashHex));
   }
 
   /** Toggles a workspace on or off the Hub allowlist from the Admin Console, immediately pushing to stations & members. */

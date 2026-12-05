@@ -238,7 +238,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("id", ParamKind::PStr, ParamHow::HReq),
     ])
   }
-  if name == "adminRelays" {
+  if name == "adminRelays" || name == "adminHubLoad" {
     return Some([
       ("account", ParamKind::PStr, ParamHow::HReq),
       ("range", ParamKind::PStr, ParamHow::HSkip),
@@ -632,7 +632,7 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
   n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
-  n == "adminList" || n == "adminItem" || n == "adminOverview" || n == "adminRelays" ||
+  n == "adminList" || n == "adminItem" || n == "adminOverview" || n == "adminRelays" || n == "adminHubLoad" ||
   n == "workspaceWays" || n == "projects" || n == "project" || n == "tags"
 }
 
@@ -650,6 +650,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "adminItem" ||
   n == "adminOverview" ||
   n == "adminRelays" ||
+  n == "adminHubLoad" ||
   n == "rigs" ||
   n == "devices" ||
   n == "slackTokens" ||
