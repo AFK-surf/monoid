@@ -28,6 +28,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "changelog" => self.evaluate_changelog_topic(id, topic)
     "stations" => self.evaluate_stations_topic(id, topic)
     "station" => self.evaluate_station_topic(id, topic)
+    "overview" => self.evaluate_overview_topic(id, topic)
     "host" => self.evaluate_host_topic(id, topic)
     "way" => self.evaluate_way_topic(id, topic)
     "agentCard" => self.evaluate_agent_card_topic(id, topic)

@@ -180,9 +180,10 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
   if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" {
     return topic_text(topic, "workspace") == ws
   }
-  // (its stations' use followed again as the workspace or any of its stations is confirmed)
-  if topic.name == "resources" {
-    return topic_text(topic, "scope") == ws
+  // (its stations' use, billing/fleet, and long-running work followed again as the workspace or any of its stations is confirmed)
+  if topic.name == "resources" || topic.name == "usage" || topic.name == "fleet" || views::owed_scope_reads_of(topic.name).length() > 0 {
+    let sc = topic_text(topic, "scope")
+    return (if sc.length() > 0 { sc } else { self.workspace }) == ws
   }
   (is_station_read_topic(topic.name) || transcript_topic_names().contains(topic.name)) && resource_key == "chats:" + topic_text(topic, "station")
 }
@@ -209,6 +210,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.machine_logins_shown(topic)
   } else if views::owed_read_of(topic.name).is_some() {
     self.station_memory_shown(topic)
+  } else if views::owed_scope_reads_of(topic.name).length() > 0 {
+    self.scope_memory_shown(topic)
   } else if topic.name == "driveBrowse" {
     self.browse_held.started(topic_text(topic, "place"))
   } else if topic.name == "drive" {
@@ -261,6 +264,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     if st.length() > 0 {
       self.read_station_presets(st)
     }
+  } else if topic.name == "usage" || topic.name == "fleet" {
+    self.usage_topic_shown(topic)
+  } else if topic.name == "stationUpdates" {
+    self.arm_station_updates_stale_wake()
   }
 }
 
@@ -336,6 +343,7 @@ fn ClientCore::station_stream_opened(
     }
   }
   self.memberships_station_back(st)
+  self.usage_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
   self.job_logs_opened(st)
   // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
@@ -446,6 +454,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.carry_preset_projects(st)
     }
+  } else if name == "usage" {
+    // (its usage changed from `from` on: read incrementally where shown, `sync.ts` `#event` `"usage"`)
+    self.usage_event_told(st, data)
   }
 }
 
@@ -471,5 +482,9 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
   } else if topic.name == "jobLog" {
     // (its log no longer asked of the stream)
     self.job_logs_wanted(topic_text(topic, "station"))
+  } else if topic.name == "longJobs" {
+    self.arm_earliest_long_jobs_wake(self.rt.now())
+  } else if topic.name == "stationUpdates" {
+    self.arm_station_updates_stale_wake()
   }
 }

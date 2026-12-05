@@ -187,9 +187,10 @@ test("host_passwords E2E: password_use -> SSE event -> /passwords/requests -> gr
   writeFileSync(join(a.data, "mesh", "lock.json"), JSON.stringify({ entries: [genesisEntry] }));
   writeFileSync(join(a.data, "mesh", "locks", "w2.json"), JSON.stringify({ entries: [w2GenesisEntry] }));
 
+  const fakeOut = fresh("out");
   const station = await launch(a.data, a.app, {
     PATH: binOf("r-reply"),
-    FAKE_OUT: fresh("out"),
+    FAKE_OUT: fakeOut,
     FAKE_STATION: "a",
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
   });
@@ -414,8 +415,9 @@ test("host_passwords E2E: password_use -> SSE event -> /passwords/requests -> gr
     });
     assert.equal(postArchiveRun.status, 401, `archived session must be refused: ${postArchiveRun.raw}`);
 
-    // 11. P1-1: Real waiting agent automatically wakes up and receives approval notice via deliver_pending
-    const wakeOut = fresh("wake-out");
+    // 11. P1-1 & Round-2 (#2): Real waiting agent automatically wakes up and receives approval notice via
+    // session-only InboxNotices (NOT persisted into shared chat history `entries`)
+    const { readdirSync, readFileSync: readFs } = await import("node:fs");
     const wakeSession = await ask(aliceConn, "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Wakeup E2E" });
     assert.equal(wakeSession.status, 200, wakeSession.text);
     const wakeKey = wakeSession.json.key as string;
@@ -441,23 +443,25 @@ test("host_passwords E2E: password_use -> SSE event -> /passwords/requests -> gr
       PASSWORD_TAG.grant,
     );
     assert.equal((await ask(aliceConn, "POST", "/passwords/grants", {}, wakeGrant)).status, 200);
-    // Verify the station automatically delivered the approval notice to the waiting agent (delivered_at IS NOT NULL)
-    await given(
-      "waiting agent automatically woken with approval delivery",
+    // Verify the station automatically delivered the session-only notice to the waiting agent
+    const wakePrompt = await given(
+      "waiting agent automatically woken with session-only approval notice",
       () => {
-        const d = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
-        try {
-          const row = d.prepare(
-            "SELECT d.delivered_at FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n WHERE d.session = ? AND e.author_kind = 'station' AND e.text LIKE ? LIMIT 1",
-          ).get(wakeKey, `%${wakeReqId}%`) as { delivered_at: number | null } | undefined;
-          return row !== undefined && row.delivered_at !== null;
-        } finally {
-          d.close();
+        for (const name of readdirSync(fakeOut)) {
+          if (!name.startsWith("prompt-") || !name.endsWith(".json")) continue;
+          const body = readFs(join(fakeOut, name), "utf8");
+          if (body.includes(wakeReqId)) return body;
         }
+        return null;
       },
       station.err,
     );
-    void wakeOut;
+    assert.ok(wakePrompt.includes(wakeReqId), wakePrompt);
+    // Verify ZERO approval notices were persisted to chat DB `entries`
+    const wakeCheckDb = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const wakeEntries = wakeCheckDb.prepare("SELECT text FROM entries WHERE text LIKE ?").all(`%${wakeReqId}%`) as { text: string }[];
+    wakeCheckDb.close();
+    assert.equal(wakeEntries.length, 0, `approval notice must NOT be written to chat entries: ${JSON.stringify(wakeEntries)}`);
 
     aliceConn.close(0, "done");
     bobConn.close(0, "done");
@@ -469,6 +473,415 @@ test("host_passwords E2E: password_use -> SSE event -> /passwords/requests -> gr
     await bobEp.close();
     await viewerEp.close();
     await otherWsEp.close();
+    await station.stop();
+  }
+});
+
+test("host_passwords E2E (#2/#3/#4/#5/#6/#7): real once-grant SSE approval, Ed25519+OpenSSH RSA SSH_AUTH_SOCK, session-only notice (no entries leak), proxy omits hidden, NUL & <4B checks", { skip, timeout: 60000 }, async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { createPublicKey, verify } = await import("node:crypto");
+  const { grantKeys, signJwt } = makeJwtSigner();
+  const alice = makeDevice("u_alice", "alice@example.com", "Alice Mac");
+
+  const a = stationDir({
+    language: "en",
+    profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    connects: [],
+  });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const aliceEp = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+
+  const genesisBody = {
+    owner: alice.sub,
+    origins: ["https://app.still.fail"],
+    rp_id: "app.still.fail",
+    cloud_keys: grantKeys,
+    members: [{ sub: alice.sub, email: alice.email, role: "owner" }],
+    devices: [{ id: aliceEp.id(), sub: alice.sub, kind: "app", label: alice.label, sign_key: alice.key }],
+    passkeys: [],
+    stations: [{ key: a.id, name: "a" }],
+    gateways: [],
+  };
+  const baseGenesis = { v: 1, ws: "w1", seq: 0, prev: null, at: 1000, kind: "genesis", body: genesisBody } as Omit<Entry, "sig">;
+  const genesisEntry = { ...baseGenesis, sig: { key: alice.key, alg: "Ed25519" as const, sig: alice.signRaw(lockBytes(entryHash(baseGenesis as Entry))) } };
+  genesis(genesisEntry as Entry);
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  writeFileSync(join(a.data, "mesh", "lock.json"), JSON.stringify({ entries: [genesisEntry] }));
+
+  // Generate throwaway OpenSSH Ed25519 and OpenSSH RSA private keys for real SSH agent E2E (#5)
+  const keyPath = join(a.data, "test_ed25519");
+  execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "pion-e2e@example", "-f", keyPath]);
+  const sshPem = readFileSync(keyPath, "utf8");
+  const sshPubB64 = readFileSync(`${keyPath}.pub`, "utf8").trim().split(/\s+/)[1]!;
+
+  const rsaKeyPath = join(a.data, "test_rsa");
+  execFileSync("ssh-keygen", ["-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "pion-rsa-e2e@example", "-f", rsaKeyPath]);
+  const rsaPem = readFileSync(rsaKeyPath, "utf8");
+  const rsaPubB64 = readFileSync(`${rsaKeyPath}.pub`, "utf8").trim().split(/\s+/)[1]!;
+  const rsaPemPub = execFileSync("ssh-keygen", ["-e", "-m", "PKCS8", "-f", `${rsaKeyPath}.pub`], { encoding: "utf8" });
+  const rsaPublicKey = createPublicKey(rsaPemPub);
+
+  const sshFakeOut = fresh("out-ssh");
+  const station = await launch(a.data, a.app, {
+    PATH: `${binOf("r-reply")}:${process.env.PATH ?? ""}`,
+    FAKE_OUT: sshFakeOut,
+    FAKE_STATION: "a",
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+  });
+
+  try {
+    const meshPort = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const mcpPort = await given("mcp port", () => {
+      const m = readJson(join(a.data, "run", "mcp.json"));
+      if (typeof m?.port === "number" && m.port > 0) return m.port as number;
+      const ports = readJson(join(a.data, "run", "ports.json"));
+      if (typeof ports?.mcp === "number" && ports.mcp > 0) return ports.mcp as number;
+      return null;
+    }, station.err);
+
+    const res = await openAdminConn(aliceEp, a.id, `127.0.0.1:${meshPort}`, signJwt("w1", aliceEp.id(), alice.sub, alice.email, "owner"));
+    assert.equal(res.helloReply?.ok, true);
+    const aliceConn = res.conn;
+
+    // Subscribe to live SSE events so grants follow the real approval path (pending SSE -> GET -> POST once grant -> granted SSE)
+    const evStream = await aliceConn.openBi();
+    await writeLine(evStream, { method: "GET", path: "/admin/api/events", headers: {} });
+    await evStream.finish();
+    const evReader = new LineReader(evStream);
+    const evHead = await evReader.line();
+    assert.equal(evHead.status, 200, `events head: ${JSON.stringify(evHead)}`);
+    const sseEvents: { event: string; data: any }[] = [];
+    let sseBuf = "";
+    const drainSse = (async () => {
+      for (;;) {
+        const chunk = await evReader.chunk();
+        if (chunk === null) break;
+        sseBuf += chunk.toString("utf8");
+        let idx: number;
+        while ((idx = sseBuf.indexOf("\n\n")) >= 0) {
+          const frame = sseBuf.slice(0, idx);
+          sseBuf = sseBuf.slice(idx + 2);
+          const evLine = frame.split("\n").find((l) => l.startsWith("event:"));
+          const dataLine = frame.split("\n").find((l) => l.startsWith("data:"));
+          if (evLine && dataLine) {
+            try {
+              sseEvents.push({ event: evLine.slice(6).trim(), data: JSON.parse(dataLine.slice(5).trim()) });
+            } catch {}
+          }
+        }
+      }
+    })().catch(() => {});
+
+    const made = await ask(aliceConn, "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "SSH & Custom Fields E2E" });
+    assert.equal(made.status, 200, made.text);
+    const sessionKey = made.json.key as string;
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const sessionToken = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey) as { token: string }).token;
+    db.close();
+
+    const at = Math.floor(Date.now() / 1000);
+    let rpcId = 100;
+    const approveOnce = async (
+      askArgs: Record<string, unknown>,
+      mode: string,
+      hosts: string[],
+      secretObj: Record<string, unknown>,
+      matchedName: string,
+    ) => {
+      const askRes = await mcpCall(mcpPort, sessionToken, rpcId++, "tools/call", { name: "password_use", arguments: askArgs });
+      assert.ok(!askRes.json.result.isError, askRes.raw);
+      const reqId = JSON.parse(askRes.json.result.content[0].text).request as string;
+      await given(`SSE pending for ${reqId}`, () => sseEvents.some((e) => e.event === "password-request" && e.data?.id === reqId && e.data?.status === "pending"), station.err);
+      const list = await ask(aliceConn, "GET", "/passwords/requests");
+      const req = list.json.requests.find((r: any) => r.id === reqId);
+      assert.ok(req, `pending request ${reqId} missing from GET /passwords/requests`);
+      const sealed = seal(req.box, Buffer.from(JSON.stringify(secretObj), "utf8"), passwordGrantContext("w1", reqId), PASSWORD_SEAL_INFO);
+      const g = alice.signObj(
+        { v: 1, ws: "w1", request: reqId, mode, hosts, scope: "once", exp: at + 3600, provider: "bitwarden", matchedName, secret: sealed, at },
+        PASSWORD_TAG.grant,
+      );
+      const gRes = await ask(aliceConn, "POST", "/passwords/grants", {}, g);
+      assert.equal(gRes.status, 200, gRes.text);
+      await given(`SSE granted for ${reqId}`, () => sseEvents.some((e) => e.event === "password-request" && e.data?.id === reqId && e.data?.status === "granted"), station.err);
+      return reqId;
+    };
+
+    // 1a. (#5 + #2 + #6 + #7) End-to-end Pion SSH password_run (Ed25519, real once-grant):
+    // live SSH_AUTH_SOCK lists key + signs challenge, visible fields exported, hidden field NOT exported,
+    // approval notice delivered ONLY via session InboxNotices (zero plaintext in chat DB `entries`).
+    const sshReqId = await approveOnce(
+      { name: "Prod Bastion", uri: "ssh://deploy@prod.example.com", kind: "ssh_key", reason: "check uptime", mode: "ssh" },
+      "ssh",
+      [],
+      {
+        kind: "ssh_key",
+        name: "Prod Bastion",
+        provider: "bitwarden",
+        fields: {
+          private_key: sshPem,
+          custom: JSON.stringify([
+            { name: "Host\r\nAlias\u2028X", value: "bastion-field.internal\nExtra\u2029Line", hidden: false },
+            { name: "Port", value: "2222", hidden: false },
+            { name: "OTP Seed", value: "JBSWY3DPEHPK3PXP", hidden: true },
+          ]),
+        },
+      },
+      "Prod Bastion",
+    );
+    const sshCmd = [
+      'python3 -c \'import base64, os, socket, struct',
+      'sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)',
+      'sock.connect(os.environ["SSH_AUTH_SOCK"])',
+      'def xchg(payload):',
+      '  sock.sendall(struct.pack(">I", len(payload)) + payload)',
+      '  n = struct.unpack(">I", sock.recv(4))[0]',
+      '  buf = b""',
+      '  while len(buf) < n: buf += sock.recv(n - len(buf))',
+      '  return buf',
+      'r = xchg(b"\\x0b")',
+      'assert r[0] == 12, r',
+      'count = struct.unpack(">I", r[1:5])[0]',
+      'assert count == 1, count',
+      'klen = struct.unpack(">I", r[5:9])[0]',
+      'blob = r[9:9+klen]',
+      'print("PUB=" + base64.b64encode(blob).decode())',
+      'data = b"pion-ssh-sign-challenge"',
+      'sig = xchg(b"\\x0d" + struct.pack(">I", len(blob)) + blob + struct.pack(">I", len(data)) + data + struct.pack(">I", 0))',
+      'assert sig[0] == 14, sig',
+      'print("SIGN_OK=1")',
+      'print("HOST=" + os.environ.get("STILLFAIL_FIELD_HOST_ALIAS_X", "UNSET").splitlines()[0])',
+      'print("PORT=" + os.environ.get("STILLFAIL_FIELD_PORT", "UNSET"))',
+      'print("OTP=" + os.environ.get("STILLFAIL_FIELD_OTP_SEED", "UNSET"))\'',
+    ].join("\n");
+    const sshRun = await mcpCall(mcpPort, sessionToken, rpcId++, "tools/call", {
+      name: "password_run",
+      arguments: { grant: sshReqId, command: sshCmd },
+    });
+    assert.ok(!sshRun.json.result.isError, `Pion SSH password_run failed: ${sshRun.raw}`);
+    const sshOut = sshRun.json.result.content[0].text as string;
+    assert.ok(sshOut.includes(`PUB=${sshPubB64}`), `expected matching ed25519 pubkey in SSH_AUTH_SOCK output:\n${sshOut}`);
+    assert.match(sshOut, /SIGN_OK=1/);
+    assert.match(sshOut, /HOST=bastion-field\.internal/);
+    assert.match(sshOut, /PORT=2222/);
+    assert.match(sshOut, /OTP=UNSET/, "ssh grant must NOT export hidden custom fields");
+
+    // Once-grant is single-use: second password_run on sshReqId MUST fail
+    const sshReuse = await mcpCall(mcpPort, sessionToken, rpcId++, "tools/call", {
+      name: "password_run",
+      arguments: { grant: sshReqId, command: "echo should-not-reuse" },
+    });
+    assert.equal(sshReuse.json.result.isError, true, `once grant must not be reusable: ${sshReuse.raw}`);
+
+    // Verify agent received folded session notice via InboxNotices AND chat DB `entries` has ZERO field values (#2/#6/#7)
+    const deliveredNotice = await given(
+      "agent received session-only SSH approval notice",
+      () => {
+        for (const name of readdirSync(sshFakeOut)) {
+          if (!name.startsWith("prompt-") || !name.endsWith(".json")) continue;
+          const body = readFileSync(join(sshFakeOut, name), "utf8");
+          if (body.includes(sshReqId)) return body;
+        }
+        return null;
+      },
+      station.err,
+    );
+    assert.match(deliveredNotice, /Field Host Alias X \(STILLFAIL_FIELD_HOST_ALIAS_X\): bastion-field\.internal Extra Line/);
+    assert.match(deliveredNotice, /Field Port \(STILLFAIL_FIELD_PORT\): 2222/);
+    assert.ok(!deliveredNotice.includes("\u2028") && !deliveredNotice.includes("\u2029"), "U+2028/U+2029 folded in notice");
+    assert.ok(!deliveredNotice.includes("OTP Seed") && !deliveredNotice.includes("JBSWY3DPEHPK3PXP"), "hidden field absent from SSH notice");
+
+    const noticeDb = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const leakedEntries = noticeDb.prepare(
+      "SELECT text FROM entries WHERE text LIKE ? OR text LIKE ? OR text LIKE ? OR text LIKE ? OR text LIKE ? OR text LIKE ?",
+    ).all(`%${sshReqId}%`, "%bastion-field.internal%", "%Extra%", "%2222%", "%STILLFAIL_FIELD_%", "%JBSWY3DPEHPK3PXP%") as { text: string }[];
+    noticeDb.close();
+    assert.equal(leakedEntries.length, 0, `#2: chat DB entries must NOT contain any grant or field values: ${JSON.stringify(leakedEntries)}`);
+
+    // 1b. (#5 & R4 #1) End-to-end Pion OpenSSH RSA key password_run via real once-grant approval:
+    // verifies audited rsa-sha2-256 (flags=2) passes crypto verification, while rsa-sha2-512 (flags=4, 6)
+    // and legacy SHA-1 (flags=0) both fail closed with SSH_AGENT_FAILURE (5).
+    const rsaReqId = await approveOnce(
+      { name: "Legacy RSA Bastion", uri: "ssh://ops@rsa.example.com", kind: "ssh_key", reason: "rsa sign check", mode: "ssh" },
+      "ssh",
+      [],
+      {
+        kind: "ssh_key",
+        name: "Legacy RSA Bastion",
+        provider: "bitwarden",
+        fields: { private_key: rsaPem },
+      },
+      "Legacy RSA Bastion",
+    );
+    const rsaChallenge = "pion-openssh-rsa-challenge";
+    const rsaCmd = [
+      'python3 -c \'import base64, os, socket, struct',
+      'sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)',
+      'sock.connect(os.environ["SSH_AUTH_SOCK"])',
+      'def xchg(payload):',
+      '  sock.sendall(struct.pack(">I", len(payload)) + payload)',
+      '  n = struct.unpack(">I", sock.recv(4))[0]',
+      '  buf = b""',
+      '  while len(buf) < n: buf += sock.recv(n - len(buf))',
+      '  return buf',
+      'r = xchg(b"\\x0b")',
+      'assert r[0] == 12, r',
+      'klen = struct.unpack(">I", r[5:9])[0]',
+      'blob = r[9:9+klen]',
+      'print("RSAPUB=" + base64.b64encode(blob).decode())',
+      `data = b"${rsaChallenge}"`,
+      'def sign_flags(flags):',
+      '  return xchg(b"\\x0d" + struct.pack(">I", len(blob)) + blob + struct.pack(">I", len(data)) + data + struct.pack(">I", flags))',
+      'sig = sign_flags(2)',
+      'assert sig[0] == 14, sig',
+      'sblen = struct.unpack(">I", sig[1:5])[0]',
+      'sb = sig[5:5+sblen]',
+      'alen = struct.unpack(">I", sb[0:4])[0]',
+      'alg = sb[4:4+alen].decode()',
+      'rawlen = struct.unpack(">I", sb[4+alen:8+alen])[0]',
+      'rawsig = sb[8+alen:8+alen+rawlen]',
+      'print("RSAALG256=" + alg)',
+      'print("RSASIG256=" + base64.b64encode(rawsig).decode())',
+      'for tag, flags in [("512", 4), ("BOTH", 6), ("SHA1", 0)]:',
+      '  print(f"FAIL{tag}=" + str(sign_flags(flags)[0]))\'',
+    ].join("\n");
+    const rsaRun = await mcpCall(mcpPort, sessionToken, rpcId++, "tools/call", {
+      name: "password_run",
+      arguments: { grant: rsaReqId, command: rsaCmd },
+    });
+    assert.ok(!rsaRun.json.result.isError, `Pion OpenSSH RSA password_run failed: ${rsaRun.raw}`);
+    const rsaOut = rsaRun.json.result.content[0].text as string;
+    assert.ok(rsaOut.includes(`RSAPUB=${rsaPubB64}`), `expected matching RSA pubkey:\n${rsaOut}`);
+    assert.match(rsaOut, /RSAALG256=rsa-sha2-256/);
+    assert.match(rsaOut, /FAIL512=5/);
+    assert.match(rsaOut, /FAILBOTH=5/);
+    assert.match(rsaOut, /FAILSHA1=5/);
+    assert.ok(
+      rsaOut.includes("-o PubkeyAcceptedAlgorithms=rsa-sha2-256"),
+      `expected rsa-sha2-256 retry hint when agent refuses rsa-sha2-512:\n${rsaOut}`,
+    );
+    assert.ok(
+      rsaOut.includes("a new approval is needed because this one-time grant was used"),
+      `expected one-time grant re-approval hint:\n${rsaOut}`,
+    );
+    assert.ok(!sshOut.includes("rsa-sha2-512"), `Ed25519 run must not emit rsa-sha2-512 hint:\n${sshOut}`);
+    const rsaSig256Match = rsaOut.match(/RSASIG256=([A-Za-z0-9+/=]+)/);
+    assert.ok(rsaSig256Match, `missing RSASIG256 in:\n${rsaOut}`);
+    assert.equal(
+      verify("sha256", Buffer.from(rsaChallenge, "utf8"), rsaPublicKey, Buffer.from(rsaSig256Match[1]!, "base64")),
+      true,
+      "OpenSSH RSA rsa-sha2-256 signature must cryptographically verify against public key",
+    );
+
+    // 2. (#2) Proxy grant omits hidden custom fields
+    const proxyReqId = await approveOnce(
+      { name: "Proxy Key", reason: "call api", mode: "proxy", hosts: ["api.example.com"] },
+      "proxy",
+      ["api.example.com"],
+      {
+        kind: "token",
+        name: "Proxy Key",
+        provider: "bitwarden",
+        fields: {
+          value: "tok_proxy_e2e_1234",
+          custom: JSON.stringify([
+            { name: "Org", value: "acme", hidden: false },
+            { name: "OTP Seed", value: "JBSWY3DPEHPK3PXP", hidden: true },
+          ]),
+        },
+      },
+      "Proxy Key",
+    );
+    const proxyRun = await mcpCall(mcpPort, sessionToken, rpcId++, "tools/call", {
+      name: "password_run",
+      arguments: { grant: proxyReqId, command: 'printf "org=%s|otp=%s" "$STILLFAIL_FIELD_ORG" "${STILLFAIL_FIELD_OTP_SEED:-UNSET}"' },
+    });
+    assert.ok(!proxyRun.json.result.isError, proxyRun.raw);
+    const proxyOut = proxyRun.json.result.content[0].text as string;
+    assert.match(proxyOut, /org=acme/);
+    assert.match(proxyOut, /otp=UNSET/, "proxy grant must NOT export hidden fields");
+
+    // 3. (#4) Env grant exports >=4B hidden (scrubbed) and omits <4B hidden
+    const envReqId = await approveOnce(
+      { name: "Env Key", reason: "run script", mode: "env" },
+      "env",
+      [],
+      {
+        kind: "token",
+        name: "Env Key",
+        provider: "bitwarden",
+        fields: {
+          value: "tok_env_e2e_1234",
+          custom: JSON.stringify([
+            { name: "OTP Seed", value: "JBSWY3DPEHPK3PXP", hidden: true },
+            { name: "Short Pin", value: "123", hidden: true },
+          ]),
+        },
+      },
+      "Env Key",
+    );
+    const envRun = await mcpCall(mcpPort, sessionToken, rpcId++, "tools/call", {
+      name: "password_run",
+      arguments: { grant: envReqId, command: 'printf "otp_len=%d|otp=%s|pin=%s" "${#STILLFAIL_FIELD_OTP_SEED}" "$STILLFAIL_FIELD_OTP_SEED" "${STILLFAIL_FIELD_SHORT_PIN:-UNSET}"' },
+    });
+    assert.ok(!envRun.json.result.isError, envRun.raw);
+    const envOut = envRun.json.result.content[0].text as string;
+    assert.match(envOut, /otp_len=16/);
+    assert.match(envOut, /otp=\[已隐藏\]/);
+    assert.ok(!envOut.includes("JBSWY3DPEHPK3PXP"), "hidden field scrubbed");
+    assert.match(envOut, /pin=UNSET/, "<4B hidden field must NOT be exported");
+
+    // 4. (#3) NUL byte in field value rejected at Pion process boundary, naming ONLY env key, NEVER value
+    const nulReqId = await approveOnce(
+      { name: "Nul Key", reason: "test nul", mode: "env" },
+      "env",
+      [],
+      {
+        kind: "token",
+        name: "Nul Key",
+        provider: "bitwarden",
+        fields: {
+          value: "tok_nul_e2e_1234",
+          custom: JSON.stringify([{ name: "Bad Nul", value: "SECRET_BEFORE\0SECRET_AFTER", hidden: true }]),
+        },
+      },
+      "Nul Key",
+    );
+    const nulRun = await mcpCall(mcpPort, sessionToken, rpcId++, "tools/call", {
+      name: "password_run",
+      arguments: { grant: nulReqId, command: "echo should-not-run" },
+    });
+    assert.equal(nulRun.json.result.isError, true, `expected NUL error: ${nulRun.raw}`);
+    const nulErr = nulRun.json.result.content[0].text as string;
+    assert.match(nulErr, /STILLFAIL_FIELD_BAD_NUL/);
+    assert.match(nulErr, /NUL/);
+    assert.ok(!nulErr.includes("SECRET_BEFORE") && !nulErr.includes("SECRET_AFTER"), `Pion NUL error leaked value: ${nulErr}`);
+
+    // 5. (#3) NUL byte in command rejected at Pion boundary without leaking command payload
+    const cmdNulReqId = await approveOnce(
+      { name: "Cmd Nul Key", reason: "test cmd nul", mode: "env" },
+      "env",
+      [],
+      { kind: "token", name: "Cmd Nul Key", provider: "bitwarden", fields: { value: "tok_cmd_nul_1234" } },
+      "Cmd Nul Key",
+    );
+    const cmdNulRun = await mcpCall(mcpPort, sessionToken, rpcId++, "tools/call", {
+      name: "password_run",
+      arguments: { grant: cmdNulReqId, command: "echo SECRET_CMD_BEFORE\0SECRET_CMD_AFTER" },
+    });
+    assert.equal(cmdNulRun.json.result.isError, true, `expected command NUL error: ${cmdNulRun.raw}`);
+    const cmdNulErr = cmdNulRun.json.result.content[0].text as string;
+    assert.equal(cmdNulErr, "grant and command are required");
+    assert.ok(!cmdNulErr.includes("SECRET_CMD_BEFORE") && !cmdNulErr.includes("SECRET_CMD_AFTER"), `command NUL error leaked payload: ${cmdNulErr}`);
+
+    aliceConn.close(0, "done");
+    await drainSse.catch(() => {});
+  } finally {
+    await aliceEp.close();
     await station.stop();
   }
 });

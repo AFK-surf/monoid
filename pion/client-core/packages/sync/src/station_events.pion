@@ -852,8 +852,8 @@ pub struct StationEvents {
   dirty_threads : Map[Int, Bool]
   mut resync_needed : Int
   mut marks_dirty_count : Int
-  mut on_entry_client_key : (sql::Burst, Int, Int, String) -> Unit
-  mut on_chat_client_key : (sql::Burst, String, String) -> Unit
+  mut on_entry_client_key : (sql::Burst, Int, Int, String) -> sql::SqlResult[Unit]
+  mut on_chat_client_key : (sql::Burst, String, String) -> sql::SqlResult[Unit]
   mut on_connected : () -> Unit
   mut on_contact : () -> Unit
   mut on_lock_payload : (base_codec::Json) -> Unit
@@ -973,8 +973,8 @@ pub fn StationEvents::new(
     dirty_threads: Map::new(),
     resync_needed: 0,
     marks_dirty_count: 0,
-    on_entry_client_key: fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> Unit {},
-    on_chat_client_key: fn(_b : sql::Burst, _cid : String, _ck : String) -> Unit {},
+    on_entry_client_key: fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    on_chat_client_key: fn(_b : sql::Burst, _cid : String, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
     on_connected: fn() -> Unit {},
     on_contact: fn() -> Unit {},
     on_lock_payload: fn(_j : base_codec::Json) -> Unit {},
@@ -1048,6 +1048,7 @@ fn is_memory_event(name : String) -> Bool {
   name == "person" ||
   name == "password-request" ||
   name == "host" ||
+  name == "usage" ||
   name == "live" ||
   name == "rigs" ||
   name == "devices" ||
@@ -1254,8 +1255,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   if !self.stopped {
     self.stop()
   }
-  self.on_entry_client_key = fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> Unit { }
-  self.on_chat_client_key = fn(_b : sql::Burst, _cid : String, _ck : String) -> Unit { }
+  self.on_entry_client_key = fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
+  self.on_chat_client_key = fn(_b : sql::Burst, _cid : String, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
   self.on_connected = fn() -> Unit { }
   self.on_contact = fn() -> Unit { }
   self.on_lock_payload = fn(_j : base_codec::Json) -> Unit { }
@@ -1446,8 +1447,8 @@ fn StationEvents::track_job(self : StationEvents, j : JobStatus) -> Unit {
 
 pub fn StationEvents::set_hooks(
   self : StationEvents,
-  on_entry_client_key : (sql::Burst, Int, Int, String) -> Unit,
-  on_chat_client_key : (sql::Burst, String, String) -> Unit,
+  on_entry_client_key : (sql::Burst, Int, Int, String) -> sql::SqlResult[Unit],
+  on_chat_client_key : (sql::Burst, String, String) -> sql::SqlResult[Unit],
   on_connected : () -> Unit,
   on_lock_payload : (base_codec::Json) -> Unit,
 ) -> Unit {

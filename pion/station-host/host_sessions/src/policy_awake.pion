@@ -1,10 +1,14 @@
 import "base_codec"
+import "builders_core"
 import "host_http"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "proc"
+import "readops_chats"
 import "sql_db"
 import "station_jobs"
+import "station_store"
 import "station_sys"
 
 fn read_config_obj(w : World, data : String) -> Array[(String, base_codec::Json)] {
@@ -345,6 +349,33 @@ fn autoarchive_interval_ms(w : World, data : String) -> Int64 {
   }
 }
 
+fn archive_pin_index_ready(db : sql_db::Db) -> Bool {
+  match db.has_schema("table", "archive_pin_rows") {
+    Ok(true) => match readops_chats::archive_marks_ready(db) {
+      Ok(true) => true
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn session_is_pinned_for_archive(db : sql_db::Db, key : String) -> Bool {
+  if archive_pin_index_ready(db) {
+    return match db.first("SELECT 1 FROM archive_pin_rows WHERE session = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(_)) => true
+      _ => false
+    }
+  }
+  let has_pins = match db.has_schema("table", "pins") { Ok(v) => v, Err(_) => false }
+  if !has_pins {
+    return false
+  }
+  match db.first("SELECT 1 FROM pins WHERE session = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
 fn autoarchive_pass(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, data : String, now : Int64) -> Unit {
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let days = match base_codec::json_get(cfg, "autoArchiveDays") {
@@ -355,18 +386,30 @@ fn autoarchive_pass(w : World, db : sql_db::Db, jobs : station_jobs::JobManager,
     Some(Bool(b)) => b
     _ => false
   }
-  if reviewed { return }
+  autoarchive_pass_with_days(db, jobs, owner, days, reviewed, now)
+}
+
+fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, days : Double, reviewed : Bool, now : Int64) -> Unit {
+  if days <= 0.0 || reviewed { return }
+  if !archive_pin_index_ready(db) {
+    let _ = station_store::install_archive_mark_index(db)
+    if !archive_pin_index_ready(db) {
+      let _ = builders_core::archive_marks_step(db, limit=256)
+      if !archive_pin_index_ready(db) {
+        return
+      }
+    }
+  }
   let cutoff = now - (days * 86400000.0).to_int64()
-  let rows = match db.all(
-    "SELECT key FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ? ORDER BY last_active_at ASC LIMIT 32",
-    [base_codec::json_int64(cutoff)],
-  ) {
+  let candidate_sql = "SELECT key FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?1 AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key) ORDER BY last_active_at ASC LIMIT 32"
+  let rows = match db.all(candidate_sql, [base_codec::json_int64(cutoff)]) {
     Ok(rs) => rs
     Err(_) => return
   }
   for r in rows {
     let key = text_column(r, "key")
     if key == "" || owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) { continue }
+    if session_is_pinned_for_archive(db, key) { continue }
     let mut has_up_job = false
     for j in jobs.list(Some(key)) {
       if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
@@ -377,7 +420,7 @@ fn autoarchive_pass(w : World, db : sql_db::Db, jobs : station_jobs::JobManager,
     if has_up_job { continue }
     let archived_tx = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
       let n = t.run(
-        "UPDATE sessions SET archived_at=?1, archived_by='auto' WHERE key=?2 AND archived_at IS NULL",
+        "UPDATE sessions SET archived_at=?1, archived_by='auto' WHERE key=?2 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key)",
         [base_codec::json_int64(now), base_codec::json_str(key)],
       )?
       if n <= 0 {
@@ -406,20 +449,81 @@ extern "C" fn host_awake_release(pid : Int) -> Unit
 
 struct AwakeHolder {
   mut pid : Int
+  mut last_work_ms : Option[Int64]
+  mut last_check_mono_ms : Option[Int64]
+  mut last_unheld_mono_ms : Option[Int64]
+  mut unheld : Bool
 }
 
 fn AwakeHolder::new() -> AwakeHolder {
-  AwakeHolder::{ pid: 0 }
+  AwakeHolder::{ pid: 0, last_work_ms: None, last_check_mono_ms: None, last_unheld_mono_ms: None, unheld: false }
+}
+
+let AWAKE_CHECK_EVERY_MS : Int64 = 20000L
+let AWAKE_LINGER_MS : Int64 = 60000L
+let AWAKE_JOB_SPAN_MS : Int64 = 7200000L
+
+fn awake_last_turn_since(db_opt : Option[sql_db::Db], session : String, fallback : Int64, now_ms : Int64) -> Int64 {
+  match db_opt {
+    None => fallback
+    Some(db) => match db.first(
+      "SELECT l.started_at, l.ended_at FROM sessions s LEFT JOIN turns l ON l.id = (SELECT id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.key = ?1",
+      [base_codec::json_str(session)],
+    ) {
+      Ok(Some(row)) => {
+        if sql_db::is_json_null(sql_db::row_val(row, "started_at")) {
+          fallback
+        } else if sql_db::is_json_null(sql_db::row_val(row, "ended_at")) {
+          now_ms
+        } else {
+          match sql_db::row_val(row, "ended_at") {
+            Num(n, _) => n.to_int64()
+            _ => fallback
+          }
+        }
+      }
+      _ => fallback
+    }
+  }
+}
+
+fn AwakeHolder::needs_hold_at(jobs : station_jobs::JobManager, owner : TurnOwner, now_ms : Int64) -> Bool {
+  if owner.active.length() > 0 { return true }
+  let active_jobs : Array[station_jobs::JobRecord] = []
+  for j in jobs.list() {
+    if (j.watch || j.port.is_none()) && station_jobs::job_state_is_up(j.state) {
+      active_jobs.push(j)
+    }
+  }
+  if active_jobs.length() == 0 {
+    return false
+  }
+  let db_path = owner.data + "/stillfail.db"
+  let db_opt : Option[sql_db::Db] = if station_sys::stat_raw(db_path).is_some() {
+    match sql_db::Db::attach(db_path, 50) {
+      Ok(db) => Some(db)
+      Err(_) => None
+    }
+  } else {
+    None
+  }
+  let mut hold = false
+  for j in active_jobs {
+    let since = awake_last_turn_since(db_opt, j.session, j.started_at, now_ms)
+    if now_ms - since < AWAKE_JOB_SPAN_MS {
+      hold = true
+      break
+    }
+  }
+  match db_opt {
+    Some(db) => db.close()
+    None => ()
+  }
+  hold
 }
 
 fn AwakeHolder::needs_hold(jobs : station_jobs::JobManager, owner : TurnOwner) -> Bool {
-  if owner.active.length() > 0 { return true }
-  for j in jobs.list() {
-    if j.port.is_none() && station_jobs::job_state_is_up(j.state) {
-      return true
-    }
-  }
-  false
+  AwakeHolder::needs_hold_at(jobs, owner, host_shim::wall_ms())
 }
 
 // The jobs whose process runs now (jobs.ts `runningCount`).
@@ -429,29 +533,106 @@ fn running_jobs(jobs : station_jobs::JobManager) -> Int {
   n
 }
 
-fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : station_jobs::JobManager, owner : TurnOwner) -> Unit {
-  let needed = AwakeHolder::needs_hold(jobs, owner)
-  if needed && self.pid <= 0 {
-    // (Windows holds it by a power request of the process's own, runner_socket.c: no program to find)
-    let use_systemd = if station_sys::os_name() == "win32" {
-      0
-    } else if program_on_path(w, "systemd-inhibit") {
-      1
-    } else if program_on_path(w, "caffeinate") {
-      0
-    } else {
-      return
-    }
-    let pid = host_awake_spawn(use_systemd)
+fn AwakeHolder::sync_step(
+  self : AwakeHolder,
+  now_ms : Int64,
+  working : Bool,
+  hold : () -> Int,
+  release : (Int) -> Unit,
+) -> Bool {
+  if working {
+    self.last_work_ms = Some(now_ms)
+  }
+  let wanted = match self.last_work_ms {
+    Some(lw) => now_ms - lw < AWAKE_LINGER_MS
+    None => false
+  }
+  if wanted && self.pid <= 0 {
+    let pid = hold()
     if pid > 0 {
       self.pid = pid
-      let msg = "holding the machine awake while agents work\n"
-      io_eprintln(w, "holding the machine awake while agents work")
-      let _ = station_sys::write_file_mode(data + "/stillfail.log", msg.to_bytes(), 384, true)
+      self.unheld = false
+      self.last_unheld_mono_ms = None
+    } else {
+      self.unheld = true
     }
-  } else if !needed && self.pid > 0 {
-    self.release(w)
+  } else if !wanted && self.pid > 0 {
+    release(self.pid)
+    self.pid = 0
   }
+  self.pid > 0
+}
+
+fn AwakeHolder::sync_with_clocks(
+  self : AwakeHolder,
+  wall_ms : Int64,
+  mono_ms : Int64,
+  active_count : Int,
+  check_jobs : (Int64) -> Bool,
+  hold : () -> Int,
+  release : (Int) -> Unit,
+) -> Bool {
+  // Match Node `Awake` (`EVERY = 20_000`) on monotonic clock so wall-clock jumps never freeze
+  // background checks, and never open a second SQLite connection on tick 0 or every actor tick.
+  let needed = if active_count > 0 {
+    self.last_check_mono_ms = Some(mono_ms)
+    if self.pid <= 0 && self.unheld {
+      self.last_work_ms = Some(wall_ms)
+      match self.last_unheld_mono_ms {
+        Some(prev) if mono_ms - prev < AWAKE_CHECK_EVERY_MS => return false
+        _ => ()
+      }
+    }
+    true
+  } else {
+    match self.last_check_mono_ms {
+      None => {
+        self.last_check_mono_ms = Some(mono_ms)
+        return self.pid > 0
+      }
+      Some(prev) if mono_ms - prev < AWAKE_CHECK_EVERY_MS => return self.pid > 0
+      _ => {
+        self.last_check_mono_ms = Some(mono_ms)
+        check_jobs(wall_ms)
+      }
+    }
+  }
+  let held = self.sync_step(wall_ms, needed, hold, release)
+  if !held && self.unheld {
+    self.last_unheld_mono_ms = Some(mono_ms)
+  }
+  held
+}
+
+fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : station_jobs::JobManager, owner : TurnOwner) -> Unit {
+  let wall_ms = clock_now_ms(w)
+  let mono_ms = clock_monotonic_us() / 1000L
+  let _ = self.sync_with_clocks(
+    wall_ms,
+    mono_ms,
+    owner.active.length(),
+    fn(now : Int64) -> Bool { AwakeHolder::needs_hold_at(jobs, owner, now) },
+    fn() -> Int {
+      // (Windows holds it by a power request of the process's own, runner_socket.c: no program to find)
+      let use_systemd = if station_sys::os_name() == "win32" {
+        0
+      } else if program_on_path(w, "systemd-inhibit") {
+        1
+      } else if program_on_path(w, "caffeinate") {
+        0
+      } else {
+        return 0
+      }
+      let pid = host_awake_spawn(use_systemd)
+      if pid > 0 {
+        let msg = "holding the machine awake while agents work\n"
+        io_eprintln(w, "holding the machine awake while agents work")
+        let _ = station_sys::write_file_mode(data + "/stillfail.log", msg.to_bytes(), 384, true)
+      }
+      pid
+    },
+    fn(pid : Int) -> Unit { host_awake_release(pid) },
+  )
 }
 
 fn AwakeHolder::release(self : AwakeHolder, _w : World) -> Unit {

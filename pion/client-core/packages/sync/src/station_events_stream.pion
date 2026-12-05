@@ -345,10 +345,12 @@ pub fn StationEvents::apply_marks_to_db(
   })
   match res {
     sql::SqlResult::Err(e) => {
+      self.burst_rolled_back()
       if is_whole { self.rows_told_clear() }
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok((viewer, refetch)) => {
+      self.burst_committed()
       self.shared_viewer = Some(viewer)
       self.shared_refetch = refetch
       if is_whole {
@@ -361,6 +363,10 @@ pub fn StationEvents::apply_marks_to_db(
       cb(payload, is_whole, affected, scoped_sessions, scoped_threads)
       if affected.length() > 0 {
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, affected))
+        match self.woke.on_chats_changed {
+          Some(cb) => cb(self.station, affected)
+          None => ()
+        }
       }
       if is_whole && !refetch && !self.shared_list_read {
         self.shared_events.clear()
@@ -580,11 +586,13 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   })
   match res {
     sql::SqlResult::Err(e) => {
+      self.burst_rolled_back()
       self.cursor.put_back(cursor_was)
       self.rows_told_clear()
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
+      self.burst_committed()
       for item in deferred_rows { self.shared_events.set(item.0, item.1) }
       if retold_marks.length() > 0 {
         for ticket in self.marks_reads.keys() {
@@ -605,6 +613,12 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, changed_chats))
       }
       self.take_rows_told(unlisted[0])
+      if changed_chats.length() > 0 {
+        match self.woke.on_chats_changed {
+          Some(cb) => cb(self.station, changed_chats)
+          None => ()
+        }
+      }
       let mut overview_written = false
       let mut origin_changed = false
       for i in 0..<pending_events.length() {
@@ -1415,79 +1429,4 @@ pub fn StationEvents::set_transport(
       None => ()
     }
   }
-}
-
-/// Start consuming `GET /events` on a scoped fiber of `rt`.
-pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit {
-  match self.stream_fiber {
-    Some(_) => return
-    None => ()
-  }
-  self.stopped = false
-  // (only a wake after this one hurries a stream opened again: `hurriedWakeGen`)
-  self.woke.hurried = self.woke.gen
-  // (a stream taking over from one open keeps its link said as it was: up)
-  if !self.handing_over {
-    self.state = ConnectionState::Connecting
-  }
-  let f = rt.fork_quiet_named("station-events:" + self.station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.stream_loop_k(rt, k)
-  })
-  self.stream_fiber = Some(f)
-}
-
-/// Reset all in-memory stream state (`sessions`, `jobs`, `dirty_threads`, `last_event_id`)
-/// and bump `stream_epoch` so late callbacks from prior streams are discarded.
-pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
-  self.stream_epoch += 1L
-  self.overview_refused = None
-  self.clear_handover()
-  self.heard_at = -1L
-  self.heard_wall_at = -1L
-  self.drop_wait()
-  self.last_event_id = None
-  self.cursor = store::EventCursor::new(None)
-  self.heard_readings.clear()
-  self.clear_shared_reconciliation()
-  self.last_stream_resumed = false
-  self.attempts = 0
-  self.link.forget()
-  self.paused_for_admission = false
-  self.sessions.clear()
-  self.session_order.clear()
-  self.jobs.clear()
-  self.job_order.clear()
-  self.authoritative_jobs_loaded = false
-  self.authoritative_jobs_by_id.clear()
-  self.authoritative_jobs_order.clear()
-  self.jobs_sse_seq = 0L
-  self.jobs_reset_gen += 1L
-  self.jobs_snapshot_inflight = 0
-  self.jobs_sse_journal_overflow = false
-  self.jobs_sse_journal.clear()
-  self.dirty_threads.clear()
-  self.resync_needed = 0
-  self.marks_dirty_count = 0
-}
-
-/// Stop the `/events` stream fiber and immediately cancel any active underlying stream & backoff sleep.
-pub fn StationEvents::stop(self : StationEvents) -> Unit {
-  self.clear_shared_reconciliation()
-  self.stopped = true
-  self.clear_handover()
-  self.drop_wait()
-  self.stop_idle_watch()
-  self.stop_health_watch()
-  self.stream_epoch += 1L
-  self.cancel_active_stream()
-  match self.stream_fiber {
-    Some(f) => {
-      self.stream_fiber = None
-      f.interrupt()
-    }
-    None => ()
-  }
-  // (a link let go of says nothing more: a new one is as one never opened, `link.ts` `close`)
-  self.link.forget()
-  self.set_state(ConnectionState::Disconnected("stopped"))
 }

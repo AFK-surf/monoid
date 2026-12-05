@@ -43,6 +43,13 @@ pub struct BitwardenFolder {
   pub name : String
 }
 
+/// A decrypted custom field on a Bitwarden cipher (`BitwardenCustomField`).
+pub struct BitwardenCustomField {
+  pub name : String
+  pub value : String
+  pub hidden : Bool
+}
+
 /// A decrypted personal item (`BitwardenItem`); `uri_rules` is a login's (empty for an SSH key).
 pub struct BitwardenItem {
   pub id : String
@@ -57,6 +64,7 @@ pub struct BitwardenItem {
   pub uri_rules : Array[UriRule]
   pub ssh_private_key : Option[String]
   pub ssh_public_key : Option[String]
+  pub fields : Array[BitwardenCustomField]
 }
 
 /// What a sign-in or a token refresh came to (`TokenOutcome`).
@@ -830,6 +838,7 @@ fn decrypt_cipher(
     Some(n) => n
     None => return None
   }
+  let custom_fields = decrypt_custom_fields(field(fs, "fields"), key)
   if cipher_type == 1.0 {
     match obj_of(field(fs, "login")) {
       Some(login) => {
@@ -875,6 +884,7 @@ fn decrypt_cipher(
           uri_rules: rules,
           ssh_private_key: None,
           ssh_public_key: None,
+          fields: custom_fields,
         })
       }
       None => return None
@@ -900,6 +910,7 @@ fn decrypt_cipher(
           uri_rules: [],
           ssh_private_key: Some(private_key),
           ssh_public_key: nonempty(safe_decrypt_field(field(ssh, "publicKey"), key)),
+          fields: custom_fields,
         })
       }
       None => return None
@@ -944,48 +955,25 @@ fn policy_default_match_of(policies : Option[base_codec::Json]) -> Option[Int] {
 
 // ── Matching ──
 
-/// A URI's host as matching reads it (`normalizeHost`): lower case, no scheme, no path, no port.
-fn normalize_host(raw : String) -> String {
-  let s = vault_core::js_lower(vault_core::js_trim(raw))
-  let from = if s.starts_with("https://") { 8 } else if s.starts_with("http://") { 7 } else { 0 }
-  let mut end = from
-  while end < s.length() {
-    let c = s.code_unit_at(end)
-    if c == 47 || c == 63 || c == 35 {
-      break
-    }
-    end += 1
-  }
-  let host = s.slice(from, end)
-  // (/:\d+$/)
-  let mut d = host.length()
-  while d > 0 && host.code_unit_at(d - 1) >= 48 && host.code_unit_at(d - 1) <= 57 {
-    d -= 1
-  }
-  if d < host.length() && d > 0 && host.code_unit_at(d - 1) == 58 {
-    host.slice(0, d - 1)
-  } else {
-    host
-  }
-}
-
 /// Items matching an agent's `password_use` query by name and URI, kind first (`matchBitwardenItems`): the best first
-/// (the exact name, then a host, then part of a name), each score's names in order.
+/// (the exact name, then a real URI match, then part of a name, then a custom-field host), each score's names in order.
 pub fn match_bitwarden_items(
   items : Array[BitwardenItem],
   name : Option[String],
   uri : Option[String],
   kind : Option[String],
+  ssh_mode : Bool = false,
 ) -> Array[BitwardenItem] {
   let q_name = vault_core::js_lower(vault_core::js_trim(name.unwrap_or("")))
-  let q_host = match nonempty(uri) {
-    Some(u) => normalize_host(u)
-    None => ""
+  let q_ref = match nonempty(uri) {
+    Some(u) => parse_host_ref(u)
+    None => ParsedHostRef::{ scheme: "", user: "", raw_user: "", host: "", port: "" }
   }
-  if q_name == "" && q_host == "" {
+  if q_name == "" && q_ref.host == "" {
     return []
   }
   let want = kind.unwrap_or("")
+  let is_ssh = ssh_mode || q_ref.scheme == "ssh"
   let scored : Array[(BitwardenItem, Int)] = []
   for item in items {
     if want == "ssh_key" && item.kind != "ssh_key" {
@@ -997,28 +985,22 @@ pub fn match_bitwarden_items(
     if want == "token" && item.kind != "token" && item.kind != "login" {
       continue
     }
-    let mut score = 0
+    let mut host_score = 0
+    if q_ref.host != "" {
+      let u_score = uri_host_score(q_ref, item, ssh_mode)
+      let f_score = custom_field_host_score(q_ref, item, ssh_mode)
+      host_score = if u_score >= f_score { u_score } else { f_score }
+      if is_ssh && host_score == 0 && has_explicit_target_conflict(q_ref, item, ssh_mode) {
+        continue
+      }
+    }
+    let mut score = host_score
     let item_name = vault_core::js_lower(item.name)
     if q_name != "" {
       if item_name == q_name {
         score += 100
       } else if item_name.contains(q_name) {
         score += 50
-      }
-    }
-    if q_host != "" {
-      for u in item.uris {
-        let h = normalize_host(u)
-        if h == "" {
-          continue
-        }
-        if h == q_host {
-          score += 80
-          break
-        }
-        if h.ends_with("." + q_host) || q_host.ends_with("." + h) {
-          score += 40
-        }
       }
     }
     if score > 0 {

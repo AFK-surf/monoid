@@ -640,8 +640,8 @@ test "auth_cap 5: StationEvents SSE WorkspaceCapability guard allows event:lock,
 
   let lock_seen = [0]
   core.events.set_hooks(
-    fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> Unit {},
-    fn(_b : sql::Burst, _cid : String, _ck : String) -> Unit {},
+    fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    fn(_b : sql::Burst, _cid : String, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
     fn() -> Unit {},
     fn(_payload : base_codec::Json) -> Unit {
       lock_seen[0] = lock_seen[0] + 1

@@ -341,10 +341,89 @@ fn fill(text : String, args : Array[(String, String)]) -> String {
   sb.to_string()
 }
 
+let g_words_overlay : Map[String, Map[String, CatalogEntry]] = Map::new()
+let g_said_by : Array[(String) -> String] = []
+
+/// Whether `key` is present in `lang`'s words (overlay or generated catalog), matching `lang.ts` `has`.
+pub fn has_key(lang : String, key : String) -> Bool {
+  let lc = normalize_lang(lang)
+  match g_words_overlay.get(lc) {
+    Some(m) => if m.get(key).is_some() { return true }
+    None => ()
+  }
+  catalog_entries(key).is_some()
+}
+
+/// Overlay custom program words over the base/catalog words (`lang.ts` `words`), per language.
+pub fn put_words(lang : String, entries : Array[(String, CatalogEntry)]) -> Unit {
+  let lc = normalize_lang(lang)
+  let m = match g_words_overlay.get(lc) {
+    Some(existing) => existing
+    None => {
+      let created : Map[String, CatalogEntry] = Map::new()
+      g_words_overlay.set(lc, created)
+      created
+    }
+  }
+  for i in 0..<entries.length() {
+    m.set(entries[i].0, entries[i].1)
+  }
+}
+
+/// Clear all custom `put_words` overlays, restoring the catalog as written.
+pub fn clear_words() -> Unit {
+  g_words_overlay.clear()
+}
+
+/// Set or clear the post-template speaker transform (`lang.ts` `saidBy`).
+pub fn set_said_by(transform : Option[(String) -> String]) -> Unit {
+  g_said_by.clear()
+  match transform {
+    Some(f) => g_said_by.push(f)
+    None => ()
+  }
+}
+
+fn eval_catalog_entry(entry : CatalogEntry, args : Array[(String, String)]) -> String {
+  match entry {
+    CatalogEntry::Plain(s) => s
+    CatalogEntry::Plural(one, other) => {
+      let mut is_one = false
+      for a in args {
+        if a.0 == "n" && trim(a.1) == "1" {
+          is_one = true
+          break
+        }
+      }
+      if is_one {
+        one.unwrap_or(other)
+      } else {
+        other
+      }
+    }
+  }
+}
+
+fn apply_said_by(text : String) -> String {
+  if g_said_by.length() > 0 {
+    (g_said_by[0])(text)
+  } else {
+    text
+  }
+}
+
 /// The words for `key` in `lang` before their `{names}` are filled: `key` itself when the catalog lacks it.
 fn template(lang : String, key : String, args : Array[(String, String)]) -> String {
+  let lc = normalize_lang(lang)
+  match g_words_overlay.get(lc) {
+    Some(m) =>
+    match m.get(key) {
+      Some(entry) => return apply_said_by(eval_catalog_entry(entry, args))
+      None => ()
+    }
+    None => ()
+  }
   match catalog_entries(key) {
-    None => key
     Some(e) => {
       let entry = match lang_of(lang) {
         Lang::Zh => e.zh
@@ -353,25 +432,21 @@ fn template(lang : String, key : String, args : Array[(String, String)]) -> Stri
         Lang::Ja => e.ja
         Lang::Ko => e.ko
       }
-      match entry {
-        CatalogEntry::Plain(s) => s
-        CatalogEntry::Plural(one, other) => {
-          let mut is_one = false
-          for a in args {
-            if a.0 == "n" && trim(a.1) == "1" {
-              is_one = true
-              break
-            }
-          }
-          if is_one {
-            one.unwrap_or(other)
-          } else {
-            other
-          }
-        }
+      return apply_said_by(eval_catalog_entry(entry, args))
+    }
+    None => ()
+  }
+  if lc != "zh" {
+    match g_words_overlay.get("zh") {
+      Some(m) =>
+      match m.get(key) {
+        Some(entry) => return apply_said_by(eval_catalog_entry(entry, args))
+        None => ()
       }
+      None => ()
     }
   }
+  key
 }
 
 /// The words for `key` in `lang`, with `args` put in (`lang.ts` `tr`; `{one, other}` words chosen by `n`).

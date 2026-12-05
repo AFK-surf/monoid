@@ -429,7 +429,48 @@ pub fn spawn_flags(opts : SpawnOptions) -> Int {
   f
 }
 
+fn check_nul_spawn(opts : SpawnOptions) -> Option[String] {
+  if opts.program.contains("\x00") {
+    return Some("program contains a NUL byte")
+  }
+  if opts.cwd.contains("\x00") {
+    return Some("working directory contains a NUL byte")
+  }
+  for i in 0..<opts.args.length() {
+    if opts.args[i].contains("\x00") {
+      return Some("process argument contains a NUL byte")
+    }
+  }
+  match opts.env {
+    Some(pairs) => {
+      for i in 0..<pairs.length() {
+        let pair = pairs[i]
+        if pair.contains("\x00") {
+          let mut eq = -1
+          for j in 0..<pair.length() {
+            if pair.code_unit_at(j) == 61 {
+              eq = j
+              break
+            }
+          }
+          let key = if eq > 0 { pair.slice(0, eq) } else { "" }
+          if key.length() > 0 && !key.contains("\x00") {
+            return Some("environment variable " + key + " contains a NUL byte")
+          }
+          return Some("environment variable contains a NUL byte")
+        }
+      }
+    }
+    None => ()
+  }
+  None
+}
+
 pub fn proc_spawn(event_id : Int64, opts : SpawnOptions) -> Result[ChildProcess, String] {
+  match check_nul_spawn(opts) {
+    Some(err) => return Err(err)
+    None => ()
+  }
   let args_buf = encode_nul_list(opts.args)
   let env_buf = match opts.env {
     Some(pairs) => encode_nul_list(pairs)

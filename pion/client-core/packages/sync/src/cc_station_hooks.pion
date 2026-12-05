@@ -58,10 +58,10 @@ fn ClientCore::wire_station_hooks(
   })
   sync.set_auth_tracker(self.auth)
   events.set_hooks(
-    fn(b : sql::Burst, th : Int, n : Int, ck : String) -> Unit {
+    fn(b : sql::Burst, th : Int, n : Int, ck : String) -> sql::SqlResult[Unit] {
       local_outbox.reconcile_entry_in_burst(b, th, n, ck, station=Some(station))
     },
-    fn(b : sql::Burst, cid : String, ck : String) -> Unit {
+    fn(b : sql::Burst, cid : String, ck : String) -> sql::SqlResult[Unit] {
       local_outbox.reconcile_pending_chat_in_burst(b, cid, ck, station=Some(station))
     },
     fn() -> Unit {
@@ -241,15 +241,77 @@ fn ClientCore::wire_station_hooks(
     self.local_outbox.retire_renamed_rows(st, rows)
     self.notices_rows_changed(st, rows, first)
   })
+  events.woke.on_burst_committed = Some(fn() -> Unit {
+    local_outbox.commit_staged_pending(rt=Some(rt))
+  })
+  events.woke.on_burst_rolled_back = Some(fn() -> Unit {
+    local_outbox.rollback_staged_pending()
+  })
+  events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String]) -> Unit {
+    let changed : Array[(String, String)] = []
+    for i in 0..<ids.length() {
+      changed.push((st, ids[i]))
+    }
+    self.refresh_chat_rows_and_fleet_for_station(st, ids.length() == 0, changed)
+  })
   events.set_on_overview_written(fn(st : String, origin_changed : Bool, batch_updates : Array[base_codec::Json]) -> Unit {
+    let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     self.choose_overview_came(st)
     self.forms_station_changed(st)
-    if origin_changed { self.station_origin_noted(st) }
+    if origin_changed {
+      self.station_origin_noted(st)
+    }
     if batch_updates.length() > 0 {
       self.software_batch_updates(st, batch_updates)
     }
     self.read_profile_pace_if_shown(st)
+    self.arm_station_updates_stale_wake()
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      if t.name == "overview" || t.name == "stationPart" || t.name == "station" {
+        let tst = topic_text(t, "station")
+        (if tst.length() > 0 { tst } else { self.station }) == st
+      } else if t.name == "profiles" || t.name == "profilesOverview" || t.name == "stationUpdates" || t.name == "usage" || t.name == "fleet" {
+        let sc = topic_text(t, "scope")
+        let eff = if sc.length() > 0 { sc } else { self.workspace }
+        ws.length() == 0 || eff == ws
+      } else {
+        false
+      }
+    })
   })
+}
+
+fn ClientCore::refresh_chat_rows_and_fleet_for_station(
+  self : ClientCore,
+  st : String,
+  all_dirty : Bool,
+  changed : Array[(String, String)],
+) -> Unit {
+  let deltas = self.refresh_chat_row_topics_for(all_dirty, changed)
+  for i in 0..<deltas.length() {
+    let (t, ev) = deltas[i]
+    let (j, b) = self.encode_sub_event(t, ev)
+    self.emit_wire_out(j, bytes=b)
+  }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    let (sid, t) = subs[i]
+    if t.name != "fleet" {
+      continue
+    }
+    let sc = topic_text(t, "scope")
+    let eff = if sc.length() > 0 { sc } else { self.workspace }
+    if ws.length() == 0 || eff == ws {
+      match self.router.refresh_sub(sid) {
+        Some(ev) => {
+          let (j, b) = self.encode_sub_event(t, ev)
+          self.emit_wire_out(j, bytes=b)
+        }
+        None => ()
+      }
+    }
+  }
 }
 
 fn workload_cache_key_cc(station : String, from_ms : Int64, to_ms : Int64, step_ms : Int) -> String {

@@ -341,8 +341,8 @@ test "b6c1 #10279-2 r4-review: live SSE data restores contact after mesh health 
   }
   let ev = StationEvents::new("ws", "ws/st2", db, ob, dummy_tr)
   ev.set_hooks(
-    fn(_b, _th, _n, _ck) -> Unit {},
-    fn(_b, _cid, _ck) -> Unit {},
+    fn(_b, _th, _n, _ck) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    fn(_b, _cid, _ck) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
     fn() -> Unit { conn_count[0] += 1 },
     fn(_j) -> Unit {},
   )

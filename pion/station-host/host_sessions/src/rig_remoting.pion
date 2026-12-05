@@ -235,14 +235,12 @@ fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
   }
 }
 
-fn spawn_rig_spool_checker(
-  w : World,
+fn spawn_rig_spool_checker_worker(
   s : Scope,
   data : String,
   devices : Option[host_devices::DevicesService],
-) -> (Channel[(String, String, String, Channel[Result[Unit, String]])], host_mesh::SpoolGate) {
-  let ch : Channel[(String, String, String, Channel[Result[Unit, String]])] = Channel::new(16)
-  let gate = host_mesh::SpoolGate::for_rig_check(ch)
+  ch : Channel[(String, String, String, Channel[Result[Unit, String]])],
+) -> Unit {
   let dev_opt = match devices { Some(d) => Some(d.clone()); None => None }
   spawn(s, fn() -> Unit {
     let devs = move dev_opt
@@ -260,6 +258,17 @@ fn spawn_rig_spool_checker(
       }
     }
   })
+}
+
+fn spawn_rig_spool_checker(
+  _w : World,
+  s : Scope,
+  data : String,
+  devices : Option[host_devices::DevicesService],
+) -> (Channel[(String, String, String, Channel[Result[Unit, String]])], host_mesh::SpoolGate) {
+  let ch : Channel[(String, String, String, Channel[Result[Unit, String]])] = Channel::new(16)
+  let gate = host_mesh::SpoolGate::for_rig_check(ch)
+  spawn_rig_spool_checker_worker(s, data, devices, ch)
   (ch, gate)
 }
 
@@ -398,7 +407,7 @@ pub fn run_rig_remoting(
   let notices = InboxNotices::new()
   let jobs = open_jobs(w, data, mcp_port, db, schedule, notices)
   let comma_bridge = host_connects::CommaBridge::new()
-  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, notices, Some(plane), requests, dummy_admin, None, comma_bridge, devices=Some(devices.clone()))
+  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, notices, Some(plane), requests, dummy_admin, None, comma_bridge, devices=Some(devices.clone()), rig_only=true)
   let dev_ev = host_devices::DeviceEventsQueue::new()
   devices.subscribe_device_events(dev_ev)
   let mut last_reconcile = 0L

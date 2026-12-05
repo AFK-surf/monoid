@@ -905,3 +905,155 @@ test "steps_seconds and agent_card_seconds pause on pick_kept park (due_count ==
   { let __mbt_aa_242 = signals::untracked(card_tick); let __mbt_aa_243 = before_card + 1; let __mbt_aa_244 : String = "woken agent_card_seconds must tick +1 immediately"; if !(__mbt_aa_242 == __mbt_aa_243) { panic("assert_eq failed at history_steps_node_wbtest.mbt:1241" + ": " + __mbt_aa_244) } }
   { let __mbt_aa_245 = tree.due_count(); let __mbt_aa_246 = 2; let __mbt_aa_247 : String = "woken clocks must restore both timeline entries"; if !(__mbt_aa_245 == __mbt_aa_246) { panic("assert_eq failed at history_steps_node_wbtest.mbt:1242" + ": " + __mbt_aa_247) } }
 }
+
+///|
+fn assert_ok(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("assertion failed: " + msg)
+  }
+}
+
+///|
+test "is_markdown_lang matches markdown extensions case-insensitively" {
+  assert_ok(is_markdown_lang("md"), "md")
+  assert_ok(is_markdown_lang("MD"), "MD")
+  assert_ok(is_markdown_lang("markdown"), "markdown")
+  assert_ok(is_markdown_lang(" mdx "), "mdx")
+  assert_ok(is_markdown_lang("mkd"), "mkd")
+  assert_ok(is_markdown_lang("mdown"), "mdown")
+  assert_ok(!is_markdown_lang("rs"), "not rs")
+  assert_ok(!is_markdown_lang("ts"), "not ts")
+  assert_ok(!is_markdown_lang("json"), "not json")
+  assert_ok(!is_markdown_lang(""), "not empty")
+}
+
+///|
+test "全屏查看's reader: markdown supports switching between rendered preview and raw source on small and wide screens" {
+  for case in [(390.0, 2), (900.0, 0)] {
+    let (w, platform) = case
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let raw_md = "# 渲染标题\n\n正文段落内容"
+    let md_tree : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([
+      mbt_compat::MbtJson::Array([
+        mbt_compat::MbtJson::String("h"),
+        mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("渲染标题")]),
+        mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+          ("depth", mbt_compat::MbtJson::Number(1.0, Option::None)),
+        ])),
+      ]),
+      mbt_compat::MbtJson::Array([
+        mbt_compat::MbtJson::String("p"),
+        mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("正文段落内容")]),
+      ]),
+    ])
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, w=w, h=600.0, platform=platform, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::presented_nodes(root)
+    })
+    t.draw()
+    open_tool_reader(
+      "Markdown",
+      raw_md,
+      fn(rb) { render_md_or_words(rb, raw_md, Some(md_tree), small=false) },
+      source=Some(fn(rb) { tool_code_block_node(rb, raw_md, "md") }),
+    )
+    t.run_for(ui::move_most_ms * 2.0)
+    let preview_lbl = sf::t("web-main.preview.rendered")
+    let source_lbl = sf::t("web-main.preview.source")
+    let has_word = fn(s : String) { mbt_compat::arr_any(t.words(), fn(x) { x.0.contains(s) }) }
+    assert_ok(has_word(preview_lbl), "preview tab label visible")
+    assert_ok(has_word(source_lbl), "source tab label visible")
+    assert_ok(has_word("渲染标题"), "rendered heading visible")
+    assert_ok(!has_word("# 渲染标题"), "raw hash syntax hidden in preview")
+    assert_ok(t.audit() == [], "preview audit clean")
+    assert_ok(t.corner_faults() == [], "preview corner faults clean")
+    // Switch to raw source
+    t.tap_text(source_lbl)
+    t.run_for(ui::move_most_ms * 2.0)
+    assert_ok(has_word("# 渲染标题"), "raw source visible after switch")
+    assert_ok(t.audit() == [], "source audit clean")
+    assert_ok(t.corner_faults() == [], "source corner faults clean")
+    // Switch back to rendered preview
+    t.tap_text(preview_lbl)
+    t.run_for(ui::move_most_ms * 2.0)
+    assert_ok(has_word("渲染标题"), "rendered heading visible after switch back")
+    assert_ok(!has_word("# 渲染标题"), "raw hash syntax hidden after switch back")
+    assert_ok(t.audit() == [], "switch back audit clean")
+  }
+  sf::presenters_reset()
+}
+
+///|
+test "tool_part_node code with lang=md opens dual-mode reader while lang=rs stays source-only" {
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let prev_md_read = sf::markdown_read.v
+  let md_tree : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([
+    mbt_compat::MbtJson::Array([
+      mbt_compat::MbtJson::String("h"),
+      mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("文档标题")]),
+      mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+        ("depth", mbt_compat::MbtJson::Number(1.0, Option::None)),
+      ])),
+    ]),
+  ])
+  sf::markdown_read.v = Some(fn(_, done) { done(Some(md_tree)) })
+  let md_text = "# 文档标题\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nline11\nline12\nline13\nline14\nline15\nline16"
+  let rs_text = "fn main() {\n  let a = 1;\n  let b = 2;\n  let c = 3;\n  let d = 4;\n  let e = 5;\n  let f = 6;\n  let g = 7;\n  let h = 8;\n  let i = 9;\n  let j = 10;\n  let k = 11;\n  let l = 12;\n  let m = 13;\n  println!(\"{}\", a + b + c + d + e + f + g + h + i + j + k + l + m);\n}"
+  let md_part : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("kind", mbt_compat::MbtJson::String("code")),
+    ("lang", mbt_compat::MbtJson::String("md")),
+    ("text", mbt_compat::MbtJson::String(md_text)),
+  ]))
+  let rs_part : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("kind", mbt_compat::MbtJson::String("code")),
+    ("lang", mbt_compat::MbtJson::String("rs")),
+    ("text", mbt_compat::MbtJson::String(rs_text)),
+  ]))
+  let preview_lbl = sf::t("web-main.preview.rendered")
+  let source_lbl = sf::t("web-main.preview.source")
+  // 1) md code part -> opens with Preview / Source toggle
+  let t1 = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, w=900.0, h=600.0, platform=0, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(box) {
+      box.fills_across(.Is(true)) |> ignore
+      tool_part_node(box, Some(md_part), in_card=true)
+    }) |> ignore
+    sf::presented_nodes(root)
+  })
+  t1.draw()
+  t1.tap_text("全屏查看")
+  t1.run_for(ui::move_most_ms * 2.0)
+  let has1 = fn(s : String) { mbt_compat::arr_any(t1.words(), fn(x) { x.0.contains(s) }) }
+  assert_ok(has1(preview_lbl), "md code part shows preview tab")
+  assert_ok(has1(source_lbl), "md code part shows source tab")
+  assert_ok(has1("文档标题"), "md code part renders heading")
+  // 2) rs code part -> opens source-only without Preview / Source toggle
+  sf::presenters_reset()
+  let t2 = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, w=900.0, h=600.0, platform=0, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(box) {
+      box.fills_across(.Is(true)) |> ignore
+      tool_part_node(box, Some(rs_part), in_card=true)
+    }) |> ignore
+    sf::presented_nodes(root)
+  })
+  t2.draw()
+  t2.tap_text("全屏查看")
+  t2.run_for(ui::move_most_ms * 2.0)
+  let has2 = fn(s : String) { mbt_compat::arr_any(t2.words(), fn(x) { x.0.contains(s) }) }
+  assert_ok(!has2(preview_lbl), "rs code part hides preview tab")
+  assert_ok(!has2(source_lbl), "rs code part hides source tab")
+  sf::markdown_read.v = prev_md_read
+  sf::presenters_reset()
+}

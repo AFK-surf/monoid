@@ -66,7 +66,33 @@ pub fn project_workspaces(
     push_opt_bool(item, "locked", j_opt_bool(j, "locked"))
     ws_items.push(base_codec::json_obj(item))
   }
-  let eff_active = if active_sub.length() > 0 { active_sub } else { viewer_sub }
+  let mut me_sub = ""
+  let mut me_email = ""
+  let mut me_name = ""
+  let mut me_pic = ""
+  let mut me_own_pic = false
+  let mut has_me_doc = false
+  match store::get_account_doc(db, "me") {
+    sql::SqlResult::Ok(Some(me_raw)) => {
+      let me_doc = parse_json_or_null(me_raw)
+      match base_codec::json_get(me_doc, "user") {
+        Some(u) => {
+          has_me_doc = true
+          me_sub = match j_opt_str(u, "sub") {
+            Some(s) => s
+            None => j_opt_str(u, "id").unwrap_or("")
+          }
+          me_email = j_opt_str(u, "email").unwrap_or("")
+          me_name = j_opt_str(u, "name").unwrap_or("")
+          me_pic = j_opt_str(u, "picture").unwrap_or("")
+          me_own_pic = j_bool(u, "own_picture")
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  let eff_active = if active_sub.length() > 0 { active_sub } else if viewer_sub.length() > 0 { viewer_sub } else { me_sub }
   if accounts.length() > 0 {
     let mut owner_idx = -1
     if eff_active.length() > 0 {
@@ -84,12 +110,19 @@ pub fn project_workspaces(
     for i in 0..<accounts.length() {
       let a = accounts[i]
       let wss = if i == owner_idx { ws_items } else { [] }
-      grouped.push(base_codec::json_obj([
-        ("account", account_view_obj(a.sub, a.email, a.name, a.picture)),
+      let is_me_entry = has_me_doc && (a.sub == me_sub || (me_sub.length() == 0 && i == owner_idx))
+      let pic = if is_me_entry && has_me_doc { me_pic } else { a.picture }
+      let nm = if is_me_entry && me_name.length() > 0 { me_name } else { a.name }
+      let entry_fields : Array[(String, base_codec::Json)] = [
+        ("account", account_view_obj(a.sub, a.email, nm, pic)),
         ("workspaces", base_codec::json_arr(wss)),
         ("invitations", base_codec::json_arr([])),
         ("loaded", base_codec::json_bool(true)),
-      ]))
+      ]
+      if is_me_entry && me_own_pic {
+        entry_fields.push(("ownPicture", base_codec::json_bool(true)))
+      }
+      grouped.push(base_codec::json_obj(entry_fields))
     }
     return sql::SqlResult::Ok(base_codec::json_arr(grouped))
   }
@@ -132,25 +165,52 @@ pub fn project_workspaces(
     let grouped : Array[base_codec::Json] = []
     for i in 0..<stored_accts.length() {
       let wss = if i == owner_idx { ws_items } else { [] }
-      grouped.push(base_codec::json_obj([
-        ("account", stored_accts[i]),
+      let sa = stored_accts[i]
+      let sa_sub = match j_opt_str(sa, "sub") {
+        Some(s) => s
+        None => j_opt_str(sa, "id").unwrap_or("")
+      }
+      let is_me_entry = has_me_doc && (sa_sub == me_sub || (me_sub.length() == 0 && i == owner_idx))
+      let acct_json = if is_me_entry {
+        account_view_obj(
+          sa_sub,
+          j_opt_str(sa, "email").unwrap_or(me_email),
+          if me_name.length() > 0 { me_name } else { j_opt_str(sa, "name").unwrap_or("") },
+          me_pic,
+        )
+      } else {
+        sa
+      }
+      let entry_fields : Array[(String, base_codec::Json)] = [
+        ("account", acct_json),
         ("workspaces", base_codec::json_arr(wss)),
         ("invitations", base_codec::json_arr([])),
         ("loaded", base_codec::json_bool(true)),
-      ]))
+      ]
+      if is_me_entry && me_own_pic {
+        entry_fields.push(("ownPicture", base_codec::json_bool(true)))
+      }
+      grouped.push(base_codec::json_obj(entry_fields))
     }
     return sql::SqlResult::Ok(base_codec::json_arr(grouped))
   }
-  if ws_items.length() == 0 {
+  if ws_items.length() == 0 && !has_me_doc && viewer_sub.length() == 0 {
     return sql::SqlResult::Ok(base_codec::json_arr([]))
   }
+  let fallback_sub = if viewer_sub.length() > 0 { viewer_sub } else { me_sub }
+  let fallback_em = if viewer_email.length() > 0 { viewer_email } else { me_email }
+  let fallback_nm = if me_name.length() > 0 { me_name } else { fallback_em }
+  let fallback_fields : Array[(String, base_codec::Json)] = [
+    ("account", account_view_obj(fallback_sub, fallback_em, fallback_nm, me_pic)),
+    ("workspaces", base_codec::json_arr(ws_items)),
+    ("invitations", base_codec::json_arr([])),
+    ("loaded", base_codec::json_bool(true)),
+  ]
+  if me_own_pic {
+    fallback_fields.push(("ownPicture", base_codec::json_bool(true)))
+  }
   sql::SqlResult::Ok(base_codec::json_arr([
-    base_codec::json_obj([
-      ("account", account_view_obj(viewer_sub, viewer_email, viewer_email, "")),
-      ("workspaces", base_codec::json_arr(ws_items)),
-      ("invitations", base_codec::json_arr([])),
-      ("loaded", base_codec::json_bool(true)),
-    ]),
+    base_codec::json_obj(fallback_fields),
   ]))
 }
 
@@ -316,8 +376,18 @@ pub fn project_stations(
       // `views.ts` `#stationsOf`)
       ("acceptAutoChats", base_codec::json_bool(j_bool(j, "acceptAutoChats") || overview_auto_chats(j))),
     ]
-    push_opt_str(sf, "emoji", j_opt_str(j, "emoji"))
-    push_opt_str(sf, "icon", j_opt_str(j, "icon"))
+    let emoji = j_opt_str(j, "emoji")
+    let own_icon = j_opt_str(j, "icon")
+    let os_glyph : Option[String] = if emoji.is_none() && own_icon.is_none() && workspace_id.length() > 0 {
+      kept_station_os_glyph_wv(db, workspace_id, id)
+    } else {
+      None
+    }
+    push_opt_str(sf, "emoji", emoji)
+    push_opt_str(sf, "icon", match own_icon { Some(ic) => Some(ic); None => os_glyph })
+    if os_glyph.is_some() {
+      sf.push(("osIcon", base_codec::json_bool(true)))
+    }
     push_opt_str(sf, "face", j_opt_str(j, "face"))
     push_opt_str(sf, "line", j_opt_str(j, "line"))
     push_opt_str(sf, "blocked", j_opt_str(j, "blocked"))
@@ -518,4 +588,20 @@ pub fn project_vaults(
     out.push(("canCreateWorkspace", base_codec::json_bool(true)))
   }
   sql::SqlResult::Ok(base_codec::json_obj(out))
+}
+
+fn kept_station_os_glyph_wv(db : sql::Sql, workspace_id : String, station_id : String) -> Option[String] {
+  let raw = match store::get_workspace_pref(db, workspace_id, "stationOs") {
+    sql::SqlResult::Ok(Some(txt)) => parse_json_or_null(txt)
+    _ => return None
+  }
+  match j_opt_str(raw, station_id) {
+    Some(kind) =>
+    if kind == "macos" || kind == "windows" || kind == "linux" {
+      Some("glyph:" + kind)
+    } else {
+      None
+    }
+    None => None
+  }
 }
