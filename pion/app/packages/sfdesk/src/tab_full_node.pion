@@ -441,17 +441,13 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
     tab_window_back(app_src, f)
     on_close()
   }
-<<<<<<< HEAD
-  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-=======
   // (sent here from the whole window's viewer, in no panel: given back to it, sfbase's viewer_window_back)
   let viewing = signals::untracked(fn() { sfbase::window_tab_viewing(f) })
   let back_to_main = fn() {
     sfbase::viewer_window_back(f)
     on_close()
   }
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
->>>>>>> caad93b018 (feat(app): detach attachments, drive reader/player and service pages into windows)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   let width = fn() { n.window_w() }
   let mini = match sfbase::view_tab_file(tab) {

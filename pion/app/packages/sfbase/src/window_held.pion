@@ -1,5 +1,6 @@
 import "mbt_compat"
 import "sf"
+import "signals"
 import "view"
 
 // What the place a page left for a window of its own shows while that window shows it (window.pion's one live view of
@@ -46,7 +47,7 @@ pub fn window_held_node(n : view::View, p : Page, back_label : () -> String, on_
   })
   |> ignore
   guard !phone else { return }
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   n.box(fn(layer) {
     layer.over(.Is(true)) |> ignore
