@@ -6,10 +6,10 @@ import type { Passwords } from "./passwords.ts";
 const text = (args: Record<string, unknown>, key: string): string => (typeof args[key] === "string" ? (args[key] as string) : "");
 
 export const PASSWORD_USE_DESCRIPTION =
-  "Request approval via card to use an item from the person's password manager: their device answers it from 1Password, the Bitwarden plugin, or a value typed in once on the card. Give name and/or uri and reason. Non-blocking: you are notified once approved on their device (gives a grant id for password_run).";
+  "Request approval via card to use an item from the person's password manager (1Password, Bitwarden, or typed on the card). Give name and/or uri and reason. Non-blocking: approval notifies you with a grant id for password_run. For ssh RSA keys on Pion stations, use -o PubkeyAcceptedAlgorithms=rsa-sha2-256 (or Ed25519).";
 
 export const PASSWORD_RUN_DESCRIPTION =
-  "Run a shell command (sh -c, in your workspace) with a password_use grant. Proxy swaps placeholder (env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; logins set STILLFAIL_USERNAME. Output redacts secret values.";
+  "Run a shell command (sh -c, in your workspace) with a password_use grant. Proxy swaps placeholder on granted HTTPS hosts; ssh sets SSH_AUTH_SOCK (Pion RSA keys need -o PubkeyAcceptedAlgorithms=rsa-sha2-256, or Ed25519); env sets the variable; logins set STILLFAIL_USERNAME; custom fields set STILLFAIL_FIELD_<NAME> (hidden only in env, >=4B). Redacts secrets.";
 
 export const PASSWORD_CANCEL_DESCRIPTION =
   "Withdraw an undecided password_use request of this chat when no longer needed, closing its card.";

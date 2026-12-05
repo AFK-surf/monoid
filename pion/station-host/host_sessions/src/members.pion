@@ -24,10 +24,11 @@ fn said(status : Int, error : String) -> host_http::Reply {
 // What a member may not ask at all, before any part serves it or a kept answer is looked for (admin.ts `handle`): a
 // read-only member changes nothing here, the vault included (`readOnlyMay`); a session, thread or job of another
 // workspace is none for them (`unseen`).
-fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk, app : String = "") -> Option[host_http::Reply] {
   let path = path_of(ask)
+  let report_allowed = is_report_path(path) && feedback_offered(w, data, app)
   if ask.viewer.read_only() && ask.method != "GET" && ask.method != "HEAD" &&
-  !(ask.method == "POST" && reads_posted(path)) && !own_mark(ask.method,path.split("/")) {
+  !(ask.method == "POST" && (reads_posted(path) || report_allowed)) && !own_mark(ask.method,path.split("/")) {
     return Some(said(403,"read-only members cannot change this station"))
   }
   match unseen(w,data,db,ask.viewer,ask.method,path) {
@@ -55,7 +56,7 @@ fn path_of(ask : host_mesh::MemberAsk) -> String {
 
 // None: answered later, by `pool` (the short waits', never the grants' commands'). A keyed write's answer is kept by
 // `member_once.pion` as it is given, whichever.
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1) -> Option[host_http::Reply] {
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None) -> Option[host_http::Reply] {
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
@@ -142,8 +143,12 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
   if path.starts_with("/copies/") && !(ask.method == "GET" && path == "/copies/settings") { return copies_route(owner,pool,remoting,ask,path,query) }
   match session_files_route(w,s,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
+  match session_preview_route(w,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
   match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w)) { Some(r) => return Some(r); None => () }
   let parts = path.split("/")
+  if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && parts[3] == "report" && feedback_offered(w,owner.data,app) {
+    return member_thread_report(w,db,owner,pool,ask,parts[2],updates=updates)
+  }
   if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && (parts[3] == "regenerate-title" || parts[3] == "selection-intent") {
     return member_infer(w,db,owner,pool,ask,parts[2],parts[3] == "regenerate-title")
   }
@@ -178,10 +183,10 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
       Err(e) => return Some(said(503,e))
     }
   }
-  Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query))
+  Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords))
 }
 
-fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String) -> host_http::Reply {
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None) -> host_http::Reply {
   let viewer = ask.viewer
   let parts = path.split("/")
   let n = parts.length()
@@ -202,6 +207,25 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
     ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace))
+    ("DELETE",3) if key != "" => {
+      cancel_waiting(owner,key)
+      match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
+        (gone,Ok(_)) => {
+          owner.notices.clear(key)
+          release_archived_passwords(passwords,key,clock_now_ms(w))
+          tell_removed(owner.copies,db,key,gone)
+          reply(200,"{\"ok\":true}")
+        }
+        (_,Err(e)) => said(if e.starts_with("unknown session") { 404 } else { 409 },e)
+      }
+    }
+    ("GET",4) if key != "" && parts[3] == "transcript" => answer_read(w,db,owner.data,owner.names,ask_lang(ask),"transcriptFile",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
+    ("GET",4) if key != "" && parts[3] == "widget-state" => {
+      let fs : Array[(String,base_codec::Json)] = [("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))]
+      match query_param("?" + query,"path") { Some(p) => fs.push(("path",base_codec::json_str(p))); None => () }
+      answer_read(w,db,owner.data,owner.names,ask_lang(ask),"widgetState",fs)
+    }
+    ("GET",4) if key != "" && parts[3] == "skills" => session_skills_listed(w,db,owner.data,viewer,key)
     ("POST",4) if key != "" && parts[3] == "archive" => {
       if !session_here(db,key) { return said(404,"unknown session " + key) }
       cancel_waiting(owner,key)

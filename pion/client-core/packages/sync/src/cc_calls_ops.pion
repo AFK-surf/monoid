@@ -162,6 +162,31 @@ fn ClientCore::station_display_name(self : ClientCore, st : String) -> String {
   sid
 }
 
+/// `^station\.[a-zA-Z]+\.[a-zA-Z.]+$` (`requests.ts` `httpError`).
+fn is_station_error_key(s : String) -> Bool {
+  if !s.starts_with("station.") {
+    return false
+  }
+  let rest = s.slice(8, s.length())
+  let dot = rest.index_of(".")
+  if dot <= 0 || dot >= rest.length() - 1 {
+    return false
+  }
+  for i in 0..<dot {
+    let c = rest.code_unit_at(i)
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+      return false
+    }
+  }
+  for i in (dot + 1)..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46) {
+      return false
+    }
+  }
+  true
+}
+
 /// The error a station's refusal is said by (`station/requests.ts` `httpError`): its `code` when it is a
 /// word, else `http_<status>`; its `error` words, or that the request failed with the status.
 pub fn station_http_error(lang : String, status : Int, body : Bytes) -> protocol::CoreError {
@@ -175,9 +200,15 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes) -> protocol
   }
   let failed = i18n::tr(lang, "station.core.requestFailed", [("status", status.to_string())])
   let said = match base_codec::json_get(data, "error") {
-    // A refusal said by the key of its words (`station.files.notFound`…) the TypeScript core says in the
-    // device's words; this core's catalog holds only the keys its sources name, so it says the request failed.
-    Some(base_codec::Json::Str(e)) => if e.starts_with("station.") { failed } else { e }
+    // A refusal said by the key of its words (`station.files.notFound`…: `station/src/read/sessions.ts`) in this device's language.
+    Some(base_codec::Json::Str(e)) =>
+    if is_station_error_key(e) {
+      i18n::tr(lang, e)
+    } else if e.length() > 0 {
+      e
+    } else {
+      failed
+    }
     _ => failed
   }
   // (a station older than this core talks to: `oldest.ts` `stationTooOld`'s words)
@@ -212,6 +243,13 @@ fn is_error_word(c : String) -> Bool {
 /// confirmed again (`PendingAuthConfirm`), and an answer that comes after the workspace's access changed
 /// is dropped for the gate's error. An answer is shaped as the clients show it (`shape_station_answer`).
 fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : String, req : OpRequest, st : String) -> Option[protocol::CoreEvent] {
+  let is_write = req.method != "GET"
+  if is_write {
+    match self.write_refused(st) {
+      Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+      None => ()
+    }
+  }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
@@ -235,8 +273,22 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
   let still_readable = fn() -> Bool {
     self.account_epoch == epoch &&
     self.can_read_station(st) &&
+    (!is_write || self.write_refused(st).is_none()) &&
     self.auth.workspace_auth_gen(ws) == gen &&
     !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
+  }
+  let fence_err = fn() -> protocol::CoreError {
+    if is_write {
+      match self.write_refused(st) {
+        Some(e) => return e
+        None => ()
+      }
+    }
+    if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {
+      ClientCore::pending_confirm_err()
+    } else {
+      self.gate_err()
+    }
   }
   // (waited on until it is answered: what is brought after everything else yields to it)
   let waiting = self.status_begin(st, req.method, req.path)
@@ -246,13 +298,7 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
       _ => 0L
     })
     if !still_readable() {
-      // (permissions being confirmed again say so; access gone says the gate's error)
-      let err = if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {
-        ClientCore::pending_confirm_err()
-      } else {
-        self.gate_err()
-      }
-      self.reply_later(protocol::CoreEvent::Err(id, err))
+      self.reply_later(protocol::CoreEvent::Err(id, fence_err()))
       fk(effect::Exit::Succeeded(()))
       return
     }
@@ -287,6 +333,12 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
         _ => ()
       }
     }
+    if call_name == "move.start" || call_name == "move.back" || call_name == "move.stop" {
+      match ex {
+        effect::Exit::Succeeded(reply) => if reply.status >= 200 && reply.status < 300 { self.moves_again(st) }
+        _ => ()
+      }
+    }
     fk(effect::Exit::Succeeded(()))
   }
   // (a write asked at once rather than queued, `memory.put`: its body as JSON)
@@ -295,6 +347,12 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
     None => ([("accept", "application/json")], Bytes::new(0))
   }
   let _ = self.rt.fork_quiet_named("station-read:" + st + ":" + call_name, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !still_readable() {
+      self.status_end(waiting, 0L)
+      self.reply_later(protocol::CoreEvent::Err(id, fence_err()))
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
     (tr.request_k)(req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       match (ex, req.fallback) {
         (effect::Exit::Succeeded(reply), Some(fb)) => if reply.status == 404 && still_readable() {

@@ -23,7 +23,10 @@ import {
   type PasswordRequest,
   type PasswordTimeout,
   type PasswordUseEntry,
+  foldNoticeValue,
   passwordAccountOf,
+  passwordFieldEnv,
+  passwordFieldNotes,
   passwordValueOf,
 } from "./crypto.ts";
 import { type CarriedPasswords, type HeldPassword, PasswordKeeper } from "./keeper.ts";
@@ -463,7 +466,8 @@ export class Passwords {
       `Password manager request ${updated.id} was approved (${updated.matched?.provider}: ${updated.matched?.name}).`,
       `Use password_run with grant="${updated.id}" (mode: ${grant.mode}${grant.hosts.length ? `, hosts: ${grant.hosts.join(", ")}` : ""}).`,
       ...(grant.mode === "proxy" ? [`Placeholder in ${req.env ?? SECRET_VAR}: ${placeholder(updated.id)}`] : []),
-      ...(account !== null ? [`Username in ${ACCOUNT_VAR}: ${account}`] : []),
+      ...(account !== null ? [`Username in ${ACCOUNT_VAR}: ${foldNoticeValue(account)}`] : []),
+      ...passwordFieldNotes(committed.held.secret, grant.mode),
     ].join("\n");
     this.#d.hub.notify(updated.session, details);
     return null;
@@ -516,6 +520,7 @@ export class Passwords {
     const envVar = p.env ?? held.request.env;
     const isOnce = held.grant.scope === "once";
     const deliveredValue = held.grant.mode === "file" ? Buffer.from(value, "utf8").toString("base64") : value;
+    const extra = passwordFieldEnv(held.secret, held.grant.mode);
     const ran = await runWithGrant(
       {
         id: held.request.id,
@@ -523,6 +528,8 @@ export class Passwords {
         hosts: held.grant.hosts,
         value: deliveredValue,
         account: passwordAccountOf(held.secret),
+        extraEnv: extra.env,
+        extraHidden: extra.hidden,
       },
       { command: p.command, cwd, timeoutMs, ...(envVar ? { env: envVar } : {}) },
       this.proxy,

@@ -195,12 +195,16 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     for src_503 in (
         'fn handle() -> Reply {\n  return said(503,"feature unavailable")\n}',
         'fn handle() -> Reply {\n  return said(503,\n    "feature unavailable")\n}',
+        'fn handle() -> Reply {\n  return said(503,\n    #|feature unavailable\n  )\n}',
         'fn handle() -> Reply {\n  return host_http::Reply::{status:503,\n    body:"feature unavailable"}\n}',
         'fn handle(verbose : Bool) -> Reply {\n  if verbose { log_access() }\n  return said(503,"feature unavailable")\n}',
         'fn handle(verbose : Bool) -> Reply {\n  if verbose { log_access() }; return said(503,"feature unavailable")\n}',
     ):
         u503 = stubs.scan_stubs_of([("x.pion", src_503)])["findings"]
         _check(bool(u503) and all(x["tier"] != "runtime_guard" for x in u503), f"unguarded 503 is not runtime_guard: {u503}", failures)
+    g503_raw = stubs.scan_stubs_of([("x.pion", 'fn handle(ready : Bool) -> Reply {\n  if !ready {\n    return said(503,\n      #|service unavailable\n    )\n  }\n  reply(200, "{}")\n}')])["findings"]
+    _check(len(g503_raw) == 1 and g503_raw[0]["kind"] == "http_503_stub" and g503_raw[0]["tier"] == "runtime_guard",
+           f"guarded said(503, #|...) is classified as runtime_guard: {g503_raw}", failures)
     log_sep = stubs.scan_stubs_of([("x.pion", 'fn handle(w : World) -> Reply {\n  let result = reply(200,"ok")\n  io_eprintln(w,"example not implemented")\n  result\n}')])["findings"]
     _check(not log_sep, f"log call in separate statement after reply(200) is not a stub: {log_sep}", failures)
     log_503 = stubs.scan_stubs_of([("x.pion", 'fn trace(w : World) -> Unit {\n  log_status(w, 503, "feature unavailable")\n}\n')])["findings"]
@@ -209,7 +213,7 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     _check(not ml_str, f"Pion #| multiline string literal is not a stub: {ml_str}", failures)
     raw_ref = stubs.scan_stubs_of([("x.pion", 'fn f() -> Result[Unit, String] {\n  Err(\n    #|not implemented\n  )\n}\n')])["findings"]
     _check(len(raw_ref) == 1 and raw_ref[0]["kind"] == "not_implemented", f"Err(#|not implemented) is still caught as stub: {raw_ref}", failures)
-    n += 12
+    n += 14
 
     # Part B: ledger validation catches duplicates, missing node_test, ghost/docstring/regex/markdown pion_ref, bad rows, nested dirs, and >800 lines.
     with tempfile.TemporaryDirectory() as td:
@@ -358,7 +362,14 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
         led_cli.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "client/test/c.test.ts", "test": "client case"}]}]), encoding="utf-8")
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_cli], pion_covered_node_tests=set())["errors"]),
                "ledger rejects non-pion client test path", failures)
-        n += 26
+        # G4 scale gate path in station/side/ is allowed as Pion evidence.
+        (tmp / "station" / "side").mkdir(parents=True)
+        (tmp / "station" / "side" / "pion-scale-gate.test.ts").write_text('test("g4 scale", () => {});\n', encoding="utf-8")
+        led_g4 = tmp / "test_coverage_g4.json"
+        led_g4.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "station/side/pion-scale-gate.test.ts", "test": "g4 scale"}]}]), encoding="utf-8")
+        _check(not part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_g4], pion_covered_node_tests=set())["errors"],
+               "ledger accepts station/side/pion-scale-gate.test.ts as Pion evidence", failures)
+        n += 27
     return n
 
 

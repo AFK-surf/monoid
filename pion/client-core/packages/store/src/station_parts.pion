@@ -281,8 +281,9 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   let cols = match page {
     "settings" => common + ",'automaticDecisions',coalesce(p.settings->'$.automaticDecisions',s.json->'$.overview.automaticDecisions',s.json->'$.automaticDecisions')"
     "software" => common + ",'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software)),'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')"
+    "profiles" => common + ",'profiles',s.json->'$.profiles','sharing',s.json->'$.sharing','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
     "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
-    _ => common + ",'updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
+    _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   }
   let stmt = "SELECT s.address,s.confirmed,json_object(" + cols + ") FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND json_valid(s.json) AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
   match db.all(stmt,params=[base_codec::json_str(workspace)]) {

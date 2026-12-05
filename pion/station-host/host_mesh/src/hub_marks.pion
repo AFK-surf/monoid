@@ -2,6 +2,8 @@ import "base_codec"
 import "host_shim"
 import "station_cloud"
 import "station_common"
+import "station_mesh"
+import "url"
 
 fn Plane::hub_workspace_marks(self : Plane, ws : String, secs : Int64) -> base_codec::Json {
   let marks : Array[(String, base_codec::Json)] = []
@@ -13,11 +15,76 @@ fn Plane::hub_workspace_marks(self : Plane, ws : String, secs : Int64) -> base_c
   base_codec::json_obj([("marks", base_codec::json_obj(marks))])
 }
 
+fn mark_name(raw : String) -> Option[String] {
+  station_mesh::mark_name(raw)
+}
+
+fn mark_emoji(raw : String) -> Option[String] {
+  station_mesh::mark_emoji(raw)
+}
+
+fn mark_icon(raw : String) -> Option[String] {
+  if raw.length() == 0 {
+    return Some("")
+  }
+  if raw.starts_with("glyph:") {
+    return station_mesh::mark_icon(raw)
+  }
+  if raw.length() > 300 {
+    return None
+  }
+  if station_common::str_contains(raw, "?") || station_common::str_contains(raw, "#") || station_common::str_contains(raw, "@") || station_common::str_contains(raw, "..") {
+    return None
+  }
+  match url::Url::parse(raw) {
+    Ok(u) => station_mesh::mark_icon(u.href())
+    Err(_) => None
+  }
+}
+
+fn normalize_mark_record(value : base_codec::Json) -> Option[base_codec::Json] {
+  let prepared = match value {
+    Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for pair in fields {
+        if pair.0 == "icon" {
+          match pair.1 {
+            Str(raw) => match mark_icon(raw) {
+              Some(ic) => out.push(("icon", base_codec::json_str(ic)))
+              None => return None
+            }
+            other => out.push(("icon", other))
+          }
+        } else {
+          out.push(pair)
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => return None
+  }
+  match station_mesh::mark_record_from_json(prepared) {
+    Some(r) => Some(station_mesh::mark_record_to_json(r))
+    None => None
+  }
+}
+
+fn hub_valid_mark(value : base_codec::Json) -> Bool {
+  normalize_mark_record(value).is_some()
+}
+
 fn load_hub_marks(fs : station_cloud::CloudFs, data : String) -> Map[String, base_codec::Json] {
   let marks : Map[String, base_codec::Json] = Map::new()
   match (fs.read_text)(data + "/mesh/station-marks.json") {
     Ok(Some(text)) => match decoded(text) {
-      Obj(fields) => { for pair in fields { if hub_valid_mark(pair.1) { marks.set(pair.0, pair.1) } } }
+      Obj(fields) => {
+        for pair in fields {
+          match normalize_mark_record(pair.1) {
+            Some(norm) => marks.set(pair.0, norm)
+            None => ()
+          }
+        }
+      }
       _ => ()
     }
     _ => ()
@@ -25,24 +92,19 @@ fn load_hub_marks(fs : station_cloud::CloudFs, data : String) -> Map[String, bas
   marks
 }
 
-fn hub_valid_mark(value : base_codec::Json) -> Bool {
-  let name = hub_text(value, "name")
-  let emoji = hub_text(value, "emoji")
-  let icon = hub_text(value, "icon")
-  name != "" && name.length() <= 256 && emoji.length() <= 64 && icon.length() <= 2048 &&
-  (icon == "" || icon.starts_with("https://")) && hub_number(value, "at") > 0L
-}
-
 fn Plane::hub_take_mark(self : Plane, id : String, record : base_codec::Json, ws : String) -> Bool {
   let h = self.hub
-  if !hub_valid_mark(record) { return false }
+  let norm = match normalize_mark_record(record) {
+    Some(n) => n
+    None => return false
+  }
   let old = h.marks.get(id)
-  match old { Some(was) if hub_number(was, "at") >= hub_number(record, "at") => return false; _ => () }
-  let change : Array[(String, base_codec::Json)] = [(id, record)]
+  match old { Some(was) if hub_number(was, "at") >= hub_number(norm, "at") => return false; _ => () }
+  let change : Array[(String, base_codec::Json)] = [(id, norm)]
   for other in h.marks.keys() { if other != id { change.push((other, h.marks[other])) } }
   let body = base_codec::json_stringify(base_codec::json_obj(change))
   if (h.fs.write_private_text)(h.data + "/mesh/station-marks.json", body + "\n").is_err() { return false }
-  h.marks.set(id, record)
+  h.marks.set(id, norm)
   self.hub_tell_marks(ws)
   true
 }
@@ -97,15 +159,30 @@ fn Plane::hub_marks_route(self : Plane, viewer : Viewer, method : String, path :
   let id = self.client.key.id
   let before = self.hub.marks.get(id).unwrap_or(base_codec::json_null())
   let name_default = match self.client.store.membership(ws, (now / 1000L).to_double()) { Some(member) => member.name; None => "" }
-  let name = station_common::trim_ascii(station_common::json_str_field(given, "name").unwrap_or(station_common::json_str_field(before, "name").unwrap_or(name_default)))
+  let raw_name = match base_codec::json_get(given, "name") {
+    Some(Str(s)) => s
+    None => station_common::json_str_field(before, "name").unwrap_or(name_default)
+    _ => return (400, ways_err_json("invalid station mark"))
+  }
+  let name = match mark_name(raw_name) { Some(n) => n; None => return (400, ways_err_json("invalid station mark")) }
+  let raw_emoji = match base_codec::json_get(given, "emoji") {
+    Some(Str(s)) => s
+    Some(Null) => ""
+    None => hub_text(before, "emoji")
+    _ => return (400, ways_err_json("invalid station mark"))
+  }
+  let emoji = match mark_emoji(raw_emoji) { Some(e) => e; None => return (400, ways_err_json("invalid station mark")) }
+  let raw_icon = match base_codec::json_get(given, "icon") {
+    Some(Str(s)) => s
+    Some(Null) => ""
+    None => hub_text(before, "icon")
+    _ => return (400, ways_err_json("invalid station mark"))
+  }
+  let icon = match mark_icon(raw_icon) { Some(ic) => ic; None => return (400, ways_err_json("invalid station mark")) }
   let next = hub_number(before, "at") + 1L
-  let record = base_codec::json_obj([
-    ("name", base_codec::json_str(name)),
-    ("emoji", base_codec::json_str(station_common::json_str_field(given, "emoji").unwrap_or(hub_text(before, "emoji")))),
-    ("icon", base_codec::json_str(station_common::json_str_field(given, "icon").unwrap_or(hub_text(before, "icon")))),
-    ("at", base_codec::json_int64(if now > next { now } else { next })),
-  ])
-  if !hub_valid_mark(record) { return (400, ways_err_json("invalid station mark")) }
+  let record = station_mesh::mark_record_to_json(
+    station_mesh::MarkRecord::{ name: name, emoji: emoji, icon: icon, at: if now > next { now } else { next } },
+  )
   if !self.hub_take_mark(id, record, ws) { return (500, ways_err_json("station mark could not be saved")) }
   for workspace in self.hub.announced { self.hub_publish_marks(workspace, now / 1000L) }
   (200, base_codec::json_stringify(record))

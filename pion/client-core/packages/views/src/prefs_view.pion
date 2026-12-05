@@ -88,6 +88,8 @@ pub fn project_prefs(
   test_channel : Bool = false,
   product_name : String = "still.fail",
   product : String = "still.fail",
+  now_ms : Int64 = 0L,
+  own_built_at : Int64 = 0L,
 ) -> sql::SqlResult[base_codec::Json] {
   let stored = match store::get_device_prefs(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -257,6 +259,12 @@ pub fn project_prefs(
       None => ()
     }
   }
+  if is_build_stale(own_built_at, now_ms) {
+    if merged.get("staleBuild").is_none() {
+      order.push("staleBuild")
+    }
+    merged.set("staleBuild", base_codec::json_bool(true))
+  }
   let out_fields : Array[(String, base_codec::Json)] = []
   for i in 0..<order.length() {
     let k = order[i]
@@ -272,7 +280,7 @@ pub fn project_prefs(
 fn prefs_view_made(k : String) -> Bool {
   [
     "workspace", "reader", "bars", "barsBy", "badgeKinds", "lang", "device", "typography", "fonts", "faces", "productName", "product",
-    "testChannel", "experimental", "features", "experimentalItems", "keymap", "railView",
+    "testChannel", "experimental", "features", "experimentalItems", "keymap", "railView", "staleBuild",
   ].contains(k)
 }
 

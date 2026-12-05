@@ -18,6 +18,8 @@ pub struct ProcessWatchHandle {
   queue : Mutex[Array[host_http::Pending]]
   // Processes asked to be ended (POST /resources/processes/:pid/end): the pid, its chat, where the answer goes.
   ends : Mutex[Array[(Int, String, Channel[Result[String, String]])]]
+  // Active SSE followers (`GET /resources` with `accept: text/event-stream`), keyed by stream token.
+  followers : Mutex[Map[Int64, Channel[String]]]
   stopped : AtomicInt
   woken : AtomicInt
   wake : Channel[Bool]
@@ -27,7 +29,7 @@ pub struct ProcessWatchHandle {
 let ASKS_MOST : Int = 64
 
 pub fn ProcessWatchHandle::new(most : Int) -> ProcessWatchHandle {
-  ProcessWatchHandle::{queue:Mutex::new([]),ends:Mutex::new([]),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),most:most}
+  ProcessWatchHandle::{queue:Mutex::new([]),ends:Mutex::new([]),followers:Mutex::new(Map::new()),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),most:most}
 }
 
 pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : host_runtime::CancelToken) -> ProcessWatchHandle {
@@ -96,7 +98,46 @@ pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit {
   let _ = self.queue.lock()
   self.stopped.store(1)
   self.queue.unlock()
+  let f = self.followers.lock()
+  for k in f.keys() { match f.get(k) { Some(ch) => ch.close(); None => () } }
+  f.clear()
+  self.followers.unlock()
   self.wake.close()
+}
+
+// Subscribe to continuous resource snapshots (`GET /resources` SSE): returns an unbounded channel receiving each look's JSON.
+pub fn ProcessWatchHandle::follow(self : ProcessWatchHandle, id : Int64) -> Option[Channel[String]] {
+  let f = self.followers.lock()
+  if self.stopped.load() != 0 || f.length() >= self.most { self.followers.unlock(); return None }
+  let ch : Channel[String] = Channel::new(0)
+  f.set(id, ch)
+  self.followers.unlock()
+  if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
+  Some(ch)
+}
+
+// Release an SSE subscription when the member stream closes.
+pub fn ProcessWatchHandle::unfollow(self : ProcessWatchHandle, id : Int64) -> Unit {
+  let f = self.followers.lock()
+  let ch = f.get(id)
+  let _ = f.remove(id)
+  self.followers.unlock()
+  match ch { Some(c) => c.close(); None => () }
+}
+
+fn ProcessWatchHandle::has_followers(self : ProcessWatchHandle) -> Bool {
+  let f = self.followers.lock()
+  let n = f.length()
+  self.followers.unlock()
+  n > 0
+}
+
+fn ProcessWatchHandle::notify_followers(self : ProcessWatchHandle, watch : ProcessWatch) -> Unit {
+  let f = self.followers.lock()
+  if f.length() == 0 { self.followers.unlock(); return }
+  let text = base_codec::json_stringify(watch.snapshot())
+  for k in f.keys() { match f.get(k) { Some(ch) => { let _ = ch.send(text) }; None => () } }
+  self.followers.unlock()
 }
 
 // The looks' timing (watch.ts `want`): `due` the next look (-1: none going); those waiting are answered after it.
@@ -114,14 +155,15 @@ fn WatchLoop::next_due(self : WatchLoop) -> Int64 {
 }
 
 // A look due by `now` made first, before any ask is taken: asks coming faster than LOOK_MS never keep it back.
-fn WatchLoop::due_now(self : WatchLoop, now : Int64, look : () -> Unit) -> Unit {
+fn WatchLoop::due_now(self : WatchLoop, now : Int64, look : () -> Unit, has_followers : Bool = false, notify : () -> Unit = fn() -> Unit { () }) -> Unit {
   if self.due < 0L || now < self.due { return }
   look()
   answer(self.waiting, self.watch)
-  self.due = if now - self.wanted_at < WANTED_MS { now + LOOK_MS } else { -1L }
+  notify()
+  self.due = if has_followers || now - self.wanted_at < WANTED_MS { now + LOOK_MS } else { -1L }
 }
 
-fn WatchLoop::asked(self : WatchLoop, done : host_http::Pending, now : Int64, look : () -> Unit) -> Unit {
+fn WatchLoop::asked(self : WatchLoop, done : host_http::Pending, now : Int64, look : () -> Unit, notify : () -> Unit = fn() -> Unit { () }) -> Unit {
   self.wanted_at = now
   if self.due >= 0L && self.waiting.length() == 0 { let _ = done.send(snapshot_reply(self.watch)); return }
   self.waiting.push(done)
@@ -129,20 +171,31 @@ fn WatchLoop::asked(self : WatchLoop, done : host_http::Pending, now : Int64, lo
   // (woken: looked at now, then again FIRST_MS later; a recent last look counts from at once)
   let fresh = self.watch.fresh(now)
   look()
-  if fresh { answer(self.waiting, self.watch); self.due = now + LOOK_MS } else { self.due = now + FIRST_MS }
+  if fresh { answer(self.waiting, self.watch); notify(); self.due = now + LOOK_MS } else { self.due = now + FIRST_MS }
+}
+
+fn WatchLoop::wake_followers(self : WatchLoop, now : Int64, look : () -> Unit, notify : () -> Unit) -> Unit {
+  self.wanted_at = now
+  if self.due >= 0L { return }
+  let fresh = self.watch.fresh(now)
+  look()
+  notify()
+  self.due = if fresh { now + LOOK_MS } else { now + FIRST_MS }
 }
 
 fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64, look : () -> Unit, chores : () -> Unit = fn() -> Unit { () }) -> Unit {
+  let notify = fn() -> Unit { h.notify_followers(lp.watch) }
   while true {
-    lp.due_now(now(), look)
+    lp.due_now(now(), look, h.has_followers(), notify)
     let at = now()
     let due = lp.next_due()
-    // timer: local machine sampling, only while a page asks (WANTED_MS) or the second look of one asked; an ended
+    // timer: local machine sampling, only while a page asks (WANTED_MS) or an SSE follower is open; an ended
     // process's SIGKILL KILL_AFTER_MS after its SIGTERM
     let got = if due < 0L { match h.wake.recv() { Some(_) => Ok(Some(true)); None => Ok(None) } } else { h.wake.recv_timeout(if due > at { due - at } else { 0L }) }
     match got { Ok(None) => break; Ok(Some(_)) => h.woken.store(0); Err(_) => () }
     chores()
-    for done in h.take(false) { lp.asked(done, now(), look) }
+    for done in h.take(false) { lp.asked(done, now(), look, notify) }
+    if h.has_followers() { lp.wake_followers(now(), look, notify) }
   }
   for e in h.take_ends() { let _ = e.2.send(Err("the station is stopping or busy: ask again")) }
   for done in h.take(true) { watch_refused(done) }

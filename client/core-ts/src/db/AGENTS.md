@@ -11,7 +11,7 @@
 
 ## A log's numbers are read apart from its items
 
-- Each `entry`, `letter` and `transcript` row holds its item's JSON beside its number (WITHOUT ROWID), so a statement that reads a log's numbers, span or count by the primary key reads every leaf page of that log. Read them of the covering indexes `schema.ts` `LOG_NUMBERS` makes at every open (`client/core-ts/test/log-numbers.test.ts`), and say what a channel lacks from its span where it has no hole (`client/core-ts/src/channels/channels.ts` `behind`, `#fillNext`), its every number only where it has one.
+- Each `entry`, `letter` and `transcript` row holds its item's JSON beside its number (WITHOUT ROWID), so a statement that reads a log's numbers, span or count by the primary key reads every leaf page of that log. Read them of the covering indexes `schema.ts` `LOG_NUMBERS` makes (`client/core-ts/test/log-numbers.test.ts` — created synchronously on open for empty tables and deferred to `Data.#ensureLogNumbers` after first views for non-empty upgrading tables so cold start never blocks on `CREATE INDEX`), and say what a channel lacks from its span where it has no hole (`client/core-ts/src/channels/channels.ts` `behind`, `#fillNext`), its every number only where it has one.
 
 ## What is made of a record is kept beside it
 

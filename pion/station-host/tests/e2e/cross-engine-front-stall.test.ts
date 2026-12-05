@@ -64,8 +64,11 @@ test("a Pion host's sessions actor that stalls keeps neither the mesh nor the ha
     assert.ok(listening >= 0 && listening < wentOn, `${at}: on the mesh before the sessions actor went on: ${s.tail()}`);
     const off = went.split("\n").filter((l) => /mesh bind failed|front link lost|refused bind/.test(l));
     assert.deepEqual(off, [], `${at}: bound at the front at once`);
+    const served = await until(`${at}: member door serving`, () => (s.said.slice(from).includes("mesh member door serving") ? s.said.slice(from) : ""), s.tail, 30_000, s.exited);
+    assert.ok(listening >= 0 && listening < served.indexOf("mesh member door serving"), `${at}: on the mesh before member door serving: ${s.tail()}`);
     await twins.connect(s);
-    assert.equal((await s.ask("GET", "/sessions")).status, 200, `${at}: answering`);
+    const ans = await s.ask("GET", "/sessions");
+    assert.equal(ans.status, 200, `${at}: answering: ${ans.text}`);
 
     at = "Pion → Node";
     const back = s.said.length;
@@ -136,7 +139,8 @@ test("a Pion host handed back to Node while its sessions actor stands still is g
     assert.doesNotMatch(said, /did not exit within/, `${at}: never killed`);
     await until(`${at}: mesh listening`, () => s.meshPorts()[seenMesh + 1], s.tail, 30_000, s.exited);
     await twins.connect(s);
-    assert.equal((await s.ask("GET", "/sessions")).status, 200, `${at}: Node answering`);
+    const nodeAns = await s.ask("GET", "/sessions");
+    assert.equal(nodeAns.status, 200, `${at}: Node answering: ${nodeAns.text}`);
 
     at = "stop";
     s.child.kill("SIGTERM");
@@ -186,8 +190,11 @@ test("a Pion host that stalls during startup recovery still listens on the mesh 
     assert.ok(stalled >= 0 && stalled < wentOn, `${at}: the watch said the startup stall while it lasted: ${s.tail()}`);
     assert.match(went.slice(stalled, went.indexOf("\n", stalled)), /no round for 1\d s, on starting/, `${at}: reported startup step`);
     assert.ok(listening >= 0 && listening < wentOn, `${at}: on the mesh before startup recovery finished: ${s.tail()}`);
+    const served = await until(`${at}: member door serving`, () => (s.said.slice(from).includes("mesh member door serving") ? s.said.slice(from) : ""), s.tail, 30_000, s.exited);
+    assert.ok(listening >= 0 && listening < served.indexOf("mesh member door serving"), `${at}: on the mesh before member door serving: ${s.tail()}`);
     await twins.connect(s);
-    assert.equal((await s.ask("GET", "/sessions")).status, 200, `${at}: answering`);
+    const ans = await s.ask("GET", "/sessions");
+    assert.equal(ans.status, 200, `${at}: answering: ${ans.text}`);
 
     at = "stop";
     s.child.kill("SIGTERM");
@@ -219,14 +226,17 @@ test("a Pion host whose shutdown worker join hangs still exits before the launch
     at = "Node → Pion";
     const node = s.takenOver().at(-1)!;
     const seenMesh = s.meshPorts().length;
+    const from = s.said.length;
     Twins.layOut(s.app, "pion");
     s.child.kill("SIGUSR2");
     const pion = await until(`${at}: the Pion host took over`, () => s.takenOver()[1], s.tail, 60_000, s.exited);
     await until(`${at}: Node gone`, () => !alive(node), s.tail, 30_000, s.exited);
     assert.ok(commandOf(pion).includes("stillfail-station-pion"), `${at}: ${commandOf(pion)}`);
     assert.equal(await until(`${at}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited), port, `${at}: the front's endpoint`);
+    await until(`${at}: member door serving`, () => s.said.slice(from).includes("mesh member door serving"), s.tail, 30_000, s.exited);
     await twins.connect(s);
-    assert.equal((await s.ask("GET", "/sessions")).status, 200, `${at}: Pion answering`);
+    const pionAns = await s.ask("GET", "/sessions");
+    assert.equal(pionAns.status, 200, `${at}: Pion answering: ${pionAns.text}`);
 
     at = "Pion → Node, join stalled";
     const back = s.said.length;
@@ -242,7 +252,8 @@ test("a Pion host whose shutdown worker join hangs still exits before the launch
     assert.doesNotMatch(said, /did not exit within/, `${at}: never SIGKILLed by launcher`);
     await until(`${at}: mesh listening`, () => s.meshPorts()[seenMesh + 1], s.tail, 30_000, s.exited);
     await twins.connect(s);
-    assert.equal((await s.ask("GET", "/sessions")).status, 200, `${at}: Node answering`);
+    const nodeAns = await s.ask("GET", "/sessions");
+    assert.equal(nodeAns.status, 200, `${at}: Node answering: ${nodeAns.text}`);
 
     at = "stop";
     s.child.kill("SIGTERM");

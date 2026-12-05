@@ -204,6 +204,7 @@ fn ClientCore::evaluate_station_updates_topic(self : ClientCore, id : Int64, top
     ws_scope,
     self.rt.now(),
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+    is_online=self.choose.online,
     lang=self.lang,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))

@@ -24,6 +24,57 @@ pub fn ClientCore::refresh_topic_with_topics(
   self.router.refresh_topic_with_topics(topic_name,include=include)
 }
 
+/// Refresh active per-chat metadata subscriptions (`chatRow`, `chatPeek`, `chatJobs`, `imageNear`)
+/// affected by `changed_keys` (including `new:<clientKey>` subscriptions whose `made` row arrived after `POST /sessions`).
+pub fn ClientCore::refresh_chat_row_topics_for(
+  self : ClientCore,
+  all_dirty : Bool,
+  changed_keys : Array[(String, String)],
+) -> Array[(protocol::Topic, protocol::CoreEvent)] {
+  let out : Array[(protocol::Topic, protocol::CoreEvent)] = []
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    let (sid, topic) = subs[i]
+    if topic.name != "chatRow" && topic.name != "chatPeek" && topic.name != "chatJobs" && topic.name != "imageNear" {
+      continue
+    }
+    let mut hit = all_dirty
+    if !hit {
+      let tst = topic_text(topic, "station")
+      let eff_st = self.membership.canonicalize(if tst.length() > 0 { tst } else { self.station }, fallback_ws=self.workspace)
+      let sess = topic_text(topic, "session")
+      let key = if sess.length() > 0 { sess } else { topic_text(topic, "key") }
+      let resolved_new : Option[Option[(String, Int)]] = if key.starts_with("new:") {
+        Some(self.resolve_made_pending_session(eff_st, key))
+      } else {
+        None
+      }
+      for k in 0..<changed_keys.length() {
+        let (cst, cid) = changed_keys[k]
+        let canon_cst = self.membership.canonicalize(cst, fallback_ws=self.workspace)
+        if eff_st == canon_cst {
+          if key.length() == 0 || key == cid {
+            hit = true
+            break
+          }
+          match resolved_new {
+            Some(Some((made_sess, _))) => if made_sess == cid { hit = true; break }
+            Some(None) => { hit = true; break }
+            None => ()
+          }
+        }
+      }
+    }
+    if hit {
+      match self.router.refresh_sub(sid) {
+        Some(ev) => out.push((topic, ev))
+        None => ()
+      }
+    }
+  }
+  out
+}
+
 /// Refresh all active subscriptions matching `topic_name` and encode each with unified `WireOutGen`.
 pub fn ClientCore::refresh_topic_wire(
   self : ClientCore,

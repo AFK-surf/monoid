@@ -12,6 +12,7 @@ import "views"
 fn ClientCore::prefs_view(self : ClientCore) -> sql::SqlResult[base_codec::Json] {
   let beta = cloud_channel_is_beta()
   let product = i18n::product_of(self.cloud_origin)
+  self.arm_stale_build_wake()
   views::project_prefs(
     self.db,
     default_workspace=self.workspace,
@@ -22,6 +23,8 @@ fn ClientCore::prefs_view(self : ClientCore) -> sql::SqlResult[base_codec::Json]
     test_channel=beta,
     product_name=brand_name(product, beta, self.asks.own_app),
     product=product.name,
+    now_ms=self.rt.now(),
+    own_built_at=self.own_built_at,
   )
 }
 

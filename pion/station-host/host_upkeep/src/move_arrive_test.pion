@@ -70,3 +70,17 @@ test "restore_reserve refuses a second restore when ready.json is already staged
   }
   let _ = remove_tree_under_root("/tmp", dir)
 }
+
+test "setting_items marks cannot and again when peer move.setting.values failed or timed out" {
+  let dir = "/tmp/host-upkeep-settings-err-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  debug_assert(station_sys::mkdir_p(dir), "data dir")
+  let cfg = base_codec::json_obj([("warmMinutes", base_codec::json_int(20)), ("maxNudges", base_codec::json_int(4))])
+  let lang = words_for("en")
+  let items = setting_items(dir, lang, cfg, Map::new(), "peer timed out")
+  debug_assert(items.length() == 2, "two settings listed")
+  for it in items {
+    debug_assert(jstr(it, "cannot").contains("peer timed out"), "cannot must explain peer failure: " + base_codec::json_stringify(it))
+    debug_assert(jtrue(it, "again"), "again must be true on peer failure")
+  }
+  let _ = remove_tree_under_root("/tmp", dir)
+}

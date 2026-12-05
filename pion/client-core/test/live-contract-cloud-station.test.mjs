@@ -1165,12 +1165,16 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     await settle(core, cloud);
 
     state.step = "said nowhere";
+    // Finish pending atomic writes before looking through the files the core kept.
+    core.proc.stdin.end();
+    await core.exited;
+    const keptFiles = filesUnder(dataDir);
     // no password in anything the core said, logged or kept; no token in anything it said
     const said = JSON.stringify(core.messages);
     for (const secret of [REVIEW.password, SECOND.password, WRONG, "too-short"]) {
       assert.ok(!said.includes(secret), `the core said a password: ${secret}`);
       assert.ok(!core.stderr.includes(secret), `the core logged a password: ${secret}`);
-      for (const [file, bytes] of filesUnder(dataDir)) assert.ok(!bytes.includes(Buffer.from(secret)), `${file} keeps a password`);
+      for (const [file, bytes] of keptFiles) assert.ok(!bytes.includes(Buffer.from(secret)), `${file} keeps a password`);
     }
     // (every token given a password sign-in, of a session ended since too)
     for (const [token, a] of cloud.issued) {

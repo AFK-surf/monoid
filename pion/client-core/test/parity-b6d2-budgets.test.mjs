@@ -858,6 +858,7 @@ test("settings pages answer without whole overviews and keep their SQL counts at
       name: "Maple",
       online: true,
       ballast: large,
+      software: { updatable: true, newer: true, channel: "beta", version: "1", latest: "2" },
       profiles: [{ id: "p", name: "Profile", runtime: "claude" }],
       connects: [{ id: "c", kind: "slack" }],
       automaticDecisions: { settings: {} },
@@ -865,7 +866,7 @@ test("settings pages answer without whole overviews and keep their SQL counts at
     };
     account.run("INSERT INTO workspace(id,json) VALUES (?,?)", [
       workspace,
-      JSON.stringify({ id: workspace, name: "Example", stations: [{ id: "maple", name: "Maple" }] }),
+      JSON.stringify({ id: workspace, name: "Example", role: "owner", stations: [{ id: "maple", name: "Maple" }] }),
     ]);
     account.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [station, JSON.stringify(overview)]);
     const groups = [
@@ -909,6 +910,7 @@ test("settings pages answer without whole overviews and keep their SQL counts at
       for (const [i, k] of group.entries()) {
         const { ok: frame, count } = await pion.call(observed, "core.wire", { msg: { id: 90 + i, subscribe: topic(k) } });
         assert.ok(frame && "value" in frame, JSON.stringify([k, frame]));
+        if (k === "stationUpdates") assert.equal(frame.value.offered, 1);
         statements += count.statements;
       }
       return { full, statements };
@@ -953,6 +955,9 @@ test("station updates keep dismissed releases on current and older projection sc
   const account = nodeSql(path.join(dir, "dismissed.sqlite"));
   try {
     await pion.call(account, "budget.open", { workspace, station, email, sub: "s1", openAccount: true });
+    account.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
+      workspace, JSON.stringify({ id: workspace, role: "owner", stations: [{ id: "maple" }] }),
+    ]);
     const software = { updatable: true, newer: true, channel: "beta", version: "1", latest: "2" };
     const put = (fields) => account.run("INSERT OR REPLACE INTO station(address,kind,json) VALUES (?,'overview',?)", [
       station, JSON.stringify({ id: "maple", online: true, ...fields }),

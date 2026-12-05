@@ -286,6 +286,8 @@ pub struct ClientCore {
   pub mut device_app : String
   pub mut device_locale : String
   pub mut device_build : String
+  pub mut own_built_at : Int64
+  mut stale_build_armed_for : Int64
   /// `device_build` as every station request says it (`station_build.pion`).
   build_said : BuildSaid
   pub mut device_phone : Bool
@@ -305,6 +307,7 @@ pub struct ClientCore {
   station_workloads_inflight : Map[String, Int]
   station_workloads_pending : Map[String, Bool]
   station_workloads_seq : Map[String, Int]
+  station_usage : StationUsageState
   mut on_prefs_saved : Option[(base_codec::Json) -> Result[Unit, String]]
   mut auth_seq : Int
   mut lock_state : Option[lock::LockState]
@@ -527,6 +530,8 @@ pub fn ClientCore::new(
     device_app: "desktop",
     device_locale: "",
     device_build: "",
+    own_built_at: 0L,
+    stale_build_armed_for: 0L,
     build_said: build_said,
     device_phone: false,
     utc_offset_min: 0,
@@ -544,6 +549,7 @@ pub fn ClientCore::new(
     station_workloads_inflight: Map::new(),
     station_workloads_pending: Map::new(),
     station_workloads_seq: Map::new(),
+    station_usage: StationUsageState::new(),
     on_prefs_saved: None,
     auth_seq: 0,
     lock_state: None,
@@ -617,11 +623,23 @@ pub fn ClientCore::new(
   }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
+  core.arm_pending_made_hook()
   core.wire_station_hooks(station, events, sync)
   core.arm_jobs_prune()
   core.restore_lock_state()
   core.restore_notify_state()
   core
+}
+
+fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
+  self.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
+    let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      (t.name == "chat" || t.name == "chatRow" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatSubchats" || t.name == "imageNear") &&
+      topic_text(t, "station") == st &&
+      topic_text(t, "session") == want_sess
+    })
+  }
 }
 
 fn core_offline_transport() -> StationTransport {

@@ -366,6 +366,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_session_binding_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_card_post_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_cc_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_archive_mark_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_remote_runs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_ends(db) { Err(e) => return Err(e.message); Ok(_) => () }

@@ -65,7 +65,27 @@ fn signal_name(sig : Int) -> String {
   match sig { 1 => "SIGHUP"; 2 => "SIGINT"; 6 => "SIGABRT"; 9 => "SIGKILL"; 13 => "SIGPIPE"; 15 => "SIGTERM"; _ => "signal " + sig.to_string() }
 }
 
+fn nul_boundary_error(command : String, env : Map[String,String]) -> Option[String] {
+  if command.contains("\x00") {
+    return Some("refused to start command: command contains a NUL byte")
+  }
+  for k in env.keys() {
+    let v = env.get(k).unwrap_or("")
+    if k.contains("\x00") {
+      return Some("refused to start command: environment variable name contains a NUL byte")
+    }
+    if v.contains("\x00") {
+      return Some("refused to start command: environment variable " + k + " contains a NUL byte")
+    }
+  }
+  None
+}
+
 fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env : Map[String,String], deadline : Int64, stop : host_runtime::CancelToken, active : () -> Bool = fn() -> Bool { true }) -> Result[Ran,String] {
+  match nul_boundary_error(command, env) {
+    Some(err) => return Err(err)
+    None => ()
+  }
   let options = proc::SpawnOptions::{..proc::spawn_options(),env_set:env,clear_env:true,cwd:cwd}
   let out = Capture::{text:StringBuilder::new(),count:0,cut:false}
   let mut code : Option[Int] = None

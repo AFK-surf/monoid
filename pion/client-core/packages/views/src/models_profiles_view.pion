@@ -464,10 +464,7 @@ pub fn project_models(
         }
       }
       if p_rts.length() == 0 {
-        match j_opt_str(p, "runtime") {
-          Some(rt) => p_rts.push(rt)
-          None => ()
-        }
+        continue
       }
       let raw_models = j_arr(p, "models")
       for mi in 0..<raw_models.length() {
@@ -609,7 +606,7 @@ pub fn project_profiles(
   let source = match decorate {
     Some(d) if keep_rows && db.verified_tables.contains("profile_row") =>
     kept_stations_for_profiles(db, ws_scope, lang, whole, served, d, allow_station, prepared)
-    _ => store::list_workspace_station_documents(db, ws_scope)
+    _ => store::workspace_page_documents(db, ws_scope, "profiles")
   }
   let rows = match source {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

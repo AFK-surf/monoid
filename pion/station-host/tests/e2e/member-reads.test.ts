@@ -209,14 +209,14 @@ test("a store another writer held as the station opened, its read indexes not ma
     const made = await ask(await door(first), "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Old chat" });
     assert.equal(made.status, 200, made.text);
     await first.stop();
-    const db = new DatabaseSync(join(a.data, "stillfail.db"));
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     const like = "(name LIKE 'session_list%' OR name LIKE 'session_binding%' OR name LIKE 'card_post%' OR name LIKE 'cc_%')";
     for (const kind of ["trigger", "index", "table"]) {
       for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type = ? AND ${like}`).all(kind) as { name: string }[]) db.exec(`DROP ${kind.toUpperCase()} IF EXISTS "${name}"`);
     }
     db.close();
     // It opens while another process holds the store's write lock; once that is let go, its reads are whole.
-    holder = new DatabaseSync(join(a.data, "stillfail.db"));
+    holder = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     holder.exec("BEGIN IMMEDIATE");
     const station = await launch(a.data, a.app, env);
     try {

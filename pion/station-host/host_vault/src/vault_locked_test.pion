@@ -602,6 +602,7 @@ test "R5 P1: grant_device_active requires current sign_key across primary and ex
       signer: signer, device: device, sign_key: sign_key,
       filename: "", variable: "TOK", username: "", version: "", locked: true,
       until: 0L, run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
+      extra_scrub: empty_imm_strings(),
     }
   }
 
@@ -741,6 +742,7 @@ test "R6 P1-3: approve_locked attributes lease to authenticated viewer under sha
     signer: lease_signer, device: lease_dev, sign_key: lease_key,
     filename: "", variable: "TOK", username: "", version: "", locked: true,
     until: 1700004600L, run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
+    extra_scrub: empty_imm_strings(),
   }
   // Removing sub_alice must keep sub_bob's lease active; removing sub_bob must immediately revoke it!
   lock_st.devices.remove(dev_id)
@@ -754,6 +756,40 @@ test "R6 P1-3: approve_locked attributes lease to authenticated viewer under sha
   let _ = test_unlink(db_path.as_cstr())
   let _ = test_unlink((db_path + "-wal").as_cstr())
   let _ = test_unlink((db_path + "-shm").as_cstr())
+}
+
+test "nul_boundary_error rejects NUL in command and env naming only key, never value" {
+  let ok_env : Map[String, String] = Map::new()
+  ok_env.set("STILLFAIL_FIELD_HOST", "prod.example.com")
+  debug_assert(nul_boundary_error("echo hi", ok_env) is None, "clean command/env passes")
+
+  match nul_boundary_error("echo SECRET_CMD\x00TAIL", ok_env) {
+    Some(e) => {
+      debug_assert(e.contains("command contains a NUL byte"), "expected command NUL error, got: " + e)
+      debug_assert(!e.contains("SECRET_CMD") && !e.contains("TAIL"), "command NUL error leaked payload: " + e)
+    }
+    None => panic("expected command NUL error")
+  }
+
+  let bad_val : Map[String, String] = Map::new()
+  bad_val.set("STILLFAIL_FIELD_OTP", "TOP_SECRET\x00AFTER")
+  match nul_boundary_error("echo hi", bad_val) {
+    Some(e) => {
+      debug_assert(e.contains("STILLFAIL_FIELD_OTP") && e.contains("NUL"), "expected key name in error: " + e)
+      debug_assert(!e.contains("TOP_SECRET") && !e.contains("AFTER"), "env value leaked: " + e)
+    }
+    None => panic("expected env value NUL error")
+  }
+
+  let bad_key : Map[String, String] = Map::new()
+  bad_key.set("BAD\x00KEY", "VAL_SHOULD_NOT_LEAK")
+  match nul_boundary_error("echo hi", bad_key) {
+    Some(e) => {
+      debug_assert(e.contains("environment variable name contains a NUL byte"), "expected key NUL error: " + e)
+      debug_assert(!e.contains("VAL_SHOULD_NOT_LEAK"), "env key NUL leaked value: " + e)
+    }
+    None => panic("expected env key NUL error")
+  }
 }
 
 extern "C" fn unlink(path : Ptr) -> Int

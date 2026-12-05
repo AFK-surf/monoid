@@ -1436,16 +1436,29 @@ test("what_agents_said_in_slack_is_read_as_their_transcripts_are_written_kept_pa
   d.putItems("transcript", "w/a", "k1", [], 0);
   await flush();
   assert.deepEqual(d.slackSaid("w/a", "k1"), []);
-  // Per-message agentIdentity is stored in slack_said and backfilled when upgrading from a pre-agent_identity table.
+  // Per-message agentIdentity is stored in slack_said and backfilled atomically via PK lookup when upgrading from a
+  // pre-agent_identity table (never full-scanning unrelated transcripts or rebuilding slack_who).
   const opus = { model: "claude-opus-5-5", effort: "high", runtime: "claude" };
-  d.putItems("transcript", "w/a", "k1", [[1, { ...call("oc_demo1/om_1", "飞书旧回复", "c2"), agentIdentity: opus }]]);
+  d.putItems("transcript", "w/a", "k1", [
+    [1, { ...call("oc_demo1/om_1", "飞书旧回复", "c2"), agentIdentity: opus }],
+    [2, { ...call("oc_demo1/om_1", "数组身份", "c3"), agentIdentity: ["bad"] }],
+  ]);
+  d.putItems("transcript", "w/a", "k_other", [[1, { kind: "assistant", text: "unrelated bulk transcript" }]]);
   await flush();
-  assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.agentIdentity]), [[1, opus]]);
+  assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.agentIdentity]), [[1, opus], [2, null]]);
+  db().run("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES ('w/a', 'k1', 3, '{malformed')", []);
+  db().run("INSERT OR REPLACE INTO slack_who (station, user, first, who, at) VALUES ('w/a', 'U_KEPT', 1000, 'Kept', 1000)", []);
   db().run("DROP TABLE slack_said", []);
   db().run("CREATE TABLE slack_said (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT, user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k))", []);
   db().run("INSERT INTO slack_said VALUES ('w/a', 'k1', 1, 0, 1, 'c2', NULL, NULL, 2000, 'oc_demo1/om_1', '飞书旧回复', 0, 0)", []);
+  db().run("INSERT INTO slack_said VALUES ('w/a', 'k1', 2, 0, 1, 'c3', NULL, NULL, 2000, 'oc_demo1/om_1', '数组身份', 0, 0)", []);
+  db().run("INSERT INTO slack_said VALUES ('w/a', 'k1', 3, 0, 1, 'c4', NULL, NULL, 2000, 'oc_demo1/om_1', '坏JSON', 0, 0)", []);
+  db().run("INSERT INTO slack_said VALUES ('w/a', 'k1', 4, 0, 1, 'c5', NULL, NULL, 2000, 'oc_demo1/om_1', '已清理transcript', 0, 0)", []);
+  db().reads = [];
   d = await again();
-  assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.agentIdentity]), [[1, opus]]);
+  assert.equal(db().reads.some((q) => /FROM transcript/i.test(q)), false, "agent_identity upgrade must not read transcript rows into JS");
+  assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.agentIdentity]), [[1, opus], [2, null], [3, null], [4, null]]);
+  assert.deepEqual(d.slackNames("w/a"), [["U_KEPT", "Kept"]], "slack_who stays untouched during agent_identity upgrade");
   runner.shutdown();
 });
 
