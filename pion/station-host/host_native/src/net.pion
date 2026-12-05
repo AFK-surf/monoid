@@ -13,6 +13,8 @@ extern "C" fn host_sock_write(h : Int64, data : Ptr, len : Int, wake : Int, ms :
 extern "C" fn host_sock_end(h : Int64) -> Unit
 extern "C" fn host_sock_close(h : Int64) -> Unit
 extern "C" fn host_sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Int
+extern "C" fn host_lookup_all(host : Ptr, out : Ptr, cap : Int) -> Int
+extern "C" fn host_shell_run(op : Ptr, json : Ptr, bytes : Ptr, bytes_len : Int, has_bytes : Int, wake : Int, ms : Int, json_len : Ptr, bytes_out : Ptr, bytes_out_len : Ptr, err : Ptr) -> Ptr
 
 fn handle(id : Int64, what : String) -> Result[Int64, String] {
   if id < 0L { Err(what) } else { Ok(id) }
@@ -77,4 +79,50 @@ pub fn sock_close(h : Int64) -> Unit { host_sock_close(h) }
 /// `a` and `b` carried into each other until both ended; neither is closed.
 pub fn sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Result[Unit, String] {
   if host_sock_pipe(a, b, wake, ms) == 1 { Ok(()) } else { Err("tunnel stopped") }
+}
+
+/// Every address `host` resolves to, numeric and each once (the system's resolver, as Node's `dns.lookup` with `all`).
+pub fn lookup_all(host : String) -> Result[Array[String], String] {
+  let cap = 4096
+  let buf = ptr_alloc(cap.to_int64())
+  let n = host_lookup_all(host.as_cstr(), buf, cap)
+  let text = if n > 0 { cstr_in(buf, cap) } else { "" }
+  ptr_free(buf)
+  if n < 0 { return Err("too many addresses for " + host) }
+  let out : Array[String] = []
+  for line in text.split("\n") { if line != "" { out.push(line) } }
+  Ok(out)
+}
+
+fn cstr_in(p : Ptr, cap : Int) -> String {
+  let mut n = 0
+  while n < cap && ptr_read_u8(p, n.to_int64()) != 0 { n = n + 1 }
+  bytes_from_ptr(p, n).to_string()
+}
+
+/// One operation of the host's private shell run to its end within `ms` (0: none) unless `wake` is readable first
+/// (-1: none): its answer's JSON and bytes (empty when it gave none).
+pub fn shell_run(op : String, json : String, bytes : Option[Bytes], wake : Int, ms : Int) -> Result[(String, Bytes), String] {
+  let given = bytes.unwrap_or(Bytes::new(0))
+  let has = if bytes is Some(_) { 1 } else { 0 }
+  let out = ptr_alloc(32L)
+  ptr_write_i64(out, 0L, 0L)
+  ptr_write_i64(out, 8L, 0L)
+  ptr_write_i64(out, 16L, 0L)
+  ptr_write_i64(out, 24L, 0L)
+  let jp = host_shell_run(op.as_cstr(), json.as_cstr(), bytes_data_ptr(given), given.length(), has, wake, ms, out, ptr_offset(out, 8L), ptr_offset(out, 16L), ptr_offset(out, 24L))
+  let jlen = ptr_read_i32(out, 0L)
+  let bp = ptr_read_ptr(out, 8L)
+  let blen = ptr_read_i32(out, 16L)
+  let ep = ptr_read_ptr(out, 24L)
+  ptr_free(out)
+  if ptr_is_null(jp) {
+    let why = if ptr_is_null(ep) { op + " failed" } else { cstr_in(ep, 4096) }
+    if !ptr_is_null(ep) { ptr_free(ep) }
+    return Err(why)
+  }
+  let text = bytes_from_ptr(jp, jlen).to_string()
+  ptr_free(jp)
+  let got = if ptr_is_null(bp) { Bytes::new(0) } else { let b = bytes_from_ptr(bp, blen); ptr_free(bp); b }
+  Ok((text, got))
 }

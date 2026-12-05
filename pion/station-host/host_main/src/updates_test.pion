@@ -1,0 +1,39 @@
+import "host_upkeep"
+import "station_cli"
+import "station_ops"
+
+test "versions compare as updates.ts compares them" {
+  debug_assert(version_newer("2.1.9", "2.1.10"), "number by number")
+  debug_assert(!version_newer("2.1.10", "2.1.9"), "older")
+  debug_assert(version_newer("1.2", "1.2.0"), "a longer list with the same start is newer")
+  debug_assert(!version_newer("1.2.3", "1.2.3"), "the same")
+  debug_assert(offer(Some("0.1.9400"), Some("0.1.9401"), "stable", "stable") == (true, false), "newer by build")
+  debug_assert(offer(Some("0.1.9400"), Some("0.2.9399"), "stable", "beta") == (false, true), "back to stable from a beta")
+  debug_assert(offer(Some("0.1.9400"), Some("0.1.9399"), "stable", "stable") == (false, false), "never older on stable")
+  debug_assert(offer(None, Some("0.1.1"), "stable", "stable") == (false, false), "nothing known")
+}
+
+test "curl's bar read as versions.ts curlPercent reads it" {
+  debug_assert(curl_percent("##########                    35.2%\r####################          70.0%") == Some(70), "the last whole one")
+  debug_assert(curl_percent("downloading\n###  12.") is None, "a half reading is none")
+  debug_assert(curl_percent("nothing here") is None, "no bar")
+  debug_assert(curl_percent("#### 100.0%\n") == Some(100), "done")
+}
+
+test "wait conditions met as override.ts conditionsMet meets them" {
+  let rel = station_cli::SignedRelease::{ version: "0.1.9500", build: 9500L, commit: "abcdef1234567", node: "", builds: Map::new(), included: None }
+  let inc = Included::{ prs: [12L].to_imm(), fixes: [7L].to_imm(), commits: ["1234567890ab"].to_imm() }
+  debug_assert(conditions_met([station_cli::WaitCondition::Version("0.1.9500")], rel, None), ">= its build")
+  debug_assert(!conditions_met([station_cli::WaitCondition::After("0.1.9500")], rel, None), "> its build")
+  debug_assert(conditions_met([station_cli::WaitCondition::Pr(12L), station_cli::WaitCondition::Fix(7L)], rel, Some(inc)), "in its included manifest")
+  debug_assert(!conditions_met([station_cli::WaitCondition::Pr(12L)], rel, None), "no manifest: not met")
+  debug_assert(conditions_met([station_cli::WaitCondition::Commit("abcdef1")], rel, None), "its own commit")
+  debug_assert(conditions_met([station_cli::WaitCondition::Commit("1234567")], rel, Some(inc)), "an included commit")
+  debug_assert(!conditions_met([], rel, None), "none is never met")
+}
+
+test "a command's tail as the pages show it" {
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  debug_assert(tail_said("a\n\u{1b}[31mb\u{1b}[0m\nc\nd\ne\n", words) == "b\nc\nd\ne", "the last four, colours left out")
+  debug_assert(tail_said("10%\r50%\r100%\n", words) == "100%", "a bar as it was last")
+}

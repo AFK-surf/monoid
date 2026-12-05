@@ -18,6 +18,19 @@ An HTTP door is one actor: a handler that waits on another actor (`/mcp`,
 through `Handler::Later`, never by blocking it. Standalone `update` CLI
 (`host_main/src/update_cli.pion`) delegates to `station_cli::run_update_command`.
 
+The station's and its runtimes' updates (station/src/updates/updates.ts) are host_main's updates thread
+(`updates*.pion`), reached through host_upkeep's `UpdatesDoor`: pages' asks (members' `POST /updates…`, the local
+admin's `/updates/check`, the launcher's `hup` for `channel` and `replace --wait`) and the plane's `release` go in its
+queue; what blocks (a feed, a registry, `--version`, an installer, an npm) runs on a worker of its scope, what it came to
+kept under `Works`' lock and the thread woken once. Its lines are kept in the door for the overview (said in each
+reader's language, `Said`), each change telling the sessions actor to publish it. The settings are config.json's
+(`autoUpdate`, `autoUpdateAfter`, `autoUpdateWhen`, `updateChannel`) through `update_config`; the station updates itself
+by station_cli's `plan_update`/`take_delta` and the installer the running release carries (run/update.started, .step,
+.exit, .log, followed by whichever process runs then), back to an earlier release by host_upkeep's `install_back`.
+Runtimes are installed, updated and removed the way they were installed (runtimes.ts' POSIX rules; their latest read
+from the registry npm is told to use, `npm_config_registry`). Not yet here: Codex's repair (refused), a Node of the
+station's own for npm, the installer on Windows.
+
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes, the drive's) for the `Viewer` they carry, within that
 viewer's workspace, answering with headers of its own where it has them (`MemberAsk::answer_headers`: a drive read's
@@ -215,7 +228,21 @@ door's `memory.level`, `memory.kept` and the peer `memory.get` (host_main `admin
 
 What of this machine the station uses (station/src/resources/watch.ts) is host_upkeep's process watch
 (`process_watch*.pion`, its own thread): looked at only while a page asks, each process put to a chat, the agents or
-the station; `GET /parts/route/resources` waits on it through `Handler::Later`.
+the station; `GET /parts/route/resources` waits on it through `Handler::Later`. A member's `POST
+/resources/processes/:pid/end` (usage.ts `resourceRoutes`) is checked against `resourceChats` for them on the sessions
+actor, then ended on the watch's thread (`ProcessWatchHandle::end`: SIGTERM to a chat's process, never an agent's
+runner, SIGKILL `KILL_AFTER_MS` later where the same is still there).
+
+Members' routes Node serves through its parts (host_sessions `member_ops.pion`): `GET /usage/calls/:session` and `GET
+/usage/workload` read on the sessions actor's connection (`answer_read`, their cursors checked as usage.ts
+`cursorInteger`); `PUT /auto-chats` and `PUT /runtimes` kept in config.json through
+`update_config`, the share actor told at once (`ShareHandle::config_changed`) and a turned-off runtime refused where a
+profile is picked (`select_profile`, sessions/accounts.ts `runOn`); `POST /mode` writes `rig_pending` through the plane,
+the one writer of cloud.json (`PlaneInbox::persist_rig_pending`). `GET /link-preview` (`link_preview.pion`,
+`link_page.pion`, `link_fetch.pion`) runs on the wait pool: a name resolved once (host_native `lookup_all`), every
+address checked public, the connection made to those addresses over the host's own shell sockets (never a proxy, never
+the shell's `fetch`, whose entry race would dial the name again), each redirect checked again, `identity` asked and any
+other coding not read; `gh api` through host_upkeep `run_output`, a big picture boxed by the shell's `image.thumb`.
 
 This station's copies (station/src/replica/copies.ts, peers.ts, places.ts) are host_upkeep's copies actor
 (`copies*.pion`). Nothing waits on it: what others tell it (the sessions program's changes, what the sessions actor

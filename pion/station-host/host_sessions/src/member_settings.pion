@@ -34,8 +34,7 @@ let MONOID_ORIGIN : String = "https://app.monoid.build"
 
 // Who asks' words (request.ts `langOfCore`: `stillfail-lang`, else Chinese), with the plane's brand.
 fn ask_words(w : World, data : String, ask : SettingsAsk) -> host_upkeep::Words {
-  let lang = match base_codec::json_parse(ask.headers) { Ok(h) => field(h,"stillfail-lang"); Err(_) => "" }
-  host_upkeep::config_lang(w,data).in_lang(if lang == "" { "zh" } else { lang })
+  member_words(w,data,ask.headers)
 }
 
 // `JSON.parse(body)` (`or_empty`: of `body || "{}"`), None where it is not JSON.

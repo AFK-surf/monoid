@@ -1,0 +1,380 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "proc"
+import "sql_db"
+import "station_sys"
+
+// The runtimes' lines (updates.ts `readRuntime`, `readSdk`, `updateRuntime`, `uninstallRuntime`; runtimes.ts
+// `howToUpdateSoon`, `howToUninstallSoon`, `howToInstallSoon`): each found as the station's PATH (or its user's
+// shell's) finds its command, its version as it says it, the latest its registry says, and how it is installed,
+// updated or removed the way it was installed; run to its end within RUNTIME_LIMIT_MS, where it is said as it goes.
+
+let REGISTRY : String = "https://registry.npmjs.org"
+let DEVIN_MANIFEST : String = "https://static.devin.ai/cli/current/manifest.json"
+let CLAUDE_VERSIONS : String = "/.local/share/claude/versions/"
+
+fn kind_command(kind : String) -> String { if kind == "kiro" { "kiro-cli" } else { kind } }
+
+fn kind_package(kind : String) -> String {
+  match kind {
+    "claude" => "@anthropic-ai/claude-code"
+    "codex" => "@openai/codex"
+    "dsh" => "@deepseek-ai/dsh"
+    "grok" => "@xai-official/grok"
+    "cursor" => "@cursor/sdk"
+    "copilot" => "@microsoft/copilot-sdk"
+    "pi" => "@earendil-works/pi-coding-agent"
+    _ => ""
+  }
+}
+
+/// Why something cannot be done from here (runtimes.ts `Unable`).
+enum Plan {
+  Do(How)
+  Unable(String, Array[(String, String)])
+}
+
+fn how(program : String, args : Array[String]) -> Plan { Plan::Do(How::{ program: program, args: args.to_imm(), node: None, no_update: None }) }
+
+fn last_index(s : String, sub : String) -> Int {
+  let mut at = -1
+  let mut from = 0
+  while true {
+    let rest = s.slice(from, s.length())
+    let i = rest.index_of(sub)
+    if i < 0 { break }
+    at = from + i
+    from = at + 1
+  }
+  at
+}
+
+/// A command as a PATH finds it: where (the entry on PATH) and what it is.
+struct Found { on_path : String; real : String }
+
+fn find_command(path : String, name : String) -> Option[Found] {
+  for dir in path.split(":") {
+    let on = (if dir == "" { "." } else { dir }) + "/" + name
+    match station_sys::stat_raw_err(on) {
+      Ok(raw) if raw.starts_with("file|") && station_sys::is_executable(on) => return Some(Found::{ on_path: on, real: station_sys::realpath(on).unwrap_or(on) })
+      _ => ()
+    }
+  }
+  None
+}
+
+fn dirname_of(p : String) -> String { match last_index(p, "/") { i if i > 0 => p.slice(0, i); 0 => "/"; _ => "." } }
+
+fn basename_of(p : String) -> String { match last_index(p, "/") { i if i >= 0 => p.slice(i + 1, p.length()); _ => p } }
+
+fn exists(w : World, p : String) -> Bool { fs_exists(w, p) }
+
+/// The global prefix npm installed `found` in (…/lib/node_modules/… → …).
+fn npm_prefix_of(found : Found) -> Option[String] {
+  let at = found.real.index_of("/lib/node_modules/")
+  if at < 0 { None } else { Some(found.real.slice(0, at)) }
+}
+
+/// `npmOf`: the npm of the Node `found` is installed in, else the one beside its link, else PATH's.
+fn npm_of(w : World, path : String, found : Found, name : String) -> Result[String, Plan] {
+  match npm_prefix_of(found) { Some(p) if exists(w, p + "/bin/npm") => return Ok(p + "/bin/npm"); _ => () }
+  let beside = dirname_of(found.on_path) + "/npm"
+  if exists(w, beside) { return Ok(beside) }
+  match find_command(path, "npm") { Some(f) => Ok(f.on_path); None => Err(Plan::Unable("station.updates.noNpm", [("name", name)])) }
+}
+
+fn using(program : Result[String, Plan], args : Array[String]) -> Plan { match program { Ok(p) => how(p, args); Err(u) => u } }
+
+fn vp_of(path : String, found : Found) -> Option[String] {
+  let beside = dirname_of(found.on_path) + "/vp"
+  if station_sys::realpath(beside) == Some(found.real) { return Some(beside) }
+  match find_command(path, "vp") { Some(o) if o.real == found.real => Some(o.on_path); _ => None }
+}
+
+/// `howToUpdateSoon` (POSIX: no package manager shim).
+fn how_to_update(w : World, path : String, kind : String, found : Found) -> Plan {
+  let real = found.real
+  let name = kind_name(kind)
+  if kind == "agy" || kind == "kiro" { return how(found.on_path, ["update"]) }
+  if kind == "hermes" { return Plan::Unable("station.updates.hermesExternal", []) }
+  if kind == "devin" { return if real.contains("/devin/cli/_versions/") { devin_install() } else { Plan::Unable("station.updates.devinElsewhere", [("path", real)]) } }
+  if kind == "pi" && !real.contains("/lib/node_modules/") { return how(found.on_path, ["update"]) }
+  if basename_of(real) == "vp" {
+    return match vp_of(path, found) { Some(vp) => how(vp, ["install", "-g", kind_package(kind) + "@latest"]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
+  }
+  let brew = fn() -> Result[String, Plan] { match find_command(path, "brew") { Some(f) => Ok(f.on_path); None => Err(Plan::Unable("station.updates.noBrew", [("name", name)])) } }
+  let npm_only = kind == "dsh" || kind == "grok" || kind == "pi"
+  let formula = if kind == "claude" { "claude-code" } else { "codex" }
+  if !npm_only && real.contains("/Caskroom/") { return using(brew(), ["upgrade", "--cask", formula]) }
+  if !npm_only && real.contains("/Cellar/") { return using(brew(), ["upgrade", formula]) }
+  if real.contains("/node_modules/") {
+    let prefix = match npm_prefix_of(found) { Some(p) => p; None => return Plan::Unable("station.updates.npmRootUnknown", [("path", real)]) }
+    return using(npm_of(w, path, found, name), ["install", "-g", kind_package(kind) + "@latest", "--prefix", prefix])
+  }
+  if kind == "claude" { return how(found.on_path, ["update"]) }
+  if npm_only { return Plan::Unable("station.updates.codexElsewhere", [("path", real)]) }
+  if real.contains("/packages/standalone/releases/") { return standalone_codex_update(found) }
+  Plan::Unable("station.updates.codexElsewhere", [("path", real)])
+}
+
+/// The prefix's brew package as its path says it (`brewPackageIn`).
+fn brew_package_in(real : String, marker : String, fallback : String) -> String {
+  let at = real.index_of(marker)
+  let rest = real.slice(at + marker.length(), real.length())
+  let name = rest.split("/")[0]
+  let base = match name.index_of("@") { i if i >= 0 => name.slice(0, i); _ => name }
+  if base == "claude-code" || base == "codex" { name } else { fallback }
+}
+
+/// `howToUninstallSoon` (POSIX): only the installation the station uses, its accounts and chats left.
+fn how_to_uninstall(w : World, path : String, kind : String, found : Found) -> Plan {
+  let real = found.real
+  let name = kind_name(kind)
+  let elsewhere = Plan::Unable("station.updates.uninstallElsewhere", [("name", name), ("path", real)])
+  if kind == "hermes" { return Plan::Unable("station.updates.uninstallHermes", []) }
+  if kind == "agy" { return Plan::Unable("station.updates.uninstallAgy", [("path", real)]) }
+  if kind == "kiro" { return Plan::Unable("station.updates.uninstallKiro", [("path", real)]) }
+  if kind == "devin" { return if real.contains("/devin/cli/_versions/") { how(found.on_path, ["uninstall", "--force"]) } else { elsewhere } }
+  if kind == "pi" && !real.contains("/lib/node_modules/") { return Plan::Unable("station.updates.uninstallPi", [("path", real)]) }
+  let pkg = kind_package(kind)
+  if basename_of(real) == "vp" {
+    return match vp_of(path, found) { Some(vp) => how(vp, ["uninstall", "-g", pkg]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
+  }
+  let brew = fn() -> Result[String, Plan] { match find_command(path, "brew") { Some(f) => Ok(f.on_path); None => Err(Plan::Unable("station.updates.noBrew", [("name", name)])) } }
+  let npm_only = kind == "dsh" || kind == "grok" || kind == "pi"
+  let formula = if kind == "claude" { "claude-code" } else { "codex" }
+  if !npm_only && real.contains("/Caskroom/") { return using(brew(), ["uninstall", "--cask", brew_package_in(real, "/Caskroom/", formula)]) }
+  if !npm_only && real.contains("/Cellar/") { return using(brew(), ["uninstall", brew_package_in(real, "/Cellar/", formula)]) }
+  if real.contains("/node_modules/") {
+    let prefix = match npm_prefix_of(found) { Some(p) => p; None => return Plan::Unable("station.updates.npmRootUnknown", [("path", real)]) }
+    return using(npm_of(w, path, found, name), ["uninstall", "-g", pkg, "--prefix", prefix])
+  }
+  if kind == "claude" && real.contains(CLAUDE_VERSIONS) { return claude_native_uninstall(w, found) }
+  if kind == "codex" && real.contains("/packages/standalone/releases/") { return Plan::Unable("station.updates.uninstallCodexStandalone", [("path", real)]) }
+  elsewhere
+}
+
+/// `claudeNativeUninstall`: the builds' directory and each link into it (the one on PATH, the installer's own
+/// ~/.local/bin/claude); never a file that is not a link into it.
+fn claude_native_uninstall(w : World, found : Found) -> Plan {
+  let versions = found.real.slice(0, found.real.index_of(CLAUDE_VERSIONS) + CLAUDE_VERSIONS.length() - 1)
+  let places = [found.on_path]
+  match env_get(w, "HOME") { Some(h) if h != "" && h + "/.local/bin/claude" != found.on_path => places.push(h + "/.local/bin/claude"); _ => () }
+  let args = ["-c", "d=\"$1\"; shift; for l in \"$@\"; do rm -f -- \"$l\"; done; rm -rf -- \"$d\"", "stillfail-claude-uninstall", versions]
+  for p in places {
+    match station_sys::lstat_raw(p) {
+      Some(raw) if raw.starts_with("link|") => match station_sys::realpath(p) { Some(r) if r.starts_with(versions + "/") => args.push(p); _ => () }
+      _ => ()
+    }
+  }
+  how("/bin/sh", args)
+}
+
+fn devin_install() -> Plan {
+  how("/bin/sh", ["-c", "set -e; s=$(curl -fsSL https://cli.devin.ai/install.sh); printf '%s\\n' \"$s\" | sed -E '/^\"[^\"]*\" setup[[:space:]]*$/d' | bash"])
+}
+
+/// `standaloneCodexUpdate`.
+fn standalone_codex_update(found : Found) -> Plan {
+  let invalid = Plan::Unable("station.updates.standaloneUnknown", [("path", found.on_path)])
+  let marker = "/packages/standalone/releases/"
+  let at = last_index(found.real, marker)
+  if at < 0 { return invalid }
+  let home = found.real.slice(0, at)
+  let release = found.real.slice(at + marker.length(), found.real.length())
+  let slash = release.index_of("/")
+  if slash < 0 { return invalid }
+  let binary = release.slice(slash + 1, release.length())
+  let bin = dirname_of(found.on_path)
+  let standalone = home + "/packages/standalone"
+  if !(binary == "bin/codex" || binary == "codex") || bin == standalone || bin.starts_with(standalone + "/") { return invalid }
+  let script = "set -eu\ninstaller=$(curl -fsSL https://chatgpt.com/codex/install.sh)\nCODEX_HOME=\"$1\" CODEX_INSTALL_DIR=\"$2\" CODEX_NON_INTERACTIVE=1 sh -c \"$installer\" -- --release latest"
+  how("/bin/sh", ["-c", script, "stillfail-codex-update", home, bin])
+}
+
+/// `howToInstallSoon` (POSIX).
+fn how_to_install(path : String, kind : String) -> Plan {
+  match kind {
+    "hermes" => Plan::Unable("station.updates.hermesExternal", [])
+    "claude" => how("/bin/sh", ["-c", "curl -fsSL https://claude.ai/install.sh | bash"])
+    "agy" => how("/bin/sh", ["-c", "curl -fsSL https://antigravity.google/cli | bash"])
+    "kiro" => how("/bin/sh", ["-c", "curl -fsSL https://cli.kiro.dev/install | bash"])
+    "devin" => devin_install()
+    "dsh" | "grok" => npm_install(path, ["install", "-g", kind_package(kind) + "@latest"], kind_name(kind))
+    "pi" => npm_install(path, ["install", "-g", "--ignore-scripts", kind_package(kind) + "@latest"], kind_name(kind))
+    _ => {
+      let args = ["install", "-g", "@openai/codex@latest"]
+      match find_command(path, "npm") {
+        Some(npm) => how(npm.on_path, args)
+        None => {
+          let script = "set -eu\ninstaller=$(curl -fsSL https://chatgpt.com/codex/install.sh)\nCODEX_NON_INTERACTIVE=1 sh -c \"$installer\" -- --release latest"
+          how("/bin/sh", ["-c", script, "stillfail-codex-install"])
+        }
+      }
+    }
+  }
+}
+
+/// `npmInstallSoon`: the machine's npm running `args`, else why it cannot be from here.
+fn npm_install(path : String, args : Array[String], name : String) -> Plan {
+  match find_command(path, "npm") { Some(npm) => how(npm.on_path, args); None => Plan::Unable("station.updates.noNpmInstall", [("name", name)]) }
+}
+
+/// The latest version a registry (npm's, Devin's manifest) says.
+fn latest_of(w : World, kind : String) -> Option[String] {
+  // (the registry npm itself is told to use, `npm_config_registry`, else npm's own)
+  let registry = match env_get(w, "npm_config_registry") { Some(r) if r != "" => if r.ends_with("/") { r.slice(0, r.length() - 1) } else { r }; _ => REGISTRY }
+  let url = if kind == "devin" { DEVIN_MANIFEST } else { registry + "/" + kind_package(kind) + "/latest" }
+  match host_connects::http_request_cancel(w, host_runtime::CancelToken::new(), "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
+    Ok((200, body, _)) => match base_codec::json_parse(body) { Ok(j) => match base_codec::json_get(j, "version") { Some(Str(v)) => Some(v); _ => None }; Err(_) => None }
+    _ => { io_eprintln(w, "updates: the runtime's latest version not read: " + kind); None }
+  }
+}
+
+fn plan_how(plan : Plan) -> Option[How] { match plan { Do(h) => Some(h); Unable(_, _) => None } }
+
+fn plan_why(plan : Plan) -> Option[host_upkeep::Said] { match plan { Do(_) => None; Unable(k, a) => Some(said(k, a)) } }
+
+/// `readRuntime` (`readSdk` for Cursor's and Copilot's SDKs).
+fn read_runtime(w : World, data : String, _app : String, kind : String) -> Seen {
+  let path = host_upkeep::MachineLogins::new().command_path(w, kind_command(kind))
+  if kind == "cursor" || kind == "copilot" {
+    let prefix = data + "/runtimes/" + kind
+    let version = host_upkeep::sdk_version_of(w, data, kind, kind_package(kind))
+    let update = npm_install(path, ["install", "-g", "--prefix", prefix, kind_package(kind) + "@latest"], kind_name(kind))
+    let removal = if version is Some(_) { Some(npm_install(path, ["uninstall", "-g", "--prefix", prefix, kind_package(kind)], kind_name(kind))) } else { None }
+    return Seen::{
+      installed: version is Some(_), version: version, latest: latest_of(w, kind), how: plan_how(update),
+      uninstall: match removal { Some(r) => plan_how(r); None => None }, unremovable: match removal { Some(r) => plan_why(r); None => None },
+      at: None, note: plan_why(update),
+    }
+  }
+  let found = find_command(path, kind_command(kind))
+  let mut version : Option[String] = None
+  let mut removal : Option[Plan] = None
+  match found {
+    Some(f) => {
+      match host_upkeep::run_output(w, host_runtime::CancelToken::new(), [f.on_path, "--version"], 20000) { Ok(out) => version = host_upkeep::version_in(out); Err(_) => () }
+      removal = Some(how_to_uninstall(w, path, kind, f))
+    }
+    None => ()
+  }
+  let uninstall = match removal { Some(r) => plan_how(r); None => None }
+  let unremovable = match removal { Some(r) => plan_why(r); None => None }
+  let at = match found { Some(f) => Some(f.on_path); None => None }
+  if kind == "hermes" {
+    return Seen::{ installed: found is Some(_), version: version, latest: None, how: None, uninstall: uninstall, unremovable: unremovable, at: at, note: Some(said("station.updates.hermesExternal", [])) }
+  }
+  let latest = if kind != "agy" && kind != "kiro" { latest_of(w, kind) } else { None }
+  let plan = match found { Some(f) => how_to_update(w, path, kind, f); None => how_to_install(path, kind) }
+  Seen::{ installed: found is Some(_), version: version, latest: latest, how: plan_how(plan), uninstall: uninstall, unremovable: unremovable, at: at, note: plan_why(plan) }
+}
+
+/// What `kind` is turned into a line of words for a page, when it cannot be removed (`uninstall`'s refusal).
+fn uninstall_refusal(words : host_upkeep::Words, kind : String, item : Item) -> String {
+  match item.unremovable { Some(u) => u.say(words); None => words.tr("station.updates.uninstallElsewhere", [("name", kind_name(kind)), ("path", item.at.unwrap_or(""))]) }
+}
+
+/// The turns running on a runtime now (the store's), which its removal waits for.
+fn running_on(data : String, kind : String) -> Int {
+  match sql_db::Db::attach(data + "/stillfail.db") {
+    Ok(db) => {
+      let n = match db.first("SELECT COUNT(*) AS n FROM sessions WHERE running=1 AND runtime=?1", [base_codec::json_str(kind)]) { Ok(Some(r)) => sql_db::row_int(r, "n"); _ => 0 }
+      db.close()
+      n
+    }
+    Err(_) => 0
+  }
+}
+
+/// versions.ts `stepOf`: the step a line of an installer says it is at (Homebrew's, Claude Code's installer's).
+fn step_of(line : String) -> Option[host_upkeep::Said] {
+  let l = line.trim()
+  for s in ["==> Fetching", "==> Downloading"] { if l.starts_with(s) { return Some(said("station.updates.downloading", [])) } }
+  for s in ["==> Installing", "==> Pouring", "==> Upgrading", "==> Moving", "==> Linking", "Setting up Claude Code"] { if l.starts_with(s) { return Some(said("station.updates.installing", [])) } }
+  None
+}
+
+/// `updateRuntime` / `uninstallRuntime` on a worker: `how` run to its end, each line's step said; then read again.
+fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, plan : How, removal : Bool) -> Unit {
+  let data = self.data
+  let app = self.app
+  let door = self.door
+  let works = self.works
+  spawn(s, fn() -> Unit {
+    let path = host_upkeep::MachineLogins::new().command_path(w, kind_command(kind))
+    let (ok, said_text, code) = run_lines(w, plan, path, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress(kind, step, None)); None => () } })
+    let words = host_upkeep::config_lang(w, data)
+    let failed : Option[host_upkeep::Said] = if code == -2 { Some(said("station.updates.timedOut", [])) } else if !ok {
+      match plan.no_update { Some(n) if n == code => Some(said("station.updates.noApplicableUpdate", [("program", basename_of(plan.program)), ("said", tail_said(said_text, words))])); _ => Some(host_upkeep::Said::Text(tail_said(said_text, words))) }
+    } else { None }
+    works.put(door, Work::RuntimeEnded(kind, failed, Some(read_runtime(w, data, app, kind)), removal))
+  })
+}
+
+/// `runLines`: a command to its end (RUNTIME_LIMIT_MS at most, its whole group ended after), what it said line by
+/// line (both streams), its exit (-1 a signal or none, -2 not finished in time).
+fn run_lines(w : World, plan : How, path : String, on_line : (String) -> Unit) -> (Bool, String, Int) {
+  let opts = proc::SpawnOptions::{ cwd: env_get(w, "TMPDIR").unwrap_or("/tmp"), env_set: Map::new(), env_unset: [], clear_env: false }
+  opts.env_set.set("PATH", match plan.node { Some(bin) => bin + ":" + path; None => path })
+  let argv = [plan.program]
+  for a in plan.args { argv.push(a) }
+  let child = match proc::child_spawn(w, argv, opts) { Ok(c) => c; Err(e) => return (false, e + "\n", -1) }
+  proc::child_close_stdin(w, child)
+  let said_all = StringBuilder()
+  let carry = ["", ""]
+  let open = [true, true]
+  let deadline = clock_now_ms(w) + RUNTIME_LIMIT_MS
+  let take = fn(which : Int, chunk : Bytes) -> Unit {
+    let text = carry[which] + host_upkeep_utf8(chunk, 0, chunk.length())
+    let parts = text.split("\n")
+    for i in 0..<(parts.length() - 1) { on_line(parts[i]); said_all.write_string(parts[i] + "\n") }
+    carry[which] = parts[parts.length() - 1]
+  }
+  while open[0] || open[1] {
+    if clock_now_ms(w) >= deadline {
+      let _ = proc::child_kill_tree(w, child)
+      let _ = proc::child_wait(w, child)
+      proc::child_close(w, child)
+      return (false, said_all.to_string(), -2)
+    }
+    for which in [0, 1] {
+      if !open[which] { continue }
+      // (each stream waited on a little in turn: a command's output is another program's, read as it comes)
+      let got = if which == 0 { proc::child_read_stdout_timeout(w, child, 65536, 100) } else { proc::child_read_stderr_timeout(w, child, 65536, 100) }
+      match got { Ok(Data(b)) => take(which, b); Ok(Timeout) => (); Ok(Eof) | Err(_) => open[which] = false }
+    }
+  }
+  for which in [0, 1] { if carry[which] != "" { on_line(carry[which]); said_all.write_string(carry[which] + "\n") } }
+  let status = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  match status { Ok(Exited(c)) => (c == 0, said_all.to_string(), c); _ => (false, said_all.to_string(), -1) }
+}
+
+/// How a runtime's install, update or removal ended (`updateRuntime`, `uninstallRuntime`'s ends).
+fn Updates::runtime_ended(self : Updates, w : World, s : Scope, kind : String, failed : Option[host_upkeep::Said], read : Option[Seen], removal : Bool) -> Unit {
+  let r = match read { Some(x) => item_of(x); None => { self.set(w, kind, fn(i : Item) -> Unit { i.updating = None; i.progress = None; i.percent = None; i.failed = failed }); return } }
+  let mut why = failed
+  if why is None {
+    if removal {
+      if r.installed { why = Some(said("station.updates.stillInstalled", [("name", kind_name(kind)), ("program", basename_of(r.at.unwrap_or(""))), ("path", r.at.unwrap_or(""))])) }
+    } else {
+      let program = match self.items.get(kind) { Some(i) => match i.how { Some(h) => h.program; None => "" }; None => "" }
+      if !r.installed { why = Some(said("station.updates.notOnPath", [("program", program), ("command", kind_command(kind))])) } else {
+        match (r.version, r.latest) {
+          (Some(v), Some(l)) if version_newer(v, l) => why = Some(said("station.updates.notNewer", [("program", program), ("command", kind_command(kind)), ("version", v), ("latest", l)]))
+          _ => ()
+        }
+      }
+    }
+  }
+  match why { Some(_) => io_eprintln(w, "updates: the runtime not " + (if removal { "uninstalled" } else { "updated" }) + ": " + kind); None => () }
+  r.failed = why
+  r.updating = None
+  self.items.set(kind, r)
+  self.changed(w)
+  // (the station's own update waited for this one)
+  self.auto_update(w, s, "a newer release out, waited for a runtime")
+}

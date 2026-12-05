@@ -593,11 +593,11 @@ fn run_station_cli(w : World, args : Array[String], cmd : String, cli_args : Arr
 }
 
 /// The local admin's `POST /admin-api/updates/check`, answered later from the admin pool (`AdminTask::CheckUpdates`).
-fn register_updates_check(routes : host_http::Routes, app : String, pool : AdminPool, local_admin : Bool) -> Unit {
+fn register_updates_check(routes : host_http::Routes, app : String, pool : AdminPool, local_admin : Bool, updates : host_upkeep::UpdatesDoor) -> Unit {
   if !local_admin { return }
   routes.add("POST", "/admin-api/updates/check", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
-      submit_or_503(pool, AdminTask::CheckUpdates(app, done), done)
+      submit_or_503(pool, AdminTask::CheckUpdates(app, updates, done), done)
     })
   }))
 }

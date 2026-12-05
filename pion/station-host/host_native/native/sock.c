@@ -13,8 +13,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -246,4 +252,87 @@ int host_sock_pipe(int64_t a, int64_t b, int wake, int ms) {
     }
   }
   return ok;
+}
+
+// Every address `host` resolves to (getaddrinfo, the system's resolver as Node's dns.lookup with `all`), numeric and
+// each once, a line each in `out`; how many, 0 when none, -1 when they do not fit. A name is resolved here once so that
+// what is dialed is what was checked (a link preview's fetch dials these, never the name again).
+int host_lookup_all(const char *host, char *out, int cap) {
+  if (!host || !*host || !out || cap < 2) return -1;
+  out[0] = '\0';
+#ifdef _WIN32
+  WSADATA wsa;
+  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
+#endif
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof hints);
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo *res = NULL;
+  int count = 0, used = 0;
+  if (getaddrinfo(host, NULL, &hints, &res) == 0) {
+    for (const struct addrinfo *a = res; a; a = a->ai_next) {
+      char ip[INET6_ADDRSTRLEN];
+      const void *addr;
+      if (a->ai_family == AF_INET) addr = &((const struct sockaddr_in *)a->ai_addr)->sin_addr;
+      else if (a->ai_family == AF_INET6) addr = &((const struct sockaddr_in6 *)a->ai_addr)->sin6_addr;
+      else continue;
+      if (!inet_ntop(a->ai_family, addr, ip, sizeof ip)) continue;
+      size_t l = strlen(ip);
+      // (each once: a name's answer lists an address again for each socket type)
+      int seen = 0;
+      for (const char *p = out; *p && !seen;) {
+        const char *e = strchr(p, '\n');
+        if ((size_t)(e - p) == l && !memcmp(p, ip, l)) seen = 1;
+        p = e + 1;
+      }
+      if (seen) continue;
+      if (used + (int)l + 2 > cap) { count = -1; break; }
+      memcpy(out + used, ip, l);
+      used += (int)l;
+      out[used++] = '\n';
+      out[used] = '\0';
+      ++count;
+    }
+    freeaddrinfo(res);
+  }
+#ifdef _WIN32
+  WSACleanup();
+#endif
+  return count;
+}
+
+// One shell operation run to its end within `ms` (0: none) unless `wake` is readable first: its answer's JSON (malloc'd,
+// `*json_len` long) and bytes (`*bytes`, malloc'd, NULL when none), or NULL with `*err` (malloc'd) saying why.
+char *host_shell_run(const char *op, const char *json, const void *bytes, int bytes_len, int has_bytes, int wake, int ms,
+                     int *json_len, char **bytes_out, int *bytes_out_len, char **err) {
+  *json_len = 0;
+  *bytes_out = NULL;
+  *bytes_out_len = 0;
+  *err = NULL;
+  int status = 0;
+  hn_call *c = hn_run(op, json, strlen(json), bytes, has_bytes ? (size_t)bytes_len : 0, has_bytes, wake, ms, &status);
+  if (!c) {
+    *err = strdup(status == HN_WOKEN ? "cancelled" : status == HN_TIMEOUT ? "timed out" : "the network shell did not start");
+    return NULL;
+  }
+  if (hn_error(c)) {
+    *err = strdup(hn_error(c));
+    hn_release(c);
+    return NULL;
+  }
+  size_t n = 0, bn = 0;
+  const char *a = hn_json(c, &n);
+  const uint8_t *b = hn_bytes(c, &bn);
+  char *j = malloc(n + 1);
+  if (j) { if (n) memcpy(j, a, n); j[n] = '\0'; }
+  if (j && b) {
+    *bytes_out = malloc(bn ? bn : 1);
+    if (*bytes_out) { if (bn) memcpy(*bytes_out, b, bn); *bytes_out_len = (int)bn; }
+    else { free(j); j = NULL; }
+  }
+  hn_release(c);
+  if (!j) { *err = strdup("out of memory"); return NULL; }
+  *json_len = (int)n;
+  return j;
 }
