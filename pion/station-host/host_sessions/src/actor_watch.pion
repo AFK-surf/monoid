@@ -82,14 +82,15 @@ fn stalled(step : Int, still_ms : Int64) -> Bool {
   step != STEP_WAITING && still_ms >= STALL_MS
 }
 
-// Told to stop `since_ms` ago, on `step`: why the process is to end without the actor, if it is.
-// Uses a single total deadline (`STOP_MOST_MS`) from when `stop` was signalled across both pre-stopping,
-// stopping body, and inner-scope worker join so the process always exits well before the launcher's 30 s SIGKILL.
-fn stop_overdue(step : Int, since_ms : Int64) -> Option[String] {
-  if step != STEP_STOPPING {
-    if since_ms >= STOP_BEGIN_MS { Some("not begun stopping " + (since_ms / 1000L).to_string() + " s after it was told to") } else { None }
-  } else if since_ms >= STOP_MOST_MS {
-    Some("still stopping after " + (since_ms / 1000L).to_string() + " s")
+// Shutdown started `shutdown_ms` ago (`shutdown_started` or `stop`, whichever came first) and `stop` itself was
+// signalled `enter_ms` ago (-1 if not yet): why the process is to end without the actor, if it is.
+// `shutdown_ms` enforces the single 20 s total cap (`STOP_MOST_MS`) across exporter teardown, `plane.stop`,
+// sessions stop, and worker join; `enter_ms` enforces the 8 s `STOP_BEGIN_MS` cap only once `session_stop` is sent.
+fn stop_overdue(step : Int, shutdown_ms : Int64, enter_ms : Int64) -> Option[String] {
+  if shutdown_ms >= STOP_MOST_MS {
+    Some("still stopping after " + (shutdown_ms / 1000L).to_string() + " s")
+  } else if enter_ms >= STOP_BEGIN_MS && step != STEP_STOPPING {
+    Some("not begun stopping " + (enter_ms / 1000L).to_string() + " s after it was told to")
   } else {
     None
   }
@@ -177,7 +178,8 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
   let mut seen = self.rounds.load()
   let mut since = clock_monotonic_us() / 1000L
   let mut said = false
-  let mut stop_at = -1L
+  let mut shutdown_at = -1L
+  let mut enter_at = -1L
   let mut sampling : Option[(proc::Child, String)] = None
   while true {
     match self.quit.recv_timeout(WATCH_LOOK_MS) {
@@ -207,10 +209,14 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
       None => ()
     }
     let step = self.step.load()
-    let stop_triggered = host_runtime::cancelled(stop) || match shutdown_started { Some(t) => host_runtime::cancelled(t); None => false }
-    if stop_at < 0L && stop_triggered { stop_at = now }
-    if stop_at >= 0L {
-      match stop_overdue(step, now - stop_at) {
+    let stop_cancelled = host_runtime::cancelled(stop)
+    let shutdown_triggered = stop_cancelled || match shutdown_started { Some(t) => host_runtime::cancelled(t); None => false }
+    if shutdown_at < 0L && shutdown_triggered { shutdown_at = now }
+    if enter_at < 0L && stop_cancelled { enter_at = now }
+    if shutdown_at >= 0L {
+      let shutdown_ms = now - shutdown_at
+      let enter_ms = if enter_at >= 0L { now - enter_at } else { -1L }
+      match stop_overdue(step, shutdown_ms, enter_ms) {
         Some(why) => {
           io_eprintln(w, "sessions actor: " + why + ", on " + step_name(step) + "; the process ends without it, the next station taking over")
           end_sample(w, sampling)
