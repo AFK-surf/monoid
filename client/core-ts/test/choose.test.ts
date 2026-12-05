@@ -882,11 +882,11 @@ test("usualMost bounds every reachable non-current usualText across save-driven 
         initial.options.map((opt: J) => [opt.model, opt.usualMost ?? null]),
       );
 
-      // Starting on agy must already reserve Claude's target-runtime context (300K/500K), TUI, Fast, and effort on unrun options.
+      // Starting on agy must already reserve Claude's target-runtime context (its widest step), TUI, Fast, and effort on unrun options.
       const sonnetMost = initialMost.get("claude-sonnet-4-6") ?? "";
       assert.ok(sonnetMost.includes("TUI"), `${lang}: expected TUI in ${sonnetMost}`);
       assert.ok(sonnetMost.includes("Fast"), `${lang}: expected Fast in ${sonnetMost}`);
-      assert.ok(sonnetMost.includes("300K") || sonnetMost.includes("500K"), `${lang}: expected 300K/500K in ${sonnetMost}`);
+      assert.ok(["300K", "400K", "500K"].some((k) => sonnetMost.includes(k)), `${lang}: expected a context step in ${sonnetMost}`);
       assert.ok(sonnetMost.includes("CC / AGY"), `${lang}: expected CC / AGY in ${sonnetMost}`);
 
       // History-backed options (both non-current and current) stay tight: fold TUI on new chat, not Fast or 500K.
@@ -1092,7 +1092,7 @@ test("usualMost sweeps leadOption capabilities when drafted on a Devin Fusion si
     initial.options.map((opt: J) => [opt.model, opt.usualMost ?? null]),
   );
   const sonnetMost = initialMost.get("claude-sonnet-4-6") ?? "";
-  assert.ok(sonnetMost.includes("TUI") && sonnetMost.includes("Fast") && (sonnetMost.includes("300K") || sonnetMost.includes("500K")), `fusion draft should reserve leadOption claude toggles: ${sonnetMost}`);
+  assert.ok(sonnetMost.includes("TUI") && sonnetMost.includes("Fast") && ["300K", "400K", "500K"].some((k) => sonnetMost.includes(k)), `fusion draft should reserve leadOption claude toggles: ${sonnetMost}`);
 
   let reachedFull = false;
   for (const patch of [{ runtime: "claude" }, { effort: "max" }, { tui: true }, { fast: true }, { context: 500_000 }]) {

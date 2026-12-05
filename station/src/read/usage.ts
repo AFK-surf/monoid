@@ -1,6 +1,7 @@
 // What the agents spent (usage.rs `price`, `cost`): a model's key and prices, and a session's spending now, as its live
 // view and the context it is told show it. The usage page's reads (GET /usage, admin/views.rs `usage`) are the reader's
 // reader's; the TypeScript that answered them is the tests' (test/reference/usage.ts).
+import { AGY_CACHE_MS } from "../../../client/core-ts/src/cache-policy.ts";
 import { type UsageGroup } from "./store.ts";
 import { facts } from "../accounts/catalog.ts";
 import type { ContextCall } from "../store/usage.ts";
@@ -114,11 +115,6 @@ type SessionCalls = {
 /// How long a prompt cache keeps what was written to it: five minutes, or an hour where it was asked to.
 const CACHE_SHORT_MS = 5 * 60_000;
 const CACHE_LONG_MS = 60 * 60_000;
-
-/// How long the Antigravity CLI's prompt cache is taken to keep a conversation: Gemini's implicit cache tells no writes
-/// and keeps what it holds from minutes to about an hour, so past an hour its context is read again whole, and a
-/// session woken then goes on afresh as one on Claude whose cache is over (sessions/afresh.ts `goesAfresh`).
-const AGY_CACHE_MS = 60 * 60_000;
 
 /// The calls looked back on for what was last written to the cache (one may write nothing: all of it read).
 const CACHE_CALLS = 5;

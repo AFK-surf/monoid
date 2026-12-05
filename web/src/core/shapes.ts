@@ -931,7 +931,8 @@ export interface Profile {
 	maxConcurrentSessions?: number;
 	/**
 	 * The most context, in tokens, its chats that chose none run with on a runtime that takes one (`profile.put`
-	 * `contextDefault`, null to clear); absent: the model's whole window, or a station older than the setting.
+	 * `contextDefault`, null to clear); 0 the model's whole window; absent where its runtimes take none, or from a
+	 * station older than the setting.
 	 */
 	contextDefault?: number;
 	/** True while the default new-account protection cap is active; absent otherwise. */

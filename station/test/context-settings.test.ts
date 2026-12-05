@@ -9,6 +9,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { Accounts as AccountManager, checkConfig } from "../src/accounts/index.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { contextDefaultOf, contextOfRun } from "../src/sessions/context-cap.ts";
+import { AGY_CACHE_MS, thresholdFor } from "../../client/core-ts/src/cache-policy.ts";
 import { Store } from "../src/store/store.ts";
 import { testClock } from "./hub-fakes.ts";
 
@@ -86,4 +87,11 @@ test("a chat's own most context goes before its profile's default, on the runtim
   assert.equal(contextDefaultOf(50_000), null);
   assert.equal(contextDefaultOf(400_000), 400_000);
   assert.equal(contextDefaultOf(undefined), null);
+});
+
+test("an Antigravity CLI context past its hour goes by no reread threshold; another runtime's, or one with a cache of its own, by the station's", () => {
+  assert.equal(thresholdFor("agy", AGY_CACHE_MS, 1), 0);
+  assert.equal(thresholdFor("agy", 5 * 60_000, 1), 1);
+  assert.equal(thresholdFor("claude", AGY_CACHE_MS, 1), 1);
+  assert.equal(thresholdFor("agy", AGY_CACHE_MS, undefined), undefined);
 });
