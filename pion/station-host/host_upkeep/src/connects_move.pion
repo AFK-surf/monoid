@@ -322,7 +322,7 @@ pub fn hosted_there(w : World, data : String, home : String, ws : String, to : S
 }
 
 // What a move of `ws` to `to` kept of login `pid`'s id there let go.
-fn mapped_drop(w : World, data : String, ws : String, to : String, pid : String) -> Result[Unit,String] {
+pub fn mapped_drop(w : World, data : String, ws : String, to : String, pid : String) -> Result[Unit,String] {
   let k = ws + "\n" + to + "\n" + pid
   let all = mapped_all(w,data)?
   if base_codec::json_obj_get(all,k) is None { return Ok(()) }

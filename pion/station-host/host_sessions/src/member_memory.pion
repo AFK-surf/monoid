@@ -122,6 +122,46 @@ fn skills_listed(w : World, data : String, viewer : host_mesh::Viewer, query : S
   reply(200, base_codec::json_stringify(listed.to_json()))
 }
 
+// `GET /sessions/:key/skills` (sessions.ts `sessionSkillsRoute`): slash-invocable skills for session `key`.
+fn session_skills_listed(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, key : String) -> host_http::Reply {
+  let row = match db.first("SELECT runtime, profile, workspace, cwd, ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return said(404, "unknown session " + key)
+    Err(e) => return said(500, e.message)
+  }
+  let rt_raw = text_column(row, "runtime")
+  let runtime = station_sessions::normalize_skill_runtime(if rt_raw == "" { None } else { Some(rt_raw) })
+  let home = home_workspace(w, data).unwrap_or("")
+  let row_ws = text_column(row, "ws")
+  let ws = if row_ws != "" { row_ws } else { viewer.workspace }
+  let (profile, agy) = skills_profile(w, data, ws, home, runtime, text_column(row, "profile"))
+  let agent_home = skills_agent_home(w, data)
+  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, if ws == "" { None } else { Some(ws) }, if home == "" { None } else { Some(home) }) { Ok(h) => h; Err(_) => agent_home }
+  let wd = text_column(row, "workspace")
+  let cwd_col = text_column(row, "cwd")
+  let eff_cwd = if cwd_col != "" { Some(cwd_col) } else if wd != "" { Some(wd) } else { None }
+  let preset_dirs : Array[String] = []
+  let mut preset_name = ""
+  if cwd_col == "" && wd != "" {
+    match disk_json(w, wd + "/.stillfail-preset.json") {
+      Ok(pj) => {
+        preset_name = field(pj, "name")
+        match base_codec::json_get(pj, "dirs") { Some(Arr(ds)) => { for d in ds { let p = field(d, "path"); if p != "" { preset_dirs.push(p) } } }; _ => () }
+      }
+      Err(_) => ()
+    }
+  }
+  let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(if h.starts_with("/") { h } else { data + "/" + h }) }; None => None }
+  let ws_skills_dir = if cwd_col != "" { None } else { Some(ws_home + "/skills") }
+  let resolved = station_sessions::collect_skills(skill_fs(), station_sessions::CollectSkillsOptions::{
+    runtime: runtime, profile_home: profile_home, profile_is_machine: match profile { Some(p) => base_codec::json_get(p, "machine") is Some(Bool(true)); None => false },
+    fallback_agy_homes: agy, cwd: eff_cwd, workspace_skills_dir: ws_skills_dir, preset_dirs: preset_dirs, site_skills_dir: match env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
+    home_dir: station_sys::homedir(),
+  })
+  let listed = station_sessions::ListedSkills::{ runtime: runtime, skills: station_sessions::to_listed_skills(resolved, preset_name) }
+  reply(200, base_codec::json_stringify(listed.to_json()))
+}
+
 // The memory's and skills' routes of a member; None for another route.
 fn memory_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
   match (ask.method, path) {

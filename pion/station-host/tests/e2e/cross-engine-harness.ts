@@ -295,6 +295,8 @@ export class Station {
   takenOver = () => [...this.logs().matchAll(/(?:Node|station) (\d+) has taken over/g)].map((m) => Number(m[1]));
   /// A process can bind again after startup fails. Its latest port is last.
   meshPorts = () => [...this.logs().matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)].map((m) => Number(m[1]));
+  /// How many Pion host instances installed `host_sessions`'s member queue on `host_mesh` (`Plane::install_members`).
+  memberDoorServing = () => [...this.logs().matchAll(/mesh member door serving/g)].length;
   /// Why the launcher is no more, once it is not.
   exited = () => (this.child && (this.child.exitCode !== null || this.child.signalCode !== null) ? `launcher exited (code=${this.child.exitCode}, signal=${this.child.signalCode})` : "");
 
@@ -449,6 +451,7 @@ export class Twins {
     await until(`${s.kind}: taken over`, () => s.takenOver()[0], s.tail, 60_000, s.exited);
     // (its mesh bound where the system put it: dialled only once it listens there)
     await until(`${s.kind}: mesh listening`, () => s.meshPorts()[0], s.tail, 30_000, s.exited);
+    if (s.kind === "pion") await until(`${s.kind}: member door serving`, () => s.memberDoorServing() > 0, s.tail, 30_000, s.exited);
     await this.connect(s);
   }
 

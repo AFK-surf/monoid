@@ -340,6 +340,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Some(Gone(token)) => {
                   remoting.events.gone(token)
                   let _ = remoting.batches.remove(token)
+                  match ops.resources { Some(r) => r.unfollow(token); None => () }
+                  ops.sse_gone(token)
                   // (a folder a device followed, let go with its stream: drive_watches.pion)
                   match connects { Some(c) => match c.watches { Some(x) => x.gone(token); None => () }; None => () }
                   continue
@@ -360,7 +362,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               // (who asks is remembered by name, as admin.ts `handle`: what chats show of people who wrote)
               if ask.viewer.name != "" { owner.names.set(ask.viewer.email,ask.viewer.name) }
-              match member_refused(w,owner.data,db,ask) { Some(r) => { ask.answer(r.status,"application/json",r.body); continue }; None => () }
+              match member_refused(w,owner.data,db,ask,app=app) { Some(r) => { ask.answer(r.status,"application/json",r.body); continue }; None => () }
               if ask.method == "POST" && path_of(ask) == "/batch" {
                 match remoting.batch_open(w, owner.names, ask) { Some(r) => ask.answer(r.status,"application/json",r.body); None => () }
                 continue
@@ -369,10 +371,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let ask = match owner.once.take(ask,path_of(ask)) { Some(a) => a; None => continue }
               let view = fn() -> base_codec::Json { overview_for(Some(ask.viewer)) }
               if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { continue }
-              if answered_now(ask,ops_route(w,db,owner,waits,remoting.plane,ops,ask,view,publish)) { continue }
+              if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish)) { continue }
               if answered_now(ask,connects_door.route(w,db,owner,ask)) { continue }
               if answered_now(ask,machine.route(w,owner,waits,ask)) { continue }
-              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd) { Some(x) => x; None => continue }
+              let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
               drain_archived(w,db,owner,remoting,passwords,connects)
               ask.answer(r.status,"application/json",r.body)

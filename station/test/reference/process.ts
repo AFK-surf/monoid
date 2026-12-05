@@ -164,7 +164,7 @@ export class AgentProcess {
     this.conn.signal("TERM", true);
     // The leader's exit is the signal the group is done; what outlives it, or a leader that ignores SIGTERM, is killed.
     await Promise.race([this.exited, sleep(graceMs)]);
-    if (groupAlive(this.pgid)) {
+    if (this.said === null || groupAlive(this.pgid)) {
       this.conn.signal("KILL", true);
       // Gone once the system has taken them away, a moment after.
       for (let i = 0; i < 100 && groupAlive(this.pgid); i++) await sleep(10);

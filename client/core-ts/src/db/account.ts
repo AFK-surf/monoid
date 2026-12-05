@@ -57,7 +57,7 @@ import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
 import { KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
-import { type ChatColumnsMade, ensureChatColumns, ensureLetters, ensureLogNumbers, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
+import { type ChatColumnsMade, ensureChatColumns, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore } from "./slack-said.ts";
 
@@ -144,6 +144,8 @@ export class AccountDb {
   #full = false;
   /// What deriving the chat columns again took as this database was opened (schema.ts ensureChatColumns).
   chatColumnsMade: ChatColumnsMade | null = null;
+  /// `LOG_NUMBERS` indexes deferred on open because their tables already held rows (`Data.#ensureLogNumbers`).
+  #pendingLogNumbers: string[] = [];
 
   constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive) {
     this.sub = sub;
@@ -212,7 +214,7 @@ export class AccountDb {
       if (was === undefined) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
       ensureLetters(sql, snapshot);
       try {
-        ensureLogNumbers(sql, snapshot);
+        this.#pendingLogNumbers = ensureLogNumbersOnOpen(sql, snapshot);
       } catch {
         // No room to make them: the logs' numbers are read by their primary keys this time.
       }
@@ -590,6 +592,24 @@ export class AccountDb {
     } catch {
       // Ignore on custom/mock Sql adapters that do not implement shrink_memory.
     }
+  }
+
+  /// Whether any `LOG_NUMBERS` covering indexes remain to be built in the background after cold open.
+  hasPendingLogNumbers(): boolean {
+    return !this.readOnly && !this.#closed && this.#pendingLogNumbers.length > 0;
+  }
+
+  /// Creates one deferred `LOG_NUMBERS` index outside any active write transaction (`Data.#ensureLogNumbers`).
+  ensureLogNumberStep(): "done" | "more" | "busy" {
+    if (this.readOnly || this.#closed || this.#pendingLogNumbers.length === 0) return "done";
+    if (this.#inTx) return "busy";
+    const next = this.#pendingLogNumbers.shift()!;
+    try {
+      ensureLogNumberIndex(this.sql, next);
+    } catch {
+      // No room to make it: the log's numbers stay read by its primary key this time.
+    }
+    return this.#pendingLogNumbers.length > 0 ? "more" : "done";
   }
 
   /// One step of giving unused pages back to the device (schema.ts `giveBackRoomStep`). Returns true while more steps

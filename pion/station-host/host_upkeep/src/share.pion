@@ -36,7 +36,7 @@ pub enum ShareMsg {
   Unlend(String,String,Bool,Bool,Channel[Bool])
   // A profile's host moved to a station (`share_take.pion`): the profile, the station, the workspace the move is of;
   // told its id there and its share.
-  MoveHost(String,String,String,Channel[Result[(String,String),String]])
+  MoveHost(String,String,String,Channel[Result[(String,String),String]],String)
   Changed
   // A copy's check and allowance asked of its host (`share.status`, share_status.pion): its answer's JSON text.
   Status(String,Channel[Result[String,String]])
@@ -248,7 +248,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Ok(Some(Sessions(queue,homes,wake))) => self.sessions = Some((queue,homes,wake))
       Ok(Some(LendTo(profile,to,ws,reply))) => self.lend_to(w,profile,to,ws,reply)
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
-      Ok(Some(MoveHost(profile,to,ws,reply))) => self.move_host(w,profile,to,ws,reply)
+      Ok(Some(MoveHost(profile,to,ws,reply,restore_id))) => self.move_host(w,profile,to,ws,reply,restore_id)
       Ok(Some(Changed)) => { h.roster_pending.store(0); self.pass(w) }
       Ok(Some(Status(profile,reply))) => self.status_asked(w,profile,reply)
       Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
