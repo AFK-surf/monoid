@@ -46,6 +46,9 @@ export type OverviewDeps = {
   builtAt?: () => number | undefined;
   /// Station-managed third-party MCP servers with live status and masked secrets.
   mcpServers?: () => ManagedMcpServerView[];
+  /// The workspace's connect directory (connects/directory.ts): every connect of it not removed, on whichever station
+  /// holds it, up or not, none of its secrets.
+  connectDirectory?: (ws: string) => unknown[];
 };
 
 /// This station's link to still.fail cloud, as the pages show it (server.rs MeshFile::status): in the viewer's workspace
@@ -241,6 +244,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     viewer: { via: "mesh", ...viewer },
     mesh: roundCached(round, `ws:mesh:${viewer.workspace}`, () => meshStatus(d.cloud, viewer)),
     connects: wsData.connects,
+    connectDirectory: d.connectDirectory?.(viewer.workspace) ?? [],
     profiles: profileBundle.profiles,
     sessionRuntimeChange: true,
     connectRuntimeChange: true,

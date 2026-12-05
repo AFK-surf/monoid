@@ -365,6 +365,9 @@ const BOUNDED: Record<string, string> = {
   "move.setting.values": "config.json",
   "move.setting.take": "config.json",
   "move.setting.drop": "config.json",
+  // (heard from: the connect directory exchanged with a station not told its latest; connects/directory.ts)
+  "connect.directory": "the workspace's connect directory: one small claim a connect, no secret",
+  "connect.claim": "the claims an act made: one a connect",
 };
 
 /// How long each piece of work is held in a round: twice an answer's time, so that any request waiting on it fails (a

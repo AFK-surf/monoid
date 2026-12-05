@@ -108,6 +108,14 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
+  // (an owner's or admin's takeover of a connect whose station is down, and a drain of this station's connects before
+  // maintenance: connects/workspace.ts)
+  if ask.method == "POST" && (path == "/connects/takeover" || path == "/connects/drain") {
+    let m = match moves { Some(m) => m; None => return Some(said(404,"taking connects over is not available on this station")) }
+    if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins do that")) }
+    let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
+    return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+  }
   if path == "/memory" || path == "/skills" { return memory_route(w, db, owner, pool, ask, path, query) }
   // (chats shared with other workspaces: api/routes/xshare.ts)
   let xparts = path.split("/")

@@ -41,7 +41,7 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     debug_assert(connects_of(w,a) == "[]","gone from here: " + connects_of(w,a))
     let there = connects_of(w,b)
     debug_assert(there.contains("\"id\":\"f1@A\"") && there.contains("\"appId\":\"cli_a\"") && !there.contains("workspace"),"there as the workspace knows it, of its home workspace: " + there)
-    debug_assert(told.join(",") == "C connect.moved B","the third station told where it runs: " + told.join(","))
+    debug_assert(told.join(",") == "B connect.claim ,C connect.claim ,C connect.moved B","every other station told its claim, the third where it runs: " + told.join(","))
     // (none of its threads is another's: none routed there)
     debug_assert(moving_left(w,a) == 0,"its move no longer kept")
     let holds = host_upkeep::connect_holds(w,b,"B","w1","w1",base_codec::json_obj([("connect",host_upkeep::known_of("f1@A","B"))]))?
@@ -221,7 +221,94 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     }
     return Ok(())
   }
+  if case == "connect-directory" { return directory_case(w,a,b) }
   Err("unknown case " + case)
+}
+
+fn dir_epoch(w : World, data : String, ws : String) -> String {
+  let out : Array[String] = []
+  for c in host_upkeep::directory_of(w,data,ws) { out.push(jstr(jget(c,"known"),"id") + "@" + jstr(jget(c,"known"),"origin") + " " + jstr(c,"holder") + " " + base_codec::json_stringify(jget(c,"epoch")) + (if removed_of(c) { " removed" } else { "" })) }
+  out.join(",")
+}
+
+fn removed_of(c : base_codec::Json) -> Bool { match base_codec::json_get(c,"removed") { Some(Bool(b)) => b; _ => false } }
+
+fn epoch_said(c : base_codec::Json) -> String { base_codec::json_stringify(jget(c,"epoch")) }
+
+// The connect directory (host_upkeep connect_directory.pion, workspace.ts): Node's very claim vectors; a term past every
+// one seen for each add, edit, delete and add again; a takeover refused while its holder says it holds it and for
+// another bot unless confirmed; the station it was taken from yielding; and H→S with its answer lost, S→T, H not
+// running it again.
+fn directory_case(w : World, a : String, b : String) -> Result[Unit,String] {
+  // (the vectors station/test/connect-directory.test.ts has)
+  debug_assert(host_upkeep::claim_hash("w1","cl","A","A",1L,"",false) == "17bf4424a4e971a1faf9c06d28d0317b4fa3f1d606144f2ed5fb6306a95847bd","vector 1")
+  debug_assert(host_upkeep::claim_hash("w1","cl","A","B",2L,"f0e1",false) == "368230b8b6dbd70dced2cd482c87fa412f94bf471dc7a4fb6d46ee1c4d1ab66e","vector 2")
+  debug_assert(host_upkeep::claim_hash("w1","cl","A","C",2L,"f0e1",false) == "7fded05ae69a0c0cd103f1ec428a5f601c34989e1f7d6267c365fd35ab62933a","vector 3")
+  debug_assert(host_upkeep::claim_hash("w1","cl","A","A",3L,"",true) == "1270a005deaa9095557d7f2a14de75981a331f7c781f2ce38d00fb88b7fe66d0","vector 4")
+  debug_assert(host_upkeep::next_claim_epoch(4L,2L) == 5L && host_upkeep::next_claim_epoch(2L,7L) == 8L && host_upkeep::next_claim_epoch(0L,0L) == 1L,"one term past all seen")
+  let c = b + "-gamma"
+  station_dir(w,c,false)?
+  // (A's connect claimed as it starts; an edit a term on, written back; a delete removed a term on; added again past it)
+  let r0 = host_upkeep::directory_refresh(w,a,"A","w1",None)?
+  debug_assert(dir_epoch(w,a,"w1") == "f1@A A 1" && r0.won.length() == 1,"claimed as it starts: " + dir_epoch(w,a,"w1"))
+  host_upkeep::update_config(w,a,fn(f : Array[(String,base_codec::Json)]) -> Result[Bool,String] { match base_codec::json_obj_get(f,"connects") { Some(Arr(cs)) => { match cs[0] { Obj(e) => base_codec::json_obj_set(e,"name",base_codec::json_str("Renamed")); _ => () }; Ok(true) }; _ => Ok(false) } })?
+  let _ = host_upkeep::directory_refresh(w,a,"A","w1",Some(["f1"]))?
+  debug_assert(dir_epoch(w,a,"w1") == "f1@A A 2" && connects_of(w,a).contains("\"epoch\":2"),"an edit a term on: " + dir_epoch(w,a,"w1") + " " + connects_of(w,a))
+  let entry = connects_of(w,a)
+  fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[]}")?
+  let _ = host_upkeep::directory_refresh(w,a,"A","w1",Some(["f1"]))?
+  debug_assert(dir_epoch(w,a,"w1") == "f1@A A 3 removed","deleted: removed a term on: " + dir_epoch(w,a,"w1"))
+  fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[" + CONNECT + "]}")?
+  let again = host_upkeep::directory_refresh(w,a,"A","w1",Some([]))?
+  debug_assert(again.yields.length() == 0 && dir_epoch(w,a,"w1") == "f1@A A 4" && connects_of(w,a).contains("\"epoch\":4"),"added again past the removal, never yielded to it: " + dir_epoch(w,a,"w1"))
+  let _ = entry
+  // (H→S with its answer lost)
+  let tell = fn(_ : String, _ : base_codec::Json) -> Unit { () }
+  let lost = fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+    if jstr(req,"method") == "connect.take" { let _ = host_upkeep::connect_take(w,b,"B","w1","A","w1",req); return Err(host_upkeep::PeerFail::Unreached("lost")) }
+    Err(host_upkeep::PeerFail::Unreached("lost"))
+  }
+  debug_assert(host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),lost,tell,["A","B","C"]).is_err(),"its answer lost")
+  debug_assert(connects_of(w,a).contains("\"id\":\"f1\"") && moving_left(w,a) == 1 && connects_of(w,b).contains("f1@A"),"taken there, kept moving here")
+  debug_assert(dir_epoch(w,b,"w1") == "f1@A B 5","S claims it a term on: " + dir_epoch(w,b,"w1"))
+  // (S moves it on to T while H is down)
+  let to_t = fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
+    let r = if jstr(req,"method") == "connect.holds" { host_upkeep::connect_holds(w,c,"C","w1","w1",req) } else { host_upkeep::connect_take(w,c,"C","w1","B","w1",req) }
+    match r { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
+  }
+  host_upkeep::connect_move(w,b,"B","w1","f1@A","C",Map::new(),Some(host_upkeep::connect_fingerprint(w,b,"f1@A")),to_t,tell,["A","B","C"])?
+  debug_assert(connects_of(w,c).contains("f1@A") && !connects_of(w,b).contains("f1@A") && dir_epoch(w,c,"w1") == "f1@A C 6","T holds it a term on: " + dir_epoch(w,c,"w1"))
+  // (H back: S says it holds it not, but T's claim, heard as H exchanges directories, lets it go first)
+  let (won,yields) = host_upkeep::directory_merge_from(w,a,"A","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")))?
+  debug_assert(won.length() == 1 && yields.length() == 1,"T's claim wins on H, and H yields")
+  debug_assert(host_upkeep::connect_yield(w,a,"f1",yields[0].1)?,"let go")
+  debug_assert(connects_of(w,a) == "[]" && moving_left(w,a) == 0,"not run on H again, its move no longer kept: " + connects_of(w,a))
+  // (a takeover on S while T holds it: refused while T says it holds it, for another bot unless confirmed)
+  let _ = host_upkeep::directory_merge_from(w,b,"B","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,c,"w1")))?
+  let ask = fn(appid : String, confirm : Bool) -> base_codec::Json {
+    base_codec::json_obj([("id",base_codec::json_str("f1")),("origin",base_codec::json_str("A")),("kind",base_codec::json_str("feishu")),("credentials",base_codec::json_obj([("appId",base_codec::json_str(appid)),("appSecret",base_codec::json_str("sec"))])),("confirmRotate",base_codec::json_bool(confirm))])
+  }
+  let up = fn(_ : String, _ : base_codec::Json) -> Bool { true }
+  let down = fn(_ : String, _ : base_codec::Json) -> Bool { false }
+  let by = base_codec::json_obj([("id",base_codec::json_str("lin@example.com")),("name",base_codec::json_str("Lin"))])
+  match host_upkeep::connect_takeover(w,b,"B","w1","w1",ask("cli_a",false),by,up) { Err((409,_)) => (); _ => return Err("its holder up: 409") }
+  match host_upkeep::connect_takeover(w,b,"B","w1","w1",ask("cli_other",false),by,down) { Err((400,_)) => (); _ => return Err("another bot: 400") }
+  match host_upkeep::connect_takeover(w,b,"B","w1","w1",base_codec::json_obj([("id",base_codec::json_str("nope")),("origin",base_codec::json_str("A"))]),by,down) { Err((404,_)) => (); _ => return Err("unknown: 404") }
+  match host_upkeep::connect_takeover(w,b,"B","w1","w1",ask("cli_a",false),by,down) {
+    Ok((claim,local)) => debug_assert(local == "f1@A" && epoch_said(claim) == "7" && connects_of(w,b).contains("\"epoch\":7") && connects_of(w,b).contains("lin@example.com"),"taken over a term on under its own id: " + connects_of(w,b))
+    Err((n,e)) => return Err("taken over: " + n.to_string() + " " + e)
+  }
+  match host_upkeep::connect_takeover(w,b,"B","w1","w1",ask("cli_a",false),by,down) { Err((409,_)) => (); _ => return Err("held here already: 409") }
+  // (T hears it and lets it go)
+  let (_,t_yields) = host_upkeep::directory_merge_from(w,c,"C","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,b,"w1")))?
+  debug_assert(t_yields.length() == 1 && host_upkeep::connect_yield(w,c,"f1@A",t_yields[0].1)? && !connects_of(w,c).contains("f1@A"),"T let it go")
+  // (another bot's credentials, confirmed: taken with them)
+  let _ = host_upkeep::directory_merge_from(w,c,"C","w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,b,"w1")))?
+  match host_upkeep::connect_takeover(w,c,"C","w1","w1",ask("cli_new",true),base_codec::json_null(),down) { Ok((claim,_)) => debug_assert(epoch_said(claim) == "8" && !removed_of(claim),"rotated, confirmed"); Err((n,e)) => return Err("rotated: " + n.to_string() + " " + e) }
+  // (none of the directory says a secret)
+  let file = match fs_read(w,b + "/connects-directory.json") { Ok(t) => t; Err(e) => return Err(e) }
+  debug_assert(!file.contains("\"sec\"") && !file.contains("appSecret"),"no secret in the directory")
+  Ok(())
 }
 
 fn jstr(j : base_codec::Json, k : String) -> String { match base_codec::json_get(j,k) { Some(Str(s)) => s; _ => "" } }

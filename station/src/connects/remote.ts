@@ -49,6 +49,13 @@ export const ROUTE = "connect.route";
 export const BOTS = "connect.bots";
 /// The connects a station runs, as another of the workspace asks before one is added (one connect, one station).
 export const LIST = "connect.list";
+/// Claims of the workspace's connect directory (connects/directory.ts) a station made or took: told to the others.
+export const CLAIM = "connect.claim";
+/// The workspace's connect directory exchanged both ways (the asker's in the request, the other's in the answer): as a
+/// station starts before it connects its connects, and as it hears from one it did not tell its latest.
+export const DIRECTORY = "connect.directory";
+/// The threads of a connect whose chats run on the station asked, as a station that took the connect over asks them.
+export const THREADS_OWNED = "connect.threadsOwned";
 
 /// The kinds whose chats run on other stations: Slack's and Feishu's. A Comma connect's Tasks stay where it is.
 export const ROUTED: readonly ConnectKind[] = ["slack", "feishu"];

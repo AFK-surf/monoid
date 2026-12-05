@@ -1,0 +1,408 @@
+// The workspace's connect directory and an owner's takeover (connects/directory.ts, connects/workspace.ts): which station
+// holds a connect is decided by one total order over claims (`epoch`, then `claimHash`), never by a station going
+// quiet. Three stations here, H (the connect's, `cl`, added there), S and T, over a transport of the test's that can
+// stop a station or cut one off. The claim vectors are the Pion host's too (host_upkeep tests/contract connect_directory).
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import { WorkspaceConnects, fingerprint } from "../src/connects/workspace.ts";
+import { ConnectDirectory, type ConnectClaim, claimHashOf, claimIn, compareClaims, nextClaimEpoch, sealed } from "../src/connects/directory.ts";
+import { connectEdits } from "../src/api/routes/connects.ts";
+import { hubConfig } from "../src/sessions/config.ts";
+import type { ChatSurface } from "../src/sessions/chat.ts";
+import { Rig, message } from "./hub-fakes.ts";
+
+type Json = any;
+
+const H = "aaaa1111";
+const S = "bbbb2222";
+const T = "cccc3333";
+const roster = [
+  { id: H, name: "laptop" },
+  { id: S, name: "desktop" },
+  { id: T, name: "server" },
+];
+const SLACK = { botName: "Claude bot", botToken: "xoxb-cl", appToken: "xapp-cl" };
+
+const across = (v: Json): Json => {
+  const bytes = bytesOf(v);
+  const copy = JSON.parse(JSON.stringify(v));
+  return bytes === null ? copy : withBytes(copy, bytes);
+};
+
+type Station = {
+  id: string; rig: Rig; bus: PeerBus; connects: WorkspaceConnects; up: boolean; restart(): void;
+  /// What the station hears from the others, asked of it: whether it answers (`up`), and stations it cannot reach.
+  cut: Set<string>; asked: string[];
+  /// Asks of one method held until let go (a stalled station).
+  hold?: { method: string; until: Promise<void> };
+};
+
+/// Three stations of workspace "ws"; H has the Slack connect `cl` with a bot token.
+function workspace(): { h: Station; s: Station; t: Station; all: Station[]; close(): Promise<void> } {
+  const stations = new Map<string, Station>();
+  const make = (id: string): Station => {
+    const rig = new Rig({ place: { workspace: "ws", station: id } });
+    const st = { id, rig, up: true, cut: new Set<string>(), asked: [] } as unknown as Station;
+    const wire = () => {
+      const bus = new PeerBus({ sleep: async () => {} });
+      bus.attach(async (to, ws, request) => {
+        const there = stations.get(to);
+        if (there === undefined || !there.up || !st.up || st.cut.has(to) || there.cut.has(id)) throw new Error("station unreachable");
+        there.asked.push(`${id} ${request?.method}`);
+        if (there.hold !== undefined && there.hold.method === request?.method) await there.hold.until;
+        return across(await there.bus.handle(ws ?? "ws", id, across(request)));
+      });
+      st.bus = bus;
+      st.connects = new WorkspaceConnects({
+        data: rig.dir,
+        hub: () => rig.hub,
+        store: rig.store,
+        config: { raw: () => rig.raw, updateSoon: async (f) => f(rig.raw) },
+        bus,
+        here: () => id,
+        home: () => "ws",
+        stations: (ws) => (ws === "ws" ? roster : []),
+        names: () => null,
+        fenceMs: 50,
+        probeMs: 50,
+      });
+    };
+    st.restart = () => {
+      st.up = true;
+      wire();
+    };
+    Object.defineProperty(rig, "config", {
+      get: () => {
+        const read = hubConfig(rig.raw, rig.dir);
+        read.connects.push(...st.connects.remote.connects());
+        return read;
+      },
+      configurable: true,
+    });
+    rig.hub = rig.newHub({ chats: (c) => (rig.raw.connects.some((e: Json) => e.id === c) ? (c.startsWith("cl") ? rig.chat : undefined) : undefined) ?? st.connects.remote.surface(c) as ChatSurface | undefined });
+    wire();
+    stations.set(id, st);
+    return st;
+  };
+  const h = make(H);
+  const s = make(S);
+  const t = make(T);
+  h.rig.raw.connects = [{ id: "cl", slack: { ...SLACK }, bind: { runtime: "claude", model: "opus" } }];
+  s.rig.raw.connects = [];
+  t.rig.raw.connects = [];
+  const close = async () => {
+    await quiet();
+    for (const st of [h, s, t]) await st.connects.filesWritten();
+    await h.rig.close(), await s.rig.close(), await t.rig.close();
+  };
+  return { h, s, t, all: [h, s, t], close };
+}
+
+const holds = (st: Station, id: string) => st.rig.raw.connects.some((c: Json) => c?.id === id);
+const claimOf = (st: Station) => st.connects.directory.get("ws", { id: "cl", origin: H });
+const credentials = { botToken: SLACK.botToken, appToken: SLACK.appToken };
+/// Each station's directory brought in line and heard by the others, as they are as they start.
+const fenced = async (...ss: Station[]) => {
+  // (`?.`: the same cases run on a station from before, which has none: what they prove is what it lacked)
+  for (const st of ss) await st.connects.fence?.();
+};
+/// Off-thread asks the stations made of each other (claims told, directories exchanged) settled.
+const quiet = async () => {
+  for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
+};
+
+// ── the order ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("a claim's hash is of what makes it the claim, never a time; the larger epoch wins, then the larger hash, the same on every station whatever the order", () => {
+  const base = { workspace: "w1", known: { id: "cl", origin: "A" }, holder: "A", epoch: 1, fingerprint: null, removed: false };
+  // (the Pion host's contract test has these very vectors)
+  const vectors: [Json, string][] = [
+    [base, "17bf4424a4e971a1faf9c06d28d0317b4fa3f1d606144f2ed5fb6306a95847bd"],
+    [{ ...base, holder: "B", epoch: 2, fingerprint: "f0e1" }, "368230b8b6dbd70dced2cd482c87fa412f94bf471dc7a4fb6d46ee1c4d1ab66e"],
+    [{ ...base, holder: "C", epoch: 2, fingerprint: "f0e1" }, "7fded05ae69a0c0cd103f1ec428a5f601c34989e1f7d6267c365fd35ab62933a"],
+    [{ ...base, holder: "A", epoch: 3, removed: true }, "1270a005deaa9095557d7f2a14de75981a331f7c781f2ce38d00fb88b7fe66d0"],
+  ];
+  for (const [c, hash] of vectors) assert.equal(claimHashOf(c), hash);
+  const claims = vectors.map(([c]) => sealed({ ...c, kind: "slack", name: "cl", botImage: null, team: null, mode: "multi-session", allowlist: [] }));
+  const [a1, b2, c2, removed3] = claims as [ConnectClaim, ConnectClaim, ConnectClaim, ConnectClaim];
+  assert.ok(compareClaims(b2, a1) > 0, "a later term wins");
+  assert.ok(compareClaims(c2, b2) > 0 && compareClaims(b2, c2) < 0, "in one term, the larger hash");
+  assert.equal(compareClaims(c2, { ...c2 }), 0, "the same claim");
+  assert.ok(compareClaims(removed3, c2) > 0, "a removal in a later term wins too");
+  // (every order of arrival keeps the same one)
+  const orders = [[a1, b2, c2, removed3], [removed3, c2, b2, a1], [c2, a1, removed3, b2], [b2, removed3, a1, c2]];
+  const kept = orders.map((order) => {
+    const d = new ConnectDirectory(mkdtempSync(join(tmpdir(), "dir-")));
+    for (const c of order) d.merge([c]);
+    return d.get("w1", { id: "cl", origin: "A" })?.claimHash;
+  });
+  assert.deepEqual(new Set(kept), new Set([removed3.claimHash]));
+  // (a claim whose hash is not its own is none)
+  assert.equal(claimIn({ ...b2, holder: "C" }), null);
+  assert.deepEqual(claimIn(JSON.parse(JSON.stringify(b2))), b2);
+});
+
+test("every authoritative act is one term past all it saw (directory and entry): an edit is never lost to an older claim of the same term", () => {
+  assert.equal(nextClaimEpoch(null, undefined), 1);
+  assert.equal(nextClaimEpoch(4, 2), 5);
+  assert.equal(nextClaimEpoch(2, 7), 8);
+  assert.equal(nextClaimEpoch(-1, "x"), 1);
+});
+
+// ── the directory kept level ─────────────────────────────────────────────────────────────────────────────────────
+
+test("the directory: H's connect claimed as the station starts, told to the others, and in the overview's every station without a secret; an edit and a delete each a new term", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  for (const st of [h, s, t]) {
+    const c = claimOf(st);
+    assert.equal(c?.holder, H, `${st.id} knows H holds it`);
+    assert.equal(c?.epoch, 1);
+    assert.equal(c?.fingerprint, fingerprint("slack", SLACK));
+  }
+  const shown = t.connects.directoryView("ws");
+  assert.deepEqual(shown.map((c: Json) => [c.id, c.origin, c.local, c.holder, c.name]), [["cl", H, `cl@${H}`, H, "Claude bot"]]);
+  await t.connects.directory.written();
+  const text = JSON.stringify(shown) + readFileSync(join(t.rig.dir, "connects-directory.json"), "utf8");
+  assert.ok(!text.includes(SLACK.botToken) && !text.includes(SLACK.appToken), "no secret in the directory nor the overview");
+  // An edit of what it shows: one term on, written back as its entry's.
+  h.rig.raw.connects[0].stations = [S];
+  await h.connects.refreshDirectory();
+  await quiet();
+  assert.equal(claimOf(h)?.epoch, 2);
+  assert.equal(h.rig.raw.connects[0].epoch, 2);
+  assert.deepEqual(claimOf(s)?.allowlist, [S], "the others hear the edit");
+  // A delete: removed, one term on; gone from the overview everywhere.
+  h.rig.raw.connects = [];
+  await h.connects.refreshDirectory();
+  await quiet();
+  assert.deepEqual([claimOf(s)?.removed, claimOf(s)?.epoch], [true, 3]);
+  assert.deepEqual(s.connects.directoryView("ws"), []);
+  // Added again on H under the same id: past the removal's term, never yielded to it.
+  h.rig.raw.connects = [{ id: "cl", slack: { ...SLACK }, bind: { runtime: "claude" } }];
+  await h.connects.refreshDirectory();
+  await quiet();
+  assert.ok(holds(h, "cl"), "the new one stays");
+  assert.deepEqual([claimOf(h)?.removed, claimOf(h)?.epoch, h.rig.raw.connects[0].epoch], [false, 4, 4]);
+  assert.deepEqual([claimOf(t)?.removed, claimOf(t)?.epoch], [false, 4]);
+  await close();
+});
+
+// ── a takeover ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("a takeover: refused for one the directory lacks, one held here, another bot's credentials unless confirmed, and while its holder says it holds it; once its holder is down, it runs on the taker under its own id, one term on, its threads on stations that answer routed in one round", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  // A chat of `cl`'s thread runs on T (its session there): the thread T knows it takes part in.
+  const first = message({ text: "<@UBOT> on T" });
+  h.rig.raw.connects[0].station = T;
+  await h.connects.refreshDirectory();
+  await h.connects.receive("cl", { type: "message", message: first });
+  await quiet();
+  assert.equal(h.rig.store.connectThreadStation("cl", first.channel, first.threadTs), T, "its chat runs on T");
+
+  await assert.rejects(s.connects.takeover("ws", { id: "nope", origin: H, kind: "slack", credentials }, null), /unknown connect/);
+  await assert.rejects(h.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null), (e: Json) => e.status === 409);
+  await assert.rejects(s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials: { botToken: "xoxb-other", appToken: "xapp-x" } }, null), (e: Json) => e.status === 400 && /confirmRotate/.test(e.message));
+  // (its holder up: it holds it, said over the mesh itself: moved online instead)
+  await assert.rejects(s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null), (e: Json) => e.status === 409 && /still holds/.test(e.message));
+  assert.ok(h.asked.includes(`${S} connect.holds`), "its holder asked over the mesh");
+
+  h.up = false;
+  const done = await s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, { id: "lin@example.com", name: "Lin" });
+  assert.deepEqual([done.id, done.epoch], [`cl@${H}`, 3], "one term past the edit that named T");
+  assert.equal(done.routed, 1, "T's thread routed to T in one round");
+  assert.equal(s.rig.store.connectThreadStation(`cl@${H}`, first.channel, first.threadTs), T);
+  const entry = s.rig.raw.connects.find((c: Json) => c.id === `cl@${H}`);
+  assert.deepEqual([entry.kind, entry.slack.botToken, entry.epoch, entry.stations, entry.bind.runtime], ["slack", SLACK.botToken, 3, [T], "claude"]);
+  await quiet();
+  assert.deepEqual([claimOf(t)?.holder, claimOf(t)?.epoch], [S, 3], "T told S holds it");
+  assert.equal(t.connects.remote.surface(`cl@${H}`)?.station ?? S, S);
+  // Another bot's credentials, confirmed: taken with them.
+  s.up = false;
+  const rotated = await t.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials: { botToken: "xoxb-new", appToken: "xapp-new" }, confirmRotate: true }, null);
+  assert.equal(rotated.epoch, 4);
+  await close();
+});
+
+test("two stations taking a connect over at once, each cut off from the other: once they hear each other both keep the same winner, the other lets it go", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  h.up = false;
+  s.cut.add(T);
+  t.cut.add(S);
+  await s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null);
+  await t.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null);
+  assert.ok(holds(s, `cl@${H}`) && holds(t, `cl@${H}`), "cut off: each holds it");
+  assert.equal(claimOf(s)?.epoch, claimOf(t)?.epoch, "in the same term");
+  s.cut.clear();
+  t.cut.clear();
+  await s.connects.fence();
+  await quiet();
+  const winner = compareClaims(claimOf(s)!, claimOf(t)!) === 0 ? claimOf(s)!.holder : "";
+  assert.ok(winner === S || winner === T, "both keep the same claim");
+  assert.deepEqual([holds(s, `cl@${H}`), holds(t, `cl@${H}`)], [winner === S, winner === T], "the loser let it go");
+  await close();
+});
+
+// ── the fence ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("the fence: a station starting again after its connect was taken over lets it go before it connects; with no station answering it starts as config.json says", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  // Alone, no one answering: held as it is, never stuck.
+  s.up = false;
+  t.up = false;
+  h.restart();
+  await h.connects.fence();
+  assert.ok(holds(h, "cl"), "fail-open: kept");
+  // Taken over by S while H was down.
+  s.up = true;
+  t.up = true;
+  h.up = false;
+  await s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null);
+  h.restart();
+  assert.ok(holds(h, "cl"), "before the fence, config.json still has it");
+  await h.connects.fence();
+  assert.ok(!holds(h, "cl"), "let go before it connects");
+  assert.equal(h.connects.remote.surface("cl")?.station, S, "its chats here go on through S");
+  await close();
+});
+
+test("cut off while another took its connect over: as soon as the one that took it hears from it again, it is told and lets it go", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  h.cut.add(S).add(T);
+  s.cut.add(H);
+  t.cut.add(H);
+  await s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null);
+  await quiet();
+  assert.ok(holds(h, "cl"), "cut off, it has not heard");
+  h.cut.clear();
+  s.cut.clear();
+  t.cut.clear();
+  // (H asks S anything: S hears it, and tells H what it missed, the claim it could not tell then)
+  await h.bus.ask(S, { method: "connect.list", workspace: "ws", fingerprint: "" });
+  await quiet();
+  assert.ok(!holds(h, "cl"), "let go once heard");
+  await close();
+});
+
+// ── moves ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("H moves its connect to S, S's answer lost; S moves it on to T; H started again does not run it again (S says it holds none of it now)", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  // (S's answer to the take lost on its way back)
+  const handle = s.bus.handle.bind(s.bus);
+  s.bus.handle = async (ws: string, from: string, request: Json) => {
+    const a = await handle(ws, from, request);
+    // (and H cut off from then on: it hears nothing of it)
+    if (request?.method === "connect.take") (h.cut.add(S).add(T), (() => { throw new Error("station unreachable"); })());
+    return a;
+  };
+  await assert.rejects(h.connects.move("cl", S, "ws"));
+  s.bus.handle = handle;
+  assert.ok(holds(s, `cl@${H}`), "S took it");
+  assert.ok(holds(h, "cl") && h.connects.isMoving("cl"), "kept stopped, its move under way");
+  // S moves it on to T while H is down.
+  h.up = false;
+  await s.connects.move(`cl@${H}`, T, "ws");
+  assert.ok(holds(t, `cl@${H}`) && !holds(s, `cl@${H}`));
+  h.restart();
+  h.cut.clear();
+  await h.connects.fence?.();
+  await h.connects.settleMoving();
+  assert.ok(!holds(h, "cl"), "not run on H again: T holds it");
+  assert.equal(h.connects.isMoving("cl"), false, "its move no longer kept");
+  await close();
+});
+
+test("a connect.holds asked while the station takes that connect waits for the take: never 'not held' before its entry is written", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  let wrote!: () => void;
+  let entered!: () => void;
+  const written = new Promise<void>((r) => (wrote = r));
+  const taking = new Promise<void>((r) => (entered = r));
+  const updateSoon = s.connects["d"].config.updateSoon;
+  // (S's config.json written only once let go: the take under way meanwhile)
+  s.connects["d"].config.updateSoon = async (f: (raw: Json) => void) => {
+    entered();
+    await written;
+    return updateSoon(f);
+  };
+  const moving = h.connects.move("cl", S, "ws");
+  await taking;
+  const asked = s.bus.handle("ws", H, { method: "connect.holds", workspace: "ws", connect: { id: "cl", origin: H } });
+  let answered = false;
+  void asked.then(() => (answered = true));
+  await quiet();
+  assert.equal(answered, false, "waits for the take");
+  wrote();
+  assert.equal((await asked).holds, true);
+  await moving;
+  await close();
+});
+
+test("a move takes the entry as it is once stopped (an edit as it stopped goes with it, one deleted meanwhile does not go); a connect moving is neither edited nor deleted (409)", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  h.rig.raw.connects.push({ id: "fl", kind: "feishu", feishu: { appId: "cli_fl", appSecret: "sec" }, bind: { runtime: "claude" } });
+  const edits = connectEdits({ config: { raw: () => h.rig.raw, updateSoon: async (f: Json) => f(h.rig.raw) } as Json, data: h.rig.dir, hub: () => undefined, overview: () => ({}), entry: () => undefined, busy: (id) => h.connects.busy(id) });
+  // (the Feishu connect stopped: an edit lands as it stops, before it is read)
+  h.connects["d"].feishuThreads = {
+    snapshot: () => null,
+    import: async () => {},
+    drop: async () => {},
+    pause: async () => {
+      h.rig.raw.connects.find((c: Json) => c.id === "fl").name = "renamed as it stopped";
+    },
+    resume: async () => {},
+  };
+  await h.connects.move("fl", S, "ws");
+  assert.equal(s.rig.raw.connects.find((c: Json) => c.id === `fl@${H}`)?.name, "renamed as it stopped");
+  // (deleted as it stops: not moved, kept nowhere new)
+  h.rig.raw.connects.push({ id: "f2", kind: "feishu", feishu: { appId: "cli_f2", appSecret: "sec" }, bind: { runtime: "claude" } });
+  h.connects["d"].feishuThreads.pause = async () => {
+    h.rig.raw.connects = h.rig.raw.connects.filter((c: Json) => c.id !== "f2");
+  };
+  await assert.rejects(h.connects.move("f2", S, "ws"), (e: Json) => e.status === 409);
+  assert.ok(!holds(s, `f2@${H}`));
+  // (moving: no edit, no delete)
+  const asking = h.connects["asking"] as Set<string>;
+  asking.add("cl");
+  const r = { viewer: { workspace: "ws", role: "owner", email: "lin@example.com", name: "Lin" }, lang: "en" } as Json;
+  await assert.rejects(edits.putConnect(r, "cl", { slack: { botToken: "x" } } as Json), (e: Json) => e.status === 409);
+  asking.delete("cl");
+  await close();
+});
+
+test("a drain moves every connect of the workspace here to the station named, saying which went and which did not", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  h.rig.raw.connects.push({ id: "gpt", bind: { runtime: "codex" }, slack: { botToken: "xoxb-g", appToken: "xapp-g" } });
+  await assert.rejects(h.connects.drain("ws", H), (e: Json) => e.status === 400);
+  await assert.rejects(h.connects.drain("ws", "nobody"), (e: Json) => e.status === 400);
+  const done = await h.connects.drain("ws", T);
+  assert.deepEqual(done, { moved: ["cl", "gpt"], failed: [] });
+  assert.ok(holds(t, `cl@${H}`) && holds(t, `gpt@${H}`) && h.rig.raw.connects.length === 0);
+  await quiet();
+  assert.deepEqual([claimOf(s)?.holder, claimOf(s)?.epoch], [T, 2], "the directory says where it went, one term on");
+  // (none left: nothing moved, nothing failed; one T cannot take is said)
+  assert.deepEqual(await h.connects.drain("ws", T), { moved: [], failed: [] });
+  await close();
+});

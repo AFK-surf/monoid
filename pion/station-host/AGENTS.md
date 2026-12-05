@@ -316,7 +316,18 @@ entry kept `movedInFeishuThreads` with the hand-over it came by: one a host of b
 stays here), an unreadable file on
 either side refusing the move, never written over; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
 it is asked again, the connect taking nothing here meanwhile), and runs its
-connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
+connects again as config.json says (one gone let go from the registry too). The workspace's connect directory (Node's
+`connects-directory.json`, host_upkeep `connect_directory.pion`: claims ordered by `epoch` then `claimHash`, Node's
+vectors, each add, edit, delete, move, take and takeover one term past every one seen) is kept by the mover
+(`connect_claims.pion`): brought in line with config.json as stations are settled with, exchanged as `connect.directory`
+before the actor starts its connects (`fence`, 2.5 s at most, none answering lets it start) and with a station heard
+from that was not told its latest, `connect.claim` told on every change; a claim that takes a connect of this
+station's yields it (config.json, its threads and move let go, `remote-connects.json` pointing its chats at the holder),
+never while a move of it to that very holder settles it; nothing is taken because a station went quiet. Only an
+owner's or admin's `POST /connects/takeover` (its holder asked `connect.holds` first, 2 s; another bot's credentials
+only with `confirmRotate`) takes a down station's connect here under its own id, then routes the threads the stations
+that answer `connect.threadsOwned` run chats of; `POST /connects/drain` moves every connect of the workspace here to one
+station as a whole move moves them. A connect whose move is kept is neither edited nor deleted (409). It takes no connect that is not routed
 (Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused
 (replica/module.ts `RETIRE_STARTS`); of the peers' `retire.*` (`retire_asked.pion`) only `retire.ask`'s `preview`,
 `status` and `cancel` and `retire.room` are answered, every step of a retirement refused in station_retire's words for one
