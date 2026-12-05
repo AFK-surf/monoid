@@ -610,3 +610,13 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
   got = await fetch(port.direct, null);
   assert.equal(got.body, "direct", "no entry: the direct route alone");
 });
+
+test("stdio managed MCP server reaps exit code and stderr on EPIPE instead of reporting cannot write", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "mcp-stdio-epipe", root);
+});
+
+test("update_config serializes concurrent durable edits, runs on_fail on error, and refuses corrupt config.json", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "config-durable", root);
+});

@@ -1,0 +1,96 @@
+{
+  "track": "Phase2-Close4-And-ManagedMCP",
+  "domain": "phase2_recent",
+  "files": [
+    {
+      "ts_file": "station/test/comma-relay.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/comma-relay.test.ts",
+          "test": "a Comma Task asked to run on the other host runs there, asks Comma through the connect's host, and is left there"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/comma_relay_test.pion",
+          "test": "a Task is handed only to another station of its workspace, and a relayed connect names its station"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Unreachable target station error wording ('did not answer...not reachable') while preserving local task.leave, task.file download & task.posted_file attachment roundtrip through relay, target restart restoring relayed connects, and per-method answerBack/serve refusal matrix"
+      ],
+      "notes": "Real two-host loopback iroh E2E (tests/e2e/comma-relay.test.ts) covers task.invite, comma-tasks.json persistence, outside-workspace refusal, task.status, task.put, agent task.post back through relay, reconnect task.hello fetched progress, and task.leave; unit test (comma_relay_test.pion) covers workspace peer admission and relayed connect ID parsing."
+    },
+    {
+      "ts_file": "station/test/config-durable.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/tests/integration.mjs",
+          "test": "update_config serializes concurrent durable edits, runs on_fail on error, and refuses corrupt config.json"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Pre-commit in-memory visibility vs on-disk commit boundary (Node ConfigFile.updateDurable vs concurrent updateSoon), post-commit in-memory snapshot check, two-notification listener order, and proving on_fail runs strictly before upkeep_config_unlock() under lock contention"
+      ],
+      "notes": "Pion has no async updateSoon queue or ConfigFile listener surface: every config.json mutation runs synchronously through host_upkeep::update_config under upkeep_config_lock() and writes atomically (0600) before returning. Contract test (config_durable.pion) verifies concurrent two-thread edits both land on disk, Ok(false) no-op, Err(...) invoking on_fail without mutating disk, and corrupt non-object config.json refusal."
+    },
+    {
+      "ts_file": "station/test/connect-directory.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/connect_directory_test.pion",
+          "test": "a claim's hash is Node's, never of a time; a later term wins, then the larger hash"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/connect-directory.test.ts",
+          "test": "a station with no connect of its own serves its overview at once and has the workspace's connects from the others"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "Split-brain simultaneous takeover tiebreak under network partition, exponential backoff directory retry schedule (1s/2s/4s/...) on virtual clock, connect.holds blocking during in-flight take, move pause-time edit/delete & 409 busy guard, drain, and settleMoving retry/restart/on-disk reconciliation timing after connects-directory.json or config.json write failures"
+      ],
+      "notes": "Claim hash vectors (identical to Node's 4 vectors), compare_claims, forged claim rejection, and next_claim_epoch verified in connect_directory_test.pion; two-host fence + secret-free overview directory verified in tests/e2e/connect-directory.test.ts; add/edit/delete/takeover/rig-rejection/pagination and directory/config write-failure rollback also exercised in host_upkeep/tests/contract/src/connects.pion:291-311 (integration.mjs:209)."
+    },
+    {
+      "ts_file": "station/test/hub-connector.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "a connector mailbox delivery retries twice then advances the cursor without closing the Hub"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "a connector upload owns its file until the Plane handles cancellation"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and disconnects Busy connector events for mailbox replay"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "global 64-slot inbound saturation disconnects Hub without ACK/seen, and full seq 1..65 replay preserves ordering and ack_top"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
+          "test": "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in either order), and concurrent hub_peer_tick timeouts do not panic"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/hub-streams.test.ts",
+          "test": "Pion serves real member streams after cloud token and ML-DSA-87 proof"
+        }
+      ],
+      "bugs_fixed": [
+        "pion/station-host/host_mesh/src/hub_peer.pion: separated DispatchPeer::Busy, Closed, and Unsupported; both local PeerQueue Busy (never entered handler) and global 64-slot saturation call hub_disconnect without advancing acked or writing seen() so Hub mailbox replays from the durable cursor, while connector events that entered a handler use bounded 3-attempt ConnectorRetry and release on disconnect in either ordering"
+      ],
+      "missing_assertions": [
+        "Unit test for rejecting connector commands when 'connectors' capability is not negotiated, HubConnectSurface positional begin/api arguments + connect.route CAS, full bidirectional connector stream credit roundtrip, and Feishu resource API raw binary file metadata preservation"
+      ],
+      "notes": "Connector capability negotiation, connect.list fingerprint query, connect.event mailbox ack + malformed-event advancement, hub/{finish,abort} resume recovery + hubTransferPending overview, connector upload high stream IDs + credit/cancellation, and Busy vs Unsupported separation are verified in hub_member_test.pion and tests/e2e/hub-streams.test.ts."
+    }
+  ]
+}

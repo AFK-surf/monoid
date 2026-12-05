@@ -552,6 +552,11 @@ done:
     return out;
 }
 
+int upkeep_child_exited_nowait(int pid) {
+    (void)pid;
+    return -1;
+}
+
 #else
 #define _GNU_SOURCE
 #include <errno.h>
@@ -725,5 +730,26 @@ int upkeep_program_on(const char *path, const char *name) {
     (void)path;
     (void)name;
     return 0;
+}
+
+/* Non-blocking, non-reaping check via waitid(WNOWAIT): returns 1 if pid exited/terminated
+   (keeping its kernel entry & pgid locked until the caller finishes signaling -pgid and reaps it),
+   0 if still running (never treating macOS CLD_STOPPED / CLD_CONTINUED as exit), or -1 on error. */
+int upkeep_child_exited_nowait(int pid) {
+    if (pid <= 0) return -1;
+    siginfo_t si;
+    for (;;) {
+        memset(&si, 0, sizeof(si));
+        int rc = waitid(P_PID, (id_t)pid, &si, WEXITED | WNOHANG | WNOWAIT);
+        if (rc == 0) {
+            if (si.si_pid == (pid_t)pid &&
+                (si.si_code == CLD_EXITED || si.si_code == CLD_KILLED || si.si_code == CLD_DUMPED)) {
+                return 1;
+            }
+            return 0;
+        }
+        if (errno == EINTR) continue;
+        return -1;
+    }
 }
 #endif
