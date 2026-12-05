@@ -429,8 +429,12 @@ fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, s
   }
 }
 
+fn Plane::hub_send_text_ok(self : Plane, json : base_codec::Json) -> Bool {
+  match station_mesh::hub_encode(json) { Ok(s) => self.hub_enqueue(HubText(s), s.length()); Err(_) => false }
+}
+
 fn Plane::hub_send_text(self : Plane, json : base_codec::Json) -> Unit {
-  match station_mesh::hub_encode(json) { Ok(s) => { let _ = self.hub_enqueue(HubText(s), s.length()) }; Err(_) => () }
+  let _ = self.hub_send_text_ok(json)
 }
 
 fn Plane::hub_enqueue(self : Plane, output : HubOut, size : Int) -> Bool {

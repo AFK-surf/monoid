@@ -67,7 +67,8 @@ struct HubPendingPut {
   key : String
   deadline : Int64
   ex_id : Int64
-  rollback : Option[(String, Option[base_codec::Json], base_codec::Json)]
+  // Confirmed-only write into `h.dir_state` upon `state.put.ok`: (map_key, signed, version_field).
+  confirm : Option[(String, base_codec::Json, String)]
 }
 
 struct HubDirExchangeWait {
@@ -141,24 +142,26 @@ fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request :
     answer.tell(Err("the Hub state put queue is full"))
     return true
   }
+  // Register the exchange BEFORE sending any frame so a synchronous disconnect during the send loop
+  // (`hub_enqueue` overflow -> `hub_answers_lost`) consumes and fails it cleanly with zero orphans.
   self.serial -= 1L
   let ex_id = self.serial
-  let mut sent = 0
   let deadline = now + HUB_REQUEST_MS
+  h.dir_exchanges.set(ex_id, HubDirExchangeWait::{ ws, kind, field, want, answer, pending: to_put.length() })
   for item in to_put {
+    if !h.dir_exchanges.contains(ex_id) { break }
     let (node, map_key, signed) = item
-    let prev = h.dir_state.get(map_key)
-    if h.dir_state.length() < 4096 || h.dir_state.contains(map_key) { h.dir_state.set(map_key, signed) }
-    match self.hub_state_put_tracked(ws, kind, node, signed, deadline, ex_id, Some((map_key, prev, signed))) {
-      Some(_) => sent += 1
-      None => match prev { Some(old) => h.dir_state.set(map_key, old); None => { let _ = h.dir_state.remove(map_key) } }
+    match self.hub_state_put_tracked(ws, kind, node, signed, deadline, ex_id, Some((map_key, signed, field))) {
+      Some(_) => ()
+      None => {
+        if h.dir_exchanges.contains(ex_id) {
+          let _ = h.dir_exchanges.remove(ex_id)
+          answer.tell_unreached("the Hub is not connected")
+        }
+        break
+      }
     }
   }
-  if sent == 0 {
-    answer.tell(Err("the Hub state put queue is full"))
-    return true
-  }
-  h.dir_exchanges.set(ex_id, HubDirExchangeWait::{ ws, kind, field, want, answer, pending: sent })
   true
 }
 
@@ -286,14 +289,17 @@ fn Plane::hub_state_put_tracked(
   value : base_codec::Json,
   deadline : Int64,
   ex_id : Int64,
-  rollback : Option[(String, Option[base_codec::Json], base_codec::Json)],
+  confirm : Option[(String, base_codec::Json, String)],
 ) -> Option[String] {
   if !self.hub.machine.welcomed || !self.hub.announced.contains(ws) || self.hub.puts.length() >= 4096 { return None }
   self.serial -= 1L
   let id = "s" + self.serial.to_string()
   // (what the hub answers it, by its id: hub_fanout.pion `hub_finish_put`)
-  self.hub.puts.set(id, HubPendingPut::{ key: ws + "\n" + kind + "\n" + key, deadline, ex_id, rollback })
-  self.hub_send_text(station_mesh::hub_state_put(id, ws, kind, key, value, None))
+  self.hub.puts.set(id, HubPendingPut::{ key: ws + "\n" + kind + "\n" + key, deadline, ex_id, confirm })
+  if !self.hub_send_text_ok(station_mesh::hub_state_put(id, ws, kind, key, value, None)) {
+    let _ = self.hub.puts.remove(id)
+    return None
+  }
   Some(id)
 }
 

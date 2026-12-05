@@ -474,12 +474,14 @@ test "mesh directory: exchange_failed handles short peer ids like HUB_PEER and e
   a.dir.db.close()
 }
 
-test "P1-2: hub_dir_exchange waits for state.put.ok, rolls back dir_state on rejection, and succeeds on retry" {
+test "P1-2: hub_dir_exchange waits for state.put.ok, never writes unconfirmed dir_state, and succeeds on retry" {
   let p = wr_plane(wr_cloud(""))
   p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example", mode: "resident", token: None, fallback: true })
   p.hub.workspaces = [MD_WS]
   p.hub.announced = [MD_WS]
   p.hub.machine.welcomed = true
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let relay = md_id(md_seed(60))
   let seed = md_seed(61)
@@ -586,12 +588,14 @@ test "P2-1: hub_changed arriving during in-flight exchange triggers immediate fo
   a.dir.db.close()
 }
 
-test "R5 P1-1 & P2-1: multi-put partial failure preserves sibling rollback/timeout, cleans h.puts, and fails fast at 4096 cap" {
+test "R6 P1-1 & P1-2: unconfirmed sibling is retried immediately before timeout, outbox overflow leaves zero orphans, and 4096 cap fails fast" {
   let p = wr_plane(wr_cloud(""))
   p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example", mode: "resident", token: None, fallback: true })
   p.hub.workspaces = [MD_WS]
   p.hub.announced = [MD_WS]
   p.hub.machine.welcomed = true
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let relay_a = md_id(md_seed(70))
   let relay_b = md_id(md_seed(71))
@@ -610,39 +614,59 @@ test "R5 P1-1 & P2-1: multi-put partial failure preserves sibling rollback/timeo
   ])
   let q1 = ReplyQueue::new()
   debug_assert(p.hub_dir_exchange(MD_WS, "meshRelays.exchange", req_ab, Reply::{ queue: q1, token: 1L, wake: 0L }, 100L, 0L), "ab accepted")
-  debug_assert(p.hub.puts.length() == 2, "two puts in flight")
+  debug_assert(p.hub.puts.length() == 2 && p.hub.dir_state.length() == 0, "two puts in flight and zero optimistic dir_state")
   let mut pid_a = ""
   let mut pid_b = ""
   for pid in p.hub.puts.keys() {
     if p.hub.puts[pid].key.ends_with(relay_a) { pid_a = pid } else { pid_b = pid }
   }
-  debug_assert(pid_a != "" && pid_b != "", "found both put ids")
   // A is rejected; B receives NO reply.
   p.hub_state_put_answered(base_codec::json_obj([("id", base_codec::json_str(pid_a)), ("code", base_codec::json_str("busy")), ("error", base_codec::json_str("A rejected"))]), "state.put.err")
   match q1.try_recv() {
     Ok(Some(rep)) => debug_assert(rep.result.is_err(), "exchange failed on A rejection")
     _ => debug_assert(false, "expected error reply")
   }
-  debug_assert(!p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_a), "A rolled back immediately")
-  debug_assert(p.hub.puts.length() == 1 && p.hub.puts.contains(pid_b), "B still tracked in h.puts after sibling failure")
-  // Timeout sweep MUST clean h.puts[pid_b] and roll back B's optimistic dir_state.
-  p.hub_answers_tick(100L + HUB_REQUEST_MS, 0L)
-  debug_assert(p.hub.puts.length() == 0, "timed out B cleaned from h.puts")
-  debug_assert(!p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_b), "B rolled back on timeout")
-  // Retry for B now sends a real state.put and succeeds on state.put.ok.
-  let req_b = base_codec::json_obj([("method", base_codec::json_str("meshRelays.exchange")), ("give", base_codec::json_arr([signed_b.to_json()]))])
+  // MeshDir retries at 5s (BEFORE pid_b's 30s timeout!): B is NOT in dir_state, so retry re-sends B!
   let q2 = ReplyQueue::new()
-  debug_assert(p.hub_dir_exchange(MD_WS, "meshRelays.exchange", req_b, Reply::{ queue: q2, token: 2L, wake: 0L }, 50000L, 0L), "retry B accepted")
-  debug_assert(p.hub.puts.length() == 1, "retry B issued fresh state.put")
-  let pid_b2 = p.hub.puts.keys()[0]
+  let req_b = base_codec::json_obj([("method", base_codec::json_str("meshRelays.exchange")), ("give", base_codec::json_arr([signed_b.to_json()]))])
+  debug_assert(p.hub_dir_exchange(MD_WS, "meshRelays.exchange", req_b, Reply::{ queue: q2, token: 2L, wake: 0L }, 5100L, 0L), "5s retry B accepted")
+  debug_assert(p.hub.puts.length() == 2, "stale pid_b plus fresh retry pid_b2")
+  let mut pid_b2 = ""
+  for pid in p.hub.puts.keys() { if pid != pid_b { pid_b2 = pid } }
   p.hub_state_put_answered(base_codec::json_obj([("id", base_codec::json_str(pid_b2)), ("seq", base_codec::json_int64(9L))]), "state.put.ok")
   match q2.try_recv() {
-    Ok(Some(rep)) => debug_assert(rep.result.is_ok(), "retry B succeeded on ack")
+    Ok(Some(rep)) => debug_assert(rep.result.is_ok(), "5s retry B succeeded on ack")
     _ => debug_assert(false, "expected ok reply")
   }
-  debug_assert(p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_b), "B persisted in dir_state")
-  // Capacity guard (P2-1): at 4096 puts, new exchange fails fast before mutating dir_state or sending.
-  for i in 0..<4096 { p.hub.puts.set("fill-" + i.to_string(), HubPendingPut::{ key: "k", deadline: 99999999L, ex_id: 0L, rollback: None }) }
+  debug_assert(p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_b), "B confirmed in dir_state")
+  // When stale pid_b times out at 30s, it cleans h.puts[pid_b] without disturbing confirmed B in dir_state.
+  p.hub_answers_tick(100L + HUB_REQUEST_MS, 0L)
+  debug_assert(p.hub.puts.length() == 0 && p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_b), "stale put cleaned and confirmed B intact")
+  // R6 P1-2: mid-loop outbox overflow synchronously disconnects and leaves zero orphans in puts & dir_exchanges.
+  p.hub.outbox.clear()
+  p.hub.out_at = 0
+  p.hub.out_bytes = 0
+  for _ in 0..<(HUB_OUTBOX_FRAMES - 1) { p.hub.outbox.push(HubText("x")) }
+  let relay_c = md_id(md_seed(73))
+  let signed_c = match sign_relay_record(RelayRegistration::{ sid, node: relay_c, issuer: md_id(seed), generation: 1L, name: "rc", made_by: "t", revoked: 0 }, seed) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let req_ac = base_codec::json_obj([("method", base_codec::json_str("meshRelays.exchange")), ("give", base_codec::json_arr([signed_a.to_json(), signed_c.to_json()]))])
+  let q_ovf = ReplyQueue::new()
+  debug_assert(p.hub_dir_exchange(MD_WS, "meshRelays.exchange", req_ac, Reply::{ queue: q_ovf, token: 4L, wake: 0L }, 40000L, 0L), "overflow handled")
+  match q_ovf.try_recv() {
+    Ok(Some(rep)) => debug_assert(rep.result.is_err() && rep.unreached, "outbox overflow immediately fails exchange once")
+    _ => debug_assert(false, "expected overflow failure")
+  }
+  debug_assert(!(q_ovf.try_recv() is Ok(Some(_))), "only one error delivered")
+  debug_assert(p.hub.puts.length() == 0 && p.hub.dir_exchanges.length() == 0, "zero orphans in puts and dir_exchanges after mid-loop disconnect")
+  // Capacity guard (4096 puts): fails fast before sending.
+  p.hub.machine.welcomed = true
+  p.hub.announced = [MD_WS]
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  for i in 0..<4096 { p.hub.puts.set("fill-" + i.to_string(), HubPendingPut::{ key: "k", deadline: 99999999L, ex_id: 0L, confirm: None }) }
   let q3 = ReplyQueue::new()
   let req_a = base_codec::json_obj([("method", base_codec::json_str("meshRelays.exchange")), ("give", base_codec::json_arr([signed_a.to_json()]))])
   let outbox_before = p.hub.outbox.length()
@@ -651,7 +675,7 @@ test "R5 P1-1 & P2-1: multi-put partial failure preserves sibling rollback/timeo
     Ok(Some(rep)) => debug_assert(rep.result.is_err(), "full put queue fails fast")
     _ => debug_assert(false, "expected immediate cap error")
   }
-  debug_assert(p.hub.outbox.length() == outbox_before && !p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_a), "no frame sent or dir_state mutated at cap")
+  debug_assert(p.hub.outbox.length() == outbox_before && p.hub.dir_exchanges.length() == 0, "no frame sent or exchange leaked at cap")
 }
 
 test "R5 P1-2: confirmed station removal (removed_at) evicts scopes, closes active relay watch, and rejects reopen" {
@@ -709,10 +733,10 @@ test "R5 P1-2: confirmed station removal (removed_at) evicts scopes, closes acti
   a.dir.db.close()
 }
 
-test "R5 P2-2: enroll_take_line scans multi-chunk lines incrementally and preserves pipelined remainder" {
+test "R6 P2: enroll_take_line scans multi-chunk lines incrementally and advances head_off without suffix copy" {
   let ec = EnrollConn::{
     id: 1L, conn: 1L, remote: "", stream: 1L, stage: ReadLine, deadline: 0L,
-    call_id: 0L, write_call_id: 0L, write_deadline: 0L, chunks: [], bytes_len: 0, scan_ci: 0, scan_before: 0,
+    call_id: 0L, write_call_id: 0L, write_deadline: 0L, chunks: [], head_off: 0, bytes_len: 0, scan_ci: 0, scan_before: 0,
   }
   for part in ["{\"op\":", "\"watch\",", "\"x\":1}"] {
     let b = part.to_bytes()
@@ -721,11 +745,13 @@ test "R5 P2-2: enroll_take_line scans multi-chunk lines incrementally and preser
     debug_assert(enroll_take_line(ec) == Ok(None), "incomplete line waits")
   }
   debug_assert(ec.scan_ci == 3 && ec.scan_before == ec.bytes_len, "scan cursor advanced past all 3 partial chunks")
-  let tail = "\n{\"a\":2}\npart".to_bytes()
+  let tail = "\n{\"a\":2}\n{\"b\":3}\npart".to_bytes()
   ec.chunks.push(tail)
   ec.bytes_len += tail.length()
   debug_assert(enroll_take_line(ec) == Ok(Some("{\"op\":\"watch\",\"x\":1}")), "first line extracted across 4 chunks")
-  debug_assert(ec.scan_ci == 0 && ec.scan_before == 0, "scan cursor reset for remainder")
-  debug_assert(enroll_take_line(ec) == Ok(Some("{\"a\":2}")), "pipelined second line extracted")
-  debug_assert(enroll_take_line(ec) == Ok(None) && ec.bytes_len == 4 && ec.scan_ci == 1, "trailing partial preserved and scanned once")
+  debug_assert(ec.chunks.length() == 1 && ec.head_off == 1 && ec.scan_ci == 0 && ec.scan_before == 0, "head_off advanced in-place")
+  debug_assert(enroll_take_line(ec) == Ok(Some("{\"a\":2}")), "pipelined second line extracted via head_off")
+  debug_assert(ec.chunks.length() == 1 && ec.head_off == 9, "head_off advanced without copying chunk")
+  debug_assert(enroll_take_line(ec) == Ok(Some("{\"b\":3}")), "pipelined third line extracted via head_off")
+  debug_assert(enroll_take_line(ec) == Ok(None) && ec.bytes_len == 4 && ec.head_off == 17 && ec.scan_ci == 1, "trailing partial preserved via head_off")
 }

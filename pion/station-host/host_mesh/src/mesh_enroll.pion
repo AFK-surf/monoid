@@ -37,6 +37,7 @@ struct EnrollConn {
   mut write_call_id : Int64
   mut write_deadline : Int64
   chunks : Array[Bytes]
+  mut head_off : Int
   mut bytes_len : Int
   mut scan_ci : Int
   mut scan_before : Int
@@ -117,8 +118,8 @@ fn Plane::enroll_send_reply(self : Plane, ec : EnrollConn, is_err : Bool, line :
   self.enroll_issue(ec, WriteReply(is_err), mesh_door::direct_istream_write(ec.stream, (line + "\n").to_bytes()))
 }
 
-// Extracts one `\n`-delimited line from `ec.chunks` in O(N) by resuming from `ec.scan_ci`/`ec.scan_before`,
-// preserving any trailing bytes for subsequent watch frames.
+// Extracts one `\n`-delimited line from `ec.chunks` in O(N) using `head_off` and `scan_ci`/`scan_before`,
+// advancing `head_off` in place without copying the trailing suffix on pipelined lines.
 // Returns: Ok(Some(line)) if a complete line was extracted, Ok(None) if more bytes are needed, Err(why) if > limit.
 fn enroll_take_line(ec : EnrollConn) -> Result[Option[String], String] {
   let mut found_ci = -1
@@ -126,11 +127,12 @@ fn enroll_take_line(ec : EnrollConn) -> Result[Option[String], String] {
   let mut ci = ec.scan_ci
   while ci < ec.chunks.length() {
     let c = ec.chunks[ci]
-    for bi in 0..<c.length() {
+    let start = if ci == 0 { ec.head_off } else { 0 }
+    for bi in start..<c.length() {
       if c[bi].to_int() == 10 { found_ci = ci; found_bi = bi; break }
     }
     if found_ci >= 0 { break }
-    ec.scan_before += c.length()
+    ec.scan_before += c.length() - start
     ci += 1
     ec.scan_ci = ci
   }
@@ -138,33 +140,26 @@ fn enroll_take_line(ec : EnrollConn) -> Result[Option[String], String] {
     if ec.bytes_len > ENROLL_MAX_LINE { return Err("head too large") }
     return Ok(None)
   }
-  let line_len = ec.scan_before + found_bi
+  let line_len = ec.scan_before + (if found_ci == 0 { found_bi - ec.head_off } else { found_bi })
   if line_len > ENROLL_MAX_LINE { return Err("head too large") }
   let buf = Bytes::new(line_len)
   let mut at = 0
   for i in 0..<(found_ci + 1) {
     let c = ec.chunks[i]
-    let take = if i == found_ci { found_bi } else { c.length() }
-    for j in 0..<take { buf[at + j] = c[j] }
-    at += take
+    let start = if i == 0 { ec.head_off } else { 0 }
+    let end = if i == found_ci { found_bi } else { c.length() }
+    for j in start..<end { buf[at] = c[j]; at += 1 }
   }
-  let rest : Array[Bytes] = []
-  let mut rest_len = 0
-  let last = ec.chunks[found_ci]
-  let rem_start = found_bi + 1
-  if rem_start < last.length() {
-    let tail = Bytes::new(last.length() - rem_start)
-    for j in 0..<tail.length() { tail[j] = last[rem_start + j] }
-    rest_len += tail.length()
-    rest.push(tail)
+  let next_off = found_bi + 1
+  let drop_count = if next_off >= ec.chunks[found_ci].length() { found_ci + 1 } else { found_ci }
+  if drop_count > 0 {
+    let rest : Array[Bytes] = []
+    for i in drop_count..<ec.chunks.length() { rest.push(ec.chunks[i]) }
+    ec.chunks.clear()
+    for r in rest { ec.chunks.push(r) }
   }
-  for i in (found_ci + 1)..<ec.chunks.length() {
-    rest_len += ec.chunks[i].length()
-    rest.push(ec.chunks[i])
-  }
-  ec.chunks.clear()
-  for r in rest { ec.chunks.push(r) }
-  ec.bytes_len = rest_len
+  ec.head_off = if drop_count > found_ci { 0 } else { next_off }
+  ec.bytes_len -= line_len + 1
   ec.scan_ci = 0
   ec.scan_before = 0
   Ok(Some(buf.to_string()))
@@ -200,7 +195,7 @@ fn Plane::enroll_accepted(self : Plane, handle : Int64, remote : String, now : I
   let ec = EnrollConn::{
     id, conn: handle, remote, stream: -1L, stage: AcceptBi,
     deadline: now + ENROLL_DEADLINE_MS, call_id: 0L, write_call_id: 0L, write_deadline: 0L,
-    chunks: [], bytes_len: 0, scan_ci: 0, scan_before: 0,
+    chunks: [], head_off: 0, bytes_len: 0, scan_ci: 0, scan_before: 0,
   }
   st.conns.set(id, ec)
   self.enroll_issue(ec, AcceptBi, mesh_door::direct_conn_accept_bi(handle))

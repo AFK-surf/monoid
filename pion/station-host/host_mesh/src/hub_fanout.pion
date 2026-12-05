@@ -125,8 +125,8 @@ fn Plane::hub_answered(self : Plane, frame : base_codec::Json, kind : String, no
   }
 }
 
-// Unified completion/rollback path for every in-flight Hub `state.put` (ok, err, timeout, or disconnect).
-// Each put retains its own deadline and rollback so a partial failure in a multi-put exchange never abandons siblings.
+// Unified completion path for every in-flight Hub `state.put` (ok, err, timeout, or disconnect).
+// `h.dir_state` is updated ONLY upon `state.put.ok`, so unconfirmed records never block subsequent retries.
 fn Plane::hub_finish_put(
   self : Plane,
   id : String,
@@ -143,6 +143,19 @@ fn Plane::hub_finish_put(
   let _ = h.puts.remove(id)
   if ok {
     match h.state.get(p.key) { Some(was) if was >= seq => (); _ => h.state.set(p.key, seq) }
+    match p.confirm {
+      Some((map_key, signed, field)) => {
+        let new_v = match hub_dir_version(signed, field) { Some((_, v)) => v; None => 0L }
+        let kept_v = match h.dir_state.get(map_key) {
+          Some(old) => match hub_dir_version(old, field) { Some((_, ov)) => ov; None => 0L }
+          None => 0L
+        }
+        if kept_v < new_v && (h.dir_state.length() < 4096 || h.dir_state.contains(map_key)) {
+          h.dir_state.set(map_key, signed)
+        }
+      }
+      None => ()
+    }
     if p.ex_id != 0L {
       match h.dir_exchanges.get(p.ex_id) {
         Some(ex) => {
@@ -163,17 +176,6 @@ fn Plane::hub_finish_put(
   match current_seq {
     Some(n) if code == "cas_mismatch" => h.state.set(p.key, n)
     _ => { let _ = h.state.remove(p.key) }
-  }
-  match p.rollback {
-    Some((map_key, prev, written)) => {
-      match h.dir_state.get(map_key) {
-        Some(cur) if base_codec::json_stringify(cur) == base_codec::json_stringify(written) => {
-          match prev { Some(old) => h.dir_state.set(map_key, old); None => { let _ = h.dir_state.remove(map_key) } }
-        }
-        _ => ()
-      }
-    }
-    None => ()
   }
   if p.ex_id != 0L {
     match h.dir_exchanges.get(p.ex_id) {
