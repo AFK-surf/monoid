@@ -1021,6 +1021,10 @@ pub fn init_schema(
         Ok(_) => ()
         Err(e) => return Err(e)
       }
+      match install_post_blocks_in_tx(t) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       match t.exec("PRAGMA user_version = " + SCHEMA_VERSION.to_string()) {
         Ok(_) => Ok(SCHEMA_VERSION)
         Err(e) => Err(e)

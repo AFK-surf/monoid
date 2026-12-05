@@ -246,7 +246,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let mut stall_ms = test_stall_ms(w)
       let signins = SiteSigninReplay::{at:0L,after:""}
       let card_worker = CardOutcomeWorker::new()
-      let legacy_edits = LegacyEditsCoordinator::start(s, data + "/stillfail.db", stop, handover_ready=false)
+      let prep_ready : Channel[Bool] = Channel::new(8)
+      spawn(s, fn() -> Unit {
+        while true {
+          match prep_ready.recv() {
+            None => break
+            Some(_) => wake()
+          }
+        }
+      })
+      let legacy_edits = LegacyEditsCoordinator::start(s, data + "/stillfail.db", stop, handover_ready=false, on_ready=Some(prep_ready))
+      let post_blocks = PostBlockCoordinator::start(s, data + "/stillfail.db", stop, on_ready=Some(prep_ready))
       let mut card_outcomes_ready = false
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
@@ -260,6 +270,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+        }
+        if has_pending_platform_edits() {
+          let _ = replay_pending_platform_edits(db)
         }
         if awaiting_workspace_activity.length() > 0 && take_undelivered_workspace_activity_ready(data + "/stillfail.db") {
           let waiting_ws : Array[String] = []
@@ -830,6 +843,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave); host_runtime::cancel(owner.warm[key].stop) }
       card_worker.close(db=Some(db))
       legacy_edits.stop()
+      post_blocks.stop()
+      prep_ready.close()
       host_runtime::cancel(stop)
       connect_inbound.close()
       comma_bridge.rpc_in.close()
