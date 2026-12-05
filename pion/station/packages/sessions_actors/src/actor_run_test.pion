@@ -4364,6 +4364,209 @@ test "w1-a2: model_unsupported retries in-turn with original prompt, steers pend
   assert_run_rt_clean(s.actors.host.rt)
 }
 
+test "open_over_k: modelUnsupported fails over during open, respects AUTH_TRIED_MOST, and clears state on exhaustion" {
+  let s = r2_new()
+  let mut pending_left = true
+  let mut open_calls = 0
+  let mut spend_calls = 0
+  let mut spend_allows_failover = true
+  let mut last_spend_profile = ""
+  let mut last_spend_reason = ""
+  let mut last_spend_tried_len = -1
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s.actors, "s1").turn))))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(pending_left)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            (
+              "pending",
+              base_codec::json_arr([
+                base_codec::json_obj([
+                  ("handed", sessions_core::jstr("m1")),
+                  ("authorKind", sessions_core::jstr("person")),
+                  ("thread", sessions_core::jstr("th1")),
+                  ("surface", sessions_core::jstr("stillfail")),
+                ]),
+              ]),
+            ),
+            ("text", sessions_core::jstr("HELLO_OPEN_FAILOVER")),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "store.markDelivered" {
+      pending_left = false
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "node.open" {
+      open_calls = open_calls + 1
+      if open_calls == 1 {
+        return Some(
+          Err(
+            base_codec::json_obj([
+              ("message", sessions_core::jstr("agy session/set_model: Unknown model ID: claude-opus-5-5")),
+              ("runtime", sessions_core::jstr("agy")),
+              ("modelUnsupported", sessions_core::jbool(true)),
+              ("modelUnsupportedProfile", sessions_core::jstr("prof-agy-bad")),
+            ]),
+          ),
+        )
+      }
+      if open_calls == 2 {
+        return Some(
+          Ok(
+            base_codec::json_obj([
+              ("handle", sessions_core::jint(2)),
+              ("generation", sessions_core::jint(2)),
+              ("runtime", sessions_core::jstr("agy")),
+              ("profile", sessions_core::jstr("prof-vertex-ok")),
+              ("identity", base_codec::json_obj([])),
+            ]),
+          ),
+        )
+      }
+      return Some(
+        Err(
+          base_codec::json_obj([
+            ("message", sessions_core::jstr("agy session/set_model: Unknown model ID: claude-opus-5-5")),
+            ("runtime", sessions_core::jstr("agy")),
+            ("modelUnsupported", sessions_core::jbool(true)),
+            ("modelUnsupportedProfile", sessions_core::jstr("prof-fail-" + open_calls.to_string())),
+          ]),
+        ),
+      )
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", args[0]), ("told", base_codec::json_null())])))
+    }
+    if f == "node.prompt" || f == "node.timed" {
+      return Some(Ok(args[0]))
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-open-" + open_calls.to_string())))
+    }
+    if f == "deps.spend" {
+      spend_calls = spend_calls + 1
+      if args.length() >= 6 {
+        last_spend_profile = match args[1] {
+          base_codec::Json::Str(v) => v
+          _ => ""
+        }
+        last_spend_reason = match args[4] {
+          base_codec::Json::Str(v) => v
+          _ => ""
+        }
+        last_spend_tried_len = match args[5] {
+          base_codec::Json::Arr(xs) => xs.length()
+          _ => -1
+        }
+      }
+      if spend_allows_failover {
+        return Some(Ok(base_codec::json_arr([sessions_core::jstr("Agy Bad"), sessions_core::jstr("Vertex OK")])))
+      }
+      return Some(Ok(base_codec::json_null()))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  // 1. First open fails with modelUnsupported on prof-agy-bad -> deps.spend switches to prof-vertex-ok -> second open succeeds
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
+  s.drive(responder)
+  let a = get_actor(s.actors, "s1")
+  assert_run(open_calls == 2, "open retried after modelUnsupported failover")
+  assert_run(spend_calls == 1, "deps.spend called once for open modelUnsupported")
+  assert_run(last_spend_profile == "prof-agy-bad", "spend received failed profile id")
+  assert_run(last_spend_reason == "model_unsupported", "spend received model_unsupported reason")
+  assert_run(last_spend_tried_len == 0, "first open failover passed empty tried list")
+  assert_run(a.model_unsupported_tried.length() == 1 && a.model_unsupported_tried[0] == "prof-agy-bad", "failed profile recorded in model_unsupported_tried")
+  assert_run(d103_prompted(s, ["HELLO_OPEN_FAILOVER"]), "prompt delivered after open failover")
+
+  // Normal declared turn completion clears model_unsupported_tried
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"declare\",\"args\":[{\"kind\":\"all_done\"}],\"now\":1005}", s.disp)
+  s.drive(responder)
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"completed\"}},\"generation\":2,\"actor\":\"s1\",\"read\":null,\"now\":1010}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(a.model_unsupported_tried.length() == 0, "completed turn clears model_unsupported_tried")
+
+  // 2. Exhaustion during open: spend returns null -> fails cleanly and clears model_unsupported_tried
+  a.agent = None
+  spend_allows_failover = false
+  pending_left = true
+  s.actors.heard("{\"call\":3,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1020}", s.disp)
+  s.drive(responder)
+  assert_run(open_calls == 3, "third open failed")
+  assert_run(spend_calls == 2, "spend called for exhaustion check")
+  assert_run(a.model_unsupported_tried.length() == 0, "model_unsupported_tried cleared on open exhaustion")
+
+  // 3. Hard cap AUTH_TRIED_MOST during a single open loop: deps.spend is called at most AUTH_TRIED_MOST times, then stops and clears tried
+  a.agent = None
+  spend_allows_failover = true
+  let opens_before_cap = open_calls
+  let spends_before_cap = spend_calls
+  pending_left = true
+  s.actors.heard("{\"call\":4,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1030}", s.disp)
+  s.drive(responder)
+  assert_run(open_calls == opens_before_cap + AUTH_TRIED_MOST + 1, "open stops after AUTH_TRIED_MOST failovers")
+  assert_run(spend_calls == spends_before_cap + AUTH_TRIED_MOST, "must not call deps.spend once AUTH_TRIED_MOST is reached during open")
+  assert_run(a.model_unsupported_tried.length() == 0, "model_unsupported_tried cleared when cap reached during open")
+
+  // 4. Cross-error cleanup: modelUnsupported failover followed by auth failure clears model_unsupported_tried
+  let mut cross_open = 0
+  let cross_responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "node.open" {
+      cross_open = cross_open + 1
+      if cross_open == 1 {
+        return Some(
+          Err(
+            base_codec::json_obj([
+              ("message", sessions_core::jstr("agy session/set_model: Unknown model ID: claude-opus-5-5")),
+              ("runtime", sessions_core::jstr("agy")),
+              ("modelUnsupported", sessions_core::jbool(true)),
+              ("modelUnsupportedProfile", sessions_core::jstr("prof-agy-cross")),
+            ]),
+          ),
+        )
+      }
+      return Some(
+        Err(
+          base_codec::json_obj([
+            ("message", sessions_core::jstr("Authentication expired")),
+            ("runtime", sessions_core::jstr("agy")),
+            ("auth", sessions_core::jbool(true)),
+            ("authProfile", sessions_core::jstr("prof-auth-dead")),
+          ]),
+        ),
+      )
+    }
+    if f == "deps.canAuthRetry" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    responder(f, args)
+  }
+  a.agent = None
+  spend_allows_failover = true
+  pending_left = true
+  s.actors.heard("{\"call\":5,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1040}", s.disp)
+  s.drive(cross_responder)
+  assert_run(cross_open == 2, "cross-error test ran modelUnsupported then auth open")
+  assert_run(a.model_unsupported_tried.length() == 0, "model_unsupported_tried cleared when subsequent open fails with auth")
+  assert_run(s.actors.current.gen.counters.active == 0, "active == 0")
+  assert_run_rt_clean(s.actors.host.rt)
+}
+
 test "d123: on_turn_ended auth_retry stops after one force-recheck on same profile even if canAuthRetry stays true" {
   let s = r2_new()
   let a = s.actors.actor("s1", "claude")

@@ -195,7 +195,10 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json) -> Result
       // (its backend not reached as it started: no model it would take, agy.ts `ready` AgyNoCatalog)
       if agy_offered(prop(res,"models")).length() == 0 { return Err("Antigravity CLI could not load its model catalog: connection failed") }
       // (the model at the thinking level asked, among those the runtime offers: agy.ts `agyVariant`)
-      let wanted = agy_model_id(self.asked,self.effort,prop(res,"models"))
+      let wanted = match agy_model_id_opt(self.asked,self.effort,prop(res,"models")) {
+        Some(w) => w
+        None => return Err("model_unsupported")
+      }
       let (base, _) = station_drivers::agy_base_model(if wanted != "" { wanted } else { field(prop(res,"models"),"currentModelId") })
       self.model = base
       if wanted != "" && field(prop(res,"models"),"currentModelId") != wanted { Ok([acp_set_model(sid,wanted)]) } else { Ok([]) }

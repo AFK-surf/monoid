@@ -35,6 +35,7 @@ import {
   driverCapabilities,
   externalCredentialLease,
   failureOf,
+  ModelUnsupportedError,
   processBoundCredentialLease,
   uuid,
   type BackgroundTask,
@@ -976,6 +977,9 @@ export type AgyDriverOptions = {
 /// sessions failed as the machine came up, its network four seconds later). Such a process is ended and another opened
 /// after these waits; the last failure is the network's (`failureOf`), never the model's.
 export const AGY_CATALOG_RETRY_MS = [1000, 2000, 4000];
+/// `session/set_model` refusal patterns indicating the profile's account does not offer the requested model.
+const AGY_MODEL_UNSUPPORTED_RE = /\bunknown model id\b|\bmodel not supported\b|\bunsupported model\b|\bmodel_not_found\b/i;
+
 /// What an opening that offered no models fails with: the network's words (`failureOf`), so its caller keeps the
 /// conversation it was resuming and says the network failed.
 export class AgyNoCatalog extends Error {
@@ -1211,8 +1215,21 @@ export class AgyDriver extends AcpDriver<AgySession> {
     if (session.availableModels.length === 0) throw new AgyNoCatalog();
     const model = probe ? undefined : (options.model ?? profileModel(options.profile));
     if (model === undefined) return;
-    const target = agyVariant(model, options.effort, session.availableModels, session.defaultModelId) ?? model;
-    if (target !== session.currentModelId) await session.request(`model:${uuid()}`, "session/set_model", { sessionId: session.id(), modelId: target });
+    const target = agyVariant(model, options.effort, session.availableModels, session.defaultModelId);
+    if (target === null) {
+      throw new ModelUnsupportedError(`agy session/set_model: Unknown model ID: ${model}`, options.profile.id);
+    }
+    if (target !== session.currentModelId) {
+      try {
+        await session.request(`model:${uuid()}`, "session/set_model", { sessionId: session.id(), modelId: target });
+      } catch (error) {
+        const msg = (error as Error)?.message ?? String(error);
+        if (AGY_MODEL_UNSUPPORTED_RE.test(msg)) {
+          throw new ModelUnsupportedError(msg, options.profile.id);
+        }
+        throw error;
+      }
+    }
     session.currentModelId = target;
     session.model = agyBaseModel(model).model;
   }

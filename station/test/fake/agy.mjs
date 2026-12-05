@@ -314,7 +314,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (existsSync(join(conversations, `${sessionId}.db`))) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'past replay' } });
     reply(m.id, { models: opening() });
   } else if (m.method === 'session/set_model') {
-    if (offline || !models.availableModels.some((x) => x.modelId === p.modelId)) say({ id: m.id, error: { code: -32602, message: `Unknown model ID: ${p.modelId}` } });
+    if (offline || process.env.FAKE_AGY_REJECT_SET_MODEL === p.modelId || !models.availableModels.some((x) => x.modelId === p.modelId)) say({ id: m.id, error: { code: -32602, message: `Unknown model ID: ${p.modelId}` } });
     else reply(m.id, {});
   } else if (m.method === 'test/finish-call') {
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'd1', status: 'completed', content: [] });

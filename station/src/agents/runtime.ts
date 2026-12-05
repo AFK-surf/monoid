@@ -15,6 +15,17 @@ export const runtimeKind = (v: unknown): RuntimeKind | undefined => (RUNTIME_KIN
 /// How a runtime is named to people.
 export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" : r === "codex" ? "Codex" : r === "dsh" ? "DeepSeek Harness" : r === "grok" ? "Grok Build" : r === "cursor" ? "Cursor" : r === "hermes" ? "Hermes Agent" : r === "agy" ? "Antigravity CLI" : r === "pi" ? "Pi" : r === "copilot" ? "GitHub Copilot" : r === "kiro" ? "Kiro" : "Devin");
 
+/// A runtime rejected the requested model during `open()` (for example `agy` offered a non-empty model catalog that omits
+/// the model, or `session/set_model` refused it with "Unknown model ID"). Carries `profileId` so `sessions_actors` can
+/// cool down `(profile, model)` and fail over to another eligible profile without losing a resumed conversation.
+export class ModelUnsupportedError extends Error {
+  profileId: string | null;
+  constructor(message: string, profileId: string | null = null) {
+    super(message);
+    this.profileId = profileId;
+  }
+}
+
 /// What failed a turn, as people are told it (sessions/actor.ts `failureNotice`, the client's `failureText`): the account
 /// (`auth`), the provider turning away where the request comes from (`refused`: a region it does not serve, an address
 /// or `blocked`: its CDN's firewall turning the address away, said so in its answer), or turning it away without saying why (`denied`: a bare 403), a limit, the provider out of room, the way to it (`network`), the conversation grown past what the model takes
