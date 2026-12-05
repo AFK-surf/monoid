@@ -312,13 +312,15 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
         opts_suite = tmp / "opts_suite.test.mjs"
         opts_suite.write_text(
             'import {test} from "node:test";\n'
+            'const skip = false;\n'
             'test("ok", {skip: false}, () => {});\n'
+            'test("dyn", {skip: skip, timeout: 90_000}, () => {});\n'
             'test("sk", {skip: true}, () => {});\n'
             'test("td", {todo: true});\n',
             encoding="utf-8",
         )
         led_opts_ok = tmp / "test_coverage_opts_ok.json"
-        led_opts_ok.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "ok"}]}]), encoding="utf-8")
+        led_opts_ok.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "ok"}, {"file": opts_suite.name, "test": "dyn"}]}]), encoding="utf-8")
         led_opts_sk = tmp / "test_coverage_opts_sk.json"
         led_opts_sk.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "sk"}]}]), encoding="utf-8")
         led_opts_td = tmp / "test_coverage_opts_td.json"

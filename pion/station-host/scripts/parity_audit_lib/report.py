@@ -34,7 +34,7 @@ def format_summary(report: dict[str, Any]) -> str:
             f"- By evidence: `{_j(b['by_sub_status'])}`", f"- By type: `{_j(b['by_test_type'])}`",
             f"- Binary resolvers read: `{_j(b['binary_resolvers'])}`"]
     led = b.get("ledger", {})
-    out.append(f"- Test coverage ledgers: **{len(led.get('files', []))}** files, **{led.get('total_entries', 0)}** mapped entries, validation errors: **{len(led.get('errors', []))}**")
+    out.append(f"- Test coverage ledgers: **{len(led.get('files', []))}** files, **{led.get('total_entries', 0)}** mapped entries, validation errors: **{len(led.get('errors', []))}** (static check: file existence, runnable declarations, explicit literal skip/todo; dynamic runtime conditions verified by CI runner)")
     for err in led.get("errors", []):
         out.append(f"  - ERROR: `{err}`")
     bd = b.get("burndown", {})

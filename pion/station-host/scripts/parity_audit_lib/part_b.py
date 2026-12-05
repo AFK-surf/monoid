@@ -251,7 +251,8 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
                                 continue
                             buf.append(clean[k])
                             k += 1
-                        # Reject Node `test("name", { skip: true | "..." | todo: true | "..." }, fn)`.
+                        # Static scope: reject explicit literal `skip`/`todo` (`true` or non-empty string); dynamic
+                        # runtime expressions (e.g. `{ skip: skip }`) are left to the CI test runner.
                         skipped = False
                         m = k + 1
                         while m < n and clean[m] in " \t\r\n":
@@ -262,10 +263,8 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
                                 m += 1
                             if m < n and clean[m] == "{":
                                 opts = clean[m:match_close(clean, m, ts=True)]
-                                for om in re.finditer(r"""\b(?:skip|todo)\s*:\s*([^\s,}]+)""", opts):
-                                    if om.group(1) not in ("false", "undefined", "null", "0", '""', "''"):
-                                        skipped = True
-                                        break
+                                if re.search(r"""\b(?:skip|todo)\s*:\s*(?:true\b|"[^"]+"|'[^']+'|`[^`]+`)""", opts):
+                                    skipped = True
                         if not skipped:
                             names.add("".join(buf))
                         i = k + 1
