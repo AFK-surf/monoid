@@ -104,6 +104,9 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
     let id = ask().id
     signin_card_made(id, true)
     v.owns(fn() { signin_card_made(id, false) }) |> ignore
+    // (its message no longer waiting for a login (filling, a code asked, the person's step, left, over): a run of op
+    // under way ended and what it read let go of, here as the message moves on, before its nodes leave)
+    v.reacts(still, fn(waits) { if !waits { signals::untracked(fn() { signin_run_drop(id) }) } })
   })
   // (the two-zone liquid glass card every ask has, a vault's: what is asked over a hairline, its answer under it,
   // vault_card_node)
