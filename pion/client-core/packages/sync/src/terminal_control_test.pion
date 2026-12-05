@@ -233,3 +233,35 @@ test "terminals clamps a viewer's initial and reconnect control flags and uses t
     denied[1].0.contains(i18n::tr(core.lang, "core-views.terminal.denied")) && sx.opens.length() == 2, "terminal-specific refusal on trying to create one")
   core.stop()
 }
+
+test "terminals refuses to open a cached terminal while its list is confirmed and after refusal" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let kept = SkKept::new()
+  let first = sk_core(rt, db, HeldStation::new(), kept)
+  let _ = rt.run_ready()
+  sx_terminals(first, "[{\"id\":\"t1\",\"by\":\"lin@example.com\",\"cwd\":\"/w\"}]")
+  let _ = rt.run_ready()
+  sx_must(sk_doc(first, "terminals").is_some(), "the terminal list is on disk")
+  first.stop()
+
+  let sx = SxStation::new()
+  let station = HeldStation::new()
+  let cold = sk_core(rt, db, station, kept)
+  cold.attach_station_transport(DL_ST, station.transport(), workspace=OPS_WS, streams=Some(sx.streams()))
+  let _ = rt.run_ready()
+  sx_must(cold.station_memory_kept("terminals", DL_ST).is_some(), "the cached terminal is known")
+  let at = rdc_asked(station, "GET /terminals")
+  tc_open(cold, 90, "t1", ",\"control\":true")
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 0 && rdc_asked(station, "GET /terminals") == at + 1, "a cached row waits for current authorization")
+  rdc_answer(station, "GET /terminals", at, 403, "{\"error\":\"forbidden\"}")
+  let _ = rt.run_ready()
+  let evs = sx_of(sx_said(cold), 90)
+  let mut denied = false
+  for ev in evs {
+    if ev.0.contains("\"phase\":\"denied\"") { denied = true }
+  }
+  sx_must(denied && sx.opens.length() == 0, "the refusal denies the view without opening its stream")
+  cold.stop()
+}

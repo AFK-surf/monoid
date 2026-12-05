@@ -63,3 +63,37 @@ test "memory kept: writes the latest host observation after one minute, then can
   dp_must(present::cj_text(core.read_kept_station_memory(st, "host"), "identity") == Some("clock rolled back"), "old timers cannot write after the boundary")
   core.stop()
 }
+
+test "memory kept: evicting old link previews leaves a pending update to reach the disk" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let core = ops_core(rt, db, station)
+  let st = OPS_WS + "/st1"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}")
+  let ask = fn(i : Int, token : String, title : String) -> Unit {
+    let url = "https://example.org/" + token
+    let path = "GET /link-preview?url=" + encode_uri_component(url)
+    let at = rdc_asked(station, path)
+    let _ = dp_sub(core, i, "linkPreview", ",\"station\":\"" + st + "\",\"url\":\"" + url + "\"")
+    let _ = rt.run_ready()
+    rdc_answer(station, path, at, 200, "{\"kind\":\"page\",\"url\":\"" + url + "\",\"title\":\"" + title + "\"}")
+    let _ = rt.run_ready()
+  }
+  ask(1, "pending", "first")
+  ask(2, "pending", "updated")
+  let first_key = link_preview_key("https://example.org/pending")
+  dp_must(present::cj_text(core.read_kept_station_memory(st, first_key), "title") == Some("first"), "the update is throttled")
+  for i in 0..<LINK_PREVIEWS_KEPT {
+    ask(i + 10, i.to_string(), "new preview")
+  }
+  dp_must(core.link_cards.held.length() == LINK_PREVIEWS_KEPT && core.link_cards.held.get(st + "\n" + first_key).is_some(),
+    "a pending update is spared while the oldest other preview is evicted")
+  rt.advance(60000)
+  dp_must(present::cj_text(core.read_kept_station_memory(st, first_key), "title") == Some("updated"), "the pending update reaches the disk")
+  core.stop()
+  let cold = ops_core(rt, db, HeldStation::new())
+  let read = dp_value(dp_sub(cold, 1, "linkPreview", ",\"station\":\"" + st + "\",\"url\":\"https://example.org/pending\""))
+  dp_must(present::cj_text(read, "title") == Some("updated"), "the preview shows before the station replies: " + dp_s(read))
+  cold.stop()
+}
