@@ -1,5 +1,8 @@
 // Station admission hints for the lock page. Only verified workspace and person logs decide admission.
 import "base_codec"
+import "form"
+import "i18n"
+import "lock"
 import "views"
 
 struct LockStationRefusal {
@@ -58,11 +61,65 @@ fn same_lock_station_refusal(a : LockStationRefusal, b : LockStationRefusal) -> 
   }
 }
 
+/// `heardOut`: a station's refusal carrying the removal (`out.bodies`, `out.logs`) that took this device's person out
+/// of moved workspace `ws`, kept as any logs and bodies given are (`keep_moved_logs`, then `keep_moved_bodies`).
+fn ClientCore::lock_heard_out(self : ClientCore, ws : String, raw : base_codec::Json) -> Bool {
+  let out_j = match base_codec::json_get(raw, "out") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+    _ => return false
+  }
+  let is_moved = match self.held_lock_state(ws) {
+    Some(s) => s.moved.is_some()
+    None => false
+  }
+  if !is_moved {
+    return false
+  }
+  let logs_changed = match self.keep_moved_logs(ws, mv_arr(base_codec::json_get(out_j, "logs"))) {
+    Ok(b) => b
+    Err(_) => false
+  }
+  let bodies_changed = match self.keep_moved_bodies(ws, mv_arr(base_codec::json_get(out_j, "bodies"))) {
+    Ok(b) => b
+    Err(_) => false
+  }
+  if logs_changed || bodies_changed {
+    self.refresh_moved_effective(ws, from_refusal=true)
+    true
+  } else {
+    false
+  }
+}
+
+/// Record a station's lock refusal payload (`left`, `out`, `why`).
+pub fn ClientCore::lock_refused_told(self : ClientCore, ws : String, id : String, raw : base_codec::Json) -> Bool {
+  self.note_lock_station_refusal(ws, id, raw)
+}
+
 fn ClientCore::note_lock_station_refusal(self : ClientCore, ws : String, id : String, raw : base_codec::Json) -> Bool {
   if id.length() == 0 || !self.can_read_workspace(ws) {
     return false
   }
+  let is_station_wait = proto_str(raw, "code") == Some("lock_station") || base_codec::json_get(raw, "why").is_some()
+  let out_changed = if is_station_wait { false } else { self.lock_heard_out(ws, raw) }
   let p = self.lock_read_part(ws)
+  let mut head_changed = false
+  if !is_station_wait {
+    match adopt_refusal_head(raw) {
+      Some(h) => {
+        let same = match p.heads.get(id) {
+          Some(Some(was)) => was.seq == h.seq && was.hash == h.hash && was.genesis == h.genesis
+          _ => false
+        }
+        if !same || p.unreachable.contains(id) {
+          head_changed = true
+        }
+        p.heads.set(id, Some(h))
+        p.unreachable.remove(id)
+      }
+      None => ()
+    }
+  }
   let before = p.refusals.get(id)
   let reopened_before = self.lock_reopened(ws)
   let next = match (proto_str(raw, "code"), lock_refusal_of(raw), before) {
@@ -78,11 +135,11 @@ fn ClientCore::note_lock_station_refusal(self : ClientCore, ws : String, id : St
     }
     None => p.refusals.remove(id)
   }
-  let changed = match (before, next) {
+  let changed = out_changed || head_changed || (match (before, next) {
     (None, None) => false
     (Some(a), Some(b)) => !same_lock_station_refusal(a, b)
     _ => true
-  }
+  })
   if changed {
     self.pair_lock_moved(ws)
     self.pair_changed()
@@ -187,6 +244,112 @@ fn ClientCore::lock_left_needs_app(self : ClientCore, ws : String) -> Bool {
   absent
 }
 
+/// `outOf`: who took this device's person out of moved workspace `ws`, and when (unix seconds), by what is kept here.
+pub fn ClientCore::lock_out_of(self : ClientCore, ws : String) -> Option[(String, Double)] {
+  let ws_now = if ws.length() == 0 { self.workspace } else { ws }
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 {
+    return None
+  }
+  let eff = match self.held_effective_lock(ws_now) {
+    Some(e) => if e.moved { e } else { return None }
+    None => return None
+  }
+  if eff.state.members.contains(sub) {
+    return None
+  }
+  let bodies = match self.moved_bodies_held(ws_now) {
+    Ok(b) => b
+    Err(_) => return None
+  }
+  let pc = native_person_crypto()
+  let removals : Map[String, Bool] = Map::new()
+  for b in bodies {
+    if mv_ftext(Some(b), "kind") == Some("member.remove") && mv_ftext(Some(b), "sub") == Some(sub) {
+      match lock::body_hash(b, pc) {
+        Ok(h) => removals.set(h, true)
+        Err(_) => ()
+      }
+    }
+  }
+  if removals.length() == 0 {
+    return None
+  }
+  let logs = match self.moved_logs_of(ws_now, false) {
+    Ok(l) => l
+    Err(_) => return None
+  }
+  let mut best : Option[(String, Double)] = None
+  for pair in logs {
+    let entries = pair.1
+    if entries.length() == 0 {
+      continue
+    }
+    let by = match mv_ftext(form::json_field(Some(entries[0]), "body"), "sub") {
+      Some(s) => s
+      None => continue
+    }
+    for e in entries {
+      if form_str(e, "kind") != Some("ws") {
+        continue
+      }
+      let h = match mv_ftext(form::json_field(Some(e), "body"), "h") {
+        Some(x) => x
+        None => continue
+      }
+      if !removals.contains(h) {
+        continue
+      }
+      let at = match form::json_field(Some(e), "at") {
+        Some(form::Json::Num(n)) => n
+        _ => 0.0
+      }
+      match best {
+        None => best = Some((by, at))
+        Some((_, best_at)) => if at > best_at { best = Some((by, at)) }
+      }
+    }
+  }
+  best
+}
+
+fn ClientCore::lock_out_text(self : ClientCore, ws : String) -> Option[String] {
+  let ws_now = if ws.length() == 0 { self.workspace } else { ws }
+  let (by, at) = match self.lock_out_of(ws_now) {
+    Some(x) => x
+    None => return None
+  }
+  let mut name = ""
+  match self.lock_workspace_view(ws_now) {
+    Some(v) => {
+      for m in mv_arr(base_codec::json_get(v, "members")) {
+        if proto_str(m, "sub") == Some(by) {
+          match proto_str(m, "name") {
+            Some(n) => if n.length() > 0 { name = n; break }
+            None => ()
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  if name.length() == 0 {
+    match self.held_effective_lock(ws_now) {
+      Some(eff) => match eff.state.members.get(by) {
+        Some(m) => if m.email.length() > 0 { name = m.email }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  if name.length() == 0 {
+    name = by
+  }
+  let ms = (at * 1000.0).to_int64()
+  let time = views::format_date_clock(ms, self.utc_offset_min, self.lang)
+  Some(i18n::tr(self.lang, "core-misc.lock.out", [("name", name), ("time", time)]))
+}
+
 fn ClientCore::project_lock_with_refusals(
   self : ClientCore,
   ws : String,
@@ -201,7 +364,7 @@ fn ClientCore::project_lock_with_refusals(
   }
   views::project_safe_mode(effective, inp, lock_corrupt=corrupt, lang=self.lang, cloud_origin=self.cloud_origin,
     station_waiting=self.lock_station_waiting(ws) && !left, station_left=left, station_needs_app=left && self.lock_left_needs_app(ws),
-    now_secs=self.pair_now_secs())
+    removed_out_text=self.lock_out_text(ws), now_secs=self.pair_now_secs())
 }
 
 fn ClientCore::held_effective_lock(self : ClientCore, ws : String) -> Option[views::EffectiveLockState] {
@@ -241,11 +404,14 @@ fn ClientCore::lock_reopened(self : ClientCore, ws : String) -> Bool {
 }
 
 fn ClientCore::lock_outside_own(self : ClientCore, ws : String) -> Bool {
-  if self.device_kind != "app" || self.personal_standing() != "outside" {
+  if self.device_kind != "app" {
+    return false
+  }
+  let sub = self.pair_ws_owner(ws).unwrap_or(self.membership.effective_sub())
+  if self.personal_standing_of(sub) != "outside" {
     return false
   }
   let left = self.lock_left_approvers(ws).is_some()
-  let sub = self.membership.effective_sub()
   match self.held_effective_lock(ws) {
     Some(e) => ((e.moved || (!e.state.disabled && sub.length() > 0 && e.state.persons.contains(sub))) && e.safe_mode) || left
     None => left
@@ -254,10 +420,14 @@ fn ClientCore::lock_outside_own(self : ClientCore, ws : String) -> Bool {
 
 /// The new personal lock cannot approve a device into a workspace bound to the person's former lock.
 fn ClientCore::lock_rebound(self : ClientCore, ws : String, effective : Option[views::EffectiveLockState]) -> Bool {
-  if self.device_kind != "app" || self.personal_standing() != "member" {
+  if self.device_kind != "app" {
     return false
   }
-  let own = self.personal_root()
+  let sub = self.pair_ws_owner(ws).unwrap_or(self.membership.effective_sub())
+  if self.personal_standing_of(sub) != "member" {
+    return false
+  }
+  let own = self.personal_root_of_sub(sub)
   let eff = match effective {
     Some(e) if own.is_some() && e.safe_mode => e
     _ => return false
@@ -265,7 +435,6 @@ fn ClientCore::lock_rebound(self : ClientCore, ws : String, effective : Option[v
   if eff.moved && eff.on == "waiting" {
     return self.lock_left_has_app(ws)
   }
-  let sub = self.membership.effective_sub()
   let named = eff.state.persons.get(sub)
   if named.is_none() || named == own {
     return false

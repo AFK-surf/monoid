@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.slack.newChatBy" => Some(LangEntries::{ zh: CatalogEntry::Plain("{who} 用 {model} 开的对话"), zh_tw: CatalogEntry::Plain("{who} 用 {model} 開啟的對話"), en: CatalogEntry::Plain("{who} started this chat with {model}"), ja: CatalogEntry::Plain("{who} が {model} で開始したチャット"), ko: CatalogEntry::Plain("{who} 님이 {model}(으)로 시작한 대화") })
+    "station.slack.newChatCancel" => Some(LangEntries::{ zh: CatalogEntry::Plain("取消"), zh_tw: CatalogEntry::Plain("取消"), en: CatalogEntry::Plain("Cancel"), ja: CatalogEntry::Plain("キャンセル"), ko: CatalogEntry::Plain("취소") })
     "station.slack.newChatDefaultModel" => Some(LangEntries::{ zh: CatalogEntry::Plain("默认模型"), zh_tw: CatalogEntry::Plain("預設模型"), en: CatalogEntry::Plain("default model"), ja: CatalogEntry::Plain("デフォルトモデル"), ko: CatalogEntry::Plain("기본 모델") })
     "station.slack.newChatEmpty" => Some(LangEntries::{ zh: CatalogEntry::Plain("请先写要说的话"), zh_tw: CatalogEntry::Plain("請先輸入要說的話"), en: CatalogEntry::Plain("Write a message first"), ja: CatalogEntry::Plain("先にメッセージを入力してください"), ko: CatalogEntry::Plain("먼저 메시지를 입력하세요") })
     "station.slack.newChatFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("没能发到频道：{error}"), zh_tw: CatalogEntry::Plain("未能傳送到頻道：{error}"), en: CatalogEntry::Plain("Couldn't post in the channel: {error}"), ja: CatalogEntry::Plain("チャンネルに投稿できませんでした：{error}"), ko: CatalogEntry::Plain("채널에 게시하지 못했습니다: {error}") })
@@ -379,6 +381,7 @@ pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
     "web-pages.security.app" => Some(LangEntries::{ zh: CatalogEntry::Plain("客户端"), zh_tw: CatalogEntry::Plain("用戶端"), en: CatalogEntry::Plain("app"), ja: CatalogEntry::Plain("アプリ"), ko: CatalogEntry::Plain("앱") })
     "web-pages.security.appDevice" => Some(LangEntries::{ zh: CatalogEntry::Plain("客户端"), zh_tw: CatalogEntry::Plain("用戶端"), en: CatalogEntry::Plain("App"), ja: CatalogEntry::Plain("アプリ"), ko: CatalogEntry::Plain("앱") })
     "web-pages.security.asking" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在询问"), zh_tw: CatalogEntry::Plain("正在詢問"), en: CatalogEntry::Plain("Asking"), ja: CatalogEntry::Plain("確認中"), ko: CatalogEntry::Plain("요청 중") })
+    "web-pages.security.members" => Some(LangEntries::{ zh: CatalogEntry::Plain("成员"), zh_tw: CatalogEntry::Plain("成員"), en: CatalogEntry::Plain("Members"), ja: CatalogEntry::Plain("メンバー"), ko: CatalogEntry::Plain("멤버") })
     "web-pages.security.offline" => Some(LangEntries::{ zh: CatalogEntry::Plain("离线 · 上线后可在此保护"), zh_tw: CatalogEntry::Plain("離線 · 上線後可在此保護"), en: CatalogEntry::Plain("Offline · protect it here once it's online"), ja: CatalogEntry::Plain("オフライン・オンラインになるとここで保護できます"), ko: CatalogEntry::Plain("오프라인 · 온라인 상태가 되면 여기서 보호할 수 있습니다") })
     "web-pages.security.olderClient" => Some(LangEntries::{ zh: CatalogEntry::Plain("旧版客户端"), zh_tw: CatalogEntry::Plain("舊版用戶端"), en: CatalogEntry::Plain("Older client"), ja: CatalogEntry::Plain("旧バージョンのクライアント"), ko: CatalogEntry::Plain("구버전 클라이언트") })
     "web-pages.security.olderHow" => Some(LangEntries::{ zh: CatalogEntry::Plain("旧版客户端 · 按其使用过的地址识别"), zh_tw: CatalogEntry::Plain("舊版用戶端 · 依其使用過的位址識別"), en: CatalogEntry::Plain("Older client · identified by the address it used"), ja: CatalogEntry::Plain("旧バージョンのクライアント・使用されたアドレスで識別"), ko: CatalogEntry::Plain("구버전 클라이언트 · 사용한 주소로 식별됨") })

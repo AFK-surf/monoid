@@ -622,7 +622,7 @@ pub fn ClientCore::absorb_mesh_admission_lock(
     Some(c) => c == "lock_unconfirmed" || c == "lock_station"
     None => false
   }
-  if !is_lock_err && adm.error_reason != Some("left") {
+  if !is_lock_err && adm.error_reason != Some("left") && base_codec::json_get(adm.raw, "out").is_none() {
     return false
   }
   let mut advanced = self.note_lock_station_refusal(ws, station, adm.raw)

@@ -156,10 +156,12 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
             }
           })
         })
-      } else if ws == self.workspace {
-        let _ = self.lock_pending.dismiss_failed(pid)
+      } else {
+        return match self.dismiss_lock_pending(ws, pid) {
+          Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+          Err(e) => Some(protocol::CoreEvent::Err(id, e))
+        }
       }
-      return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     }
     // A device or station of the draft left out, or put back.
     "lock.toggle" => {

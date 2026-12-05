@@ -91,6 +91,9 @@ struct LockReadPart {
   mut moved_carried : Option[MovedCarried]
   mut off_statement : Option[(String, String)]
   mut hand_over_view : Option[HandOverViewMemo]
+  mut kept_bodies_memo : Option[(String, Map[String, Bool])]
+  mut kept_logs_memo : Option[(String, Map[String, Map[String, Bool]])]
+  mut body_hashes_computed : Int
 }
 
 /// Whether station `id` answered an ask of the lock (`unreachable`): an answer, or its refusal of this device or of
@@ -119,7 +122,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0 }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -425,9 +428,12 @@ fn ClientCore::lock_read_ask_k(
   let refused = [false]
   // (a refusal its link said as this request went is that station's answer too, `answersOf`'s `answered`)
   let told = [false]
+  let mesh_refusal : Array[Option[base_codec::Json]] = [None]
   let failed = Some(fn(e : effect::EffectError) -> Unit {
     refused[0] = !is_transient_station_transport_error(e)
-    told[0] = station_mesh_refusal_json(e).is_some()
+    let rj = station_mesh_refusal_json(e)
+    told[0] = rj.is_some()
+    mesh_refusal[0] = rj
   })
   self.lock_station_ask_k(ws, id, "GET", "/lock?after=" + after.to_string(), Bytes::new(0), fn(said : StationSaid) -> Unit {
     heard(
@@ -445,10 +451,16 @@ fn ClientCore::lock_read_ask_k(
       Some(j) => j
       None => {
         match said {
-          StationSaid::Answered(409, raw) => if proto_str(raw, "error") == Some("left") || proto_str(raw, "code") == Some("lock_unconfirmed") || proto_str(raw, "code") == Some("lock_station") {
-            let _ = self.note_lock_station_refusal(ws, id, raw)
+          StationSaid::Answered(status, raw) => if status == 403 || status == 409 {
+            let code_opt = proto_str(raw, "code")
+            if proto_str(raw, "error") == Some("left") || code_opt == Some("lock_unconfirmed") || code_opt == Some("lock_other") || code_opt == Some("lock_station") || adopt_refusal_head(raw).is_some() {
+              let _ = self.note_lock_station_refusal(ws, id, raw)
+            }
           }
-          _ => ()
+          StationSaid::NoAnswer(_) => match mesh_refusal[0] {
+            Some(raw) => { let _ = self.note_lock_station_refusal(ws, id, raw) }
+            None => ()
+          }
         }
         if lock_said_transient(said) && !refused[0] {
           transient()
@@ -660,6 +672,49 @@ fn ClientCore::lock_read_ask_k(
           return
         }
         if !moves {
+          // (and, chains handed over by themselves, of an owner's chain: the logs it binds, which its plan reads as an
+          // ask comes and before its `moved`, `movedBySelf`; read whoever's turn it is yet, `lock.ts` `owns`)
+          let check_es = match entries {
+            Some(es) => es
+            None => was.entries
+          }
+          let owns = self.device_kind == "app" && self.pair_now_secs() >= HAND_OVER_FROM && check_es.length() > 0 && (match lock::fold(check_es, None, native_lock_crypto()) {
+            Ok(st) => match st.members.get(f.sub) { Some(m) => m.role == "owner"; None => false }
+            Err(_) => false
+          })
+          if owns && (serves.contains("heads") || serves.contains("bodies") || serves.contains("logs")) {
+            let g_own = match head {
+              Some(h) => h.genesis
+              None => ""
+            }
+            let uf = self.adopt_read_fence(ws, g_own)
+            if self.moved_read_stands(uf) {
+              self.moved_given_of_k(uf, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(gv : MovedGiven) -> Unit {
+                served(gv, None, false)
+              })
+              return
+            }
+            // (first read pinning this unmoved owner chain: read its bound logs once `lock_read_hold` pins `g_own`,
+            // keeping `complete: true` on the unmoved chain itself)
+            k(Some(LockServed::{
+              id: id,
+              head: named,
+              entries: shown,
+              parts: parts,
+              known: known,
+              bodies: [],
+              lacking: [],
+              logs: [],
+              reset: reset,
+              receipt_only: false,
+              read_no,
+              asked: moved_asked_none(),
+              given_later: Some(serves),
+              complete: true,
+              accepted: false,
+            }))
+            return
+          }
           served(nothing, None, false)
           return
         }
@@ -815,6 +870,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
           self.lock_reads_stood(ws, served)
         }
         self.own_lock_soon(ws)
+        self.moved_by_self_soon(ws)
       }
       k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })
     }, given_failed=given_failed[0])

@@ -222,7 +222,7 @@ fn ClientCore::pair_fail(self : ClientCore, y : PairTry, error : String) -> Unit
 
 /// Each workspace's member credential asked for, every PAIR_REDIAL_MS, PAIR_DIAL_TRIES times at most, until one
 /// workspace can be asked; one whose login was refused does not recover by asking again.
-fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHost, n : Int, sign_key : Option[String], carried_key : Option[String]) -> Unit {
+fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHost, n : Int, sign_key : Option[String], prep : PairPreparedLogs) -> Unit {
   if !self.pair_admission_current(y) || self.pair_redirect_outside(y) {
     return
   }
@@ -244,7 +244,7 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
     }
     if got.length() == 0 && failures.length() > 0 && !all_final && n + 1 < PAIR_DIAL_TRIES {
       let wait = PAIR_REDIAL_MS - (self.rt.now() - began).to_int()
-      self.pair_after(wait, "pair credential", fn() -> Unit { self.pair_credentials_k(y, host, n + 1, sign_key, carried_key) })
+      self.pair_after(wait, "pair credential", fn() -> Unit { self.pair_credentials_k(y, host, n + 1, sign_key, prep) })
       return
     }
     y.credential_errors.clear()
@@ -263,7 +263,7 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
       return
     }
     self.pair_changed()
-    self.pair_search(y, host, got, sign_key, carried_key)
+    self.pair_search(y, host, got, sign_key, prep)
   }
   for i in 0..<y.workspaces.length() {
     let ws = y.workspaces[i]
@@ -291,67 +291,15 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
   }
 }
 
-/// The hello a trusted device is sent (`buildPairHello`): every workspace's credential where it fits within
-/// PAIR_MAX_HELLO_BYTES, else those of the workspaces that device may approve in; None where even those do not fit.
-fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, got : Map[String, String], sign_key : Option[String], carried_key : Option[String], only : Option[String]) -> Option[base_codec::Json] {
-  if !self.pair_admission_matches(y) {
-    return None
-  }
-  match y.hello {
-    Some(checked) => return self.pair_checked_hello(y, checked, got, sign_key)
-    None => ()
-  }
-  let creds : Array[base_codec::Json] = []
-  let creds_wss : Array[String] = []
-  for i in 0..<y.workspaces.length() {
-    let ws = y.workspaces[i]
-    if !y.approvers.contains(ws) {
-      continue
-    }
-    let wanted = match only {
-      Some(id) => match y.approvers.get(ws) {
-        Some(ids) => ids.contains(id)
-        None => false
-      }
-      None => true
-    }
-    match got.get(ws) {
-      Some(c) => if wanted {
-        creds.push(base_codec::json_obj([("ws", base_codec::json_str(ws)), ("credential", base_codec::json_str(c))]))
-        creds_wss.push(ws)
-      }
-      None => ()
-    }
-  }
-  let build = if self.device_build.length() > 0 { self.device_build } else { "0.1.0" }
-  let hello = base_codec::json_obj([
-    ("t", base_codec::json_str("hello")),
-    ("v", base_codec::json_int(1)),
-    ("workspaces", base_codec::json_arr(creds)),
-    ("kind", base_codec::json_str(if self.device_kind == "app" { "app" } else { "web" })),
-    ("label", base_codec::json_str(self.lock_device_name())),
-    ("sign_key", match sign_key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
-    ("build", base_codec::json_str(build)),
-  ])
-  let log = self.pair_admission_log(y, creds_wss)
-  let personal = match carried_key {
-    Some(key) => Some(base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(y.sub)])), ("key", base_codec::json_str(key))]))
-    None => None
-  }
-  let hello = with_field(with_field(hello, "log", log), "personal", personal)
-  // (its box certificates, of the workspaces it says, so a vault is handed over as it is let in)
-  let hello = self.vault_hello_boxed(hello, y.boxed, fn(ws : String) -> Bool {
-    got.get(ws).is_some() && y.approvers.contains(ws) && (match only { Some(id) => match y.approvers.get(ws) { Some(ids) => ids.contains(id); None => false }; None => true })
-  })
-  if creds.length() > 0 && base_codec::json_stringify(hello).to_bytes().length() <= PAIR_MAX_HELLO_BYTES {
-    Some(hello)
-  } else {
-    None
-  }
+/// The hello a trusted device is sent (`buildPairHello` / `buildPairHelloForPeer`): every workspace's credential and
+/// every account's own log where all fit within PAIR_MAX_HELLO_BYTES, else scoped to the workspaces and accounts that
+/// device may approve in; None where even those do not fit.
+fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, parts : PairHelloParts, only : Option[String]) -> Option[base_codec::Json] {
+  self.pair_build_hello_for_try(y, parts, only)
 }
 
 /// The trusted devices sought (`refresh`): each named where a credential was had, dialled once per try (`asked`).
-fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got : Map[String, String], sign_key : Option[String], carried_key : Option[String]) -> Unit {
+fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got : Map[String, String], sign_key : Option[String], prep : PairPreparedLogs) -> Unit {
   if !self.pair_admission_current(y) || self.pair_redirect_outside(y) {
     return
   }
@@ -359,7 +307,15 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
   for i in 0..<ks.length() {
     y.credentialed.push(ks[i])
   }
-  y.hello_parts = Some(PairHelloParts::{ got, sign_key, carried_key })
+  let parts = PairHelloParts::{
+    got,
+    sign_key,
+    carried_subs: prep.carried_subs,
+    carried_key: prep.carried_key,
+    logs: prep.logs,
+    fallback_log: prep.fallback_log,
+  }
+  y.hello_parts = Some(parts)
   y.searching = true
   y.active = 1
   let refresh = fn() -> Unit {
@@ -368,7 +324,7 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
     }
     let _ = self.pair_sync_approvers(y)
     self.pair_changed()
-    let full = self.pair_hello_of(y, got, sign_key, carried_key, None)
+    let full = self.pair_hello_of(y, parts, None)
     for i in 0..<y.workspaces.length() {
       let ws = y.workspaces[i]
       if !y.credentialed.contains(ws) {
@@ -385,8 +341,8 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
         }
         y.asked.push(id)
         let hello = match full {
-          Some(h) => if self.pair_hello_live_eligible(y, id, h) { Some(h) } else { self.pair_hello_of(y, got, sign_key, carried_key, Some(id)) }
-          None => self.pair_hello_of(y, got, sign_key, carried_key, Some(id))
+          Some(h) => if self.pair_hello_live_eligible(y, id, h) { Some(h) } else { self.pair_hello_of(y, parts, Some(id)) }
+          None => self.pair_hello_of(y, parts, Some(id))
         }
         match hello {
           Some(h) => {

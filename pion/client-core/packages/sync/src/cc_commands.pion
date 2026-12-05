@@ -546,7 +546,7 @@ pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::
     rebound_admins: [],
     station_names: station_names,
     online_stations: online_stations,
-    pending: self.personal_pending_queue(if primary { self.lock_pending } else { views::LockPendingQueue::new() }, ws=Some(ws)),
+    pending: self.personal_pending_queue(self.lock_pending_queue_for_view(ws), ws=Some(if ws.length() > 0 { ws } else { self.workspace })),
   }
   self.project_lock_with_refusals(ws, effective, inp, corrupt)
 }

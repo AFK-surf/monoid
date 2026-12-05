@@ -238,6 +238,10 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
       }
       return
     }
+    let p_sh = self.lock_read_part(ws)
+    for i in 0..<entries.length() {
+      p_sh.shown.set(lock_entry_hash(entries[i], c), true)
+    }
     match self.apply_lock_chain_for_workspace(ws, entries, head.genesis, emit_rejected=false, cloud_only=true, from_station=false) {
       Ok(_) => {
         self.lock_read_part(ws).known = true
