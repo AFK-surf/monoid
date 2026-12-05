@@ -138,44 +138,6 @@ pub fn list_moved_from_stations(db : sql::Sql, stations : Array[String]) -> sql:
   }
 }
 
-/// Record that `(station, session)` moved to `to` inside an active `sql::Burst` transaction.
-pub fn put_moved_in_burst(
-  b : sql::Burst,
-  station : String,
-  session : String,
-  to : Option[MovedTo],
-) -> sql::SqlResult[Unit] {
-  let effective : Option[MovedTo] = match to {
-    Some(dest) => if dest.station == station { None } else { Some(dest) }
-    None => None
-  }
-  match effective {
-    None =>
-    match b.run(sql_moved_delete(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
-    Some(dest) => {
-      match b.run(sql_moved_put(), params=[
-        base_codec::json_str(station),
-        base_codec::json_str(session),
-        base_codec::json_str(dest.station),
-        opt_int_param(dest.thread),
-        opt_int_param(dest.there),
-        opt_int64_param(dest.at),
-        base_codec::json_int(if dest.came { 1 } else { 0 }),
-      ]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-      match b.run(sql_chat_drop_session(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-      }
-    }
-  }
-}
-
 /// Record that `(station, session)` moved to `to` (`None` or self-station means it returned).
 /// Drops any stale `chat` row on the origin `station` atomically so origin never holds duplicates.
 /// Returns `Ok(true)` if the `moved` record changed.
