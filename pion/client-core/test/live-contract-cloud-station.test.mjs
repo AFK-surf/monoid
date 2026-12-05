@@ -20,6 +20,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -266,6 +267,17 @@ class Loopback {
     this.idleWaiters = [];
     this.cloudDown = false;
     this.stationBuild = "0.1.9999";
+    this.stationChats = [{
+      id: "chat-1", session: "s-1", thread: 1, title: "", lastActiveAt: 1700000000000,
+      named: { thread: { title: "交付排期" }, firstText: null, channelName: null },
+      mineOf: [{ email: "lin@example.com" }],
+      said: { n: 12, other: 7, authorKind: "person", author: "lin@example.com" }, ws: null,
+      answeredBy: [{ seq: 4, answer: "Yes", by: { email: "lin@example.com" } }, { seq: 6, by: { email: "sam@example.com" } }],
+      last: { seq: 12, authorKind: "person", author: "local", quotedOnly: true, text: "> earlier" },
+      need: { seq: 3 },
+    }];
+    this.stationMarks = { reads: {}, pins: {}, kept: [], dismissed: [], hidden: [], muted: [], selves: [] };
+    this.chatResponses = new Map();
     this.sse = new Set();
     this.posted = [];
     this.sockets = new Set();
@@ -594,7 +606,19 @@ class Loopback {
       return;
     }
     if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
-    if (method === "GET" && p === "/chats") return this.#json(res, 200, { chats: [{ id: "chat-1", session: "s-1", thread: 1, title: "Contract chat", lastActiveAt: 1700000000000, unread: false, mine: true }] }, headers);
+    if (method === "GET" && p === "/chats") {
+      const kind = url.searchParams.get("shared") === "1" ? "shared"
+        : url.searchParams.get("marks") === "1" && url.searchParams.get("own") === "1" ? "marks" : null;
+      if (kind) {
+        const answer = () => new Promise((resolve) => {
+          res.once("finish", resolve);
+          this.#json(res, 200, kind === "shared" ? this.stationChats : this.stationMarks, headers);
+        });
+        if (this.chatResponses.has(kind)) this.chatResponses.set(kind, answer);
+        else answer();
+        return;
+      }
+    }
     if (method === "GET" && p === "/lock") return this.#json(res, 200, { serves: ["told"], head: null, entries: [] }, headers);
     if (method === "POST" && p === "/threads/1/messages") {
       let body;
@@ -833,14 +857,14 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     assert.equal(connect.ok?.connecting, true, JSON.stringify(connect));
     // its stream, then what a stream opening reads: the chats and the lock (`GET /lock?after=`)
     await station.heard((e) => e.method === "GET" && e.path === "/events");
-    await station.heard((e) => e.method === "GET" && e.path === "/chats");
+    await station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1");
     const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
     assert.equal(lock.url.searchParams.get("after"), "-1");
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
     await core.waitFor(
-      (m) => m.id === 10 && m.value !== undefined && (m.value.days ?? []).some((d) => (d.items?.length ?? 0) > 0),
+      (m) => m.id === 10 && m.value !== undefined && (m.value.days ?? []).some((d) => d.items?.some((item) => item.title === "交付排期")),
       "the station's chats held",
     );
     const sent = await core.call(2, "chat.send", { station: STATION_ID, session: "s-1", text: "contract hello" });
@@ -861,6 +885,118 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+function readAccountDb(dir, read) {
+  const file = fs.readdirSync(dir, { recursive: true }).find((name) => path.basename(name) === "account-u-live.db");
+  assert.ok(file, "the signed-in account's SQLite database");
+  const db = new DatabaseSync(path.join(dir, file), { readOnly: true });
+  try { return read(db); } finally { db.close(); }
+}
+
+for (const scenario of ["shared", "marks", "stream", "retell"]) {
+  const testName = scenario === "stream" ? "shared SSE rewords an already saved chat as the language changes"
+    : scenario === "retell" ? "a held marks reply cannot overwrite a newer hidden event"
+    : `first connection projects shared chats and viewer marks with ${scenario} first`;
+  test(`live contract: ${testName}`, { timeout: 60_000 }, async (t) => {
+    const station = await new Loopback().listen();
+    station.cloudDown = true;
+    station.chatResponses.set("shared", null);
+    station.chatResponses.set("marks", null);
+    station.stationChats.push({
+      id: "chat-hidden", session: "s-hidden", thread: 2, title: "", lastActiveAt: 1700000000010,
+      named: { thread: { surface: "ember" }, firstText: null, channelName: null },
+      mineOf: [],
+      said: { n: 12, authorKind: "agent", author: "s-hidden" },
+    });
+    station.stationMarks = {
+      reads: { 1: 10, 2: 4 }, pins: { "chat-1": 1700000000420 }, hidden: scenario === "retell" ? [] : [2], muted: [1], kept: [1], dismissed: ["1:3"], selves: [],
+    };
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-shared-"));
+    signedIn(dataDir, station);
+    const core = new Core(dataDir, station.origin);
+    const state = { step: scenario };
+    const first = scenario === "shared" || scenario === "retell" ? "shared" : "marks";
+    onAbort(t, core, station, state);
+    const row = (db, id) => db.prepare("SELECT json, title, pinned_at, hidden, unread FROM chat WHERE id = ? AND archived = 0").get(id);
+    const release = (kind) => {
+      const respond = station.chatResponses.get(kind);
+      assert.equal(typeof respond, "function");
+      station.chatResponses.delete(kind);
+      return respond();
+    };
+    try {
+      await core.waitFor((m) => m.id === 0 && m.auth);
+      await core.call(9, "client.device", { app: "desktop", build: BUILD, locale: "zh" });
+      assert.equal((await core.call(1, "station.connect", { station: STATION_ID })).ok?.connecting, true);
+      await Promise.all([
+        station.heard((e) => e.method === "GET" && e.url?.search === "?shared=1"),
+        station.heard((e) => e.method === "GET" && e.url?.search === "?marks=1&own=1"),
+      ]);
+      core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
+      await core.waitFor((m) => m.id === 10 && m.value, "empty sidebar subscription");
+      await release(first);
+      if (scenario === "retell") {
+        // The legacy row passes through while the shared list waits. Its frame acknowledges both ordered SSE events.
+        station.pushSse("hidden", { thread: 2, hidden: true }, "abc.1");
+        station.pushSse("chat-shared", { id: "legacy", session: "legacy", thread: 3, title: "Marks event received", lastActiveAt: 1700000000011 }, "abc.2");
+        await core.waitFor((m) => m.id === 10 && m.value?.days?.some((day) => day.items.some((item) => item.title === "Marks event received")), "SSE processed while marks reply is held");
+      }
+      await release(first === "shared" ? "marks" : "shared");
+      const listHas = (m, id, title) => m.id === id && m.value?.days?.some((d) => d.daysAgo === -1 && d.items?.some((r) => r.title === title));
+      core.send({ id: 11, subscribe: { topic: "chats", scope: "" } });
+      const list = await core.waitFor((m) => listHas(m, 11, "交付排期"), "pinned shared title in sidebar");
+      const shown = list.value.days.flatMap((day) => day.items).find((r) => r.title === "交付排期");
+      assert.equal(shown.unread, false, "viewer wrote message 12 after read 10, preceding other message was 7");
+      for (const frame of core.messages.filter((m) => m.id === 10)) {
+        assert.ok(!JSON.stringify(frame).includes("s-hidden"), "the hidden chat never appears in the ordinary list");
+      }
+      assert.equal(station.seen.filter((e) => e.url?.search === "?shared=1").length, 1);
+
+      const named = scenario === "stream" ? { thread: { title: "新的排期" } } : station.stationChats[0].named;
+      if (scenario === "stream") {
+        station.pushSse("chat-shared", { ...station.stationChats[0], ws: WS, named }, "abc.1");
+        await core.waitFor((m) => listHas(m, 11, named.thread.title), "updated shared title");
+        const language = await core.call(14, "prefs.set", { language: "en" });
+        assert.ok(!language.error, JSON.stringify(language));
+      }
+      await core.stop();
+      readAccountDb(dataDir, (db) => {
+        const saved = row(db, "chat-1");
+        assert.equal(saved.title, named.thread.title);
+        assert.equal(saved.unread, 0);
+        assert.equal(saved.pinned_at, 1700000000420);
+        const projected = JSON.parse(saved.json);
+        assert.equal(projected.title, named.thread.title);
+        assert.equal(projected.mine, true);
+        assert.equal(projected.pinned, 1700000000420);
+        assert.equal(projected.muted, true);
+        assert.equal(projected.archiveReminderDismissed, true);
+        assert.equal(projected.need.dismissed, true);
+        assert.deepEqual(projected.answered, [{ seq: 4, answer: "Yes" }]);
+        for (const field of ["mineOf", "said", "answeredBy", "ws", "named", "digest"]) assert.ok(!(field in projected), field);
+        assert.ok(!("quotedOnly" in projected.last));
+        assert.match(projected.last.text, scenario === "stream" ? /quot/i : /引用/);
+        assert.match(projected.last.authorName, scenario === "stream" ? /admin/i : /管理员/);
+        const hidden = row(db, "chat-hidden");
+        assert.equal(hidden.hidden, 1);
+        assert.equal(JSON.parse(hidden.json).hidden, true);
+        assert.equal(db.prepare("SELECT v FROM shared_mark WHERE kind = 'hidden' AND k = '2'").get()?.v, "1");
+        assert.equal(hidden.unread, 1);
+        assert.equal(hidden.title, scenario === "stream" ? "New chat" : "新对话");
+        const sidecar = db.prepare("SELECT digest, named, quoted_only, local_admin FROM shared_sidecar WHERE id = 'chat-1'").get();
+        assert.ok(sidecar.digest);
+        assert.deepEqual(JSON.parse(sidecar.named), named);
+        assert.equal(sidecar.quoted_only, 1);
+        assert.equal(sidecar.local_admin, 1);
+      });
+    } finally {
+      state.ended = true;
+      await core.stop();
+      await station.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("live contract: a station under OLDEST_STATION is refused as too old (426 station_too_old)", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();

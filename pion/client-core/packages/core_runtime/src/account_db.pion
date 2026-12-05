@@ -545,13 +545,6 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     }
     _ => ()
   }
-  match store::get_device_prefs(new_db) {
-    sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
-      Some(base_codec::Json::Str(s)) => { sess.core.lang = i18n::normalize_lang(s) }
-      _ => ()
-    }
-    _ => ()
-  }
   clear_runtime_ephemeral_caches(sess)
   match sess.core.switch_account_db(
     new_db,
@@ -567,6 +560,13 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     Ok(_) => ()
   }
   sess.db = new_db
+  match store::get_device_prefs(new_db) {
+    sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
+      Some(base_codec::Json::Str(s)) => { sess.core.set_row_language(i18n::normalize_lang(s)) }
+      _ => ()
+    }
+    _ => ()
+  }
   // (mounted: the staging's hold let go, the pool keeping it as the account's; the `:memory:` one before it closed)
   pool_unstage(sess, sub, st.gen)
   sess.pool.drop_mem()

@@ -134,8 +134,12 @@ fn ClientCore::chat_reads_now(self : ClientCore, ident : String, pairs : Array[(
 
 /// `#heardElsewhere`: whether an agent was ever in a Slack, Feishu, Comma or group thread (the connect that started
 /// it, or one of its session's threads, not still.fail's own).
-pub fn ClientCore::heard_elsewhere(self : ClientCore, st : String, key : String) -> Bool {
-  let detail = store::session_detail(self.db, st, key)
+fn ClientCore::heard_elsewhere(
+  self : ClientCore,
+  st : String,
+  key : String,
+  detail : Option[base_codec::Json],
+) -> Bool {
   let session = match detail {
     Some(d) =>
     match base_codec::json_get(d, "session") {
@@ -306,10 +310,11 @@ pub fn ClientCore::sent_elsewhere_of(
     let session = present::hw_at(a, "session")
     let key = match present::hw_str(session, "key") { Some(k) => k; None => continue }
     all.push((st, key))
-    if store::session_detail(self.db, st, key).is_none() && self.transcripts.detail_refused.get(st + "\n" + key).is_none() {
+    let detail = store::session_detail(self.db, st, key)
+    if detail.is_none() && self.transcripts.detail_refused.get(st + "\n" + key).is_none() {
       self.session_detail_read(st, key)
     }
-    if own.is_some() && !self.heard_elsewhere(st, key) {
+    if own.is_some() && !self.heard_elsewhere(st, key, detail) {
       continue
     }
     if !reads.contains((st, key)) {
@@ -320,7 +325,7 @@ pub fn ClientCore::sent_elsewhere_of(
       Some(p) => present::cj_with(session, "participants", p)
       None => session
     }
-    let threads = match store::session_detail(self.db, st, key) {
+    let threads = match detail {
       Some(d) => present::hw_arr(d, "threads")
       None => []
     }

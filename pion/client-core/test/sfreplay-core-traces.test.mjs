@@ -348,7 +348,7 @@ test("Gate #1 Trace 1: agent-reply.trace full-pipeline 0-diff replay in Pion cor
   const replyMsg = traceChatFinal.messages[3]; // seq 4
 
   const mock = await startMockStation((req, res, body) => {
-    if (req.method === "GET" && req.url === "/chats") {
+    if (req.method === "GET" && req.url === "/chats?shared=1") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -432,6 +432,8 @@ test("Gate #1 Trace 1: agent-reply.trace full-pipeline 0-diff replay in Pion cor
         pionChats = collectionsTs.applyKeyed(structuredClone(pionChats), msg.delta);
       }
     }
+    core.send({ id: 14, subscribe: { topic: "chat", station: "st-local", thread: 1 } });
+    let plainChat = (await core.waitFor((m) => m.id === 14 && m.value !== undefined, "plain chat initial value")).value;
     const afterInitIdx = core.messages.length;
 
     // Replay the exact `chat.send` from `agent-reply.trace`
@@ -454,8 +456,17 @@ test("Gate #1 Trace 1: agent-reply.trace full-pipeline 0-diff replay in Pion cor
       "chat keyed delta seq 4",
     );
 
-    // Apply all keyed deltas received on sub 11 (`chat`) after init and re-subscribe fresh to verify exact state
+    await core.waitFor(
+      (m) => m.id === 14 && Array.isArray(m.delta) && JSON.stringify(m.delta).includes('"seq":4'),
+      "plain chat delta seq 4",
+    );
+
+    // Apply the live updates and compare each subscription with a fresh value.
     for (const msg of core.messages.slice(afterInitIdx)) {
+      if (msg.id === 14) {
+        if (msg.value !== undefined) plainChat = msg.value;
+        else if (msg.delta) plainChat = collectionsTs.applyKeyed(structuredClone(plainChat), msg.delta);
+      }
       if (msg.id === 11 && msg.delta) {
         pionChat = collectionsTs.applyKeyed(structuredClone(pionChat), msg.delta);
       }
@@ -473,6 +484,7 @@ test("Gate #1 Trace 1: agent-reply.trace full-pipeline 0-diff replay in Pion cor
       projectKeyChatSnapshot(traceChatFinal),
       "agent-reply.trace: Pion core_runtime chat snapshot must have 0 diffs vs trace baseline",
     );
+    assert.deepEqual(plainChat, chatFresh.value, "plain deltas reconstruct the fresh chat");
     assert.equal(pionChat.messages.length, traceChatFinal.messages.length, "keyed delta chat message count matches");
     assert.equal(pionChat.messages[3].text, replyMsg.text, "keyed delta delivered exact agent reply text");
 
@@ -503,7 +515,7 @@ test("Gate #1 Trace 2: answer-option.trace interactive card + decision.answer 0-
 
   let capturedAnswerPost = null;
   const mock = await startMockStation((req, res, body) => {
-    if (req.method === "GET" && req.url === "/chats") {
+    if (req.method === "GET" && req.url === "/chats?shared=1") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -651,7 +663,7 @@ test("Gate #1 Trace 3: draft-restart.trace SQLite draft persistence across resta
 
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-trace-draft-restart-"));
   const mock = await startMockStation((req, res) => {
-    if (req.method === "GET" && req.url === "/chats") {
+    if (req.method === "GET" && req.url === "/chats?shared=1") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({

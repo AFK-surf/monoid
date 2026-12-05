@@ -716,7 +716,7 @@ test "auth_cap 6: multi-workspace attached station binds to its own workspace fo
   let bump_ws_b_on_call = [false]
   let tr_b = StationTransport::{
     request_k: fn(method_s : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      if method_s == "GET" && path == "/chats" {
+      if method_s == "GET" && path == "/chats?shared=1" {
         b_calls[0] = b_calls[0] + 1
         if bump_ws_a_on_call[0] {
           bump_ws_a_on_call[0] = false
@@ -936,7 +936,7 @@ test "auth_cap 8: SyncScheduler pending_refresh converges across 4+ consecutive 
   let tracker_holder : Array[Option[AuthGenTracker]] = [None]
   let tr_conv = StationTransport::{
     request_k: fn(method_s : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      if method_s == "GET" && path == "/chats" {
+      if method_s == "GET" && path == "/chats?shared=1" {
         snap_calls[0] = snap_calls[0] + 1
         if snap_calls[0] <= 4 {
           match tracker_holder[0] {
@@ -1011,7 +1011,7 @@ test "auth_cap 8: SyncScheduler pending_refresh converges across 4+ consecutive 
   let sync_holder : Array[Option[SyncScheduler]] = [Some(core.sync)]
   let tr_ep = StationTransport::{
     request_k: fn(method_s : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      if method_s == "GET" && path == "/chats" {
+      if method_s == "GET" && path == "/chats?shared=1" {
         ep_calls[0] = ep_calls[0] + 1
         let _ = core.auth.bump_workspace("ws-sched")
         if ep_calls[0] == 2 {
@@ -1387,7 +1387,7 @@ test "auth_cap 11: transient SQLite lock read error never caches empty slot or o
   let tr_q = StationTransport::{
     request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       req_paths.push(path)
-      if path == "/chats" {
+      if path == "/chats?shared=1" {
         blocker_done.wait_k(rk)
       } else {
         rk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"chats\":[]}".to_bytes() }))
@@ -1420,7 +1420,7 @@ test "auth_cap 11: transient SQLite lock read error never caches empty slot or o
   let _ = blocker_done.succeed(HttpReply::{ status: 200, headers: [], body: "{\"chats\":[]}".to_bytes() })
   let _ = rt.run_ready()
   auth_cap_must(queued_aborted[0], "queued task aborted with transport_epoch_changed on dequeue after bump_epoch")
-  auth_cap_must(req_paths.length() == 1 && req_paths[0] == "/chats", "aborted queued task NEVER issued HTTP request for /threads/55/entries")
+  auth_cap_must(req_paths.length() == 1 && req_paths[0] == "/chats?shared=1", "aborted queued task NEVER issued HTTP request for /threads/55/entries")
 }
 
 test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & SQLite persist failure with backoff, and halts on transport swap" {

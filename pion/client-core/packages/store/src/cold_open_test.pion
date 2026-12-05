@@ -415,6 +415,11 @@ test "open_account_db migrates v0 -> v1 and protects future schema versions as r
   cold_open_must(!h.read_only && h.found_version == 0, "migrated from v0")
   cold_open_must(db.user_version == schema_version(), "user_version bumped to 1")
   cold_open_must(db.has_said, "said table ensured")
+  cold_open_must(db.pending_station_index, "pending station index installed")
+  let from_reopen = db.ran.length()
+  let _ = unwrap_s(migrate(h.db))
+  let (_, reopen_writes, _, _, _) = db.since(from_reopen)
+  cold_open_must(reopen_writes == 0, "migrating the same schema again writes nothing")
 
   // Future schema version (> VERSION): opens read-only with 0 writes
   let future_db = FakeDb::new()

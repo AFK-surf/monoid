@@ -28,8 +28,8 @@ pub fn sql_moved_by_thread() -> String {
   "SELECT session FROM moved WHERE station = ? AND thread = ? LIMIT 1"
 }
 
-pub fn sql_moved_from() -> String {
-  "SELECT session FROM moved WHERE station = ? ORDER BY session"
+pub fn sql_moved_from_stations() -> String {
+  "SELECT station, session FROM moved WHERE station IN (SELECT value FROM json_each(?)) ORDER BY station, session"
 }
 
 pub fn sql_moved_put() -> String {
@@ -124,14 +124,14 @@ pub fn get_moved_session_by_thread(db : sql::Sql, station : String, thread : Int
   }
 }
 
-/// List all session keys recorded as moved away from `station`.
-pub fn list_moved_from(db : sql::Sql, station : String) -> sql::SqlResult[Array[String]] {
-  match db.all(sql_moved_from(), params=[base_codec::json_str(station)]) {
+/// The origin station and session of each moved chat in the list.
+pub fn list_moved_from_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[(String, String)]] {
+  match db.all(sql_moved_from_stations(), params=[json_array_param(stations)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
-      let out : Array[String] = []
-      for i in 0..<rows.length() {
-        out.push(sql::col_text(rows[i], 0))
+      let out : Array[(String, String)] = []
+      for r in rows {
+        out.push((sql::col_text(r, 0), sql::col_text(r, 1)))
       }
       sql::SqlResult::Ok(out)
     }

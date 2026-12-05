@@ -821,6 +821,17 @@ pub struct StationEvents {
   mut last_stream_resumed : Bool
   pub mut viewer_email : String
   pub mut viewer_selves : Array[String]
+  mut shared_lang : String
+  mut shared_viewer : Option[SharedViewer]
+  mut marks_pending : Bool
+  mut marks_retry : Option[effect::Fiber[Unit]]
+  mut shared_list_read : Bool
+  mut shared_refetch : Bool
+  mut shared_epoch : Int64
+  mut next_marks_read : Int64
+  marks_reads : Map[Int64, Map[String, SharedMarkChange]]
+  mut staged_shared : Option[StagedShared]
+  shared_events : Map[String, Option[base_codec::Json]]
   mut last_event_id : Option[String]
   mut state : ConnectionState
   mut attempts : Int
@@ -928,6 +939,17 @@ pub fn StationEvents::new(
     last_stream_resumed: false,
     viewer_email: "",
     viewer_selves: [],
+    shared_lang: "zh",
+    shared_viewer: None,
+    marks_pending: false,
+    marks_retry: None,
+    shared_list_read: false,
+    shared_refetch: false,
+    shared_epoch: 0L,
+    next_marks_read: 0L,
+    marks_reads: Map::new(),
+    staged_shared: None,
+    shared_events: Map::new(),
     last_event_id: None,
     state: ConnectionState::Disconnected("initial"),
     attempts: 0,
@@ -1194,6 +1216,7 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 
 /// Pause the SSE stream while awaiting post-downgrade station admission (zero reconnect timers).
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
+  self.cancel_marks_retry()
   self.paused_for_admission = true
   self.clear_handover()
   self.drop_wait()
@@ -1216,39 +1239,6 @@ pub fn StationEvents::resume_after_admission(self : StationEvents, rt : effect::
   if !self.is_running() {
     self.start(rt)
   }
-}
-
-/// Reset all in-memory stream state (`sessions`, `jobs`, `dirty_threads`, `last_event_id`)
-/// and bump `stream_epoch` so late callbacks from prior streams are discarded.
-pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
-  self.stream_epoch += 1L
-  self.overview_refused = None
-  self.clear_handover()
-  self.heard_at = -1L
-  self.heard_wall_at = -1L
-  self.drop_wait()
-  self.last_event_id = None
-  self.cursor = store::EventCursor::new(None)
-  self.heard_readings.clear()
-  self.last_stream_resumed = false
-  self.attempts = 0
-  self.link.forget()
-  self.paused_for_admission = false
-  self.sessions.clear()
-  self.session_order.clear()
-  self.jobs.clear()
-  self.job_order.clear()
-  self.authoritative_jobs_loaded = false
-  self.authoritative_jobs_by_id.clear()
-  self.authoritative_jobs_order.clear()
-  self.jobs_sse_seq = 0L
-  self.jobs_reset_gen += 1L
-  self.jobs_snapshot_inflight = 0
-  self.jobs_sse_journal_overflow = false
-  self.jobs_sse_journal.clear()
-  self.dirty_threads.clear()
-  self.resync_needed = 0
-  self.marks_dirty_count = 0
 }
 
 /// Let go of for good (removed, or another in its place; never a `stop` that a `start` may follow): stopped where it was

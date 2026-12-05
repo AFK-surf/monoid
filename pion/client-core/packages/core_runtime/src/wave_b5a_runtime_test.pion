@@ -90,10 +90,11 @@ test "wave_b5a_runtime: connected chat reports link state online on wire" {
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":71,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
   let _ = drain_and_emit(sess)
+  let initial = emitted_view(71L)
   pion_rt_test_emitted_clear()
   sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(station, sync::ConnectionState::Connected))
   let _ = drain_and_emit(sess)
-  dc_must(emitted("\"id\":71") > 0 && emitted("\"state\":\"online\"") > 0, "connected chat reports state=online: " + emitted_text())
+  dc_must(emitted("\"id\":71") > 0 && base_codec::json_stringify(emitted_view(71L, previous=initial)).contains("\"state\":\"online\""), "connected chat reports state=online: " + emitted_text())
 }
 
 test "wave_b5a_runtime: cache.clear cancels queued MdAhead for forgotten chat" {

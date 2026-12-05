@@ -74,14 +74,6 @@ fn agents_has_running(payload : base_codec::Json) -> Bool {
   }
 }
 
-fn opt_json_str_col(payload : base_codec::Json, key : String) -> base_codec::Json {
-  match base_codec::json_get(payload, key) {
-    None | Some(base_codec::Json::Null) => base_codec::json_null()
-    Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
-    Some(v) => base_codec::json_str(base_codec::json_stringify(v))
-  }
-}
-
 fn se_ascii_lower(s : String) -> String {
   let bs = s.to_bytes()
   let sb = StringBuilder::new()
@@ -94,22 +86,6 @@ fn se_ascii_lower(s : String) -> String {
     }
   }
   sb.to_string()
-}
-
-fn viewer_matches_str(viewer_email : String, viewer_selves : Array[String], cand : String) -> Bool {
-  if cand.length() == 0 {
-    return false
-  }
-  let lc = se_ascii_lower(cand)
-  if viewer_email.length() > 0 && se_ascii_lower(viewer_email) == lc {
-    return true
-  }
-  for i in 0..<viewer_selves.length() {
-    if viewer_selves[i].length() > 0 && se_ascii_lower(viewer_selves[i]) == lc {
-      return true
-    }
-  }
-  false
 }
 
 fn se_slack_tail(pid : String) -> String {
@@ -126,221 +102,17 @@ fn se_slack_tail(pid : String) -> String {
   }
 }
 
-/// 1:1 parity with `client/core-ts/src/station/rows-made.ts mineFor(me, selves)` & `chat-row.ts`:
-/// matches `id === me`, case-insensitive `email === me`, `via === "slack"` with `id` tail in `selves`,
-/// and direct `id`/`email` membership in `selves`.
+/// The account's email or one of the station's Slack identities (`rows-made.ts` `mineFor`).
 pub fn viewer_matches_person(viewer_email : String, viewer_selves : Array[String], p : base_codec::Json) -> Bool {
-  if viewer_email.length() == 0 && viewer_selves.length() == 0 {
-    return false
-  }
   match p {
-    base_codec::Json::Str(s) => viewer_matches_str(viewer_email, viewer_selves, s)
     base_codec::Json::Obj(_) => {
-      let pid = j_str(p, "id")
-      let pe = j_str(p, "email")
-      let via = j_str(p, "via")
-      if viewer_email.length() > 0 {
-        if pid == viewer_email {
-          return true
-        }
-        if pe.length() > 0 && se_ascii_lower(pe) == se_ascii_lower(viewer_email) {
-          return true
-        }
-      }
-      if via == "slack" && pid.length() > 0 {
-        let tail = se_slack_tail(pid)
-        for i in 0..<viewer_selves.length() {
-          if viewer_selves[i].length() > 0 && viewer_selves[i] == tail {
-            return true
-          }
-        }
-      }
-      for i in 0..<viewer_selves.length() {
-        let sv = viewer_selves[i]
-        if sv.length() > 0 && (pid == sv || (pe.length() > 0 && se_ascii_lower(pe) == se_ascii_lower(sv))) {
-          return true
-        }
-      }
-      false
+      let id = j_str(p, "id")
+      let email = j_str(p, "email")
+      (viewer_email.length() > 0 && (id == viewer_email || se_ascii_lower(email) == se_ascii_lower(viewer_email))) ||
+      (j_str(p, "via") == "slack" && viewer_selves.contains(se_slack_tail(id)))
     }
     _ => false
   }
-}
-
-/// Read local read cursor for `(station, thread)` from `thread.read` and `shared_mark('read', thread)`.
-fn read_cursor_in_burst(b : sql::Burst, station : String, thread : Int) -> Int64 {
-  let mut best = 0.to_int64()
-  match b.all(
-    "SELECT read FROM thread WHERE station = ? AND id = ?",
-    params=[base_codec::json_str(station), base_codec::json_int(thread)],
-  ) {
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match sql::col_opt_int64(rows[0], 0) {
-        Some(v) => if v > best { best = v }
-        None => ()
-      }
-    }
-    sql::SqlResult::Err(_) => ()
-  }
-  match read_shared_mark_in_burst(b, station, "read", thread.to_string()) {
-    Some(s) =>
-    match base_codec::parse_int64_str(s) {
-      Some(v) => if v > best { best = v }
-      None => ()
-    }
-    None => ()
-  }
-  best
-}
-
-/// Upsert a `chat-shared` row 1:1 with `client/core-ts/src/chat-row.ts` (`rowFor`):
-/// - Projects viewer-specific `mine` (from `mineOf`), `unread` (from `said` vs local read cursor),
-///   `dismissed` on `card`/`need`/`decision` (from `shared_mark('dismissed', '<th:seq>')`),
-///   and `pin`/`hidden`/`muted`/`kept` from `shared_mark`;
-/// - Writes `shared_sidecar` strictly with `schema.ts:570-578` columns ONLY when `digest` is provided;
-/// - Never swallows any SQL error.
-fn upsert_chat_shared_in_burst(
-  b : sql::Burst,
-  station : String,
-  viewer_email : String,
-  viewer_selves : Array[String],
-  payload : base_codec::Json,
-) -> sql::SqlResult[ChatPut] {
-  let cid = j_str(payload, "id")
-  match j_opt_str(payload, "digest") {
-    Some(digest) => {
-      if digest.length() > 0 {
-        let quoted_only = if j_bool(payload, "quotedOnly") { 1 } else { j_int(payload, "quoted_only") }
-        let local_admin = if j_bool(payload, "localAdmin") { 1 } else { j_int(payload, "local_admin") }
-        let said_col = opt_json_str_col(payload, "said")
-        let named_col = opt_json_str_col(payload, "named")
-        let mut sidecar_same = false
-        match b.all(
-          "SELECT digest, said, named, quoted_only, local_admin FROM shared_sidecar WHERE station = ? AND id = ?",
-          params=[base_codec::json_str(station), base_codec::json_str(cid)],
-        ) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(srows) => {
-            if srows.length() > 0 {
-              let sr = srows[0]
-              let prev_said = match sql::col_opt_text(sr, 1) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-              let prev_named = match sql::col_opt_text(sr, 2) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-              if sql::col_text(sr, 0) == digest &&
-              base_codec::json_stringify(prev_said) == base_codec::json_stringify(said_col) &&
-              base_codec::json_stringify(prev_named) == base_codec::json_stringify(named_col) &&
-              sql::col_int(sr, 3) == quoted_only &&
-              sql::col_int(sr, 4) == local_admin {
-                sidecar_same = true
-              }
-            }
-          }
-        }
-        if !sidecar_same {
-          match b.run(
-            "INSERT OR REPLACE INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            params=[
-              base_codec::json_str(station),
-              base_codec::json_str(cid),
-              base_codec::json_str(digest),
-              said_col,
-              named_col,
-              base_codec::json_int(quoted_only),
-              base_codec::json_int(local_admin),
-            ],
-          ) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => ()
-          }
-        }
-      }
-    }
-    None => ()
-  }
-  let mut merged = payload
-  // 1:1 `chat-row.ts:133`: project `mine` from `mineOf` array when present (never blindly trust shared `"mine": false`).
-  match base_codec::json_get(payload, "mineOf") {
-    Some(base_codec::Json::Arr(xs)) => {
-      let mut is_mine = false
-      for i in 0..<xs.length() {
-        if viewer_matches_person(viewer_email, viewer_selves, xs[i]) {
-          is_mine = true
-          break
-        }
-      }
-      merged = j_set_field(merged, "mine", base_codec::json_bool(is_mine))
-    }
-    _ => ()
-  }
-  // 1:1 `chat-row.ts:32-37, 132`: project `unread` from `said` vs local read cursor when present.
-  let thread_opt = j_opt_int64(merged, "thread")
-  match (base_codec::json_get(payload, "said"), thread_opt) {
-    (Some(base_codec::Json::Obj(said_fields)), Some(th)) => {
-      let said_obj = base_codec::json_obj(said_fields)
-      let read_pos = read_cursor_in_burst(b, station, th.to_int())
-      let by_viewer = j_str(said_obj, "authorKind") == "person" &&
-      viewer_matches_str(viewer_email, viewer_selves, j_str(said_obj, "author"))
-      let n_opt = if by_viewer { j_opt_int64(said_obj, "other") } else { j_opt_int64(said_obj, "n") }
-      let is_unread = match n_opt {
-        Some(n) => n > read_pos
-        None => false
-      }
-      merged = j_set_field(merged, "unread", base_codec::json_bool(is_unread))
-    }
-    _ => ()
-  }
-  // Overlay persisted viewer `shared_mark` values (`pin`, `hidden`, `muted`, `kept`, `dismissed`).
-  let pin_key = match j_opt_str(merged, "session") { Some(s) => s; None => cid }
-  match read_shared_mark_in_burst(b, station, "pin", pin_key) {
-    Some(ps) =>
-    match base_codec::parse_int64_str(ps) {
-      Some(pv) => { merged = j_set_field(merged, "pinned", base_codec::json_int64(pv)) }
-      None => ()
-    }
-    None => ()
-  }
-  match thread_opt {
-    Some(th) => {
-      let th_k = th.to_string()
-      match read_shared_mark_in_burst(b, station, "hidden", th_k) {
-        Some(v) => if v == "1" { merged = j_set_field(merged, "hidden", base_codec::json_bool(true)) }
-        None => ()
-      }
-      match read_shared_mark_in_burst(b, station, "muted", th_k) {
-        Some(v) => if v == "1" { merged = j_set_field(merged, "muted", base_codec::json_bool(true)) }
-        None => ()
-      }
-      match read_shared_mark_in_burst(b, station, "kept", th_k) {
-        Some(v) => if v == "1" { merged = j_set_field(merged, "kept", base_codec::json_bool(true)) }
-        None => ()
-      }
-      // 1:1 `chat-row.ts:138-142`: overlay `dismissed: true` on `card`, `need`, `decision`.
-      let ask_keys = ["card", "need", "decision"]
-      for ki in 0..<ask_keys.length() {
-        let ak = ask_keys[ki]
-        match base_codec::json_get(merged, ak) {
-          Some(base_codec::Json::Obj(sub_fs)) => {
-            let sub = base_codec::json_obj(sub_fs)
-            match j_opt_u64(sub, "seq") {
-              Some(seq_v) => {
-                let dk = th_k + ":" + seq_v.to_string()
-                match read_shared_mark_in_burst(b, station, "dismissed", dk) {
-                  Some("1") => {
-                    merged = j_set_field(merged, ak, j_set_field(sub, "dismissed", base_codec::json_bool(true)))
-                  }
-                  _ => ()
-                }
-              }
-              None => ()
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    None => ()
-  }
-  upsert_chat_change_in_burst(b, station, merged)
 }
 
 /// Upsert a `chat` row aligned 1:1 with `client/core-ts/src/db/chats.ts:125-149`:
@@ -488,6 +260,7 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
   }
   let pinned_at = match j_opt_int64(merged, "pinned") {
     Some(v) => Some(v)
+    None if j_has(merged, "pinned") => None
     None =>
     match j_opt_int64(merged, "pinnedAt") {
       Some(v) => Some(v)

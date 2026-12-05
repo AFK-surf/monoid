@@ -409,7 +409,7 @@ fn ClientCore::lock_read_ask_k(
   // (a refusal its link said as this request went is that station's answer too, `answersOf`'s `answered`)
   let told = [false]
   let failed = Some(fn(e : effect::EffectError) -> Unit {
-    refused[0] = !is_transient_lock_transport_error(e)
+    refused[0] = !is_transient_station_transport_error(e)
     told[0] = station_mesh_refusal_json(e).is_some()
   })
   self.lock_station_ask_k(ws, id, "GET", "/lock?after=" + after.to_string(), Bytes::new(0), fn(said : StationSaid) -> Unit {
