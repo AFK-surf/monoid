@@ -501,8 +501,8 @@ fn persist_group_outbound_in_tx(
     Some(ets) if ets != "" => append_group_edit_in_tx(t, tid, ets, "agent", session, text, now)
     _ => {
       if posted_ts != "" {
-        match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(posted_ts)])? {
-          Some(r) => return row_id(r, "n")
+        match station_store::message_number_at(t, tid, posted_ts)? {
+          Some(n) => return Ok(n)
           None => ()
         }
       }

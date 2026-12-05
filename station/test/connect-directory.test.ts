@@ -14,7 +14,8 @@ import { connectEdits } from "../src/api/routes/connects.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import type { ChatSurface } from "../src/sessions/chat.ts";
-import { Rig, message } from "./hub-fakes.ts";
+import { Rig, message, testClock } from "./hub-fakes.ts";
+import type { Clock } from "effect";
 
 type Json = any;
 
@@ -41,20 +42,26 @@ type Station = {
   id: string; rig: Rig; bus: PeerBus; connects: WorkspaceConnects; up: boolean; restart(): void;
   /// What the station hears from the others, asked of it: whether it answers (`up`), and stations it cannot reach.
   cut: Set<string>; asked: string[];
+  /// Every ask it made (`<to> <method>`), reached or not.
+  sent: string[];
   /// Asks of one method held until let go (a stalled station).
   hold?: { method: string; until: Promise<void> };
 };
 
-/// Three stations of workspace "ws"; H has the Slack connect `cl` with a bot token.
-function workspace(): { h: Station; s: Station; t: Station; all: Station[]; close(): Promise<void> } {
+/// Three stations of workspace "ws"; H has the Slack connect `cl` with a bot token. `clock`: the stations' (their
+/// retries on it); `known`: the stations each knows of the roster as it starts (all), `rosterChanged` telling them more.
+function workspace(o: { clock?: Clock.Clock; known?: Set<string> } = {}): { h: Station; s: Station; t: Station; all: Station[]; close(): Promise<void>; rosterChanged(): void } {
   const stations = new Map<string, Station>();
+  const listeners = new Set<() => void>();
+  const known = (p: Json) => o.known === undefined || o.known.has(p.id);
   const make = (id: string): Station => {
     const rig = new Rig({ place: { workspace: "ws", station: id } });
-    const st = { id, rig, up: true, cut: new Set<string>(), asked: [] } as unknown as Station;
+    const st = { id, rig, up: true, cut: new Set<string>(), asked: [], sent: [] } as unknown as Station;
     const wire = () => {
       const bus = new PeerBus({ sleep: async () => {} });
       bus.attach(async (to, ws, request) => {
         const there = stations.get(to);
+        st.sent.push(`${to} ${request?.method}`);
         if (there === undefined || !there.up || !st.up || st.cut.has(to) || there.cut.has(id)) throw new Error("station unreachable");
         there.asked.push(`${id} ${request?.method}`);
         if (there.hold !== undefined && there.hold.method === request?.method) await there.hold.until;
@@ -69,7 +76,9 @@ function workspace(): { h: Station; s: Station; t: Station; all: Station[]; clos
         bus,
         here: () => id,
         home: () => "ws",
-        stations: (ws) => (ws === "ws" ? roster : ws === "ws2" ? roster.filter((p) => p.id !== R) : []),
+        stations: (ws) => (ws === "ws" ? roster : ws === "ws2" ? roster.filter((p) => p.id !== R) : []).filter((p) => p.id === id || known(p)),
+        rosters: (f) => (listeners.add(f), () => listeners.delete(f)),
+        ...(o.clock !== undefined ? { clock: o.clock } : {}),
         names: () => null,
         // (a station that answers is waited for whole; one cut off or down fails at once, as in the harness it does)
         fenceMs: 60_000,
@@ -106,7 +115,7 @@ function workspace(): { h: Station; s: Station; t: Station; all: Station[]; clos
     for (const st of [h, s, t]) await st.connects.filesWritten();
     await h.rig.close(), await s.rig.close(), await t.rig.close();
   };
-  return { h, s, t, all: [h, s, t], close };
+  return { h, s, t, all: [h, s, t], close, rosterChanged: () => { for (const f of listeners) f(); } };
 }
 
 const holds = (st: Station, id: string) => st.rig.raw.connects.some((c: Json) => c?.id === id);
@@ -307,6 +316,67 @@ test("cut off while another took its connect over: as soon as the one that took 
   await h.bus.ask(S, { method: "connect.list", workspace: "ws", fingerprint: "" });
   await quiet();
   assert.ok(!holds(h, "cl"), "let go once heard");
+  await close();
+});
+
+test("stations that fenced before they could reach each other (no address yet, transport busy) come level by themselves: a failed exchange is asked again with a backoff, never at each request", async () => {
+  const t0 = testClock();
+  const { h, s, t, close } = workspace({ clock: t0.clock });
+  h.cut.add(S).add(T);
+  s.cut.add(H);
+  t.cut.add(H);
+  await fenced(h, s, t);
+  await quiet();
+  assert.equal(claimOf(s), undefined, "cut off as they fenced: S has not had H's claim");
+  // (reachable now, and nothing asked of anyone: what the clock asks again alone brings them level)
+  h.cut.clear();
+  s.cut.clear();
+  t.cut.clear();
+  const asked = s.asked.length;
+  await t0.adjust(1_000);
+  await quiet();
+  assert.equal(claimOf(s)?.holder, H, "S has H's claim");
+  assert.equal(claimOf(t)?.holder, H, "T has H's claim");
+  assert.ok(s.asked.length > asked, "asked again by the clock");
+  // (told whole: the clock asks nothing more)
+  const after = h.asked.length + s.asked.length + t.asked.length;
+  await t0.adjust(10 * 60_000);
+  await quiet();
+  assert.equal(h.asked.length + s.asked.length + t.asked.length, after, "nothing asked once level");
+  await close();
+});
+
+test("one that keeps failing is asked again less and less often (1 s, 2 s, 4 s, …), never at each request: no two stations asking each other on and on", async () => {
+  const t0 = testClock();
+  const { h, s, t, close } = workspace({ clock: t0.clock });
+  h.cut.add(S).add(T);
+  s.cut.add(H);
+  t.cut.add(H);
+  await fenced(h, s, t);
+  await quiet();
+  const at: number[] = [];
+  let seen = h.sent.filter((x) => x === `${S} connect.directory`).length;
+  for (let ms = 1_000; ms <= 63_000; ms += 1_000) {
+    await t0.adjust(1_000);
+    await quiet();
+    const n = h.sent.filter((x) => x === `${S} connect.directory`).length;
+    if (n > seen) at.push(ms), (seen = n);
+  }
+  assert.deepEqual(at, [1_000, 3_000, 7_000, 15_000, 31_000, 63_000], "twice as long each time");
+  await close();
+});
+
+test("a station come into the roster after this one fenced is told its directory at once, not only once heard from", async () => {
+  const known = new Set<string>();
+  const { h, s, t, close, rosterChanged } = workspace({ known });
+  await fenced(h, s, t);
+  await quiet();
+  assert.equal(claimOf(s), undefined, "none in S's roster as it fenced");
+  for (const id of [H, S, T]) known.add(id);
+  rosterChanged();
+  await quiet();
+  assert.equal(claimOf(s)?.holder, H, "S has H's claim");
+  assert.equal(claimOf(t)?.holder, H, "T has H's claim");
   await close();
 });
 

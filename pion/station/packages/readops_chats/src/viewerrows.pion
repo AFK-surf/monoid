@@ -344,7 +344,7 @@ fn viewer_chats(
           true,
         )
       }
-      let k_rows = match db.all("SELECT thread FROM kept_chats WHERE viewer = ?1", [base_codec::json_str(email)]) {
+      let k_rows = match db.all(KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str(email)]) {
         Ok(v) => v
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
@@ -488,6 +488,8 @@ fn viewer_chats(
 }
 
 /// `ops.ts` `chats`: a page of the archive (`archived` with `page`), else the viewer's list or the archive's whole.
+pub let KEPT_CHATS_BY_VIEWER_SQL : String = "SELECT thread FROM kept_chats WHERE viewer = ?1"
+
 pub fn viewer_chat_list(
   db : sql_db::Db,
   client : builders_core::ShellClient,
