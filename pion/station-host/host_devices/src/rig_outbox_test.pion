@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "form"
+import "host_native"
 import "rig_proto"
 import "rig_use_proto"
 import "station_rig"
@@ -100,49 +101,7 @@ test "P1-4c: local decide_station_use on mixed-mode rig persists to rig/grants.j
   let ev_q = DeviceEventsQueue::new()
   let event_subs : Array[DeviceEventsQueue] = [ev_q]
   let grants_buf : Array[String] = [""]
-  let gdeps = station_rig::GrantsDeps::{
-    read_text: fn() -> Option[String] { if grants_buf[0] == "" { None } else { Some(grants_buf[0]) } },
-    write_text: fn(text : String) -> Result[Unit, String] { grants_buf[0] = text; Ok(()) },
-    now_ms: fn() -> Int64 { now_ms },
-    self_for: fn(ws : String) -> Option[station_rig::RigWs] {
-      match find_rig_for_workspace(rigs, ws) {
-        Some(r) => Some(station_rig::RigWs::{ id: r.rig_id, workspace: r.workspace, owner: r.owner, person: r.person })
-        None => None
-      }
-    },
-    workspaces: fn() -> Array[station_rig::RigWs] {
-      [station_rig::RigWs::{ id: rig_id, workspace: "ws-mixed", owner: "user-lin", person: genesis }]
-    },
-    busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
-    stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
-    running: fn() -> Array[station_rig::RunningChat] { [] },
-    ended: fn(_ev : station_rig::Ended) -> Unit { () },
-    cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
-    changed: fn(ws : String) -> Unit { push_rig_device_event(event_subs, ws, "rig.changed", now_ms) },
-    held: false,
-    crypto: station_rig::default_rig_crypto(),
-  }
-  let grants = station_rig::RigGrants::new(gdeps)
-  let log_backend = station_rig::LogBackend::{
-    ensure_dir: fn(_p : String) -> Bool { true },
-    stat_size: fn(_p : String) -> Int64 { 0L },
-    rename: fn(_a : String, _b : String) -> Bool { true },
-    append: fn(_p : String, _d : Bytes) -> Bool { true },
-    read_tail: fn(_p : String, _m : Int64) -> Option[(Bytes, Int64)] { None },
-  }
-  let mdeps = station_rig::RigModuleDeps::{
-    boot: "b-test",
-    now_ms: fn() -> Int64 { now_ms },
-    is_rig_workspace: fn(ws : String) -> Bool { ws == "ws-mixed" },
-    owner_meta: fn(_ws : String) -> Option[station_rig::RigOwnerMeta] { None },
-    on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
-    on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
-    on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
-    reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
-    stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
-    running: fn() -> Array[station_rig::RunningChat] { [] },
-  }
-  let rig_mod = station_rig::Rig::new(grants, station_rig::CommandLog::new("/tmp/unused.log", log_backend), mdeps)
+  let rig_mod = make_r4_test_rig_mod(rigs, rig_id, genesis, grants_buf, [false], event_subs, [now_ms])
   let pending = rig_use_proto::StationUseRecord::{
     id: "rigreq-mixed-1",
     ws: "ws-mixed",
@@ -280,52 +239,7 @@ test "R3 P1: rig/grants.json write failure leaves Granted+delivered=false and re
   let cfg = DevicesConfig::{ db_path: "/tmp/r3-p1-unused/stillfail.db", home_workspace: "ws-mixed", self_pid: 1 }
 
   let make_rig_mod = fn(rigs : Map[String, RigState], grants_buf : Array[String], fail_flag : Array[Bool], event_subs : Array[DeviceEventsQueue]) -> station_rig::Rig {
-    let gdeps = station_rig::GrantsDeps::{
-      read_text: fn() -> Option[String] { if grants_buf[0] == "" { None } else { Some(grants_buf[0]) } },
-      write_text: fn(text : String) -> Result[Unit, String] {
-        if fail_flag[0] { return Err("injected disk full on grants.json") }
-        grants_buf[0] = text
-        Ok(())
-      },
-      now_ms: fn() -> Int64 { now_ms },
-      self_for: fn(ws : String) -> Option[station_rig::RigWs] {
-        match find_rig_for_workspace(rigs, ws) {
-          Some(r) => Some(station_rig::RigWs::{ id: r.rig_id, workspace: r.workspace, owner: r.owner, person: r.person })
-          None => None
-        }
-      },
-      workspaces: fn() -> Array[station_rig::RigWs] {
-        [station_rig::RigWs::{ id: rig_id, workspace: "ws-mixed", owner: "user-lin", person: genesis }]
-      },
-      busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
-      stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
-      running: fn() -> Array[station_rig::RunningChat] { [] },
-      ended: fn(_ev : station_rig::Ended) -> Unit { () },
-      cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
-      changed: fn(ws : String) -> Unit { push_rig_device_event(event_subs, ws, "rig.changed", now_ms) },
-      held: false,
-      crypto: station_rig::default_rig_crypto(),
-    }
-    let log_backend = station_rig::LogBackend::{
-      ensure_dir: fn(_p : String) -> Bool { true },
-      stat_size: fn(_p : String) -> Int64 { 0L },
-      rename: fn(_a : String, _b : String) -> Bool { true },
-      append: fn(_p : String, _d : Bytes) -> Bool { true },
-      read_tail: fn(_p : String, _m : Int64) -> Option[(Bytes, Int64)] { None },
-    }
-    let mdeps = station_rig::RigModuleDeps::{
-      boot: "b-r3",
-      now_ms: fn() -> Int64 { now_ms },
-      is_rig_workspace: fn(ws : String) -> Bool { ws == "ws-mixed" },
-      owner_meta: fn(_ws : String) -> Option[station_rig::RigOwnerMeta] { None },
-      on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
-      on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
-      on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
-      reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
-      stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
-      running: fn() -> Array[station_rig::RunningChat] { [] },
-    }
-    station_rig::Rig::new(station_rig::RigGrants::new(gdeps), station_rig::CommandLog::new("/tmp/unused.log", log_backend), mdeps)
+    make_r4_test_rig_mod(rigs, rig_id, genesis, grants_buf, fail_flag, event_subs, [now_ms])
   }
 
   let mk_pending = fn() -> rig_use_proto::StationUseRecord {
@@ -685,7 +599,26 @@ test "R4 P1-2: retry preserves committed signed grant/exp and neither retry nor 
     _ => panic("missing row")
   }
   debug_assert(buf1[0].contains(sig_orig) && !buf1[0].contains(sig_alt), "grants.json persisted original signed grant")
+  debug_assert(buf1[0].contains("\"usedAt\":1700000350000"), "R5 P1-1: grants.json persisted committed usedAt=t0*1000: " + buf1[0])
   debug_assert(store1.load_rig_grant_last_used("ws-mixed", "rigreq-r4-idle") == Ok(Some(t0)), "retry must NOT renew last_used to t1")
+  let assert_view_until = fn(m : station_rig::Rig, expected_until : Int64, label : String) -> Unit {
+    match m.grants.view("ws-mixed") {
+      Some(v) => {
+        let mut found = false
+        for g in v.grants {
+          if g.request == "rigreq-r4-idle" {
+            debug_assert(g.until == expected_until, label + ": expected until=" + expected_until.to_string() + ", got " + g.until.to_string())
+            found = true
+          }
+        }
+        debug_assert(found, label + ": missing rigreq-r4-idle in view")
+      }
+      None => panic(label + ": missing view")
+    }
+  }
+  assert_view_until(mod1, 1700000950L, "R5 P1-1 live view")
+  let mod1_cold = make_r4_test_rig_mod(rigs1, rig_id, genesis, buf1, fail1, subs1, clock1)
+  assert_view_until(mod1_cold, 1700000950L, "R5 P1-1 cold reload view")
   store1.close()
 
   // Case B: After idle lease expires (t2 = t0 + 700 > t0 + 600, though < orig_exp), BOTH manual retry and restart recovery reject without renewing!
@@ -729,4 +662,123 @@ test "R4 P1-2: retry preserves committed signed grant/exp and neither retry nor 
   debug_assert(store2.load_rig_grant_last_used("ws-mixed", "rigreq-r4-idle") == Ok(Some(t0)), "restart recovery must not renew last_used")
   debug_assert(!buf2[0].contains("rigreq-r4-idle"), "restart recovery must not write expired grant to grants.json")
   store2.close()
+}
+
+test "R5 P1-2: corrupt grants.json reload failure refuses delivery confirmation until file recovers" {
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 17.to_byte() }
+  let genesis = "0c7b6ddc65633400036f001d57f17c3ffef75226a370574a107323588f798ce4"
+  let key_id = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let chain_json = "[{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"device\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"id\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"label\":\"Lin Phone\"}},\"sig\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"alg\":\"Ed25519\",\"sig\":\"893362cdf4e6c93e2dea712766329604e1a816d231c433bf5630c5e1be0baa42b7471256f71e6339eebe1726b1b96ed1b66bc0c311e7b841593eda8a74a8c70e\"}}]"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_st = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let now_secs = 1700000350L
+  let now_ms = now_secs * 1000L
+  let tmp_dir = "/tmp/r5_p1_2_" + os_self_pid().to_string()
+  let rig_dir = tmp_dir + "/rig"
+  let grants_path = rig_dir + "/grants.json"
+  debug_assert(hd_mkdir_p(rig_dir.as_cstr()) == 0, "mkdir tmp rig dir")
+  let _ = host_native::remove_file_strict(grants_path)
+  let cfg = DevicesConfig::{ db_path: tmp_dir + "/stillfail.db", home_workspace: "ws-mixed", self_pid: 1 }
+
+  let store = match DevicesStore::open(":memory:", "ws-mixed", station_id=rig_id) { Ok(s) => s; Err(e) => panic(e) }
+  let rigs : Map[String, RigState] = Map::new()
+  rigs.set(rig_map_key("ws-mixed", rig_id), RigState::new(rig_id, "ws-mixed", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  let reqs = build_host_rig_requests(store, fn() -> Int64 { now_ms }, [0L])
+  let ev_q = DeviceEventsQueue::new()
+  let subs : Array[DeviceEventsQueue] = [ev_q]
+  let gdeps = station_rig::GrantsDeps::{
+    read_text: fn() -> Option[String] {
+      match read_optional_file_strict(grants_path) { Ok(v) => v; Err(_) => Some("{corrupt-unreadable") }
+    },
+    write_text: fn(text : String) -> Result[Unit, String] { fs_write_atomic_bytes(grants_path, text.to_bytes()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+      match find_rig_for_workspace(rigs, ws) {
+        Some(r) => Some(station_rig::RigWs::{ id: r.rig_id, workspace: r.workspace, owner: r.owner, person: r.person })
+        None => None
+      }
+    },
+    workspaces: fn() -> Array[station_rig::RigWs] { [station_rig::RigWs::{ id: rig_id, workspace: "ws-mixed", owner: "user-lin", person: genesis }] },
+    busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
+    stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+    ended: fn(_ev : station_rig::Ended) -> Unit { () },
+    cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
+    changed: fn(ws : String) -> Unit { push_rig_device_event(subs, ws, "rig.changed", now_ms) },
+    held: false,
+    crypto: station_rig::default_rig_crypto(),
+  }
+  let log_backend = station_rig::LogBackend::{
+    ensure_dir: fn(_p : String) -> Bool { true },
+    stat_size: fn(_p : String) -> Int64 { 0L },
+    rename: fn(_a : String, _b : String) -> Bool { true },
+    append: fn(_p : String, _d : Bytes) -> Bool { true },
+    read_tail: fn(_p : String, _m : Int64) -> Option[(Bytes, Int64)] { None },
+  }
+  let mdeps = station_rig::RigModuleDeps::{
+    boot: "b-r5", now_ms: fn() -> Int64 { now_ms },
+    is_rig_workspace: fn(ws : String) -> Bool { ws == "ws-mixed" },
+    owner_meta: fn(_ws : String) -> Option[station_rig::RigOwnerMeta] { None },
+    on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
+    on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
+    on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
+    reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
+    stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+  }
+  let rig_mod = station_rig::Rig::new(station_rig::RigGrants::new(gdeps), station_rig::CommandLog::new("/tmp/unused.log", log_backend), mdeps)
+  let (sg_val, _) = sign_test_rig_grant(seed, key_id, "ws-mixed", rig_id, peer_st, "rigreq-r5-2", "fixed", 3600L, 1700000300L, 1700003900L)
+  let pending = rig_use_proto::StationUseRecord::{
+    id: "rigreq-r5-2", ws: "ws-mixed", session: "sess-r4", chat: Some("CHAT/r4"),
+    station: Some(peer_st), rig: rig_id, rig_name: Some("Mixed Rig"), owner: "user-lin",
+    owner_email: Some("lin@example.com"), reason: "r5 p1-2",
+    timeout: Some(rig_use_proto::UseTimeout::{ kind: "fixed", seconds: 3600L }),
+    status: rig_use_proto::UseStatus::Pending, at: 1700000300L, exp: Some(1700003900L),
+    until: None, delivered: Some(false), device: None, why: None, signed: None, chain: None,
+  }
+  debug_assert(store.advance_person_chain(genesis, "user-lin", chain_json, now_secs).is_ok(), "seed chain")
+  debug_assert(store.create_rig_request(pending).is_ok(), "create pending")
+  debug_assert(store.db.exec("CREATE TRIGGER fail_delivered_true BEFORE UPDATE ON rig_requests WHEN NEW.body LIKE '%\"delivered\":true%' BEGIN SELECT RAISE(ABORT, 'delivered update blocked'); END;").is_ok(), "install trigger")
+  let dec = rig_use_proto::StationUseDecision::{
+    request_id: "rigreq-r5-2", workspace: "ws-mixed", approve: true, exp: None, thread: None, card_n: None,
+    viewer: "user-lin", signed_grant: Some(sg_val), chain_json: None,
+  }
+  let r1 : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store, rigs, reqs, rig_mod, subs, now_ms, now_secs, dec, "user-lin", r1)
+  match r1.recv() { Some(Err(_)) => (); _ => panic("expected delivered=true SQLite failure") }
+  debug_assert(count_rig_changed(ev_q.drain()) == 1, "initial grants.json write emitted 1 rig.changed")
+  debug_assert(store.db.exec("DROP TRIGGER fail_delivered_true;").is_ok(), "drop trigger")
+  let saved_valid = match read_optional_file_strict(grants_path) { Ok(Some(s)) => s; _ => panic("missing persisted grants.json") }
+  // Corrupt grants.json on disk and reload -> load_failed == true; retry MUST refuse delivery confirmation!
+  debug_assert(fs_write_atomic_bytes(grants_path, "{corrupt-json".to_bytes()).is_ok(), "corrupt grants.json")
+  rig_mod.grants.reload()
+  debug_assert(rig_mod.grants.load_failed, "reload on corrupt file sets load_failed=true")
+  let r2 : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store, rigs, reqs, rig_mod, subs, now_ms, now_secs, dec, "user-lin", r2)
+  match r2.recv() {
+    Some(Err(e)) => debug_assert(e.contains("rig grants file could not be loaded"), "expected load_failed err: " + e)
+    _ => panic("corrupt grants.json must refuse delivery confirmation")
+  }
+  match store.get_rig_request("rigreq-r5-2") {
+    Ok(Some(rec)) => debug_assert(rec.delivered == Some(false), "SQLite stays delivered=false while file is corrupt")
+    _ => panic("missing row")
+  }
+  debug_assert(count_rig_changed(ev_q.drain()) == 0, "failed retry must not emit rig.changed")
+  // Restore valid grants.json on disk -> retry recovers strictly, marks delivered=true, and emits 0 duplicate rig.changed!
+  debug_assert(fs_write_atomic_bytes(grants_path, saved_valid.to_bytes()).is_ok(), "restore valid grants.json")
+  let r3 : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store, rigs, reqs, rig_mod, subs, now_ms, now_secs, dec, "user-lin", r3)
+  match r3.recv() {
+    Some(Ok(body)) => debug_assert(body.contains("\"delivered\":true"), "retry succeeded after file recovery: " + body)
+    other => panic("retry after file recovery must succeed")
+  }
+  debug_assert(!rig_mod.grants.load_failed, "load_failed cleared after recovery")
+  match store.get_rig_request("rigreq-r5-2") {
+    Ok(Some(rec)) => debug_assert(rec.delivered == Some(true), "SQLite marked delivered=true after file recovery")
+    _ => panic("missing row")
+  }
+  debug_assert(count_rig_changed(ev_q.drain()) == 0, "recovered retry must NOT emit duplicate rig.changed")
+  let _ = host_native::remove_file_strict(grants_path)
+  store.close()
 }
