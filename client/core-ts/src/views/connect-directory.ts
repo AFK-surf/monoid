@@ -56,6 +56,14 @@ export function claimOf(c: J): DirectoryClaim | null {
   };
 }
 
+/// The connect kinds a station takes over (station/src/connects/workspace.ts `takeoverCredentials`: Slack's tokens,
+/// a Feishu or Lark app's), the others refused.
+export const TAKEOVER_KINDS = new Set(["slack", "feishu", "lark"]);
+
+/// A connect's id as its holder names it (its own id where it made it, else `<id>@<origin>`): what its row and page
+/// go by, the same whichever station up told of it, and what it is called again once its holder is back.
+export const holderLocal = (claim: DirectoryClaim): string => (claim.origin === claim.holder ? claim.id : keyOf(claim.id, claim.origin));
+
 /// A connect's key: `<id>@<origin>`. A station's own connect (`c.id` with no `@`) is of its own id.
 export const keyOf = (id: string, origin: string): string => `${id}@${origin}`;
 export const ownKey = (connectId: string, stationId: string): string => (connectId.includes("@") ? connectId : keyOf(connectId, stationId));
@@ -64,14 +72,15 @@ export const ownKey = (connectId: string, stationId: string): string => (connect
 /// device keeps the same).
 function better(a: DirectoryClaim, b: DirectoryClaim): DirectoryClaim {
   if (a.epoch !== b.epoch) return a.epoch > b.epoch ? a : b;
-  const x = `${a.holder}\n${a.local}`;
-  const y = `${b.holder}\n${b.local}`;
+  const x = `${a.holder}\n${a.origin}\n${a.id}`;
+  const y = `${b.holder}\n${b.origin}\n${b.id}`;
   return x <= y ? a : b;
 }
 
 /// The connects of the scope's stations that are down, of what the stations up say (`parts`: each station up's
 /// connects and directory as its overview has them, by address; one not read is absent). A connect any station up
-/// runs, or the Hub runs (`hubIds`: the Hub's connect ids), is left out; so is one whose holder is up (its own
+/// runs, or the Hub runs (`hubIds`: the Hub's connect ids, each the id it had on the station it was moved in from: its
+/// `<id>@<origin>`, or its bare id where that station made it), is left out; so is one whose holder is up (its own
 /// overview says it, or will once read). In the order the stations list them, then by name.
 export function offlineConnects(
   stations: DirectoryStation[],
@@ -101,7 +110,7 @@ export function offlineConnects(
   const order = new Map(stations.map((s, i) => [s.id, i] as const));
   const out: OfflineConnect[] = [];
   for (const [key, claim] of best) {
-    if (running.has(key) || hubIds.has(claim.id) || hubIds.has(key) || hubIds.has(claim.local)) continue;
+    if (running.has(key) || hubIds.has(key) || (claim.origin === claim.holder && hubIds.has(claim.id))) continue;
     const holder = byId.get(claim.holder);
     if (holder !== undefined && holder.online) continue;
     out.push({ claim, station: holder?.address ?? `${scope}/${claim.holder}`, stationName: holder?.name ?? claim.holder });
@@ -122,9 +131,10 @@ export function targetsOf(stations: DirectoryStation[], except?: string): { stat
 /// A connect of the directory as its row and page show it (Connect, present.ts `connect`): what the directory says,
 /// its connection offline; its runtime is not known, so nothing is said of it.
 export function connectOfClaim(claim: DirectoryClaim): J {
+  // (its kind as the station says it: Lark a Feishu connect of Lark's domain)
   const feishu = claim.kind === "feishu" || claim.kind === "lark";
   const shown = present.connect({
-    id: claim.local,
+    id: holderLocal(claim),
     name: claim.name,
     kind: feishu ? "feishu" : claim.kind,
     mode: claim.mode,
@@ -139,6 +149,12 @@ export function connectOfClaim(claim: DirectoryClaim): J {
     sessions: 0,
   });
   return { ...shown, runtimeText: "", runText: "" };
+}
+
+/// The down station's connect a page names (`station`, `id`): by the id its holder names it, else by `<id>@<origin>`,
+/// never by a bare id of another origin.
+export function offlineOf(offline: OfflineConnect[], station: string, id: string): OfflineConnect | undefined {
+  return offline.find((o) => o.station === station && holderLocal(o.claim) === id) ?? offline.find((o) => o.station === station && keyOf(o.claim.id, o.claim.origin) === id);
 }
 
 /// The stations of a workspace's view as these rules read them.

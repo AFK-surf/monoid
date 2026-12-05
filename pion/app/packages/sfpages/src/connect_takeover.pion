@@ -42,7 +42,15 @@ fn offline_connect_node(b : view::View, core : settings::Core, here : () -> sett
     sf::link_row_node(g, fn() { sf::t("web-pages.connect.identity") }, fn() {}, value=fn() { offline_identity(item()) }, goes=false)
   })
   b.pick(fn() {
-    if settings::flag(item(), "canTakeover") { 0 } else if takeover_targets(item()).length() > 0 { 1 } else { 2 }
+    if settings::flag(item(), "canTakeover") {
+      0
+    } else if !takeover_kind(settings::text(settings::field(item(), "connect"), "kind")) {
+      3
+    } else if takeover_targets(item()).length() > 0 {
+      1
+    } else {
+      2
+    }
   }, fn(p, way) {
     match way {
       0 =>
@@ -52,9 +60,17 @@ fn offline_connect_node(b : view::View, core : settings::Core, here : () -> sett
         }, strong=true)
       })
       1 => sf::page_note_node(p, fn() { sf::t("web-pages.connect.offline.adminOnly") })
+      3 => sf::page_note_node(p, fn() { sf::t("web-pages.connect.offline.unsupported") })
       _ => sf::page_note_node(p, fn() { sf::t("web-pages.connect.offline.noTarget") })
     }
   })
+}
+
+///|
+/// The connect kinds a station takes over (Slack's tokens, a Feishu or Lark app's): the core gives `canTakeover` of
+/// these alone (connect-directory.ts `TAKEOVER_KINDS`).
+fn takeover_kind(kind : String) -> Bool {
+  kind == "slack" || kind == "feishu" || kind == "lark"
 }
 
 ///|
@@ -117,7 +133,8 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
   let slack = kind == "slack"
   let targets = takeover_targets(item)
   let picked = signals::signal(match mbt_compat::arr_get(targets, 0) { Some(t) => t.0; None => "" })
-  let domain = signals::signal("feishu")
+  // (the directory says no domain of a Feishu app: Feishu or Lark picked here, never taken for one unasked)
+  let domain = signals::signal(if kind == "lark" { "lark" } else { "" })
   let rotate = signals::signal(false)
   let busy = signals::signal(false)
   let error = signals::signal("")
@@ -131,7 +148,7 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
       settings::obj([("appId", settings::str(typed(app))), ("appSecret", settings::str(typed(secret))), ("domain", settings::str(domain.get()))])
     }
   }
-  let ready = fn() { picked.get() != "" && typed(app) != "" && typed(secret) != "" }
+  let ready = fn() { picked.get() != "" && typed(app) != "" && typed(secret) != "" && (slack || domain.get() != "") }
   open_dialog_nodes(sf::t("web-pages.connect.takeover.title"), fn(v, _) {
     review_card_node(v, fn(card) {
       review_pair_node(card, fn(a) {
@@ -161,7 +178,10 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
       hub_input(v, app, "App ID")
       hub_input(v, secret, "App Secret", secret=true)
       sf::field_node(v, fn() { sf::t("web-pages.connect.takeover.platform") }, fn(f) {
-        sf::select_node(f, fn() { domain.get() }, fn() { [("feishu", hub_kind_name("feishu")), ("lark", "Lark")] }, fn(d) { domain.set(d) }, label=fn() { sf::t("web-pages.connect.takeover.platform") })
+        sf::select_node(f, fn() { domain.get() }, fn() {
+          let ways = [("feishu", hub_kind_name("feishu")), ("lark", "Lark")]
+          if domain.get() == "" { mbt_compat::arr_concat([("", sf::t("web-pages.connect.takeover.platformPick"))], ways) } else { ways }
+        }, fn(d) { domain.set(d) }, label=fn() { sf::t("web-pages.connect.takeover.platform") })
       })
     }
     sf::group_node(v, fn(g) {
@@ -273,7 +293,11 @@ pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[mbt
       |> ignore
     })
     sf::field_node(v, fn() { sf::t("web-pages.station.drain.to") }, fn(f) {
-      sf::select_node(f, fn() { picked.get() }, fn() { targets }, fn(x) { picked.set(x) }, label=fn() { sf::t("web-pages.station.drain.to") })
+      sf::select_node(f, fn() { picked.get() }, fn() { targets }, fn(x) {
+        picked.set(x)
+        failed.set([])
+        error.set("")
+      }, label=fn() { sf::t("web-pages.station.drain.to") })
     })
     v.show(fn() { failed.get().length() > 0 }, fn(p) {
       p.box(fn(col) {
@@ -288,7 +312,9 @@ pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[mbt
   }, fn(v, shut) {
     sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, disabled=fn() { busy.get() }) |> ignore
     sf::button_node(v, fn() { sf::t("web-pages.station.drain.do") }, fn() {
+      // (again after some did not move: those left on it go, those moved said moved)
       error.set("")
+      failed.set([])
       busy.set(true)
       (core.call)("connect.drain", settings::obj([("station", settings::str(address)), ("to", settings::str(picked.get()))]), fn(r) {
         busy.set(false)
@@ -315,6 +341,6 @@ pub fn drain_dialog(core : settings::Core, here : settings::Here, s : Option[mbt
           Err(e) => error.set(settings::error_text(e))
         }
       })
-    }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { busy.get() || picked.get() == "" || failed.get().length() > 0 }) |> ignore
+    }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { busy.get() || picked.get() == "" }) |> ignore
   })
 }

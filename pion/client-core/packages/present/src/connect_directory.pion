@@ -70,6 +70,17 @@ pub fn directory_key_of(id : String, origin : String) -> String {
   id + "@" + origin
 }
 
+/// `TAKEOVER_KINDS`: the connect kinds a station takes over (Slack's tokens, a Feishu or Lark app's).
+pub fn directory_takes_over(kind : String) -> Bool {
+  kind == "slack" || kind == "feishu" || kind == "lark"
+}
+
+/// `holderLocal`: a connect's id as its holder names it (its own id where it made it, else `<id>@<origin>`), the
+/// same whichever station up told of it.
+pub fn directory_holder_local(claim : DirectoryClaim) -> String {
+  if claim.origin == claim.holder { claim.id } else { directory_key_of(claim.id, claim.origin) }
+}
+
 /// `ownKey`: a station's own connect (an id with no `@`) is of its own id.
 fn dir_own_key(connect_id : String, station_id : String) -> String {
   if connect_id.contains("@") { connect_id } else { directory_key_of(connect_id, station_id) }
@@ -80,8 +91,8 @@ fn dir_better(a : DirectoryClaim, b : DirectoryClaim) -> DirectoryClaim {
   if a.epoch != b.epoch {
     return if a.epoch > b.epoch { a } else { b }
   }
-  let x = a.holder + "\n" + a.local
-  let y = b.holder + "\n" + b.local
+  let x = a.holder + "\n" + a.origin + "\n" + a.id
+  let y = b.holder + "\n" + b.origin + "\n" + b.id
   if x <= y { a } else { b }
 }
 
@@ -134,7 +145,9 @@ pub fn offline_connects(stations : Array[DirectoryStation], parts : Array[Direct
   let order : Array[Int] = []
   for i in 0..<best.length() {
     let claim = best[i]
-    if running.contains(keys[i]) || hub_ids.contains(claim.id) || hub_ids.contains(keys[i]) || hub_ids.contains(claim.local) {
+    // (a Hub row is named by the id it had on the station it was moved in from: `<id>@<origin>`, or its bare id where
+    // that station made it)
+    if running.contains(keys[i]) || hub_ids.contains(keys[i]) || (claim.origin == claim.holder && hub_ids.contains(claim.id)) {
       continue
     }
     let mut holder : Option[DirectoryStation] = None
@@ -206,7 +219,7 @@ pub fn directory_stations(stations : Array[(String, String, String, Bool)], ws_s
 pub fn directory_connect_of(claim : DirectoryClaim, lang : String) -> base_codec::Json {
   let feishu = claim.kind == "feishu" || claim.kind == "lark"
   let fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(claim.local)),
+    ("id", base_codec::json_str(directory_holder_local(claim))),
     ("name", base_codec::json_str(claim.name)),
     ("kind", base_codec::json_str(if feishu { "feishu" } else { claim.kind })),
     ("mode", base_codec::json_str(claim.mode)),
@@ -230,4 +243,20 @@ pub fn directory_connect_of(claim : DirectoryClaim, lang : String) -> base_codec
   fields.push(("sessions", base_codec::json_int(0)))
   let shown = present_connect(base_codec::json_obj(fields), lang)
   cj_with(cj_with(shown, "runtimeText", base_codec::json_str("")), "runText", base_codec::json_str(""))
+}
+
+/// `offlineOf`: the down station's connect a page names, by the id its holder names it, else by `<id>@<origin>`, never
+/// by a bare id of another origin.
+pub fn directory_offline_of(offline : Array[OfflineConnect], station : String, id : String) -> Option[OfflineConnect] {
+  for o in offline {
+    if o.station == station && directory_holder_local(o.claim) == id {
+      return Some(o)
+    }
+  }
+  for o in offline {
+    if o.station == station && directory_key_of(o.claim.id, o.claim.origin) == id {
+      return Some(o)
+    }
+  }
+  None
 }

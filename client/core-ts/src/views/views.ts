@@ -5115,11 +5115,11 @@ export class Views implements Owner {
       // A connect of a station that is down, as the stations up know it: its card and who may take it over, to where.
       if (kind === "candidates") return { ok: { candidates: [] } };
       const dir = this.#connectDirectory(scope, stations, hub?.rows ?? []);
-      const o = dir.offline.find((x) => x.station === station && (x.claim.local === id || x.claim.id === id || directory.keyOf(x.claim.id, x.claim.origin) === id));
+      const o = directory.offlineOf(dir.offline, station, id);
       if (o === undefined) return { ok: null };
       return { ok: {
         station, stationName: o.stationName, offline: true, origin: o.claim.origin, directoryId: o.claim.id, epoch: o.claim.epoch,
-        ...(dir.manages && dir.targets.length > 0 ? { canTakeover: true } : {}), targets: dir.targets,
+        ...(dir.manages && dir.targets.length > 0 && directory.TAKEOVER_KINDS.has(o.claim.kind) ? { canTakeover: true } : {}), targets: dir.targets,
         connect: directory.connectOfClaim(o.claim),
         sessions: [], bound: null, running: 0, changes: [], runtimeChanges: false,
       } };

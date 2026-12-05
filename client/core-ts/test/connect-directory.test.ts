@@ -1,7 +1,7 @@
 // The connects of a station that is down as the stations up know them (src/views/connect-directory.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { directoryStations, offlineConnects, targetsOf } from "../src/views/connect-directory.ts";
+import { TAKEOVER_KINDS, connectOfClaim, directoryStations, holderLocal, offlineConnects, offlineOf, targetsOf } from "../src/views/connect-directory.ts";
 
 const claim = (id: string, holder: string, epoch: number, extra: Record<string, unknown> = {}) => ({
   id, origin: "c", local: `${id}@c`, kind: "slack", name: id, botImage: null, team: null, mode: "multi-session", allowlist: null, holder, epoch, ...extra,
@@ -36,4 +36,17 @@ test("a_holder_not_listed_is_named_by_its_id_and_its_connects_may_go_to_full_sta
   assert.deepEqual(out.map((o) => [o.station, o.stationName]), [["ws/gone", "gone"]]);
   assert.deepEqual(targetsOf(stations), [{ station: "ws/a", stationName: "a-station" }]);
   assert.deepEqual(targetsOf(stations, "ws/a"), []);
+});
+
+test("a_connect_goes_by_its_holders_name_of_it_whoever_told_of_it_and_is_found_by_it_or_its_key_alone", () => {
+  const stations = directoryStations([st("a", true), st("b", true), st("c", false)], []);
+  const told = (local: string) => offlineConnects(stations, new Map([["ws/a", { connects: [], directory: [claim("x", "c", 2, { local })] }]]), new Set(), "ws");
+  // (Willow says `x@c`, Birch would say the same: the page goes by `x`, as Maple names it)
+  assert.deepEqual([holderLocal(told("x@c")[0]!.claim), connectOfClaim(told("x@c")[0]!.claim).id], ["x", "x"]);
+  const other = offlineConnects(stations, new Map([["ws/a", { connects: [], directory: [claim("x", "c", 2), claim("x", "c", 2, { origin: "z", local: "x@z" })] }]]), new Set(), "ws");
+  assert.deepEqual(other.map((o) => holderLocal(o.claim)).sort(), ["x", "x@z"]);
+  assert.equal(holderLocal(offlineOf(other, "ws/c", "x")!.claim), "x");
+  assert.equal(holderLocal(offlineOf(other, "ws/c", "x@z")!.claim), "x@z");
+  assert.equal(offlineOf(other, "ws/c", "y"), undefined);
+  assert.ok(TAKEOVER_KINDS.has("lark") && !TAKEOVER_KINDS.has("group") && !TAKEOVER_KINDS.has("comma"));
 });

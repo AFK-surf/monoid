@@ -64,7 +64,7 @@ fn fixture_offline_connects(all : Option[mbt_compat::MbtJson]) -> Option[mbt_com
   guard mbt_compat::arr_get(rows, 0) is Some(mbt_compat::MbtJson::Object(first)) else { return all }
   guard field(Some(mbt_compat::MbtJson::Object(first)), "connect") is Some(mbt_compat::MbtJson::Object(bot)) else { return all }
   let connect = bot.copy()
-  connect.set("id", str("k-off@st2"))
+  connect.set("id", str("k-off"))
   connect.set("name", str("Shelly Bot"))
   connect.set("team", str("Acme"))
   connect.set("placeText", str("Acme"))

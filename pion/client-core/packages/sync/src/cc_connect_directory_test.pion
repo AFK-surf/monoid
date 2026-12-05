@@ -17,7 +17,8 @@ fn cdir_core(rt : effect::Runtime, st1 : ChStation, role : String) -> ClientCore
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1001L)])
   core.note_station_link(ch_st("st3"), ConnectionState::Disconnected("gone"))
   let dir1 = "[" + cdir_claim("c1", "st3", 3, "Shelly Bot", "") + "," + cdir_claim("live", "st1", 1, "Live", ",\"origin\":\"st1\",\"local\":\"live\"") + "," +
-  cdir_claim("h1", "hub", 9, "Hub", "") + "," + cdir_claim("hh", "st3", 2, "Hosted", ",\"hubHosted\":true") + "]"
+  cdir_claim("h1", "hub", 9, "Hub", "") + "," + cdir_claim("hh", "st3", 2, "Hosted", ",\"hubHosted\":true") + "," +
+  cdir_claim("g1", "st3", 1, "Group bot", ",\"kind\":\"group\"") + "]"
   ch_overview(core, "st1", "{\"profiles\":[{\"id\":\"p1\"}],\"connects\":[" + bt_connect("live", "Live", "slack", "multi-session", "null") + "],\"connectDirectory\":" + dir1 + "}")
   ch_overview(core, "st2", "{\"profiles\":[],\"connects\":[],\"connectDirectory\":[" + cdir_claim("c1", "st3", 2, "Old name", "") + "]}")
   core
@@ -35,6 +36,12 @@ test "connect directory: a down station's connect shows in the list and on its p
   let page = bc_s(ch_topic(core, 2, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1@st3\"}"))
   ch_must(page.contains("\"offline\":true") && page.contains("\"origin\":\"st3\"") && page.contains("\"directoryId\":\"c1\"") && page.contains("\"canTakeover\":true"), "its page: " + page)
   ch_must(page.contains("\"targets\":[{\"station\":\"" + ch_st("st1") + "\",\"stationName\":\"Maple\"}]"), "full stations up alone: " + page)
+  // (it goes by the id its holder names it, whoever told of it; a group connect no station takes over)
+  ch_must(list.contains("\"id\":\"c1\"") && !list.contains("\"id\":\"c1@st3\""), "its holder's id: " + list)
+  let by_id = bc_s(ch_topic(core, 4, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1\"}"))
+  ch_must(by_id.contains("\"directoryId\":\"c1\"") && by_id.contains("\"canTakeover\":true"), "by its holder's id: " + by_id)
+  let group = bc_s(ch_topic(core, 5, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"g1\"}"))
+  ch_must(group.contains("\"offline\":true") && !group.contains("canTakeover"), "a group connect: " + group)
   ch_must(bc_s(ch_topic(core, 3, "{\"topic\":\"connectCandidates\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1@st3\"}")) == "{\"candidates\":[]}", "no candidates")
 }
 
@@ -50,4 +57,7 @@ test "connect directory: a member sees it but may not take it over; its station 
   let list = bc_s(ch_topic(core, 2, "{\"topic\":\"connects\",\"scope\":\"" + CH_WS + "\"}"))
   ch_must(!list.contains("\"offline\":true") && list.contains("\"station\":\"" + ch_st("st3") + "\",\"stationName\":\"Oak\",\"connect\":{\"id\":\"c1\""), "its own row again: " + list)
   ch_must(bc_s(ch_topic(core, 3, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1@st3\"}")) == "null", "no directory page")
+  // (its page by the id it went by is the connect's own again)
+  let back = bc_s(ch_topic(core, 4, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"id\":\"c1\"}"))
+  ch_must(back.contains("\"stationName\":\"Oak\"") && !back.contains("\"offline\"") && back.contains("\"id\":\"c1\""), "its own page again: " + back)
 }
