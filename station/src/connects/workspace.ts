@@ -10,7 +10,7 @@ import { Clock, Duration, Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
 import { error, input, ok, Refused, segment } from "../api/request.ts";
 import { type Inbox, NoLink, Refused as Declined } from "../mesh/bus.ts";
-import { PeerStopped, mayHaveRun } from "../mesh/peer.ts";
+import { PeerGone, PeerStopped, mayHaveRun } from "../mesh/peer.ts";
 import { HubError, type HubClient } from "../mesh/hub-client.ts";
 import { HUB_PEER } from "../mesh/hub-protocol.ts";
 import { Fibers } from "../ops/fibers.ts";
@@ -612,27 +612,54 @@ export class WorkspaceConnects {
   private async takenFromHub(request: Json, workspace: string): Promise<Json> {
     const described: Described | undefined = request?.described;
     const connect = typeof request?.connect === "string" ? /^([a-zA-Z0-9_-]{1,128})@hub$/.exec(request.connect)?.[1] : undefined;
-    const event: ChatEvent | undefined = request?.event;
+    const event = request?.event;
     if (connect === undefined || described?.workspace !== workspace || !ROUTED.includes(described.kind)
-      || !Array.isArray(described.has) || !Array.isArray(described.mention) || typeof described.bind?.runtime !== "string"
-      || event === undefined || typeof event?.type !== "string") return { ok: false };
-    if ((event.type === "message" || event.type === "ownNotice") && event.message == null) return { ok: false };
+      || !Array.isArray(described.has) || !Array.isArray(described.mention) || typeof described.bind?.runtime !== "string") {
+      throw new Declined("Invalid Hub connector binding for this workspace");
+    }
+    const message = event?.type === "message" || event?.type === "ownNotice";
+    const item = message ? event.message : event;
+    if (!["message", "ownNotice", "changed", "stop", "loginCode"].includes(event?.type)
+      || typeof item?.channel !== "string" || !item.channel || typeof item.threadTs !== "string" || !item.threadTs
+      || typeof item.ts !== "string" || !item.ts
+      || ((message || event.type === "changed") && typeof item.text !== "string")
+      || (message && (typeof item.user !== "string" || !item.user))
+      || (event.type === "loginCode" && (typeof item.user !== "string" || typeof item.code !== "string"))) {
+      throw new Declined("Invalid Hub connector event");
+    }
+    const sleep = this.d.sleep ?? ((ms: number) => Effect.runPromise(Effect.sleep(Duration.millis(ms))));
+    for (const backoff of [100, 250, 0]) {
+      try {
+        await this.deliverFromHub(workspace, connect, described, event);
+        return { ok: true };
+      } catch (error) {
+        const { code, errcode } = (error ?? {}) as NodeJS.ErrnoException & { errcode?: number };
+        const busy = typeof errcode === "number" && ((errcode & 255) === 5 || (errcode & 255) === 6);
+        const retryable = error instanceof Retiring || error instanceof NoLink || error instanceof PeerGone
+          || busy || code === "EBUSY" || code === "EAGAIN";
+        if (!backoff || event.type === "loginCode" || !retryable) throw error;
+        await sleep(backoff);
+        if (this.d.connectorHub?.(workspace) === null) throw new Declined("Hub connector access ended");
+      }
+    }
+  }
+
+  private async deliverFromHub(workspace: string, connect: string, described: Described, event: ChatEvent): Promise<void> {
     if (event.type === "message" && this.d.hub().quietIn(workspace)) throw new Retiring();
     const id = this.remote.hubAlias(workspace, connect) ?? `${connect}@hub.${workspace}`;
     const imported = this.entries().find((c) => c?.hubImported === connect && this.workspaceOf(c) === workspace && c?.enabled !== false);
     if (imported !== undefined) {
       await this.d.hub().receive(imported.id, event);
-      return { ok: true };
+      return;
     }
     await this.remote.learnHub(id, workspace, described, connect);
     const thread = threadOfEvent(event);
     const moved = this.d.hub().movedTo(id, thread.channel, thread.threadTs);
     if (moved !== null && moved !== this.d.here()) {
-      await this.askEvent(moved, { method: EVENT, workspace, hubRelay: true, connect: request.connect, event }, event.type !== "loginCode");
+      await this.d.bus.ask(moved, { method: EVENT, workspace, hubRelay: true, connect: `${connect}@hub`, event });
     } else {
       await this.d.hub().receive(id, event);
     }
-    return { ok: true };
   }
 
   async hubMigration(workspace: string, id: string, stage: "prepare" | "finish" | "abort" | "import", body: Json): Promise<Json> {

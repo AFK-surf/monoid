@@ -169,7 +169,7 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
 }
 
 /// Validates and persists a `connect.event` request (Node `connects/workspace.ts:382-417`).
-/// Returns `Ok(true)` if a deliverable message was persisted, `Ok(false)` if legitimately ignored, or `Err` to refuse ACK.
+/// Returns whether a deliverable message was persisted, or why it could not be handled.
 fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None) -> Result[Bool, String] {
   let known = prop(request, "connect")
   let (id, origin) = if peer == station_mesh::HUB_PEER {
@@ -246,8 +246,16 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let mut imported : Option[String] = None
   if from_hub || relayed {
     let wire = field(request,"connect")
-    if !wire.ends_with("@hub") || wire.length() <= 4 { req.answer(Err("Invalid Hub connector event")); return }
+    if !wire.ends_with("@hub") || wire.length() <= 4 || wire.length() > 132 {
+      req.answer(Err("Invalid Hub connector event"))
+      return
+    }
     let connect = wire.slice(0,wire.length()-4)
+    let desc = prop(request, "described")
+    if connect.contains("@") || (from_hub && (field(desc, "workspace") != req.workspace || !["slack", "feishu"].contains(field(desc,"kind")))) {
+      req.answer(Err("Invalid Hub connector binding for this workspace"))
+      return
+    }
     let alias = remote_hub_alias(self.data,req.workspace,connect)
     if relayed && alias.is_none() { req.answer(Err("Hub connector handover not found")); return }
     if from_hub {
@@ -263,30 +271,44 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
     let event = prop(request,"event")
     let kind = field(event,"type")
-    let item = if kind == "message" || kind == "ownNotice" { prop(event,"message") } else { event }
+    let message = kind == "message" || kind == "ownNotice"
+    let item = if message { prop(event,"message") } else { event }
     let channel = field(item,"channel")
     let thread = field(item,"threadTs")
+    if !["message", "changed", "ownNotice", "stop", "loginCode"].contains(kind) || channel == "" || thread == "" || field(item,"ts") == "" ||
+    (message && field(item,"user") == "") || ((message || kind == "changed") && !(prop(item,"text") is Str(_))) {
+      req.answer(Err("Invalid Hub connector event"))
+      return
+    }
     let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(req.workspace)]
     let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND h.ws=?4 LIMIT 1",args) {
       Ok(Some(row)) => text_column(row,"station")
-      _ => ""
+      Ok(None) => ""
+      Err(e) => {
+        if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
+        return
+      }
     }
     if target != "" && target != here {
       if relayed { req.answer(Err("This station has handed the Hub connector chat on")); return }
       let out = with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true))
-      self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit { req.answer(reply) })
+      let retry = if kind == "loginCode" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
+      self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit { req.answer(reply) },unreached=retry)
       return
     }
     if kind == "stop" {
       let keys = self.db.all("SELECT m.session FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(s.ws,?4)=?4 AND m.left_at IS NULL LIMIT 200",args)
       match keys {
         Ok(rows) => { for row in rows { let _ = stop_session(w,self.db,owner,text_column(row,"session")) } }
-        Err(e) => { req.answer(Err(e.message)); return }
+        Err(e) => {
+          if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
+          return
+        }
       }
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
       return
     }
-    if kind != "message" && kind != "changed" && kind != "ownNotice" {
+    if kind == "loginCode" {
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(false))]),None)))
       return
     }
@@ -300,8 +322,12 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
     }
     Err(e) => {
-      io_eprintln(w, "connect inbound error: " + e)
-      req.answer(Err(e))
+      if from_hub && (e == "the remote connect was not kept" || sql_db::is_busy(sql_db::sql_error(0, e))) {
+        req.retry_hub_event(e)
+      } else {
+        if !from_hub { io_eprintln(w, "connect inbound error: " + e) }
+        req.answer(Err(e))
+      }
     }
   }
 }

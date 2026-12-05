@@ -21,6 +21,9 @@ struct HubPeerWork {
   from : String
   seq : Int64
   msg_id : String
+  event : Option[base_codec::Json]
+  mut retries : Int
+  mut retry_at : Int64
   deadline : Int64
 }
 
@@ -242,7 +245,14 @@ fn Plane::hub_peer_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   for token in h.inbound.keys() {
     let work = h.inbound[token]
     if now >= work.deadline {
-      let _ = self.hub_peer_answer(token, Err("station did not answer the Hub request"), now, secs)
+      let _ = self.hub_peer_answer(token, Err("station did not answer the Hub request"), secs)
+    } else if work.retry_at > 0L && now >= work.retry_at {
+      let _ = h.inbound.remove(token)
+      work.retry_at = 0L
+      match work.event {
+        Some(event) if self.hub_connectors_in(work.ws, secs) => self.hub_peer_dispatch(work, "connect.event", event, secs)
+        _ => self.hub_peer_reply(work, Err("Hub connector access ended"), secs)
+      }
     }
   }
 }
@@ -431,7 +441,6 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
       }
     }
   }
-  let work = HubPeerWork::{ id, ws, from, seq, msg_id, deadline: now + HANDLE_MS }
   let packet = base_codec::json_get(frame, "request").unwrap_or(base_codec::json_null())
   let event = inbox && from == station_mesh::HUB_PEER && hub_text(packet, "type") == "connect.event"
   let request = if event {
@@ -442,6 +451,8 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
       ("event", base_codec::json_get(packet, "event").unwrap_or(base_codec::json_null())),
     ])
   } else { packet }
+  let work = HubPeerWork::{ id, ws, from, seq, msg_id, event: if event { Some(request) } else { None },
+    retries: 0, retry_at: 0L, deadline: now + HANDLE_MS }
   let method = hub_text(request, "method")
   let connector = from == station_mesh::HUB_PEER && self.hub_connectors_in(ws, secs) &&
   (event || (!inbox && method == "connect.list" && hub_text(request, "workspace") == ws))
@@ -470,10 +481,14 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
     None => ()
   }
   if self.hub.inbound.length() >= MAX_EXCHANGES { self.hub_peer_reply(work, Err("station busy"), secs); return }
+  self.hub_peer_dispatch(work, method, request, secs)
+}
+
+fn Plane::hub_peer_dispatch(self : Plane, work : HubPeerWork, method : String, request : base_codec::Json, secs : Int64) -> Unit {
   self.serial -= 1L
   let token = self.serial
   let ask = PeerRequest::{
-    workspace: ws, peer: from, request: base_codec::json_stringify(request), raw: None, spool: None,
+    workspace: work.ws, peer: work.from, request: base_codec::json_stringify(request), raw: None, spool: None,
     allow_rig: false, bootstrap_peer: false, outside: false, token, inbox: self.inbox, cancelled: AtomicInt::new(0),
   }
   match dispatch_peer_request(self.net.sinks, method, move ask) {
@@ -486,7 +501,19 @@ fn hub_peer_value(result : Result[base_codec::Json, String]) -> Result[PeerAnswe
   match result { Ok(value) => Ok(PeerAnswer::of(value, None)); Err(why) => Err(why) }
 }
 
-fn Plane::hub_peer_answer(self : Plane, token : Int64, result : Result[PeerAnswer, String], _now : Int64, secs : Int64) -> Bool {
+fn Plane::hub_connector_retry(self : Plane, token : Int64, why : String, now : Int64, secs : Int64) -> Unit {
+  let work = match self.hub.inbound.get(token) { Some(w) => w; None => return }
+  if work.retry_at > 0L { return }
+  let delay = if work.retries == 0 { 100L } else { 250L }
+  if work.event.is_some() && work.retries < 2 && now + delay < work.deadline {
+    work.retries += 1
+    work.retry_at = now + delay
+  } else {
+    let _ = self.hub_peer_answer(token, Err(why), secs)
+  }
+}
+
+fn Plane::hub_peer_answer(self : Plane, token : Int64, result : Result[PeerAnswer, String], secs : Int64) -> Bool {
   let work = match self.hub.inbound.get(token) { Some(w) => w; None => return false }
   let _ = self.hub.inbound.remove(token)
   self.hub_peer_reply(work, result, secs)
@@ -495,9 +522,11 @@ fn Plane::hub_peer_answer(self : Plane, token : Int64, result : Result[PeerAnswe
 
 fn Plane::hub_peer_reply(self : Plane, work : HubPeerWork, result : Result[PeerAnswer, String], secs : Int64) -> Unit {
   if work.seq > 0L {
-    if work.from == station_mesh::HUB_PEER && result.is_err() {
-      self.hub_disconnect(clock_monotonic_us() / 1000L, secs, "Hub connector event was not stored")
-      return
+    if work.event.is_some() {
+      match result {
+        Err(why) => self.said.push("Hub connector event " + work.seq.to_string() + " failed: " + why)
+        Ok(_) => ()
+      }
     }
     let n = self.hub.machine.inbox.handled(work.seq, work.msg_id)
     self.hub_ack(n)

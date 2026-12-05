@@ -120,6 +120,13 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
     request: { type: "connect.event", connect: "support@hub", described: connector,
       event: { type: "message", message: { channel: "C-fixture", threadTs: "100.2", ts: "100.2", addressed: true, user: "U-fixture", text: "Hub fixture" } } } });
   await given("connector mailbox acknowledgement", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 2), detail);
+  control({ type: "inbox.msg", workspace: "w1", seq: 3, msgId: "connect:malformed", from: "hub",
+    request: { type: "connect.event", described: connector, event: { type: "message" } } });
+  control({ type: "inbox.msg", workspace: "w1", seq: 4, msgId: "mailbox-after-malformed", from: peer, request: { method: "describe" } });
+  await given("the mailbox advances past a rejected connector event", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 4), detail);
+  assert.equal(conn, ws);
+  assert.equal(ws.readyState, WebSocket.OPEN);
+  assert.equal(controls.filter((f) => f.type === "hello").length, 1);
   const savedConnects = JSON.parse(readFileSync(join(station.data, "remote-connects.json"), "utf8"));
   assert.equal(savedConnects["support@hub.w1"]?.connectId, "support");
   const inbound = new DatabaseSync(join(station.data, "stillfail.db"), { readOnly: true });

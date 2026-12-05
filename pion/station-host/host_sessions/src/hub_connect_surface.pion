@@ -20,7 +20,6 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
     let name = nodepath::basename("/", path.replace("\\", "/"))
     let meta = base_codec::json_obj([("name",base_codec::json_str(name)),("channel",base_codec::json_str(channel)),("size",base_codec::json_int64(file.size))])
     let uploaded = plane.connector_stream(stop,ws,connect,"upload",base_codec::json_arr([meta]),Some(file))
-    let _ = file.close()
     refs.push(uploaded?.json())
   }
   if thread_ts != "" {

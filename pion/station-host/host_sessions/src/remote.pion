@@ -62,7 +62,7 @@ struct Remoting {
   peer_out : host_mesh::ReplyQueue
   // Members' requests over the mesh, checked there (members.pion).
   members_in : host_mesh::MemberQueue
-  asks : Map[Int64,(Result[host_mesh::PeerAnswer,String]) -> Unit]
+  asks : Map[Int64,(host_mesh::PeerReply) -> Unit]
   mut next_ask : Int64
   procs : Map[Int64,TaskProc]
   mut next_proc : Int64
@@ -214,7 +214,7 @@ fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
 }
 
 // Asks another station (`ws` None: the workspace shared with it); `done` runs on this actor's thread.
-fn Remoting::ask(self : Remoting, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], done : (Result[host_mesh::PeerAnswer,String]) -> Unit) -> Unit {
+fn Remoting::ask(self : Remoting, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], done : (Result[host_mesh::PeerAnswer,String]) -> Unit, unreached : Option[(String) -> Unit] = None) -> Unit {
   let cloud = self.cloud_state()
   match remote_colab_id(peer) {
     Some((host,name)) => { self.ask_colab(ws,host,name,request,bytes,done); return }
@@ -267,14 +267,19 @@ fn Remoting::ask(self : Remoting, ws : Option[String], peer : String, request : 
   let plane = match self.plane { Some(p) => p; None => { done(Err("this station is not on the mesh")); return } }
   self.next_ask += 1L
   let token = self.next_ask
-  self.asks.set(token,done)
+  self.asks.set(token, fn(r : host_mesh::PeerReply) -> Unit {
+    match (unreached, r.result) {
+      (Some(f), Err(why)) if r.unreached => f(why)
+      _ => done(r.result)
+    }
+  })
   let _ = plane.ask_to(ws,peer,request,bytes,self.reply_to(token),allow_rig=true)
 }
 
 // A reply slot for `done`, answered on this actor's thread.
 fn Remoting::pending(self : Remoting, done : (Result[host_mesh::PeerAnswer,String]) -> Unit) -> host_mesh::Reply {
   self.next_ask += 1L
-  self.asks.set(self.next_ask,done)
+  self.asks.set(self.next_ask,fn(r : host_mesh::PeerReply) -> Unit { done(r.result) })
   self.reply_to(self.next_ask)
 }
 
@@ -285,7 +290,7 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
   while true {
     match self.peer_out.try_recv() {
       Ok(Some(r)) => match self.asks.get(r.token) {
-        Some(done) => { let _ = self.asks.remove(r.token); done(r.result) }
+        Some(done) => { let _ = self.asks.remove(r.token); done(r) }
         None => ()
       }
       _ => break
@@ -547,7 +552,12 @@ fn Remoting::close(self : Remoting) -> Unit {
   }
   self.hosts = None
   flush_left_behind_jobs(self.left_behind)
-  for token in self.asks.keys() { match self.asks.get(token) { Some(done) => done(Err("station stopping")); None => () } }
+  for token in self.asks.keys() {
+    match self.asks.get(token) {
+      Some(done) => done(host_mesh::PeerReply::{ token, result: Err("station stopping"), unreached: false })
+      None => ()
+    }
+  }
   self.asks.clear()
   self.peer_in.close()
   while true {

@@ -19,7 +19,7 @@ import { PrivateFile } from "../ops/files.ts";
 import { HubConnectorStreams } from "./hub-connector-streams.ts";
 import { type Mesh, meshDscpOf } from "./native.ts";
 import {
-  HUB_CONNECTORS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PEER, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
+  HUB_CONNECTORS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
   type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
 
@@ -883,12 +883,7 @@ export class HubClient {
       return;
     }
     handler(m).then(done, (e) => {
-      log.warn("hub", "a message of the mailbox failed", { from: m.from.slice(0, 12), method: String(m.request?.method ?? ""), error: (e as Error).message });
-      if (m.from === HUB_PEER && m.request?.type === "connect.event") {
-        // Keep the cursor behind this delivery until the reconnect replays it.
-        this.#drop("Hub connector event was not stored");
-        return;
-      }
+      log.warn("hub", "a message of the mailbox failed", { from: m.from.slice(0, 12), seq: m.seq, method: String(m.request?.method ?? m.request?.type ?? ""), error: (e as Error).message });
       done();
     });
   }

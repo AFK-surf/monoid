@@ -128,6 +128,7 @@ pub enum PlaneMessage {
   Fanout(String,String,Int64,Reply)
   ConnectorAsk(String,String,String,Reply)
   ConnectorStream(String,String,String,Option[station_sys::ReadOnlyFile],host_runtime::CancelToken,Reply)
+  ConnectorRetry(Int64,String)
   // The mesh directory's asks (mesh_plane.pion): its rosters, an endpoint mesh operation, the front's word on scopes.
   MeshRosters(Reply)
   MeshOp(String,String,Reply)
@@ -711,6 +712,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
       Ok(Some(NetworkChanged)) => p.apply_congestion()
       Ok(Some(Fanout(ws,request,ms,reply))) => p.hub_fanout(ws,decoded(request),ms,reply,now,secs)
+      Ok(Some(ConnectorRetry(token,why))) => p.hub_connector_retry(token,why,now,secs)
       Ok(Some(ConnectorAsk(ws,kind,request,reply))) => p.hub_connector_ask(ws,kind,decoded(request),reply,now,secs)
       Ok(Some(ConnectorStream(ws,id,request,body,stop,reply))) => p.hub_connector_open(ws,id,decoded(request),body,stop,reply,now,secs)
       Ok(Some(MeshRosters(reply))) => reply.tell(Ok(PeerAnswer::of(p.mesh_rosters(secs),None)))

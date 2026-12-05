@@ -14,6 +14,8 @@ import { hubConfig } from "../src/sessions/config.ts";
 import type { ChatSurface } from "../src/sessions/chat.ts";
 import type { Described } from "../src/connects/remote.ts";
 import { HubClient, type HubSocketEvents } from "../src/mesh/hub-client.ts";
+import type { Inbox } from "../src/mesh/bus.ts";
+import { given } from "./hub-fakes.ts";
 import { attachHubInbound } from "../src/mesh/hub-transport.ts";
 import { HUB_CONNECTORS, type FromHub, type ToHub, decodeToHub } from "../src/mesh/hub-protocol.ts";
 
@@ -34,6 +36,7 @@ function fixture(caps: string[]) {
   const routes = new Map<string, { station: string; revision: number }>();
   let inbound: HubSocketEvents;
   let binary: (frame: HubConnectorStreamFrame) => void = () => {};
+  let onAck: (seq: number) => void = ack.resolve;
   const say = (frame: FromHub) => queueMicrotask(() => inbound.message(JSON.stringify(frame)));
   const sendBinary = (frame: HubConnectorStreamFrame) => queueMicrotask(() => inbound.message(encodeHubStream(frame)));
   const client = new HubClient({
@@ -58,7 +61,7 @@ function fixture(caps: string[]) {
             const result = frame.method === "begin" ? { thread: { channel: "C1", threadTs: "100.2" }, ts: "100.2" } : { answer: { ok: true }, files: [] };
             say({ type: "connect.call.ok", id: frame.id, result });
           }
-          if (frame.type === "inbox.ack") ack.resolve(frame.seq);
+          if (frame.type === "inbox.ack") onAck(frame.seq);
           if (frame.type === "connect.list") say({ type: "connect.list.ok", id: frame.id, connects: rows });
           if (frame.type === "connect.route") {
             const key = `${frame.channel}/${frame.threadTs}`;
@@ -79,7 +82,7 @@ function fixture(caps: string[]) {
   });
   const opened = new Promise<void>((resolve) => { client.onConnected(resolve); });
   client.start();
-  return { client, opened, sent, say, sendBinary, rows, ack, routes, takeBinary(f: (frame: HubConnectorStreamFrame) => void) { binary = f; } };
+  return { client, opened, sent, say, sendBinary, rows, ack, routes, takeAck(f: (seq: number) => void) { onAck = f; }, takeBinary(f: (frame: HubConnectorStreamFrame) => void) { binary = f; } };
 }
 
 test("Hub connector commands require this workspace's negotiated capability", async (t) => {
@@ -177,6 +180,64 @@ test("the actual connector inbox envelope is acknowledged after handling", async
   assert.equal(f.sent.some((frame) => frame.type === "inbox.ack"), false);
   committed.resolve();
   assert.equal(await f.ack.promise, 1);
+});
+
+test("an exhausted Hub connector delivery advances the mailbox on the same connection", async (t) => {
+  const f = fixture([STREAMS_V1, HUB_CONNECTORS]);
+  t.after(() => f.client.stop());
+  await f.opened;
+  const data = await mkdtemp(join(tmpdir(), "hub-connector-retry-"));
+  const handlers = new Map<string, Inbox>();
+  const sleeps = Array.from({ length: 2 }, () => ({
+    started: Promise.withResolvers<number>(), advance: Promise.withResolvers<void>(),
+  }));
+  let attempts = 0;
+  let bounds = 0;
+  const raw = { connects: [] };
+  const connects = new WorkspaceConnects({
+    data, hub: () => ({ quietIn: () => { attempts++; return true; } }) as any,
+    store: {} as any, config: { raw: () => raw, updateSoon: async (write) => write(raw) },
+    bus: { ask: async () => ({}), on: (method, inbox) => { handlers.set(method, inbox); } },
+    here: () => here, home: () => workspace, names: () => null, stations: () => [],
+    sleep: (ms) => {
+      const delay = sleeps[bounds++]!;
+      delay.started.resolve(ms);
+      return delay.advance.promise;
+    },
+  });
+  t.after(async () => {
+    await connects.filesWritten();
+    await rm(data, { recursive: true, force: true });
+  });
+  const later = Promise.withResolvers<void>();
+  attachHubInbound(f.client, async (peer, ws, body) => {
+    if (body.method === "describe") { later.resolve(); return {}; }
+    return handlers.get(body.method)!(peer, body, ws);
+  });
+  f.say({ type: "inbox.msg", seq: 1, msgId: "malformed", workspace, from: "hub", request: { type: "connect.event" } });
+  assert.equal(await given(f.ack.promise, "invalid event is acknowledged without retry"), 1);
+  assert.equal(attempts, 0);
+  assert.equal(bounds, 0);
+
+  f.say({ type: "inbox.msg", seq: 2, msgId: "retiring", workspace, from: "hub", request: {
+    type: "connect.event", connect: "support@hub", described, event: {
+      type: "message", message: { channel: "C1", threadTs: "100.2", ts: "100.2", user: "U1", text: "fixture", addressed: true },
+    },
+  } });
+  assert.equal(await given(sleeps[0]!.started.promise, "first backoff"), 100);
+  f.say({ type: "inbox.msg", seq: 3, msgId: "after", workspace, from: here, request: { method: "describe" } });
+  await given(later.promise, "the next frame is handled while the connector waits");
+  await f.client.connector({ type: "connect.list", workspace });
+  sleeps[0]!.advance.resolve();
+  assert.equal(await given(sleeps[1]!.started.promise, "second backoff"), 250);
+  const advanced = Promise.withResolvers<number>();
+  f.takeAck(advanced.resolve);
+  sleeps[1]!.advance.resolve();
+  assert.equal(await given(advanced.promise, "the mailbox advances past the failed delivery"), 3);
+  assert.equal(attempts, 3);
+  assert.equal(bounds, 2);
+  assert.equal(f.sent.filter((frame) => frame.type === "hello").length, 1);
+  assert.equal(f.client.connected(), true);
 });
 
 test("connector opt-in pauses, rolls back, finishes and imports only after Hub lease release", async (t) => {
