@@ -90,11 +90,36 @@ test "plugins: Liquid Glass Bitwarden approval card renders cleanly and triggers
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_36 = t.find("GitHub Deploy Token") is Some(_); let __mbt_aa_37 : String = "Bitwarden card title, got: " + mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join(" | "); if !(__mbt_aa_36) { panic("assertion failed at plugins_test.mbt:111: " + __mbt_aa_37) } }
   { let __mbt_aa_38 = t.find("从 Bitwarden 取用") is Some(_); let __mbt_aa_39 : String = "Bitwarden card kicker"; if !(__mbt_aa_38) { panic("assertion failed at plugins_test.mbt:112: " + __mbt_aa_39) } }
+  { let __mbt_aa_39a = t.find("通知给 agent") is Some(_); if !(__mbt_aa_39a) { panic("assertion failed: card must disclose notice fields label") } }
+  { let __mbt_aa_39b = t.find("owner, repo, 备注") is Some(_); if !(__mbt_aa_39b) { panic("assertion failed: card must list notice field names") } }
+  { let __mbt_aa_39c = t.find("注入命令环境变量") is Some(_); if !(__mbt_aa_39c) { panic("assertion failed: card must disclose env fields label") } }
+  { let __mbt_aa_39d = t.find("owner, repo") is Some(_); if !(__mbt_aa_39d) { panic("assertion failed: card must list env field names") } }
   { let __mbt_aa_40 = t.find("允许") is Some(_); let __mbt_aa_41 : String = "approve button"; if !(__mbt_aa_40) { panic("assertion failed at plugins_test.mbt:113: " + __mbt_aa_41) } }
   { let __mbt_aa_42 = t.query(.Button, label="拒绝") is Some(_); let __mbt_aa_43 : String = "top-right concentric deny button"; if !(__mbt_aa_42) { panic("assertion failed at plugins_test.mbt:114: " + __mbt_aa_43) } }
   t.tap_text("允许")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_44 = mbt_compat::arr_iter(calls).any(fn(c) { c.0 == "password.approve" }); let __mbt_aa_45 : String = "tapping approve calls password.approve"; if !(__mbt_aa_44) { panic("assertion failed at plugins_test.mbt:117: " + __mbt_aa_45) } }
+  let bw_approvals = mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.approve" })
+  { let __mbt_aa_44 = bw_approvals.length() == 1; let __mbt_aa_45 : String = "tapping approve calls password.approve"; if !(__mbt_aa_44) { panic("assertion failed at plugins_test.mbt:117: " + __mbt_aa_45) } }
+  match bw_approvals[0].1 {
+    mbt_compat::MbtJson::Object(o) => {
+      let exp_notice = Some(mbt_compat::MbtJson::Array([
+        mbt_compat::MbtJson::String("owner"),
+        mbt_compat::MbtJson::String("repo"),
+        mbt_compat::MbtJson::String("备注"),
+      ]))
+      let exp_env = Some(mbt_compat::MbtJson::Array([
+        mbt_compat::MbtJson::String("owner"),
+        mbt_compat::MbtJson::String("repo"),
+      ]))
+      if !(mbt_compat::ordered_map_get_mapkey(o, "noticeFields") == exp_notice) {
+        panic("assertion failed: password.approve must pass card's disclosed noticeFields")
+      }
+      if !(mbt_compat::ordered_map_get_mapkey(o, "envFields") == exp_env) {
+        panic("assertion failed: password.approve must pass card's disclosed envFields")
+      }
+    }
+    _ => panic("expected password.approve params object")
+  }
   { let __mbt_aa_46 = t.audit(); if !(__mbt_aa_46 == []) { panic("assert_eq failed at plugins_test.mbt:121") } }
 }
 

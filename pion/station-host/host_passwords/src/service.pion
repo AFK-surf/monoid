@@ -47,7 +47,12 @@ pub fn PasswordsService::new(
   }
 }
 
-fn PasswordsService::emit(self : PasswordsService, req : base_codec::Json, wake_session : String = "") -> Unit {
+fn PasswordsService::emit(
+  self : PasswordsService,
+  req : base_codec::Json,
+  wake_session : String = "",
+  notice_text : String = "",
+) -> Unit {
   let id = jstr(req, "id")
   let ws = jstr(req, "ws")
   let owner = jstr(req, "owner")
@@ -58,6 +63,7 @@ fn PasswordsService::emit(self : PasswordsService, req : base_codec::Json, wake_
     email: owner,
     data_json: base_codec::json_stringify(req),
     wake_session: wake_session,
+    notice_text: notice_text,
   })
 }
 
@@ -462,10 +468,15 @@ pub fn PasswordsService::grant_with_lock(
     lines.push("Placeholder in " + env_var + ": " + station_vault::placeholder(id))
   }
   match held.secret.username {
-    Some(u) if u != "" => lines.push("Username in STILLFAIL_USERNAME: " + u)
+    Some(u) if u != "" => lines.push("Username in STILLFAIL_USERNAME: " + fold_notice_value(u))
     _ => ()
   }
-  match commit_pending_decision(db, id, "granted", updated, now_ms=now_ms, notify=Some((session, lines.join("\n")))) {
+  let field_notes = password_field_notes(held.secret.custom_fields, held.mode)
+  for i in 0..<field_notes.length() {
+    lines.push(field_notes[i])
+  }
+  let notice = lines.join("\n")
+  match commit_pending_decision(db, id, "granted", updated, now_ms=now_ms) {
     Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist grant: " + e) }
     Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
     Ok(true) => ()
@@ -476,7 +487,7 @@ pub fn PasswordsService::grant_with_lock(
   }
   db.close()
   self.decision_mu.unlock()
-  self.emit(updated, wake_session=session)
+  self.emit(updated, wake_session=session, notice_text=notice)
   None
 }
 
@@ -531,7 +542,7 @@ pub fn PasswordsService::deny_with_lock(
   let session = jstr(req, "session")
   let query = jstr(req, "query")
   let notice = "Password manager request " + id + " (" + query + ") was denied" + suffix + "."
-  match commit_pending_decision(db, id, "denied", updated, now_ms=now_ms, notify=Some((session, notice))) {
+  match commit_pending_decision(db, id, "denied", updated, now_ms=now_ms) {
     Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist denial: " + e) }
     Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
     Ok(true) => ()
@@ -539,7 +550,7 @@ pub fn PasswordsService::deny_with_lock(
   self.keeper.drop_box(id)
   db.close()
   self.decision_mu.unlock()
-  self.emit(updated, wake_session=session)
+  self.emit(updated, wake_session=session, notice_text=notice)
   None
 }
 
@@ -670,8 +681,10 @@ pub fn PasswordsService::run(
     held.secret.value
   }
   let username = held.secret.username.unwrap_or("")
+  let (extra_env, extra_hidden) = password_field_env(held.secret.custom_fields, held.mode)
   let use_ch : Channel[String] = Channel::new(64)
   let ran_box : Channel[Result[host_vault::Ran, String]] = Channel::new(1)
+  let rsa512_refused : Mutex[Array[Bool]] = Mutex::new([false])
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while true {
@@ -697,6 +710,9 @@ pub fn PasswordsService::run(
       base_env,
       held.lease,
       use_ch,
+      extra_env=extra_env,
+      extra_hidden=extra_hidden,
+      rsa512_refused=Some(rsa512_refused),
     )
     use_ch.close()
     let _ = ran_box.send(res)
@@ -708,6 +724,9 @@ pub fn PasswordsService::run(
     Ok(r) => r
     Err(e) => return Err(e)
   }
+  let f = rsa512_refused.lock()
+  let refused_rsa512 = f[0]
+  rsa512_refused.unlock()
   let status_str = if ran.timed_out {
     "timed out"
   } else if ran.signal != "" {
@@ -718,9 +737,27 @@ pub fn PasswordsService::run(
       None => "exit error"
     }
   }
+  let rsa512_hint = if refused_rsa512 {
+    if held.grant_scope == "once" {
+      "SSH agent refused rsa-sha2-512 on this Pion station. Retry with -o PubkeyAcceptedAlgorithms=rsa-sha2-256 (or an Ed25519 key); a new approval is needed because this one-time grant was used."
+    } else {
+      "SSH agent refused rsa-sha2-512 on this Pion station. Retry with -o PubkeyAcceptedAlgorithms=rsa-sha2-256 (or an Ed25519 key)."
+    }
+  } else {
+    ""
+  }
   let body = trim_end_ws(ran.output)
-  if body != "" {
-    Ok("[" + status_str + "]\n" + body)
+  let full_body = if rsa512_hint != "" {
+    if body != "" {
+      body + "\n" + rsa512_hint
+    } else {
+      rsa512_hint
+    }
+  } else {
+    body
+  }
+  if full_body != "" {
+    Ok("[" + status_str + "]\n" + full_body)
   } else {
     Ok("[" + status_str + "]")
   }

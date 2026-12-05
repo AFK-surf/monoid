@@ -24,6 +24,8 @@ export type RunGrant = {
   value: string;
   account: string | null;
   filename?: string;
+  extraEnv?: Readonly<Record<string, string>>;
+  extraHidden?: readonly string[];
 };
 export type RunAsk = { command: string; cwd: string; env?: string; timeoutMs: number };
 export type Ran = { code: number | null; signal: string | null; output: string; cut: boolean; timedOut: boolean; used?: boolean };
@@ -67,7 +69,8 @@ async function shellFor(env: Record<string, string>): Promise<string> {
 /// the secret (a host the proxy put it in, an SSH signature, the start of a command given it in its environment).
 export async function runWithGrant(grant: RunGrant, ask: RunAsk, proxy: Proxy, env: Record<string, string>, used: (detail: string) => void, allowed: () => boolean = () => true): Promise<Ran> {
   const { id, value, account } = grant;
-  const vars: Record<string, string> = { ...env };
+  const vars: Record<string, string> = { ...env, ...(grant.extraEnv ?? {}) };
+  const extraHidden = grant.extraHidden ? [...grant.extraHidden] : [];
   let command = ask.command;
   if (account !== null) vars[ACCOUNT_VAR] = account;
   const ends: (() => void | Promise<void>)[] = [];
@@ -114,13 +117,13 @@ export async function runWithGrant(grant: RunGrant, ask: RunAsk, proxy: Proxy, e
       await writeFile(path, bytes, { mode: 0o600 });
       vars[SECRET_VAR] = path;
       if (ask.env) vars[ask.env] = path;
-      return await spawned(ask, vars, fileHidden(bytes, value));
+      return await spawned(ask, vars, [...fileHidden(bytes, value), ...extraHidden]);
     } else {
       used("environment");
       vars[SECRET_VAR] = value;
       if (ask.env) vars[ask.env] = value;
     }
-    return await spawned({ ...ask, command }, vars, [value]);
+    return await spawned({ ...ask, command }, vars, [value, ...extraHidden]);
   } finally {
     // Last made, first ended: an agent's socket closed before its directory is taken away. One that fails leaves
     // the rest to be ended.
@@ -141,7 +144,20 @@ function fileHidden(bytes: Buffer, b64: string): string[] {
   return Buffer.from(text, "utf8").equals(bytes) ? [text.replace(/\r?\n$/, ""), b64] : [b64];
 }
 
+/// Reject NUL bytes in environment entries or command before Node's `spawn` throws an error containing the secret value.
+/// Names only the variable key, never the value.
+function nulBoundaryError(command: string, env: Record<string, string>): string | null {
+  if (command.includes("\0")) return "refused to start command: command contains a NUL byte";
+  for (const [k, v] of Object.entries(env)) {
+    if (k.includes("\0")) return "refused to start command: environment variable name contains a NUL byte";
+    if (v.includes("\0")) return `refused to start command: environment variable ${k} contains a NUL byte`;
+  }
+  return null;
+}
+
 async function spawned(ask: RunAsk, env: Record<string, string>, hidden: string[]): Promise<Ran> {
+  const nulErr = nulBoundaryError(ask.command, env);
+  if (nulErr !== null) return { code: null, signal: null, output: nulErr, cut: false, timedOut: false };
   let shell: string;
   try {
     shell = await shellFor(env);
@@ -186,6 +202,8 @@ const CAPTURE_MAX = 64 * 1024;
 /// Runs `command` (by sh -c) in `cwd` and takes what it prints as a secret: none of it is shown, its standard error only
 /// with the output hidden in it.
 export async function capture(command: string, cwd: string, env: Record<string, string>, timeoutMs: number): Promise<Captured> {
+  const nulErr = nulBoundaryError(command, env);
+  if (nulErr !== null) return { code: null, signal: null, out: "", err: nulErr, timedOut: false, tooLong: false };
   let shell: string;
   try {
     shell = await shellFor(env);
