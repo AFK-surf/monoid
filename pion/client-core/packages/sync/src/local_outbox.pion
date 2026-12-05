@@ -101,6 +101,9 @@ pub struct LocalOutbox {
   in_flight_pending : Map[String, Bool]
   in_flight_overlays : Map[String, Bool]
   station_epochs : Map[String, Int64]
+  mut pending_load_failed : Bool
+  staged_pending_reconciles : Array[StagedPendingReconcile]
+  staged_entry_reconciles : Array[(String, Int, String, Int)]
   mut on_error : (String, String) -> Unit
   /// A message's words gone up as a file of their own (`inlineUpload`): its station, the file's path there, the words.
   pub mut on_inline_uploaded : (String, String, String) -> Unit
@@ -109,6 +112,7 @@ pub struct LocalOutbox {
   pub mut uploads_k : (String, Array[(String, String)], (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit
   pub mut station_down : (String) -> Bool
   pub mut on_uploads_sent : (Array[String]) -> Unit
+  pub mut on_pending_made : (String, String) -> Unit
 }
 
 fn thread_flight_key(station : String, thread : Int) -> String {
@@ -171,6 +175,9 @@ pub fn LocalOutbox::new(
     in_flight_pending: Map::new(),
     in_flight_overlays: Map::new(),
     station_epochs: Map::new(),
+    pending_load_failed: true,
+    staged_pending_reconciles: [],
+    staged_entry_reconciles: [],
     on_error: fn(_code : String, _msg : String) -> Unit {},
     on_inline_uploaded: fn(_st : String, _path : String, _text : String) -> Unit {},
     uploads_k: fn(
@@ -180,6 +187,7 @@ pub fn LocalOutbox::new(
     ) -> Unit { k(Ok([])) },
     station_down: fn(_st : String) -> Bool { false },
     on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
+    on_pending_made: fn(_st : String, _ckey : String) -> Unit {},
   }
   let _ = ob.load_from_db()
   ob
@@ -206,6 +214,9 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.in_flight_threads.clear()
   self.in_flight_pending.clear()
   self.in_flight_overlays.clear()
+  self.pending_load_failed = true
+  self.staged_pending_reconciles.clear()
+  self.staged_entry_reconciles.clear()
   let eks = self.station_epochs.keys()
   for i in 0..<eks.length() {
     self.station_epochs.set(eks[i], self.station_epoch(eks[i]) + 1L)
@@ -284,6 +295,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   }
   self.station_epochs.set(station, self.station_epoch(station) + 1L)
   self.station_transports.remove(station)
+  self.clear_staged_pending_station(station)
   let kept_msgs : Array[OutboxMessage] = []
   for i in 0..<self.queued_messages.length() {
     if self.queued_messages[i].station != station {
@@ -427,14 +439,19 @@ fn LocalOutbox::load_outbox_rows(self : LocalOutbox, rows : Array[store::OutboxR
 }
 
 fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
+  let mut all_pending_ok = false
   let prows = match store::list_all_pending(self.db) {
-    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Ok(rs) => {
+      all_pending_ok = true
+      rs
+    }
     sql::SqlResult::Err(_) =>
     match store::list_pending_for_station(self.db, self.station) {
       sql::SqlResult::Ok(rs) => rs
       sql::SqlResult::Err(_) => []
     }
   }
+  self.pending_load_failed = !all_pending_ok
   for i in 0..<prows.length() {
     let pr = prows[i]
     let mut dup = false
@@ -474,13 +491,16 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
     if !dup {
       match base_codec::json_parse(cr.json) {
         base_codec::JsonParseResult::Ok(cj) => {
-          // (a classification a run before asked: its answer never came, the station's row stands)
-          if j_str(cj, "kind") == "classify" {
+          let kind_s = j_str(cj, "kind")
+          let method_s = j_str(cj, "method")
+          let path_s = j_str(cj, "path")
+          let body_raw = base_codec::json_get(cj, "body")
+          // (a classification a run before asked: its answer never came, the station's row stands; login/profile/credential
+          // mutations never belong in SQLite `changing` and any legacy row is scrubbed on cold start)
+          if kind_s == "classify" || is_credential_changing_op(kind_s) || is_credential_changing_path(path_s) || is_credential_changing_body(body_raw) {
             let _ = self.db.run(sql_changing_delete(), params=[base_codec::json_str(cr.station), base_codec::json_int(cr.id)])
             continue
           }
-          let method_s = j_str(cj, "method")
-          let path_s = j_str(cj, "path")
           if method_s.length() > 0 && path_s.length() > 0 {
             let body_opt = match base_codec::json_get(cj, "body") {
               Some(base_codec::Json::Null) | None => None
@@ -513,7 +533,10 @@ pub fn LocalOutbox::load_from_db(self : LocalOutbox) -> sql::SqlResult[Int] {
     sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(_) =>
     match store::list_outbox_for_station(self.db, self.station) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Err(e) => {
+        self.pending_load_failed = true
+        return sql::SqlResult::Err(e)
+      }
       sql::SqlResult::Ok(rs) => rs
     }
   }
@@ -633,16 +656,17 @@ fn LocalOutbox::write_thread_outbox_in_burst(
   }
 }
 
-fn LocalOutbox::remove_queued_message(
+fn LocalOutbox::remove_queued_message_in_thread(
   self : LocalOutbox,
   station : String,
+  thread : Int,
   client_key : String,
 ) -> Option[OutboxMessage] {
   let mut found : Option[OutboxMessage] = None
   let kept : Array[OutboxMessage] = []
   for i in 0..<self.queued_messages.length() {
     let m = self.queued_messages[i]
-    if m.station == station && m.client_key == client_key && found.is_none() {
+    if m.station == station && m.thread == thread && m.client_key == client_key && found.is_none() {
       found = Some(m)
     } else {
       kept.push(m)
@@ -723,7 +747,8 @@ fn parse_station_error(body : Bytes, status : Int) -> (String, String) {
   (code, recovery)
 }
 
-/// Reconcile an incoming server entry carrying an exact `client_key` / `idem` inside the caller's `Burst`.
+/// Reconcile an incoming server entry carrying an exact `client_key` / `idem` inside the caller's `Burst`,
+/// filtering against the transaction's latest SQLite `outbox` JSON array and deferring `queued_messages` mutation until `COMMIT`.
 pub fn LocalOutbox::reconcile_entry_in_burst(
   self : LocalOutbox,
   b : sql::Burst,
@@ -731,36 +756,21 @@ pub fn LocalOutbox::reconcile_entry_in_burst(
   server_n : Int,
   client_key : String,
   station : Option[String] = None,
-) -> Unit {
-  let st = resolve_station(self.station, station)
-  match self.remove_queued_message(st, client_key) {
-    Some(_) => {
-      let _ = self.write_thread_outbox_in_burst(b, st, thread)
-      self.outbox.tell(CoreEvent::OutboxResolved(st, thread, client_key, server_n))
-    }
-    None => ()
-  }
+) -> sql::SqlResult[Unit] {
+  self.stage_entry_reconcile_in_burst(b, resolve_station(self.station, station), thread, server_n, client_key)
 }
 
-/// Reconcile an incoming server chat carrying an exact `client_key` inside the caller's `Burst`.
+/// Reconcile an incoming server chat carrying an exact `client_key` inside the caller's `Burst`,
+/// atomically transferring any `op.queue` messages into SQLite `outbox` before deleting `pending`
+/// and deferring all in-memory `LocalOutbox` mutations + `CoreEvent` emissions until `COMMIT`.
 pub fn LocalOutbox::reconcile_pending_chat_in_burst(
   self : LocalOutbox,
   b : sql::Burst,
   chat_id : String,
   client_key : String,
   station : Option[String] = None,
-) -> Unit {
-  let st = resolve_station(self.station, station)
-  match self.remove_queued_pending(st, client_key) {
-    Some(op) => {
-      if op.made.is_some() {
-        self.resolved_pending.set(op.client_key, op)
-      }
-      let _ = b.run(sql_pending_delete(), params=[base_codec::json_str(client_key), base_codec::json_str(st)])
-      self.outbox.tell(CoreEvent::OverlayApplied(st, chat_id, "pending_resolved"))
-    }
-    None => ()
-  }
+) -> sql::SqlResult[Unit] {
+  self.stage_pending_reconcile_in_burst(b, resolve_station(self.station, station), chat_id, client_key)
 }
 
 /// What a write the person is told was kept refuses where the account's database is a newer core's, held read-only
@@ -849,7 +859,7 @@ pub fn LocalOutbox::send_message(
     self.write_thread_outbox_in_burst(b, st, thread)
   }) {
     sql::SqlResult::Err(e) => {
-      let _ = self.remove_queued_message(st, client_key)
+      let _ = self.remove_queued_message_in_thread(st, thread, client_key)
       return sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(_) => ()
@@ -994,6 +1004,20 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         return
       }
       match ex {
+        effect::Exit::Interrupted => {
+          k(effect::Exit::Interrupted)
+          return
+        }
+        _ => ()
+      }
+      if self.outbox_entry(msg.station, msg.thread, msg.client_key).is_none() {
+        if self.online {
+          self.pump_thread(rt, msg.station, msg.thread)
+        }
+        k(effect::Exit::Succeeded(()))
+        return
+      }
+      match ex {
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(_) => {
           // Transient network drop: mark `failed` + `unreached` and STOP pumping this thread (strict FIFO!).
@@ -1025,11 +1049,15 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
                     if ack_key == msg.client_key {
                       // NEVER insert a synthetic half-baked `entry` row here; real entries arrive via SSE `thread` or fetch.
                       let burst = sql::Burst::new(self.db)
-                      let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                      match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
                         self.reconcile_entry_in_burst(b, msg.thread, server_n, msg.client_key, station=Some(msg.station))
-                        reconciled = true
-                        sql::SqlResult::Ok(())
-                      })
+                      }) {
+                        sql::SqlResult::Ok(_) => {
+                          self.commit_staged_pending(rt=Some(rt))
+                          reconciled = true
+                        }
+                        sql::SqlResult::Err(_) => self.rollback_staged_pending()
+                      }
                     }
                   }
                   None => ()
@@ -1043,7 +1071,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
           } else if reply.status >= 400 && reply.status < 500 {
             // Permanent station refusal: roll back local `outbox` and notify UI with recovery hint.
             let (code, recovery) = parse_station_error(reply.body, reply.status)
-            let _ = self.remove_queued_message(msg.station, msg.client_key)
+            let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
             let burst = sql::Burst::new(self.db)
             let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
               self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
@@ -1085,6 +1113,10 @@ pub fn LocalOutbox::apply_op(
     Some(e) => return sql::SqlResult::Err(e)
     None => ()
   }
+  // Never accept login/profile/credential operations into SQLite `changing`; cc_calls routes them directly.
+  if is_credential_changing_op(op_kind) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: op_kind + " cannot be queued in outbox" })
+  }
   let req_st = match req.target {
     OpTarget::Station(s) => if s.length() > 0 { Some(s) } else { None }
     _ => None
@@ -1118,10 +1150,6 @@ pub fn LocalOutbox::apply_op(
     fallback_method: fb_method,
     fallback_path: fb_path,
     previous_chat_json: prev,
-  }
-  // Never accept credential-bearing signin.fill into the outbox; cc_calls routes it directly via call_station_read.
-  if op_kind == "signin.fill" {
-    return sql::SqlResult::Err(shell::ShellError::{ message: "signin.fill cannot be queued in outbox" })
   }
   self.queued_overlays.push(ov)
   let body_j = match req.body {

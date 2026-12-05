@@ -216,6 +216,7 @@ pub struct MdStore {
   mut use_order : Array[String]
   mut kept_there : Bool
   budget : MdBudget
+  pub on_stale : Option[(String, Int, String, String, String) -> Unit]
   later_fn : () -> Unit
   mut asked_later : Bool
 }
@@ -225,6 +226,7 @@ pub fn MdStore::new(
   station : String,
   later : () -> Unit = fn() -> Unit {},
   budget : Option[MdBudget] = None,
+  on_stale : Option[(String, Int, String, String, String) -> Unit] = None,
 ) -> MdStore {
   let b = match budget {
     Some(existing) => existing
@@ -243,6 +245,7 @@ pub fn MdStore::new(
     use_order: [],
     kept_there: true,
     budget: b,
+    on_stale,
     later_fn: later,
     asked_later: false,
   }
@@ -261,9 +264,10 @@ pub fn MdStores::new(
   db : sql::Sql,
   default_station : String,
   later : () -> Unit = fn() -> Unit {},
+  on_stale : Option[(String, Int, String, String, String) -> Unit] = None,
 ) -> MdStores {
   let budget = MdBudget::new()
-  let default_store = MdStore::new(db, default_station, later=later, budget=Some(budget))
+  let default_store = MdStore::new(db, default_station, later=later, budget=Some(budget), on_stale=on_stale)
   let stores : Map[String, MdStore] = Map::new()
   stores.set(default_station, default_store)
   MdStores::{ db, budget, stores, default_store }
@@ -283,7 +287,7 @@ pub fn MdStores::for_station(self : MdStores, station : String) -> MdStore {
   match self.stores.get(station) {
     Some(ms) => ms
     None => {
-      let ms = MdStore::new(self.db, station, budget=Some(self.budget))
+      let ms = MdStore::new(self.db, station, budget=Some(self.budget), on_stale=self.default_store.on_stale)
       self.stores.set(station, ms)
       ms
     }
@@ -605,6 +609,7 @@ pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bo
 
 pub fn MdStore::older_kept(self : MdStore, key : String) -> Option[String] {
   let cand = older_md_keys(key)
+  self.preload(cand, older=false)
   for i in 0..<cand.length() {
     let o = cand[i]
     if self.has(o) {

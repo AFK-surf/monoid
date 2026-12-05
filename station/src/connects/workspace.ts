@@ -10,19 +10,24 @@ import { Clock, Duration, Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
 import { error, input, ok, Refused, segment } from "../api/request.ts";
 import { type Inbox, NoLink, Refused as Declined } from "../mesh/bus.ts";
-import { PeerStopped, mayHaveRun } from "../mesh/peer.ts";
+import { PeerGone, PeerStopped, mayHaveRun } from "../mesh/peer.ts";
+import { HubError, type HubClient } from "../mesh/hub-client.ts";
+import { HUB_PEER } from "../mesh/hub-protocol.ts";
+import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { Agents } from "../sessions/agents.ts";
 import { type ChatEvent, markNotice } from "../sessions/chat.ts";
 import type { ConnectKind } from "../sessions/config.ts";
 import { type Hub, Retiring } from "../sessions/hub.ts";
-import { ControlPlane, Parts, Paths, Peers, StationConfig, Store } from "../services.ts";
+import { ControlPlane, MeshSide, Parts, Paths, Peers, StationConfig, Store } from "../services.ts";
 import type { Store as StoreT } from "../store/store.ts";
 import { isSlackWrite } from "../tools/mcp.ts";
 import { lessBusy } from "../../../shared/station-busy.ts";
 import type { FeishuThreadsSnapshot } from "../feishu/threads.ts";
 import type { NameBook } from "./names.ts";
+import { HubConnectSurface, hubConfigFromStation, stationConfigFromHub } from "./hub.ts";
+import { manages } from "../api/routes/connects.ts";
 import { BOTS, CALL, CLAIM, DIRECTORY, EVENT, HOLDS, LIST, MOVED, ROUTE, ROUTED, RemoteConnects, RemoteSurface, TAKE, THREADS_OWNED, type Described, type Known, answerCall, describe, knownIn, knownOf, localOf, threadOfEvent } from "./remote.ts";
 import { type ConnectClaim, ConnectDirectory, claimIn, claimOfEntry, compareClaims, nextClaimEpoch, sameClaim, sealed, shownClaim } from "./directory.ts";
 
@@ -47,8 +52,12 @@ export type WorkspaceConnectsDeps = {
   /// The stations of one of this station's workspaces (the cloud's roster: `{id, name}`); none of any other.
   stations: (ws: string) => Json[];
   bus: { ask(station: string, request: Json): Promise<Json>; on(method: string, inbox: Inbox): void; heard?(f: (peer: string) => void): void };
+  /// Told each time the rosters may have changed (a station come, its addresses known): `stations` read again then.
+  rosters?: (f: () => void) => () => void;
   /// Each platform's names book.
   names: (kind: ConnectKind) => NameBook | null;
+  connectorHub?: (workspace: string) => HubClient | null;
+  reconcileConnect?: (kind: string, id: string) => Promise<void>;
   /// This station's own `describe` payload (load, mode, sessions) without sending a peer RPC to itself.
   selfLoad?: () => Promise<Json>;
   /// Effect Clock sleep for bounding `describe` RPC waits (no raw setTimeout).
@@ -97,6 +106,10 @@ const CONNECTS_READY_TIMEOUT_MS = 15_000;
 const ACCEPT_WAIT_MS = 5_000;
 const FENCE_MS = 2_500;
 const PROBE_MS = 2_000;
+/// A station a directory exchange failed with (its address not known yet, its transport busy, as both start) is asked
+/// again after this, twice as long each time up to RETRY_MOST_MS (share/memory.ts): never at each request.
+const RETRY_MS = 1_000;
+const RETRY_MOST_MS = 5 * 60_000;
 /// How many claims or threads one `connect.directory` or `connect.threadsOwned` page carries (one answer is one line of
 /// the mesh); and the most pages a station asks of one other in a round.
 const PAGE_SIZE = 500;
@@ -115,6 +128,14 @@ export function mayHaveTaken(error: unknown): boolean {
   return mayHaveRun(error);
 }
 
+function connectorRows(rows: unknown[]) {
+  return rows.map((value) => {
+    const row = value as { connectId?: string; fingerprint?: string; enabled?: boolean; leaseHeld?: boolean; state?: string } | null;
+    const enabled = typeof row?.enabled === "boolean" ? row.enabled : typeof row?.state === "string" ? row.state !== "disabled" : undefined;
+    return { connectId: row?.connectId, fingerprint: row?.fingerprint, enabled, leaseHeld: row?.leaseHeld };
+  });
+}
+
 export class WorkspaceConnects {
   readonly remote: RemoteConnects;
   /// The workspace's connect directory as this station has it (connects/directory.ts).
@@ -126,6 +147,10 @@ export class WorkspaceConnects {
   readonly #exchanging = new Map<string, Promise<boolean>>();
   /// The version of this station's directory each station was last heard and asked at (`heard`).
   readonly #tried = new Map<string, number>();
+  /// Each station whose exchange failed: asked again by the clock with a backoff (`#again`), dropped once told whole.
+  readonly #retries = new Map<string, { wait: number; due: boolean; cancel: () => void }>();
+  /// The station's clock for those retries; none given (tests of before): none tried again.
+  readonly #time: Fibers | null;
   /// The ids of config.json's connects as the directory was last brought in line with it (null: not yet): one not there
   /// then is one added since (`#refresh`).
   #localIds: Set<string> | null = null;
@@ -167,6 +192,7 @@ export class WorkspaceConnects {
 
   constructor(d: WorkspaceConnectsDeps) {
     this.d = d;
+    this.#time = d.clock !== undefined ? new Fibers("connects", d.clock) : null;
     this.uploads = join(d.data, "run", "connect-uploads");
     this.heldFile = join(d.data, "replica", "held-events.jsonl");
     // What a process before left of the files remote chats posted, taken away off the thread; the first upload waits for it.
@@ -175,7 +201,14 @@ export class WorkspaceConnects {
       const kept = JSON.parse(readFileSync(join(d.data, "replica", "awaiting.json"), "utf8")) as Record<string, string[]>; // sync: read once, before the station serves
       for (const [id, keys] of Object.entries(kept)) if (Array.isArray(keys) && keys.length > 0) this.awaiting.set(id, new Set(keys));
     } catch {}
-    this.remote = new RemoteConnects(d.data, d.here, (station, request) => d.bus.ask(station, request), d.names);
+    this.remote = new RemoteConnects(d.data, d.here, (station, request) => d.bus.ask(station, request), d.names, (id, known, remote, names) => {
+      if (remote.station !== HUB_PEER) return undefined;
+      return new HubConnectSurface(id, known, remote.described, () => {
+        const client = d.connectorHub?.(remote.described.workspace);
+        if (client == null) throw new Error("This workspace's Hub connector is offline");
+        return client;
+      }, names);
+    });
     this.directory = new ConnectDirectory(d.data);
     // (the moves under way as this station stopped: settled as it starts and as the station each went to is heard from)
     try {
@@ -219,6 +252,9 @@ export class WorkspaceConnects {
         void this.#exchange(peer).catch(() => false);
       }
     });
+    // (a station come into a roster or its addresses known after this one fenced: asked once it can be, not only when
+    // it is heard from, which two that both started at once may never be)
+    d.rosters?.(() => this.#rostersChanged());
     // Claims another station made or took (connects/directory.ts): merged, and one that takes a connect of this
     // station's from it yielded to.
     // (a full station of the workspace alone: a task-only one or a rig, someone's own machine, claims no connect and
@@ -316,9 +352,10 @@ export class WorkspaceConnects {
       return answered;
     });
     // Whether one of this station's connects of that workspace has that secret.
-    d.bus.on(LIST, async (_peer, request, workspace) => {
+    d.bus.on(LIST, async (peer, request, workspace) => {
       const print = typeof request?.fingerprint === "string" ? request.fingerprint : "";
-      return { has: this.entries().some((c) => this.workspaceOf(c) === workspace && fingerprint(kindOf(c), c?.[kindOf(c)]) === print) };
+      return { has: this.entries().some((c) => this.workspaceOf(c) === workspace && (peer !== HUB_PEER || c.enabled !== false)
+        && fingerprint(kindOf(c), c?.[kindOf(c)]) === print) };
     });
     d.bus.on(TAKE, (peer, request, workspace) => this.take(peer, request, workspace));
     // (the bots of another station's connects, told as they change: its notices are no person's message here)
@@ -350,21 +387,23 @@ export class WorkspaceConnects {
   /// runs (here, or asked of the station it runs on, `connect.route`). Not a routed kind: refused.
   async route(id: string, channel: string, threadTs: string, station: string): Promise<void> {
     const entry = this.entryOf(id);
+    const remote = this.remote.surface(id);
+    if (remote instanceof HubConnectSurface && (entry === undefined || entry.hubTransfer != null)) return remote.moveRoute(channel, threadTs, station);
     if (entry !== undefined) {
       if (!ROUTED.includes(kindOf(entry) as never) || entry.mode === "single-session") throw new Error("that connect's chats run only where it runs");
       return this.routeHere(id, channel, threadTs, station);
     }
-    const remote = this.remote.surface(id);
     if (remote === undefined) throw new Error(`connect ${id} is not known here`);
     await this.d.bus.ask(remote.station, { method: ROUTE, workspace: remote.described.workspace, connect: knownOf(id, this.d.here()), channel, threadTs, station });
   }
 
   /// Connect `id` as this station knows it: where it runs and what it says of itself (null: not known here), so that a
   /// station a chat of it is handed to posts through it before it heard any of its events (`learnOf`).
-  describedFor(id: string): { station: string; described: Described } | null {
+  describedFor(id: string): { station: string; described: Described; hubConnectId?: string } | null {
+    const remote = this.remote.surface(id);
+    if (remote instanceof HubConnectSurface) return { station: HUB_PEER, described: remote.described, hubConnectId: remote.known.id };
     const own = this.described(id);
     if (own !== null) return { station: this.d.here(), described: own };
-    const remote = this.remote.surface(id);
     return remote === undefined ? null : { station: remote.station, described: remote.described };
   }
 
@@ -374,6 +413,16 @@ export class WorkspaceConnects {
     const id = localOf(known, this.d.here());
     if (this.entryOf(id) !== undefined) return;
     this.remote.learn(id, station, described);
+  }
+
+  async learnHubOf(known: Known, ws: string, described: Described, connectId: string): Promise<string> {
+    if (described?.workspace !== ws || !ROUTED.includes(described.kind) || !/^[a-zA-Z0-9_-]{1,128}$/.test(connectId) || this.d.connectorHub?.(ws) == null) {
+      throw new Error("The destination needs an online Hub that supports this workspace's connector");
+    }
+    const id = this.remote.hubAlias(ws, connectId) ?? localOf(known, this.d.here());
+    if (this.entryOf(id) !== undefined) throw new Error("A local connector already uses the incoming connector's ID");
+    await this.remote.learnHub(id, ws, described, connectId);
+    return id;
   }
 
   private entries(): Json[] {
@@ -488,6 +537,17 @@ export class WorkspaceConnects {
   /// An event of a connect of another station's for a chat here; or one kept on a station retired for one of its
   /// connects that moved here since (`kept`), taken as this station's connect's own (`moveAll`).
   private async taken(peer: string, request: Json, workspace: string | undefined): Promise<Json> {
+    if (peer === HUB_PEER && workspace !== undefined) return this.takenFromHub(request, workspace);
+    if (request?.hubRelay === true && typeof workspace === "string" && this.inWorkspace(workspace, peer)) {
+      const connect = typeof request.connect === "string" ? /^([a-zA-Z0-9_-]{1,128})@hub$/.exec(request.connect)?.[1] : undefined;
+      const id = connect === undefined ? null : this.remote.hubAlias(workspace, connect);
+      const event: ChatEvent = request.event;
+      if (id === null || event == null) throw new Error("Hub connector handover not found");
+      const thread = threadOfEvent(event);
+      if (this.d.hub().movedTo(id, thread.channel, thread.threadTs) !== null) throw new Error("This station has handed the Hub connector chat on");
+      await this.d.hub().receive(id, event);
+      return { ok: true };
+    }
     const known = knownIn(request?.connect);
     if (request?.kept === true) {
       const id = known === null ? "" : localOf(known, this.d.here());
@@ -547,6 +607,156 @@ export class WorkspaceConnects {
       });
     }
     return { ok: true };
+  }
+
+  private async takenFromHub(request: Json, workspace: string): Promise<Json> {
+    const described: Described | undefined = request?.described;
+    const connect = typeof request?.connect === "string" ? /^([a-zA-Z0-9_-]{1,128})@hub$/.exec(request.connect)?.[1] : undefined;
+    const event = request?.event;
+    if (connect === undefined || described?.workspace !== workspace || !ROUTED.includes(described.kind)
+      || !Array.isArray(described.has) || !Array.isArray(described.mention) || typeof described.bind?.runtime !== "string") {
+      throw new Declined("Invalid Hub connector binding for this workspace");
+    }
+    const message = event?.type === "message" || event?.type === "ownNotice";
+    const item = message ? event.message : event;
+    if (!["message", "ownNotice", "changed", "stop", "loginCode"].includes(event?.type)
+      || typeof item?.channel !== "string" || !item.channel || typeof item.threadTs !== "string" || !item.threadTs
+      || typeof item.ts !== "string" || !item.ts
+      || ((message || event.type === "changed") && typeof item.text !== "string")
+      || (message && (typeof item.user !== "string" || !item.user))
+      || (event.type === "loginCode" && (typeof item.user !== "string" || typeof item.code !== "string"))) {
+      throw new Declined("Invalid Hub connector event");
+    }
+    const sleep = this.d.sleep ?? ((ms: number) => Effect.runPromise(Effect.sleep(Duration.millis(ms))));
+    for (const backoff of [100, 250, 0]) {
+      try {
+        await this.deliverFromHub(workspace, connect, described, event);
+        return { ok: true };
+      } catch (error) {
+        const { code, errcode } = (error ?? {}) as NodeJS.ErrnoException & { errcode?: number };
+        const busy = typeof errcode === "number" && ((errcode & 255) === 5 || (errcode & 255) === 6);
+        const retryable = error instanceof Retiring || error instanceof NoLink || error instanceof PeerGone
+          || busy || code === "EBUSY" || code === "EAGAIN";
+        if (!backoff || event.type === "loginCode" || !retryable) throw error;
+        await sleep(backoff);
+        if (this.d.connectorHub?.(workspace) === null) throw new Declined("Hub connector access ended");
+      }
+    }
+  }
+
+  private async deliverFromHub(workspace: string, connect: string, described: Described, event: ChatEvent): Promise<void> {
+    if (event.type === "message" && this.d.hub().quietIn(workspace)) throw new Retiring();
+    const id = this.remote.hubAlias(workspace, connect) ?? `${connect}@hub.${workspace}`;
+    const imported = this.entries().find((c) => c?.hubImported === connect && this.workspaceOf(c) === workspace && c?.enabled !== false);
+    if (imported !== undefined) {
+      await this.d.hub().receive(imported.id, event);
+      return;
+    }
+    await this.remote.learnHub(id, workspace, described, connect);
+    const thread = threadOfEvent(event);
+    const moved = this.d.hub().movedTo(id, thread.channel, thread.threadTs);
+    if (moved !== null && moved !== this.d.here()) {
+      await this.d.bus.ask(moved, { method: EVENT, workspace, hubRelay: true, connect: `${connect}@hub`, event });
+    } else {
+      await this.d.hub().receive(id, event);
+    }
+  }
+
+  async hubMigration(workspace: string, id: string, stage: "prepare" | "finish" | "abort" | "import", body: Json): Promise<Json> {
+    const candidate = this.entryOf(id);
+    const connectId = stage === "import" ? id : candidate?.hubImported ?? this.remote.hubConnectId(id, workspace) ?? id;
+    if (typeof connectId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(connectId)) throw new Refused(400, "Invalid Hub connector ID");
+    const hub = this.d.connectorHub?.(workspace);
+    if ((hub == null && stage !== "import") || this.d.reconcileConnect === undefined) throw new Refused(503, "Connect this workspace's Station to its Hub and retry");
+    let answer: Json;
+    await this.inTurn(`hub\0${workspace}\0${id}`, async () => {
+      const rows = hub == null ? [] : connectorRows((await hub.connector({ type: "connect.list", workspace })).connects);
+      const record = rows.find((row) => row?.connectId === connectId);
+      const standardList = rows.every((row) => typeof row?.leaseHeld === "boolean" && typeof row.fingerprint === "string" && typeof row.enabled === "boolean");
+      if (!standardList) throw new Refused(409, "Update the Hub before moving connectors");
+      if (stage === "import") {
+        if (hub != null && (record?.enabled !== false || record.leaseHeld !== false)) throw new Refused(409, "Stop the Hub connector and wait until its runner has disconnected");
+        const alias = this.remote.hubAlias(workspace, id);
+        const matching = this.entries().find((c) => c?.hubImported === id && this.workspaceOf(c) === workspace);
+        const localId = alias ?? matching?.id ?? id;
+        const entry = stationConfigFromHub(body.config, localId, workspace);
+        const kind = kindOf(entry);
+        const print = fingerprint(kind, entry[kind]);
+        if (hub != null && record?.fingerprint !== print) throw new Refused(409, "Export the stopped Hub connector again before importing it");
+        if (this.entries().some((e) => e.id !== localId && this.workspaceOf(e) === workspace && fingerprint(kindOf(e), e[kindOf(e)]) === print)) {
+          throw new Refused(409, "These credentials already belong to a Station connector");
+        }
+        const existing = this.entryOf(localId);
+        if (existing !== undefined && (existing.hubImported !== id || this.workspaceOf(existing) !== workspace || fingerprint(kindOf(existing), existing[kindOf(existing)]) !== print || existing.hubTransfer !== undefined)) throw new Refused(409, "A Station connector already uses this ID");
+        if (existing === undefined) {
+          if (kind === "feishu" && body.feishuThreads !== undefined) await this.d.feishuThreads?.import(localId, body.feishuThreads);
+          await this.d.config.updateSoon((raw) => {
+            const all = Array.isArray(raw.connects) ? raw.connects : (raw.connects = []);
+            if (all.some((c: Json) => c.id === localId)) throw new Refused(409, "A Station connector already uses this ID");
+            all.push({ ...entry, hubImported: id });
+          });
+        }
+        await this.remote.forgetHub(localId);
+        await this.d.reconcileConnect!(kind, localId);
+        answer = { id: localId };
+        return;
+      }
+
+      const entry = this.entryOf(id);
+      if (entry === undefined && stage === "finish" && this.remote.hubAlias(workspace, connectId) === id) { answer = { id: connectId, localId: id }; return; }
+      if (entry === undefined || this.workspaceOf(entry) !== workspace || !ROUTED.includes(kindOf(entry) as ConnectKind)) throw new Refused(404, "No Slack or Feishu connector of that ID in this workspace");
+      const kind = kindOf(entry);
+      const print = fingerprint(kind, entry[kind]);
+      const pending = entry.hubTransfer as { token: string; enabled: boolean; described: Described } | undefined;
+      if (stage === "prepare") {
+        if (this.isMoving(id) || rows.some((r) => r?.fingerprint === print && (r.enabled || r.leaseHeld))) throw new Refused(409, "This connector is already active on a Hub or moving to another station");
+        const described = pending?.described ?? this.described(id);
+        if (described === null || print === null) throw new Refused(409, "Wait for the Station connector to start and retry");
+        const readRoutes = () => {
+          const rows = new Map(this.d.store.connectLocalThreads(id, 10_001).map((t) => [`${t.channel}\0${t.threadTs}`, { ...t, station: this.d.here() }]));
+          for (const t of this.d.store.connectThreads(id, 10_001)) rows.set(`${t.channel}\0${t.threadTs}`, t);
+          return rows;
+        };
+        if (readRoutes().size > 10_000) throw new Refused(409, "This connector has too many routes to transfer in one request");
+        const transfer = pending ?? { token: randomBytes(16).toString("hex"), enabled: entry.enabled !== false, described };
+        await this.d.config.updateSoon((raw) => {
+          const c = raw.connects.find((c: Json) => c.id === id);
+          if (c === undefined || JSON.stringify(c) !== JSON.stringify(entry)) throw new Refused(409, "The Station connector changed. Prepare the move again");
+          c.enabled = false;
+          c.hubTransfer = transfer;
+        });
+        await this.d.reconcileConnect!(kind, id);
+        await this.remote.learnHub(id, workspace, described, connectId);
+        const routes = readRoutes();
+        const feishuThreads = kind === "feishu" ? this.d.feishuThreads?.snapshot(id) : null;
+        answer = { id: connectId, localId: id, token: transfer.token, config: hubConfigFromStation(entry, this.d.here()), threads: [...routes.values()], ...(feishuThreads == null ? {} : { feishuThreads }) };
+        return;
+      }
+      if (stage === "abort" && pending === undefined && typeof body.token === "string" && entry.hubAbortToken === body.token) {
+        await this.d.reconcileConnect!(kind, id);
+        answer = { id: connectId, localId: id };
+        return;
+      }
+      if (pending == null || (body.token !== pending.token && body.resume !== true)) throw new Refused(409, "Prepare this connector move again");
+      if (stage === "finish" && (record?.fingerprint !== print || record?.enabled !== true)) throw new Refused(409, "Activate the same connector on the Hub before finishing the move");
+      if (stage === "abort" && rows.some((row) => row?.fingerprint === print && (row.enabled || row.leaseHeld))) throw new Refused(409, "Stop the Hub connector before restoring it on this station");
+      if (stage === "abort") {
+        await this.remote.forgetHub(id);
+      }
+      await this.d.config.updateSoon((raw) => {
+        const c = raw.connects.find((c: Json) => c.id === id);
+        if (c?.hubTransfer?.token !== pending.token) throw new Refused(409, "The connector move changed");
+        if (stage === "finish") raw.connects = raw.connects.filter((other: Json) => other.id !== id);
+        else {
+          c.enabled = pending.enabled;
+          c.hubAbortToken = pending.token;
+          delete c.hubTransfer;
+        }
+      });
+      await this.d.reconcileConnect!(kind, id);
+      answer = { id: connectId, localId: id };
+    });
+    return answer;
   }
 
   // ── on the station a connect runs on ─────────────────────────────────────────────────────────────────────────
@@ -973,9 +1183,23 @@ export class WorkspaceConnects {
 
   /// The station of workspace `ws` a connect of `kind` with this part (its tokens) runs on already, by its name: null
   /// for none (or none that answered).
-  async heldBy(ws: string | null, kind: string, own: unknown): Promise<string | null> {
+  async heldBy(ws: string | null, kind: string, own: unknown, hubOnly = false): Promise<string | null> {
     const print = fingerprint(kind, own);
     if (print === null || ws === null) return null;
+    const hub = ROUTED.includes(kind as ConnectKind) ? this.d.connectorHub?.(ws) : null;
+    if (hub != null) {
+      try {
+        const { connects } = await hub.connector({ type: "connect.list", workspace: ws });
+        if (connects.some((record) => {
+          const row = connectorRows([record])[0];
+          return row?.fingerprint === print && (row.enabled === true || row.leaseHeld === true);
+        })) return "Monoid Hub";
+      } catch (e) {
+        // Hub builds before Station list access shipped refuse the entire operation.
+        if (!(e instanceof HubError) || (e.code !== "unsupported" && e.code !== "forbidden")) throw e;
+      }
+    }
+    if (hubOnly) return null;
     for (const p of this.d.stations(ws)) {
       if (typeof p?.id !== "string" || p.id === this.d.here()) continue;
       const got = await this.d.bus.ask(p.id, { method: LIST, workspace: ws, fingerprint: print }).catch(() => null);
@@ -1187,7 +1411,7 @@ export class WorkspaceConnects {
     if (entry === undefined || ws === null || (viewer !== null && this.d.home() !== null && ws !== viewer)) throw new Refused(404, `unknown connect ${id}`);
     if (to === this.d.here() || !this.inWorkspace(ws, to)) throw new Refused(400, tr(lang, "station.connect.moveWhere"));
     // (one move of it at a time: two would stop and start it under each other)
-    if (this.asking.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+    if (this.asking.has(id) || entry.hubTransfer !== undefined) throw new Refused(409, `connect ${id} is moving already`);
     // (one whose move is not settled yet: to another station, it goes nowhere else meanwhile (two could take it); to
     // this one, settled first: taken there already, done; not, moved now; still unknown, it waits for that station)
     const pending = this.moving.get(id);
@@ -1415,10 +1639,47 @@ export class WorkspaceConnects {
     const work = started.promise.then(() => this.#exchangeNow(peer));
     this.#exchanging.set(peer, work);
     started.resolve();
+    let whole = false;
     try {
-      return await work;
+      whole = await work;
+      return whole;
     } finally {
+      if (whole) {
+        this.#retries.get(peer)?.cancel();
+        this.#retries.delete(peer);
+      } else this.#again(peer);
       if (this.#exchanging.get(peer) === work) this.#exchanging.delete(peer);
+    }
+  }
+
+  /// `peer`, whose exchange failed, asked again later: twice as long each time a retry fails too, at once never.
+  #again(peer: string): void {
+    const time = this.#time;
+    if (time === null) return;
+    const was = this.#retries.get(peer);
+    if (was !== undefined && !was.due) return;
+    if (!this.#fullAnywhere(peer)) return void this.#retries.delete(peer);
+    const wait = was === undefined ? RETRY_MS : Math.min(was.wait * 2, RETRY_MOST_MS);
+    const next = { wait, due: false, cancel: () => {} };
+    next.cancel = time.after(wait, () => { // timer: a retry after a failure, with a backoff
+      next.due = true;
+      if (this.#told.get(peer) === this.directory.version) return void this.#retries.delete(peer);
+      void this.#exchange(peer).catch(() => false);
+    });
+    this.#retries.set(peer, next);
+  }
+
+  /// The rosters changed: each full station never told this one's directory, and not waiting for a retry, asked now
+  /// (only once this station fenced).
+  #rostersChanged(): void {
+    if (this.#localIds === null) return;
+    const here = this.d.here();
+    for (const ws of this.#workspaces()) {
+      for (const p of this.d.stations(ws)) {
+        const id = p?.id;
+        if (typeof id !== "string" || id === here || !this.#full(ws, id) || this.#told.has(id) || this.#exchanging.has(id) || this.#retries.has(id)) continue;
+        void this.#exchange(id).catch(() => false);
+      }
     }
   }
 
@@ -1430,9 +1691,11 @@ export class WorkspaceConnects {
   /// Whether every page went both ways with every workspace shared with `peer` (false: one failed, or too many).
   async #exchangeNow(peer: string): Promise<boolean> {
     let whole = true;
+    let any = false;
     const v = this.directory.version;
     for (const ws of this.#workspaces()) {
       if (!this.#full(ws, peer)) continue;
+      any = true;
       // (a page of each at a time, both ways, until both are through: never told whole on a part of either)
       let mine = "";
       let theirs: string | null = null;
@@ -1450,7 +1713,8 @@ export class WorkspaceConnects {
         }
       }
     }
-    if (whole && this.directory.version === v) this.#told.set(peer, v);
+    // (none shared with it as a full station: nothing told, so one it becomes later is still asked)
+    if (any && whole && this.directory.version === v) this.#told.set(peer, v);
     return whole;
   }
 
@@ -1727,6 +1991,7 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
     const store = yield* Store;
     const config = yield* StationConfig;
     const parts = yield* Parts;
+    const mesh = yield* MeshSide;
     const cloud = (yield* ControlPlane).state;
     const clock = yield* Clock.clockWith(Effect.succeed);
     const connects = new WorkspaceConnects({
@@ -1735,7 +2000,17 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
       here: () => cloud.state?.station ?? "",
       home: () => cloud.home(),
       stations: (ws) => cloud.membership(ws)?.peers ?? [],
+      rosters: (f) => cloud.listen(() => f()),
       names: (kind) => agents.nameBooks.get(kind) ?? null,
+      connectorHub: (ws) => {
+        const client = mesh.hub?.current?.client;
+        return client?.carriesConnectors(ws) ? client : null;
+      },
+      reconcileConnect: async (kind, id) => {
+        const platform = agents.connectKinds.get(kind);
+        if (platform === undefined) throw new Refused(503, "Wait for the Station to load this connector and retry");
+        await platform.reconnect(id);
+      },
       selfLoad: () => agents.remote.selfDescribe(),
       sleep: (ms) => Effect.runPromise(Effect.sleep(Duration.millis(ms)).pipe(Effect.provideService(Clock.Clock, clock))),
       connectsReady: () => agents.connectsReady,
@@ -1754,10 +2029,24 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
     agents.surfaces((id) => connects.remote.surface(id));
     agents.connects(() => connects.remote.connects());
     agents.route((id, event) => connects.receive(id, event));
-    agents.connectHeld((ws, kind, own) => connects.heldBy(ws, kind, own));
+    agents.connectHeld((ws, kind, own, hubOnly) => connects.heldBy(ws, kind, own, hubOnly));
     agents.workspaceConnects = connects;
     agents.retireConnects = { of: (ws) => connects.ownIn(ws), named: (ws) => connects.namedIn(ws), move: (ws, to) => connects.moveAll(ws, to), takeHeld: (ws) => connects.takeHeld(ws) };
     const routes: Route[] = [
+      {
+        method: "POST",
+        pattern: /^\/*connects\/+([^/]+)\/hub\/(prepare|finish|abort|import)\/*$/,
+        handle: async (request, [at, stage]) => {
+          if (!manages(request.viewer)) return error(403, "Only a workspace owner or admin can move connectors");
+          try {
+            const answer = ok(await connects.hubMigration(request.viewer.workspace, segment(at!), stage as "prepare" | "finish" | "abort" | "import", input(request)));
+            return { ...answer, headers: { ...answer.headers, "cache-control": "no-store" } };
+          } catch (e) {
+            if (e instanceof Refused) return error(e.status, e.message);
+            return error(503, "The connector move did not complete. Open its current state and retry");
+          }
+        },
+      },
       {
         method: "POST",
         pattern: /^\/*connects\/+([^/]+)\/+move\/*$/,

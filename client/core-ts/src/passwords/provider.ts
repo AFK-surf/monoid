@@ -7,7 +7,7 @@
 //    and passes the read secret through the same `password.approve` seal+sign pipeline.
 // 3. Core-resident providers implementing `CorePasswordProvider` (Bitwarden today;
 //    extensible to additional providers without changing the card or station protocol).
-import type { PasswordKind, PasswordSecret } from "./crypto.ts";
+import type { PasswordKind, PasswordMode, PasswordSecret } from "./crypto.ts";
 
 export type PasswordProviderId = "typed" | "bitwarden" | "1password";
 export const PASSWORD_PROVIDERS: readonly PasswordProviderId[] = ["typed", "bitwarden", "1password"];
@@ -26,6 +26,7 @@ export type ProviderMatchQuery = {
   name?: string;
   uri?: string;
   kind?: PasswordKind;
+  sshMode?: boolean;
 };
 
 export type CorePasswordProvider = {
@@ -33,5 +34,9 @@ export type CorePasswordProvider = {
   isConnected(): boolean;
   isUnlocked(): boolean;
   match(query: ProviderMatchQuery): ProviderItemSummary[];
-  read(itemId: string | null, query: ProviderMatchQuery): { item: ProviderItemSummary; secret: PasswordSecret } | { error: "no_match" | "kind_mismatch"; name?: string; kind?: string };
+  read(
+    itemId: string | null,
+    query: ProviderMatchQuery,
+    mode?: PasswordMode,
+  ): { item: ProviderItemSummary; secret: PasswordSecret } | { error: "no_match" | "kind_mismatch"; name?: string; kind?: string };
 };

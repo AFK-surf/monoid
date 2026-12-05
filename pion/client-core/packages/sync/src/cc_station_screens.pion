@@ -100,9 +100,24 @@ fn ClientCore::station_gen(self : ClientCore, st : String) -> Int {
 }
 
 fn ClientCore::push_station_memory(self : ClientCore, kind : String, st : String) -> Unit {
-  // (and the cards of them in messages: `SHOWN_BY`)
+  // (and the cards of them in messages: `SHOWN_BY`, plus workspace-scoped `longJobs`)
   let card = if kind == "screens" { "screenCard" } else { "terminalCard" }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { (t.name == kind || t.name == card) && topic_text(t, "station") == st })
+  let scope_names = views::owed_scope_shown_by(kind)
+  if scope_names.length() > 0 {
+    let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+    for sn in scope_names {
+      self.device_touch(sn)
+    }
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      if !scope_names.contains(t.name) {
+        return false
+      }
+      let sc = topic_text(t, "scope")
+      let eff = if sc.length() > 0 { sc } else { self.workspace }
+      eff == ws
+    })
+  }
   // (a chat's bar shows its station's screens and whether a browser tab may be opened there: `views.ts` `compute`)
   if kind == "screens" {
     self.chat_told_again()
@@ -194,14 +209,21 @@ fn ClientCore::station_memory_denied(self : ClientCore, kind : String, st : Stri
   self.screens.denied.get(screens_key(kind, st)) == Some(self.station_gen(st))
 }
 
-/// A station's screens or terminals shown (`owedShown`): what its stream's opening left owed read now; one whose stream
-/// has not opened yet read as it opens (`wanted`); else read where nothing is held of them in this authorization.
-fn ClientCore::station_memory_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
-  let st = topic_text(topic, "station")
-  let kind = match views::owed_read_of(topic.name) {
-    Some(k) => k
-    None => return
+/// What is shown of `kind` (`"screens"` or `"terminals"`) on `st` right now under its authorization gate (`screens()`, `terminals()`).
+fn ClientCore::station_memory_effective_list(self : ClientCore, kind : String, st : String) -> Array[base_codec::Json] {
+  if !self.station_read_open(st) {
+    return []
   }
+  let denied = self.station_memory_denied(kind, st)
+  let said = self.station_memory_now(kind, st)
+  let held = if said.is_some() || denied { said } else { self.station_memory_kept(kind, st) }
+  match held {
+    Some(m) => m.list
+    None => []
+  }
+}
+
+fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st : String) -> Unit {
   if st.length() == 0 || (kind != "screens" && kind != "terminals") {
     return
   }
@@ -222,13 +244,54 @@ fn ClientCore::station_memory_shown(self : ClientCore, topic : protocol::Topic) 
   }
 }
 
-/// Whether a topic showing `kind` of `st` is in use now (`#shown`, `SHOWN_BY`).
+/// A station's screens or terminals shown (`owedShown`): what its stream's opening left owed read now; one whose stream
+/// has not opened yet read as it opens (`wanted`); else read where nothing is held of them in this authorization.
+fn ClientCore::station_memory_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let st = topic_text(topic, "station")
+  let kind = match views::owed_read_of(topic.name) {
+    Some(k) => k
+    None => return
+  }
+  self.station_memory_ensure_shown(kind, st)
+}
+
+/// Workspace-scoped owed reads (`longJobs` -> `screens` & `terminals` across all stations of `scope`).
+fn ClientCore::scope_memory_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let kinds = views::owed_scope_reads_of(topic.name)
+  if kinds.length() == 0 {
+    return
+  }
+  let sc = topic_text(topic, "scope")
+  let ws = if sc.length() > 0 { sc } else { self.workspace }
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    return
+  }
+  let briefs = self.confirmed_station_briefs(ws)
+  for i in 0..<briefs.length() {
+    let st = briefs[i].address
+    for k in kinds {
+      self.station_memory_ensure_shown(k, st)
+    }
+  }
+}
+
+/// Whether a topic showing `kind` of `st` is in use now (`#shown`, `SHOWN_BY` + workspace-scoped `owed_scope_shown_by`).
 fn ClientCore::station_memory_in_use(self : ClientCore, kind : String, st : String) -> Bool {
   let names = views::owed_shown_by(kind)
-  let subs = self.router.active_subs_snapshot()
+  let scope_names = views::owed_scope_shown_by(kind)
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let subs = self.all_active_topics()
   for i in 0..<subs.length() {
-    if names.contains(subs[i].1.name) && topic_text(subs[i].1, "station") == st {
+    let t = subs[i]
+    if names.contains(t.name) && topic_text(t, "station") == st {
       return true
+    }
+    if scope_names.contains(t.name) {
+      let sc = topic_text(t, "scope")
+      let eff = if sc.length() > 0 { sc } else { self.workspace }
+      if eff == ws {
+        return true
+      }
     }
   }
   false

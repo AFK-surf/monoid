@@ -1042,3 +1042,33 @@ pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[
     Err(e) => Err(e)
   }
 }
+
+/// Whether `entries_target` is a valid BINARY `(thread, target)` index usable with `INDEXED BY entries_target`.
+/// Shared single source of truth for `builders_legacy` and `station_store` (propagates `SqlError` on metadata read).
+pub fn Db::has_old_edit_index(self : Db) -> Result[Bool, SqlError] {
+  let columns = match self.all(
+    "SELECT name,coll FROM pragma_index_xinfo('entries_target') WHERE \"key\"=1 ORDER BY seqno",
+    [],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  if columns.length() != 2 {
+    return Ok(false)
+  }
+  let a = columns[0]
+  let b = columns[1]
+  if !base_codec::json_eq(row_val(a, "name"), base_codec::json_str("thread")) ||
+  !base_codec::json_eq(row_val(a, "coll"), base_codec::json_str("BINARY")) ||
+  !base_codec::json_eq(row_val(b, "name"), base_codec::json_str("target")) ||
+  !base_codec::json_eq(row_val(b, "coll"), base_codec::json_str("BINARY")) {
+    return Ok(false)
+  }
+  match self.all(
+    "EXPLAIN QUERY PLAN SELECT MAX(n) FROM entries INDEXED BY entries_target WHERE thread=? AND target=?",
+    [base_codec::json_num(0.0), base_codec::json_num(0.0)],
+  ) {
+    Ok(_) => Ok(true)
+    Err(_) => Ok(false)
+  }
+}

@@ -1136,8 +1136,10 @@ fn card_md_or_clip_node(v : view::View, title : String, words : String, md : Opt
   let small = match small { Some(__mbt_v) => __mbt_v, None => true }
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
+  let render_full = fn(rb : view::View) { render_md_or_words(rb, words, md, small=false, on_link=on_link) }
+  let render_source : Option[(view::View) -> Unit] = Some(fn(rb) { tool_code_block_node(rb, words, "md") })
   let open_full = fn() {
-    open_tool_reader(title, words, fn(rb) { render_md_or_words(rb, words, md, small=false, on_link=on_link) })
+    open_tool_reader(title, words, render_full, source=render_source)
   }
   if is_long_block(words) {
     steps_box_node(v, tool_field_stack, fn(stack) {
@@ -1145,9 +1147,7 @@ fn card_md_or_clip_node(v : view::View, title : String, words : String, md : Opt
         steps_words(bar, fn() { title }, tool_key_words)
         steps_box_node(bar, h_grow, fn(_) { }, in_row=true)
         tool_copy_btn_node(bar, words)
-        tool_expand_btn_node(bar, title, words, fn(rb) {
-          render_md_or_words(rb, words, md, small=false, on_link=on_link)
-        })
+        tool_expand_btn_node(bar, title, words, render_full, source=render_source)
       })
       clip_lines_node(stack, 14, md_line, fn(f) { render_md_or_words(f, words, md, small=small, on_link=on_link) }, on_full=Some(open_full))
     })
@@ -3267,23 +3267,75 @@ fn steps_prose_inline(parent : view::View, words : String, style : ui::TextStyle
 }
 
 ///|
+/// Whether a code language tag represents Markdown that can be rendered as a rich preview in `open_tool_reader`.
+fn is_markdown_lang(lang : String) -> Bool {
+  match mbt_compat::str_to_lower(lang.trim()) {
+    "md" | "markdown" | "mdx" | "mkd" | "mdown" => true
+    _ => false
+  }
+}
+
+///|
 /// Opens a full-width reader sheet (on phone) or wide dialog (on desktop) for reading and copying a tool step's content.
-fn open_tool_reader(title : String, raw_copy : String, body : (view::View) -> Unit) -> Unit {
+/// When `source` is provided (e.g. for Markdown files or Markdown blocks), shows a segmented switch between rendered preview and raw source.
+fn open_tool_reader(title : String, raw_copy : String, body : (view::View) -> Unit, source? : Option[(view::View) -> Unit]) -> Unit {
+  let source = match source { Some(__mbt_v) => __mbt_v, None => Option::None }
   let copied = signals::signal(false)
+  let view_mode = signals::signal(0)
   sf::panel_nodes(if title != "" { title } else { "查看内容" }, fn(p, _) {
+    let scroll = view::Scroll::new()
+    match source {
+      Some(_) => {
+        p.reacts(at_start=false, fn() { view_mode.get() }, fn(_) { sf::panel_reshaped_node(p) })
+        p.box(fn(bar) {
+          bar.shrink(.Is(0.0)) |> ignore
+          bar.row(.Is(true)) |> ignore
+          sf::style_node(bar, fn() { sf::panel_words_in_node(bar).then(tool_reader_mode_bar) })
+          bar.box(fn(slot) {
+            sf::segmented_node(
+              slot,
+              fn() { [sf::t("web-main.preview.rendered"), sf::t("web-main.preview.source")] },
+              fn() { view_mode.get() },
+              fn(i) {
+                if i != view_mode.untracked() {
+                  view_mode.set(i)
+                  scroll.put(0.0)
+                }
+              },
+            )
+          })
+          |> ignore
+        })
+        |> ignore
+      }
+      Option::None => ()
+    }
     // (what it holds scrolling in itself past the panel's share of the window, its title and foot where they are: a
     // tall panel's body scrolls itself, panel_nodes' `tall`)
     p.box(fn(room) {
       let side = sf::panel_sides_at_node(room)
       sf::style_node(room, fn() { sf::panel_bleed_node(room) }, loc="src/sfpages/history_steps_node.mbt:3797:9-3797:66@stillfail")
+      room.shrink(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
       ui::words_picked(room)
-      room.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
+      room.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
         if side > 0.0 {
           s.padding(.Is((side, 0.0, side, 0.0)), loc="src/sfpages/history_steps_node.mbt:3801:13-3801:50@stillfail") |> ignore
         }
         s.box(fn(b) {
           sf::style_node(b, fn() { sf::panel_words_in_node(b).then(tool_reader_body) }, loc="src/sfpages/history_steps_node.mbt:3804:13-3804:90@stillfail")
-          body(b)
+          match source {
+            Some(src_body) => {
+              b.show(at_once=true, fn() { view_mode.get() == 0 }, fn(v) {
+                v.fills_across(.Is(true)) |> ignore
+                body(v)
+              })
+              b.show(at_once=true, fn() { view_mode.get() == 1 }, fn(v) {
+                v.fills_across(.Is(true)) |> ignore
+                src_body(v)
+              })
+            }
+            Option::None => body(b)
+          }
         }, loc="src/sfpages/history_steps_node.mbt:3803:11-3806:13@stillfail")
         |> ignore
       })
@@ -3422,8 +3474,9 @@ fn steps_wrap_copy_row(parent : view::View, raw : String, style : ui::TextStyle)
 
 ///|
 /// Compact action chip that opens `open_tool_reader` for a long field, dispatch card, or code/output block.
-fn tool_expand_btn_node(parent : view::View, title : String, raw_copy : String, body : (view::View) -> Unit) -> Unit {
-  steps_press_box(parent, fn() { open_tool_reader(title, raw_copy, body) }, label=fn() { "全屏查看" }, fn(btn) {
+fn tool_expand_btn_node(parent : view::View, title : String, raw_copy : String, body : (view::View) -> Unit, source? : Option[(view::View) -> Unit]) -> Unit {
+  let source = match source { Some(__mbt_v) => __mbt_v, None => Option::None }
+  steps_press_box(parent, fn() { open_tool_reader(title, raw_copy, body, source=source) }, label=fn() { "全屏查看" }, fn(btn) {
     sf::style_node(btn, fn() { tool_expand_btn }, loc="src/sfpages/history_steps_node.mbt:3983:5-3983:50@stillfail")
     btn.shrink(.Is(0.0), loc="src/sfpages/history_steps_node.mbt:3984:5-3984:24@stillfail") |> ignore
     let ink = fn() { if sf::lit_node(btn) { sf::theme().p.accent } else { sf::theme().p.blue } }
@@ -3586,9 +3639,22 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
     "code" => {
       let code_text = settings::text(part, "text")
       let lang = settings::text(part, "lang")
-      let reader_title = if lang != "" { "代码 · " + lang } else { "代码" }
+      let is_md = is_markdown_lang(lang)
+      let reader_title = if is_md { "Markdown" } else if lang != "" { "代码 · " + lang } else { "代码" }
+      let reader_body = fn(rb : view::View) {
+        if is_md {
+          render_md_or_words(rb, code_text, Option::None, small=false, on_link=on_link)
+        } else {
+          tool_code_block_node(rb, code_text, lang)
+        }
+      }
+      let reader_source : Option[(view::View) -> Unit] = if is_md {
+        Some(fn(rb) { tool_code_block_node(rb, code_text, lang) })
+      } else {
+        Option::None
+      }
       let open_full = fn() {
-        open_tool_reader(reader_title, code_text, fn(rb) { tool_code_block_node(rb, code_text, lang) })
+        open_tool_reader(reader_title, code_text, reader_body, source=reader_source)
       }
       let render_inline_code = fn(host : view::View, show_copy : Bool) {
         if in_card {
@@ -3613,9 +3679,7 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
             steps_words(bar, fn() { if lang != "" { lang } else { "代码" } }, tool_key_words)
             steps_box_node(bar, h_grow, fn(_) { }, in_row=true)
             tool_copy_btn_node(bar, code_text)
-            tool_expand_btn_node(bar, reader_title, code_text, fn(rb) {
-              tool_code_block_node(rb, code_text, lang)
-            })
+            tool_expand_btn_node(bar, reader_title, code_text, reader_body, source=reader_source)
           })
           clip_lines_node(stack, 14, words_line, fn(f) { render_inline_code(f, false) }, on_full=Some(open_full))
         })
@@ -3694,8 +3758,10 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
       let summary = settings::text(part, "summary")
       let long = is_long_block(words)
       let reader_title = if summary != "" { summary } else if target != "" { "→ " + target } else { "查看内容" }
+      let render_full = fn(rb : view::View) { render_md_or_words(rb, words, md, small=false, on_link=on_link) }
+      let render_source : Option[(view::View) -> Unit] = Some(fn(rb) { tool_code_block_node(rb, words, "md") })
       let open_full = fn() {
-        open_tool_reader(reader_title, words, fn(rb) { render_md_or_words(rb, words, md, small=false, on_link=on_link) })
+        open_tool_reader(reader_title, words, render_full, source=render_source)
       }
       let render_md_body = fn(host : view::View) {
         if long || may_clip_block(words) {
@@ -3726,7 +3792,7 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
             steps_box_node(bar, h_grow, fn(_) { }, in_row=true)
             tool_copy_btn_node(bar, words)
             if long {
-              tool_expand_btn_node(bar, reader_title, words, fn(rb) { render_md_or_words(rb, words, md, small=false, on_link=on_link) })
+              tool_expand_btn_node(bar, reader_title, words, render_full, source=render_source)
             }
           })
           render_md_body(stack)
@@ -3776,14 +3842,17 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
         match form {
           "long" => {
             let long = is_long_block(val_)
+            let field_md = settings::field(rv, "md")
+            let render_full = fn(rb : view::View) { render_md_or_words(rb, val_, field_md, small=false, on_link=on_link) }
+            let render_source : Option[(view::View) -> Unit] = Some(fn(rb) { tool_code_block_node(rb, val_, "md") })
             let open_full = fn() {
-              open_tool_reader(k, val_, fn(rb) { render_md_or_words(rb, val_, settings::field(rv, "md"), small=false, on_link=on_link) })
+              open_tool_reader(k, val_, render_full, source=render_source)
             }
             let render_long_val = fn(host : view::View) {
               if long || may_clip_block(val_) {
-                clip_lines_node(host, 14, md_line, fn(inner) { render_md_or_words(inner, val_, settings::field(rv, "md"), small=true, on_link=on_link) }, on_full=Some(open_full))
+                clip_lines_node(host, 14, md_line, fn(inner) { render_md_or_words(inner, val_, field_md, small=true, on_link=on_link) }, on_full=Some(open_full))
               } else {
-                render_md_or_words(host, val_, settings::field(rv, "md"), small=true, on_link=on_link)
+                render_md_or_words(host, val_, field_md, small=true, on_link=on_link)
               }
             }
             steps_box_node(fs, tool_field_stack, fn(f) {
@@ -3792,9 +3861,7 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
                 steps_box_node(head, h_grow, fn(_) { }, in_row=true)
                 tool_copy_btn_node(head, val_)
                 if long {
-                  tool_expand_btn_node(head, k, val_, fn(rb) {
-                    render_md_or_words(rb, val_, settings::field(rv, "md"), small=false, on_link=on_link)
-                  })
+                  tool_expand_btn_node(head, k, val_, render_full, source=render_source)
                 }
               })
               render_long_val(f)

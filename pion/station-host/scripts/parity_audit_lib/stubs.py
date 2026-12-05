@@ -50,7 +50,8 @@ _HTTP_503_CTOR = re.compile(
     r"member_reply)\s*\(\s*\(?|Reply::\{[^}]*status\s*:\s*)$"
 )
 _HTTP_503_MSG = re.compile(
-    r'"[^"]*(?:unavailable|not available|not supported|unsupported|not implemented|headless|not yet)[^"]*"',
+    r'(?:"[^"]*(?:unavailable|not available|not supported|unsupported|not implemented|headless|not yet)[^"]*"'
+    r'|#\|[^\n]*(?:unavailable|not available|not supported|unsupported|not implemented|headless|not yet)[^\n]*)',
     re.I,
 )
 UNSUPPORTED_KEY = re.compile(r'"station\.[\w.]*(?:Unsupported|NotYet|notYet)\w*"')

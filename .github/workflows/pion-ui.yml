@@ -1074,6 +1074,7 @@ jobs:
             --include-file-substr menu_node_beside \
             --include-file-substr panel_live_motion \
             --include-file-substr panel_steps_motion \
+            --include-file progress_node_wbtest_test.pion \
             --include-file-substr switch_node_wbtest \
             --chunk-size 4 --jobs 4
           echo "Phase pion/ui motion judge (60+120fps): $(( $(date +%s) - T0 ))s"
@@ -1463,13 +1464,17 @@ jobs:
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
             --shard "${{ matrix.shard }}" \
             --fps 60,120 \
+            --include-file about_test.pion \
             --include-file-substr agent_tile_test \
             --include-file-substr desk_service_test \
             --include-file-substr files_favorite_controls_test \
+            --include-file files_favorite_motion_test.pion \
             --include-file-substr files_places_test \
+            --include-file history_fixes_test.pion \
             --include-file-substr model_pop_test \
             --include-file-substr service_link_test \
             --include-file-substr service_panels_test \
+            --include-file service_test.pion \
             --include-file-substr station_add_test \
             --include-file-substr station_asks_test \
             --include-file-substr station_peek_test \
@@ -3474,6 +3479,13 @@ jobs:
             pion/rules
             pion/app/scripts
             client/core-ts/src/db
+            client/core-ts/src/features.ts
+            client/core-ts/src/picture-relay.ts
+            client/core-ts/src/util.ts
+            client/core-ts/src/station/usage-part.ts
+            client/core-ts/src/lang.zh.json
+            client/core-ts/src/lang.en.json
+            client/i18n/catalog
             pion/ui/packages/sf_assets_data
 
       - uses: ./.github/actions/node
@@ -3563,7 +3575,7 @@ jobs:
             "$RUNNER_TEMP/core_secure_android_test"
             node --test pion/client-core/test/schema-chat-tag.test.mjs
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall)
-            node --test pion/client-core/test/core-perf-gate.test.mjs pion/client-core/test/parity-b6d2-budgets.test.mjs
+            node --test pion/client-core/test/core-perf-gate.test.mjs pion/client-core/test/parity-b6d2-budgets.test.mjs pion/client-core/test/parity-b6e3-views.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,

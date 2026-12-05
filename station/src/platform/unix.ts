@@ -683,8 +683,8 @@ export const unix: Platform = {
     try {
       process.kill(-pgid, 0);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "EPERM";
     }
   },
   startTimeOf,

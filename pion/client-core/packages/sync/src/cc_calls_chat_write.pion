@@ -13,6 +13,37 @@ fn invalid_params(message : String) -> protocol::CoreError {
   protocol::CoreError::{ code: "invalid_params", message }
 }
 
+/// Canonicalize a station target on write calls:
+/// - Explicit empty, ambiguous bare station (`is_ambiguous_bare_station`), unbound bare station, or malformed
+///   address immediately fails closed (`Err(self.gate_err())`), NEVER falling back to `self.station`.
+fn ClientCore::canonical_write_station(
+  self : ClientCore,
+  raw_station : String,
+) -> Result[String, protocol::CoreError] {
+  if raw_station.length() == 0 || self.membership.is_ambiguous_bare_station(raw_station) {
+    return Err(self.gate_err())
+  }
+  if raw_station == self.station {
+    return Ok(raw_station)
+  }
+  if raw_station.contains("/") {
+    return match resolve_station_for_workspace("", raw_station) {
+      Ok(s) => Ok(s)
+      Err(_) => Err(self.gate_err())
+    }
+  }
+  let fb_ws = if self.workspace.length() > 0 && self.membership.station_ws.get(self.workspace + "/" + raw_station).is_some() {
+    self.workspace
+  } else {
+    ""
+  }
+  let canon = self.membership.canonicalize(raw_station, fallback_ws=fb_ws)
+  if canon.length() == 0 || !canon.contains("/") {
+    return Err(self.gate_err())
+  }
+  Ok(canon)
+}
+
 /// What a write to `station` is refused for (`views/calls.ts` `ready`, `core.ts` `protectedWrite`): its access gone,
 /// or its workspace's permissions being confirmed again.
 fn ClientCore::write_refused(self : ClientCore, station : String) -> Option[protocol::CoreError] {
@@ -72,13 +103,17 @@ fn ClientCore::message_key_made(self : ClientCore) -> String {
 /// `chat.create` (`core/calls.ts`: `station`, `runtime`, optional `model`, `effort`, `profile`, `profiles`): a chat
 /// asked for of its station, shown at once from what is known here; answers `{ key }`, its `new:` key.
 fn ClientCore::call_chat_create(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let station = match proto_str(params, "station") {
+  let raw_station = match proto_str(params, "station") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
   }
   let runtime = match proto_str(params, "runtime") {
     Some(r) => r
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "runtime")))
+  }
+  let station = match self.canonical_write_station(raw_station) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   match self.write_refused(station) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -131,9 +166,13 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
   }
-  let station = match store::resolve_chat_now(self.db, raw_station, session) {
+  let resolved_station = match store::resolve_chat_now(self.db, raw_station, session) {
     sql::SqlResult::Ok(Some(loc)) => loc.station
     _ => raw_station
+  }
+  let station = match self.canonical_write_station(resolved_station) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   match self.write_refused(station) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -243,13 +282,17 @@ fn outbox_refusal(lang : String, code : String) -> protocol::CoreError {
 /// `chat.retry` / `chat.discard` (`{ station, thread, id }`, or `{ station, session, id }` for a chat asked for here
 /// or not yet listed: `chatRetryIn`, `chatDiscardIn`).
 fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let station = match proto_str(params, "station") {
+  let raw_station = match proto_str(params, "station") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
   }
   let entry = match proto_str(params, "id") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "id")))
+  }
+  let station = match self.canonical_write_station(raw_station) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   match self.write_refused(station) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -319,7 +362,7 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
 /// `decision.reply` (`core/calls.ts`: `station`, `thread`, `seq`, `text`, `attachments`, `quotes`): the card the chat's
 /// row asks at `seq` answered in words (`decisions.ts` `reply`), quoting its message, sent as a message.
 fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let station = match proto_str(params, "station") {
+  let raw_station = match proto_str(params, "station") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
   }
@@ -350,6 +393,10 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   }
   if text.length() == 0 && attachments.length() == 0 && uploads.length() == 0 && quotes.length() == 0 {
     return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_reply"))))
+  }
+  let station = match self.canonical_write_station(raw_station) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   match self.write_refused(station) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))

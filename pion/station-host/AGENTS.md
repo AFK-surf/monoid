@@ -376,7 +376,10 @@ and the cloud neither issues nor arbitrates one; task-only stations and rigs are
 whose claim lost to the directory's is let go at each merge (`directory_yields`), so one cut short is done with the same
 claim next time; a merge or let-go that fails fails the exchange (`exchange_directory` false) and keeps the move, and
 `settle_connect_moves` lets go, never resumes, one the directory says another holds; a station heard from is asked once a
-directory version (`tried:`), never at each request. Only an
+directory version (`tried:`), never at each request; one whose exchange failed is asked again on the turns' thread
+with a backoff (`retry:`, `retries_due`), and one never told as the rosters change (`rosters_changed`); one exchange with a station at a time, and none
+asked beside one whose answer is still coming (`ask_directory`), so they never take the ordinary exchanges a move's
+`move.open` needs. Only an
 owner's or admin's `POST /connects/takeover` (its holder asked `connect.holds` first, 2 s; another bot's credentials
 only with `confirmRotate`; refused where the directory changed meanwhile; its entry written before its claim) takes a
 down station's connect here under its own id, then routes the threads the stations
@@ -513,6 +516,15 @@ connect's events as that station hands them (`connect.event`, host_sessions `rem
 as `<id>@<origin>`, what its station said of it kept in `<data>/remote-connects.json` in Node's shape), and its
 `chat_post` there goes back through that station (`connect.call` `post` in Node's arguments, on the wait pool); a file
 with it is refused with the reason, never dropped.
+
+For a workspace with a connector-capable Hub, an owner or admin can prepare, finish, or abort a move to the
+Hub, or import a stopped Hub connector (`POST /connects/:id/hub/{prepare,finish,abort,import}`). Prepare pauses the
+local socket before exporting credentials, routes, and the Feishu checkpoint. The admin client coordinates Hub
+writes. An owner or admin that lost its transfer token can finish or abort a pending move with `{"resume":true}`
+after the same Hub state checks. Overview summaries mark pending moves with `hubTransferPending: true`.
+Stations check active connector fingerprints, serve Hub mailbox events, and use `connect.route` CAS after
+the destination takes a moved chat. Hub attachments use high stream IDs. A destination must confirm connector
+support before a Hub connector chat moves there.
 
 A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
 its words through station_connects' `slack_markdown_blocks`; a press (Socket Mode `interactive`, acknowledged by the

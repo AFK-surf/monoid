@@ -17,26 +17,65 @@ pub fn account_lendable(p : base_codec::Json) -> Bool {
   !jtrue(p,"machine") && !borrowed_profile(p) && share_refusal(p).is_none()
 }
 
+// Whether profile `p` stays usable on station `here` after its host moves away (accounts.ts `usableHere`):
+// unshared logins that can be shared become borrowed here; already-shared logins stay usable if `allow` includes `here`
+// (or is not restricted); non-shareable logins (e.g. Kimi, Cursor, Devin, SuperGrok) are gone from here once moved.
+pub fn account_usable_here(p : base_codec::Json, here : String) -> Bool {
+  if jtrue(p,"machine") { return true }
+  let sh = jget(p,"share")
+  if jstr(sh,"id") == "" { return share_refusal(p).is_none() }
+  if borrowed_profile(p) { return true }
+  match jget(sh,"allow") {
+    Arr(xs) => {
+      for x in xs { match x { Str(s) if s == here => return true; _ => () } }
+      false
+    }
+    _ => true
+  }
+}
+
 // The accounts module's items of the chats' profiles `used` (ids in `profiles`, config.json's), each where it stands: here, lent (`lentTo`:
-// the station's name by `name`), or this machine's own login, which cannot go.
-fn account_items(lang : Words, here : String, to : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, name : (String) -> String) -> Array[base_codec::Json] {
+// the station's name by `name`), there (borrowed from `to`, or a non-shareable login moved to `to` in `mapped`), or this machine's own login, which cannot go.
+fn account_items(lang : Words, here : String, to : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, mapped : Map[String,String], chats_by_profile : Map[String,Array[String]], name : (String) -> String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let seen : Array[String] = []
   for pid in used {
-    let p = match profile_in(profiles,pid) { Some(p) => p; None => continue }
-    let id = account_item_of(p,pid,here)
-    if seen.contains(id) { continue }
-    seen.push(id)
-    // (there once the other hosts it: this station borrows it from there, accounts.ts `state`)
-    let there = to != "" && borrowed_profile(p) && jstr(jget(p,"share"),"host") == to
-    let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("label",base_codec::json_str(if jstr(p,"name") != "" { jstr(p,"name") } else { pid })),("state",base_codec::json_str(if there { "there" } else { "here" }))]
-    match if id.starts_with("share:") { lent.lent_to(id.slice(6,id.length())) } else { None } {
-      Some(to) => fields.push(("lentTo",base_codec::json_str(name(to))))
-      None => ()
+    match profile_in(profiles,pid) {
+      None => {
+        // (profile gone from config.json after a non-shareable move to `to`: still listed as `there` so `plan`/`back` find it)
+        if to != "" && mapped.get(pid).is_some() {
+          let id = "own:" + pid + "@" + here
+          if !seen.contains(id) {
+            seen.push(id)
+            out.push(base_codec::json_obj([("id",base_codec::json_str(id)),("label",base_codec::json_str(pid)),("state",base_codec::json_str("there")),("needs",base_codec::json_arr([]))]))
+          }
+        }
+        continue
+      }
+      Some(p) => {
+        let id = account_item_of(p,pid,here)
+        if seen.contains(id) { continue }
+        seen.push(id)
+        // (there once the other hosts it: this station borrows it from there, accounts.ts `state`)
+        let there = to != "" && borrowed_profile(p) && jstr(jget(p,"share"),"host") == to
+        let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("label",base_codec::json_str(if jstr(p,"name") != "" { jstr(p,"name") } else { pid })),("state",base_codec::json_str(if there { "there" } else { "here" }))]
+        match if id.starts_with("share:") { lent.lent_to(id.slice(6,id.length())) } else { None } {
+          Some(t) => fields.push(("lentTo",base_codec::json_str(name(t))))
+          None => ()
+        }
+        if id.starts_with("machine:") { fields.push(("cannot",base_codec::json_str(lang.tr("station.move.sched.machineLogin",[])))) }
+        if !there && !id.starts_with("machine:") && !account_usable_here(p,here) {
+          let dep = chats_by_profile.get(pid).unwrap_or([])
+          if dep.length() > 0 {
+            let ws_arr : Array[base_codec::Json] = []
+            for ck in dep { ws_arr.push(base_codec::json_str("chats " + ck)) }
+            fields.push(("wouldStop",base_codec::json_arr(ws_arr)))
+          }
+        }
+        fields.push(("needs",base_codec::json_arr([])))
+        out.push(base_codec::json_obj(fields))
+      }
     }
-    if id.starts_with("machine:") { fields.push(("cannot",base_codec::json_str(lang.tr("station.move.sched.machineLogin",[])))) }
-    fields.push(("needs",base_codec::json_arr([])))
-    out.push(base_codec::json_obj(fields))
   }
   out
 }

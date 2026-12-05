@@ -395,6 +395,8 @@ fn password_ask_none() -> sfbase::PasswordAsk {
     answer: "",
     matched_item_id: "",
     matched_item_name: "",
+    matched_notice_fields: [],
+    matched_env_fields: [],
   }
 }
 
@@ -416,7 +418,7 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
       settings::password_card_node(r, core, fn() { settings::workspace_of(here.station) }, fn() { ask().request }, fn() { ask().query }, fn() { ask().uri }, fn() { ask().kind }, fn() { ask().mode }, fn() { ask().reason }, fn() { ask().how_text }, fn() { ask().command }, fn() { ask().answer }, fn() { ask().matched_item_id }, fn() {
         let a = ask()
         if a.matched_item_name != "" { a.matched_item_name } else { a.matched_name }
-      }, fn() { ask().provider }, fn() { if ask().status != "" { Some((ask().status, ask().matched_name)) } else { Option::None } })
+      }, fn() { ask().provider }, fn() { ask().matched_notice_fields }, fn() { ask().matched_env_fields }, fn() { if ask().status != "" { Some((ask().status, ask().matched_name)) } else { Option::None } })
       Option::None => ()
     }
   }, fn(p) {

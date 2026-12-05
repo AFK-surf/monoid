@@ -126,6 +126,9 @@ pub enum PlaneMessage {
   SwitchOrigin(String,Channel[Result[Bool,(Int,String)]])
   // Every station of a workspace asked at once through the hub (hub_fanout.pion): the request and how long they have.
   Fanout(String,String,Int64,Reply)
+  ConnectorAsk(String,String,String,Reply)
+  ConnectorStream(String,String,String,Option[station_sys::ReadOnlyFile],host_runtime::CancelToken,Reply)
+  ConnectorRetry(Int64,String)
   // The mesh directory's asks (mesh_plane.pion): its rosters, an endpoint mesh operation, the front's word on scopes.
   MeshRosters(Reply)
   MeshOp(String,String,Reply)
@@ -151,6 +154,7 @@ pub struct PlaneInbox {
   reservations : Mutex[ReservedPorts]
   host_description : Mutex[String]
   description_generation : AtomicInt
+  hub_connectors_available : AtomicInt
   relay_load : Mutex[String]
   // Whether the endpoint is bound and listening now (1): what asks other stations by itself waits for it, never asking
   // into a mesh not there yet (a station just started or taking over).
@@ -208,7 +212,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None)} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None)} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -667,7 +671,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(WatchRostersLatch(l))) => p.roster_latches.push(l)
       Ok(Some(WatchSaid(ch))) => p.said_watchers.push(ch)
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
-      Ok(Some(Members(queue,wake))) => p.members.sink = Some((queue,wake))
+      Ok(Some(Members(queue,wake))) => p.install_members(queue,wake)
       Ok(Some(MemberDuplex(queue))) => p.members.duplex_sink = Some(queue)
       Ok(Some(DuplexWrite(token,data))) => p.duplex_write_push(token,data)
       Ok(Some(DuplexFinish(token))) => p.duplex_finish(token)
@@ -708,6 +712,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
       Ok(Some(NetworkChanged)) => p.apply_congestion()
       Ok(Some(Fanout(ws,request,ms,reply))) => p.hub_fanout(ws,decoded(request),ms,reply,now,secs)
+      Ok(Some(ConnectorRetry(token,why))) => p.hub_connector_retry(token,why,now,secs)
+      Ok(Some(ConnectorAsk(ws,kind,request,reply))) => p.hub_connector_ask(ws,kind,decoded(request),reply,now,secs)
+      Ok(Some(ConnectorStream(ws,id,request,body,stop,reply))) => p.hub_connector_open(ws,id,decoded(request),body,stop,reply,now,secs)
       Ok(Some(MeshRosters(reply))) => reply.tell(Ok(PeerAnswer::of(p.mesh_rosters(secs),None)))
       Ok(Some(MeshOp(op,args,reply))) => p.mesh_op(op,decoded(args),reply)
       Ok(Some(MeshWatch(reply))) => p.mesh_watch = Some(reply)

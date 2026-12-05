@@ -563,6 +563,14 @@ pub fn hub_decode_from_hub(text : String) -> Option[base_codec::Json] {
     })
   } else if t == "client.life" {
     str_field(f, "workspace") && str_field(f, "station") && str_field(f, "status")
+  } else if t == "connect.call.ok" {
+    str_field(f, "id") && has_field(f, "result")
+  } else if t == "connect.list.ok" {
+    str_field(f, "id") && (base_codec::json_get(f, "connects") is Some(Arr(_)))
+  } else if t == "connect.route.ok" {
+    str_field(f, "id") && nat_field(f, "revision")
+  } else if t == "connect.status.event" {
+    str_field(f, "workspace") && str_field(f, "connectId") && str_field(f, "state")
   } else if t == "error" {
     any_str_field(f, "code")
   } else {
@@ -593,7 +601,7 @@ pub fn hub_hello(
     ("type", s("hello")),
     ("protocol", base_codec::json_int(HUB_PROTOCOL)),
     ("role", s("station")),
-    ("caps", station_common::json_str_arr([HUB_STREAMS_V1])),
+    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, "connectors"])),
     ("station", s(station)),
     ("workspaces", station_common::json_str_arr(workspaces)),
     ("mode", s(mode)),

@@ -157,6 +157,8 @@ enum Job {
   CmftMcp(CmftMcpJob)
   CopiesAsked(MemberCopies)
   MachineAsked(MemberMachine)
+  SessionPreview(SessionPreviewJob)
+  NoticeReport(NoticeReportJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -244,6 +246,7 @@ fn MemberMove::run(self : MemberMove) -> Unit {
 
 struct ConnectApiJob {
   stop : host_runtime::CancelToken
+  hub : Option[host_mesh::PlaneInbox]
   data : String
   session : String
   workspace_dir : String
@@ -394,6 +397,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ScreenSnapshot(job)) => job.run(w)
           Some(ChangeScreenService(service,ask,data)) => change_screen_service(w,service,ask,data)
           Some(ScreenTool(job)) => job.run(w)
+          Some(SessionPreview(job)) => job.run(w)
+          Some(NoticeReport(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -480,6 +485,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     MemberScreens(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     ChangeScreenService(_,ask,_) => ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     ScreenTool(j) => answer(j.rid,Err("station stopping"),j.done)
+    SessionPreview(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    NoticeReport(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
   }
 }
 

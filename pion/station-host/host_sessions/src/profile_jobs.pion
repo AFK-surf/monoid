@@ -173,7 +173,7 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       let res = match self.share {
         Some(sh) => {
           let reply : Channel[Result[(String,String),String]] = Channel::new(1)
-          if sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply)) { reply.recv().unwrap_or(Err("station is stopping")) } else { Err("station is stopping") }
+          if sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply,"")) { reply.recv().unwrap_or(Err("station is stopping")) } else { Err("station is stopping") }
         }
         None => Err("profiles are not shared on this station")
       }

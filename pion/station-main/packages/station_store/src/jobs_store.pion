@@ -9,15 +9,6 @@ import "station_common"
 pub let PROCESS_JOBS_VERSION : Int = 1
 pub let JOB_NOTICES_KEEP : Int = 50
 
-pub let REMOTE_QUEUE_JOBS_SQL : String =
-"SELECT * FROM (" +
-" SELECT j.id, j.session_key, j.started_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_watch_jobs w" +
-"  CROSS JOIN jobs j ON j.id = w.job WHERE w.job >= 'remote_' AND w.job < 'remote`'" +
-" UNION ALL" +
-" SELECT j.id, j.session_key, j.started_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_other_jobs a INDEXED BY active_other_remote_jobs" +
-"  CROSS JOIN jobs j ON j.id = a.job WHERE a.job >= 'remote_' AND a.job < 'remote`'" +
-") ORDER BY started_at DESC, queue_rowid"
-
 pub struct JobRecord {
   pub id : String
   pub session_key : String
@@ -59,6 +50,7 @@ pub struct RemoteQueueJob {
   pub id : String
   pub session_key : String
   pub started_at : Int64
+  pub ran_at : Option[Int64]
   pub queued : Option[Int64]
   pub screen : Option[Int64]
   pub small : Option[Int64]
@@ -372,7 +364,7 @@ fn decode_job_row(r : Map[String, base_codec::Json]) -> JobRecord {
   }
 }
 
-pub fn insert_job(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlError] {
+fn insert_job_once(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run(
       "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen, size, small, ran_at)" +
@@ -408,6 +400,17 @@ pub fn insert_job(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlE
     }
     Ok(())
   })
+}
+
+pub fn insert_job(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlError] {
+  match insert_job_once(db, job) {
+    Ok(()) => Ok(())
+    Err(e) if e.message.contains("ran_at") => {
+      ensure_job_ran_at_column(db)?
+      insert_job_once(db, job)
+    }
+    Err(e) => Err(e)
+  }
 }
 
 pub fn get_job(db : sql_db::Db, id : String) -> Result[Option[JobRecord], sql_db::SqlError] {
@@ -453,51 +456,56 @@ fn persist_job_process(t : sql_db::Db, id : String, group : Int64, started : Int
   Ok(())
 }
 
-pub fn update_job_state(
-  db : sql_db::Db,
-  id : String,
-  state : String,
-  pgid : Option[Int64],
-  exit_code : Option[Int64],
-  ended_at : Option[Int64],
-  ran_at : Option[Int64] = None,
-  restarts : Option[Int64] = None,
-  token : Option[String] = None,
-  process_started_at : Option[Int64] = None,
-  queued : Option[Int64] = None,
-  started_at : Option[Int64] = None,
+pub let JOB_PROCESS_TARGET_SQL : String = "SELECT pgid, COALESCE(ran_at, started_at) AS started_at FROM jobs WHERE id = ?1 AND (?2 IS NULL OR token = ?2) LIMIT 1"
+
+pub let DELETE_JOB_PROCESS_SQL : String = "DELETE FROM processes WHERE pgid = ?1 AND runtime = 'job' AND abs(started_at - ?2) < 5000"
+
+fn update_job_state_once(
+  db : sql_db::Db, id : String, state : String, pgid : Option[Int64],
+  exit_code : Option[Int64], ended_at : Option[Int64], ran_at : Option[Int64],
+  restarts : Option[Int64], token : Option[String], process_started_at : Option[Int64],
+  queued : Option[Int64], started_at : Option[Int64],
 ) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    // Node uses this record to verify a process group before reattaching to it.
     if pgid.is_none() {
-      let _ = t.run(
-        "DELETE FROM processes WHERE runtime='job' AND pgid=(SELECT pgid FROM jobs WHERE id=?1 AND (?2 IS NULL OR token=?2) AND abs(processes.started_at-COALESCE(ran_at,jobs.started_at))<5000)",
-        [base_codec::json_str(id),opt_str_to_json(token)],
-      )?
+      match t.first(JOB_PROCESS_TARGET_SQL, [base_codec::json_str(id), opt_str_to_json(token)])? {
+        Some(r) => match (row_i64_opt(r, "pgid"), row_i64_opt(r, "started_at")) {
+          (Some(old_pgid), Some(job_started)) => {
+            let _ = t.run(DELETE_JOB_PROCESS_SQL, [sql_db::int64_to_json(old_pgid), sql_db::int64_to_json(job_started)])?
+          }
+          _ => ()
+        }
+        None => ()
+      }
     }
     let updated = t.run(
       "UPDATE jobs SET state = ?1, pgid = ?2, exit_code = ?3, ended_at = ?4, ran_at = COALESCE(?5, ran_at), restarts = COALESCE(?6, restarts), queued = COALESCE(?9, queued), started_at = COALESCE(?10, started_at) WHERE id = ?7 AND (?8 IS NULL OR token = ?8)",
-      [
-        base_codec::json_str(state),
-        opt_i64_to_json(pgid),
-        opt_i64_to_json(exit_code),
-        opt_i64_to_json(ended_at),
-        opt_i64_to_json(ran_at),
-        opt_i64_to_json(restarts),
-        base_codec::json_str(id),
-        opt_str_to_json(token),
-        opt_i64_to_json(queued),
-        opt_i64_to_json(started_at),
-      ],
+      [base_codec::json_str(state), opt_i64_to_json(pgid), opt_i64_to_json(exit_code), opt_i64_to_json(ended_at), opt_i64_to_json(ran_at), opt_i64_to_json(restarts), base_codec::json_str(id), opt_str_to_json(token), opt_i64_to_json(queued), opt_i64_to_json(started_at)],
     )?
     if updated > 0 && state == "running" {
       match (pgid, process_started_at) {
-        (Some(group), Some(started)) => persist_job_process(t,id,group,started)?
+        (Some(group), Some(started)) => persist_job_process(t, id, group, started)?
         _ => ()
       }
     }
     Ok(updated > 0)
   })
+}
+
+pub fn update_job_state(
+  db : sql_db::Db, id : String, state : String, pgid : Option[Int64],
+  exit_code : Option[Int64], ended_at : Option[Int64], ran_at : Option[Int64] = None,
+  restarts : Option[Int64] = None, token : Option[String] = None, process_started_at : Option[Int64] = None,
+  queued : Option[Int64] = None, started_at : Option[Int64] = None,
+) -> Result[Bool, sql_db::SqlError] {
+  match update_job_state_once(db, id, state, pgid, exit_code, ended_at, ran_at, restarts, token, process_started_at, queued, started_at) {
+    Ok(v) => Ok(v)
+    Err(e) if e.message.contains("ran_at") => {
+      ensure_job_ran_at_column(db)?
+      update_job_state_once(db, id, state, pgid, exit_code, ended_at, ran_at, restarts, token, process_started_at, queued, started_at)
+    }
+    Err(e) => Err(e)
+  }
 }
 
 pub fn list_running_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::SqlError] {
@@ -527,10 +535,30 @@ pub fn list_adoptable_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::
   Ok(out)
 }
 
+pub let REMOTE_QUEUE_JOBS_SQL : String = "SELECT * FROM (SELECT j.id, j.session_key, j.started_at, j.ran_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_watch_jobs w CROSS JOIN jobs j ON j.id = w.job WHERE w.job >= 'remote_' AND w.job < 'remote`' UNION ALL SELECT j.id, j.session_key, j.started_at, j.ran_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_other_jobs a INDEXED BY active_other_remote_jobs CROSS JOIN jobs j ON j.id = a.job WHERE a.job >= 'remote_' AND a.job < 'remote`') ORDER BY started_at DESC, queue_rowid"
+
+pub let REMOTE_QUEUE_PREPARED_SQL : String = "SELECT * FROM (SELECT j.id, j.session_key, j.started_at, j.ran_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_watch_jobs w CROSS JOIN jobs j ON j.id = w.job WHERE w.job >= 'remote_' AND w.job < 'remote`' UNION ALL SELECT j.id, j.session_key, j.started_at, j.ran_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_remote_job_rows a CROSS JOIN jobs j ON j.id = a.job WHERE a.job >= 'remote_' AND a.job < 'remote`') ORDER BY started_at DESC, queue_rowid"
+
+pub let HAS_SESSION_ACTIVE_WATCH_SQL : String =
+"SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = ?1 LIMIT 1"
+
+pub fn active_remote_jobs_available(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let has_meta = db.has_schema("table", "active_remote_job_meta")?
+  let has_rows = db.has_schema("table", "active_remote_job_rows")?
+  if !has_meta || !has_rows {
+    return Ok(false)
+  }
+  match db.first("SELECT version, complete FROM active_remote_job_meta WHERE id = 1", []) {
+    Ok(Some(r)) => Ok(row_i64(r, "version", -1L) == 1L && row_i64(r, "complete", 0L) == 1L)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
 pub fn has_session_active_watch(db : sql_db::Db, session_key : String) -> Result[Bool, sql_db::SqlError] {
   let has_idx = match db.has_schema("table", "active_watch_jobs") { Ok(v) => v, Err(e) => return Err(e) }
   let sql = if has_idx {
-    "SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = ?1 LIMIT 1"
+    HAS_SESSION_ACTIVE_WATCH_SQL
   } else {
     "SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND state = 'running' AND watch <> 0 LIMIT 1"
   }
@@ -544,10 +572,13 @@ pub fn has_session_active_watch(db : sql_db::Db, session_key : String) -> Result
 pub fn list_remote_queue_jobs(db : sql_db::Db) -> Result[Array[RemoteQueueJob], sql_db::SqlError] {
   let has_watch = match db.has_schema("table", "active_watch_jobs") { Ok(v) => v, Err(e) => return Err(e) }
   let has_other_idx = match db.has_schema("index", "active_other_remote_jobs") { Ok(v) => v, Err(e) => return Err(e) }
+  let has_prepared = if has_watch && !has_other_idx { active_remote_jobs_available(db)? } else { false }
   let sql = if has_watch && has_other_idx {
     REMOTE_QUEUE_JOBS_SQL
+  } else if has_watch && has_prepared {
+    REMOTE_QUEUE_PREPARED_SQL
   } else {
-    "SELECT id, session_key, started_at, queued, screen, small FROM jobs WHERE id >= 'remote_' AND id < 'remote`' AND state = 'running' ORDER BY started_at DESC, rowid"
+    "SELECT id, session_key, started_at, ran_at, queued, screen, small FROM jobs WHERE id >= 'remote_' AND id < 'remote`' AND state = 'running' ORDER BY started_at DESC, rowid"
   }
   let rows = db.all(sql, [])?
   let out : Array[RemoteQueueJob] = []
@@ -558,6 +589,7 @@ pub fn list_remote_queue_jobs(db : sql_db::Db) -> Result[Array[RemoteQueueJob], 
         id: row_str(r, "id", ""),
         session_key: row_str(r, "session_key", ""),
         started_at: row_i64(r, "started_at", 0.to_int64()),
+        ran_at: row_i64_opt(r, "ran_at"),
         queued: row_i64_opt(r, "queued"),
         screen: row_i64_opt(r, "screen"),
         small: row_i64_opt(r, "small"),

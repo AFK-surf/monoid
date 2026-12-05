@@ -67,7 +67,10 @@ fn cut_count_fuv(v : Double, unit : String, spaced : Bool) -> String {
 }
 
 /// `usage.ts` `countIn`: 9,850 / 2.9 万 / 49.1 亿 (en: 12K, 3.4M, 2.4B).
-fn count_in_fuv(n : Double, lang : String) -> String {
+pub fn count_in_fuv(n : Double, lang : String) -> String {
+  if (n - n) != 0.0 {
+    return "0"
+  }
   let code = i18n::normalize_lang(lang)
   if code == "en" {
     if n >= 1000000000.0 { return cut_count_fuv(n / 1000000000.0, "B", false) }
@@ -526,9 +529,24 @@ pub fn project_usage(
 
 /// `format.ts` `dateClock`: 10月26日 04:12.
 fn fleet_date_clock_fuv(ms : Int64, utc_offset_min : Int, lang : String) -> String {
-  let (_, month, day, h, m, _) = local_parts(ms, utc_offset_min)
+  let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
   let two = fn(n : Int) { if n < 10 { "0" + n.to_string() } else { n.to_string() } }
   i18n::tr(lang, "core-logic.format.date_time", [("date", format_month_day(month, day, lang)), ("time", two(h) + ":" + two(m))])
+}
+
+/// Indexed `chat` query for running chats on `station` (`chat-reads.ts` `atWork` running arm; `chat_listed` covering index, zero row limit).
+pub fn sql_fleet_running() -> String {
+  "SELECT c.id, c.session FROM chat AS c INDEXED BY chat_listed WHERE c.station = ?1 AND c.archived = 0 AND c.state IS 'run'"
+}
+
+/// Indexed `chat` existence probe for whether any chat on `station` was active in `[from, to)` (`chat-reads.ts` `atWork` today arm; `chat_listed` covering index).
+pub fn sql_fleet_active_today() -> String {
+  "SELECT 1 FROM chat AS c INDEXED BY chat_listed WHERE c.station = ?1 AND c.archived = 0 AND c.last_active >= ?2 AND c.last_active < ?3 LIMIT 1"
+}
+
+/// Indexed `chat` day-grouped count of archived chats on `station` since `from` (`chat-reads.ts` `archivedCount` day arm).
+pub fn sql_fleet_archived_days() -> String {
+  "SELECT CAST((c.archived_at + ?2) / ?3 AS INTEGER) AS day, count(*) FROM chat AS c WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1 AND c.archived_at >= ?4 GROUP BY day"
 }
 
 /// Project `fleet` topic (`fleet.ts`): active chats, active devices, 7-day usage & remote tasks.
@@ -642,6 +660,7 @@ pub fn project_agent_rates(
   let rows_all : Array[RateItemFuv] = []
   let mut present_n = 0
   let mut offline_n = 0
+  let mut unsupported_n = 0
 
   for i in 0..<briefs.length() {
     let b = briefs[i]
@@ -654,18 +673,26 @@ pub fn project_agent_rates(
       sql::SqlResult::Ok(None) => ()
       sql::SqlResult::Ok(Some(doc_row)) => {
         let doc = parse_json_or_null(doc_row.json)
+        let sup = match j_opt_bool(doc, "supported") {
+          Some(sb) => sb
+          None => true
+        }
+        if !sup {
+          unsupported_n += 1
+          continue
+        }
         present_n += 1
         let items = j_arr(doc, "items")
         for j in 0..<items.length() {
           let it = items[j]
           let rate = j_num_fuv(it, "rate")
           let key = j_str(it, "key")
-          if key.length() > 0 && rate > 0.0 {
+          if key.length() > 0 && rate > 0.0 && (rate - rate) == 0.0 {
             rows_all.push(RateItemFuv::{
               key: b.address + "\n" + key,
               station: b.address,
               station_name: b.name,
-              title: match j_opt_str(it, "title") { Some(t) => t; None => i18n::tr(lang, "core-views.rates.untitled") },
+              title: match j_opt_str(it, "title") { Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.rates.untitled") }; None => i18n::tr(lang, "core-views.rates.untitled") },
               model: j_str(it, "model"),
               chat: j_opt_str(it, "chat"),
               rate: rate,
@@ -679,7 +706,7 @@ pub fn project_agent_rates(
   for i in 1..<rows_all.length() {
     let cur = rows_all[i]
     let mut j = i - 1
-    while j >= 0 && rows_all[j].rate < cur.rate {
+    while j >= 0 && (rows_all[j].rate < cur.rate || (rows_all[j].rate == cur.rate && rows_all[j].key > cur.key)) {
       rows_all[j + 1] = rows_all[j]
       j -= 1
     }
@@ -699,15 +726,18 @@ pub fn project_agent_rates(
       ("key", base_codec::json_str(r.key)),
       ("title", base_codec::json_str(r.title)),
       ("sub", base_codec::json_str(sub)),
-      ("rate", base_codec::json_str(i18n::tr(lang, "core-views.rates.value", [("n", format_count_fuv(r.rate.to_int64(), lang))]))),
+      ("rate", base_codec::json_str(i18n::tr(lang, "core-views.rates.value", [("n", count_in_fuv(r.rate, lang))]))),
       ("station", base_codec::json_str(r.station)),
+      ("chat", match r.chat { Some(ch) => base_codec::json_str(ch); None => base_codec::Json::Null }),
     ]
-    push_opt_str(rf, "chat", r.chat)
     rows_out.push(base_codec::json_obj(rf))
   }
   let notes : Array[base_codec::Json] = []
   if offline_n > 0 {
     notes.push(base_codec::json_str(i18n::tr(lang, "core-views.rates.offline", [("n", offline_n.to_string())])))
+  }
+  if unsupported_n > 0 {
+    notes.push(base_codec::json_str(i18n::tr(lang, "core-views.rates.unsupported", [("n", unsupported_n.to_string())])))
   }
   let status = if present_n == 0 && briefs.length() > 0 {
     i18n::tr(lang, "core-views.rates.unavailable")
@@ -724,7 +754,7 @@ pub fn project_agent_rates(
   let _ = ws_scope
   sql::SqlResult::Ok(base_codec::json_obj([
     ("title", base_codec::json_str(i18n::tr(lang, "core-views.rates.title"))),
-    ("total", base_codec::json_str(if present_n == 0 && briefs.length() > 0 { "—" } else { i18n::tr(lang, "core-views.rates.value", [("n", format_count_fuv(total_rate.to_int64(), lang))]) })),
+    ("total", base_codec::json_str(if present_n == 0 && briefs.length() > 0 { "—" } else { i18n::tr(lang, "core-views.rates.value", [("n", count_in_fuv(total_rate, lang))]) })),
     ("status", base_codec::json_str(status)),
     ("basis", base_codec::json_str(i18n::tr(lang, "core-views.rates.basis"))),
     ("rows", base_codec::json_arr(rows_out)),
@@ -737,12 +767,16 @@ fn job_tone_fuv(job : base_codec::Json) -> String {
   let st = j_str(job, "state")
   if st == "failed" {
     "fail"
-  } else if st == "restarting" {
-    "restart"
-  } else if j_opt_int(job, "port").is_some() {
-    "up"
-  } else {
+  } else if st == "stopped" {
+    "off"
+  } else if job_is_service_fuv(job) {
+    if st == "running" { "up" } else { "restart" }
+  } else if st == "running" {
     "live"
+  } else if j_opt_int(job, "exitCode") == Some(0) {
+    "off"
+  } else {
+    "fail"
   }
 }
 
@@ -833,11 +867,17 @@ pub fn project_chat_jobs(
   for i in 0..<collected.length() {
     let job = collected[i]
     let st = j_str(job, "state")
-    if st == "exited" || st == "stopped" {
-      continue
-    }
     let tn = job_tone_fuv(job)
     let svc = job_is_service_fuv(job)
+    if tn == "off" || (!svc && tn != "live") {
+      continue
+    }
+    if svc && tn == "fail" {
+      match j_opt_int64(job, "endedAt") {
+        Some(ended) => if ended > 0L && now_ms - ended >= 86400000L { continue }
+        None => ()
+      }
+    }
     if svc {
       has_services = true
       if tn == "up" {

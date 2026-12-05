@@ -12,6 +12,7 @@ import { wall } from "../ops/fibers.ts";
 import { SessionsProgram, sessionsBinaryAvailable, type ProgramUser } from "./mb-program.ts";
 import { platform } from "../platform/index.ts";
 import { describeExit, endRunner, groupAlive } from "./process.ts";
+import { pidAlive } from "../ops/group.ts";
 import { leave, startRunner, type RunnerInfo } from "./runner.ts";
 
 type Json = any;
@@ -64,15 +65,6 @@ export type HostedOptions = {
   handed?: () => void;
   /// A promise: what it writes of its end is being written, what comes after held till then.
   exit: (said: string, stderr: string) => void | Promise<void>;
-};
-
-const pidAlive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 };
 
 /// A wait on another process (a grace raced against its exit): the machine's time.
@@ -664,7 +656,7 @@ export class HostedProcess {
     this.#killing = true;
     this.#host.post({ signal: this.n, name: "TERM" });
     await Promise.race([this.exited, sleep(graceMs)]);
-    if (groupAlive(this.pgid)) {
+    if (!this.#frozen && !this.gone && (!this.hasExited() || groupAlive(this.pgid))) {
       this.#host.post({ signal: this.n, name: "KILL" });
       for (let i = 0; i < 100 && groupAlive(this.pgid); i++) await sleep(10);
     }

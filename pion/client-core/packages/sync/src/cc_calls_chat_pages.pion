@@ -323,7 +323,7 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     }
     more(first > 1)
   }
-  let held_now = self.held_entries_range(st, th, from, before - 1)
+  let held_now = self.entry_window_numbers(st, th, from, before - 1, false)
   if held_now.length() >= before - from {
     return Some(finish())
   }
@@ -370,7 +370,7 @@ fn ClientCore::call_chat_newer(self : ClientCore, id : Int64, params : base_code
     more(last < latest_now)
   }
   // (the page after it held already: moved to it here, the station not asked)
-  if self.held_entries_range(st, th, after + 1, to).length() >= to - after {
+  if self.entry_window_numbers(st, th, after + 1, to, to >= latest).length() >= to - after {
     return Some(finish())
   }
   self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries?from=" + (after + 1).to_string() + "&to=" + to.to_string(), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -485,7 +485,7 @@ fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_cod
     }
     answer(Some(at))
   }
-  if self.held_entries_range(st, th, from, to).length() >= to - from + 1 {
+  if self.entry_window_numbers(st, th, from, to, to >= latest).length() >= to - from + 1 {
     return Some(settle())
   }
   self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries?from=" + from.to_string() + "&to=" + to.to_string(), fn(r : Result[Unit, protocol::CoreError]) -> Unit {

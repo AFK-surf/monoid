@@ -183,6 +183,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
         team: null,
         botImage: null,
         enabled: c.enabled ?? true,
+        ...(c.hubTransfer != null ? { hubTransferPending: true } : {}),
         kind,
         mode,
         requireMention: mode === "multi-session" ? true : (c.requireMention ?? true),

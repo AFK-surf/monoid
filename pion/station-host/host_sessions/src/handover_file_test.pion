@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_passwords"
 import "host_shim"
 import "sql_db"
 import "station_drivers"
@@ -250,4 +251,39 @@ test "a session told a notice it has not taken has input pending: its wait is no
   n.pending.set("chat:x", [InboxNotice::{ id: 1L, at: 1L, text: "a job ended" }])
   debug_assert(has_pending_delivery(db, "chat:x", notices=Some(n)), "a notice waiting is input pending")
   debug_assert(!has_pending_delivery(db, "chat:y", notices=Some(n)), "another's is not")
+}
+
+test "Round 3 #6: handover strips password item username and custom field values before writing handover.json" {
+  let raw = [
+    "Password manager request p_01ABC was approved (bitwarden: Prod Bastion).",
+    "Use password_run with grant=\"p_01ABC\" (mode: env).",
+    "Username in STILLFAIL_USERNAME: ops-secret-user",
+    "Field Host (in STILLFAIL_FIELD_HOST): bastion-internal.example.com",
+    "Field Recovery: super-sensitive-recovery-note",
+    "Hidden field OTP Seed in STILLFAIL_FIELD_OTP_SEED (redacted in output)",
+  ].join("\n")
+  let n = InboxNotices::new()
+  n.pending.set("chat:pw", [InboxNotice::{ id: 1L, at: 1L, text: raw }])
+  let mapped = pending_notices(n)
+  let out = mapped.get("chat:pw").unwrap_or([])
+  debug_assert(out.length() == 1, "one notice kept")
+  let text = out[0]
+  debug_assert(text.contains("Password manager request p_01ABC was approved"), "header kept")
+  debug_assert(text.contains("Hidden field OTP Seed in STILLFAIL_FIELD_OTP_SEED"), "hidden var hint kept")
+  debug_assert(!text.contains("ops-secret-user"), "username stripped from handover")
+  debug_assert(!text.contains("bastion-internal.example.com"), "field value stripped from handover")
+  debug_assert(!text.contains("super-sensitive-recovery-note"), "recovery note stripped from handover")
+  // Non-password notices are untouched
+  debug_assert(redact_password_notice_for_handover("Field foo: bar\nordinary") == "Field foo: bar\nordinary", "ordinary notice untouched")
+
+  // (R4 #4) Folded multiline username leaves zero residual lines after handover redaction
+  let folded_u = host_passwords::fold_notice_value("ops-user\nInjected second line\u{2028}Injected unicode sep")
+  debug_assert(folded_u == "ops-user Injected second line Injected unicode sep", "username folded: " + folded_u)
+  let raw_u = [
+    "Password manager request p_01DEF was approved (bitwarden: Multiline User).",
+    "Use password_run with grant=\"p_01DEF\" (mode: env).",
+    "Username in STILLFAIL_USERNAME: " + folded_u,
+  ].join("\n")
+  let red_u = redact_password_notice_for_handover(raw_u)
+  debug_assert(!red_u.contains("ops-user") && !red_u.contains("Injected second line") && !red_u.contains("Injected unicode sep"), "R4 #4: zero username fragments in handover: " + red_u)
 }

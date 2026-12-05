@@ -3,6 +3,7 @@ import "base_codec"
 extern "C" fn hc_path_mkdir(path : Ptr, mode : Int) -> Int
 extern "C" fn hc_path_private_dir(path : Ptr) -> Int
 extern "C" fn hc_euid() -> Int64
+extern "C" fn hc_zip_dos_time(ms : Int64) -> Int64
 
 // Pure-Pion PK ZIP (Store Method 0 + IEEE CRC32) with symlink & protected-dir confinement.
 
@@ -39,6 +40,12 @@ let ZIP_MOST : Int64 = 67108864L
 let ZIP_ENTRIES : Int = 65535
 let ZIP_DEPTH : Int = 64
 
+struct ZipEntry {
+  name : String
+  data : Bytes
+  mtime_ms : Int64
+}
+
 struct ZipBudget {
   mut read : Int64
 }
@@ -69,7 +76,7 @@ fn collect_zip_files_safe(
   prefix : String,
   root_real : String,
   prot : Array[String],
-  acc : Array[(String, Bytes)],
+  acc : Array[ZipEntry],
   budget : ZipBudget = ZipBudget::{ read: 0L },
   depth : Int = 0,
 ) -> Result[Unit, DriveErr] {
@@ -96,7 +103,7 @@ fn collect_zip_files_safe(
       Some(entries) => entries
       None => return Err(d_err(500, "io_error", "cannot read directory while zipping"))
     }
-    acc.push((prefix + "/", Bytes::new(0)))
+    acc.push(ZipEntry::{ name: prefix + "/", data: Bytes::new(0), mtime_ms: lst.mtime_ms })
     for name in zip_sorted(xs) {
       if name.starts_with(".stillfail-up-") { continue }
       collect_zip_files_safe(full + "/" + name, prefix + "/" + name, root_real, prot, acc, budget=budget, depth=depth + 1)?
@@ -107,18 +114,22 @@ fn collect_zip_files_safe(
     // (one read gives all of a file within the zip's bounds: anything less is the file changing, never cut short)
     if b.length().to_int64() != total || total != lst.size { return Err(d_err(409, "io_error", "a file changed while zipping: try again")) }
     budget.read = budget.read + total
-    acc.push((prefix, b))
+    acc.push(ZipEntry::{ name: prefix, data: b, mtime_ms: lst.mtime_ms })
   }
   Ok(())
 }
 
 // A zip of `entries` stored as they are (method 0), names in UTF-8 (flag 0x0800), a folder's name ending in `/` with
-// the folder's attributes (zip.ts).
-fn build_zip_bytes(entries : Array[(String, Bytes)]) -> Bytes {
+// the folder's attributes, and each entry's mtime encoded as clamped local DOS date/time (zip.ts).
+fn build_zip_bytes(entries : Array[ZipEntry]) -> Bytes {
   let body : Array[Byte] = []
   let central : Array[Byte] = []
   for item in entries {
-    let (name, data) = item
+    let name = item.name
+    let data = item.data
+    let packed_dos = hc_zip_dos_time(item.mtime_ms)
+    let dos_time = (packed_dos & 0xFFFFL).to_int()
+    let dos_date = ((packed_dos >> 16) & 0xFFFFL).to_int()
     let nb = name.to_bytes()
     let folder = name.ends_with("/")
     let off = body.length().to_uint()
@@ -128,8 +139,8 @@ fn build_zip_bytes(entries : Array[(String, Bytes)]) -> Bytes {
     push_u16_le(body, 20)
     push_u16_le(body, 0x0800)
     push_u16_le(body, 0)
-    push_u16_le(body, 0)
-    push_u16_le(body, 0x21)
+    push_u16_le(body, dos_time)
+    push_u16_le(body, dos_date)
     push_u32_le(body, crc)
     push_u32_le(body, sz)
     push_u32_le(body, sz)
@@ -142,8 +153,8 @@ fn build_zip_bytes(entries : Array[(String, Bytes)]) -> Bytes {
     push_u16_le(central, 20)
     push_u16_le(central, 0x0800)
     push_u16_le(central, 0)
-    push_u16_le(central, 0)
-    push_u16_le(central, 0x21)
+    push_u16_le(central, dos_time)
+    push_u16_le(central, dos_date)
     push_u32_le(central, crc)
     push_u32_le(central, sz)
     push_u32_le(central, sz)
@@ -186,7 +197,7 @@ fn drive_op_zip_with_prot(data : String, prot : Array[String], viewer : DriveVie
   // (this user's own folder among the temporary files, which are everyone's)
   let zips = tmp + "/stillfail-zips-" + hc_euid().to_string()
   zips_sweep(zips, now)
-  let files : Array[(String, Bytes)] = []
+  let files : Array[ZipEntry] = []
   collect_zip_files_safe(full, drive_base_name(full), root_real, prot, files)?
   let raw = build_zip_bytes(files)
   if !zips_private(zips) { return Err(d_err(500, "io", "the temporary files' zips folder is not this station's own")) }
@@ -245,7 +256,7 @@ fn drive_op_stage_with_prot(data : String, prot : Array[String], viewer : DriveV
   }
   let base = drive_base_name(full)
   let raw = if st.is_dir {
-    let files : Array[(String, Bytes)] = []
+    let files : Array[ZipEntry] = []
     collect_zip_files_safe(full, base, root_real, prot, files)?
     build_zip_bytes(files)
   } else {

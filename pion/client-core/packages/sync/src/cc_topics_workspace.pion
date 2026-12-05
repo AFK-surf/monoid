@@ -72,6 +72,7 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
     None
   }
   let role = if ws_scope.length() > 0 { self.choose_role(ws_scope) } else { "" }
+  self.keep_missing_overview_fits(ws_scope)
   match views::project_stations(
     self.db,
     ws_scope,
@@ -167,6 +168,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     present::fm_served,
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
+    keep_rows=self.profile_models.edits.length() == 0,
     decorate=Some(self.profile_decorator()),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
   ) {
@@ -245,6 +247,7 @@ fn ClientCore::evaluate_station_updates_topic(self : ClientCore, id : Int64, top
     ws_scope,
     self.rt.now(),
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+    is_online=self.choose.online,
     lang=self.lang,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))

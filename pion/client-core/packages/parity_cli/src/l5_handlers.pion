@@ -15,6 +15,7 @@ import "shell"
 import "sql"
 import "store"
 import "sync"
+import "views"
 import "wire"
 
 fn make_real_sqlite_shell(rt : effect::Runtime, world : World) -> shell::Shell {
@@ -81,12 +82,20 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   }
 
   // ── Gate #5: Real SQLite SSE batch ingestion & last_event_id commit guard ──
+  if op == "l5real.fullStationBurst" { return Some(full_station_burst(world)) }
+  if op == "l5real.chatReadChanges" { return Some(declared_chat_changes(world,args)) }
   if op == "l5real.sseApply" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
-    let db = match sql::Sql::open(sh, "real") {
+    let opened = if j_b(args,"openAccount") {
+      match store::open_account_db(sh,"real") {
+        sql::SqlResult::Ok(h) => sql::SqlResult::Ok(h.db)
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      }
+    } else { sql::Sql::open(sh,"real") }
+    let db = match opened {
       sql::SqlResult::Ok(d) => d
-      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+      sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
     }
     let frame_ob : outbox::FrameOutbox[sync::CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
     let evs = sync::StationEvents::new(
@@ -137,12 +146,22 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     for di in 0..<dirty_ids.length() {
       dirty_j.push(base_codec::json_int(dirty_ids[di]))
     }
+    let part_events : Array[base_codec::Json] = []
+    for ev in frame_ob.take() {
+      match ev {
+        sync::CoreEvent::OverviewChanged(_, changed) => {
+          for col in changed { part_events.push(base_codec::json_str(col)) }
+        }
+        _ => ()
+      }
+    }
     return Some(ok_resp(base_codec::json_obj([
       ("results", base_codec::json_arr(results)),
       ("lastEventId", final_lid),
       ("resyncCount", base_codec::json_int(evs.resync_count())),
       ("marksDirtyCount", base_codec::json_int(evs.marks_dirty_count())),
       ("dirtyThreads", base_codec::json_arr(dirty_j)),
+      ("overviewChanged", base_codec::json_arr(part_events)),
     ])))
   }
 
@@ -541,6 +560,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     return Some(ok_resp(base_codec::json_obj([("ended", base_codec::json_bool(core.end_confirmed_lock(ws, genesis, head, reset_kept=true) == Ok(true))), ("genesis", base_codec::json_str(genesis)), ("head", base_codec::json_str(head))])))
   }
 
+  if op == "l5real.kept" { return Some(read_kept_topics(world, args)) }
   if op == "l5real.initPionDb" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
@@ -563,6 +583,93 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
     }
     let what = j_s(args, "what")
+    if what == "logWindow" {
+      let core = sync::ClientCore::new("w", "w/a", rt, db, make_noop_transport(), fn() -> Unit {})
+      let out : Array[base_codec::Json] = []
+      for op_ in j_arr_l3(args, "ops") {
+        match j_s(op_, "op") {
+          "read" => {
+            let numbers = core.entry_window_numbers("w/a", 7, j_i(op_, "from"), j_i(op_, "to"), j_b(op_, "tail"))
+            let got : Array[base_codec::Json] = []
+            for n in numbers { got.push(base_codec::json_int(n)) }
+            out.push(base_codec::json_arr(got))
+          }
+          "put" => {
+            match core.events.apply_thread_entries(7, op_, quiet=true) {
+              sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+              _ => ()
+            }
+          }
+          "cut" => {
+            match db.run("DELETE FROM entry WHERE station = ? AND thread = ? AND n > ?", params=[base_codec::json_str("w/a"), base_codec::json_int(7), base_codec::json_int(j_i(op_, "to"))]) {
+              sql::SqlResult::Err(e) => return Some(err_resp(e.to_string()))
+              _ => ()
+            }
+          }
+          _ => return Some(err_resp("unknown log operation"))
+        }
+      }
+      return Some(ok_resp(base_codec::json_arr(out)))
+    }
+    if what == "mdEviction" {
+      let core = sync::ClientCore::new("w", "w/a", rt, db, make_noop_transport(), fn() -> Unit {})
+      let md = core.md_store_for("w/a")
+      let key = store::md_key(j_s(args, "text"))
+      core.md_ahead_thread("w/a", 7)
+      let first = core.md_ahead_has_work()
+      let _ = md.get(key, 0L)
+      core.md_ahead_thread("w/b", 8)
+      let _ = core.md_ahead_step()
+      let evicted = !md.has(key)
+      core.md_ahead_thread("w/a", 7)
+      let queued = core.md_ahead_has_work()
+      let _ = core.md_ahead_step()
+      return Some(ok_resp(base_codec::json_arr([base_codec::json_bool(first), base_codec::json_bool(evicted), base_codec::json_bool(queued)])))
+    }
+    if what == "mdWaiters" {
+      let core = sync::ClientCore::new("w", "w/a", rt, db, make_noop_transport(), fn() -> Unit {})
+      for read in j_arr_l3(args, "reads") {
+        let md = core.md_store_for(j_s(read, "station"))
+        let _ = views::md_of(md, j_s(read, "text"), j_i(read, "thread"), 0L)
+      }
+      let frames : Array[base_codec::Json] = []
+      while core.md_ahead_has_work() {
+        let _ = core.md_ahead_step()
+        let told : Array[base_codec::Json] = []
+        for ev in core.drain_frame() {
+          match ev {
+            sync::CoreEvent::OverlayApplied(st, target, "chat_window") => told.push(base_codec::json_str(st + ":" + target))
+            _ => ()
+          }
+        }
+        frames.push(base_codec::json_arr(told))
+      }
+      return Some(ok_resp(base_codec::json_arr(frames)))
+    }
+    if what == "mdUpgrade" {
+      let core = sync::ClientCore::new("ws", "ws/st", rt, db, make_noop_transport(), fn() -> Unit {})
+      core.start_md_upgrade()
+      rt.advance(3000)
+      for _ in 0..<512 {
+        if core.md_ahead_has_work() {
+          let _ = core.md_ahead_step()
+        } else if core.md_upgrade_turn().is_none() {
+          return Some(ok_resp(base_codec::json_null()))
+        }
+      }
+      return Some(err_resp("Markdown upgrade did not finish"))
+    }
+    if what == "used" {
+      let out : Array[base_codec::Json] = []
+      for _ in 0..<51 { out.push(base_codec::json_int64(store::db_used(db))) }
+      store::transcript_evict(db, j_s(args, "station"), j_s(args, "session"))
+      out.push(base_codec::json_int64(store::db_used(db)))
+      return Some(ok_resp(base_codec::json_arr(out)))
+    }
+    if what == "openEvicted" {
+      let _ = store::load_evicted_transcripts(db)
+      return Some(ok_resp(base_codec::json_null()))
+    }
     if what == "count" {
       let mut steps = 0
       while store::count_logs_step(db) {
@@ -597,6 +704,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
     }
     if j_s(args, "what") == "usage" {
+      while store::count_logs_step(db) { }
       let out : Array[base_codec::Json] = []
       for c in store::cache_usage(db) {
         let sessions : Array[base_codec::Json] = []

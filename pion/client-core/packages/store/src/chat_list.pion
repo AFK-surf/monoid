@@ -89,6 +89,14 @@ pub fn sql_chat_by_session_any() -> String {
   "SELECT station, archived, id, json FROM chat WHERE station = ? AND session = ? ORDER BY archived, ord, id LIMIT 1"
 }
 
+pub fn sql_chat_by_client_key() -> String {
+  "SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND client_key IS NOT NULL AND client_key = ? LIMIT 1"
+}
+
+pub fn sql_chat_by_client_key_any() -> String {
+  "SELECT station, archived, id, json FROM chat WHERE station = ? AND client_key IS NOT NULL AND client_key = ? LIMIT 1"
+}
+
 pub fn sql_outbox_one() -> String {
   "SELECT station, thread, json FROM outbox WHERE station = ? AND thread = ?"
 }
@@ -99,6 +107,10 @@ pub fn sql_outbox_by_station() -> String {
 
 pub fn sql_outbox_all() -> String {
   "SELECT station, thread, json FROM outbox ORDER BY station, thread"
+}
+
+pub fn sql_pending_one() -> String {
+  "SELECT key, station, json FROM pending WHERE key = ? AND station = ?"
 }
 
 pub fn sql_pending_by_stations() -> String {
@@ -377,6 +389,36 @@ pub fn get_chat_by_session(db : sql::Sql, station : String, session : String) ->
       }
     }
   }
+}
+
+/// Fetch one chat by `(station, client_key)` via `chat_client` partial index (`chat-reads.ts` `client`, active preferred).
+pub fn get_chat_by_client_key(
+  db : sql::Sql,
+  station : String,
+  client_key : String,
+  active_only : Bool = false,
+) -> sql::SqlResult[Option[ChatRecord]] {
+  if station.length() == 0 || client_key.length() == 0 {
+    return sql::SqlResult::Ok(None)
+  }
+  let params = [base_codec::json_str(station), base_codec::json_str(client_key)]
+  let stmts = if active_only { [sql_chat_by_client_key()] } else { [sql_chat_by_client_key(), sql_chat_by_client_key_any()] }
+  for i in 0..<stmts.length() {
+    match db.all(stmts[i], params=params) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) =>
+      if rows.length() > 0 {
+        let r = rows[0]
+        return sql::SqlResult::Ok(Some(ChatRecord::{
+          station: sql::col_text(r, 0),
+          archived: sql::col_int(r, 1),
+          id: sql::col_text(r, 2),
+          json: sql::col_text(r, 3),
+        }))
+      }
+    }
+  }
+  sql::SqlResult::Ok(None)
 }
 
 /// A listed chat named by its session (`client/core-ts/src/db/chat-reads.ts` `session`: its id and title, of
@@ -1044,11 +1086,13 @@ pub fn merge_workspace_stations_rows(
 /// Merge Cloud `workspace.json` `stations` roster with live `station(addr, "overview")` rows.
 /// Strictly isolated to `workspace` (Gate #9: zero cross-workspace leakage when `workspace != ""`).
 /// When `workspace == ""`, merges across all known workspaces and overview rows.
-pub fn list_workspace_stations_merged(
+pub fn list_workspace_station_documents(
   db : sql::Sql,
   workspace : String,
+  overviews : Option[Array[StationDocRow]] = None,
 ) -> sql::SqlResult[Array[StationDocRow]] {
-  let ov_rows = match list_stations(db, kind="overview") {
+  let source = match overviews { Some(rows) => sql::SqlResult::Ok(rows); None => list_stations(db, kind="overview") }
+  let ov_rows = match source {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }

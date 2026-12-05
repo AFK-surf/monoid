@@ -31,9 +31,11 @@ pub struct MemberOps {
   elevation : Option[host_upkeep::ElevationDoor]
   // Single-flight coordinator for automatic-decisions review sweeps.
   decisions_sweep : ReviewSweep
+  // Cancellation channels for no-watcher / Windows `GET /resources` SSE streams, closed on `MemberNote::Gone`.
+  sse_cancels : Mutex[Map[Int64, Channel[Bool]]]
 }
 
-pub fn MemberOps::none() -> MemberOps { MemberOps::{ resources: None, updates: None, workload: None, elevation: None, decisions_sweep: ReviewSweep::new() } }
+pub fn MemberOps::none() -> MemberOps { MemberOps::{ resources: None, updates: None, workload: None, elevation: None, decisions_sweep: ReviewSweep::new(), sse_cancels: Mutex::new(Map::new()) } }
 
 pub fn MemberOps::new(
   resources : host_upkeep::ProcessWatchHandle,
@@ -41,7 +43,15 @@ pub fn MemberOps::new(
   workload : Option[WorkloadSampler] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> MemberOps {
-  MemberOps::{ resources: Some(resources), updates: Some(updates), workload: workload, elevation: elevation, decisions_sweep: ReviewSweep::new() }
+  MemberOps::{ resources: Some(resources), updates: Some(updates), workload: workload, elevation: elevation, decisions_sweep: ReviewSweep::new(), sse_cancels: Mutex::new(Map::new()) }
+}
+
+fn MemberOps::sse_gone(self : MemberOps, token : Int64) -> Unit {
+  let m = self.sse_cancels.lock()
+  let ch = m.get(token)
+  let _ = m.remove(token)
+  self.sse_cancels.unlock()
+  match ch { Some(c) => c.close(); None => () }
 }
 
 // Who asks' words (request.ts `langOfCore`: `stillfail-lang`, else Chinese), with the plane's brand.
@@ -72,16 +82,29 @@ fn loose_path(path : String, words : Array[String]) -> Bool {
 
 /// The members' routes of this file: Some(Some(answer)), Some(None) where the wait pool answers later, None where the
 /// path is not one of them.
-fn ops_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ops : MemberOps, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, changed : () -> Unit) -> Option[Option[host_http::Reply]] {
+fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ops : MemberOps, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, changed : () -> Unit) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at + 1, ask.path.length()) } else { "" }
   let pairs = reader_serve::query_pairs(query)
   let later = fn(job : OpsJob) -> Option[Option[host_http::Reply]] { submit_ops(pool, job) }
+  if ask.method == "GET" && path == "/usage" {
+    return Some(get_usage(w, db, owner, ask, pairs))
+  }
+  if ask.method == "GET" && path == "/resources" {
+    let copied : Map[String, String] = Map::new()
+    for k in owner.names.keys() { match owner.names.get(k) { Some(v) => copied.set(k, v); None => () } }
+    if wants_sse(ask.headers) {
+      start_resources_sse(w, s, owner.stop, owner.data, copied, ops.resources, ops.sse_cancels, ask)
+      return Some(None)
+    }
+    return later(OpsJob::{ ask: ask, data: owner.data, names: copied, stop: owner.stop, work: GetResources(ops.resources) })
+  }
   if ask.method == "GET" && path == "/usage/workload" {
     return Some(Some(usage_workload(w, db, owner, ops, ask, pairs)))
   }
   if ask.method == "GET" && path == "/usage/workload/" { return Some(Some(usage_workload(w, db, owner, ops, ask, pairs))) }
+  if ask.method == "PUT" && (path == "/archiving" || loose_path(path, ["archiving"])) { return Some(Some(put_archiving(w, owner, ask, overview, changed))) }
   if ask.method == "PUT" && (path == "/auto-chats" || loose_path(path, ["auto-chats"])) { return Some(Some(put_auto_chats(w, owner, ask, overview, changed))) }
   if ask.method == "PUT" && (path == "/runtimes" || loose_path(path, ["runtimes"])) { return Some(Some(put_runtimes(w, owner, ask, overview, changed))) }
   if ask.method == "GET" && path == "/link-preview" {
@@ -354,6 +377,8 @@ fn put_elevation(w : World, owner : TurnOwner, pool : WaitPool, elev : host_upke
 // ---- what runs on the wait pool ----
 
 enum OpsWork {
+  // GET /resources: snapshot from ProcessWatchHandle + resourceChats readop off actor.
+  GetResources(Option[host_upkeep::ProcessWatchHandle])
   // A chat's process ended on the watch's thread: the watch, its pid and chat.
   EndProcess(host_upkeep::ProcessWatchHandle, Int, String)
   // GET /link-preview?url=
@@ -380,6 +405,10 @@ struct OpsJob {
 
 fn OpsJob::run(self : OpsJob, w : World) -> Unit {
   let r = match self.work {
+    GetResources(watch) => {
+      run_get_resources(w, self.stop, self.data, self.names, watch, self.ask)
+      return
+    }
     EndProcess(watch, pid, session) => match watch.end(pid, session) {
       Ok(name) => {
         io_eprintln(w, "resources: a chat's process ended from its station's page pid=" + pid.to_string() + " session=" + session)

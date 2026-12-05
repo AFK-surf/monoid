@@ -6,7 +6,11 @@ pub fn PlaneInbox::ask_cancel(self : PlaneInbox, stop : host_runtime::CancelToke
   if host_runtime::cancelled(stop) { return Err("station stopping") }
   let queue = ReplyQueue::new(1)
   let _ = self.ask_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L }, allow_rig=allow_rig)
-  let deadline = clock_monotonic_us() + 75000L * 1000L
+  wait_peer_reply(stop, queue, 75000L)
+}
+
+fn wait_peer_reply(stop : host_runtime::CancelToken, queue : ReplyQueue, timeout_ms : Int64) -> Result[PeerAnswer, String] {
+  let deadline = clock_monotonic_us() + timeout_ms * 1000L
   while true {
     if host_runtime::cancelled(stop) { return Err("station stopping") }
     let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L

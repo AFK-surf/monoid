@@ -172,6 +172,11 @@ test "runtime: 7E the chats' list says projects of the stations that are not rig
   sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(st1, "overview", "overview"))
   let _ = drain_and_emit(sess)
   rsl_must(emitted("\"id\":30,") >= 1 && emitted("\"projects\":true") >= 1 && emitted("\"projectsWritable\":true") >= 1, "told as the station's overview is written: " + emitted_text())
+  // A name or icon changes fit alone. The live chats subscription still reads its header.
+  h.ran.clear()
+  sess.core.outbox.tell(sync::CoreEvent::OverviewChanged(st1, ["fit"]))
+  let _ = drain_and_emit(sess)
+  rsl_must(h.ran.contains(store::sql_station_doc_one()), "fit refreshed the open chats header: " + h.ran.join(", "))
   // offline: kept, but not written
   sess.station_online.set(st1, false)
   pion_rt_test_emitted_clear()

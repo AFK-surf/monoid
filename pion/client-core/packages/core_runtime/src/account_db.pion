@@ -204,6 +204,7 @@ fn read_storage_json_state_k(
   sh : shell::Shell,
   key : String,
   k : (sync::HostStorageRead) -> Unit,
+  called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
 ) -> Unit {
   sh.call_k(
     "storage.get",
@@ -232,6 +233,7 @@ fn read_storage_json_state_k(
         effect::Exit::Interrupted => k(sync::HostStorageRead::ReadError("storage.get interrupted for " + key))
       }
     },
+    called=called,
   )
 }
 
@@ -243,24 +245,12 @@ fn write_storage_json_k(
   doc : base_codec::Json,
   k : (Result[Unit, String]) -> Unit,
 ) -> Unit {
-  let payload = base_codec::json_stringify(doc).to_bytes()
-  sh.call_k(
-    "storage.set",
-    base_codec::json_obj([("key", base_codec::json_str(key))]),
-    bytes=Some(payload),
-    fn(ex : effect::Exit[shell::Answer]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => k(Ok(()))
-        effect::Exit::Failed(e) => k(Err("storage.set failed for key " + key + ": " + effect_err_msg(e)))
-        effect::Exit::Interrupted => k(Err("storage.set interrupted for key " + key))
-      }
-    },
-  )
+  kept_storage_set_k(sh, key, base_codec::json_stringify(doc).to_bytes(), k)
 }
 
 /// Open and run all required schema migrations / covering indexes on an account DB (`:memory:` or `account-<sub>`).
-fn open_and_migrate_account_db(sh : shell::Shell, db_name : String) -> Result[sql::Sql, String] {
-  match open_account_db_slot(sh, db_name) {
+fn open_and_migrate_account_db(sh : shell::Shell, db_name : String, dir : String = "") -> Result[sql::Sql, String] {
+  match open_account_db_slot(sh, db_name, dir=dir) {
     Ok((db, _)) => Ok(db)
     Err(e) => Err(e)
   }
@@ -268,7 +258,7 @@ fn open_and_migrate_account_db(sh : shell::Shell, db_name : String) -> Result[sq
 
 /// `open_and_migrate_account_db` with whether a newer core wrote it (`open_account_db`'s `read_only`): such a one is
 /// opened as it is, nothing migrated, made or indexed in it.
-fn open_account_db_slot(sh : shell::Shell, db_name : String) -> Result[(sql::Sql, Bool), String] {
+fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::Sql, Bool), String] {
   let acct = match store::open_account_db(sh, db_name, slack_read=Some(sync::slack_read_item)) {
     sql::SqlResult::Ok(a) => a
     sql::SqlResult::Err(e) => return Err("open_account_db failed: " + e.to_string())
@@ -509,7 +499,7 @@ fn to_host_storage_read(sr : StorageRead) -> sync::HostStorageRead {
 /// (P1-1 + P1-5). `Err` with the staged DB closed when `switch_account_db` refuses it, and nothing mounted where the
 /// staging no longer holds a handle that may be (`pool_staged_valid`: deleted or owed a deletion since, a sign-out
 /// having come while it was staged).
-fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : String) -> Result[Unit, String] {
+fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : String, session : String) -> Result[Unit, String] {
   if st.sub != sub || !pool_staged_valid(sess, sub, st.gen) {
     pool_unstage(sess, st.sub, st.gen)
     return Err("account_db_stale: " + sub + "'s database was signed out while it was staged")
@@ -552,6 +542,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     Ok(_) => ()
   }
   sess.db = new_db
+  let _ = sess.core.replay_pending_me(sub, session)
   match store::get_device_prefs(new_db) {
     sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
       Some(base_codec::Json::Str(s)) => { sess.core.set_row_language(i18n::normalize_lang(s)) }
@@ -573,6 +564,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
   let target_st = resolve_default_station_for_ws(new_db, target_ws)
   sess.core.rebind_default_station(target_st, target_ws)
   // (what this account asked and had not saved goes on)
+  sess.core.start_md_upgrade()
   sess.core.downloads_resume()
   Ok(())
 }

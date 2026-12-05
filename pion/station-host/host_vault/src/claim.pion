@@ -3,6 +3,11 @@ import "sql_db"
 import "jscase"
 import "station_vault"
 
+fn empty_imm_strings() -> ImmArray[String] {
+  let a : Array[String] = []
+  a.to_imm()
+}
+
 pub struct RunGrant {
   id : String
   mode : String
@@ -23,6 +28,8 @@ pub struct RunGrant {
   // What the station it runs on is sent (`vault.run`): the secret, and the grant's timeout.
   secret_json : String
   timeout_json : String
+  // Additional hidden values (e.g. hidden Bitwarden custom fields in env mode) to redact from output.
+  extra_scrub : ImmArray[String]
 }
 
 // A grant's secret as another station sent it with a command (`vault.run`): `secret` its kind, name and fields.
@@ -33,6 +40,7 @@ pub fn RunGrant::incoming(id : String, mode : String, hosts : Array[String], sec
   Ok(RunGrant::{
     id: id, mode: mode, hosts: hosts.to_imm(), secret: value, signer: "", device: "", sign_key: "", filename: field(f, "filename"), variable: "", username: field(f, "username"),
     version: "", locked: false, until: 0L, run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
+    extra_scrub: empty_imm_strings(),
   })
 }
 
@@ -115,6 +123,7 @@ pub fn claim_plain(db : sql_db::Db, caller : Caller, home : String, id : String,
     Ok(RunGrant::{
       id: id, mode: mode, hosts: hosts.to_imm(), locked:false, signer:"",device:"",sign_key:"", secret: item.value, variable:variable, filename:item.filename, username:item.username, version: base_codec::json_stringify(grant), until: next,
       run_on: run_on, run_on_name: field(on,"name"), secret_json: base_codec::json_stringify(item.secret), timeout_json: base_codec::json_stringify(timeout),
+      extra_scrub: empty_imm_strings(),
     })
   }, storage)
 }

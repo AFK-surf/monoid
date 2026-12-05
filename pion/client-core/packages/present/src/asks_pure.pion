@@ -203,3 +203,31 @@ pub fn ask_kept_json(kept : PicturesKept) -> base_codec::Json {
   }
   base_codec::json_obj([("kept", base_codec::json_arr(ks)), ("standIn", base_codec::json_obj(ss))])
 }
+
+/// Whether `url` is a picture still.fail cloud fetches for a browser (`picture-relay.ts` `relayedPicture`):
+/// strictly `https:` with no userinfo, no explicit port, and hostname `slack-edge.com` or `*.slack-edge.com`.
+pub fn relayed_picture(url : String) -> Bool {
+  let lower = mn_lower(url)
+  if !lower.starts_with("https://") {
+    return false
+  }
+  let rest = lower.slice(8, lower.length())
+  let mut end = rest.length()
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c == 47 || c == 63 || c == 35 {
+      end = i
+      break
+    }
+  }
+  let auth = rest.slice(0, end)
+  if auth.length() == 0 || auth.index_of("@") >= 0 || auth.index_of(":") >= 0 {
+    return false
+  }
+  auth == "slack-edge.com" || auth.ends_with(".slack-edge.com")
+}
+
+/// Where still.fail cloud at `origin` answers with the picture at `url` (`picture-relay.ts` `pictureRelay`).
+pub fn picture_relay(origin : String, url : String) -> String {
+  origin + "/v1/pictures?url=" + encode_uri_component(url)
+}

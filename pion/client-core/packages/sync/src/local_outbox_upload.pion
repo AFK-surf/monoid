@@ -88,7 +88,7 @@ fn LocalOutbox::dispatch_inline_upload(
   let refused = fn(status : Int, body : Bytes) -> Unit {
     self.in_flight_threads.remove(fk)
     let (code, recovery) = parse_station_error(body, status)
-    let _ = self.remove_queued_message(msg.station, msg.client_key)
+    let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
     let burst = sql::Burst::new(self.db)
     let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
     self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", code, recovery))
@@ -506,7 +506,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
         if views::upload_unreached(e.code, None) || (self.station_down)(msg.station) {
           self.mark_message_transient_failed(msg, "network_error", network_error_hint(msg.station))
         } else {
-          let _ = self.remove_queued_message(msg.station, msg.client_key)
+          let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
           // (taken back for good: its files let go of with it)

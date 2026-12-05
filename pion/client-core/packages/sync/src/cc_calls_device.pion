@@ -37,7 +37,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
     _ => ()
   }
   match store::set_device_prefs(self.db, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
-    Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
+    Err(msg) => {
+      let err_code = if msg.starts_with("sql_error:") { "sql_error" } else { "invalid_params" }
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: err_code, message: msg }))
+    }
     Ok(next_prefs) => {
       match self.on_prefs_saved {
         Some(hook) => match hook(next_prefs) {
@@ -62,6 +65,11 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       // (the workspace last open, which says the one in view while no page does: the histories follow it)
       if base_codec::json_get(params, "workspace").is_some() {
         self.history_focus_moved()
+      }
+      self.device_touch("prefs")
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "prefs" })
+      if base_codec::json_get(params, "stationUpdatesDismissed").is_some() {
+        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
       }
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     }
@@ -120,6 +128,8 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
       None => ()
     }
   }
+  self.device_touch("prefs")
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "prefs" })
   let moved_j : Array[base_codec::Json] = []
   for m in moved {
     moved_j.push(base_codec::json_str(m))
@@ -197,6 +207,16 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   self.device_build = build
   self.build_said.build = build
   self.moved_by_self_soon("")
+  match base_codec::json_get(params, "builtAt") {
+    Some(base_codec::Json::Num(bt, _)) =>
+    if bt == bt && bt > 0.0 && bt < 9007199254740992.0 {
+      let bt_i64 = bt.floor().to_int64()
+      self.own_built_at = if bt_i64 > 0L { bt_i64 } else { 0L }
+      self.stale_build_armed_for = 0L
+      self.arm_stale_build_wake()
+    }
+    _ => ()
+  }
   self.device_phone = phone
   if locale.length() > 0 {
     self.device_locale = locale
@@ -258,6 +278,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   // takes what the device is, `hooks.device`)
   self.asks.own_app = client_name.length() == 0
   self.changelog_device(params)
+  self.device_touch("prefs")
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   self.router.handle(req)
 }

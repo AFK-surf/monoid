@@ -40,7 +40,9 @@ fn mb_b_count(db : sql_db::Db, sql : String) -> Int64 {
 }
 
 test "mb-archive-marks: archive_marks_step backfills 600 pins with gaps and 300 kept chats batch by batch to complete=1" {
-  let db = mb_b_db()
+  // Start from a legacy pre-index DB (before read_indexes installs archive_mark_meta) so pins & kept_chats require backfill
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   for i in 0..<600 {
     debug_assert(db.run("INSERT OR REPLACE INTO pins(viewer,session,at) VALUES(?1,?2,?3)", [
       base_codec::json_str("person" + (i % 7).to_string()),
@@ -55,13 +57,8 @@ test "mb-archive-marks: archive_marks_step backfills 600 pins with gaps and 300 
       base_codec::json_int(i * 3),
     ]).is_ok(), "kept")
   }
-  // Install archive_mark tables over populated pins & kept_chats (complete=0)
-  debug_assert(db.exec(
-    "CREATE TABLE archive_mark_meta(kind TEXT PRIMARY KEY, version INTEGER NOT NULL, last_rowid INTEGER, end_rowid INTEGER, complete INTEGER NOT NULL) WITHOUT ROWID;" +
-    "CREATE TABLE archive_pin_rows(session TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(session, position)) WITHOUT ROWID;" +
-    "CREATE TABLE archive_keep_rows(thread INTEGER NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(thread, position)) WITHOUT ROWID;" +
-    "INSERT INTO archive_mark_meta(kind,version,last_rowid,end_rowid,complete) VALUES('pins',1,NULL,(SELECT MAX(rowid) FROM pins),0),('kept',1,NULL,(SELECT MAX(rowid) FROM kept_chats),0);"
-  ).is_ok(), "install archive_mark_meta")
+  // Install archive_mark tables over populated pins & kept_chats (complete=0) via production install_archive_mark_index
+  debug_assert(station_store::install_archive_mark_index(db).is_ok(), "install archive_mark_meta")
 
   let mut steps = 0
   let mut done = false

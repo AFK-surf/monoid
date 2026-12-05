@@ -32,6 +32,7 @@ export interface HubTokenMaterial {
   seed: string;
   keyId: string;
   workspaces: string[];
+  adminWorkspaces?: string[];
   readOnly?: boolean;
 }
 
@@ -263,8 +264,9 @@ export class DirectoryHub {
     const enabled = row.mode === "all" ? matched : matched.filter((w) => w.hub_enabled === 1);
     if (enabled.length === 0) fail(403, "hub_not_enabled");
     const workspaces = enabled.map((w) => w.id as string);
-    const readOnly = enabled.some((w) => (w.role as string) === "viewer");
-    return { hubUrl: row.url, seed: row.signing_seed, keyId: row.key_id, workspaces, readOnly };
+    const readOnly = enabled.some((w) => w.role === "viewer");
+    const adminWorkspaces = readOnly ? [] : enabled.filter((w) => w.role === "admin" || w.role === "owner").map((w) => w.id as string);
+    return { hubUrl: row.url, seed: row.signing_seed, keyId: row.key_id, workspaces, adminWorkspaces, readOnly };
   }
 
   /** Returns signing material for a station's Hub-enabled full workspaces (`POST /v1/stations/hub/token`). */

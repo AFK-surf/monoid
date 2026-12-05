@@ -804,3 +804,234 @@ test("cardOutcomes.save failure rolls back both password_requests and keeper sta
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("CommaBot custom fields hardening (Node): proxy omits hidden (#2), NUL rejected without leaking value (#3), <4B hidden omitted (#4), control chars folded in notice (#7)", async () => {
+  const dir = mkdtempFs(join(tmpdir(), "pw-custom-sec-"));
+  const db = new DatabaseSync(":memory:");
+  const ws = "ws_custom";
+  const owner = fakeDevice("u_custom", "custom@example.com", "d_custom");
+  const lock = lockWith([owner], ws);
+  let nowMs = 1_795_945_500_000;
+  const { hub, notifications } = fakeHub(ws, owner.email);
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, hub, proxy });
+  const at = Math.floor(nowMs / 1000);
+  try {
+    // 1. env grant: visible field in notice (CR/LF folded in name & value, #7) + env; >=4B hidden in env & scrubbed; <4B hidden omitted (#4)
+    const askedEnv = JSON.parse(await pw.ask("chat:c-custom", { name: "Env Item", reason: "test env", mode: "env" }));
+    const reqEnv = pw.pending(ws, owner.email).find((r) => r.id === askedEnv.request)!;
+    const envSecret: PasswordSecret = {
+      kind: "token",
+      name: "Env Item",
+      provider: "bitwarden",
+      fields: {
+        value: "tok_main_env_secret",
+        custom: JSON.stringify([
+          { name: "Host\r\nFake\u2028Line\u2029End", value: "prod.example.com\nInjected\u2028More\u2029Tail", hidden: false },
+          { name: "OTP Seed", value: "JBSWY3DPEHPK3PXP", hidden: true },
+          { name: "Short Pin", value: "123", hidden: true },
+        ]),
+      },
+    };
+    const envGrant = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: reqEnv.id,
+        mode: "env" as const,
+        hosts: [] as string[],
+        scope: "hour" as const,
+        exp: at + 3600,
+        provider: "bitwarden",
+        matchedName: "Env Item",
+        secret: seal(reqEnv.box, Buffer.from(JSON.stringify(envSecret), "utf8"), passwordGrantContext(ws, reqEnv.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, envGrant), null);
+    const noticeText = notifications.at(-1)?.text ?? "";
+    assert.match(noticeText, /Field Host Fake Line End \(in STILLFAIL_FIELD_HOST_FAKE_LINE_END\): prod\.example\.com Injected More Tail/);
+    assert.match(noticeText, /Hidden field OTP Seed in STILLFAIL_FIELD_OTP_SEED/);
+    assert.ok(
+      !noticeText.includes("Host\r\nFake") &&
+        !noticeText.includes("\u2028") &&
+        !noticeText.includes("\u2029") &&
+        !noticeText.includes("prod.example.com\nInjected"),
+      "control chars and U+2028/U+2029 folded in notice",
+    );
+    assert.ok(!noticeText.includes("Short Pin"), "<4B hidden field omitted from notice");
+    assert.ok(!noticeText.includes("JBSWY3DPEHPK3PXP") && !noticeText.includes("123"), "hidden values absent from notice");
+
+    const envOut = await pw.run("chat:c-custom", {
+      grant: reqEnv.id,
+      command: 'printf "host=%s|otp_len=%d|otp=%s|pin=%s" "$STILLFAIL_FIELD_HOST_FAKE_LINE_END" "${#STILLFAIL_FIELD_OTP_SEED}" "$STILLFAIL_FIELD_OTP_SEED" "${STILLFAIL_FIELD_SHORT_PIN:-UNSET}"',
+      workspace: dir,
+    });
+    assert.match(envOut, /host=prod\.example\.com/);
+    assert.match(envOut, /otp_len=16/);
+    assert.match(envOut, /otp=\[已隐藏\]/);
+    assert.ok(!envOut.includes("JBSWY3DPEHPK3PXP"), "hidden field scrubbed");
+    assert.match(envOut, /pin=UNSET/, "<4-byte hidden field must NOT be exported");
+
+    // 2. proxy grant: hidden fields MUST NOT be exported (#2)
+    const askedProxy = JSON.parse(await pw.ask("chat:c-custom", { name: "Proxy Item", reason: "test proxy", mode: "proxy", hosts: ["api.example.com"] }));
+    const reqProxy = pw.pending(ws, owner.email).find((r) => r.id === askedProxy.request)!;
+    const proxySecret: PasswordSecret = {
+      kind: "token",
+      name: "Proxy Item",
+      provider: "bitwarden",
+      fields: {
+        value: "tok_proxy_secret_1234",
+        custom: JSON.stringify([
+          { name: "Org", value: "acme", hidden: false },
+          { name: "OTP Seed", value: "JBSWY3DPEHPK3PXP", hidden: true },
+        ]),
+      },
+    };
+    const proxyGrant = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: reqProxy.id,
+        mode: "proxy" as const,
+        hosts: ["api.example.com"],
+        scope: "hour" as const,
+        exp: at + 3600,
+        provider: "bitwarden",
+        matchedName: "Proxy Item",
+        secret: seal(reqProxy.box, Buffer.from(JSON.stringify(proxySecret), "utf8"), passwordGrantContext(ws, reqProxy.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, proxyGrant), null);
+    const proxyOut = await pw.run("chat:c-custom", {
+      grant: reqProxy.id,
+      command: 'printf "org=%s|otp=%s" "$STILLFAIL_FIELD_ORG" "${STILLFAIL_FIELD_OTP_SEED:-UNSET}"',
+      workspace: dir,
+    });
+    assert.match(proxyOut, /org=acme/);
+    assert.match(proxyOut, /otp=UNSET/, "proxy grant must NOT export hidden fields");
+
+    // 3. NUL byte in field value rejected at Node process boundary, naming ONLY the env var key, NEVER the value (#3)
+    const askedNul = JSON.parse(await pw.ask("chat:c-custom", { name: "Nul Item", reason: "test nul", mode: "env" }));
+    const reqNul = pw.pending(ws, owner.email).find((r) => r.id === askedNul.request)!;
+    const nulSecret: PasswordSecret = {
+      kind: "token",
+      name: "Nul Item",
+      provider: "bitwarden",
+      fields: {
+        value: "tok_nul_secret_1234",
+        custom: JSON.stringify([{ name: "Bad Nul", value: "SENSITIVE_BEFORE\0SENSITIVE_AFTER", hidden: true }]),
+      },
+    };
+    const nulGrant = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: reqNul.id,
+        mode: "env" as const,
+        hosts: [] as string[],
+        scope: "once" as const,
+        exp: at + 3600,
+        provider: "bitwarden",
+        matchedName: "Nul Item",
+        secret: seal(reqNul.box, Buffer.from(JSON.stringify(nulSecret), "utf8"), passwordGrantContext(ws, reqNul.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, nulGrant), null);
+    const nulOut = await pw.run("chat:c-custom", { grant: reqNul.id, command: "echo SHOULD_NOT_RUN", workspace: dir });
+    assert.match(nulOut, /STILLFAIL_FIELD_BAD_NUL/);
+    assert.match(nulOut, /NUL/);
+    assert.ok(!nulOut.includes("SHOULD_NOT_RUN"), `command must not run when env contains NUL: ${nulOut}`);
+    assert.ok(!nulOut.includes("SENSITIVE_BEFORE") && !nulOut.includes("SENSITIVE_AFTER"), `error leaked field value: ${nulOut}`);
+  } finally {
+    await pw.close();
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Round 3 #6: handover notice redaction strips password item username and custom field values before handover.json write", async () => {
+  const { redactPasswordNoticeForHandover } = await import("../src/sessions/hub.ts");
+  const rawNotice = [
+    "Password manager request p_01ABC was approved (bitwarden: Prod Bastion).",
+    'Use password_run with grant="p_01ABC" (mode: env).',
+    "Username in STILLFAIL_USERNAME: ops-secret-user",
+    "Field Host (in STILLFAIL_FIELD_HOST): bastion-internal.example.com",
+    "Field Recovery: super-sensitive-recovery-note",
+    "Hidden field OTP Seed in STILLFAIL_FIELD_OTP_SEED (redacted in output)",
+  ].join("\n");
+  const redacted = redactPasswordNoticeForHandover(rawNotice);
+  assert.ok(redacted.includes("Password manager request p_01ABC was approved (bitwarden: Prod Bastion)."));
+  assert.ok(redacted.includes('Use password_run with grant="p_01ABC" (mode: env).'));
+  assert.ok(redacted.includes("Hidden field OTP Seed in STILLFAIL_FIELD_OTP_SEED (redacted in output)"));
+  assert.ok(!redacted.includes("ops-secret-user"), `username leaked into handover notice:\n${redacted}`);
+  assert.ok(!redacted.includes("bastion-internal.example.com"), `field value leaked into handover notice:\n${redacted}`);
+  assert.ok(!redacted.includes("super-sensitive-recovery-note"), `recovery note leaked into handover notice:\n${redacted}`);
+  // Non-password notices are untouched
+  assert.equal(redactPasswordNoticeForHandover("Field foo: bar\nordinary notice"), "Field foo: bar\nordinary notice");
+  assert.equal(redactPasswordNoticeForHandover("Password manager request p_01ABC (Prod) was denied."), "Password manager request p_01ABC (Prod) was denied.");
+});
+
+test("Round 4 #4: multiline username (LF and U+2028) is folded to one line in approval notice and stripped completely on handover", async () => {
+  const { foldNoticeValue } = await import("../src/passwords/crypto.ts");
+  const { redactPasswordNoticeForHandover } = await import("../src/sessions/hub.ts");
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-r4-user-"));
+  const db = new DatabaseSync(":memory:");
+  const ws = "ws_r4_user";
+  const owner = fakeDevice("u_r4_user", "owner@example.com", "d_r4_user");
+  const lock = lockWith([owner], ws);
+  const nowMs = 1_795_946_500_000;
+  const { hub, notifications } = fakeHub(ws, owner.email);
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, hub, proxy });
+  const at = Math.floor(nowMs / 1000);
+  try {
+    const asked = JSON.parse(await pw.ask("chat:c-r4-user", { name: "Multiline User Login", reason: "test user fold", mode: "env" }));
+    const req = pw.pending(ws, owner.email).find((r) => r.id === asked.request)!;
+    const secret: PasswordSecret = {
+      kind: "login",
+      name: "Multiline User Login",
+      provider: "bitwarden",
+      fields: {
+        username: "ops-user\nInjected second line\u2028Injected unicode sep",
+        password: "super-secret-password-999",
+      },
+    };
+    const grant = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: req.id,
+        mode: "env" as const,
+        hosts: [] as string[],
+        scope: "once" as const,
+        exp: at + 3600,
+        provider: "bitwarden",
+        matchedName: "Multiline User Login",
+        secret: seal(req.box, Buffer.from(JSON.stringify(secret), "utf8"), passwordGrantContext(ws, req.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, grant), null);
+    const notice = notifications.at(-1)?.text ?? "";
+    assert.equal(foldNoticeValue("ops-user\nInjected second line\u2028Injected unicode sep"), "ops-user Injected second line Injected unicode sep");
+    assert.ok(notice.includes("Username in STILLFAIL_USERNAME: ops-user Injected second line Injected unicode sep"), `notice did not fold username:\n${notice}`);
+    assert.ok(!notice.includes("\u2028"), `raw U+2028 remained in notice:\n${notice}`);
+    const redacted = redactPasswordNoticeForHandover(notice);
+    assert.ok(!redacted.includes("ops-user"), `username leaked into handover:\n${redacted}`);
+    assert.ok(!redacted.includes("Injected second line"), `second line of username leaked into handover:\n${redacted}`);
+    assert.ok(!redacted.includes("Injected unicode sep"), `unicode-sep tail of username leaked into handover:\n${redacted}`);
+  } finally {
+    await pw.close();
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

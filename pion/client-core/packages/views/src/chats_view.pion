@@ -241,6 +241,7 @@ pub struct RowsMemo {
   pub mut whole : String
   scope_wholes : Map[String, String]
   rows : Map[String, MemoEntry]
+  pending_listed : Map[String, base_codec::Json]
   lru_keys : Array[String]
   pub mut rows_made : Int
   pub mut rows_reused : Int
@@ -254,6 +255,7 @@ pub fn RowsMemo::new() -> RowsMemo {
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),
+    pending_listed: Map::new(),
     lru_keys: [],
     rows_made: 0,
     rows_reused: 0,
@@ -1010,12 +1012,55 @@ pub fn project_chats(
       _ => read_rows.push(wr)
     }
   }
-  match store::query_chat_window_payloads(db, read_rows) {
+  store::kept_for_language(db, lang)
+  let by_source : Map[String, Bool] = Map::new()
+  let kept_entries : Map[String, MemoEntry] = Map::new()
+  let eligible = fn(wr : store::ChatWindowRow, session : String) -> Bool {
+    !changing_by_station.contains(wr.station) && !draft_set.contains(memo_key(wr.station, wr.id)) &&
+    !draft_set.contains(memo_key(wr.station, session))
+  }
+  let mut need = read_rows
+  if read_rows.length() > 0 && db.verified_tables.contains("chat_row") {
+    match kept_listed_payloads(db, read_rows) {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(rows) => {
+        let by_owner : Map[String, Array[base_codec::Json]] = Map::new()
+        for r in rows { by_owner.set(memo_key(sql::col_text(r, 0), sql::col_text(r, 1)), r) }
+        need = []
+        for wr in read_rows {
+          let dk = memo_key(wr.station, wr.id)
+          let r = match by_owner.get(dk) { Some(v) => v; None => { need.push(wr); continue } }
+          let unread = match sql::col_opt_int64(r, 3) { Some(v) => Some(v.to_int()); None => None }
+          match sql::col_opt_text(r, 2) {
+            Some(raw) => { payloads.set(dk, (raw, unread)); by_source.set(dk, true); memo.json_reads += 1; continue }
+            None => ()
+          }
+          let saved = parse_json_or_null(sql::col_text(r, 6))
+          let state = parse_json_or_null(sql::col_text(r, 5))
+          let session = j_opt_str(saved, "session").unwrap_or(wr.id)
+          let last = j_opt_int64(state, "lastActive").unwrap_or(wr.last_active)
+          let st = match station_map.get(wr.station) { Some(v) => v; None => continue }
+          let key = listed_key(st, wr, j_opt_int(saved, "thread"), last, marks, multi_station, lang, now_ms)
+          if !eligible(wr, session) || key != sql::col_text(r, 4) || j_str(saved, "id") != wr.id {
+            need.push(wr)
+            continue
+          }
+          if moved_set.contains(memo_key(wr.station, session)) { continue }
+          kept_entries.set(dk, MemoEntry::{index_fp: "", row_fp: "", row: saved, raw_json: "",
+            db_unread: unread, last_active: last, pinned_at: j_opt_int64(state, "pinnedAt"),
+            archived: j_bool(state, "archived"), client_key: j_opt_str(saved, "clientKey")})
+          memo.rows_reused += 1
+        }
+      }
+    }
+  }
+  match store::query_chat_window_payloads(db, need) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
-      memo.json_reads += read_rows.length()
+      memo.json_reads += rows.length()
       for row in rows {
         let (station, id, raw, unread) = row
+        by_source.set(memo_key(station, id), true)
         payloads.set(memo_key(station, id), (raw, unread))
       }
     }
@@ -1027,131 +1072,139 @@ pub fn project_chats(
       None => continue
     }
     let mk = scoped_memo_key(workspace, wr.station, wr.id)
-    let (raw_json_str, db_unread) = match payloads.get(memo_key(wr.station, wr.id)) {
-      Some(pair) => pair
-      None => continue
-    }
-    let raw = parse_json_or_null(raw_json_str)
-    let session = match j_opt_str(raw, "session") {
-      Some(s) => s
-      None => wr.id
-    }
-    if moved_set.get(wr.station + "\u{01}" + session).is_some() {
-      continue
-    }
-    let thread_opt = j_opt_int(raw, "thread")
-    let mut ov = empty_change_overlay()
-    match changing_id_map.get(wr.station) {
-      Some(m) => {
-        match m.get(wr.id) {
-          Some(x) => {
-            ov = merge_overlays(ov, x)
-          }
-          None => ()
-        }
-        match m.get(session) {
-          Some(x) => {
-            ov = merge_overlays(ov, x)
-          }
-          None => ()
-        }
-      }
-      None => ()
-    }
-    match (thread_opt, changing_th_map.get(wr.station)) {
-      (Some(th), Some(m)) => {
-        match m.get(th) {
-          Some(x) => {
-            ov = merge_overlays(ov, x)
-          }
-          None => ()
-        }
-      }
-      _ => ()
-    }
-    let has_draft = draft_set.get(wr.station + "\u{01}" + wr.id).is_some() ||
-    draft_set.get(wr.station + "\u{01}" + session).is_some()
-
-    let st_emoji_s = match st_brief.emoji { Some(e) => e; None => "" }
-    let st_icon_s = match st_brief.icon { Some(ic) => ic; None => "" }
-    let eff_last_for_fp = match j_opt_int64(raw, "lastActiveAt") {
-      Some(v) => if v > wr.last_active { v } else { wr.last_active }
-      None => wr.last_active
-    }
-    let settled_24h = if now_ms > 0L && eff_last_for_fp > 0L && now_ms - eff_last_for_fp >= 86400000L { "1" } else { "0" }
-    let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
-    let rfp = raw_json_str + "\u{02}" + db_unread_s + "\u{02}" + overlay_fingerprint(ov, has_draft) + "\u{02}" +
-    marks_fingerprint(wr.station, wr.id, thread_opt, marks) + "\u{02}" + st_brief.online.to_string() +
-    "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + settled_24h
-
-    let entry = match memo.rows.get(mk) {
-      Some(prev) => {
-        if prev.row_fp == rfp && !whole_changed {
-          memo.rows_reused += 1
-          prev
-        } else {
-          memo.rows_made += 1
-          let (row_json, eff_pin, eff_last, eff_arch, ck) = build_listed_chat(
-            st_brief,
-            multi_station,
-            wr.id,
-            raw,
-            wr.pinned_at,
-            wr.last_active,
-            ov,
-            has_draft,
-            marks,
-            db_unread=db_unread,
-            now_ms=now_ms,
-            lang=lang,
-          )
-          let e = MemoEntry::{
-            index_fp: idx_fp,
-            row_fp: rfp,
-            raw_json: raw_json_str,
-            db_unread: db_unread,
-            row: row_json,
-            pinned_at: eff_pin,
-            last_active: eff_last,
-            archived: eff_arch,
-            client_key: ck,
-          }
-          memo_put(memo, mk, e)
-          e
-        }
-      }
+    let entry = match kept_entries.get(memo_key(wr.station, wr.id)) {
+      Some(e) => e
       None => {
-        memo.rows_made += 1
-        let (row_json, eff_pin, eff_last, eff_arch, ck) = build_listed_chat(
-          st_brief,
-          multi_station,
-          wr.id,
-          raw,
-          wr.pinned_at,
-          wr.last_active,
-          ov,
-          has_draft,
-          marks,
-          db_unread=db_unread,
-          now_ms=now_ms,
-          lang=lang,
-        )
-        let e = MemoEntry::{
-          index_fp: idx_fp,
-          row_fp: rfp,
-          raw_json: raw_json_str,
-          db_unread: db_unread,
-          row: row_json,
-          pinned_at: eff_pin,
-          last_active: eff_last,
-          archived: eff_arch,
-          client_key: ck,
+        let (raw_json_str, db_unread) = match payloads.get(memo_key(wr.station, wr.id)) {
+          Some(pair) => pair
+          None => continue
         }
-        memo_put(memo, mk, e)
-        e
+        let raw = parse_json_or_null(raw_json_str)
+        let session = match j_opt_str(raw, "session") {
+          Some(s) => s
+          None => wr.id
+        }
+        if moved_set.get(wr.station + "\u{01}" + session).is_some() {
+          continue
+        }
+        let thread_opt = j_opt_int(raw, "thread")
+        let mut ov = empty_change_overlay()
+        match changing_id_map.get(wr.station) {
+          Some(m) => {
+            match m.get(wr.id) {
+              Some(x) => {
+                ov = merge_overlays(ov, x)
+              }
+              None => ()
+            }
+            match m.get(session) {
+              Some(x) => {
+                ov = merge_overlays(ov, x)
+              }
+              None => ()
+            }
+          }
+          None => ()
+        }
+        match (thread_opt, changing_th_map.get(wr.station)) {
+          (Some(th), Some(m)) => {
+            match m.get(th) {
+              Some(x) => {
+                ov = merge_overlays(ov, x)
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
+        let has_draft = draft_set.get(wr.station + "\u{01}" + wr.id).is_some() ||
+        draft_set.get(wr.station + "\u{01}" + session).is_some()
+
+        let st_emoji_s = match st_brief.emoji { Some(e) => e; None => "" }
+        let st_icon_s = match st_brief.icon { Some(ic) => ic; None => "" }
+        let eff_last_for_fp = match j_opt_int64(raw, "lastActiveAt") {
+          Some(v) => if v > wr.last_active { v } else { wr.last_active }
+          None => wr.last_active
+        }
+        let settled_24h = if now_ms > 0L && eff_last_for_fp > 0L && now_ms - eff_last_for_fp >= 86400000L { "1" } else { "0" }
+        let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
+        let rfp = raw_json_str + "\u{02}" + db_unread_s + "\u{02}" + overlay_fingerprint(ov, has_draft) + "\u{02}" +
+        marks_fingerprint(wr.station, wr.id, thread_opt, marks) + "\u{02}" + st_brief.online.to_string() +
+        "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + settled_24h
+
+        let entry = match memo.rows.get(mk) {
+          Some(prev) => {
+            if prev.row_fp == rfp && !whole_changed {
+              memo.rows_reused += 1
+              prev
+            } else {
+              memo.rows_made += 1
+              let (row_json, eff_pin, eff_last, eff_arch, ck) = build_listed_chat(
+                st_brief,
+                multi_station,
+                wr.id,
+                raw,
+                wr.pinned_at,
+                wr.last_active,
+                ov,
+                has_draft,
+                marks,
+                db_unread=db_unread,
+                now_ms=now_ms,
+                lang=lang,
+              )
+              let e = MemoEntry::{
+                index_fp: idx_fp,
+                row_fp: rfp,
+                raw_json: raw_json_str,
+                db_unread: db_unread,
+                row: row_json,
+                pinned_at: eff_pin,
+                last_active: eff_last,
+                archived: eff_arch,
+                client_key: ck,
+              }
+              memo_put(memo, mk, e)
+              e
+            }
+          }
+          None => {
+            memo.rows_made += 1
+            let (row_json, eff_pin, eff_last, eff_arch, ck) = build_listed_chat(
+              st_brief,
+              multi_station,
+              wr.id,
+              raw,
+              wr.pinned_at,
+              wr.last_active,
+              ov,
+              has_draft,
+              marks,
+              db_unread=db_unread,
+              now_ms=now_ms,
+              lang=lang,
+            )
+            let e = MemoEntry::{
+              index_fp: idx_fp,
+              row_fp: rfp,
+              raw_json: raw_json_str,
+              db_unread: db_unread,
+              row: row_json,
+              pinned_at: eff_pin,
+              last_active: eff_last,
+              archived: eff_arch,
+              client_key: ck,
+            }
+            memo_put(memo, mk, e)
+            e
+          }
+        }
+        if db.verified_tables.contains("chat_row") && eligible(wr, session) && by_source.contains(memo_key(wr.station, wr.id)) {
+          memo.queue_listed(wr, listed_key(st_brief, wr, thread_opt, entry.last_active, marks, multi_station, lang, now_ms), entry)
+        }
+        entry
       }
     }
-
     match entry.client_key {
       Some(ck) => seen_client_keys.set(wr.station + "\u{01}" + ck, true)
       None => ()

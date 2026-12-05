@@ -200,6 +200,21 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
   }
 }
 
+/// The `overview` topic: a station's overview decorated as the clients show it (`present::overview_shown`).
+fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let st = topic_text(topic, "station")
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if !self.can_read_station_key(st, "chats:" + st) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  match self.station_overview_read(st) {
+    Some(ov) => Some(protocol::CoreEvent::Value(id, present::overview_shown(ov, self.station_clock(), st), None))
+    None => Some(protocol::CoreEvent::Waiting(id))
+  }
+}
+
 /// The `stationPart` topic: one part of a station's overview, as its page's overview has it.
 fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   match self.station_gate(id, topic) {

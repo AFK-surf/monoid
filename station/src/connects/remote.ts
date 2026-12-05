@@ -262,7 +262,7 @@ export class RemoteSurface implements ChatSurface {
   }
 
   /// Each file sent to the connect's station as the bytes after a call of its own: the files as that station keeps them.
-  private async uploadFiles(files: Attachment[]): Promise<Attachment[]> {
+  protected async uploadFiles(files: Attachment[], _channel: string): Promise<unknown[]> {
     const there: Attachment[] = [];
     for (const file of files) {
       const size = (await stat(file.path)).size;
@@ -275,7 +275,7 @@ export class RemoteSurface implements ChatSurface {
 
   /// Its files go first, and the post names them as that station keeps them.
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
-    const there = await this.uploadFiles(files);
+    const there = await this.uploadFiles(files, thread.channel);
     return String(await this.call("post", [thread, message, there, card ?? null]));
   }
 
@@ -402,7 +402,7 @@ export class RemoteSurface implements ChatSurface {
     if (before && (files.length > 0 || (card !== undefined && card !== null))) {
       throw new Error("the station that runs this connect needs an update before chat_post can attach files or a card to a new conversation's first message");
     }
-    const there = await this.uploadFiles(files);
+    const there = await this.uploadFiles(files, channel);
     const begun = await this.call("begin", [channel, message, title, there, card ?? null]);
     const thread = begun?.thread;
     if (before && ROUTED.includes(this.d.kind) && this.d.mode !== "single-session" && typeof thread?.channel === "string" && typeof thread?.threadTs === "string" && this.here() !== "") {
@@ -534,6 +534,7 @@ export function answerCall(surface: (connect: Known, workspace: string | undefin
 /// that is (<data>/remote-connects.json, kept so that a chat of one has its surface as the station starts, before the next
 /// event comes): by their ids here.
 export class RemoteConnects {
+  private readonly surfaceFor?: (id: string, known: Known, remote: Remote, names: NameBook | null) => RemoteSurface | undefined;
   private readonly file: PrivateFile;
   private readonly known = new Map<string, Remote>();
   private readonly surfaces = new Map<string, RemoteSurface>();
@@ -545,11 +546,13 @@ export class RemoteConnects {
   private loaded = false;
   private readonly loading: Promise<void>;
 
-  constructor(data: string, here: () => string, ask: Ask, names: (kind: ConnectKind) => NameBook | null) {
+  constructor(data: string, here: () => string, ask: Ask, names: (kind: ConnectKind) => NameBook | null,
+    surfaceFor?: (id: string, known: Known, remote: Remote, names: NameBook | null) => RemoteSurface | undefined) {
     this.file = new PrivateFile(join(data, REMOTE_FILE));
     this.here = here;
     this.ask = ask;
     this.names = names;
+    this.surfaceFor = surfaceFor;
     this.loading = this.load(data);
   }
 
@@ -578,13 +581,69 @@ export class RemoteConnects {
   }
 
   /// What the connect's station (`station`) said of it now: kept, and its surface made again when that changed.
-  learn(id: string, station: string, described: Described) {
+  learn(id: string, station: string, described: Described, connectId?: string) {
     const had = this.known.get(id);
-    const next: Remote = { station, described };
+    const next: Remote = { station, described, ...(connectId === undefined ? {} : { connectId }) };
     if (had !== undefined && JSON.stringify(had) === JSON.stringify(next)) return;
     this.known.set(id, next);
     this.surfaces.delete(id);
     this.save(id);
+  }
+
+  #hubWrites = Promise.resolve();
+
+  learnHub(id: string, workspace: string, described: Described, connectId: string): Promise<void> {
+    const write = this.#hubWrites.then(() => this.#learnHub(id, workspace, described, connectId));
+    this.#hubWrites = write.catch(() => {});
+    return write;
+  }
+
+  async #learnHub(id: string, workspace: string, described: Described, connectId: string): Promise<void> {
+    await this.loading;
+    const existing = this.known.get(id);
+    if (existing !== undefined && (existing.station !== "hub" || existing.described.workspace !== workspace)) throw new Error("This connector is already named by another workspace or station");
+    const next = { station: "hub", described, connectId };
+    if (JSON.stringify(existing) === JSON.stringify(next)) return;
+    this.known.set(id, next);
+    this.surfaces.delete(id);
+    try {
+      await this.file.write(JSON.stringify(Object.fromEntries(this.known)) + "\n");
+    } catch (error) {
+      if (this.known.get(id) === next) {
+        if (existing === undefined) this.known.delete(id);
+        else this.known.set(id, existing);
+      }
+      throw error;
+    }
+  }
+
+  hubConnectId(id: string, workspace: string): string | null {
+    const record = this.known.get(id);
+    return record?.station === "hub" && record.described.workspace === workspace ? record.connectId ?? null : null;
+  }
+
+  hubAlias(workspace: string, connectId: string): string | null {
+    for (const [id, record] of this.known) {
+      if (record.station === "hub" && record.described.workspace === workspace && record.connectId === connectId) return id;
+    }
+    return null;
+  }
+
+  forgetHub(id: string): Promise<void> {
+    const write = this.#hubWrites.then(async () => {
+      const had = this.known.get(id);
+      if (had?.station !== "hub") return;
+      this.known.delete(id);
+      this.surfaces.delete(id);
+      try {
+        await this.file.write(JSON.stringify(Object.fromEntries(this.known)) + "\n");
+      } catch (error) {
+        this.known.set(id, had);
+        throw error;
+      }
+    });
+    this.#hubWrites = write.catch(() => {});
+    return write;
   }
 
   /// The connect runs on `station` now (moved there); none of this station's any more when that is this one.
@@ -605,7 +664,9 @@ export class RemoteConnects {
     if (had !== undefined) return had;
     const r = this.known.get(id);
     if (r === undefined) return undefined;
-    const made = new RemoteSurface(id, knownOf(id, this.here()), r.station, r.described, this.ask, this.names(r.described.kind), this.here);
+    const known = r.connectId === undefined ? knownOf(id, this.here()) : { id: r.connectId, origin: "hub" };
+    const names = this.names(r.described.kind);
+    const made = this.surfaceFor?.(id, known, r, names) ?? new RemoteSurface(id, known, r.station, r.described, this.ask, names, this.here);
     this.surfaces.set(id, made);
     return made;
   }
@@ -626,7 +687,7 @@ export class RemoteConnects {
 }
 
 /// A connect of another station, as remote-connects.json keeps it: where it runs, what that station said of it.
-export type Remote = { station: string; described: Described };
+export type Remote = { station: string; described: Described; connectId?: string };
 
 
 /// The connects of other stations kept in `data`, by remote id; none when the file is not there or does not read.
