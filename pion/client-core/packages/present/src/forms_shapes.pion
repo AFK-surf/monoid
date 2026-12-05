@@ -41,6 +41,7 @@ fn forms_shape(name : String) -> Array[(String, ShapeTy, Bool, Bool)] {
       ("platform", os, false, true),
       ("platforms", ShapeTy::Vec(s), false, false),
       ("feishu", ShapeTy::Opt(ShapeTy::Of("ConnectFeishuFlow")), false, true),
+      ("weixin", ShapeTy::Opt(ShapeTy::Of("ConnectWeixinFlow")), false, true),
       ("comma", ShapeTy::Opt(ShapeTy::Of("ConnectCommaFlow")), false, true),
       ("group", ShapeTy::Opt(ShapeTy::Of("ConnectGroupFlow")), false, true),
       ("modeWords", ShapeTy::Of("ModeWords"), false, false),
@@ -109,6 +110,29 @@ fn forms_shape(name : String) -> Array[(String, ShapeTy, Bool, Bool)] {
       ("error", os, false, true),
       ("appId", os, false, true),
       ("domain", os, false, true),
+    ]
+    "ConnectWeixinFlow" => [
+      ("rebind", os, false, true),
+      ("code", s, false, false),
+      ("needsVerify", b, false, false),
+      ("canVerify", b, false, false),
+      ("registration", ShapeTy::Opt(ShapeTy::Of("WeixinRegistration")), false, true),
+      ("qr", ShapeTy::Opt(ShapeTy::Of("QrCode")), false, true),
+      ("stateText", os, false, true),
+      ("failed", b, false, false),
+      ("creating", b, false, false),
+      ("error", os, false, true),
+      ("connect", os, false, true),
+    ]
+    "WeixinRegistration" => [
+      ("id", s, false, false),
+      ("url", s, false, false),
+      ("expiresAt", n, false, false),
+      ("state", s, false, false),
+      ("error", os, false, true),
+      ("botId", os, false, true),
+      ("connectId", os, false, true),
+      ("rebindConnectId", os, false, true),
     ]
     "QrCode" => [("size", n, false, false), ("rows", ShapeTy::Vec(s), false, false)]
     "ConnectCommaFlow" => [("line", s, false, false), ("ready", b, false, false), ("error", os, false, true)]

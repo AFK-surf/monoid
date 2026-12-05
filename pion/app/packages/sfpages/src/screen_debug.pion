@@ -9,6 +9,7 @@
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
 import "codec"
+import "collections"
 import "dmath"
 import "mbt_compat"
 import "paint"
@@ -971,7 +972,7 @@ struct DebugLogs {
   recording : signals::Signal[Bool]
   to_save : signals::Signal[Option[(String, String)]]
   enrolled : signals::Signal[Option[Bool]]
-  buttons_held : mbt_compat::OrderedMap[String, Bool]
+  buttons_held : collections::OrderedMap[String, Bool]
 }
 
 ///|
@@ -1177,7 +1178,7 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs, going : Bool) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
   if !going {
     if settings::flag(s.state, "poses") {
       let cover = match s.frame_size() {
@@ -1217,11 +1218,11 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs, going : Bool) -> Unit {
 
 ///|
 /// `op` of the device told, what comes back said where 设备 says things.
-fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], done : String) -> Unit {
+fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::OrderedMap[String, mbt_compat::MbtJson], done : String) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
   more.each(fn(k, v) { params.set(k, v) })
   d.acted.set("")
   (s.src.call)(op, mbt_compat::MbtJson::Object(params), fn(r) {

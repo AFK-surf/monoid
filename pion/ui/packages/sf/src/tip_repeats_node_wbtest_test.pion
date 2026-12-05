@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -24,7 +25,7 @@ fn repeats_tip(words : String, w : Double, repeats : Bool) -> (Array[String], In
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/tip_repeats_node_wbtest.mbt:12:5-12:35@ui") |> ignore
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     root.box(fn(b) {
       b.row(.Is(true), loc="src/controls/tip_repeats_node_wbtest.mbt:16:7-16:22@ui").width(.Is(Some(w)), loc="src/controls/tip_repeats_node_wbtest.mbt:16:7-16:41@ui").height(.Is(Some(32.0)), loc="src/controls/tip_repeats_node_wbtest.mbt:16:7-16:64@ui") |> ignore
@@ -63,7 +64,7 @@ test "a tip saying what its control shows: shown where that shows cut short as i
 test "a file's card's name cut short is reported in a column too narrow for it; with the room, not" {
   let name = "季度报告.pdf"
   for w in [400.0, 100.0] {
-    let card : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let card : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let t = ui::Tester::new(fn(_c) { }, w=480.0, h=200.0, platform=0, loc="src/controls/tip_repeats_node_wbtest.mbt:53:13-53:71@ui")
     t.check_looks(false)
     ui::set_view_app(fn(root) {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "pixels"
@@ -39,8 +40,8 @@ pub enum PeekFact {
   Chip(String)
   Checks(String, String)
 }
-impl mbt_compat::MbtHash for PeekFact {
-  fn hash_combine(self : PeekFact, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for PeekFact {
+  fn hash_combine(self : PeekFact, hasher : collections::Hasher) -> Unit {
     match self {
       .Person(__v0, __v1) => { hasher.combine_int(0); __v0.hash_combine(hasher); __v1.hash_combine(hasher); }
       .Size(__v0, __v1) => { hasher.combine_int(1); __v0.hash_combine(hasher); __v1.hash_combine(hasher); }
@@ -54,7 +55,7 @@ pub fn PeekFact::hash(self : PeekFact) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for PeekFact {
+impl collections::MapKey for PeekFact {
   fn key_hash(self : PeekFact) -> Int {
     mbt_compat::mbt_hash(self)
   }
@@ -71,8 +72,8 @@ struct PeekFactKey {
   idx : Int
   fact : PeekFact
 }
-impl mbt_compat::MbtHash for PeekFactKey {
-  fn hash_combine(self : PeekFactKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for PeekFactKey {
+  fn hash_combine(self : PeekFactKey, hasher : collections::Hasher) -> Unit {
     self.idx.hash_combine(hasher)
     self.fact.hash_combine(hasher)
   }
@@ -82,7 +83,7 @@ pub fn PeekFactKey::hash(self : PeekFactKey) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for PeekFactKey {
+impl collections::MapKey for PeekFactKey {
   fn key_hash(self : PeekFactKey) -> Int {
     mbt_compat::mbt_hash(self)
   }
@@ -317,9 +318,9 @@ pub fn peek_github_mark_node(parent : view::View, w : Double, ink : () -> Int64,
 /// for copied_ms once copied (from the moment it was pressed: pressed again while it says so, from then). By what it
 /// copies (`value`), in `copied_at` (the app's, when each was last copied): a card of it made again while that lasts
 /// (gone and pointed at again) says 已复制 till its end.
-pub fn peek_copy_node(parent : view::View, value : () -> String, idle : String, copied_at : mbt_compat::OrderedMap[String, Double]) -> Unit {
+pub fn peek_copy_node(parent : view::View, value : () -> String, idle : String, copied_at : collections::OrderedMap[String, Double]) -> Unit {
   let copied = signals::signal(false, same=fn(a, b) { a == b })
-  let off : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let off : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   // (said so from `at`, the moment it was copied, till copied_ms on; off as of then)
   let said_from = fn(at : Double) {
     (off.v)()

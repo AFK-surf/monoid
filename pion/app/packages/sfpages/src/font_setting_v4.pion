@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -144,7 +145,7 @@ fn font_preview_block_node(parent : view::View, ctx : FontPageCtx) -> Unit {
     sf::style_node(sec, fn() { fp_v8_block_pad }, loc="src/sfpages/font_setting_v4.mbt:145:5-145:50@stillfail")
     sec.by_room(fn(held, r) {
       held.box(fn(cell) {
-        let chat : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let chat : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let tallest = mbt_compat::ref_new(0.0)
         cell.box(fn(card_host) {
           chat.v = Some(card_host)
@@ -333,7 +334,7 @@ fn font_slot_trigger_node(parent : view::View, ctx : FontPageCtx, role_idx : Int
   let is_open = fn() { fonts_picker_owner.get() == ctx.me && font_picker_open.get() == slot_idx }
   parent.box(fn(wrap) {
     wrap.grow(.Is(1.0), loc="src/sfpages/font_setting_v4.mbt:367:5-367:23@stillfail").shrink(.Is(1.0), loc="src/sfpages/font_setting_v4.mbt:367:5-367:39@stillfail").width(.Is(Some(0.0)), loc="src/sfpages/font_setting_v4.mbt:367:5-367:60@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/font_setting_v4.mbt:367:5-367:85@stillfail") |> ignore
-    let anchor : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let anchor : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let mine = mbt_compat::ref_new(0)
     let close_mine = fn() {
       if mine.v != 0 && sf::presented_open_of(mine.v) {
@@ -448,7 +449,7 @@ fn fp_divider_node(parent : view::View) -> Unit {
 ///|
 /// Compact 1-row 2-column Reading Comfort card: 正文阅读字号 (left) + 正文行距 (right), zero wasted white voids.
 fn font_reading_bar_node(parent : view::View, ctx : FontPageCtx) -> Unit {
-  let set_typo = fn(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { ctx.clear_undo(); settings::set_typography(ctx.core, mbt_compat::MbtJson::Object(m)) }
+  let set_typo = fn(m : collections::OrderedMap[String, mbt_compat::MbtJson]) { ctx.clear_undo(); settings::set_typography(ctx.core, mbt_compat::MbtJson::Object(m)) }
   let lh_keys = ["compact", "normal", "relaxed"]
   let text_v = fn() { ctx.text_size_drag.get().unwrap_or(font_typo_num(ctx.typo(), "textSize", 100.0)) }
   parent.box(fn(sec) {
@@ -474,7 +475,7 @@ fn font_reading_bar_node(parent : view::View, ctx : FontPageCtx) -> Unit {
             sf::value_slider_node(ctrl, fn() { sf::t("web-pages.appearance.fonts.advanced.textSize") }, text_v, fn(x) {
               ctx.text_size_drag.set(Some(x))
             }, min=85.0, max=130.0, step=5.0, format=fn(n) { "\{n}%" }, bubble=false, on_commit=fn(x) {
-              let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+              let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
               m.set("textSize", mbt_compat::mbt_to_json(mbt_compat::double_round(x).to_int()))
               set_typo(m)
               ctx.text_size_drag.set(Option::None)
@@ -498,7 +499,7 @@ fn font_reading_bar_node(parent : view::View, ctx : FontPageCtx) -> Unit {
                   _ => 1
                 }
               }, fn(i) {
-                let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+                let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
                 m.set("lineHeight", mbt_compat::mbt_to_json(lh_keys[i]))
                 set_typo(m)
               }, loc="src/sfpages/font_setting_v4.mbt:548:15-569:16@stillfail")
@@ -513,7 +514,7 @@ fn font_reading_bar_node(parent : view::View, ctx : FontPageCtx) -> Unit {
 ///|
 /// Compact 2-column advanced typography card (global CJK scale/weight — zero role sub-switcher!).
 fn font_advanced_card_node(slot : view::View, ctx : FontPageCtx) -> Unit {
-  let set_typo = fn(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { ctx.clear_undo(); settings::set_typography(ctx.core, mbt_compat::MbtJson::Object(m)) }
+  let set_typo = fn(m : collections::OrderedMap[String, mbt_compat::MbtJson]) { ctx.clear_undo(); settings::set_typography(ctx.core, mbt_compat::MbtJson::Object(m)) }
   let w_vals = [-100, 0, 100]
   let code_v = fn() { ctx.code_scale_drag.get().unwrap_or(font_typo_num(ctx.typo(), "codeScale", 100.0)) }
   let cjk_v = fn() {
@@ -541,7 +542,7 @@ fn font_advanced_card_node(slot : view::View, ctx : FontPageCtx) -> Unit {
         sf::value_slider_node(left, fn() { sf::t("web-pages.appearance.fonts.advanced.codeScale") }, code_v, fn(x) {
           ctx.code_scale_drag.set(Some(x))
         }, min=85.0, max=110.0, step=5.0, format=fn(n) { "\{n}%" }, bubble=false, on_commit=fn(x) {
-          let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           m.set("codeScale", mbt_compat::mbt_to_json(mbt_compat::double_round(x).to_int()))
           set_typo(m)
           ctx.code_scale_drag.set(Option::None)
@@ -558,7 +559,7 @@ fn font_advanced_card_node(slot : view::View, ctx : FontPageCtx) -> Unit {
           ctx.cjk_scale_drag.set(Some(("*", v)))
         }, min=85.0, max=115.0, step=5.0, format=fn(n) { "\{n}%" }, bubble=false, on_commit=fn(v) {
           let pct = mbt_compat::double_round(v).to_int()
-          let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           m.set("uiCjkScale", mbt_compat::mbt_to_json(pct))
           m.set("codeCjkScale", mbt_compat::mbt_to_json(pct))
           let inherits = ctx.chosen_of("textCjk") == "" && ctx.chosen_of("uiCjk") != ""
@@ -586,7 +587,7 @@ fn font_advanced_card_node(slot : view::View, ctx : FontPageCtx) -> Unit {
               if cur < 0 { 0 } else if cur > 0 { 2 } else { 1 }
             }, fn(i) {
               let w = w_vals[i]
-              let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+              let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
               m.set("uiCjkWeight", mbt_compat::mbt_to_json(w))
               m.set("codeCjkWeight", mbt_compat::mbt_to_json(w))
               let inherits = ctx.chosen_of("textCjk") == "" && ctx.chosen_of("uiCjk") != ""
@@ -609,7 +610,7 @@ fn font_advanced_card_node(slot : view::View, ctx : FontPageCtx) -> Unit {
             }, fn() { fp_v8_toggle_sample }, loc="src/sfpages/font_setting_v4.mbt:703:13-705:45@stillfail") |> ignore
           }, loc="src/sfpages/font_setting_v4.mbt:699:11-706:13@stillfail") |> ignore
           sf::switch_node(sw1, auto_on, fn(v) {
-            let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+            let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
             m.set("cjkAutoSpace", mbt_compat::mbt_to_json(v))
             set_typo(m)
           }, fn() { sf::t("web-pages.appearance.fonts.advanced.cjkAutoSpace") }, loc="src/sfpages/font_setting_v4.mbt:707:11-711:81@stillfail")
@@ -623,7 +624,7 @@ fn font_advanced_card_node(slot : view::View, ctx : FontPageCtx) -> Unit {
             sf::words_node(lbl, fn() { "=> !==" }, fn() { fp_v8_toggle_sample }, loc="src/sfpages/font_setting_v4.mbt:719:13-719:81@stillfail") |> ignore
           }, loc="src/sfpages/font_setting_v4.mbt:715:11-720:13@stillfail") |> ignore
           sf::switch_node(sw2, lig_on, fn(v) {
-            let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+            let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
             m.set("codeLigatures", mbt_compat::mbt_to_json(v))
             set_typo(m)
           }, fn() { sf::t("web-pages.appearance.fonts.advanced.codeLigatures") }, loc="src/sfpages/font_setting_v4.mbt:721:11-725:82@stillfail")
@@ -662,7 +663,7 @@ fn font_advanced_v8_node(parent : view::View, ctx : FontPageCtx) -> Unit {
       hdr.show(at_once=true, fn() { font_advanced_custom_count(ctx.typo()) > 0 }, fn(rw) {
         sf::action_box_node(rw, fn() { sf::t("web-pages.appearance.fonts.advanced.reset") }, fn(_) {
           ctx.clear_undo()
-          let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           for k in ["codeScale", "uiCjkScale", "textCjkScale", "codeCjkScale", "uiCjkWeight", "textCjkWeight", "codeCjkWeight", "codeLigatures", "cjkAutoSpace"] {
             m.set(k, mbt_compat::MbtJson::Null)
           }

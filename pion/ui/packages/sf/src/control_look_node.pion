@@ -114,7 +114,7 @@ pub fn overlay_card_node(parent : view::View, on_dismiss : (headless::OverlayDis
   let dismiss_on_outside = match dismiss_on_outside { Some(__mbt_v) => __mbt_v, None => true }
   let inert = match inert { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
-  let card : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let card : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(layer) {
     layer.over(.Is(true), loc=loc).over_all(.Is(true)) |> ignore
     let gone = fn() { inert() || layer.leaving() }
@@ -155,7 +155,7 @@ pub fn fullscreen_overlay_node(node : view::View, on_dismiss : () -> Unit, inert
   let dismiss_on_escape = match dismiss_on_escape { Some(__mbt_v) => __mbt_v, None => true }
   let auto_focus = match auto_focus { Some(__mbt_v) => __mbt_v, None => false }
 
-  let ov_ref : mbt_compat::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
+  let ov_ref : signals::Ref[Option[headless::Overlay]] = mbt_compat::ref_new(Option::None)
   headless::overlay(node, fn(_) { on_dismiss() }, fn(v, ov) {
     ov_ref.v = Some(ov)
     v.over(.Is(true), loc=loc) |> ignore

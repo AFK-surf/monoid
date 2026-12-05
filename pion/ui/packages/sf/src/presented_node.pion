@@ -88,7 +88,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
   let isolated = !root.transition_gate()
   // (the tips of what they hold: one layer of them for the window, over all of it, each presented one's lent it;
   // made after them, its keys (Escape shutting a tip) asked before theirs)
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = TipLayer::new(fn() { tips_at.v })
   // (the reader's layout's panel, laid over it: under what is presented, which stands in the window's stack of layers)
   reader_layout_nodes(root, loc="src/controls/presented_node.mbt:79:3-79:28@ui")
@@ -202,7 +202,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
             }
             all
           }, fn() { dismissed_now(serial) }, shown=shown, gone=gone, covered_by=fn() {
-            let out : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+            let out : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
             in_win(fn() { out.v = sheet_over(serial) })
             out.v
           }, rises=fn(h) { p.sheet_h.set(h) }, in_place?=p.in_place, step_back?=if p.under is Some(_) { Some(fn() { dismissed_now(serial, back=true) }) } else { Option::None }, a11y_description=fn(n) {

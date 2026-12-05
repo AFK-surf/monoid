@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "settings"
@@ -54,9 +55,9 @@ fn today_bar_at() -> (Array[Double], Double) {
 /// letting go (`unsub #id topic {params}`), each call (`call name`) in order; then what was told of each subscription
 /// (`told #id topic ×n`), the ids' topics from all of `heard`.
 fn today_wire(heard : Array[String], from : Int) -> Array[String] {
-  let names : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
+  let names : collections::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
   let out : Array[String] = []
-  let told : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let told : collections::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
   for i, h in heard {
     let (dir, text) = if h.starts_with("out ") {
       ("out", mbt_compat::str_exact_view(h, start=4))
@@ -74,7 +75,7 @@ fn today_wire(heard : Array[String], from : Int) -> Array[String] {
     if dir == "out" {
       match (mbt_compat::ordered_map_get_mapkey(m, "subscribe"), mbt_compat::ordered_map_get_mapkey(m, "unsubscribe"), mbt_compat::ordered_map_get_mapkey(m, "call")) {
         (Some(.Object(t)), _, _) => {
-          let rest : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let rest : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           { let __mbt_mit_60 = mbt_compat::ordered_map_iter_lazy(t); while true { match (__mbt_mit_60.next)() { Some((k, v)) => {
             if k != "topic" {
               rest.set(k, v)
@@ -167,7 +168,7 @@ fn today_told(heard : Array[String], from : Int) -> Array[String] {
 ///|
 /// The topics subscribed to after all of `heard` (each `topic {params}`, its id's subscription not let go of).
 fn today_live(heard : Array[String]) -> Array[String] {
-  let live : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let live : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for l in today_wire(heard, 0) {
     let u = today_unid(l)
     if u.starts_with("sub ") {

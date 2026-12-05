@@ -97,7 +97,7 @@ test "a slider given the tips' layer: its bubble there, over the thumb above the
   let t = ui::Tester::new(fn(_c) { }, w=390.0, h=300.0, loc="src/controls/slider_node_wbtest.mbt:80:11-80:57@ui")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     root.box(fn(b) {
       b.padding(.Is((20.0, 60.0, 20.0, 0.0)), loc="src/controls/slider_node_wbtest.mbt:86:7-86:45@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/slider_node_wbtest.mbt:86:7-86:71@ui") |> ignore

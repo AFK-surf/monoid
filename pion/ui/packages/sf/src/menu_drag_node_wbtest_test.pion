@@ -43,7 +43,7 @@ test "a drag lights only enabled rows and a called-off finger leaves the menu op
   let opened = signals::signal(false)
   let picks = mbt_compat::ref_new(0)
   let cancels = mbt_compat::ref_new(0)
-  let tracked : mbt_compat::Ref[Option[MenuDrag]] = mbt_compat::ref_new(Option::None)
+  let tracked : signals::Ref[Option[MenuDrag]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=1, loc="src/controls/menu_drag_node_wbtest.mbt:33:11-33:68@ui")
   ui::set_view_app(fn(root) {
     root.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/menu_drag_node_wbtest.mbt:35:5-35:35@ui") |> ignore
@@ -94,7 +94,7 @@ test "a drag lights only enabled rows and a called-off finger leaves the menu op
 test "a Small menu takes a drag only where the presenter opens a popover" {
   for top in [true, false] {
     let calls = mbt_compat::ref_new(0)
-    let trigger : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let trigger : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=1, loc="src/controls/menu_drag_node_wbtest.mbt:84:13-84:70@ui")
     ui::set_view_app(fn(root) {
       root.grow(.Is(1.0), loc="src/controls/menu_drag_node_wbtest.mbt:86:7-86:25@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/menu_drag_node_wbtest.mbt:86:7-86:51@ui").lies_along(.Is(if top { view::Lies::Start } else { view::Lies::End }), loc="src/controls/menu_drag_node_wbtest.mbt:86:7-86:97@ui") |> ignore

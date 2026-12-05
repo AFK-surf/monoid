@@ -369,14 +369,15 @@ export const connectRoutes = (deps: ConnectRoutesDeps): Route[] => {
       handle: answer(async (r, [raw]) => {
         const id = mine(r, segment(raw!));
         if (deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: delete it once it is there`);
-        return ok(
-          await save(r, `delete connect ${id}`, (raw) => {
-            const connects = connectsRaw(raw);
-            if (!connects.some((c) => c?.id === id)) throw new Error(`unknown connect ${id}`);
-            if (connects.find((c) => c?.id === id)?.hubTransfer !== undefined) throw new Refused(409, "Finish or cancel this connector's Hub move first");
-            raw.connects = connects.filter((c) => c?.id !== id);
-          }),
-        );
+        const out = await save(r, `delete connect ${id}`, (raw) => {
+          const connects = connectsRaw(raw);
+          if (!connects.some((c) => c?.id === id)) throw new Error(`unknown connect ${id}`);
+          if (connects.find((c) => c?.id === id)?.hubTransfer !== undefined) throw new Refused(409, "Finish or cancel this connector's Hub move first");
+          raw.connects = connects.filter((c) => c?.id !== id);
+        });
+        // Clear any single-session binding so a future connect reusing this id never inherits the old session.
+        deps.hub()?.store.setBinding(id, null);
+        return ok(out);
       }),
     },
     {

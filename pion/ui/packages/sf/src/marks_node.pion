@@ -25,7 +25,7 @@ import "view"
 
 pub fn spokes_node(parent : view::View, size : Double, color : () -> Int64, box? : Double, loc~ : String = "") -> view::View {
   let box = box.unwrap_or(size)
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
     v
@@ -71,7 +71,7 @@ pub fn spokes_turn(v : view::View) -> Double {
 /// Of icon `name`, only its parts `parts` (icon_parts'), `size` across, in `tint` as it changes. The node.
 
 pub fn icon_parts_node(parent : view::View, name : String, parts : Array[Int], size : Double, tint : view::Live[Int64], loc~ : String = "") -> view::View {
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
     v
@@ -93,7 +93,7 @@ pub fn icon_parts_node(parent : view::View, name : String, parts : Array[Int], s
 /// it says now (None: its own). The node.
 
 pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () -> Option[Int64], loc~ : String = "") -> view::View {
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
     match mbt_compat::ordered_map_get_mapkey(drawables.v, name) {
@@ -106,7 +106,7 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
         if tinted {
           // (in one ink, the page's: its shapes in that ink as it is now; single binding keeps
           // binding count unchanged while tracking both tint and pixel_scale for DPR changes)
-          let last_scale : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
+          let last_scale : signals::Ref[Double] = mbt_compat::ref_new(-1.0)
           v
           .sets_together(fn() {
             let ink = match tint {
@@ -156,7 +156,7 @@ pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, si
 /// in place through a single `sets_together` binding so recycled rows avoid node churn and extra bindings.
 
 pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : () -> String, size : Double, loc~ : String = "") -> view::View {
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
     v
@@ -312,7 +312,7 @@ pub fn updating_mark_node(parent : view::View, size : Double, color : () -> Int6
 /// breathes or lights drawn with what stays, one icon to what reads it), `size` across, in one node. The node.
 
 pub fn icon_inks_node(parent : view::View, name : String, size : Double, inks : (view::View) -> Array[(Array[Int], Int64)], loc~ : String = "") -> view::View {
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
     v

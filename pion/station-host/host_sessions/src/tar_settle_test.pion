@@ -11,6 +11,7 @@ fn tar_owner(d : String) -> TurnOwner {
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
   TurnOwner::{signin_values:Map::new(),memory:None,mcp:None,
     opener: None,
+    remote_live: None,
     cmft: CmftState::new(),
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",

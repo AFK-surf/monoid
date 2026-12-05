@@ -68,7 +68,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   v.show(at_once=true, fn() { agent() is Some(_) }, fn(h) { history_head_node(h, src, r, key, agent) }, loc="src/sfapp/history_node.mbt:66:3-66:104@stillfail")
   // the agent's history followed from then on as long as the page is, whichever tab reads it (each made as its tab is
   // shown): not let go and asked again as the tabs change
-  let held : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
+  let held : signals::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   v.reacts(fn() { agent() is Some(_) }, fn(known) {
     if known && held.v is Option::None {
       held.v = Some(src.lease_topic("history", history_params(r, key)))
@@ -122,7 +122,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   let s = fn() { settings::field(agent(), "session") }
   // (the tab pressed while what it shows is asked, and what waits for it)
   let pressed : signals::Signal[Option[Int]] = signals::signal(Option::None)
-  let waiting : mbt_compat::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
+  let waiting : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
   let choose = fn(i : Int) {
     signals::untracked(fn() {
       guard pressed.get() != Some(i) else { return }

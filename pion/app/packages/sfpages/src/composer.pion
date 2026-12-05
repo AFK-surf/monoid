@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -52,12 +53,12 @@ pub struct ComposerSpec {
 /// cursor put in it), the archived chats being restored and why restoring one failed (by their drafts).
 struct Composing {
   let_go : sf::LiveMap[String, Bool]
-  had_focus : mbt_compat::OrderedMap[String, Bool]
-  let_go_at : mbt_compat::OrderedMap[String, Double]
-  warmed : mbt_compat::OrderedMap[String, Int]
-  comments : mbt_compat::OrderedMap[String, ui::Field]
-  took : mbt_compat::OrderedMap[String, Int]
-  notices_said : mbt_compat::OrderedMap[String, (String, Option[(Int, String, String, Bool)], Option[(Int, String, Bool)], Option[Option[String]], String, Array[(Int, String, Bool)], Option[(String, String)])]
+  had_focus : collections::OrderedMap[String, Bool]
+  let_go_at : collections::OrderedMap[String, Double]
+  warmed : collections::OrderedMap[String, Int]
+  comments : collections::OrderedMap[String, ui::Field]
+  took : collections::OrderedMap[String, Int]
+  notices_said : collections::OrderedMap[String, (String, Option[(Int, String, String, Bool)], Option[(Int, String, Bool)], Option[Option[String]], String, Array[(Int, String, Bool)], Option[(String, String)])]
   restoring : sf::LiveMap[String, Bool]
   restore_errors : sf::LiveMap[String, String]
   hint_shown : signals::Signal[String]
@@ -65,7 +66,7 @@ struct Composing {
   mut cc_open : Bool
   cold_open : signals::Signal[String]
   mut wanted : Bool
-  grounds : mbt_compat::OrderedMap[String, Int64]
+  grounds : collections::OrderedMap[String, Int64]
   corners : sf::LiveMap[String, Double]
 }
 

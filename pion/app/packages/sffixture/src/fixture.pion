@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -41,28 +42,28 @@ pub struct Fixture {
   pub mut app_update : String
   pub mut send_key : String
   pub test_channel : Bool
-  pub experimental : mbt_compat::OrderedMap[String, Bool]
-  pub archived : mbt_compat::OrderedMap[String, Bool]
-  pub hidden : mbt_compat::OrderedMap[String, Bool]
-  pub muted : mbt_compat::OrderedMap[String, Bool]
-  pub filters : mbt_compat::OrderedMap[String, String]
-  pub fonts : mbt_compat::OrderedMap[String, String]
-  pub fonts_fetched : mbt_compat::OrderedMap[String, Bool]
-  pub typography : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
-  pub keys : mbt_compat::OrderedMap[String, Array[String]]
+  pub experimental : collections::OrderedMap[String, Bool]
+  pub archived : collections::OrderedMap[String, Bool]
+  pub hidden : collections::OrderedMap[String, Bool]
+  pub muted : collections::OrderedMap[String, Bool]
+  pub filters : collections::OrderedMap[String, String]
+  pub fonts : collections::OrderedMap[String, String]
+  pub fonts_fetched : collections::OrderedMap[String, Bool]
+  pub typography : collections::OrderedMap[String, mbt_compat::MbtJson]
+  pub keys : collections::OrderedMap[String, Array[String]]
   pub mut version : Int
   pub mut older : Int
   pub mut step : Int
-  pub chat_tabs : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
-  pub tabs_shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
-  pub sidebars : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
+  pub chat_tabs : collections::OrderedMap[String, mbt_compat::MbtJson]
+  pub tabs_shown : collections::OrderedMap[String, mbt_compat::MbtJson]
+  pub sidebars : collections::OrderedMap[String, mbt_compat::MbtJson]
   pub mut share_look : String
   pub mut monoid_hint_dismissed : Bool
-  pub hidden_workspaces : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
+  pub hidden_workspaces : collections::OrderedMap[String, mbt_compat::MbtJson]
   pub mut workspace_order : mbt_compat::MbtJson
-  pub rails : mbt_compat::OrderedMap[String, Array[String]]
+  pub rails : collections::OrderedMap[String, Array[String]]
   pub mut cpu_dial : String
-  pub windows : mbt_compat::OrderedMap[String, Int]
+  pub windows : collections::OrderedMap[String, Int]
 }
 
 ///|
@@ -71,7 +72,7 @@ pub struct Fixture {
 /// station's 文件 and page (chat-files-side, chat-drive-side; chat-station-side the page in front of 文件), a file of its in
 /// the viewer: chat-view-side its Markdown, chat-view-side-image its picture, chat-view-side-video its film,
 /// chat-view-side-audio its song, opened beside it before the app began).
-pub fn fixture_chat_tabs(mode : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn fixture_chat_tabs(mode : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let kept = fn(tab : String) -> mbt_compat::MbtJson { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("tabs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String(tab)])), ("active", mbt_compat::MbtJson::String(tab))])) }
   match mode {
     "newchat-files" => ({ let __mbt_pairs_88_24 : Array[(String, mbt_compat::MbtJson)] = [("new:ws1", kept("files"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_88_24) })
@@ -120,7 +121,7 @@ pub fn fixture_view_tab(mode : String) -> String {
 ///|
 /// The tabs shown to begin with where more than one is kept (chat-tabs-side: the agent's history behind 任务, the
 /// panel's two tabs pointed at), as the core shows what is kept (chat-tabs.ts tabsOf).
-pub fn fixture_tabs_shown(mode : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn fixture_tabs_shown(mode : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   match mode {
     "chat-screen-tab" | "chat-browser-tab" | "chat-browser-agent-driving" => ({ let __mbt_pairs_136_78 : Array[(String, mbt_compat::MbtJson)] = [("ws1/st1:s-c1", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("open", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("screen:[\"ws-1/st-1\",\"browser:tab-1\"]")])), ("shown", mbt_compat::MbtJson::String("screen:[\"ws-1/st-1\",\"browser:tab-1\"]"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_136_78) })
     "chat-tabs-side" => ({ let __mbt_pairs_137_25 : Array[(String, mbt_compat::MbtJson)] = [("ws1/st1:s-c1", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("open", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("s-c1"), mbt_compat::MbtJson::String("jobs")])), ("shown", mbt_compat::MbtJson::String("jobs"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_137_25) })
@@ -145,7 +146,7 @@ pub fn fixture_tabs_ask(f : Fixture, key : String, chat : Option[mbt_compat::Mbt
     let jobs = mbt_compat::arr_map(settings::items(Some(a), "jobs"), fn(j) { mbt_compat::MbtJson::Object(({ let __mbt_pairs_156_64 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(settings::text(Some(j), "id")))]; mbt_compat::ordered_map_from_array(__mbt_pairs_156_64) })) })
     mbt_compat::MbtJson::Object(({ let __mbt_pairs_157_18 : Array[(String, mbt_compat::MbtJson)] = [("session", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(settings::text(settings::field(Some(a), "session"), "key")))]))), ("jobs", mbt_compat::MbtJson::Array(jobs))]; mbt_compat::ordered_map_from_array(__mbt_pairs_157_18) }))
   })
-  let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("kept", mbt_compat::ordered_map_get_mapkey(f.chat_tabs, key).unwrap_or(mbt_compat::MbtJson::Null)), ("agents", mbt_compat::MbtJson::Array(agents)), ("noChat", (if settings::flag(chat, "noChat") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("session", if station.contains("/") && chat is Some(_) { mbt_compat::MbtJson::String(rest) } else { mbt_compat::MbtJson::Null })])
+  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("kept", mbt_compat::ordered_map_get_mapkey(f.chat_tabs, key).unwrap_or(mbt_compat::MbtJson::Null)), ("agents", mbt_compat::MbtJson::Array(agents)), ("noChat", (if settings::flag(chat, "noChat") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("session", if station.contains("/") && chat is Some(_) { mbt_compat::MbtJson::String(rest) } else { mbt_compat::MbtJson::Null })])
   match change {
     Some(c) => ask.set("change", c)
     Option::None => ()
@@ -155,7 +156,7 @@ pub fn fixture_tabs_ask(f : Fixture, key : String, chat : Option[mbt_compat::Mbt
 
 ///|
 /// A chat's view with its side panel's tabs, as the core makes them of what is kept for it (the view's `tabs`).
-pub fn fixture_with_tabs(f : Fixture, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], value : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_with_tabs(f : Fixture, params : collections::OrderedMap[String, mbt_compat::MbtJson], value : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   match value {
     Some(mbt_compat::MbtJson::Object(m)) => {
       let key = settings::text(Some(mbt_compat::MbtJson::Object(params)), "station") + ":" + settings::text(Some(mbt_compat::MbtJson::Object(params)), "session")
@@ -237,7 +238,7 @@ pub fn fixture_tabs_call(f : Fixture, name : String, params : mbt_compat::MbtJso
     f.changed()
     return Ok(mbt_compat::MbtJson::Null)
   }
-  let change : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("action", mbt_compat::MbtJson::String(act)), ("tab", if tab_str != "" { mbt_compat::MbtJson::String(tab_str) } else { mbt_compat::MbtJson::Null }), ("auto", (if (!(settings::field(Some(params), "auto") is Some(mbt_compat::MbtJson::False))) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+  let change : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("action", mbt_compat::MbtJson::String(act)), ("tab", if tab_str != "" { mbt_compat::MbtJson::String(tab_str) } else { mbt_compat::MbtJson::Null }), ("auto", (if (!(settings::field(Some(params), "auto") is Some(mbt_compat::MbtJson::False))) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
   // (a tab put in another's place: the one it replaces)
   match settings::field(Some(params), "was") {
     Some(mbt_compat::MbtJson::String(w)) => change.set("was", mbt_compat::MbtJson::String(w))
@@ -267,7 +268,7 @@ pub fn fixture_tabs_call(f : Fixture, name : String, params : mbt_compat::MbtJso
 
 ///|
 pub fn agent(maker : String, runtime : String) -> mbt_compat::MbtJson {
-  let a : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String(runtime)), ("agentText", mbt_compat::MbtJson::String(maker + " · " + runtime))])
+  let a : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String(runtime)), ("agentText", mbt_compat::MbtJson::String(maker + " · " + runtime))])
   if maker != "" {
     a.set("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(maker))])))
   }
@@ -281,8 +282,8 @@ pub fn person(id : String, name : String, mine : Bool) -> mbt_compat::MbtJson {
 
 ///|
 /// A row: its id and title, its station, when, and the rest as the view gives it.
-pub fn row(id : String, title : String, station : String, ago : String, more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let r : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("session", mbt_compat::MbtJson::String("s-" + id)), ("thread", mbt_compat::MbtJson::Number(mbt_compat::utf16_len(id).to_double(), Option::None)), ("title", mbt_compat::MbtJson::String(title)), ("agents", mbt_compat::MbtJson::Array([agent("anthropic", "claude")])), ("unread", mbt_compat::MbtJson::False), ("mine", mbt_compat::MbtJson::True), ("lastActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("station", mbt_compat::MbtJson::String(station)), ("stationName", mbt_compat::MbtJson::String(if station == "ws1/st1" { "Willow" } else { "Maple" })), ("stationIcon", mbt_compat::MbtJson::String(if station == "ws1/st1" {
+pub fn row(id : String, title : String, station : String, ago : String, more : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+  let r : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("session", mbt_compat::MbtJson::String("s-" + id)), ("thread", mbt_compat::MbtJson::Number(mbt_compat::utf16_len(id).to_double(), Option::None)), ("title", mbt_compat::MbtJson::String(title)), ("agents", mbt_compat::MbtJson::Array([agent("anthropic", "claude")])), ("unread", mbt_compat::MbtJson::False), ("mine", mbt_compat::MbtJson::True), ("lastActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("station", mbt_compat::MbtJson::String(station)), ("stationName", mbt_compat::MbtJson::String(if station == "ws1/st1" { "Willow" } else { "Maple" })), ("stationIcon", mbt_compat::MbtJson::String(if station == "ws1/st1" {
     "glyph:desktop"
   } else {
     "glyph:laptop:teal"
@@ -342,7 +343,7 @@ pub fn row(id : String, title : String, station : String, ago : String, more : m
 /// viewer.
 fn row_person(p : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
   let shown = settings::field(Some(p), "shown")
-  let face : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(settings::text(shown, "name"))), ("mine", (if settings::flag(shown, "mine") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+  let face : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(settings::text(shown, "name"))), ("mine", (if settings::flag(shown, "mine") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
   match settings::field(shown, "picture") {
     Option::Some(pic) if (match pic { String(_) => true, _ => false }) => face.set("picture", pic)
     _ => ()
@@ -372,7 +373,7 @@ pub fn webdemo_days() -> Array[mbt_compat::MbtJson] {
   let lin = person("lin@acme.dev", "林晓", false)
   let chen = person("chen@acme.dev", "陈默", false)
   let zhou = person("zhou@acme.dev", "周宁", false)
-  let one = fn(id : String, title : String, ago : String, more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let one = fn(id : String, title : String, ago : String, more : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     let r = row(id, title, "ws1/st1", ago, more)
     match r {
       mbt_compat::MbtJson::Object(m) => {
@@ -755,7 +756,7 @@ fn long_row(n : Int) -> mbt_compat::MbtJson {
   let k : Int = m % 6
   let dk : Int = d + k
   let (said, lead, rest) = long_states[dk % 6]
-  let state : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("stateText", mbt_compat::MbtJson::String(said))])
+  let state : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("stateText", mbt_compat::MbtJson::String(said))])
   if lead != "" {
     state.set("stateLead", mbt_compat::MbtJson::String(lead))
     state.set("stateRest", mbt_compat::MbtJson::String(rest))
@@ -875,7 +876,7 @@ fn fixture_days_head(f : Fixture) -> Array[mbt_compat::MbtJson] {
 ///|
 /// A chats' list's key among the windows (Fixture `windows`): its params, said or left to their defaults, as views.ts's
 /// windowKey.
-fn fixture_window_key(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn fixture_window_key(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
   let on = fn(k : String) { if params.get(k) is Some(mbt_compat::MbtJson::True) { "1" } else { "0" } }
   settings::text(Some(mbt_compat::MbtJson::Object(params)), "scope") + "\u{1}" + on("mine") + on("watching") + on("hidden")
 }
@@ -916,7 +917,7 @@ fn first_rows(days : Array[mbt_compat::MbtJson], window : Int) -> (Array[mbt_com
 /// (its ChatItem): never the whole list it is found in, which a press on a row of a long list paid for in the
 /// benchmark's frames (#5483: 36M instructions a press on `home`, 362M on `paged`). The same row as the first one of
 /// `fixture_chats {scope, mine:false}`, then of the same with `hidden` (chat_row_wbtest.mbt holds it).
-fn fixture_chat_row(f : Fixture, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+fn fixture_chat_row(f : Fixture, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   let p = Some(mbt_compat::MbtJson::Object(params))
   let station = settings::text(p, "station")
   let session = settings::text(p, "session")
@@ -1049,7 +1050,7 @@ pub fn listed_row(row : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
 }
 
 ///|
-pub fn fixture_chats(f : Fixture, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_chats(f : Fixture, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   let scope_ = match params.get("scope") {
     Some(mbt_compat::MbtJson::String(s)) => s
     _ => ""
@@ -1095,7 +1096,7 @@ pub fn fixture_chats(f : Fixture, params : mbt_compat::OrderedMap[String, mbt_co
           })
           _ => []
         }
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String(settings::text(Some(d), "label"))), ("items", mbt_compat::MbtJson::Array(items))])
+        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String(settings::text(Some(d), "label"))), ("items", mbt_compat::MbtJson::Array(items))])
         mbt_compat::MbtJson::Object(o)
       })
     } else {
@@ -1213,7 +1214,7 @@ pub fn Fixture::changes(self : Fixture) -> Int {
 }
 
 ///|
-pub fn fixture_topic(f : Fixture, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic {
+pub fn fixture_topic(f : Fixture, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic {
   // (read in a computed, followed as the made-up core changes: Fixture::changed)
   settings::fixture_followed()
   fix_tick()
@@ -1248,7 +1249,7 @@ pub fn fixture_topic(f : Fixture, name : String, params : mbt_compat::OrderedMap
 
 ///|
 /// Topic `name` asked with `params`, worked out of the made-up core as it is (`version`).
-fn fixture_answer(f : Fixture, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], version : Int) -> sfbase::Topic {
+fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], version : Int) -> sfbase::Topic {
   let value = fixture_topic_inner(f, name, params)
   // a station's network as the core gives it: how this device reaches it (`way`) in the list, its figures in the
   // `stationNet` view of its own (the made-up stations say both as `net`)
@@ -1327,7 +1328,7 @@ fn fixture_answer(f : Fixture, name : String, params : mbt_compat::OrderedMap[St
     "chat" => mbt_compat::opt_map(fixture_with_tabs(f, params, value), fn(v) { fx_decorate_chat(v, params) })
     "chatSubchats" => {
       let q = settings::text(Some(mbt_compat::MbtJson::Object(params)), "q").trim()
-      let chat_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let chat_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       match params.get("station") {
         Some(v) => chat_p.set("station", v)
         Option::None => ()
@@ -1521,7 +1522,7 @@ pub fn fixture_link_preview(url : String) -> mbt_compat::MbtJson {
 
 ///|
 /// What a made-up topic says (fixture_topic: as the screens' fixtures have it, before the core's shapes are made of it).
-pub fn fixture_topic_inner(f : Fixture, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   let account : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1")), ("email", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林"))]))
   let value : Option[mbt_compat::MbtJson] = match name {
     "accounts" =>
@@ -1600,7 +1601,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : mbt_compat::Orde
     // signed in with no workspace yet: landing, landing-invited (an invitation waiting), blocked (the
     // account not let into this app), landing-code (still.fail cloud asking for an invite code to make one)
     "workspaces" if f.mode == "landing" || f.mode == "landing-invited" || f.mode == "blocked" || f.mode == "landing-code" => {
-      let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("account", account), ("workspaces", mbt_compat::MbtJson::Array([])), ("invitations", if f.mode == "landing-invited" {
+      let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("account", account), ("workspaces", mbt_compat::MbtJson::Array([])), ("invitations", if f.mode == "landing-invited" {
         mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("inv1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("inviter", mbt_compat::MbtJson::String("安娜")), ("role", mbt_compat::MbtJson::String("member"))]))])
       } else {
         mbt_compat::MbtJson::Array([])
@@ -1622,11 +1623,11 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : mbt_compat::Orde
       mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("members", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws2")), ("name", mbt_compat::MbtJson::String("个人")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
     }), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))]))
     "prefs" => {
-      let lf : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let lf : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_1624 = mbt_compat::ordered_map_iter_lazy(f.filters); while true { match (__mbt_mit_1624.next)() { Some((k, v)) => {
         lf.set(k, mbt_compat::MbtJson::String(v))
       }, None => break } } }
-      let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(f.workspace)), ("chatTabs", mbt_compat::MbtJson::Object(f.chat_tabs)), ("listFilter", mbt_compat::MbtJson::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", mbt_compat::MbtJson::Object(f.sidebars)), ("remoteTabs", mbt_compat::MbtJson::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(mbt_compat::MbtJson::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(mbt_compat::MbtJson::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(mbt_compat::MbtJson::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(mbt_compat::MbtJson::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(mbt_compat::MbtJson::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(mbt_compat::MbtJson::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(mbt_compat::MbtJson::Null)), ("appearance", mbt_compat::MbtJson::String(f.appearance)), ("windowZoom", mbt_compat::MbtJson::String(f.window_zoom)), ("motion", mbt_compat::MbtJson::String(f.motion)), ("glass", if f.glass == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.glass_frost) }), ("haptics", mbt_compat::MbtJson::String(f.haptics)), ("groundTint", if f.ground_tint == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.ground_tint) }), ("appUpdate", mbt_compat::MbtJson::String(f.app_update)), ("shareLook", if f.share_look == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("hiddenWorkspaces", mbt_compat::MbtJson::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("cpuDial", if f.cpu_dial == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.cpu_dial) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.send_key) }), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
+      let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String(f.workspace)), ("chatTabs", mbt_compat::MbtJson::Object(f.chat_tabs)), ("listFilter", mbt_compat::MbtJson::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", mbt_compat::MbtJson::Object(f.sidebars)), ("remoteTabs", mbt_compat::MbtJson::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(mbt_compat::MbtJson::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(mbt_compat::MbtJson::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(mbt_compat::MbtJson::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(mbt_compat::MbtJson::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(mbt_compat::MbtJson::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(mbt_compat::MbtJson::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(mbt_compat::MbtJson::Null)), ("appearance", mbt_compat::MbtJson::String(f.appearance)), ("windowZoom", mbt_compat::MbtJson::String(f.window_zoom)), ("motion", mbt_compat::MbtJson::String(f.motion)), ("glass", if f.glass == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.glass_frost) }), ("haptics", mbt_compat::MbtJson::String(f.haptics)), ("groundTint", if f.ground_tint == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.ground_tint) }), ("appUpdate", mbt_compat::MbtJson::String(f.app_update)), ("shareLook", if f.share_look == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("hiddenWorkspaces", mbt_compat::MbtJson::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("cpuDial", if f.cpu_dial == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.cpu_dial) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(f.send_key) }), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
         "testChannel", (if f.test_channel { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("experimental", fixture_experimental_json(f.experimental)), ("features", fixture_features_json(f.test_channel, f.experimental)), ("experimentalItems", fixture_experimental_items_json(f.test_channel, f.experimental)), ("keymap", fixture_keymap(f.keys, send_key=f.send_key)), (// the rail as the core says it (rail.ts railView), none kept: its default
         "railView", match fixture_kept("railView", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), Option::None) {
           // (home-foot: no bell in the rail, what it would list in the sidebar's foot)
@@ -1796,7 +1797,7 @@ pub fn fixture_stations_way(v : Option[mbt_compat::MbtJson]) -> Option[mbt_compa
     Some(mbt_compat::MbtJson::Array(mbt_compat::arr_map(list, fn(x) {
       match x {
         mbt_compat::MbtJson::Object(o) => {
-          let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           { let __mbt_mit_1801 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_1801.next)() { Some((k, val_)) => {
             if k != "net" {
               m.set(k, val_)
@@ -1828,8 +1829,8 @@ pub fn round_trip(base : sfbase::Source, ms : Double) -> sfbase::Source {
 /// `base` answering as round_trip does, each ask `ms()` late as it is asked: a test's own setup answered at once, what
 /// it watches late (a chat opened once the first is shown: its view on its way while the test looks).
 pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source {
-  let read : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) { (base.call)(name, params, fn(r) { fix_later(ms(), fn() { done(r) }) }) }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let read : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) { (base.call)(name, params, fn(r) { fix_later(ms(), fn() { done(r) }) }) }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     settings::fixture_followed()
     let t = base.topic(name, params).get().snapshot()
     let k = name + mbt_compat::MbtJson::Object(params).stringify()
@@ -1891,19 +1892,19 @@ fn made_core_post(text : String, heard : (String) -> Unit, live : () -> Bool) ->
 /// said, how late each topic is answered by its name and params (as a page reads them), in `ms`'s place. `delta_of`,
 /// where said, what changed of a topic's value as the core's keyed ops (by its name and params): a change after its
 /// first value sent as those (`{id, delta}`), as the core sends it, not its value whole again.
-pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) -> Unit, late? : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Double, delta_of? : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Array[mbt_compat::MbtJson]]) -> sfbase::Source {
+pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) -> Unit, late? : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Double, delta_of? : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Array[mbt_compat::MbtJson]]) -> sfbase::Source {
   let heard = match heard { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   // (the topic and params a page read, by what the client puts on the wire for them: what to answer it with)
-  let named : mbt_compat::OrderedMap[String, (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = mbt_compat::ordered_map_new()
+  let named : collections::OrderedMap[String, (String, collections::OrderedMap[String, mbt_compat::MbtJson])] = mbt_compat::ordered_map_new()
   // (what is answered for each subscription the client holds, by its id: called to stop)
-  let live : mbt_compat::OrderedMap[Int, () -> Unit] = mbt_compat::ordered_map_new()
+  let live : collections::OrderedMap[Int, () -> Unit] = mbt_compat::ordered_map_new()
   // (what each subscription last gave of its value, its JSON's text; and what was kept by each version said as one was
   // let go of with `keep` (the client's Client::keep): asked again with that version, answered `same` where the value is
   // that still, as the core answers it)
-  let gave : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
-  let kept_texts : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
-  let wire_key = fn(name : String, wire : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { sfbase::wire_topic_key(name, wire) }
+  let gave : collections::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
+  let kept_texts : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let wire_key = fn(name : String, wire : collections::OrderedMap[String, mbt_compat::MbtJson]) { sfbase::wire_topic_key(name, wire) }
   // (whether this one is the core still: one another took the core's place from (a test after, a kept conversation)
   // says nothing more, all it answers stopped)
   let mine = mbt_compat::ref_new(0)
@@ -1930,7 +1931,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
           Some(.String(x)) => x
           _ => return
         }
-        let wire : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let wire : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         { let __mbt_mit_1936 = mbt_compat::ordered_map_iter_lazy(t); while true { match (__mbt_mit_1936.next)() { Some((k, v)) => {
           if k != "topic" {
             wire.set(k, v)
@@ -1942,7 +1943,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
           _ => Option::None
         }
         let on = mbt_compat::ref_new(true)
-        let stop : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+        let stop : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
         live.set(id, fn() {
           on.v = false
           (stop.v)()
@@ -1959,7 +1960,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
           // outside the frame's reading (ui's fx_frame_start), or a test's fix_clock_set between frames. One made as a
           // frame is read would be that frame's, and is a fault: @signals.effect_in_watch)
           // (what it gave last: a value worked out again the same is no change, and a core sends none for it)
-          let last : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+          let last : signals::Ref[String] = mbt_compat::ref_new("")
           // (the version it gave last, where what changed is sent as ops: -1 none yet)
           let gave_at = mbt_compat::ref_new(-1)
           stop.v = signals::effect(fn() {
@@ -2063,7 +2064,7 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
     }
   }
 
-  let wire = fn(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { sfbase::core_topic_params(name, params) }
+  let wire = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) { sfbase::core_topic_params(name, params) }
   { let __mbt_su_b_7 = base; let __mbt_su_f_8 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     serving()
     if sfbase::unread_answer(done) {
@@ -2071,25 +2072,25 @@ pub fn round_trip_again(base : sfbase::Source, ms : Double, heard? : (String) ->
       return
     }
     core::call(name, params=params, on_done=done)
-  }; let __mbt_su_f_9 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_9 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     serving()
     let w = wire(name, params)
     named.set(wire_key(name, w), (name, params))
     let s = core::follow_topic(name, params=w)
     sfbase::Topic::{ value: s.value, error: s.error, version: s.version }
-  }; let __mbt_su_f_10 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, params) { wire_key(name, wire(name, params)) }; let __mbt_su_f_11 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(name, params, field, keys) {
+  }; let __mbt_su_f_10 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, params) { wire_key(name, wire(name, params)) }; let __mbt_su_f_11 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(name, params, field, keys) {
     serving()
     core::keyed_of(name, wire(name, params), field, keys)
-  }; let __mbt_su_f_12 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
+  }; let __mbt_su_f_12 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
     serving()
     core::follow_topic(name, params=wire(name, params)).waiting
-  }; let __mbt_su_f_13 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Bool) = fn(name, params) { core::client.topic_generation(name, params=wire(name, params)) }; let __mbt_su_f_14 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { core::release_topic(name, params=wire(name, params)) }; let __mbt_su_f_15 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, reason) {
+  }; let __mbt_su_f_13 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Bool) = fn(name, params) { core::client.topic_generation(name, params=wire(name, params)) }; let __mbt_su_f_14 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { core::release_topic(name, params=wire(name, params)) }; let __mbt_su_f_15 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, reason) {
     if reason is sfbase::TopicLeave::Owned(stop) {
       stop()
       return
     }
     core::leave_topic(name, params=wire(name, params))
-  }; let __mbt_su_f_16 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { core::refresh_topic(name, params=wire(name, params)) }; sfbase::Source::{ ..__mbt_su_b_7, call: __mbt_su_f_8, topic_read: __mbt_su_f_9, topic_key: __mbt_su_f_10, topic_keyed: __mbt_su_f_11, waits: __mbt_su_f_12, generation: __mbt_su_f_13, release: __mbt_su_f_14, leave: __mbt_su_f_15, refresh: __mbt_su_f_16 } }
+  }; let __mbt_su_f_16 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { core::refresh_topic(name, params=wire(name, params)) }; sfbase::Source::{ ..__mbt_su_b_7, call: __mbt_su_f_8, topic_read: __mbt_su_f_9, topic_key: __mbt_su_f_10, topic_keyed: __mbt_su_f_11, waits: __mbt_su_f_12, generation: __mbt_su_f_13, release: __mbt_su_f_14, leave: __mbt_su_f_15, refresh: __mbt_su_f_16 } }
 }
 
 ///|
@@ -2184,8 +2185,8 @@ pub fn fixture_stable_mode(mode : String) -> Bool {
 
 ///|
 /// The prefs' `experimental`: the switches on of those the core has.
-fn fixture_experimental_json(on : mbt_compat::OrderedMap[String, Bool]) -> mbt_compat::MbtJson {
-  let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+fn fixture_experimental_json(on : collections::OrderedMap[String, Bool]) -> mbt_compat::MbtJson {
+  let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for e in fixture_experimental_features {
     if on.get(e.0) == Some(true) {
       out.set(e.0, mbt_compat::MbtJson::True)
@@ -2197,8 +2198,8 @@ fn fixture_experimental_json(on : mbt_compat::OrderedMap[String, Bool]) -> mbt_c
 ///|
 /// The prefs' `features` (features.ts `featuresOf`): the device's own, a `beta` one on the test channel alone, a
 /// `betaOnly` one never on a stable app.
-fn fixture_features_json(test_channel : Bool, on : mbt_compat::OrderedMap[String, Bool]) -> mbt_compat::MbtJson {
-  let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+fn fixture_features_json(test_channel : Bool, on : collections::OrderedMap[String, Bool]) -> mbt_compat::MbtJson {
+  let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for id in fixture_beta_features {
     out.set(id, (if test_channel { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
   }
@@ -2210,7 +2211,7 @@ fn fixture_features_json(test_channel : Bool, on : mbt_compat::OrderedMap[String
 
 ///|
 /// The prefs' `experimentalItems` (features.ts `experimentalItemsOf`): a `betaOnly` one on the test channel alone.
-fn fixture_experimental_items_json(test_channel : Bool, on : mbt_compat::OrderedMap[String, Bool]) -> mbt_compat::MbtJson {
+fn fixture_experimental_items_json(test_channel : Bool, on : collections::OrderedMap[String, Bool]) -> mbt_compat::MbtJson {
   let out : Array[mbt_compat::MbtJson] = []
   for e in fixture_experimental_features {
     if !e.1 || test_channel {
@@ -2223,7 +2224,7 @@ fn fixture_experimental_items_json(test_channel : Bool, on : mbt_compat::Ordered
 ///|
 /// The experimental switches a fixture of `mode` begins with on: the board's in the board's modes (a test's of the
 /// board sees it).
-fn fixture_experimental(mode : String) -> mbt_compat::OrderedMap[String, Bool] {
+fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
     ({ let __mbt_pairs_3219_5 : Array[(String, Bool)] = [("board", true)]; mbt_compat::ordered_map_from_array(__mbt_pairs_3219_5) })
   } else {
@@ -2271,12 +2272,12 @@ fn FixtureIds::next(self : FixtureIds) -> Int {
 
 ///|
 /// The fixture's screens' 画质 and 帧率 as the prefs keep them (none: 自动).
-fn f_screen_prefs(f : Fixture) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn f_screen_prefs(f : Fixture) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let id = fixture_id(f)
   match fixture_screen_prefs.get(id) {
     Some(m) => m
     Option::None => {
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       fixture_screen_prefs.set(id, m)
       m
     }
@@ -2290,12 +2291,12 @@ fn fixture_id(f : Fixture) -> Int {
 
 ///|
 /// The fixture's remote workbench's tabs as the prefs keep them (`remoteTabs`, by workspace).
-fn f_remote_tabs(f : Fixture) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn f_remote_tabs(f : Fixture) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let id = fixture_id(f)
   match fixture_remote_tabs.get(id) {
     Some(m) => m
     Option::None => {
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       fixture_remote_tabs.set(id, m)
       m
     }
@@ -3307,7 +3308,7 @@ fn fixture_station_updates(f : Fixture, wholes : Option[mbt_compat::MbtJson]) ->
         "failed" => "failed"
         _ => "offered"
       }
-      let item : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(settings::text(Some(s), "station"))), ("name", mbt_compat::MbtJson::String(settings::text(Some(s), "name"))), ("state", mbt_compat::MbtJson::String(state)), ("versionText", mbt_compat::MbtJson::String(settings::text(Some(u), "version") + " → " + settings::text(Some(u), "latest"))), ("canUpdate", (if (state != "updating") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+      let item : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(settings::text(Some(s), "station"))), ("name", mbt_compat::MbtJson::String(settings::text(Some(s), "name"))), ("state", mbt_compat::MbtJson::String(state)), ("versionText", mbt_compat::MbtJson::String(settings::text(Some(u), "version") + " → " + settings::text(Some(u), "latest"))), ("canUpdate", (if (state != "updating") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
       if state == "updating" {
         item.set("percent", mbt_compat::MbtJson::Number(40.0, Option::None))
         item.set("detail", mbt_compat::MbtJson::String(settings::text(Some(u), "progress")))
@@ -3345,7 +3346,7 @@ fn fixture_station_updates(f : Fixture, wholes : Option[mbt_compat::MbtJson]) ->
 /// The rail as the core says it (`railView`, `v`) with each workspace's kept on this device (`rails`) as its own in
 /// `by`, as rail.ts railOf makes it: the places it knows, each once, in their order; those left out; whether it is other
 /// than the default.
-fn fixture_rails_into(v : mbt_compat::MbtJson, rails : mbt_compat::OrderedMap[String, Array[String]]) -> mbt_compat::MbtJson {
+fn fixture_rails_into(v : mbt_compat::MbtJson, rails : collections::OrderedMap[String, Array[String]]) -> mbt_compat::MbtJson {
   guard v is mbt_compat::MbtJson::Object(m) && !rails.is_empty() else { return v }
   let words = fn(j : Option[mbt_compat::MbtJson]) -> Array[String] {
     match j {
@@ -3366,7 +3367,7 @@ fn fixture_rails_into(v : mbt_compat::MbtJson, rails : mbt_compat::OrderedMap[St
   }
   let places = words(m.get("places"))
   let default = words(m.get("default"))
-  let by : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = match m.get("by") {
+  let by : collections::OrderedMap[String, mbt_compat::MbtJson] = match m.get("by") {
     Some(mbt_compat::MbtJson::Object(b)) => b.copy()
     _ => mbt_compat::ordered_map_new()
   }
@@ -3407,7 +3408,7 @@ fn rail_unbelled(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
       o.set("all", out(m.get("all")))
       match mbt_compat::ordered_map_get_mapkey(m, "by") {
         Some(mbt_compat::MbtJson::Object(by)) => {
-          let b : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let b : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           { let __mbt_mit_3431 = mbt_compat::ordered_map_iter_lazy(by); while true { match (__mbt_mit_3431.next)() { Some((k, r)) => {
             b.set(k, out(Some(r)))
           }, None => break } } }

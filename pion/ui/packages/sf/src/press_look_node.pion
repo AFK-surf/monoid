@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "headless"
 import "mbt_compat"
 import "motion"
@@ -79,10 +80,10 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
   // says when another took it over; one whose ripple has gone is shown again by the next press, no node made or
   // let go, nothing laid out again, as a sheet it is in still moves)
   let ripples : signals::Signal[Array[Int]] = signals::signal([], same=fn(a, b) { a == b })
-  let made : mbt_compat::OrderedMap[Int, (mbt_compat::Ref[PressRipple], signals::Signal[Int])] = mbt_compat::ordered_map_new()
+  let made : collections::OrderedMap[Int, (signals::Ref[PressRipple], signals::Signal[Int])] = mbt_compat::ordered_map_new()
   let next = mbt_compat::ref_new(0)
   // (a finger's press in what scrolls not shown yet, paired with its window_downs stamp so a cancelled scroll never leaks)
-  let late : mbt_compat::Ref[Option[(view::Drag, Int)]] = mbt_compat::ref_new(Option::None)
+  let late : signals::Ref[Option[(view::Drag, Int)]] = mbt_compat::ref_new(Option::None)
   // (sunk while down, back as it is let go, from where it is then; how far, by how big it is as it goes down)
   let sink = motion::Way::new(0.0)
   let sink_most = mbt_compat::ref_new(0.0)
@@ -94,8 +95,8 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
   // (a pointer's press, @motion.ripple's: no disc, the ink over the whole of it, evenly, while `veil` has it; when the
   // button went down while it is, and its way out due)
   let veil = motion::Way::new(0.0)
-  let pointer_at : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
-  let pointer_due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let pointer_at : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+  let pointer_due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let pointer_once : signals::Signal[Bool] = signals::signal(false)
   // (let go at `at`: each ripple not yet let go on its way out once its way in is over; the sink back; a pointer's
   // press out from then, or from its way in's end where that is later, as @motion.ripple's)
@@ -130,7 +131,7 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
   }
   // (press `d` shown from `at`; forward-declared via Ref so `v.reacts` can trigger delayed scroll presses once
   // `View::press_shown()` lights after `tap_indication_ms`)
-  let show_fn : mbt_compat::Ref[(view::Drag, Double) -> Unit] = mbt_compat::ref_new(fn(_, _) { })
+  let show_fn : signals::Ref[(view::Drag, Double) -> Unit] = mbt_compat::ref_new(fn(_, _) { })
   v.reacts(fn() { v.press_shown() }, fn(down) {
     if down {
       match late.v {
@@ -256,7 +257,7 @@ fn press_look(v : view::View, corner : view::Live[Double], grounded : () -> Bool
 /// ripple's way has it as each frame is drawn while it goes; its alpha the ink's from .13 of the way and fading from .4;
 /// its radius 2.3 times that half diagonal and 10 more, times the progress; from where it went down to the middle by .5; blurred by .27
 /// of its radius (@motion.ripple's).
-fn ripple_disc(d : view::View, slot : mbt_compat::Ref[PressRipple], ver : signals::Signal[Int], ink_now : () -> Int64) -> Unit {
+fn ripple_disc(d : view::View, slot : signals::Ref[PressRipple], ver : signals::Signal[Int], ink_now : () -> Int64) -> Unit {
   let geom = fn() {
     ver.get() |> ignore
     let r = slot.v
@@ -347,6 +348,6 @@ pub fn row_presses_node(v : view::View, corner : view::Live[Double], key_press :
 /// A press's look on a button over mbui's headless button, handed it by that button's Hold (its press going down, a tap
 /// a finger let go before it showed), never by a gesture of the look's own (headless.mbt: a look takes no press):
 /// `kept` the look's, made as it draws; told only while `live`. A press held however long is still its press.
-fn ripple_hold(kept : mbt_compat::Ref[Option[PressLook]], live : () -> Bool) -> headless::Hold {
+fn ripple_hold(kept : signals::Ref[Option[PressLook]], live : () -> Bool) -> headless::Hold {
   headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { false }, down=fn(d) { if live() && kept.v is Some(r) { (r.down)(d) } }, tapped=fn(d) { if live() && kept.v is Some(r) { (r.tapped)(d) } })
 }

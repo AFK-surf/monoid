@@ -301,6 +301,9 @@ pub struct ClientCore {
   pub mut db_account_sub : Option[String]
   pub mut account_epoch : Int64
   chat_windows : Map[String, Int]
+  /// The `chat` topics `core_runtime`'s own subscriptions hold, by id (`runtime_chat_held`): a chat window they name is
+  /// still in use (`chat_window_in_use`).
+  runtime_chats : Map[Int64, protocol::Topic]
   // windows moved by the person (`chat.older` …, cc_calls_chat_pages.pion), by `<station>:t:<thread>`
   chat_pages : Map[String, ChatPage]
   chat_places : Map[String, Option[(Int, Option[Double])]]
@@ -556,6 +559,7 @@ pub fn ClientCore::new(
     db_account_sub: None,
     account_epoch: 1L,
     chat_windows: Map::new(),
+    runtime_chats: Map::new(),
     chat_pages: Map::new(),
     chat_places: Map::new(),
     chat_place_order: [],

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fcbe1176f6a8882c6f8e7cd838958bdb25c94bd3a8f27cc1e81c24ee46058846
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -43,7 +44,7 @@ fn pictures_now() -> sfapp::CorePictures {
     Option::None => {
       let asked = fn(kept : Bool) {
         fn(url : String, done : (Option[Bytes]) -> Unit) {
-          let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("url", mbt_compat::MbtJson::String(url))])
+          let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("url", mbt_compat::MbtJson::String(url))])
           if kept {
             params.set("kept", mbt_compat::MbtJson::True)
           }
@@ -93,7 +94,7 @@ fn image(station : String, id : String, call : String, params : mbt_compat::MbtJ
 fn with_rail_view(v : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   match v {
     Some(mbt_compat::MbtJson::Object(m)) if !mbt_compat::ordered_map_contains_mapkey(m, "railView") => {
-      let kept : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let kept : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       for k in ["rail", "rails"] {
         match mbt_compat::ordered_map_get_mapkey(m, k) {
           Some(x) => kept.set(k, x)
@@ -125,7 +126,7 @@ pub fn use_recorded_jobs(r : core::Replay) -> Unit {
 }
 
 ///|
-fn replay_topic_params(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn replay_topic_params(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let out = sfbase::core_topic_params(name, params)
   if name == "chatJobs" && legacy_chat_jobs.v {
     out.remove("summary")
@@ -156,7 +157,7 @@ fn with_stations(name : String) -> Bool {
 
 ///|
 /// The stations followed for topic `name` with `params` (of_stations, with_stations): `stations {scope}`.
-fn stations_params(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn stations_params(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   match mbt_compat::ordered_map_get_mapkey(params, "scope") {
     Some(s) => ({ let __mbt_pairs_143_16 : Array[(String, mbt_compat::MbtJson)] = [("scope", s)]; mbt_compat::ordered_map_from_array(__mbt_pairs_143_16) })
     Option::None => mbt_compat::ordered_map_new()
@@ -183,19 +184,19 @@ fn profiles_whole() -> Bool {
 
 ///|
 /// The accounts whole followed for the app's `profile` and `profiles` in such a run: `profiles {scope}`.
-fn profiles_params(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn profiles_params(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   stations_params(params)
 }
 
 ///|
 /// A scope's accounts whole followed for the app's topic `name` with `params` (follow_whole).
-fn follow_profiles(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> core::Sub {
+fn follow_profiles(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> core::Sub {
   follow_whole("profiles", profiles_params(params), name, params)
 }
 
 ///|
 /// The app's `profile` with `params` read out of the run's accounts whole (profiles_whole).
-fn profile_made(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic {
+fn profile_made(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic {
   made_once("profile", params, follow_profiles("profile", params), Option::None, fn(all, _) { settings::profile_said(all, params) })
 }
 
@@ -219,7 +220,7 @@ fn chats_windowed() -> Bool {
 
 ///|
 /// The run's chats' list a chat's whole row is read out of in such a run.
-fn chat_row_list(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn chat_row_list(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   sfbase::chats_asked(settings::workspace_of(settings::text(Some(mbt_compat::MbtJson::Object(params)), "station")), "all")
 }
 
@@ -239,7 +240,7 @@ fn row_in_list(chats : Option[mbt_compat::MbtJson], station : String, session : 
 
 ///|
 /// The app's `chatRow` with `params` read out of the run's chats' list (chat_rows_listed).
-fn chat_row_made(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic {
+fn chat_row_made(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic {
   let p = Some(mbt_compat::MbtJson::Object(params))
   let station = settings::text(p, "station")
   let session = settings::text(p, "session")
@@ -260,7 +261,7 @@ fn of_connects(name : String) -> Bool {
 ///|
 /// The connects followed for those (of_connects) and what the app asks the same of itself: `connects {scope,
 /// mine:false}`.
-fn connects_params(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn connects_params(params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   match mbt_compat::ordered_map_get_mapkey(params, "scope") {
     Some(s) => ({ let __mbt_pairs_247_16 : Array[(String, mbt_compat::MbtJson)] = [("scope", s), ("mine", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_247_16) })
     Option::None => ({ let __mbt_pairs_248_13 : Array[(String, mbt_compat::MbtJson)] = [("mine", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_248_13) })
@@ -270,7 +271,7 @@ fn connects_params(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson])
 ///|
 /// Whether the app's topic `name` with `params` is itself the connects one is read out of (connects_params): held with
 /// them, so that letting one go does not let go of what the others read.
-fn is_all_connects(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+fn is_all_connects(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
   name == "connects" && !(mbt_compat::ordered_map_get_mapkey(params, "mine") is Some(mbt_compat::MbtJson::True))
 }
 
@@ -284,13 +285,13 @@ fn is_all_connects(name : String, params : mbt_compat::OrderedMap[String, mbt_co
 
 ///|
 /// Topic `whole` with `whole_params` followed for the app's topic `name` with `params` (a hold of it counted, holders).
-fn follow_whole(whole : String, whole_params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> core::Sub {
+fn follow_whole(whole : String, whole_params : collections::OrderedMap[String, mbt_compat::MbtJson], name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> core::Sub {
   if signals::active_sub() is Option::None {
     let of = sfbase::wire_topic_key(whole, whole_params)
     let held = match mbt_compat::ordered_map_get_mapkey(holders, of) {
       Some(h) => h
       Option::None => {
-        let h : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+        let h : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
         holders.set(of, h)
         h
       }
@@ -303,7 +304,7 @@ fn follow_whole(whole : String, whole_params : mbt_compat::OrderedMap[String, mb
 ///|
 /// The app's topic `name` with `params`, held outside a graph, left: topic `whole` with `whole_params` left once none
 /// holds it so.
-fn leave_whole(whole : String, whole_params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn leave_whole(whole : String, whole_params : collections::OrderedMap[String, mbt_compat::MbtJson], name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let of = sfbase::wire_topic_key(whole, whole_params)
   match mbt_compat::ordered_map_get_mapkey(holders, of) {
     Some(held) => {
@@ -319,19 +320,19 @@ fn leave_whole(whole : String, whole_params : mbt_compat::OrderedMap[String, mbt
 
 ///|
 /// A scope's stations followed for the app's topic `name` with `params` (follow_whole).
-fn follow_stations(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> core::Sub {
+fn follow_stations(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> core::Sub {
   follow_whole("stations", stations_params(params), name, params)
 }
 
 ///|
 /// The app's topic `name` with `params`, held outside a graph, left: its scope's stations left once none holds them so.
-fn leave_stations(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn leave_stations(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   leave_whole("stations", stations_params(params), name, params)
 }
 
 ///|
 /// A scope's connects whole followed for the app's topic `name` with `params` (follow_whole).
-fn follow_connects(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> core::Sub {
+fn follow_connects(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> core::Sub {
   follow_whole("connects", connects_params(params), name, params)
 }
 
@@ -367,7 +368,7 @@ fn same_json(a : Option[mbt_compat::MbtJson], b : Option[mbt_compat::MbtJson]) -
 ///|
 /// The app's topic `name` with `params` made by `make` of topic `of`'s value and, where it has one, of the run's own
 /// value of it (`own`): once for each value of theirs (made), its error the run's own's, else `of`'s.
-fn made_once(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], of : core::Sub, own : Option[core::Sub], make : (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson]) -> sfbase::Topic {
+fn made_once(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], of : core::Sub, own : Option[core::Sub], make : (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson]) -> sfbase::Topic {
   let key = sfbase::wire_topic_key(name, params)
   let own_value = match own {
     Some(s) => s.value
@@ -396,7 +397,7 @@ fn made_once(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::
 ///|
 /// The app's topic `name` with `params` as the core makes it of the scope's stations whole (`stations`, in such a run)
 /// and, for with_stations, of the run's own value (`own`): the settings' fixture_stations.mbt, as the made-up cores do.
-fn stations_made(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], stations : core::Sub, own : Option[core::Sub]) -> sfbase::Topic {
+fn stations_made(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], stations : core::Sub, own : Option[core::Sub]) -> sfbase::Topic {
   let p = Some(mbt_compat::MbtJson::Object(params))
   made_once(name, params, stations, own, fn(all, own_value) {
     match name {
@@ -432,7 +433,7 @@ fn stations_made(name : String, params : mbt_compat::OrderedMap[String, mbt_comp
 ///|
 /// The app's topic `name` (of_connects) with `params` as the core makes it of the scope's connects whole (`connects`,
 /// in such a run): the settings' fixture_connects.mbt, as the made-up cores do.
-fn connects_made(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], connects : core::Sub) -> sfbase::Topic {
+fn connects_made(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], connects : core::Sub) -> sfbase::Topic {
   let p = Some(mbt_compat::MbtJson::Object(params))
   made_once(name, params, connects, Option::None, fn(all, _) {
     settings::connect_said(all, settings::text(p, "station"), settings::text(p, "id"), name == "connectCandidates")
@@ -596,17 +597,17 @@ pub fn source() -> sfbase::Source {
     picture_waits: fn(url) { sfcore::trace_switch("MBUI_PAGE_PICTURES") && (pictures_now().waits)(url) },
     fatal: fn() { core::fatal() },
     file: fn(station, key, name) {
-      let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("thumb", mbt_compat::MbtJson::True), ("progress", mbt_compat::MbtJson::True)])
+      let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("thumb", mbt_compat::MbtJson::True), ("progress", mbt_compat::MbtJson::True)])
       let id = sfbase::file_image_id(station, key, name)
       image(station, id, "station.file", mbt_compat::MbtJson::Object(params), "mem:chat-file/\{ui::stable_hash(id)}/\{mbt_compat::utf16_len(id)}/\{name}", going=true)
     },
     poster: fn(station, key, name) {
-      let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name))])
+      let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name))])
       let id = sfbase::poster_image_id(station, key, name)
       image(station, id, "station.poster", mbt_compat::MbtJson::Object(params), "mem:chat-poster/\{ui::stable_hash(id)}/\{mbt_compat::utf16_len(id)}/\{name}")
     },
     draft_picture: fn(key, id) {
-      let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("id", mbt_compat::MbtJson::String(id))])
+      let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("id", mbt_compat::MbtJson::String(id))])
       let at = "draft\u{1}" + key + "\u{1}" + id
       images.get("", at, "mem:draft-picture/\{ui::stable_hash(at)}/\{mbt_compat::utf16_len(at)}", fn(_, done) {
         core::call_bytes("composer.picture", params=mbt_compat::MbtJson::Object(params), on_done=fn(r) {

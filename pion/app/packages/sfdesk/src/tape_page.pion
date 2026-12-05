@@ -213,7 +213,7 @@ fn tape_bar_head(b : view::View, k : Int, made : Bool, tips : sf::TipLayer) -> U
   // (a page made once: its bar there whatever it has said yet, from what it said of itself and where it was put on
   // from (its back); else as its old view said it. Where it was put on from as last said, kept while the stack is
   // told of a change before it is whole (an entry put in place and kept shown by its owner, told in either order))
-  let under : mbt_compat::Ref[Option[sfbase::Page]] = mbt_compat::ref_new(Option::None)
+  let under : signals::Ref[Option[sfbase::Page]] = mbt_compat::ref_new(Option::None)
   // (and whether it is a place of the rail's itself, kept so with it: no back over one, whatever is under it)
   let place = mbt_compat::ref_new(false)
   let said = fn() {

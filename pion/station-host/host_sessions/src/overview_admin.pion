@@ -221,6 +221,8 @@ fn build_overview_fields(
     ("slackTeams", slack_teams),
     ("slackApps", slack_apps),
     ("feishuRegistrations", registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("weixin", base_codec::json_bool(true)),
+    ("weixinRegistrations", weixin_registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr([])),
@@ -312,6 +314,42 @@ fn admin_get_overview_full(
     NotReady => reply(503, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("session counts are not ready"))])))
     Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }
+}
+
+fn resolve_local_overview_or_park(
+  overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild,
+  pending : PendingOverviews,
+  done : host_http::Pending,
+  now_mono_ms : Int64,
+) -> Option[host_http::Reply] {
+  match overview_for(None) {
+    Ready(ov) => Some(reply(200, base_codec::json_stringify(ov)))
+    Err(e) => Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+    NotReady => {
+      match pending.failed_err {
+        Some(e) => Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+        None => {
+          if pending.park_local(done, now_mono_ms) {
+            None
+          } else {
+            Some(reply(503, "{\"error\":\"too many pending overview requests\"}"))
+          }
+        }
+      }
+    }
+  }
+}
+
+fn admin_get_overview_or_park(
+  w : World,
+  data : String,
+  overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild,
+  pending : PendingOverviews,
+  done : host_http::Pending,
+  now_mono_ms : Int64,
+) -> Option[host_http::Reply] {
+  if is_rig_station(w, data) { return Some(reply(404, "unknown path\n")) }
+  resolve_local_overview_or_park(overview_for, pending, done, now_mono_ms)
 }
 
 fn admin_post_machine_profile_validate(
@@ -523,11 +561,20 @@ fn admin_delete_connect_begin(
 ) -> Result[Option[Channel[Bool]], host_http::Reply] {
   if host_upkeep::connect_busy(w, data, connect_id) { return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: delete it once it is there"))])))) }
   match pending.admit_write(db, false) { Some(r) => return Err(r); None => () }
+  let prev_weixin : Array[host_connects::LiveConnectConfig] = []
+  for c in host_connects::read_connects_config_path(data) {
+    if c.id == connect_id && c.kind == "weixin" {
+      prev_weixin.push(c)
+    }
+  }
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     host_connects::delete_connect_config_fields(fields, connect_id)
   }) {
     Err(e) => return Err(reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
     Ok(_) => ()
+  }
+  for wc in prev_weixin {
+    host_connects::cleanup_weixin_state(data, wc)
   }
   owner.comma_bridge.clear_auth_failed(connect_id)
   owner.group_bridge.clear_auth_failed(connect_id)

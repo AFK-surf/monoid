@@ -478,14 +478,16 @@ function originOf(connect: J, origin: J): { originKind: string; originText: stri
   const channelName = text("channelName");
   // A Feishu chat's: its group by name, no #.
   const feishu = text("surface")?.startsWith("feishu:") === true || format.isFeishuChat(text("channel") ?? "");
+  // A WeChat chat's: its conversation by name, no #.
+  const weixin = text("surface")?.startsWith("weixin:") === true || format.isWeixinChat(text("channel") ?? "");
   // A Comma Task's: Comma and the Group, no place (a Task is not in a channel).
   const comma = text("surface")?.startsWith("comma:") === true;
   // A group connect's: its conversation by name (a group's, a private chat's other member's), no #.
   const group = text("surface")?.startsWith("group:") === true;
   const place = comma || (text("channel") === null && channelName === null) ? null : format.placeName(text("surface") ?? "slack", text("channel") ?? "", channelName ?? "");
   return {
-    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : "slack",
-    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
+    originKind: comma ? "comma" : group ? "group" : feishu ? "feishu" : weixin ? "weixin" : "slack",
+    originText: [comma ? "Comma" : group ? t("core-views.group") : feishu ? t("core-views.feishu") : weixin ? t("core-views.weixin") : "Slack", text("teamName"), place].filter((x) => x !== null).join(" · "),
   };
 }
 
@@ -1641,11 +1643,16 @@ export class Views implements Owner {
     this.#idle.delete(key);
     const live = this.#views.get(key);
     this.#views.delete(key);
-    // (nothing holds the list any more: told again as it is asked again)
-    if (view.topic === "chats") this.#windows.delete(windowKey(view));
+    // (nothing holds the list any more: told again as it is asked again; another topic of the same list, as another
+    // window or a keyed copy asks it, still held keeps it)
+    if (view.topic === "chats" && ![...this.#views.values()].some((l) => l.topic.topic === "chats" && windowKey(l.topic) === windowKey(view))) this.#windows.delete(windowKey(view));
     if (view.topic === "profilesOverview") this.#profilesOverviewListed.delete(String(view.scope));
-    // (nor the chat: its page tells its first window again before it asks it again)
-    if (view.topic === "chat") this.#chatWindows.delete(chatWindowKey(String(view.station), u64(view.thread), str(view.session) ?? null));
+    // (nor the chat: its page tells its first window again before it asks it again; another topic of it still held, a
+    // `compact` one beside it, keeps it)
+    if (view.topic === "chat") {
+      const chatKey = (t: Topic) => chatWindowKey(String(t.station), u64(t.thread), str(t.session) ?? null);
+      if (![...this.#views.values()].some((l) => l.topic.topic === "chat" && chatKey(l.topic) === chatKey(view))) this.#chatWindows.delete(chatKey(view));
+    }
     if (view.topic === "chat" || view.topic === "chatOutline") {
       const st = String(view.station);
       for (const k of [...this.#steadied.keys()]) {
@@ -4074,7 +4081,7 @@ export class Views implements Owner {
     if (c !== undefined && isObject(raw.origin)) {
       const o = raw.origin as J;
       const kind = str(get(c, "kind"));
-      const surface = kind === "feishu" ? `feishu:${id}` : kind === "comma" ? `comma:${id}` : "slack";
+      const surface = kind === "feishu" ? `feishu:${id}` : kind === "weixin" ? `weixin:${id}` : kind === "comma" ? `comma:${id}` : kind === "group" ? `group:${id}` : "slack";
       const where = this.#whereIn(station, [{ connect: c }], surface, str(o.channel) ?? "", str(o.channelName) ?? "", str(o.threadTs) ?? "", connects, get(o, "links"));
       if (where.slackUrl !== null) out.slackUrl = where.slackUrl;
       if (where.slackApp !== null) out.slackApp = where.slackApp;
@@ -5580,9 +5587,12 @@ export class Views implements Owner {
 
   /// A chat's page says how many of its messages it opens on at its end (`chat.window`): as many as fill its screen,
   /// told before the chat is asked; it asks more before them once it is read back and less than a screen of them is
-  /// above what shows (`chat.older` with its `rows`).
+  /// above what shows (`chat.older` with its `rows`). Told again while the chat is kept, it only grows (another window
+  /// showing the chat on a shorter screen never takes rows from one showing more), until its topic is let go of.
   setChatWindow(station: string, thread: number | null, session: string | null, rows: number): void {
-    this.#chatWindows.set(chatWindowKey(station, thread, session), rows);
+    const key = chatWindowKey(station, thread, session);
+    const was = this.#chatWindows.get(key);
+    this.#chatWindows.set(key, was === undefined ? rows : Math.max(was, rows));
   }
 
   /// How many of chat list `list`'s rows go out (`chatsWindow`'s): as it was told, WINDOW_UNTOLD where it was not.
@@ -6193,9 +6203,11 @@ export class Views implements Owner {
   #whereIn(station: string, agents: J[], surface: string, channel: string, channelName: string, threadTs: string, connects?: J[], rawLinks?: unknown): { place: string | null; slackUrl: string | null; slackApp: string | null; feishuUrl: string | null; commaUrl: string | null; commaApp: string | null } {
     const strOf = (v: J, k: string) => str(get(v, k)) ?? "";
     const feishu = surface.startsWith("feishu:") || format.isFeishuChat(channel);
+    const weixin = surface.startsWith("weixin:") || format.isWeixinChat(channel);
+    const group = surface.startsWith("group:");
     // (a Comma Task is in no channel, and opens in no Slack: originOf's rule)
     const comma = surface.startsWith("comma:");
-    const slack = !isOwnSurface(surface) && !feishu && !comma;
+    const slack = !isOwnSurface(surface) && !feishu && !weixin && !group && !comma;
     const place = comma ? null : format.placeName(surface, channel, channelName);
     // A Feishu chat opens in Feishu (Lark's own app for its connect's).
     const feishuConnect = (connects ?? arr(get(this.#chatOverview(station), "connects"))).find((c) => `feishu:${strOf(c, "id")}` === surface);

@@ -132,7 +132,7 @@ fn format_incoming_message(text : String, attachments_json : String, quotes_json
   if parts.length() == 0 { text } else { parts.join("\n\n") }
 }
 
-fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json]) -> Unit {
+fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json]) -> Unit {
   let mark = InputMark::{
     letter:sql_db::row_val(row,"letter") is Num(n,_) && n==1.0,
     thread:sql_db::row_val(row,"thread"),n:sql_db::row_val(row,"n"),
@@ -154,7 +154,9 @@ fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json
     }
   }
   let address = text_column(row,"channel")+"/"+text_column(row,"thread_ts")
-  let body = format_incoming_message(text_column(row,"incoming"), text_column(row,"incoming_attachments"), text_column(row,"incoming_quotes"))
+  let formatted = format_incoming_message(text_column(row,"incoming"), text_column(row,"incoming_attachments"), text_column(row,"incoming_quotes"))
+  let unfetched = if mark.letter { "" } else { format_unfetched_files_for_entry(db, mark.thread, mark.n, address) }
+  let body = if unfetched == "" { formatted } else if formatted == "" { unfetched } else { formatted + "\n\n" + unfetched }
   self.messages.push("<message thread=\""+address+"\">\n"+body+"\n</message>")
 }
 
@@ -302,7 +304,7 @@ fn pending_batches_read(
               b
             }
           }
-          batch.add_delivery(row)
+          batch.add_delivery(sp_db, row)
         }
       }
       for key in notices.pending.keys() {
@@ -539,7 +541,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
             owner.borrow.release_slot(key)
             owner.borrow.sync_local_active(owner)
             owner.failed_input.set(key,newest)
-            finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,opener=owner.opener)?
+            finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,opener=owner.opener,remote_live=owner.remote_live)?
           }
           Ok(_) => {
             let tid_live = match batch.live_thread { Num(d,_) if d>0.0 => d.to_int64(); _ => 0L }
@@ -547,7 +549,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
             owner.active[key].pending = Some(pending)
             owner.active[key].thread_id = tid_live
             owner.active[key].trigger_ts = batch.trigger_ts
-            group_notify_live(owner.group_bridge,db,home_workspace(w,owner.data).unwrap_or(""),key,tid_live,"working",trigger_ts=trig_ts)
+            group_notify_live(owner.group_bridge,db,home_workspace(w,owner.data).unwrap_or(""),key,tid_live,"working",trigger_ts=trig_ts,data=owner.data,remote_live=owner.remote_live)
           }
         }
       }

@@ -43,7 +43,7 @@ import { type Coded, code, coded, failedCode, type NoticeCode, render } from "..
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
@@ -420,6 +420,9 @@ export class Retiring extends Error {
     super("this station is handing its chats of this workspace to another station");
   }
 }
+
+/// Deterministic configuration error while opening a session (retrying will not succeed until config changes).
+class PermanentSessionError extends Error {}
 
 /// What a station retired from `ws` says its chats there are of once the station they went to took them: no workspace
 /// it is in, so they are out of every device's sight here (replica/retire.ts).
@@ -1818,6 +1821,10 @@ export class Hub {
         }
       } catch (error) {
         log.error("hub", "cannot create session", { session: key, error: (error as Error).message });
+        // Durable-cursor transports like WeChat must not acknowledge or advance their cursor on transient failures.
+        if (connect.kind === "weixin" && !(error instanceof PermanentSessionError)) {
+          throw error;
+        }
         await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []);
         return;
       }
@@ -2896,6 +2903,7 @@ export class Hub {
     if (kind === "feishu") return feishuSurface(connect);
     if (kind === "comma") return commaSurface(connect);
     if (kind === "group") return groupSurface(connect);
+    if (kind === "weixin") return weixinSurface(connect);
     return slackSurface(connect, this.chatOf(connect)?.workspace() ?? null);
   }
 
@@ -2987,11 +2995,11 @@ export class Hub {
     const home = this.workspaces()[0] ?? null;
     const chosen = message?.model ?? null;
     const runtime = chosen === null ? connect.bind.runtime : runtimeNamed(chosen.runtime);
-    if (runtime === null) throw new Error(`unknown runtime ${chosen?.runtime}`);
+    if (runtime === null) throw new PermanentSessionError(`unknown runtime ${chosen?.runtime}`);
     const model = chosen === null ? (connect.bind.model ?? null) : chosen.model;
     const fits = chosen === null ? profilesFor(config, connect, home) : config.profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime) && allowedIn(p, connect.workspace ?? null, home) && serves(p, model));
-    if (fits.length === 0 && chosen !== null) throw new Error(tr(stationLang(), "station.session.noProfileForModel", { model: model ?? runtimeTitle(runtime), runtime: runtimeTitle(runtime) }));
-    if (fits.length === 0 && profilesFor(config, connect).length > 0) throw new Error(tr(stationLang(), "station.session.noProfileHere", { runtime: runtimeTitle(connect.bind.runtime) }));
+    if (fits.length === 0 && chosen !== null) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileForModel", { model: model ?? runtimeTitle(runtime), runtime: runtimeTitle(runtime) }));
+    if (fits.length === 0 && profilesFor(config, connect).length > 0) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileHere", { runtime: runtimeTitle(connect.bind.runtime) }));
     const boundIds = chosen === null && connect.bind.profiles && connect.bind.profiles.length > 0
       ? connect.bind.profiles
       : chosen === null && connect.bind.profile !== undefined

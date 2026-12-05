@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fcbe1176f6a8882c6f8e7cd838958bdb25c94bd3a8f27cc1e81c24ee46058846
 
+import "collections"
 import "mbt_compat"
 
 // What the core sent the app for its subscriptions in a run (a trace, e2e/traces/NAME.trace), counted from the trace
@@ -35,7 +36,7 @@ pub struct TapeTopics {
   pub whole_kb : Int
   pub again : Int
   pub unheld : Int
-  pub topics : mbt_compat::OrderedMap[String, Int]
+  pub topics : collections::OrderedMap[String, Int]
 }
 
 ///|
@@ -48,12 +49,12 @@ fn kb(bytes : Int) -> Int {
 /// subscriptions. A message in is counted as its line's bytes.
 pub fn tape_topics(trace : String) -> TapeTopics {
   // (a subscription by its id in the run: its topic, and its topic with its params, what one asked again shares)
-  let subs : mbt_compat::OrderedMap[Int, (String, String)] = mbt_compat::ordered_map_new()
-  let gone : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let subs : collections::OrderedMap[Int, (String, String)] = mbt_compat::ordered_map_new()
+  let gone : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   // (let go of keeping its value, till the core's `{id, v}`)
-  let keeping : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
-  let wholes : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let topics : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let keeping : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let wholes : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let topics : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let mut whole = 0
   let mut again = 0
   let mut unheld = 0

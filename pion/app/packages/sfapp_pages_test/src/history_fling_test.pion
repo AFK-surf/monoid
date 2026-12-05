@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfapp"
@@ -30,7 +31,7 @@ fn fling_history(older : Int, sent_first? : Bool) -> mbt_compat::MbtJson {
 
   let items : Array[mbt_compat::MbtJson] = []
   let item = fn(key : String, kind : String, content : mbt_compat::MbtJson, turn : Bool) -> mbt_compat::MbtJson {
-    let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String(kind)), ("content", content)])))])
+    let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("entries", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String(kind)), ("content", content)])))])
     if turn {
       o.set("turn", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("time", mbt_compat::MbtJson::String("16:25")), ("text", mbt_compat::MbtJson::String("2 步 · 发了 1 条"))])))
     }
@@ -121,7 +122,7 @@ test "touch wide: an agent's history as the agent writes builds no old view's ro
   let with_live = fn(words : String) -> mbt_compat::MbtJson {
     match was {
       mbt_compat::MbtJson::Object(m) => {
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         { let __mbt_mit_110 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_110.next)() { Some((k, v)) => {
           o.set(k, v)
         }, None => break } } }
@@ -141,7 +142,7 @@ test "touch wide: an agent's history as the agent writes builds no old view's ro
       let p = base.topic(name, params).get().snapshot()
       match p.value {
         Some(mbt_compat::MbtJson::Object(m)) => {
-          let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           { let __mbt_mit_130 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_130.next)() { Some((k, v)) => {
             o.set(k, v)
           }, None => break } } }
@@ -259,7 +260,7 @@ test "the desk's history beside a chat: a wheel up 60 at a time over turns whose
   let t = wheel_history(fn() { history })
   // (each turn's group by its own words, where it is drawn in the history beside the chat, made or not)
   let groups = fn() {
-    let at : mbt_compat::OrderedMap[Int, Double] = mbt_compat::ordered_map_new()
+    let at : collections::OrderedMap[Int, Double] = mbt_compat::ordered_map_new()
     for k in 0..<12 {
       match t.find("跑了命令 第\{k}轮") {
         Some((x, y)) if x > 800.0 => at.set(k, y)
@@ -294,7 +295,7 @@ test "the desk's history beside a chat: a wheel up 60 at a time over turns whose
 fn wheel_live(was : mbt_compat::MbtJson, words : String) -> mbt_compat::MbtJson {
   match was {
     mbt_compat::MbtJson::Object(m) => {
-      let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_284 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_284.next)() { Some((k, v)) => {
         o.set(k, v)
       }, None => break } } }

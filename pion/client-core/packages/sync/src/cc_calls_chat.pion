@@ -9,22 +9,30 @@ import "views"
 
 /// `client.focus`.
 fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  // (the workspace it shows: the rest of its stations' histories follows it, `cc_history_focus.pion`)
+  // (its params read whole before anything moves, as `attend-parse.ts` reads them: a window not a `u32`, or `closed`
+  // not a bool, refused rather than taken for window 0)
+  match focus_params_check(self.lang, params) {
+    Ok(_) => ()
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  // (where this window of the page is, each window its own (`window`, `closed`): the rest of its stations' histories
+  // follows the workspaces in view, a push is shown only while no window is, a notice of a chat a window in front shows
+  // is not: `cc_focus_windows.pion`, `cc_history_focus.pion`)
   self.history_focus(params)
-  // (whether the page is in view: a push shown only while none is, `attend.ts` `pushed`)
-  self.attend_focus(params)
   // (the stations the pages show looked at again: one shown now active at once, `sync.ts` `focusMoved`)
   self.station_shown_now(None)
-  match proto_int(params, "thread") {
-    Some(th) => {
-      self.focus_chat(th)
-      return Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
-    }
-    None => {
-      self.sync.focus_thread(None)
-      return Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
-    }
+  // (the chat the sync raises: the call's own `thread` fetched as before; else that of the windows still in view, so a
+  // window closed, left or saying no `thread` takes no other window's away)
+  // (a window closed raises nothing of its own, whatever `thread` it names)
+  let closed = match base_codec::json_get(params, "closed") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
   }
+  match proto_int(params, "thread") {
+    Some(th) => if closed { self.sync.focus_thread(self.focus_sync_thread()) } else { self.focus_chat(th) }
+    None => self.sync.focus_thread(self.focus_sync_thread())
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
 }
 
 /// `chat.send`.

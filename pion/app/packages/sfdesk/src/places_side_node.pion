@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 1cf0bc81ff372ae0da229430e9f659e781520bb7b246074317ccaf7e371f24b4
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -181,7 +182,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     let topic_state = fn() { src.topic("profiles", ({ let __mbt_pairs_220_52 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(w.id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_220_52) })).get() }
     let topic = fn() { topic_state().value }
     let stations_map = signals::computed(fn(_) {
-      let out : mbt_compat::OrderedMap[String, ProfileStationInfo] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[String, ProfileStationInfo] = mbt_compat::ordered_map_new()
       for st in stations_listed(src, w) {
         let addr = settings::text(Some(st), "station")
         let name = settings::text(Some(st), "name")
@@ -255,7 +256,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // computed once at sidebar level with digits normalized to `'8'` and shared text-measurement caching so
     // same-digit-width refreshes (e.g. `48% -> 47%`) produce an equal map and trigger zero row fanout or reflow.
     let quota_groups = signals::computed(fn(_) {
-      let by_quotas : mbt_compat::OrderedMap[String, Array[Option[mbt_compat::MbtJson]]] = mbt_compat::ordered_map_new()
+      let by_quotas : collections::OrderedMap[String, Array[Option[mbt_compat::MbtJson]]] = mbt_compat::ordered_map_new()
       let put = fn(k : String, quota : Option[mbt_compat::MbtJson]) {
         if !sfbase::has_quota(quota) {
           return
@@ -273,7 +274,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           put(offer_kind(Some(l)), settings::field(Some(l), "quota"))
         }
       }
-      let out : mbt_compat::OrderedMap[String, sfbase::QuotaCompactGroup] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[String, sfbase::QuotaCompactGroup] = mbt_compat::ordered_map_new()
       { let __mbt_mit_263 = mbt_compat::ordered_map_iter_lazy(by_quotas); while true { match (__mbt_mit_263.next)() { Some((k, qs)) => {
         out.set(k, sfbase::quota_compact_group(q, qs, tight=true))
       }, None => break } } }
@@ -469,7 +470,7 @@ fn apply_key_order(rows : Array[mbt_compat::MbtJson], key_of : (mbt_compat::MbtJ
   match order {
     Option::None => rows
     Some(wanted) => {
-      let by : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let by : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       for r in rows {
         if settings::text(Some(r), "group") == "key" {
           by.set(key_of(r), r)
@@ -479,7 +480,7 @@ fn apply_key_order(rows : Array[mbt_compat::MbtJson], key_of : (mbt_compat::MbtJ
         return rows
       }
       let ordered_keys : Array[mbt_compat::MbtJson] = []
-      let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let seen : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
       for k in wanted {
         match mbt_compat::ordered_map_get_mapkey(by, k) {
           Some(r) => {

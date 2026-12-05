@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -28,9 +29,9 @@ import "signals"
 /// Build `(first_index, dup_last_index)` maps for `ks`.
 /// `first_index` keeps the first occurrence (matching `Array::search`); `dup_last_index` is only populated when a key
 /// appears more than once (matching reverse-scan last-occurrence lookup with zero extra entries for unique keys).
-fn chat_keys_index_of(ks : Array[String]) -> (mbt_compat::OrderedMap[String, Int], mbt_compat::OrderedMap[String, Int]) {
-  let first : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new_cap(ks.length())
-  let dup_last : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+fn chat_keys_index_of(ks : Array[String]) -> (collections::OrderedMap[String, Int], collections::OrderedMap[String, Int]) {
+  let first : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new_cap(ks.length())
+  let dup_last : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   for i, k in ks {
     if mbt_compat::ordered_map_contains_mapkey(first, k) {
       dup_last.set(k, i)
@@ -44,10 +45,10 @@ fn chat_keys_index_of(ks : Array[String]) -> (mbt_compat::OrderedMap[String, Int
 ///|
 /// Single-slot cache returning `(first_index, dup_last_index)` for `ks`, rebuilt only when `ks` changes identity,
 /// paired with a `clear` closure called when the page parks so parked views release the cached array and maps.
-fn chat_keys_index_cache() -> ((Array[String]) -> (mbt_compat::OrderedMap[String, Int], mbt_compat::OrderedMap[String, Int]), () -> Unit) {
-  let cached_ks : mbt_compat::Ref[Option[Array[String]]] = mbt_compat::ref_new(Option::None)
-  let cached_idx : mbt_compat::Ref[(mbt_compat::OrderedMap[String, Int], mbt_compat::OrderedMap[String, Int])] = mbt_compat::ref_new((mbt_compat::ordered_map_new(), mbt_compat::ordered_map_new()))
-  let lookup = fn(ks : Array[String]) -> (mbt_compat::OrderedMap[String, Int], mbt_compat::OrderedMap[String, Int]) {
+fn chat_keys_index_cache() -> ((Array[String]) -> (collections::OrderedMap[String, Int], collections::OrderedMap[String, Int]), () -> Unit) {
+  let cached_ks : signals::Ref[Option[Array[String]]] = mbt_compat::ref_new(Option::None)
+  let cached_idx : signals::Ref[(collections::OrderedMap[String, Int], collections::OrderedMap[String, Int])] = mbt_compat::ref_new((mbt_compat::ordered_map_new(), mbt_compat::ordered_map_new()))
+  let lookup = fn(ks : Array[String]) -> (collections::OrderedMap[String, Int], collections::OrderedMap[String, Int]) {
     match cached_ks.v {
       Some(prev) if physical_equal(prev, ks) => cached_idx.v
       _ => {
@@ -70,7 +71,7 @@ fn chat_keys_index_cache() -> ((Array[String]) -> (mbt_compat::OrderedMap[String
 /// row is another).
 struct ChatBodyList {
   keys : () -> Array[String]
-  keys_index : (Array[String]) -> (mbt_compat::OrderedMap[String, Int], mbt_compat::OrderedMap[String, Int])
+  keys_index : (Array[String]) -> (collections::OrderedMap[String, Int], collections::OrderedMap[String, Int])
   row : (String) -> Option[ChatBodyRow]
   slices : (String) -> Int
   taken : () -> Int
@@ -109,7 +110,7 @@ fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatB
 /// The rows of one message (chat_body_parts_by's): their keys in order, each row by its key.
 struct ChatBodyParts {
   keys : Array[String]
-  rows : mbt_compat::OrderedMap[String, ChatBodyRow]
+  rows : collections::OrderedMap[String, ChatBodyRow]
 }
 
 ///|
@@ -121,7 +122,7 @@ struct ChatBodyParts {
 fn chat_body_parts_by(kept : ChatBodyKept, m : sfbase::Message, unread : Option[Double], first : Bool, followed : Bool) -> ChatBodyParts {
   let m = if followed && !m.followed { sfbase::Message::{ ..m, followed: true } } else { m }
   let keys : Array[String] = []
-  let rows : mbt_compat::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
+  let rows : collections::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
   let mut lead = first
   let gap_of = fn(joined : Bool) {
     if lead {
@@ -326,7 +327,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       }
     }
     let on_way = sending()
-    let taken_by : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+    let taken_by : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
     for k in kept.sent_as.values() {
       taken_by.set(k, true)
     }
@@ -435,8 +436,8 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     let (_, n) = taken.get()
     (unread.get(), first.get(), followed_at.get(), card_at.get(), n, kept_told.get())
   }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_keyed.mbt:457:15-463:4@stillfail")
-  let parts : mbt_compat::OrderedMap[String, signals::Computed[ChatBodyParts]] = mbt_compat::ordered_map_new()
-  let part_keys : mbt_compat::OrderedMap[String, signals::Computed[Array[String]]] = mbt_compat::ordered_map_new()
+  let parts : collections::OrderedMap[String, signals::Computed[ChatBodyParts]] = mbt_compat::ordered_map_new()
+  let part_keys : collections::OrderedMap[String, signals::Computed[Array[String]]] = mbt_compat::ordered_map_new()
   let parts_of = fn(mk : String) -> signals::Computed[ChatBodyParts] {
     match mbt_compat::ordered_map_get_mapkey(parts, mk) {
       Some(p) => p
@@ -445,7 +446,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         // (what its rows were last made of: the message, where it stands as the marks say (the unread line over it,
         // the list's first, followed close under), the key it goes by; its rows made again only as one of these is
         // another, else the same rows given again, so the marks moving for another message wake nothing of it)
-        let made_of : mbt_compat::Ref[Option[(sfbase::Message, Bool, Bool, Bool, String)]] = mbt_compat::ref_new(Option::None)
+        let made_of : signals::Ref[Option[(sfbase::Message, Bool, Bool, Bool, String)]] = mbt_compat::ref_new(Option::None)
         let p = signals::computed_by(fn(was) {
           let (unread_at, lead_mk, followed_mk, card_mk, _, _) = marks.get()
           let own = msgs.get(mk)
@@ -482,7 +483,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     }
   }
   // (whose each message-owned row is: a message's key, maintained solely by keys_of; head rows over/under never write here)
-  let msg_owner : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let msg_owner : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
   // (each message's rows' keys, worked out of its JSON's few fields that say them (chat_said_keys_raw), never of its
   // rows: so the list's keys read no message whole, and a message is read as a Message (parts_of, ChatMessages::get)
   // only as a row of it is asked, as it comes to show; told only as its keys change, not as a word comes into it)
@@ -521,7 +522,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   }
   // (how many slices each message's own row is drawn in, worked out of its JSON's few fields (chat_said_slices_raw), as
   // its keys are: told only as that count changes, an in-place update to it waking nothing else)
-  let slice_counts : mbt_compat::OrderedMap[String, signals::Computed[Int]] = mbt_compat::ordered_map_new()
+  let slice_counts : collections::OrderedMap[String, signals::Computed[Int]] = mbt_compat::ordered_map_new()
   let slices_of = fn(mk : String) -> signals::Computed[Int] {
     match mbt_compat::ordered_map_get_mapkey(slice_counts, mk) {
       Some(p) => p
@@ -573,7 +574,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     }
     // (a message gone: its rows' computeds let go before assembling out, so msg_owner reflects order alone)
     if part_keys.length() > order.length() || parts.length() > order.length() {
-      let here : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let here : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
       for mk in order {
         here.set(mk, true)
       }
@@ -595,7 +596,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       }
     }
     let out : Array[String] = []
-    let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+    let seen : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
     for k in over.keys {
       if !mbt_compat::ordered_map_contains_mapkey(msg_owner, k) && !mbt_compat::ordered_map_contains_mapkey(seen, k) {
         seen.set(k, true)
@@ -690,8 +691,8 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
 /// its key as it is asked.
 struct ChatBodyNow {
   keys : Array[String]
-  key_index : mbt_compat::OrderedMap[String, Int]
-  key_dup_last : mbt_compat::OrderedMap[String, Int]
+  key_index : collections::OrderedMap[String, Int]
+  key_dup_last : collections::OrderedMap[String, Int]
   row_of : (String) -> Option[ChatBodyRow]
   slices_of : (String) -> Int
 }

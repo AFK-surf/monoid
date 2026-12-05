@@ -115,12 +115,12 @@ test "pick_bar_node and float_button_node use single-layer liquid glass with sha
 ///|
 /// A float_pill_group_node of three float_pill_item_node buttons (bell, list, arrow-down) on a page `w` by 400,
 /// `platform`'s, dark or not, its glass solid or not, at rest; the capsule and the buttons.
-fn float_pill_tester(dark : Bool, solid : Bool, platform : Int, pressed : mbt_compat::Ref[Array[String]]) -> (ui::Tester, mbt_compat::Ref[Option[view::View]], Array[view::View]) {
+fn float_pill_tester(dark : Bool, solid : Bool, platform : Int, pressed : signals::Ref[Array[String]]) -> (ui::Tester, signals::Ref[Option[view::View]], Array[view::View]) {
   presenters_reset()
   let t = ui::Tester::new(fn(_c) { }, w=300.0, h=400.0, dark=dark, platform=platform, loc="src/controls/glass_float_controls_wbtest.mbt:135:11-135:75@ui")
   set_dark(Some(dark))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
-  let pill : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let pill : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let items : Array[view::View] = []
   ui::set_view_app(fn(root) {
     root.box(fn(page) {
@@ -145,7 +145,7 @@ test "float_pill_group_node: one capsule of glass_floating() liquid glass round 
   for dark in [false, true] {
     for platform in [0, 2] {
       let at = "dark=\{dark} platform=\{platform}"
-      let pressed : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
+      let pressed : signals::Ref[Array[String]] = mbt_compat::ref_new([])
       let (t, pill, items) = float_pill_tester(dark, false, platform, pressed)
       // one liquid glass: 36 across, 3 × 32 + 2 × 2 gap + 2 × 2 pad high, glass_floating()'s make, its shadow outside
       let glass = t.drawn_glass()
@@ -230,7 +230,7 @@ test "page_card_node glass=true decorates both layered=true and layered=false wi
     for dark in [false, true] {
       let at = "layered=\{layered} dark=\{dark}"
       presenters_reset()
-      let host_seen : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+      let host_seen : signals::Ref[Bool] = mbt_compat::ref_new(false)
       let t = ui::Tester::new(fn(_c) { }, w=500.0, h=400.0, dark=dark, platform=0, loc="src/controls/glass_float_controls_wbtest.mbt:260:15-260:80@ui")
       set_dark(Some(dark))
       ui::set_glass_solid(Option::None)
@@ -293,7 +293,7 @@ test "pick_bar_desk_node: 30pt liquid_bar_pill_glass capsule matching composer-t
       let at = "count=\{count} dark=\{dark}"
       presenters_reset()
       let got_rects : Array[(String, (Double, Double, Double, Double))] = []
-      let bar_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let bar_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       let english : signals::Signal[Bool] = signals::signal(false)
       let t = ui::Tester::new(fn(_c) { }, w=500.0, h=300.0, dark=dark, platform=0, loc="src/controls/glass_float_controls_wbtest.mbt:336:15-336:80@ui")
       set_dark(Some(dark))
@@ -405,7 +405,7 @@ test "pick_bar_node measured-width degradation keeps icons when fitting and drop
     let max_w = vp_w - 16.0
     let ts = ui::Tester::new(fn(_c) { }, w=vp_w, h=300.0, dark=false, platform=1, loc="src/controls/glass_float_controls_wbtest.mbt:530:14-530:83@ui")
     ts.set_font_scale(fscale)
-    let bar_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let bar_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     ui::set_view_app(fn(root) {
       root.box(fn(page) {
         let mid : view::Along = .Middle

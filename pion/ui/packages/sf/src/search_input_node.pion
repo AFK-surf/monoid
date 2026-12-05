@@ -30,7 +30,7 @@ enum SearchInputKind {
 
 fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : () -> String, kind : SearchInputKind, shorter : Array[String], edited : Option[(String) -> Unit], submitted : Option[(String) -> Unit], escape : Option[() -> Bool], step : Option[(Int) -> Bool], step_can : () -> Bool, cleared : () -> Unit, end : Option[(view::View) -> Unit], loc~ : String = "") -> view::View {
   let held = fn() { field.text() != "" }
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(g) {
     match escape {
       Some(f) =>

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -49,7 +50,7 @@ pub fn menu_bar_json(prefs : Option[mbt_compat::MbtJson], in_chat : Bool) -> Str
       "zoom.reset" => "desktop.menu.resetZoom"
       _ => "desktop.menu." + action
     }
-    let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String(menu_tr(title))), ("action", mbt_compat::MbtJson::String(action)), ("enabled", (if enabled { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+    let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String(menu_tr(title))), ("action", mbt_compat::MbtJson::String(action)), ("enabled", (if enabled { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
     match settings::keys_of(prefs, action) {
       __mbt_ap_1 if __mbt_ap_1.length() >= 1 && (match __mbt_ap_1[0] { first => true, _ => false }) => match __mbt_ap_1[0] { first => o.set("keys", mbt_compat::MbtJson::String(first)), _ => panic("unreachable") }
       __mbt_ap_2 if __mbt_ap_2.length() == 0 => ()
@@ -59,7 +60,7 @@ pub fn menu_bar_json(prefs : Option[mbt_compat::MbtJson], in_chat : Bool) -> Str
   }
   let sep : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("separator", mbt_compat::MbtJson::True)]))
   let menu = fn(key : String, role : String, items : Array[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String(menu_tr(key))), ("items", mbt_compat::MbtJson::Array(items))])
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String(menu_tr(key))), ("items", mbt_compat::MbtJson::Array(items))])
     if role != "" {
       m.set("role", mbt_compat::MbtJson::String(role))
     }

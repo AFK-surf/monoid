@@ -652,8 +652,8 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
     let badge = badge_of(0, a.key)
     let badge_said = fn() { settings::text(settings::field(sfbase::agent_json(sfbase::chat_head_json(src, r), a.key), "session"), "badgeText") }
     let toggle = fn() { side_toggle(src, r, a.key) }
-    let hand : mbt_compat::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
-    let held : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+    let hand : signals::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
+    let held : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
     let card = fn() {
       match hand.v {
         Some(h) => (h.card)()
@@ -742,7 +742,7 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
           sf::hover_ground_node(sp, lit=Some(hot))
           // (a click or Enter holds the card the pointer brought, never a second panel over it: one card, held till a
           // press outside or Escape; a finger's tap, which brings no card, opens the station's own)
-          let station_hand : mbt_compat::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
+          let station_hand : signals::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
           station_hand.v = Some(sf::hover_card_node(tips, sp, fn(c) { settings::station_peek_card_node(c, r.station, stint, offline_note=offline_note) }, tile=true, padded=false, side=view::Side::Top, press=fn() { if station_hand.v is Some(h) { (h.hold)() } }, tapped=fn() { settings::open_station_peek(r.station, from=.Node(sp), offline_note=offline_note) }, loc="src/sfdesk/chat_bar_wide_node.mbt:850:13-859:14@stillfail"),)
           wide_station_inline(sp, station_now, via, is_offline, is_updating, stint, moving=moving)
         }
@@ -761,8 +761,8 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
       let badge = badge_of(i, a.key)
       let badge_said = fn() { settings::text(settings::field(sfbase::agent_json(sfbase::chat_head_json(src, r), a.key), "session"), "badgeText") }
       let toggle = fn() { side_toggle(src, r, a.key) }
-      let hand : mbt_compat::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
-      let held : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+      let hand : signals::Ref[Option[sf::HoverHand]] = mbt_compat::ref_new(Option::None)
+      let held : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
       let card = fn() {
         match hand.v {
           Some(h) => (h.card)()
@@ -904,7 +904,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
           Option::None => false
         }
       }, along_row=true, fn(b) {
-        let me : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let me : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let button = sf::icon_button_node(b, "monitor", fn() { sf::t("web-pages.chat.screen") }, fn() {
           match (signals::untracked(view), me.v) {
             (Some(v), Some(at)) => sfbase::chat_remote_open(src, r, v, from=.Node(at))
@@ -922,7 +922,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       }, loc="src/sfdesk/chat_bar_wide_node.mbt:1102:7-1107:9@stillfail")
       |> ignore
       k.box(fn(b) {
-        let me : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let me : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         me.v = Some(sf::icon_button_node(b, "more", fn() { sf::t("common.more") }, fn() {
           let extra = sfpages::chat_extra_items(src, r, signals::untracked(chat))
           match me.v {
@@ -943,7 +943,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     }
     slot.show(panel_closed_with_switch, along_row=true, fn(b) {
       sf::bar_pill_group_node(b, height=36.0, pad=2.0, gap=0.0, adaptive=true, fn(p) {
-        let me : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let me : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let btn = sf::icon_button_node(p, "panel-open", fn() { sf::t("web-pages.chat.openPanel") }, fn() {
           match signals::untracked(view) {
             Some(v) if v.agents.length() > 0 => side_change(src, r, "open", Some(v.agents[0].key))

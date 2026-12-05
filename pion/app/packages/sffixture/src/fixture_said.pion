@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "sfbase"
 
@@ -62,7 +63,7 @@ fn said_stretch_from(value : mbt_compat::MbtJson, path : Array[String], at : Int
     return match value {
       mbt_compat::MbtJson::Array(a) => mbt_compat::MbtJson::Array(mbt_compat::arr_map(a, fn(x) { said_stretch_from(x, path, at + 1, leaf) }))
       mbt_compat::MbtJson::Object(m) => {
-        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         { let __mbt_mit_53 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_53.next)() { Some((k, v)) => {
           o.set(k, said_stretch_from(v, path, at + 1, leaf))
         }, None => break } } }
@@ -95,7 +96,7 @@ pub fn said_steps_of(topic : String) -> Array[Array[String]] {
   let all = match said_steps.v {
     Some(m) => m
     Option::None => {
-      let m : mbt_compat::OrderedMap[String, Array[Array[String]]] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, Array[Array[String]]] = mbt_compat::ordered_map_new()
       { let __mbt_mit_87 = mbt_compat::ordered_map_iter_lazy(said_paths); while true { match (__mbt_mit_87.next)() { Some((name, paths)) => {
         m.set(name, mbt_compat::arr_map(paths, fn(p) { mbt_compat::arr_to_array(mbt_compat::arr_map(p.split("."), fn(v) { v })) }))
       }, None => break } } }
@@ -116,7 +117,7 @@ fn widest_steps_of(topic : String) -> Array[(Array[String], String)] {
   let all = match widest_steps.v {
     Some(m) => m
     Option::None => {
-      let m : mbt_compat::OrderedMap[String, Array[(Array[String], String)]] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, Array[(Array[String], String)]] = mbt_compat::ordered_map_new()
       { let __mbt_mit_109 = mbt_compat::ordered_map_iter_lazy(widest_paths); while true { match (__mbt_mit_109.next)() { Some((name, paths)) => {
         m.set(name, mbt_compat::arr_map(paths, fn(p) { (mbt_compat::arr_to_array(mbt_compat::arr_map(p.0.split("."), fn(v) { v })), p.1) }))
       }, None => break } } }

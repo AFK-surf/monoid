@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: f18cdfbd9fa77083b6b53e7e869366994821d0a5d37d6583da31754174eeea32
 
+import "collections"
 import "mbt_compat"
 
 // A step of a device's browsing (the core's drive-browse.ts `Browsing`: the `driveBrowse` and `filesTabs` topics, the
@@ -41,7 +42,7 @@ fn browse_answer(ask : mbt_compat::MbtJson) -> Option[Result[(mbt_compat::MbtJso
   match mbt_compat::ordered_map_get_mapkey(kept("browse"), key) {
     Some(a) => Some(Ok((a, Option::None)))
     Option::None => {
-      let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String("browse")), ("key", mbt_compat::MbtJson::String(key))])
+      let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String("browse")), ("key", mbt_compat::MbtJson::String(key))])
       match ask {
         mbt_compat::MbtJson::Object(m) =>
         { { let __mbt_mit_34 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_34.next)() { Some((k, v)) => {

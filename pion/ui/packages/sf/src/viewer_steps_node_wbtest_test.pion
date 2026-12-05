@@ -24,7 +24,7 @@ test "viewer_steps_node: awake_for controls left and right arrows independently 
   let prev_label = t("web-main.preview.prevKey")
   let next_label = t("web-main.preview.nextKey")
   let tr = ui::Tester::tree(fn(root) {
-    let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { tips_at.v })
     root.box(fn(stage) {
       stage.grow(.Is(1.0), loc="src/controls/viewer_steps_node_wbtest.mbt:16:9-16:28@ui").ground(.By(fn() { theme().p.canvas }), loc="src/controls/viewer_steps_node_wbtest.mbt:16:9-16:66@ui") |> ignore
@@ -73,7 +73,7 @@ test "viewer_steps_node: its viewer saying so, a side goes and comes at once, un
   let prev_label = t("web-main.preview.prevKey")
   let tr = ui::Tester::tree(fn(root) {
     viewer_bars_at_once_lend(root, fn(_) { true })
-    let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { tips_at.v })
     root.box(fn(stage) {
       stage.grow(.Is(1.0), loc="src/controls/viewer_steps_node_wbtest.mbt:80:9-80:28@ui").ground(.By(fn() { theme().p.canvas }), loc="src/controls/viewer_steps_node_wbtest.mbt:80:9-80:66@ui") |> ignore

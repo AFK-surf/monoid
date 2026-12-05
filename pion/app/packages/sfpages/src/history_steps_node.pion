@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "paint"
@@ -67,7 +68,7 @@ fn steps_state(h : StepsHead) -> Int {
 ///|
 /// Agent `key`'s history on `station`, its steps made once in node `v`, which they fill; tips in `tips`.
 pub fn history_steps_node(v : view::View, src : sfbase::Source, station : String, key : String, tips : sf::TipLayer) -> Unit {
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))])
   let lkey = "history-steps/" + station + "/" + key
   let head = fn() { steps_head_of(src, params, lkey) }
   let on_link = fn(href : String) { open_agent_link(src, station, key, href) }
@@ -104,7 +105,7 @@ pub fn history_steps_node(v : view::View, src : sfbase::Source, station : String
 
 ///|
 /// The list of agent `key`'s history (its `params`, its list's key `lkey`) in `v`: see the file's head.
-fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], lkey : String, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
+fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], lkey : String, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   let fk = station + "\u{1}" + key
@@ -112,11 +113,11 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   let rows_epoch = mbt_compat::ref_new(0)
   let only_io_was = mbt_compat::ref_new(steps_own.only_io.untracked())
   let io_toggled = mbt_compat::ref_new(false)
-  let rows : signals::Computed[(Array[String], mbt_compat::OrderedMap[String, StepsRow], Int)] = signals::computed(fn(was) {
+  let rows : signals::Computed[(Array[String], collections::OrderedMap[String, StepsRow], Int)] = signals::computed(fn(was) {
     let io_now = steps_own.only_io.get()
     let (_, all) = steps_rows_of_topic(src, params, lkey)
     let keys : Array[String] = []
-    let by : mbt_compat::OrderedMap[String, StepsRow] = mbt_compat::ordered_map_new()
+    let by : collections::OrderedMap[String, StepsRow] = mbt_compat::ordered_map_new()
     let mut live = 0
     for r in all {
       let k = match r {
@@ -158,7 +159,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   let gliding : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   // (the floating jump-to-bottom button fades in/out on its own leave=float_ms way when the reader scrolls away from
   // or back to the foot, scoped strictly within its overlay container)
-  let float_box : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let float_box : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let set_float = fn(f : () -> Unit) {
     match float_box.v {
       Some(fl) => view::transition(within=fl, f)
@@ -257,7 +258,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   }
   // (asked once for each first item, whichever asks: near its top and an entry before what is loaded both ask as a
   // page comes, before the core says it reads; again once the core has said it reads or that a read failed)
-  let asked_over : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let asked_over : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   v.reacts(fn() { steps_head_of(src, params, lkey).older }, fn(older) {
     if older != "" {
       asked_over.v = Option::None
@@ -461,9 +462,9 @@ fn steps_flip(key : String) -> Unit {
 /// anchoring `(v.logic_at(), src.now())` so vsync latency and host frame-target lead (e.g. iOS CADisplayLink
 /// targetTimestamp) do not subtract latency twice or drift early into repeated empty `looks` frames.
 fn steps_clock_start(v : view::View, src : sfbase::Source, since : Double, till : Option[Double], minute_past_hour : Bool, tick : signals::Signal[Int]) -> () -> Unit {
-  let stop : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
-  let anchor_logic : mbt_compat::Ref[Double] = mbt_compat::ref_new(v.logic_at())
-  let anchor_wall : mbt_compat::Ref[Double] = mbt_compat::ref_new((src.now)())
+  let stop : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let anchor_logic : signals::Ref[Double] = mbt_compat::ref_new(v.logic_at())
+  let anchor_wall : signals::Ref[Double] = mbt_compat::ref_new((src.now)())
   let next_target = fn(v_at : Double, now_wall : Double) -> Option[(Double, Double)] {
     let gone = now_wall - since
     if till is Some(t) && gone >= t {
@@ -530,7 +531,7 @@ pub fn steps_sample_node(v : view::View, station : String, key : String, tips : 
     let (kind, n) = line
     let words = mbt_compat::MbtJson::String(sf::sample_words(n))
     let content : mbt_compat::MbtJson = if kind == "group" { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("summary", words)])) } else { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", words), ("line", words)])) }
-    let item : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("sample" + i.to_string())), ("body", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String(kind)), ("content", content)])))])
+    let item : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("sample" + i.to_string())), ("body", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String(kind)), ("content", content)])))])
     if i == 0 {
       item.set("turn", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("time", mbt_compat::MbtJson::String(sf::sample_words(4)))])))
     }
@@ -649,8 +650,8 @@ fn event_stack_node(parent : view::View, failed? : () -> Bool, rail_next? : () -
 
   parent.by_room(fn(v, room) {
     sf::style_node(v, fn() { h_group }, loc="src/sfpages/history_steps_node.mbt:721:5-721:40@stillfail")
-    let head_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let body_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let head_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let body_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let head_h = fn() {
       match head_ref.v {
         Some(h) => sf::dmax(20.0, room.tall(h))
@@ -694,7 +695,7 @@ fn event_reveal_stack_node(parent : view::View, open : () -> Bool, failed? : () 
 
   parent.by_room(fn(v, room) {
     sf::style_node(v, fn() { h_group }, loc="src/sfpages/history_steps_node.mbt:770:5-770:40@stillfail")
-    let head_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let head_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let head_h = fn() {
       match head_ref.v {
         Some(h) => sf::dmax(20.0, room.tall(h))
@@ -754,7 +755,7 @@ fn ev_node(v : view::View, icon : String, state : String, tone : String, rail? :
   if rail || rail_last {
     v.by_room(fn(p, room) {
       p.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:840:7-840:31@stillfail") |> ignore
-      let row_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let row_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       let tall = fn() {
         match row_ref.v {
           Some(r) => sf::dmax(20.0, room.tall(r))
@@ -1064,7 +1065,7 @@ fn clip_lines_node(v : view::View, lines : Int, line : Double, body : (view::Vie
     v.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:1252:5-1252:29@stillfail") |> ignore
     let line_h = fn() { sf::node_sp(v, line) }
     let most = fn() { lines.to_double() * line_h() + 2.0 }
-    let inner : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let inner : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tall = fn() {
       match inner.v {
         Some(i) => given.tall(i)
@@ -1228,7 +1229,7 @@ fn short_plain_words(words : String) -> Bool {
 /// A received or sent message event in `v` whose body folds to `lines` lines when taller than `lines` lines, with its
 /// expand/collapse button (`展开 · 还有 N 行 ⌄` / `收起 ⌃`) anchored at the right end of the first header line so opening
 /// or shutting never moves the pressed control.
-fn message_fold_stack_node(v : view::View, key_fn : () -> String, icon : String, tone : () -> String, failed? : () -> Bool, rail_next? : () -> Bool, extra_gap? : () -> Double, body_pad? : Double, wrap_label? : Bool, lines : Int, line : Double, label : (view::View) -> Unit, wrap_body : (view::View, mbt_compat::Ref[Option[view::View]], (view::View) -> Unit) -> Unit, body : (view::View) -> Unit) -> Unit {
+fn message_fold_stack_node(v : view::View, key_fn : () -> String, icon : String, tone : () -> String, failed? : () -> Bool, rail_next? : () -> Bool, extra_gap? : () -> Double, body_pad? : Double, wrap_label? : Bool, lines : Int, line : Double, label : (view::View) -> Unit, wrap_body : (view::View, signals::Ref[Option[view::View]], (view::View) -> Unit) -> Unit, body : (view::View) -> Unit) -> Unit {
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let rail_next = match rail_next { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let extra_gap = match extra_gap { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
@@ -1243,10 +1244,10 @@ fn message_fold_stack_node(v : view::View, key_fn : () -> String, icon : String,
     let line_h = fn() { sf::node_sp(vp, line) }
     let most = fn() { lines.to_double() * line_h() + extra_gap() + 2.0 }
     let stride = fn() { if extra_gap() > 0.0 { line_h() + 8.0 } else { line_h() } }
-    let head_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let body_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let room_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let inner : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let head_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let body_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let room_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let inner : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let head_h = fn() {
       match head_ref.v {
         Some(h) => sf::dmax(20.0, given.tall(h))
@@ -1261,7 +1262,7 @@ fn message_fold_stack_node(v : view::View, key_fn : () -> String, icon : String,
     }
     let long_sig = signals::computed(fn(_) { tall() > most() + 0.65 * line_h() }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:1460:20-1460:108@stillfail")
     let long = fn() { long_sig.get() }
-    let head_slot : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let head_slot : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     vp.box(fn(hw) {
       hw.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:1464:7-1464:32@stillfail") |> ignore
       head_ref.v = Some(hw)
@@ -1400,8 +1401,8 @@ fn char_width_factors(words : String) -> (Double, Double) {
 fn room_fits_one_line(vp : view::View, room : view::Room, lead_text : String, lead_pt : Double, lead_pad : Double, text : String, text_pt : Double, margin : Double) -> () -> Bool {
   let (lead_min, lead_max) = char_width_factors(lead_text)
   let (text_min, text_max) = char_width_factors(text)
-  let cached_sp : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
-  let cached_px : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let cached_sp : signals::Ref[Double] = mbt_compat::ref_new(-1.0)
+  let cached_px : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   fn() {
     let sp_text = sf::node_sp(vp, text_pt)
     let sp_lead = if lead_pt > 0.0 { sf::node_sp(vp, lead_pt) } else { 0.0 }
@@ -2251,7 +2252,7 @@ fn ev_live_node(v : view::View, icon : String, tone : () -> String, rail_last? :
     (Some(has_rail), None) =>
     v.by_room(fn(p, room) {
       p.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2621:9-2621:33@stillfail") |> ignore
-      let row_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let row_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       let tall = fn() {
         match row_ref.v {
           Some(r) => sf::dmax(20.0, room.tall(r))
@@ -2371,7 +2372,7 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
               b.box(fn(gv) {
                 sf::style_node(gv, fn() { h_group }, loc="src/sfpages/history_steps_node.mbt:2767:21-2767:57@stillfail")
                 let rail_used = signals::signal(signals::untracked(open), same=fn(a, b) { a == b })
-                let rail_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+                let rail_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
                 steps_press_box(gv, fn() {
                   rail_used.set(true, loc="src/sfpages/history_steps_node.mbt:2771:23-2771:42@stillfail")
                   steps_flip(signals::untracked(gk))
@@ -2901,8 +2902,8 @@ fn steps_retry_btn_node(parent : view::View, on_retry : () -> Unit) -> Unit {
 
 ///|
 /// Builds the `history.tool` request object and cache key for `step`.
-fn tool_ask_of(rk : String, step : Option[mbt_compat::MbtJson]) -> (mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String) {
-  let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(settings::text(step, "name"))), ("call", mbt_compat::MbtJson::String(settings::text(step, "call"))), ("failed", (if settings::flag(step, "failed") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("said", (if (settings::text(step, "said") != "") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+fn tool_ask_of(rk : String, step : Option[mbt_compat::MbtJson]) -> (collections::OrderedMap[String, mbt_compat::MbtJson], String) {
+  let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(settings::text(step, "name"))), ("call", mbt_compat::MbtJson::String(settings::text(step, "call"))), ("failed", (if settings::flag(step, "failed") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("said", (if (settings::text(step, "said") != "") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
   match settings::field(step, "result") {
     Some(mbt_compat::MbtJson::String(r)) => ask.set("result", mbt_compat::MbtJson::String(r))
     _ => ()
@@ -2914,7 +2915,7 @@ fn tool_ask_of(rk : String, step : Option[mbt_compat::MbtJson]) -> (mbt_compat::
 ///|
 /// Requests `history.tool` once for `tk`, recording either the parsed parts or the error message so callers never spin
 /// forever on failure.
-fn tool_fetch(src : sfbase::Source, ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], tk : String) -> Unit {
+fn tool_fetch(src : sfbase::Source, ask : collections::OrderedMap[String, mbt_compat::MbtJson], tk : String) -> Unit {
   if signals::untracked(fn() { steps_own.tools.contains(tk) }) || mbt_compat::ordered_map_contains_mapkey(steps_own.tool_asking, tk) {
     return
   }
@@ -4037,12 +4038,12 @@ struct StepsOwn {
   detail : sf::LiveMap[String, (Double, String)]
   tools : sf::LiveMap[String, mbt_compat::MbtJson]
   tool_err : sf::LiveMap[String, String]
-  tool_asking : mbt_compat::OrderedMap[String, Bool]
+  tool_asking : collections::OrderedMap[String, Bool]
   focus : sf::LiveMap[String, Int]
   marked : signals::Signal[(String, String)]
   went : sf::LiveMap[String, Bool]
-  kept_place : mbt_compat::OrderedMap[String, (String, Double)]
-  tops : mbt_compat::OrderedMap[String, String]
+  kept_place : collections::OrderedMap[String, (String, Double)]
+  tops : collections::OrderedMap[String, String]
   only_io : signals::Signal[Bool]
   copied_id : signals::Signal[Int]
   mut copied_seq : Int
@@ -4141,7 +4142,7 @@ struct StepsHead {
 // moved to 00_init_order.pion: steps_head
 
 ///|
-fn steps_head_of(src : sfbase::Source, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], lkey : String) -> StepsHead {
+fn steps_head_of(src : sfbase::Source, params : collections::OrderedMap[String, mbt_compat::MbtJson], lkey : String) -> StepsHead {
   steps_head.read(src, lkey, fn(was) {
     let st = src.topic("history", params).get()
     // (none read yet, no error: asked again as a page taken back from the stack's kept left reads it, what it read
@@ -4172,7 +4173,7 @@ fn steps_head_of(src : sfbase::Source, params : mbt_compat::OrderedMap[String, m
 
 ///|
 /// Agent `key`'s history's rows (steps_rows).
-fn steps_rows_of_topic(src : sfbase::Source, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], lkey : String) -> (Array[mbt_compat::MbtJson], Array[StepsRow]) {
+fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[String, mbt_compat::MbtJson], lkey : String) -> (Array[mbt_compat::MbtJson], Array[StepsRow]) {
   steps_rows.read(src, lkey, fn(was) {
     let st = src.topic("history", params).get()
     // (as steps_head_of's: what it read last till the core's first answer to it asked again)
@@ -4894,13 +4895,13 @@ fn label_place_node(l : view::View, body : (view::View) -> Unit) -> Unit {
 ///|
 /// What agent `key`'s history on `station` is asked of the core by (a topic and its params): what its figures are read
 /// by (history_usage, history_usage_line).
-pub fn history_ask(station : String, key : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+pub fn history_ask(station : String, key : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("history", ({ let __mbt_pairs_5456_15 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key))]; mbt_compat::ordered_map_from_array(__mbt_pairs_5456_15) }))
 }
 
 ///|
 /// What an agent's history's details hold of the machine its station is (`host`), asked of the core by.
-pub fn history_host_ask(station : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+pub fn history_host_ask(station : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("host", ({ let __mbt_pairs_5462_12 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station))]; mbt_compat::ordered_map_from_array(__mbt_pairs_5462_12) }))
 }
 
@@ -4920,7 +4921,7 @@ pub fn history_details_at(station : String, key : String) -> String {
 /// by `at` (history_details_at; hand_over_shown), let go at the end of the frame they first read it in. Given up
 /// (press_wait: the page left, the workspace switched, something else put up; by its caller as the control is pressed
 /// again), what was asked is let go and `let_go` run (the control put back). Made in the press's handler.
-pub fn history_details_open(src : sfbase::Source, asks : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])], at : String, open : () -> Unit, let_go? : () -> Unit) -> sfbase::PressWait {
+pub fn history_details_open(src : sfbase::Source, asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])], at : String, open : () -> Unit, let_go? : () -> Unit) -> sfbase::PressWait {
   let let_go = match let_go { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
   // (asking nothing ahead where the source's run did not: a replay of a run from before, unfolded at the press)
@@ -5007,7 +5008,7 @@ pub fn history_attention_node(parent : view::View, a : () -> Option[mbt_compat::
     }, loc="src/sfpages/history_steps_node.mbt:5567:5-5596:7@stillfail")
   }, loc="src/sfpages/history_steps_node.mbt:5555:3-5597:5@stillfail")
 }
-fn __mbt_local_steps_clock_start_arm_1(__mbt_cap_1_anchor_logic : mbt_compat::Ref[Double], __mbt_cap_1_anchor_wall : mbt_compat::Ref[Double], __mbt_cap_1_next_target : (Double, Double) -> Option[(Double, Double)], __mbt_cap_1_src : sfbase::Source, __mbt_cap_1_stop : mbt_compat::Ref[() -> Unit], __mbt_cap_1_tick : signals::Signal[Int], __mbt_cap_1_v : view::View, due : Double, want_wall : Double) -> Unit {
+fn __mbt_local_steps_clock_start_arm_1(__mbt_cap_1_anchor_logic : signals::Ref[Double], __mbt_cap_1_anchor_wall : signals::Ref[Double], __mbt_cap_1_next_target : (Double, Double) -> Option[(Double, Double)], __mbt_cap_1_src : sfbase::Source, __mbt_cap_1_stop : signals::Ref[() -> Unit], __mbt_cap_1_tick : signals::Signal[Int], __mbt_cap_1_v : view::View, due : Double, want_wall : Double) -> Unit {
   __mbt_cap_1_stop.v = __mbt_cap_1_v.at_moment(due, later=true, fn() {
     let now_wall = (__mbt_cap_1_src.now)()
     let v_at = __mbt_cap_1_v.logic_at()

@@ -260,7 +260,7 @@ test "a ring filling as what it waits on comes: none known, the spinner's quarte
 
 ///|
 test "a row's room: its body in from the pane's sides, the room over it as said, its node and key given back" {
-  let made : mbt_compat::Ref[Option[MessageRowNode]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[MessageRowNode]] = mbt_compat::ref_new(Option::None)
   let top = signals::signal(list_gap)
   let t = small_rows_new(760.0, fn(v, _) {
     made.v = Some(message_row_frame_node(v, fn() { "line" }, fn() { row_side(760.0) }, fn() { top.get() }, fn(m) { unread_line_node(m) |> ignore }),)

@@ -30,7 +30,7 @@ test "the profiles' place defaults to overview, keeps a picked profile across re
   let list : signals::Signal[mbt_compat::MbtJson] = signals::signal(profiles_listed(["p2", "p0", "p1"], "p2"))
   let src = sfbase::made_source(topic=fn(name, _) { if name == "profiles" { Some(list.get()) } else { Option::None } })
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws-kept", name: "W", emoji: "", icon: "", email: "" }
-  let shown : mbt_compat::Ref[Option[settings::Route]] = mbt_compat::ref_new(Option::None)
+  let shown : signals::Ref[Option[settings::Route]] = mbt_compat::ref_new(Option::None)
   let stop = signals::effect(fn() { shown.v = place_route(src, w, "profiles") }, loc="src/sfdesk/place_profiles_kept_wbtest.mbt:19:14-19:83@stillfail")
   { let __mbt_aa_1 = shown.v == Some(settings::Route::ProfilesOverview); let __mbt_aa_2 : String = "defaults to overview"; if !(__mbt_aa_1) { panic("assertion failed at place_profiles_kept_wbtest.mbt:20: " + __mbt_aa_2) } }
   // list re-sorted under it: stays on overview
@@ -85,7 +85,7 @@ test "stations_place_node parks up to 4 stations via pick_kept, zeroes parked po
   })
   let core = sfbase::settings_core(src, ws)
   let here = fn() { settings::here_of(core, ws_sig.get(), "W") }
-  let place_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let place_root : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     sf::look_lent(root, sf::look_for(1280.0))

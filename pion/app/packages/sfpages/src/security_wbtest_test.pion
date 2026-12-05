@@ -8,11 +8,13 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 
 // 安全 and 开启安全模式 (security.mbt) alone, at each width, with a finger and with a mouse: its people and their
@@ -30,7 +32,7 @@ test "安全码: a wrong code keeps the keyboard for another try; approval puts 
       } else {
         (base.call)(name, params, done)
       }
-    }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
       // (`approved` is the test's own: told by fixture_changed, which this read follows)
       settings::fixture_followed()
       let topic = base.topic(name, params).get().snapshot()
@@ -241,7 +243,7 @@ test "a station's protect button follows its request through failure, retry and 
         } else {
           (base.call)(name, params, done)
         }
-      }; let __mbt_su_f_102 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+      }; let __mbt_su_f_102 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
         // (`running` and `joined` are the test's own: told by fixture_changed, which this read follows)
         settings::fixture_followed()
         let read = base.topic(name, params).get().snapshot()
@@ -567,7 +569,7 @@ test "安全, at each width and with either hand: a removal answered pending say
 ///|
 test "people added, answered with a change of the lock no station took yet: its sentence in the done words' place" {
   let said = "添加成员 new@example.com：已记下，等 Maple 上线后生效"
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = setting_tester(.Workspace, 390.0, platform=2, over=fn(base) {
     let src : sfbase::Source = { let __mbt_su_b_210 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_210.topic_read, topic_key: __mbt_su_b_210.topic_key, topic_keyed: __mbt_su_b_210.topic_keyed, topic_scope: __mbt_su_b_210.topic_scope, topic_alive: __mbt_su_b_210.topic_alive, topic_lease_own: __mbt_su_b_210.topic_lease_own, waits: __mbt_su_b_210.waits, generation: __mbt_su_b_210.generation, call: fn(name, params, done) {
       if name == "workspace.addMembers" {
@@ -603,7 +605,7 @@ test "people added, answered with a change of the lock no station took yet: its 
 fn add_people_typing(w : Double, platform : Int, typed : String, asked : Array[Array[String]], lang? : String, scale? : Double) -> ui::Tester {
   let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
 
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = setting_tester(.Workspace, w, platform=platform, over=fn(base) {
     let src : sfbase::Source = { let __mbt_su_b_215 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_215.topic_read, topic_key: __mbt_su_b_215.topic_key, topic_keyed: __mbt_su_b_215.topic_keyed, topic_scope: __mbt_su_b_215.topic_scope, topic_alive: __mbt_su_b_215.topic_alive, topic_lease_own: __mbt_su_b_215.topic_lease_own, waits: __mbt_su_b_215.waits, generation: __mbt_su_b_215.generation, call: fn(name, params, done) {
       if name == "workspace.addMembers" {
@@ -1080,7 +1082,7 @@ test "工作区设置: legacyOrigin shows 切换为 monoid card and confirm dial
         } else {
           (base.call)(name, params, done)
         }
-      }; let __mbt_su_f_400 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+      }; let __mbt_su_f_400 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
         settings::fixture_followed()
         let r = (base.topic_read)(name, params)
         if name == "lock" && legacy.v {
@@ -1277,7 +1279,7 @@ fn own_off_tester(mode : String, w : Double, platform : Int, asked : Array[(Stri
       } else {
         (base.call)(name, params, done)
       }
-    }; let __mbt_su_f_477 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    }; let __mbt_su_f_477 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
       read.push(name)
       (base.topic_read)(name, params)
     }; sfbase::Source::{ ..__mbt_su_b_475, call: __mbt_su_f_476, topic_read: __mbt_su_f_477 } }

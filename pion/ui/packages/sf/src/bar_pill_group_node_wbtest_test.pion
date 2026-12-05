@@ -115,9 +115,9 @@ test "bar_pill_group_node interactive press drives GPU spot highlight, spring sc
     let t = ui::Tester::new(fn(_c) { }, w=420.0, h=160.0, dark=dark, platform=2, loc="src/controls/bar_pill_group_node_wbtest.mbt:104:13-104:78@ui")
     set_dark(Some(dark))
     ui::set_glass_solid(Option::None)
-    let pill_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let key_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let ws_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let pill_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let key_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let ws_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     ui::set_view_app(fn(root) {
       ui::set_tree_theme(ui_theme_now)
       root.box(fn(bar) {
@@ -195,13 +195,13 @@ fn window_keys_at_roots(width : Double, whole : Bool, roots : paint::CornerRoots
 ///|
 /// The window's own buttons (window_keys_node) alone in a Windows window `w` wide, its corner `corner` round, `whole`
 /// as a window of its own's: the tester and their pill.
-fn window_keys_tester(w : Double, corner : Double, whole : Bool, dark : Bool, solid : Bool) -> (ui::Tester, mbt_compat::Ref[Option[view::View]]) {
+fn window_keys_tester(w : Double, corner : Double, whole : Bool, dark : Bool, solid : Bool) -> (ui::Tester, signals::Ref[Option[view::View]]) {
   presenters_reset()
   set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=w, h=700.0, dark=dark, platform=3, window_corner=corner, window_inset=true, loc="src/controls/bar_pill_group_node_wbtest.mbt:196:11-196:112@ui")
   set_dark(Some(dark))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
-  let pill : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let pill : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
     root.box(fn(page) { page.grow(.Is(1.0), loc="src/controls/bar_pill_group_node_wbtest.mbt:202:25-202:43@ui").ground(.By(fn() { theme().p.bg }), loc="src/controls/bar_pill_group_node_wbtest.mbt:202:25-202:77@ui") |> ignore }, loc="src/controls/bar_pill_group_node_wbtest.mbt:202:5-202:90@ui") |> ignore
@@ -408,8 +408,8 @@ test "window_keys_node: what goes beside a bar's key left of them (a menu morphi
     presenters_reset()
     set_words(fn(key, _) { key })
     let t = ui::Tester::new(fn(_c) { }, w=w, h=700.0, platform=3, window_corner=8.0, window_inset=true, loc="src/controls/bar_pill_group_node_wbtest.mbt:410:13-410:104@ui")
-    let pop : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-    let key : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let pop : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let key : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     ui::set_view_app(fn(root) {
       ui::set_tree_theme(ui_theme_now)
       let (top, side) = window_keys_at_roots(w, whole, ui::tree_corner_roots_now())

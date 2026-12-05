@@ -78,7 +78,7 @@ test "W4-M1: all 8 migrated controls register in @headless.overlays_open and unw
   let sheet_act_open = signals::signal(false)
   let menu_open = signals::signal(false)
   let pick_field = ui::Field::new()
-  let anchor_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let anchor_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = w4_tester(900.0, 640.0, fn(root) {
     root.box(fn(page) {
       page.grow(.Is(1.0), loc="src/controls/w4_m1_overlays_test.mbt:71:7-71:25@ui").padding(.Is((32.0, 32.0, 32.0, 32.0)), loc="src/controls/w4_m1_overlays_test.mbt:71:7-71:63@ui") |> ignore
@@ -258,7 +258,7 @@ test "W4-M1: menu_node keyboard nav, wrap, skip disabled, typeahead, and keep_fi
   let keep_field_open = signals::signal(false)
   let chosen = mbt_compat::ref_new("")
   let field = ui::Field::new()
-  let anchor_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let anchor_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = w4_tester(720.0, 520.0, fn(root) {
     root.box(fn(page) {
       page.grow(.Is(1.0), loc="src/controls/w4_m1_overlays_test.mbt:320:7-320:25@ui").padding(.Is((32.0, 32.0, 32.0, 32.0)), loc="src/controls/w4_m1_overlays_test.mbt:320:7-320:63@ui").gap(.Is(12.0), loc="src/controls/w4_m1_overlays_test.mbt:320:7-320:77@ui") |> ignore
@@ -327,7 +327,7 @@ test "W4-M1: menu_node keyboard nav, wrap, skip disabled, typeahead, and keep_fi
 test "W4-M1: action_sheet_node keyboard wrap-around, Home/End, and Space activation" {
   let open = signals::signal(true)
   let picked = mbt_compat::ref_new("")
-  let anchor_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let anchor_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = w4_tester(600.0, 480.0, fn(root) {
     root.box(fn(page) {
       page.grow(.Is(1.0), loc="src/controls/w4_m1_overlays_test.mbt:420:7-420:25@ui").padding(.Is((32.0, 32.0, 32.0, 32.0)), loc="src/controls/w4_m1_overlays_test.mbt:420:7-420:63@ui") |> ignore

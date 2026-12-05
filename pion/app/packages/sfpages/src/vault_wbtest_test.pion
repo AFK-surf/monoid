@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -1105,7 +1106,7 @@ test "PR-B0: two concurrent VaultItem instances isolate plaintext, opening spinn
 test "PR-B0: stack cover and return reuses page instance but invalidates pending_id, plaintext, and open editor dialog" {
   let pending : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
   let covered : signals::Signal[Bool] = signals::signal(false)
-  let built_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let built_count : signals::Ref[Int] = mbt_compat::ref_new(0)
   let t = vault_isolation_tester(pending, w=1100.0, fn(root, core) {
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
     let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
@@ -1339,7 +1340,7 @@ test "PR-B0: account switch, workspace switch, and vault lock immediately clear 
 ///|
 test "PR-B0: explicit vault.lock clears all workspaces while single-vault lock clears only that vault" {
   let pending : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
-  let captured_core : mbt_compat::Ref[Option[settings::Core]] = mbt_compat::ref_new(Option::None)
+  let captured_core : signals::Ref[Option[settings::Core]] = mbt_compat::ref_new(Option::None)
   let t = vault_isolation_tester(pending, w=1200.0, fn(root, core) {
     captured_core.v = Some(core)
     let here_ws1 = fn() -> settings::Here {
@@ -1413,7 +1414,7 @@ test "PR-B0: explicit vault.lock clears all workspaces while single-vault lock c
 ///|
 test "PR-B0: real Nav cover and same-batch cover+return invalidate plaintext, late vault.open, and stale edit" {
   let pending : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
-  let built_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let built_count : signals::Ref[Int] = mbt_compat::ref_new(0)
   let t = vault_isolation_tester(pending, w=1100.0, fn(root, core) {
     sfbase::app.nav.push(sfbase::Page::Settings)
     sfbase::app.nav.push(sfbase::Page::Setting(.VaultItem("v1", "it1")))
@@ -1509,7 +1510,7 @@ test "PR-B0: revoking open editor and about dialogs hides plaintext on first exi
       } else {
         (base.call)(name, params, done)
       }
-    }; let __mbt_su_f_504 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    }; let __mbt_su_f_504 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
       let read = (base.topic_read)(name, params)
       if name == "vaultItems" {
         let open_now = vault_open.get()
@@ -1669,7 +1670,7 @@ test "PR-B0: unlisted secret private name and stacked delete confirm disappear o
       } else {
         (base.call)(name, params, done)
       }
-    }; let __mbt_su_f_551 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    }; let __mbt_su_f_551 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
       let read = (base.topic_read)(name, params)
       if name == "vaultItems" {
         let open_now = vault_open.get()
@@ -1748,7 +1749,7 @@ test "PR-B0: deleteItem pops back to VaultItems regardless of whether vaultItems
         } else {
           (base.call)(name, params, done)
         }
-      }; let __mbt_su_f_578 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+      }; let __mbt_su_f_578 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
         let read = (base.topic_read)(name, params)
         if name == "vaultItems" && deleted.get() {
           match read.value {
@@ -1804,7 +1805,7 @@ test "PR-B0: deleteItem pops back to VaultItems regardless of whether vaultItems
 test "PR-B0: real dual-window button lock from window A drops window B editor on frame 1 without leaking window A dialog" {
   let pending : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
   let private_name = "win_b_secret_name_88"
-  let core_ref : mbt_compat::Ref[Option[settings::Core]] = mbt_compat::ref_new(Option::None)
+  let core_ref : signals::Ref[Option[settings::Core]] = mbt_compat::ref_new(Option::None)
   let t = vault_isolation_tester(pending, w=1100.0, fn(root, core) {
     core_ref.v = Some(core)
     // Window A (wid = 0): real button triggering explicit vault.lock (runs inside Window A's outer signal batch)
@@ -1865,8 +1866,8 @@ test "PR-B0: real dual-window button lock from window A drops window B editor on
   })
   t.draw()
   t.run_for(ui::move_most_ms)
-  let b_before_open : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let b_before_name : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let b_before_open : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let b_before_name : signals::Ref[Bool] = mbt_compat::ref_new(false)
   t.in_window(wid_b, fn() {
     b_before_open.v = sf::presenting()
     b_before_name.v = t.find(private_name) is Some(_)
@@ -1895,12 +1896,12 @@ test "PR-B0: real dual-window button lock from window A drops window B editor on
   // Window A STILL shows its own independent dialog
   { let __mbt_aa_596 = t.find("窗口A独立弹层") is Some(_); let __mbt_aa_597 : String = "Window A must keep its own independent dialog"; if !(__mbt_aa_596) { panic("assertion failed at vault_wbtest.mbt:2189: " + __mbt_aa_597) } }
   // Window B's VERY FIRST frame after Window A's click: 0 private name, 0 plaintext, 0 Window A dialog leakage!
-  let b_after_presenting : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
-  let b_after_drawn : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
-  let b_after_name : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
-  let b_after_secret : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
-  let b_after_sem_leak : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
-  let b_after_win_a_leak : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let b_after_presenting : signals::Ref[Bool] = mbt_compat::ref_new(true)
+  let b_after_drawn : signals::Ref[Bool] = mbt_compat::ref_new(true)
+  let b_after_name : signals::Ref[Bool] = mbt_compat::ref_new(true)
+  let b_after_secret : signals::Ref[Bool] = mbt_compat::ref_new(true)
+  let b_after_sem_leak : signals::Ref[Bool] = mbt_compat::ref_new(true)
+  let b_after_win_a_leak : signals::Ref[Bool] = mbt_compat::ref_new(true)
   t.in_window(wid_b, fn() {
     b_after_presenting.v = sf::presenting()
     b_after_drawn.v = sf::presented_drawn()
@@ -1927,8 +1928,8 @@ test "PR-B0: real dual-window button lock from window A drops window B editor on
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_610 = t.find("窗口A独立弹层") is Some(_); let __mbt_aa_611 : String = "Window A keeps its own dialog"; if !(__mbt_aa_610) { panic("assertion failed at vault_wbtest.mbt:2221: " + __mbt_aa_611) } }
   { let __mbt_aa_612 = t.find("窗口B新弹层") is Option::None; let __mbt_aa_613 : String = "Window B's new dialog must not appear in Window A"; if !(__mbt_aa_612) { panic("assertion failed at vault_wbtest.mbt:2222: " + __mbt_aa_613) } }
-  let b_reopen_ok : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let b_reopen_no_a : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let b_reopen_ok : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let b_reopen_no_a : signals::Ref[Bool] = mbt_compat::ref_new(false)
   t.in_window(wid_b, fn() {
     b_reopen_ok.v = t.find("窗口B新弹层") is Some(_)
     b_reopen_no_a.v = t.find("窗口A独立弹层") is Option::None

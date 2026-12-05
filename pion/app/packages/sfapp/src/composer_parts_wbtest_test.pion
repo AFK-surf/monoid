@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "paint"
@@ -38,7 +39,7 @@ fn png_head() -> Bytes {
 test "a picture waiting in the composer, tapped, opens in the viewer from the bytes picked, growing out of its tile, hidden while it flies: on the old page and made as nodes" {
   both_pages(fn() {
     let calls : Array[Made] = []
-    let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = fake_core(calls, made=made)
     let src = mbt_compat::opt_unwrap(made.v)
     sfbase::writing_add(src, sfbase::writing(src, "ws1/st1:s-c1"), "ws1/st1", "照片.png", png_head())
@@ -168,7 +169,7 @@ test "a film waiting in the composer, opened, plays from the bytes picked: none 
     // (the user, 2026-11-01: 我自己上传到 composer 的视频，自己不能预览？ the player asked the station for `draft:<id>`,
     // which only this device has, and said 无法播放此视频)
     let calls : Array[Made] = []
-    let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = fake_core(calls, made=made)
     let film = mbt_compat::bytes_from_fixed_array(mbt_compat::fixed_array_makei(4096, fn(i) { (i % 251).to_byte() }))
     let a : sfbase::Attachment = sfbase::Attachment::{
@@ -211,7 +212,7 @@ test "what waits to go has its ✕ hung on its corner, its centre on the curve, 
     // (Android, then macOS: one design on every screen, sf/align.mbt)
     for platform in [2, 0] {
       let calls : Array[Made] = []
-      let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+      let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
       let t = fake_core(calls, made=made, platform=platform)
       let src = mbt_compat::opt_unwrap(made.v)
       let w = sfbase::writing(src, "ws1/st1:s-c1")
@@ -270,7 +271,7 @@ test "a waiting file's card stands off the composer's frosted ground by its own 
     // (the user, 2026-10-16: 附件有点难以分辨; 2026-10-25: 背景色好分辨就行了，不用这么深阴影; @sf.composer_card)
     for platform in [2, 0] {
       let calls : Array[Made] = []
-      let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+      let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
       let t = fake_core(calls, made=made, platform=platform)
       let src = mbt_compat::opt_unwrap(made.v)
       let w = sfbase::writing(src, "ws1/st1:s-c1")
@@ -966,7 +967,7 @@ test "a picture restored in the composer remains visible in the sending message"
     let src : sfbase::Source = { let __mbt_su_b_302 = base; let __mbt_su_f_303 : (String, String) -> String = fn(_, _) {
       ui::add_image("mem:test/restored", png_head())
       "mem:test/restored"
-    }; let __mbt_su_f_304 : (String, String, String) -> String = fn(_, _, _) { "" }; let __mbt_su_f_305 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    }; let __mbt_su_f_304 : (String, String, String) -> String = fn(_, _, _) { "" }; let __mbt_su_f_305 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
       let now = base.topic(name, params).get().snapshot()
       if name != "composer" || !in_draft.v { return now }
       let m = match now.value { Some(mbt_compat::MbtJson::Object(v)) => v.copy(); _ => mbt_compat::ordered_map_new() }
@@ -1076,7 +1077,7 @@ test "a picture restored in the composer opens in the viewer when tapped" {
       sfbase::writing_kept(id, bytes)
       ui::add_image("mem:test/restored", bytes)
       "mem:test/restored"
-    }; let __mbt_su_f_329 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+    }; let __mbt_su_f_329 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
       let now = base.topic(name, params).get().snapshot()
       if name != "composer" { return now }
       let m = match now.value { Some(mbt_compat::MbtJson::Object(v)) => v.copy(); _ => mbt_compat::ordered_map_new() }
@@ -1109,7 +1110,7 @@ test "a picture restored in the composer opens in the viewer when tapped" {
 test "a video waiting in the composer made as nodes stands on a video's black in the dark, as in the light, never the words' ink" {
   for dark in [false, true] {
     let calls : Array[Made] = []
-    let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+    let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
     let t = fake_core(calls, made=made)
     t.set_dark(dark)
     t.draw()
@@ -1133,10 +1134,10 @@ test "a video waiting in the composer made as nodes stands on a video's black in
 test "a picture restored in the composer made as nodes shows as the device reads it, and the viewer opens on it" {
   new_run()
   let base = sffixture::fixture("chat")
-  let answer : mbt_compat::Ref[Option[(Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let answer : signals::Ref[Option[(Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let src : sfbase::Source = { let __mbt_su_b_343 = base; let __mbt_su_f_344 : (String, String) -> String = fn(key, id) {
     base.images.get("", "draft\u{1}" + key + "\u{1}" + id, "mem:test/restored-late", fn(_, done) { answer.v = Some(done) })
-  }; let __mbt_su_f_345 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_345 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let now = base.topic(name, params).get().snapshot()
     if name != "composer" { return now }
     let m = match now.value { Some(mbt_compat::MbtJson::Object(v)) => v.copy(); _ => mbt_compat::ordered_map_new() }
@@ -1172,7 +1173,7 @@ test "a picture restored in the composer made as nodes shows as the device reads
 test "a message's picture quoted in the composer made as nodes shows as its station's comes, never a grey square for good" {
   new_run()
   let base = sffixture::fixture("chat")
-  let answer : mbt_compat::Ref[Option[(Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let answer : signals::Ref[Option[(Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let src : sfbase::Source = { let __mbt_su_b_358 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_358.topic_read, topic_key: __mbt_su_b_358.topic_key, topic_keyed: __mbt_su_b_358.topic_keyed, topic_scope: __mbt_su_b_358.topic_scope, topic_alive: __mbt_su_b_358.topic_alive, topic_lease_own: __mbt_su_b_358.topic_lease_own, waits: __mbt_su_b_358.waits, generation: __mbt_su_b_358.generation, call: __mbt_su_b_358.call, call_bytes: __mbt_su_b_358.call_bytes, read_bytes: __mbt_su_b_358.read_bytes, read_going: __mbt_su_b_358.read_going, stream: __mbt_su_b_358.stream, cancel: __mbt_su_b_358.cancel, sign_in: __mbt_su_b_358.sign_in, signing_in: __mbt_su_b_358.signing_in, sign_in_step: __mbt_su_b_358.sign_in_step, picture: __mbt_su_b_358.picture, picture_waits: __mbt_su_b_358.picture_waits, fatal: __mbt_su_b_358.fatal, file: fn(station, key, name) {
     if name != "quoted.png" {
       return (base.file)(station, key, name)
@@ -1322,7 +1323,7 @@ test "idle chat refresh updating message relative times moves no messages on bot
 ///|
 test "a tall image in the composer 56x56 tile decodes at 2048 and crops from top while a 4:3 image stays centered" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made, platform=0)
   t.add_image("tall-draft.png", 1000, 15000)
   t.add_image("normal-draft.png", 400, 300)
@@ -1347,7 +1348,7 @@ test "a tall image in the composer 56x56 tile decodes at 2048 and crops from top
 ///|
 test "composer tile_start_crop excludes videos and matches 1.875/2.25 image_cropped_from_start thresholds" {
   let calls : Array[Made] = []
-  let made : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let t = fake_core(calls, made=made, platform=0)
   // Portrait phone screenshot 1179x2556 (h/w = 2.17 > 1.875) -> top-cropped.
   t.add_image("phone-portrait.png", 1179, 2556)

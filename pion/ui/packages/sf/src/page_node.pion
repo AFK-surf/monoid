@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "glass"
 import "headless"
 import "mbt_compat"
@@ -206,7 +207,7 @@ pub fn search_combo_node(v : view::View, label : () -> String, keys : () -> Arra
   let chosen = match chosen { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
   let moved = match moved { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
-  let made : mbt_compat::Ref[Option[headless::Combobox[String]]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[headless::Combobox[String]]] = mbt_compat::ref_new(Option::None)
   headless::combobox(v, label, keys, active, activate, choose, fn(_, cb) { made.v = Some(cb) }, chosen=chosen, wraps=false, moved=moved, in_node=true, made_for=loc, loc="src/controls/page_node.mbt:232:3-245:4@ui")
   |> ignore
   SearchCombo::{ cb: mbt_compat::opt_unwrap(made.v) }
@@ -237,7 +238,7 @@ pub fn ripple_option_node(v : view::View, combo : SearchCombo, key : () -> Strin
 /// corner, one following where it stands, as its ground's does). The node.
 
 pub fn ripple_button_node(parent : view::View, label : () -> String, press : () -> Unit, look : (view::View, headless::Button) -> view::Live[Double], loc~ : String = "") -> view::View {
-  let rippled : mbt_compat::Ref[Option[PressLook]] = mbt_compat::ref_new(Option::None)
+  let rippled : signals::Ref[Option[PressLook]] = mbt_compat::ref_new(Option::None)
   headless::button(made_for=loc, parent, label, fn(_) { press() }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { false }, down=fn(d) { if rippled.v is Some(r) { (r.down)(d) } }, tapped=fn(d) { if rippled.v is Some(r) { (r.tapped)(d) } }), fn(v, b) {
     let corner = look(v, b)
     // (a pointer's press lights its ground: press_ripple's)
@@ -286,8 +287,8 @@ enum PageItem {
   Lead
   Block(String)
 }
-impl mbt_compat::MbtHash for PageItem {
-  fn hash_combine(self : PageItem, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for PageItem {
+  fn hash_combine(self : PageItem, hasher : collections::Hasher) -> Unit {
     match self {
       .Top => hasher.combine_int(0)
       .Title => hasher.combine_int(1)
@@ -302,7 +303,7 @@ pub fn PageItem::hash(self : PageItem) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for PageItem {
+impl collections::MapKey for PageItem {
   fn key_hash(self : PageItem) -> Int {
     mbt_compat::mbt_hash(self)
   }
@@ -361,7 +362,7 @@ pub fn page_node(v : view::View, title : () -> String, blocks : () -> Array[Stri
   // (what is said of what the pointer rests on, its about's mark's: in a layer of its own over the page, past its list,
   // which cuts what it holds to it)
   // (the frame's, over all of the window where it gives one; else its own)
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let own_tips = tips is Option::None
   let tips = match tips {
     Some(t) => t
@@ -501,7 +502,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
   }
   // (its blocks as last read, and whether their last change put another set in their place: another part of the page, or
   // what it shows as it is answered in place of what it showed waiting or empty, there at once: pg_blocks_read)
-  let was : mbt_compat::Ref[mbt_compat::OrderedSet[String]] = mbt_compat::ref_new(mbt_compat::ordered_set_from_array([]))
+  let was : signals::Ref[collections::OrderedSet[String]] = mbt_compat::ref_new(mbt_compat::ordered_set_from_array([]))
   let other = mbt_compat::ref_new(false)
   let back_bar_h = fn(node : view::View) -> Double {
     node.words_redone() |> ignore
@@ -712,7 +713,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
           }
           Option::None => {
             let left_extra : signals::Signal[Double] = signals::signal(0.0)
-            let balance_owner : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+            let balance_owner : signals::Ref[Int] = mbt_compat::ref_new(0)
             row.box(fn(left) {
               // (the room mirroring the trailing pill gives way first where the bar is short of room, so the title goes off
               // its centre before the trailing actions are cut: pg_balance_yields)
@@ -2462,8 +2463,8 @@ pub fn on_baseline(v : view::View, primary : ui::TextSize, own : ui::TextSize, l
 /// opening over the other's closing. Keys only come (more came) or only go (one taken away, the last one too) make
 /// their way; read again with nothing changed, what the change was stays (page_node, wide_page_node,
 /// panel_list_node).
-pub fn pg_blocks_read[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](was : mbt_compat::Ref[mbt_compat::OrderedSet[K]], other : mbt_compat::Ref[Bool], now : Array[K]) -> Array[K] {
-  let seen : mbt_compat::OrderedSet[K] = mbt_compat::ordered_set_from_array([])
+pub fn pg_blocks_read[K : collections::Hash + Eq + collections::MapKey](was : signals::Ref[collections::OrderedSet[K]], other : signals::Ref[Bool], now : Array[K]) -> Array[K] {
+  let seen : collections::OrderedSet[K] = mbt_compat::ordered_set_from_array([])
   let mut came = false
   for k in now {
     seen.insert(k)

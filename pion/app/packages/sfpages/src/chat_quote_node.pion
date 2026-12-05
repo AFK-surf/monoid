@@ -207,7 +207,7 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
   // is picked changes, 全选's too)
   ui::picked_bar(v) |> ignore
   // (the pick whose 全选 was pressed: its bar made again offers no 全选)
-  let alled : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+  let alled : signals::Ref[Int] = mbt_compat::ref_new(-1)
   // (in the layer over all of the window (@sf.window_tips), as a tip is: over the rows round what is picked, whose own
   // presses it covers while it shows; made there as a finger first picks, where there is one, living with the list;
   // else over the list itself. Drawn only while where the pick ends is seen in the list, under its bar and over its
@@ -269,7 +269,7 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
       }
       // Whole-message actions (复制消息 / 复制消息链接 / 多选) live behind a single labeled ⋯ menu rather than
       // unlabeled bare icons beside text-selection actions.
-      let bar_box : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let bar_box : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       match (if m.ts == "" { None } else { signals::untracked(fn() { message_share_of(src, here, fn() { m }) }) }) {
         Some(s) =>
         items.push(sf::PickBarItem::{

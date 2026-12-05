@@ -20,6 +20,10 @@ let g_hp_feishu_chat : regex::Regex = ts_re("^oc_[A-Za-z0-9_-]+$")
 
 let g_hp_feishu_ts : regex::Regex = ts_re("^[A-Za-z0-9_-]+$")
 
+let g_hp_weixin_chat : regex::Regex = ts_re("^(?:[A-Za-z0-9._-]+@im\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*|wxid_[A-Za-z0-9_-]+)$")
+
+let g_hp_weixin_ts : regex::Regex = ts_re("^[A-Za-z0-9._-]+$")
+
 let g_hp_channel : regex::Regex = ts_re("^[A-Z0-9]+$")
 
 let g_hp_digits : regex::Regex = ts_re("^[0-9]+$")
@@ -40,6 +44,11 @@ pub fn ws_trim(s : String) -> String {
 /// `titles.ts` `isFeishuChat`: a Feishu chat's id (`oc_…`).
 pub fn is_feishu_chat(channel : String) -> Bool {
   g_hp_feishu_chat.is_match(channel)
+}
+
+/// `titles.ts` `isWeixinChat`: a WeChat peer id (`...@im.<domain>` or `wxid_...`).
+pub fn is_weixin_chat(channel : String) -> Bool {
+  g_hp_weixin_chat.is_match(channel)
 }
 
 /// `titles.ts` `isOwnChannel`: one of the station's own chats' channels.
@@ -189,16 +198,30 @@ pub fn split_thread(address : String) -> Option[(String, String)] {
   if is_feishu_chat(channel) {
     return if g_hp_feishu_ts.is_match(ts) { Some((channel, ts)) } else { None }
   }
+  if is_weixin_chat(channel) {
+    if ts == channel {
+      return Some((channel, ts))
+    }
+    let prefix = channel + "."
+    if ts.starts_with(prefix) {
+      let rest = ts.slice(prefix.length(), ts.length())
+      return if g_hp_weixin_ts.is_match(rest) { Some((channel, ts)) } else { None }
+    }
+    return if !is_weixin_chat(ts) && g_hp_weixin_ts.is_match(ts) { Some((channel, ts)) } else { None }
+  }
   let dot = ts.index_of(".")
   let valid = g_hp_channel.is_match(channel) && dot > 0 && dot < ts.length() - 1 && g_hp_digits.is_match(ts.slice(0, dot)) &&
   g_hp_digits.is_match(ts.slice(dot + 1, ts.length()))
   if valid { Some((channel, ts)) } else { None }
 }
 
-/// `titles.ts` `placeName`: where a Slack, Feishu, Comma or group thread is, in words; none for a still.fail chat.
+/// `titles.ts` `placeName`: where a Slack, Feishu, WeChat, Comma or group thread is, in words; none for a still.fail chat.
 fn hp_place_name(surface : String, channel : String, channel_name : String, lang : String) -> Option[String] {
   if surface.starts_with("feishu:") || is_feishu_chat(channel) {
     return Some(if channel_name.length() > 0 { channel_name } else { i18n::tr(lang, "core-logic.format.thread.feishu") })
+  }
+  if surface.starts_with("weixin:") || is_weixin_chat(channel) {
+    return Some(if channel_name.length() > 0 { channel_name } else { i18n::tr(lang, "core-logic.format.thread.weixin") })
   }
   if surface.starts_with("comma:") {
     return Some("Comma")
@@ -338,6 +361,13 @@ pub fn hist_place(
       ("surface", base_codec::json_str("feishu")),
       ("session", session),
       ("url", base_codec::json_str(applink + "/client/chat/open?openChatId=" + encode_uri_component(channel))),
+    ])
+  }
+  if is_weixin_chat(channel) || sf.starts_with("weixin:") {
+    return named([
+      ("name", base_codec::json_str(n)),
+      ("surface", base_codec::json_str("weixin")),
+      ("session", session),
     ])
   }
   if sf.starts_with("comma:") {

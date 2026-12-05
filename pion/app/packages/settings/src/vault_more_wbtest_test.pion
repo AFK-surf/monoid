@@ -9,12 +9,13 @@
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
 import "mbt_compat"
+import "signals"
 
 ///|
 test "clear_opened_secrets clears only locked V1 instance while keeping V2 plaintext intact" {
   vault_instances_reset()
-  let inv1 : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  let inv2 : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let inv1 : signals::Ref[Bool] = mbt_compat::ref_new(false)
+  let inv2 : signals::Ref[Bool] = mbt_compat::ref_new(false)
   let s1 : VaultScope = VaultScope::{ account: "acc1", workspace: "wsA", vault: "v1", item: "item-v1", vault_gen: vault_gen_of("wsA", "v1"), stay_id: 1 }
   let s2 : VaultScope = VaultScope::{ account: "acc1", workspace: "wsA", vault: "v2", item: "item-v2", vault_gen: vault_gen_of("wsA", "v2"), stay_id: 2 }
   let id1 = vault_instance_new(s1, on_invalidate=fn() { inv1.v = true })

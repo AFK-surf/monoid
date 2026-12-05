@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -39,7 +40,7 @@ test "at 1.3 a tag's box is another, the same one asked again; at 1 its own agai
 
 ///|
 test "a tag 18 high at the default size of words; at 1.3 as high as its words' line, holding them" {
-  let tag : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tag : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let made = fn(scale : Double) {
     let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, tree=fn(root) {
       root.box(fn(row) {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "headless"
 import "mbt_compat"
 import "motion"
@@ -32,7 +33,7 @@ import "view"
 /// An old view's icon button ("… old", its tip the old view's) and the node's tool ("… new") side by side, each saying
 /// what `said` says (the node's in the ink `ink` says): how many times each was pressed, in `pressed`. The node's holder taking presses while `held` says; the
 /// node there while `there`; a modal layer of the tree's over all of it while `modal`.
-fn tools_tester(said : signals::Signal[ToolSaid], ink : signals::Signal[ViewerInk], pressed : mbt_compat::OrderedMap[String, Int], held? : signals::Signal[Bool], there? : signals::Signal[Bool], modal? : signals::Signal[Bool], platform? : Int) -> ui::Tester {
+fn tools_tester(said : signals::Signal[ToolSaid], ink : signals::Signal[ViewerInk], pressed : collections::OrderedMap[String, Int], held? : signals::Signal[Bool], there? : signals::Signal[Bool], modal? : signals::Signal[Bool], platform? : Int) -> ui::Tester {
   let held = match held { Some(__mbt_v) => __mbt_v, None => signals::signal(true) }
   let there = match there { Some(__mbt_v) => __mbt_v, None => signals::signal(true) }
   let modal = match modal { Some(__mbt_v) => __mbt_v, None => signals::signal(false) }
@@ -46,7 +47,7 @@ fn tools_tester(said : signals::Signal[ToolSaid], ink : signals::Signal[ViewerIn
     // (room before them: what goes beside either kept in the window by none of its edges)
     root.box(fn(g) { g.width(.Is(Some(60.0)), loc="src/controls/tool_node_wbtest.mbt:33:22-33:45@ui") |> ignore }, loc="src/controls/tool_node_wbtest.mbt:33:5-33:58@ui") |> ignore
     // (the layer over all of it the nodes' tips are drawn in: made last, over the rest)
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     let other_tips = TipLayer::new(fn() { layer.v })
     tips_made.v = Some(tips)
@@ -197,7 +198,7 @@ test "a tool as a node in each state and as what it says changes once made (at r
 ///|
 test "a tool as a node pressed at each way in's moment, no frame drawn: a click, a finger's tap, Enter and Space with the focus, a screen reader's Activate; said unable to be pressed between frames, by none of them, its id read out before asked late" {
   let said = signals::signal(ToolSaid::{ icon: "copy", label: "复制", on: false, disabled: false }, same=fn(a, b) { a == b })
-  let pressed : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let pressed : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let t = tools_tester(said, signals::signal(page_viewer_ink()), pressed)
   let n = t.get(.Button, label="复制 new")
   let (cx, cy) = (n.rect.0 + n.rect.2 / 2.0, n.rect.1 + n.rect.3 / 2.0)
@@ -441,11 +442,11 @@ test "a tool as a node made and let go again and again, its tip shown each time:
 ///|
 /// A focusable node "A" and, made after it, its tip in a layer `layer` gives (as the tips' layer is asked): the tester,
 /// A, what attaches its tip (to call once A has the focus), and A's tip's words.
-fn tipped_tester(layer_on : mbt_compat::Ref[Bool]) -> (ui::Tester, mbt_compat::Ref[Option[view::View]], mbt_compat::Ref[() -> Unit]) {
+fn tipped_tester(layer_on : signals::Ref[Bool]) -> (ui::Tester, signals::Ref[Option[view::View]], signals::Ref[() -> Unit]) {
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, platform=0, loc="src/controls/tool_node_wbtest.mbt:462:11-462:69@ui")
   t.check_looks(false)
-  let a : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let attach : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let a : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let attach : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   ui::set_view_app(fn(root) {
     root.box(fn(g) { g.width(.Is(Some(60.0)), loc="src/controls/tool_node_wbtest.mbt:467:22-467:45@ui") |> ignore }, loc="src/controls/tool_node_wbtest.mbt:467:5-467:58@ui") |> ignore
     let node = root.box(fn(v) {
@@ -644,7 +645,7 @@ test "a tip going fades out symmetrically without shrinking, matching its restin
 /// that, and how many times it was pressed.
 fn finger_held_tip(wait : Double, then_press : Bool) -> (Bool, Bool, Bool, Int) {
   let said = signals::signal(ToolSaid::{ icon: "copy", label: "复制", on: false, disabled: false }, same=fn(a, b) { a == b })
-  let pressed : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let pressed : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   // (a touch screen's app: the hand a finger's)
   let t = tools_tester(said, signals::signal(page_viewer_ink()), pressed, platform=1)
   let shown = fn() { mbt_compat::arr_any(t.semantics(), fn(s) { s.role == view::Role::Tooltip && s.label == "复制 new" && !s.hidden }) }
@@ -683,7 +684,7 @@ fn let_go_past(platform : Int, past : Double, hold? : Double) -> Int {
   let hold = match hold { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
   let said = signals::signal(ToolSaid::{ icon: "copy", label: "复制", on: false, disabled: false }, same=fn(a, b) { a == b })
-  let pressed : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let pressed : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let t = tools_tester(said, signals::signal(page_viewer_ink()), pressed, platform=platform)
   let n = t.get(.Button, label="复制 new")
   { let __mbt_aa_149 = n.rect.2; let __mbt_aa_150 = tool_side; let __mbt_aa_151 : String = "the tool drawn tool_side across"; if !(__mbt_aa_149 == __mbt_aa_150) { panic("assert_eq failed at tool_node_wbtest.mbt:704" + ": " + __mbt_aa_151) } }

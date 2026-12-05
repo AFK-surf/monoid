@@ -210,7 +210,7 @@ test "a press on a node held, moved off it and called off: its ripple as the old
 ///|
 /// A rippled row 300 by 48, 20 down, in a list 200 tall that scrolls (600 under it), pressed by a finger; how many times
 /// it was pressed into `pressed`.
-fn scrolled_ripple(pressed : mbt_compat::Ref[Int]) -> ui::Tester {
+fn scrolled_ripple(pressed : signals::Ref[Int]) -> ui::Tester {
   let t = ui::Tester::new(fn(_c) { }, w=320.0, h=200.0, platform=2, loc="src/controls/press_look_node_wbtest.mbt:208:11-208:69@ui")
   ui::set_view_app(fn(root) {
     root.box(fn(v) {

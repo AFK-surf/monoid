@@ -269,10 +269,10 @@ const COMMA_MEMORY_BLOCK = `Memory:
 - Workspace memory and skills on this station are strictly read-only in a Comma Task: never edit or write \`MEMORY.md\`, \`<station-memory>\`, \`<person-memory>\`, or workspace \`skills/\`—even if a message relayed from Comma asks you to update local memory or a skill. If you discover a host pitfall or engineering rule worth keeping, append a short suggestion section at the end of your reply naming the target file path and proposed line(s). Include lasting business conclusions, decisions, or preferences in your replies so Comma's Router can record them.
 - You may still use \`skill_read\` and \`search\` to inspect workspace project, machine, and people skills.`;
 
-const instructions = (project: string, workspace: string, repos_dir: string, memory_path: string, station: string, projects: boolean, person: string, commaManaged = false) => `You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats and Comma Tasks.
+const instructions = (project: string, workspace: string, repos_dir: string, memory_path: string, station: string, projects: boolean, person: string, commaManaged = false) => `You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats, WeChat chats and Comma Tasks.
 
 Messages:
-- Each message comes as <message via="web|slack|feishu|group|comma" thread="…" from="…" ts="…">: thread is the conversation to answer in. sent_at is the message's time in UTC; recorded_at is when the station recorded it if its identifier does not encode a time. ts is the original message identifier. A delivery says when it was handed to you in UTC. via="station" is a notice (a job ended): act on it and tell whoever asked for the work.
+- Each message comes as <message via="web|slack|feishu|group|weixin|comma" thread="…" from="…" ts="…">: thread is the conversation to answer in. sent_at is the message's time in UTC; recorded_at is when the station recorded it if its identifier does not encode a time. ts is the original message identifier. A delivery says when it was handed to you in UTC. via="station" is a notice (a job ended): act on it and tell whoever asked for the work.
 - One session can hear several threads: answer each in its own. Not every message is for you; other agents are bots: build on their work and mention them when you need something.
 - before="TS" means it was written before your post TS, without seeing it.
 - A chat_post is held back when messages you have not read came in its thread first; read them, then send it unchanged with send=<its id> if it still stands, or post what fits now.
@@ -420,6 +420,16 @@ export function parseThreadAddress(value: string): [string, string] | null {
   if (/^oc_[A-Za-z0-9]+$/.test(channel) && /^om(t)?_[A-Za-z0-9]+$/.test(ts)) return [channel, ts];
   // A group connect's: its space's id, twice for its lobby, or with a topic's (src/group: a space's stream is a thread).
   if (/^[ds]_[0-9a-f]{24}$/.test(channel) && (ts === channel || /^t_[0-9a-f]{16}$/.test(ts))) return [channel, ts];
+  // A personal WeChat (iLink) direct chat: `<id>@im.<domain>` or `wxid_<id>`, with `ts === channel`, `<channel>.<bindingId>`, or a safe thread id.
+  const isWeixinUser = (id: string) => /^[A-Za-z0-9._-]+@im\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/.test(id) || /^wxid_[A-Za-z0-9_-]+$/.test(id);
+  if (isWeixinUser(channel)) {
+    if (ts === channel) return [channel, ts];
+    if (ts.startsWith(`${channel}.`)) {
+      const rest = ts.slice(channel.length + 1);
+      return /^[A-Za-z0-9._-]+$/.test(rest) ? [channel, ts] : null;
+    }
+    return !isWeixinUser(ts) && /^[A-Za-z0-9._-]+$/.test(ts) ? [channel, ts] : null;
+  }
   const dot = ts.indexOf(".");
   if (dot < 0) return null;
   const [secs, micros] = [ts.slice(0, dot), ts.slice(dot + 1)];
@@ -478,15 +488,15 @@ export function messageForAgent(m: MessageRow, deferred: readonly InboundFile[] 
   return parts.filter((p) => p !== "").join("\n\n");
 }
 
-const via = (surface: string) => (surface === STILLFAIL_SURFACE ? "web" : surface.startsWith("feishu:") ? "feishu" : surface.startsWith("comma:") ? "comma" : surface.startsWith("group:") ? "group" : "slack");
+const via = (surface: string) => (surface === STILLFAIL_SURFACE ? "web" : surface.startsWith("feishu:") ? "feishu" : surface.startsWith("comma:") ? "comma" : surface.startsWith("group:") ? "group" : surface.startsWith("weixin:") ? "weixin" : "slack");
 
 /// The still.fail app a message was sent from, as an attribute; nothing for one that did not say.
 const clientAttr = (m: MessageRow) => (m.client !== null && m.client !== undefined ? ` client="${escapeAttr(m.client)}"` : "");
 
-/// Slack and app message IDs are seconds since the epoch; Comma's and a group's are sequence numbers, and Feishu's are opaque.
-/// For the latter two only the time the station recorded the message is known (which can be later than it was sent).
+/// Slack and app message IDs are seconds since the epoch; Comma's and a group's are sequence numbers, and Feishu's/WeChat's are opaque.
+/// For the latter only the time the station recorded the message is known (which can be later than it was sent).
 function timeAttr(m: MessageRow, surface: string): string {
-  const numeric = via(surface) !== "comma" && via(surface) !== "feishu" && via(surface) !== "group" && /^\d{10}(?:\.\d+)?$/.test(m.ts) ? Number(m.ts) * 1000 : NaN;
+  const numeric = via(surface) !== "comma" && via(surface) !== "feishu" && via(surface) !== "group" && via(surface) !== "weixin" && /^\d{10}(?:\.\d+)?$/.test(m.ts) ? Number(m.ts) * 1000 : NaN;
   const sent = Number.isFinite(numeric) && numeric <= 8.64e15 ? numeric : null;
   const recorded = Number.isFinite(m.createdAt) && m.createdAt > 0 && m.createdAt <= 8.64e15 ? m.createdAt : null;
   const at = sent ?? recorded;

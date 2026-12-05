@@ -275,7 +275,7 @@ fn context_menu_slots(v : view::View, wid : Int) -> Unit {
     let n = k.untracked()
     let (x, y) = (context.x, context.y)
     let open = fn() { context_now.get() == n && context.window == wid }
-    let kept : mbt_compat::Ref[Option[Array[Option[sf::MenuItem]]]] = mbt_compat::ref_new(Option::None)
+    let kept : signals::Ref[Option[Array[Option[sf::MenuItem]]]] = mbt_compat::ref_new(Option::None)
     let live = fn() {
       context_said.get() |> ignore
       context_items()

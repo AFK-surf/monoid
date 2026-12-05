@@ -9,6 +9,7 @@
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
 import "codec"
+import "collections"
 import "mbt_compat"
 import "sf"
 import "signals"
@@ -175,9 +176,9 @@ struct VaultInstances {
   mut next_id : Int
   mut next_pending : Int
   mut all_lock_gen : Int
-  instances : mbt_compat::OrderedMap[Int, VaultInstance]
-  ws_gen : mbt_compat::OrderedMap[String, Int]
-  vault_gen : mbt_compat::OrderedMap[String, Int]
+  instances : collections::OrderedMap[Int, VaultInstance]
+  ws_gen : collections::OrderedMap[String, Int]
+  vault_gen : collections::OrderedMap[String, Int]
 }
 
 ///|
@@ -498,7 +499,7 @@ pub fn item_field_set_shown(instance_id : Int, field_key : String, shown : Bool)
 /// What `vault.putItem` is given for an item: the vault, the item's id where it is one already, what
 /// it holds (`words`: its fields' words by name, as typed; `about`, what it is for, its notes), and, where agents may
 /// ask for it, how (`mode`, its hosts, its variable), its longest grant (`lasts`: "default" its vault's) and its about.
-pub fn vault_put_params(vault : String, row : Option[mbt_compat::MbtJson], was : Option[mbt_compat::MbtJson], k : String, words : mbt_compat::OrderedMap[String, String], agent : Bool, mode : String, lasts : String) -> Array[(String, mbt_compat::MbtJson)] {
+pub fn vault_put_params(vault : String, row : Option[mbt_compat::MbtJson], was : Option[mbt_compat::MbtJson], k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String, lasts : String) -> Array[(String, mbt_compat::MbtJson)] {
   let got = fn(f : String) { mbt_compat::str_trim(mbt_compat::ordered_map_get_mapkey(words, f).unwrap_or(""), chars=" \n") }
   let name = mbt_compat::str_trim(mbt_compat::ordered_map_get_mapkey(words, "name").unwrap_or(""), chars=" ")
   // (an editor without the field keeps the notes it had)
@@ -551,7 +552,7 @@ pub fn vault_put_params(vault : String, row : Option[mbt_compat::MbtJson], was :
 
 ///|
 /// The hosts typed (`words`' hosts: by commas, spaces or lines).
-pub fn vault_hosts(words : mbt_compat::OrderedMap[String, String]) -> Array[String] {
+pub fn vault_hosts(words : collections::OrderedMap[String, String]) -> Array[String] {
   let out : Array[String] = []
   for h in mbt_compat::ordered_map_get_mapkey(words, "hosts").unwrap_or("").replace(",", " ").replace("\n", " ").split(" ") {
     if h != "" {
@@ -564,7 +565,7 @@ pub fn vault_hosts(words : mbt_compat::OrderedMap[String, String]) -> Array[Stri
 ///|
 /// Whether an item's words can be saved: its name, what its kind needs, and the hosts where a
 /// proxy gives it; the problem's name, or "" none.
-pub fn vault_problem(k : String, words : mbt_compat::OrderedMap[String, String], agent : Bool, mode : String) -> String {
+pub fn vault_problem(k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String) -> String {
   let got = fn(f : String) { mbt_compat::str_trim(mbt_compat::ordered_map_get_mapkey(words, f).unwrap_or(""), chars=" \n") }
   let filled_in = match k {
     "token" => got("value") != ""

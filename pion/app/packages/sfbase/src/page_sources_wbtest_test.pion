@@ -9,6 +9,7 @@
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "mbt_compat"
+import "signals"
 import "view"
 
 ///|
@@ -18,8 +19,8 @@ test "overlapping views of one navigation entry retain each other's source in ei
     page_source_seen.v = 0
     let base = made_source()
     let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "same-entry", title: "", station_name: "" }
-    let first : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
-    let second : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+    let first : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+    let second : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
     let a = view::Tree::new(fn(v) {
       let src = page_entry_source(base, v, 101)
       first.v = Some(src)
@@ -51,7 +52,7 @@ test "a page leaving callback retains its source even if view cleanup has alread
   left_pages.clear()
   let base = made_source()
   let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "ordered-cleanup", title: "", station_name: "" }
-  let owned : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+  let owned : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) {
     let src = page_entry_source(base, v, 102)
     owned.v = Some(src)
@@ -72,7 +73,7 @@ test "equal chat entries associate leave sources by entry rather than page value
   left_pages.clear()
   let base = made_source()
   let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "equal-entries", title: "", station_name: "" }
-  let owned : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+  let owned : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) { owned.v = Some(page_entry_source(base, v, 202)) })
   page_entry_read(202, mbt_compat::opt_unwrap(owned.v), .Chat(r))
   page_entry_left(201, .Chat(r))
@@ -91,7 +92,7 @@ test "an undrawn replacement view does not hide the source which read the page" 
   left_pages.clear()
   let base = made_source()
   let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "undrawn-view", title: "", station_name: "" }
-  let read : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+  let read : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
   let a = view::Tree::new(fn(v) { read.v = Some(page_entry_source(base, v, 303)) })
   page_entry_read(303, mbt_compat::opt_unwrap(read.v), .Chat(r))
   let b = view::Tree::new(fn(v) { page_entry_source(base, v, 303) |> ignore })
@@ -109,7 +110,7 @@ test "a source that ends before its entry leaves keeps its last live chat projec
   left_pages.clear()
   let base = made_source()
   let r : ChatRef = ChatRef::{ station: "ws1/st1", session: "disposed-projection", title: "", station_name: "" }
-  let owned : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+  let owned : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
   let tree = view::Tree::new(fn(v) { owned.v = Some(page_entry_source(base, v, 404)) })
   let source = mbt_compat::opt_unwrap(owned.v)
   page_entry_read(404, source, .Chat(r))
@@ -130,8 +131,8 @@ test "waking a parked entry cancels its pending left_pages record without misali
   let base = made_source()
   let r1 : ChatRef = ChatRef::{ station: "ws1/st1", session: "parked-wake", title: "", station_name: "" }
   let r2 : ChatRef = ChatRef::{ station: "ws1/st1", session: "actually-left", title: "", station_name: "" }
-  let s1 : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
-  let s2 : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+  let s1 : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+  let s2 : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
   let t1 = view::Tree::new(fn(v) { s1.v = Some(page_entry_source(base, v, 501)) })
   let t2 = view::Tree::new(fn(v) { s2.v = Some(page_entry_source(base, v, 502)) })
   page_entry_read(501, mbt_compat::opt_unwrap(s1.v), .Chat(r1))

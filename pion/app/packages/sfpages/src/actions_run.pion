@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -59,8 +60,8 @@ struct RunCountKey {
   tone : String
   words : String
 }
-impl mbt_compat::MbtHash for RunCountKey {
-  fn hash_combine(self : RunCountKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for RunCountKey {
+  fn hash_combine(self : RunCountKey, hasher : collections::Hasher) -> Unit {
     self.tone.hash_combine(hasher)
     self.words.hash_combine(hasher)
   }
@@ -70,7 +71,7 @@ pub fn RunCountKey::hash(self : RunCountKey) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for RunCountKey {
+impl collections::MapKey for RunCountKey {
   fn key_hash(self : RunCountKey) -> Int {
     mbt_compat::mbt_hash(self)
   }

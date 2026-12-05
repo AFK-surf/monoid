@@ -63,9 +63,9 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   let held : signals::Signal[Bool] = signals::signal(false)
   // (pressed by a finger, shown so once it has stayed tap_indication_ms: one going on to scroll lights nothing)
   let press_lit : signals::Signal[Bool] = signals::signal(false)
-  let press_due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let press_due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   // (what a finger pressing it read ahead, let go as it is let go without opening it: a hold)
-  let primed : mbt_compat::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
+  let primed : signals::Ref[Option[sfbase::TopicLease]] = mbt_compat::ref_new(Option::None)
   let opened = mbt_compat::ref_new(false)
   // (its chat's whole row, asked as the hand comes to it: held while the hand is on it, pointed at, its menu open, or
   // a press waits for it)
@@ -77,8 +77,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   let then_whole = fn(run : (sfbase::ChatItem) -> Unit, gone : () -> Unit) { whole.then(run, gone) }
   // (where the last press went down, and its state line: pressed there, while the core says which message that is
   // about and nothing in it is unread, its chat goes there as it opens: ChatMark.tsx jumpFromLine)
-  let down_at : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
-  let state_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let down_at : signals::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
+  let state_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let press = fn() {
     let i = signals::untracked(item)
     opened.v = true

@@ -12,6 +12,7 @@ import "mbt_compat"
 import "sfapp"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // Shared blackbox test harness helpers for test packages outside `stillfail/sfapp` (such as `stillfail/sfapp_realsize`).
@@ -103,7 +104,7 @@ pub fn screen_in(mode : String, win : (String, Double, Double, Int, String), lan
   let latin = match latin { Some(__mbt_v) => __mbt_v, None => Option::None }
 
   let (_, w, h, platform, width) = win
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s

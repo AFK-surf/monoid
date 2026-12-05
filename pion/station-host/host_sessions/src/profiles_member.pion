@@ -440,10 +440,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       else { self.page_opened(id,generation,token,screen,nothing) }
     }
     Refused(token,status,words) => { answer_refused(self.asker(token),status,words); false }
-    SessionCountsReady(_, err) => {
-      self.pending_overviews.drain(overview_for, err)
-      err == ""
-    }
+    SessionCountsReady(_, err) => self.pending_overviews.finish_session_counts(overview_for, err)
     Made(token,trial,login) => {
       let ask = self.asker(token)
       match self.made(w,trial) {

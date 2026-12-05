@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "ui"
@@ -55,7 +56,7 @@ fn words_within(t : ui::Tester, rect : (Double, Double, Double, Double)) -> Arra
 ///|
 /// The node rows (choice_row_node's) laid out `look`, on a window of `platform`; how many times each was pressed, by
 /// label, in `pressed`.
-fn choice_rows_tester(look : Look, platform : Int, pressed : mbt_compat::OrderedMap[String, Int], card? : Bool) -> ui::Tester {
+fn choice_rows_tester(look : Look, platform : Int, pressed : collections::OrderedMap[String, Int], card? : Bool) -> ui::Tester {
   let card = match card { Some(__mbt_v) => __mbt_v, None => false }
 
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=600.0, platform=platform, loc="src/controls/choice_row_node_wbtest.mbt:62:11-62:68@ui")
@@ -84,7 +85,7 @@ fn choice_rows_check(look : Look, platform : Int, card? : Bool) -> Unit {
   let card = match card { Some(__mbt_v) => __mbt_v, None => false }
 
   let about = "\{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))} on \{platform}, card \{card}"
-  let pressed : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let pressed : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let t = choice_rows_tester(look, platform, pressed, card=card)
   for s in choice_rows {
     let all = t.all(.Button, label=s.label)
@@ -132,10 +133,10 @@ fn node_choice_row(col : view::View, i : Int, count : (String) -> Unit) -> Unit 
 /// What each row stood as in a panel's body (its label: where and how big, read out, drawn at rest, its words), and
 /// how many times each was pressed: the rows of a node panel's body (panel_nodes), opened on a window `at` by its 打开 (`pressed`: a sheet a press opened, a small panel beside it) or by nothing (a sheet, a
 /// dialog in the middle of the window), at rest; each tapped once in its middle.
-fn panel_choice_rows(at : (Int, Double, Double), pressed : Bool, listed? : Bool) -> Result[(Array[String], mbt_compat::OrderedMap[String, Int]), MbtFailure] {
+fn panel_choice_rows(at : (Int, Double, Double), pressed : Bool, listed? : Bool) -> Result[(Array[String], collections::OrderedMap[String, Int]), MbtFailure] {
   let listed = match listed { Some(__mbt_v) => __mbt_v, None => false }
   Ok({
-    let count : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let count : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     let tally = fn(k : String) { count.set(k, mbt_compat::ordered_map_get_mapkey(count, k).unwrap_or(0) + 1) }
     let open = fn(from : Anchor) {
       let from = if pressed {

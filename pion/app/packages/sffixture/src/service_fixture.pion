@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sfbase"
@@ -25,7 +26,7 @@ import "sfbase"
 
 ///|
 /// The service's own topics: its job (as the mode has it) and how its page's resources came.
-pub fn fixture_service_topic(f : Fixture, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_service_topic(f : Fixture, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   match name {
     "job" => {
       let m = match fix_job(settings::text(Some(mbt_compat::MbtJson::Object(params)), "id")) {

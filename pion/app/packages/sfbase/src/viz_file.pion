@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -151,7 +152,7 @@ fn viz_origin(url : String) -> String {
 
 ///|
 pub fn viz_tokens_json(dark : Bool) -> String {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for t in viz_tokens(dark) {
     m.set(t.0, mbt_compat::MbtJson::String(t.1))
   }
@@ -449,7 +450,7 @@ fn viz_loaded(l : VizLoad) -> Option[Result[(String, Option[mbt_compat::MbtJson]
 ///|
 /// The file's page and what it kept asked of the core, into `l` (viz_load's).
 fn viz_ask(src : Source, l : VizLoad, station : String, key : String, path : String, size : Double) -> Unit {
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(viz_base_name(path)))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(viz_base_name(path)))])
   chat_keep(p, size)
   (src.read_bytes)(
     "station.file",

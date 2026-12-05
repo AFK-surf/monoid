@@ -329,7 +329,7 @@ test "a preset's folder comes from the chosen station when its first read is lat
     new_run()
     let calls : Array[Made] = []
     let base = preset_calls("newchat-preset-new-browse-repos", calls)
-    let held : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+    let held : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
     let src : sfbase::Source = { let __mbt_su_b_87 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_87.topic_read, topic_key: __mbt_su_b_87.topic_key, topic_keyed: __mbt_su_b_87.topic_keyed, topic_scope: __mbt_su_b_87.topic_scope, topic_alive: __mbt_su_b_87.topic_alive, topic_lease_own: __mbt_su_b_87.topic_lease_own, waits: __mbt_su_b_87.waits, generation: __mbt_su_b_87.generation, call: fn(name, params, done) {
       if name == "drive.folders" && settings::text(Some(params), "station") == "ws1/st2" && held.v is Option::None {
         held.v = Some(done)
@@ -966,7 +966,7 @@ test "wide, the dialog's 添加目录 under a mouse is lit round, out past its t
 /// 项目: newchat-preset-new-browse-repos) over its fixture whose core answers each call as late as `pace` says when it
 /// is asked (the walk answered at once), as a device's host draws it (check_looks off), at rest; the calls made to
 /// `calls`.
-fn picker_press_tester(s : Screen, pace : mbt_compat::Ref[Double], calls : Array[Made]) -> Result[ui::Tester, MbtFailure] { Ok({
+fn picker_press_tester(s : Screen, pace : signals::Ref[Double], calls : Array[Made]) -> Result[ui::Tester, MbtFailure] { Ok({
   new_run()
   let src = sffixture::round_trip_by(preset_calls("newchat-preset-new-browse", calls), fn() { pace.v })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=s.w, h=s.h, platform=s.platform, loc="src/sfapp/presets_wbtest.mbt:944:11-944:105@stillfail")
@@ -1308,8 +1308,8 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
   //    and async/delayed delete projection restores focus to adjacent row
   new_run()
   let extra_presets : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p-1")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("name", mbt_compat::MbtJson::String("Alpha")), ("summary", mbt_compat::MbtJson::String("s1"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p-2")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("name", mbt_compat::MbtJson::String("Beta")), ("summary", mbt_compat::MbtJson::String("s2"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p-3")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("name", mbt_compat::MbtJson::String("Gamma")), ("summary", mbt_compat::MbtJson::String("s3"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p-4")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("name", mbt_compat::MbtJson::String("Delta")), ("summary", mbt_compat::MbtJson::String("s4"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p-5")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("name", mbt_compat::MbtJson::String("Epsilon")), ("summary", mbt_compat::MbtJson::String("s5"))]))]
-  let cur_list : mbt_compat::Ref[Array[mbt_compat::MbtJson]] = mbt_compat::ref_new(extra_presets.copy())
-  let pending_delete : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let cur_list : signals::Ref[Array[mbt_compat::MbtJson]] = mbt_compat::ref_new(extra_presets.copy())
+  let pending_delete : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
   let base5 = sffixture::fixture("newchat")
   let list_ver = signals::signal(0)
   let src5 : sfbase::Source = { let __mbt_su_b_394 : sfbase::Source = base5; sfbase::Source::{ topic_read: fn(name, params) {

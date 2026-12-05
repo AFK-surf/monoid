@@ -211,6 +211,7 @@ export const NOTES: [number, string][] = [
   [204, "station_move refuses a chat with over 1 GB of execution history until you ask the person, on a card, whether it goes alone (history: \"without\": it goes on there afresh) or with it (history: \"with\"); never choose for them."],
   [205, "New tool session_usage: this session's own model usage (tokens, calls, list-price cost estimate) in all and by the person each turn worked for; asked how usage is counted, read the attribution rules in skill stillfail-chats. A chat you open with chat_create now goes to the person your current turn works for, not the chat's first starter."],
   [206, "password_use/password_run now carry Bitwarden custom fields: visible custom fields appear in the approval notice and as STILLFAIL_FIELD_<NAME>; hidden custom fields are exported as STILLFAIL_FIELD_<NAME> (and redacted in output) only in env mode when at least 4 UTF-8 bytes long, never in proxy/ssh/file modes."],
+  [207, "Messages can come from personal WeChat (ClawBot / iLink) chats, via=\"weixin\": a direct chat's thread is its user id twice (<user>@im.wechat/<user>@im.wechat); options cards show there as numbered plain text, and attachments appear under Unfetched files for chat_history fetch."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

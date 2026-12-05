@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -26,27 +27,27 @@ fn actual_row_handoff(legacy : Bool, end_early : Bool, intermediate : Bool, dupl
 
   new_run()
   let sent : Array[String] = []
-  let left : Array[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] = []
+  let left : Array[collections::OrderedMap[String, mbt_compat::MbtJson]] = []
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = sffixture::fixture("chat")
   let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   let raw = sfbase::chat_params(chat)
   let params = sfbase::core_topic_params("chat", raw)
-  let which = fn(name : String, p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let which = fn(name : String, p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     name == "chat" && mbt_compat::ordered_map_get_mapkey(p, "station") == Some(mbt_compat::MbtJson::String(chat.station)) && mbt_compat::ordered_map_get_mapkey(p, "session") == Some(mbt_compat::MbtJson::String(chat.session))
   }
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, args, done) { calls.push((name, args)); (base.call)(name, args, done) }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, p) { sfbase::wire_topic_key(name, sfbase::core_topic_params(name, p)) }; let __mbt_su_f_4 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_5 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, args, done) { calls.push((name, args)); (base.call)(name, args, done) }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, p) { sfbase::wire_topic_key(name, sfbase::core_topic_params(name, p)) }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
     if !which(name, p) { return (base.topic_read)(name, p) }
     let sub = client.follow_topic(name, params=sfbase::core_topic_params(name, p))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_6 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
+  }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
     if which(name, p) { client.follow_topic(name, params=sfbase::core_topic_params(name, p)).waiting } else { (base.waits)(name, p) }
-  }; let __mbt_su_f_7 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
+  }; let __mbt_su_f_7 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
     if which(name, p) { left.push(p.copy()) }
     if reason is sfbase::TopicLeave::Owned(stop) { stop(); return }
     if which(name, p) { client.leave_topic(name, params=sfbase::core_topic_params(name, p)) } else { (base.leave)(name, p, reason) }
-  }; let __mbt_su_f_8 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
+  }; let __mbt_su_f_8 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
     if which(name, p) { client.release_topic(name, params=sfbase::core_topic_params(name, p)) } else { (base.release)(name, p) }
   }; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, topic_key: __mbt_su_f_3, topic_keyed: __mbt_su_f_4, topic_read: __mbt_su_f_5, waits: __mbt_su_f_6, leave: __mbt_su_f_7, release: __mbt_su_f_8 } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, pointing=.Finger, native=.Finger, loc="src/sfapp/page_scope_handoff_wbtest.mbt:39:11-39:132@stillfail")

@@ -50,7 +50,7 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1149
+pub let CATALOG_COUNT : Int = 1152
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1203,6 +1203,9 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "station.vault.kind.token" => Some(LangEntries::{ zh: CatalogEntry::Plain("Token"), zh_tw: CatalogEntry::Plain("Token"), en: CatalogEntry::Plain("Token"), ja: CatalogEntry::Plain("Token"), ko: CatalogEntry::Plain("Token") })
     "station.wait.credits" => Some(LangEntries::{ zh: CatalogEntry::Plain("API Key 余额恢复"), zh_tw: CatalogEntry::Plain("API Key 餘額恢復"), en: CatalogEntry::Plain("API key credits to recover"), ja: CatalogEntry::Plain("API キー残高の回復"), ko: CatalogEntry::Plain("API 키 잔액 회복") })
     "station.wait.overloaded" => Some(LangEntries::{ zh: CatalogEntry::Plain("模型恢复可用"), zh_tw: CatalogEntry::Plain("模型恢復可用"), en: CatalogEntry::Plain("the model to free up"), ja: CatalogEntry::Plain("モデルの空き"), ko: CatalogEntry::Plain("모델 여유 확보") })
+    "station.weixin.notRegistered" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有这次扫码对应的微信登录，请重新扫码"), zh_tw: CatalogEntry::Plain("沒有這次掃碼對應的微信登入，請重新掃碼"), en: CatalogEntry::Plain("No WeChat login from that scan; scan again"), ja: CatalogEntry::Plain("その QR コードスキャンに対応する WeChat ログインが見つかりません。もう一度スキャンしてください"), ko: CatalogEntry::Plain("해당 QR 스캔에 연결된 WeChat 로그인을 찾을 수 없습니다. 다시 스캔하세요") })
+    "station.weixin.registerFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法开始微信扫码登录：{error}"), zh_tw: CatalogEntry::Plain("無法開始微信掃碼登入：{error}"), en: CatalogEntry::Plain("Couldn't start WeChat QR login: {error}"), ja: CatalogEntry::Plain("WeChat QR ログインを開始できませんでした：{error}"), ko: CatalogEntry::Plain("WeChat QR 로그인을 시작할 수 없습니다: {error}") })
+    "station.weixin.verifyCodeRequired" => Some(LangEntries::{ zh: CatalogEntry::Plain("请输入微信里显示的验证码"), zh_tw: CatalogEntry::Plain("請輸入微信中顯示的驗證碼"), en: CatalogEntry::Plain("Enter the verification code shown in WeChat"), ja: CatalogEntry::Plain("WeChat に表示された確認コードを入力してください"), ko: CatalogEntry::Plain("WeChat에 표시된 인증 코드를 입력하세요") })
     _ => None
   }
 }

@@ -379,7 +379,7 @@ static const char *stillfail_host_data_dir(void) {
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
  * populate default `MBUI_LOCALE` / `MBUI_DEVICE_NAME` / `MBUI_DEVICE_MODEL` with zero `setenv` race.
  * Startup `MBUI_READONLY` / `MBUI_CALL_LOG` / `MBUI_CORE_DUMP` reads are handled natively by
- * `invar/packages/hostapi` (`startup_default_host()` -> `mbt_compat::mbt_get_env`). */
+ * `invar/packages/hostapi` (`startup_default_host()` -> `halt::get_env`). */
 __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #if defined(__APPLE__)
     stillfail_host_apple_init_env();

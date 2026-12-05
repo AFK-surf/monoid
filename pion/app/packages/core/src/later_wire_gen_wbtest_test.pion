@@ -9,6 +9,7 @@
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
 import "mbt_compat"
+import "signals"
 
 // White-box unit, security, and seeded differential tests for O(1) wire-identity tail scanning in `Client::later_at`.
 
@@ -219,7 +220,7 @@ test "Client::later_at hits zero-parse fast path with 16-digit production conn a
 }
 
 ///|
-fn xorshift32(state : mbt_compat::Ref[Int]) -> Int {
+fn xorshift32(state : signals::Ref[Int]) -> Int {
   let mut x = state.v
   x = x ^ (x << 13)
   x = x ^ ((x.reinterpret_as_uint() >> 17).reinterpret_as_int())

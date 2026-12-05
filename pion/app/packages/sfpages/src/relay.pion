@@ -72,7 +72,7 @@ struct RelayShown {
 /// What the picker shows now, read in node `v` (its body's or its foot's): as it was while it goes (relayed, what it
 /// showed is let go of as it closes; kept as it was till it is gone, not emptied under it).
 fn relay_shown(v : view::View) -> () -> RelayShown {
-  let last : mbt_compat::Ref[Option[RelayShown]] = mbt_compat::ref_new(Option::None)
+  let last : signals::Ref[Option[RelayShown]] = mbt_compat::ref_new(Option::None)
   fn() {
     match (v.leaving(), last.v) {
       (true, Some(was)) => was
@@ -300,6 +300,7 @@ fn relay_origin(kind : String) -> String {
   match kind {
     "feishu" | "lark" => "feishu"
     "group" => "group"
+    "weixin" => "weixin"
     _ => "slack"
   }
 }
@@ -320,13 +321,13 @@ fn relay_avatar(parent : view::View, src : sfbase::Source, conn : () -> Option[m
         Some(p) => (src.picture)(p, 0)
         Option::None => ""
       }
-    }, relay_mark_size, loc="src/sfpages/relay.mbt:350:5-355:24@stillfail")
-  }, loc="src/sfpages/relay.mbt:349:3-356:5@stillfail")
+    }, relay_mark_size, loc="src/sfpages/relay.mbt:351:5-356:24@stillfail")
+  }, loc="src/sfpages/relay.mbt:350:3-357:5@stillfail")
   parent.show(fn() { picture() is Option::None && conn() is Some(_) }, at_once=true, fn(b) {
-    sf::style_node(b, fn() { relay_avatar_box }, loc="src/sfpages/relay.mbt:358:5-358:49@stillfail")
-    sf::origin_mark_node(b, fn() { relay_origin(settings::text(conn(), "kind")) }, relay_kind_size, loc="src/sfpages/relay.mbt:359:5-359:90@stillfail")
+    sf::style_node(b, fn() { relay_avatar_box }, loc="src/sfpages/relay.mbt:359:5-359:49@stillfail")
+    sf::origin_mark_node(b, fn() { relay_origin(settings::text(conn(), "kind")) }, relay_kind_size, loc="src/sfpages/relay.mbt:360:5-360:90@stillfail")
     |> ignore
-  }, loc="src/sfpages/relay.mbt:357:3-361:5@stillfail")
+  }, loc="src/sfpages/relay.mbt:358:3-362:5@stillfail")
 }
 
 ///|
@@ -342,32 +343,32 @@ fn relay_via(parent : view::View, src : sfbase::Source, bot : () -> String, join
     mbt_compat::arr_to_array(mbt_compat::arr_map(sf::t("web-main.relay.via", args=[("bot", "\u{E000}")]).split("\u{E000}"), fn(w) { w }))
   }
   parent.show(fn() { conn() is Some(_) }, fn(b) {
-    sf::style_node(b, fn() { relay_via_box }, loc="src/sfpages/relay.mbt:380:5-380:46@stillfail")
-    b.box(fn(g) { sf::style_node(g, fn() { relay_grow }, in_row=true, loc="src/sfpages/relay.mbt:381:19-381:70@stillfail") }, loc="src/sfpages/relay.mbt:381:5-381:73@stillfail") |> ignore
+    sf::style_node(b, fn() { relay_via_box }, loc="src/sfpages/relay.mbt:381:5-381:46@stillfail")
+    b.box(fn(g) { sf::style_node(g, fn() { relay_grow }, in_row=true, loc="src/sfpages/relay.mbt:382:19-382:70@stillfail") }, loc="src/sfpages/relay.mbt:382:5-382:73@stillfail") |> ignore
     b.show(fn() { split()[0] != "" }, at_once=true, fn(w) {
-      sf::words_node(w, fn() { split()[0] }, fn() { relay_via_words }, loc="src/sfpages/relay.mbt:383:7-383:71@stillfail") |> ignore
-    }, loc="src/sfpages/relay.mbt:382:5-384:7@stillfail")
+      sf::words_node(w, fn() { split()[0] }, fn() { relay_via_words }, loc="src/sfpages/relay.mbt:384:7-384:71@stillfail") |> ignore
+    }, loc="src/sfpages/relay.mbt:383:5-385:7@stillfail")
     b.box(fn(v) {
-      sf::style_node(v, fn() { relay_via_bot }, loc="src/sfpages/relay.mbt:386:7-386:48@stillfail")
+      sf::style_node(v, fn() { relay_via_bot }, loc="src/sfpages/relay.mbt:387:7-387:48@stillfail")
       relay_avatar(v, src, conn)
-      sf::words_node(v, fn() { settings::text(conn(), "name") }, fn() { relay_via_name }, loc="src/sfpages/relay.mbt:388:7-388:80@stillfail") |> ignore
-    }, loc="src/sfpages/relay.mbt:385:5-389:7@stillfail")
+      sf::words_node(v, fn() { settings::text(conn(), "name") }, fn() { relay_via_name }, loc="src/sfpages/relay.mbt:389:7-389:80@stillfail") |> ignore
+    }, loc="src/sfpages/relay.mbt:386:5-390:7@stillfail")
     |> ignore
     b.show(fn() { split().length() > 1 && split()[1] != "" }, at_once=true, fn(w) {
-      sf::words_node(w, fn() { split()[1] }, fn() { relay_via_words }, loc="src/sfpages/relay.mbt:392:7-392:71@stillfail") |> ignore
-    }, loc="src/sfpages/relay.mbt:391:5-393:7@stillfail")
+      sf::words_node(w, fn() { split()[1] }, fn() { relay_via_words }, loc="src/sfpages/relay.mbt:393:7-393:71@stillfail") |> ignore
+    }, loc="src/sfpages/relay.mbt:392:5-394:7@stillfail")
     // (接力时加入, where the bot is to join it as it relays)
     b.show(joins, at_once=true, fn(w) {
-      sf::words_node(w, fn() { " · " + sf::t("web-main.relay.bot.join") }, fn() { relay_via_words }, loc="src/sfpages/relay.mbt:396:7-396:101@stillfail") |> ignore
-    }, loc="src/sfpages/relay.mbt:395:5-397:7@stillfail")
+      sf::words_node(w, fn() { " · " + sf::t("web-main.relay.bot.join") }, fn() { relay_via_words }, loc="src/sfpages/relay.mbt:397:7-397:101@stillfail") |> ignore
+    }, loc="src/sfpages/relay.mbt:396:5-398:7@stillfail")
     // (换一个, where the place has other bots of its workspace: the bots shown under it to choose from)
     b.show(change, at_once=true, fn(w) {
-      w.row(.Is(true), loc="src/sfpages/relay.mbt:400:7-400:22@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/relay.mbt:400:7-400:49@stillfail") |> ignore
-      sf::words_node(w, fn() { " · " }, fn() { relay_via_words }, loc="src/sfpages/relay.mbt:401:7-401:66@stillfail") |> ignore
-      sf::text_action_node(w, fn() { sf::t("web-main.relay.changeBot") }, fn() { sfbase::relaying.choosing.set(true) }, style=fn() { relay_more_words }, box=fn() { relay_via_change }, loc="src/sfpages/relay.mbt:402:7-408:8@stillfail")
+      w.row(.Is(true), loc="src/sfpages/relay.mbt:401:7-401:22@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/relay.mbt:401:7-401:49@stillfail") |> ignore
+      sf::words_node(w, fn() { " · " }, fn() { relay_via_words }, loc="src/sfpages/relay.mbt:402:7-402:66@stillfail") |> ignore
+      sf::text_action_node(w, fn() { sf::t("web-main.relay.changeBot") }, fn() { sfbase::relaying.choosing.set(true) }, style=fn() { relay_more_words }, box=fn() { relay_via_change }, loc="src/sfpages/relay.mbt:403:7-409:8@stillfail")
       |> ignore
-    }, loc="src/sfpages/relay.mbt:399:5-410:7@stillfail")
-  }, loc="src/sfpages/relay.mbt:379:3-411:5@stillfail")
+    }, loc="src/sfpages/relay.mbt:400:5-411:7@stillfail")
+  }, loc="src/sfpages/relay.mbt:380:3-412:5@stillfail")
 }
 
 ///|
@@ -378,11 +379,11 @@ fn relay_via(parent : view::View, src : sfbase::Source, bot : () -> String, join
 fn relay_bot_choice(parent : view::View, src : sfbase::Source, shown : () -> RelayShown) -> Unit {
   let via = fn() { settings::field(shown().view, "via") }
   parent.box(fn(b) {
-    sf::style_node(b, fn() { relay_bots_box }, loc="src/sfpages/relay.mbt:422:5-422:47@stillfail")
+    sf::style_node(b, fn() { relay_bots_box }, loc="src/sfpages/relay.mbt:423:5-423:47@stillfail")
     b.box(fn(h) {
-      sf::style_node(h, fn() { relay_group_head_box }, loc="src/sfpages/relay.mbt:424:7-424:55@stillfail")
-      sf::words_node(h, fn() { sf::t("web-main.relay.bots") }, fn() { relay_group_head }, loc="src/sfpages/relay.mbt:425:7-425:90@stillfail") |> ignore
-    }, loc="src/sfpages/relay.mbt:423:5-426:7@stillfail")
+      sf::style_node(h, fn() { relay_group_head_box }, loc="src/sfpages/relay.mbt:425:7-425:55@stillfail")
+      sf::words_node(h, fn() { sf::t("web-main.relay.bots") }, fn() { relay_group_head }, loc="src/sfpages/relay.mbt:426:7-426:90@stillfail") |> ignore
+    }, loc="src/sfpages/relay.mbt:424:5-427:7@stillfail")
     |> ignore
     // (the bots by id once, and the one replying by member: each row reads its own, told only as it changes or comes to
     // reply or stops)
@@ -400,7 +401,7 @@ fn relay_bot_choice(parent : view::View, src : sfbase::Source, shown : () -> Rel
           sfbase::relaying.choosing.set(false)
         }
       }, end=fn(r) {
-        sf::words_node(r, fn() { sf::t("web-main.relay.bot." + state()) }, fn() { sf::place_note_look(on()) }, loc="src/sfpages/relay.mbt:452:11-452:113@stillfail") |> ignore
+        sf::words_node(r, fn() { sf::t("web-main.relay.bot." + state()) }, fn() { sf::place_note_look(on()) }, loc="src/sfpages/relay.mbt:453:11-453:113@stillfail") |> ignore
         r.show(fn() { settings::opt_text(bot(), "invite") is Some(_) }, at_once=true, fn(w) {
           sf::text_action_node(w, fn() { sf::t("web-main.relay.copyInvite") }, fn() {
             let place = match shown().picked {
@@ -408,12 +409,12 @@ fn relay_bot_choice(parent : view::View, src : sfbase::Source, shown : () -> Rel
               Option::None => ""
             }
             sfbase::copy_out(settings::text(bot(), "invite"), said=sf::t("web-main.relay.inviteCopied", args=[("place", place)]))
-          }, style=fn() { relay_more_words }, box=fn() { relay_via_change }, loc="src/sfpages/relay.mbt:454:13-466:14@stillfail")
+          }, style=fn() { relay_more_words }, box=fn() { relay_via_change }, loc="src/sfpages/relay.mbt:455:13-467:14@stillfail")
           |> ignore
-        }, loc="src/sfpages/relay.mbt:453:11-468:13@stillfail")
-      }, loc="src/sfpages/relay.mbt:438:7-470:8@stillfail")
-    }, loc="src/sfpages/relay.mbt:432:5-471:7@stillfail")
-  }, loc="src/sfpages/relay.mbt:421:3-472:5@stillfail")
+        }, loc="src/sfpages/relay.mbt:454:11-469:13@stillfail")
+      }, loc="src/sfpages/relay.mbt:439:7-471:8@stillfail")
+    }, loc="src/sfpages/relay.mbt:433:5-472:7@stillfail")
+  }, loc="src/sfpages/relay.mbt:422:3-473:5@stillfail")
   |> ignore
 }
 
@@ -423,13 +424,13 @@ fn relay_bot_choice(parent : view::View, src : sfbase::Source, shown : () -> Rel
 /// (@sf.offers_node): the one chosen put in for that `@` (its name in place of it and what was typed after it).
 fn relay_note(parent : view::View, src : sfbase::Source) -> Unit {
   parent.box(fn(b) {
-    sf::style_node(b, fn() { relay_note_field }, loc="src/sfpages/relay.mbt:482:5-482:49@stillfail")
-    sf::words_node(b, fn() { sf::t("web-main.relay.note") }, fn() { relay_note_label }, loc="src/sfpages/relay.mbt:483:5-483:88@stillfail") |> ignore
+    sf::style_node(b, fn() { relay_note_field }, loc="src/sfpages/relay.mbt:483:5-483:49@stillfail")
+    sf::words_node(b, fn() { sf::t("web-main.relay.note") }, fn() { relay_note_label }, loc="src/sfpages/relay.mbt:484:5-484:88@stillfail") |> ignore
     let f = sf::input_node(b, sfbase::relaying.note, placeholder=sf::t("web-main.relay.notePlaceholder"))
     relay_focused(f, "note")
     // the `@` the people shown are for as they were last shown: where it starts, the note up to and with it then, and
     // what was after the caret then (the range the choice is for ends where that begins)
-    let then : mbt_compat::Ref[(Int, String, String)] = mbt_compat::ref_new((-1, "", ""))
+    let then : signals::Ref[(Int, String, String)] = mbt_compat::ref_new((-1, "", ""))
     b.reacts(fn() {
       let at = settings::number(sfbase::relaying.mentions.get(), "at").to_int()
       (at, sfbase::relaying.note.text(), sfbase::relaying.note.selection().1)
@@ -462,8 +463,8 @@ fn relay_note(parent : view::View, src : sfbase::Source) -> Unit {
       let name = settings::text(Some(p), "name")
       sfbase::relaying.note.set(mbt_compat::str_clamped_view(now, end=at) + "@" + name + " " + mbt_compat::str_clamped_view(now, start=caret), caret=at + mbt_compat::utf16_len(name) + 2)
       sfbase::relaying.mention_closed.set(at)
-    }, fn() { sfbase::relay_mentions_close() }, sf::t("web-main.relay.people"), head=fn() { (sf::t("web-main.relay.people"), sfbase::relay_mention_query()) }, loc="src/sfpages/relay.mbt:508:5-539:6@stillfail")
-  }, loc="src/sfpages/relay.mbt:481:3-540:5@stillfail")
+    }, fn() { sfbase::relay_mentions_close() }, sf::t("web-main.relay.people"), head=fn() { (sf::t("web-main.relay.people"), sfbase::relay_mention_query()) }, loc="src/sfpages/relay.mbt:509:5-540:6@stillfail")
+  }, loc="src/sfpages/relay.mbt:482:3-541:5@stillfail")
   |> ignore
 }
 
@@ -499,7 +500,7 @@ fn relay_person(r : view::View, src : sfbase::Source, id : String, people : () -
   }
   let name = fn() { settings::text(p(), "name") }
   r.box(fn(l) {
-    sf::style_node(l, fn() { ref_logo }, loc="src/sfpages/relay.mbt:576:5-576:41@stillfail")
+    sf::style_node(l, fn() { ref_logo }, loc="src/sfpages/relay.mbt:577:5-577:41@stillfail")
     sf::avatar_node(l, fn() { id }, name, fn() {
       let picture = settings::text(p(), "picture")
       if picture == "" {
@@ -507,17 +508,17 @@ fn relay_person(r : view::View, src : sfbase::Source, id : String, people : () -
       } else {
         (src.picture)(picture, 0)
       }
-    }, relay_person_size, loc="src/sfpages/relay.mbt:577:5-584:26@stillfail")
-  }, loc="src/sfpages/relay.mbt:575:3-585:5@stillfail")
+    }, relay_person_size, loc="src/sfpages/relay.mbt:578:5-585:26@stillfail")
+  }, loc="src/sfpages/relay.mbt:576:3-586:5@stillfail")
   |> ignore
   r.box(fn(c) {
-    sf::style_node(c, fn() { ref_title_cell }, in_row=true, loc="src/sfpages/relay.mbt:588:5-588:60@stillfail")
-    sf::words_node(c, name, fn() { ref_title }, loc="src/sfpages/relay.mbt:589:5-589:48@stillfail") |> ignore
-  }, loc="src/sfpages/relay.mbt:587:3-590:5@stillfail")
+    sf::style_node(c, fn() { ref_title_cell }, in_row=true, loc="src/sfpages/relay.mbt:589:5-589:60@stillfail")
+    sf::words_node(c, name, fn() { ref_title }, loc="src/sfpages/relay.mbt:590:5-590:48@stillfail") |> ignore
+  }, loc="src/sfpages/relay.mbt:588:3-591:5@stillfail")
   |> ignore
   r.show(fn() { settings::opt_text(p(), "aka") is Some(_) }, at_once=true, fn(a) {
-    sf::words_node(a, fn() { settings::opt_text(p(), "aka").unwrap_or("") }, fn() { ref_time }, loc="src/sfpages/relay.mbt:593:5-593:86@stillfail") |> ignore
-  }, loc="src/sfpages/relay.mbt:592:3-594:5@stillfail")
+    sf::words_node(a, fn() { settings::opt_text(p(), "aka").unwrap_or("") }, fn() { ref_time }, loc="src/sfpages/relay.mbt:594:5-594:86@stillfail") |> ignore
+  }, loc="src/sfpages/relay.mbt:593:3-595:5@stillfail")
 }
 
 ///|
@@ -525,7 +526,7 @@ fn relay_person(r : view::View, src : sfbase::Source, id : String, people : () -
 /// picked or a link typed, waiting while the station relays it.
 fn relay_foot(v : view::View, src : sfbase::Source, close : () -> Unit) -> Unit {
   let shown = relay_shown(v)
-  sf::button_node(v, fn() { sf::t("common.cancel") }, fn() { close() }, tone=.Ghost, loc="src/sfpages/relay.mbt:602:3-602:84@stillfail") |> ignore
+  sf::button_node(v, fn() { sf::t("common.cancel") }, fn() { close() }, tone=.Ghost, loc="src/sfpages/relay.mbt:603:3-603:84@stillfail") |> ignore
   sf::button_node(v, fn() {
     match shown().picked {
       Some(row) => sf::t("web-main.relay.goTo", args=[("place", settings::text(Some(row), "name"))])
@@ -534,7 +535,7 @@ fn relay_foot(v : view::View, src : sfbase::Source, close : () -> Unit) -> Unit 
   }, fn() { sfbase::relay_go(src, sfbase::relay_view_now(), done=close) }, tone=.Primary, busy=fn() { sfbase::relaying.busy.get() }, disabled=fn() {
     let s = shown()
     !(s.picked is Some(_) || settings::opt_text(s.view, "link") is Some(_))
-  }, loc="src/sfpages/relay.mbt:603:3-618:4@stillfail")
+  }, loc="src/sfpages/relay.mbt:604:3-619:4@stillfail")
   |> ignore
 }
 

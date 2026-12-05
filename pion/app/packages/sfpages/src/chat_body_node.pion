@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -38,14 +39,14 @@ import "view"
 enum ChatSightWindow {
   Unknown
   Unresolved
-  Window(Array[String], mbt_compat::OrderedMap[String, Int], Int, Int, Int, Int)
+  Window(Array[String], collections::OrderedMap[String, Int], Int, Int, Int, Int)
 }
 
 ///|
 /// What a chat's list shows for each of its rows (chat_body_rows'): its key, what it is, the room over it.
 struct ChatBodyRows {
   keys : Array[String]
-  rows : mbt_compat::OrderedMap[String, ChatBodyRow]
+  rows : collections::OrderedMap[String, ChatBodyRow]
 }
 
 ///|
@@ -73,9 +74,9 @@ enum ChatBodyGap {
 /// what was sent from here goes on by (the key it was sent as). Written only as
 /// its keys are worked out (chat_body_rows, in the computed that does it), read by nothing else.
 struct ChatBodyKept {
-  sent : mbt_compat::OrderedMap[Double, String]
-  sent_as : mbt_compat::OrderedMap[String, String]
-  here : mbt_compat::OrderedMap[String, Bool]
+  sent : collections::OrderedMap[Double, String]
+  sent_as : collections::OrderedMap[String, String]
+  here : collections::OrderedMap[String, Bool]
 }
 
 ///|
@@ -110,7 +111,7 @@ fn chat_body_rows(kept : ChatBodyKept, v : sfbase::ChatView, all : Array[sfbase:
   let keys = mbt_compat::arr_map(core_keys, fn(k) { mbt_compat::ordered_map_get_mapkey(kept.sent_as, k).unwrap_or(k) })
   // what was sent from here: the first of the core's rows of this device's own not there as it was sent (an outbox
   // entry, or a message after the newest there then) takes it over, going on by its key (row_keys')
-  let taken_by : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let taken_by : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for k in kept.sent_as.values() {
     taken_by.set(k, true)
   }
@@ -189,7 +190,7 @@ fn chat_body_rows(kept : ChatBodyKept, v : sfbase::ChatView, all : Array[sfbase:
     list.push(.Working(a))
     at_keys.push("act:" + a.key)
   }
-  let rows : mbt_compat::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
+  let rows : collections::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
   let keys : Array[String] = []
   for i, e in list {
     let joined = match e {
@@ -706,8 +707,8 @@ struct ChatBodyKeeps {
   opened : sf::LiveMap[String, Bool]
   copied : sf::LiveMap[String, Double]
   steadies : ActivitySteadies
-  faces : mbt_compat::OrderedMap[String, AgentFace]
-  tables : mbt_compat::OrderedMap[String, (view::Scroll, view::TracksKept)]
+  faces : collections::OrderedMap[String, AgentFace]
+  tables : collections::OrderedMap[String, (view::Scroll, view::TracksKept)]
 }
 
 ///|
@@ -719,7 +720,7 @@ struct ChatBodyKeeps {
 /// What the pieces of the long table at block `b` of the message of key `whole` scroll across beside and keep of its
 /// columns together (ChatBodyKeeps' `tables`), made as it is first asked: the last asked of them last, those asked
 /// longest ago let go first past chat_tables_most.
-fn chat_table_kept(tables : mbt_compat::OrderedMap[String, (view::Scroll, view::TracksKept)], whole : String, b : Int) -> (view::Scroll, view::TracksKept) {
+fn chat_table_kept(tables : collections::OrderedMap[String, (view::Scroll, view::TracksKept)], whole : String, b : Int) -> (view::Scroll, view::TracksKept) {
   let tk = whole + "#" + b.to_string()
   match mbt_compat::ordered_map_get_mapkey(tables, tk) {
     Some(kept) => {
@@ -760,7 +761,7 @@ fn chat_table_kept(tables : mbt_compat::OrderedMap[String, (view::Scroll, view::
 /// what covers the list's top comes to be (the bar's second row measured as the bar is laid out, after the list was
 /// made, or pressed open or shut; none: never another), where the list the page put somewhere and the reader has not
 /// moved since glides on with it, what it put there not under it (chat_stand_again).
-fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, mbt_compat::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[mbt_compat::MbtJson]]) -> view::View {
+fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[mbt_compat::MbtJson]]) -> view::View {
   let sending = match sending { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
   let core = match core { Some(__mbt_v) => __mbt_v, None => Option::None }
   let cover = match cover { Some(__mbt_v) => __mbt_v, None => fn() { bar_foot } }
@@ -792,21 +793,21 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let kept : ChatBodyKept = ChatBodyKept::{ sent: mbt_compat::ordered_map_new(), sent_as: mbt_compat::ordered_map_new(), here: mbt_compat::ordered_map_new() }
   // (when each key came into the list by data, by the list's `comes`, asked at its cause: what its row reads as it is
   // made; none for one there as the chat opened, simply there, or come by an answer at once)
-  let came_at : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let came_at : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   // (taken back from the stack's kept left (its on_rest's wake), till the chat's first answer since is placed: what
   // came meanwhile simply there, nothing of it held or made its way in, the list put where it was left)
   let reopening = mbt_compat::ref_new(false)
-  let on_reopened : mbt_compat::Ref[(Bool) -> Unit] = mbt_compat::ref_new(fn(_) { })
+  let on_reopened : signals::Ref[(Bool) -> Unit] = mbt_compat::ref_new(fn(_) { })
   let reopen_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
   // (an agent's message come by data while its agent's line shows and the list is at its foot: how it comes out of
   // that line's picture, worked out as its key comes, by the message's key (its first piece's), read by its row as it
   // is made; taken by that row, so a row made again later is simply there; what its pieces after the first read, their
   // glyphs on its clock: `out_taken`)
-  let out_plans : mbt_compat::OrderedMap[String, AgentOutPlan] = mbt_compat::ordered_map_new()
-  let out_taken : mbt_compat::OrderedMap[String, AgentOutPlan] = mbt_compat::ordered_map_new()
+  let out_plans : collections::OrderedMap[String, AgentOutPlan] = mbt_compat::ordered_map_new()
+  let out_taken : collections::OrderedMap[String, AgentOutPlan] = mbt_compat::ordered_map_new()
   // (the change each key's coming was last told at: `comes` is asked of each slice of a key, its plan and its turn's
   // line told once)
-  let turn_out_told : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let turn_out_told : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   // (each agent at work whose answer, a message ending its turn, came out: the turn it answered (its line goes for it);
   // and each agent whose line stays while its answer comes out of its picture, its turn over meanwhile:
   // chat_working_kept's)
@@ -831,7 +832,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   })
   // (worked out once as the view, its entries or what is on its way change, from what was worked out last where only
   // rows changed where they stand (chat_body_rows_again); the keys only change as rows come, go or are taken over)
-  let made_last : mbt_compat::Ref[Option[ChatBodyMade]] = mbt_compat::ref_new(Option::None)
+  let made_last : signals::Ref[Option[ChatBodyMade]] = mbt_compat::ref_new(Option::None)
   // (how many times the rows were made whole: what was sent from here as, kept, read again by the rows by key as they
   // go on from them)
   let made_whole = mbt_compat::ref_new(0)
@@ -850,8 +851,8 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // view of it comes, then by key, the same list going on; the list given kept, its rows made of it once, made anew of
   // another the source comes to keep in its place (its chat read again: chat_messages), the rows' era another with it;
   // given none after, the one given goes on)
-  let msgs_given : mbt_compat::Ref[Option[sfbase::ChatMessages]] = mbt_compat::ref_new(Option::None)
-  let by_key_made : mbt_compat::Ref[Option[ChatBodyList]] = mbt_compat::ref_new(Option::None)
+  let msgs_given : signals::Ref[Option[sfbase::ChatMessages]] = mbt_compat::ref_new(Option::None)
+  let by_key_made : signals::Ref[Option[ChatBodyList]] = mbt_compat::ref_new(Option::None)
   // (0 none given yet; counted up as each other list is given)
   let keyed_gen = signals::computed(fn(was : Option[Int]) {
     let n = was.unwrap_or(0)
@@ -968,20 +969,20 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // lingering agent-line placeholders, bridged joined-row pairs, and predecessor-change rekeying live in one scheduler.
   let stage : motion::ListStage = motion::ListStage::new(tail_window=chat_held_tail, is_rekey=chat_key_rekeys_on_prev_change)
   // (what each held message comes out of and the line it ends, by its key: what is let in at once on flush or release)
-  let held_by : mbt_compat::OrderedMap[String, (AgentFace, Option[sfbase::Agent])] = mbt_compat::ordered_map_new()
+  let held_by : collections::OrderedMap[String, (AgentFace, Option[sfbase::Agent])] = mbt_compat::ordered_map_new()
   // (its agents' messages coming out one at a time, whoever says them)
   let queue = motion::SerialQueue::new()
   // (each agent's line row snapshot kept while its key lingers in `stage`)
-  let linger_rows : mbt_compat::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
+  let linger_rows : collections::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
   // (each agent's line's row as last read: what is kept of it as its turn is said over before its answer comes out)
-  let act_rows : mbt_compat::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
+  let act_rows : collections::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
   // (lingering activity keys replaced by their answering message at a given cause_at: suppresses empty foot_room)
-  let answered_lingers : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let answered_lingers : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   // (counted on as a held message is let in or flushed: what the keys are worked out again by)
   let held_told : signals::Signal[Int] = signals::signal(0)
-  let listed_was : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
-  let raw_ingested : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
-  let raw_cache : mbt_compat::Ref[Option[(Array[String], Array[String])]] = mbt_compat::ref_new(Option::None)
+  let listed_was : signals::Ref[Array[String]] = mbt_compat::ref_new([])
+  let raw_ingested : signals::Ref[Array[String]] = mbt_compat::ref_new([])
+  let raw_cache : signals::Ref[Option[(Array[String], Array[String])]] = mbt_compat::ref_new(Option::None)
   let row_of_listed = fn(k : String) -> Option[ChatBodyRow] {
     if k == "feedback" {
       return if has_feedback() {
@@ -1014,9 +1015,9 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     })
   }
   // Single scheduling entry point for all staged holds: at most one active `v.at_moment` timer for `stage.next_due_at()`.
-  let due_token : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let due_at : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
-  let due_cancel : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let due_token : signals::Ref[Int] = mbt_compat::ref_new(0)
+  let due_at : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+  let due_cancel : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
   let __mbt_cap_1_answered_lingers = answered_lingers; let __mbt_cap_1_due_at = due_at; let __mbt_cap_1_due_cancel = due_cancel; let __mbt_cap_1_due_token = due_token; let __mbt_cap_1_held_by = held_by; let __mbt_cap_1_held_told = held_told; let __mbt_cap_1_linger_rows = linger_rows; let __mbt_cap_1_out_plans = out_plans; let __mbt_cap_1_recompute_bridged_pairs = recompute_bridged_pairs; let __mbt_cap_1_stage = stage; let __mbt_cap_1_turns = turns; let __mbt_cap_1_v = v; ()
   // (the reader gone from the list's foot: flush all held items at once through `stage.flush()`)
   v.reacts(fn() { jump.away.get() }, at_start=false, fn(away) {
@@ -1054,7 +1055,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     })
   })
   // (what the list worked out that nothing follows let go of: below, once all of it is made)
-  let rest_body : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let rest_body : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let staged_keys = fn() -> Array[String] {
     held_told.get() |> ignore
     let base_ks = (listed.keys)()
@@ -1229,12 +1230,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // (what was sent from here not among the list's keys a while after it was sent, by the key it was sent as or as the
   // core's row of the viewer's own said after it: told as a fault (on a device a ui_fault report, chat_sent_unseen_said),
   // saying which step lost it, never its words)
-  let sent_watched : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+  let sent_watched : collections::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
   // (those sent since the last look, each with the newest message there as it was sent, the rows there then and how
   // many outbox entries the viewer had let go of: looked at at the moment each sending sets again, none once put by)
-  let sent_looked_for : Array[(String, Double, mbt_compat::OrderedMap[String, Bool], Int)] = []
+  let sent_looked_for : Array[(String, Double, collections::OrderedMap[String, Bool], Int)] = []
   let sent_chat = here.station + "\u{1}" + here.session
-  let sent_check_cancel : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let sent_check_cancel : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
   let cancel_sent_check = fn() {
     if sent_check_cancel.v is Some(stop) {
       stop()
@@ -1319,7 +1320,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }
   })
   let (list_keys_index, clear_list_keys_index) = chat_keys_index_cache()
-  let rest_sight : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let rest_sight : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let list : ChatBodyList = ChatBodyList::{
     rest_unwatched: fn() {
       place.rest_unwatched()
@@ -1441,7 +1442,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     let now = (here.view)()
     now.more && now.older == "" && now.thread is Some(_) && jump.put.get() == 0
   }
-  let asked_from : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+  let asked_from : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
   // (a read that failed asked again a while after, longer each time it fails again, while it is still wanted)
   let older_fails = mbt_compat::ref_new(0)
   let __mbt_cap_2_asked_from = asked_from; let __mbt_cap_2_here = here; let __mbt_cap_2_older_fails = older_fails; let __mbt_cap_2_src = src; let __mbt_cap_2_to = to; let __mbt_cap_2_v = v; let __mbt_cap_2_wants_older = wants_older; ()
@@ -1451,14 +1452,14 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     let now = (here.view)()
     now.newer && now.thread is Some(_)
   }
-  let asked_after : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+  let asked_after : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
   let newer_fails = mbt_compat::ref_new(0)
   let __mbt_cap_3_asked_after = asked_after; let __mbt_cap_3_here = here; let __mbt_cap_3_newer_fails = newer_fails; let __mbt_cap_3_src = src; let __mbt_cap_3_to = to; let __mbt_cap_3_v = v; let __mbt_cap_3_wants_newer = wants_newer; let ask_newer = fn() -> Unit { __mbt_local_chat_body_node_ask_newer_3(__mbt_cap_3_asked_after, __mbt_cap_3_here, __mbt_cap_3_newer_fails, __mbt_cap_3_src, __mbt_cap_3_to, __mbt_cap_3_v, __mbt_cap_3_wants_newer) }
   // (the key of the row under each, as the list's keys are: what a message's band reaches down to, read only while one
   // is lit; worked out again only as the keys change)
   let under_keys = signals::computed_by(fn(_) {
     let ks = (list.keys)()
-    let m : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+    let m : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
     for i in 1..<ks.length() {
       m.set(ks[i - 1], ks[i])
     }
@@ -1549,7 +1550,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   }
   // (the list's head, a block of what it holds: what tells it its rows are laid out anew, at
   // another width, as the page sets off to another (column_laid))
-  let head_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let head_v : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   // (put in place once, as it is made: chat_open_place's; else at its end, where it is made; at a message the chat is
   // to go to first, chat_goes_to's; while standing where opened away from its end, near_top waits for the reader to move)
   let chat = here.station + "\u{1}" + here.session
@@ -1609,7 +1610,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // (the round buttons standing on the composer's top, float_lift over what it shows there (told by it as it is
       // made: composer_floats_drop_lent), as the old page's float_box: after the room under the last row, not on its
       // top, which stood them that room (list_foot, and the bell's ask_clear) higher, over the last message)
-      let floats_drop : (mbt_compat::Ref[(view::View, Double) -> Double], signals::Signal[Int]) = (mbt_compat::ref_new(fn(_, _) { 0.0 }), signals::signal(0))
+      let floats_drop : (signals::Ref[(view::View, Double) -> Double], signals::Signal[Int]) = (mbt_compat::ref_new(fn(_, _) { 0.0 }), signals::signal(0))
       match to {
         Some(r) => {
           f.lends(composer_floats_drop_lent, floats_drop) |> ignore
@@ -1805,11 +1806,11 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // only for a key that came by that change: the newest another because the last went (a refused send deleted, a
   // message taken back) is no answer come, and says nothing
   // (the keys as they were before the change that gave these: read again for the same change, the same)
-  let keys_now : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
-  let keys_before : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
+  let keys_now : signals::Ref[Array[String]] = mbt_compat::ref_new([])
+  let keys_before : signals::Ref[Array[String]] = mbt_compat::ref_new([])
   // (whether a key came by the change that gave these keys, as last found: the same keys and key, not looked for among
   // all of them again for each in-place patch to a row)
-  let came_last : mbt_compat::Ref[Option[(Array[String], String, Bool)]] = mbt_compat::ref_new(Option::None)
+  let came_last : signals::Ref[Option[(Array[String], String, Bool)]] = mbt_compat::ref_new(Option::None)
   // (a message by its key: a long message edited into another slice is the message it was, its top what is
   // followed from, never a slice of it come)
   let newest = fn() -> Option[(String, Bool, Bool)] {
@@ -1839,7 +1840,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }
     Option::None
   }
-  let newest_was : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(mbt_compat::opt_map(signals::untracked(newest), fn(n) { n.0 }))
+  let newest_was : signals::Ref[Option[String]] = mbt_compat::ref_new(mbt_compat::opt_map(signals::untracked(newest), fn(n) { n.0 }))
   // (whether the list is at its foot read with the newest, by this watch, as the same change gives both: read untracked
   // as it was told, the list's at-foot was worked out with nothing following it, and so held what it read, the
   // chat's subscription with it, past the page)
@@ -2236,9 +2237,9 @@ fn ask_again_ms(fails : Int) -> Double {
 /// list's and what its blocks hold in it (@view.transition within `v`); none of it before the chat is first there
 /// (its thread come), nor while it is not shown or the window is not: the older or newer pages read in, what was caught
 /// up, its first value or one come from a cache are there at once.
-fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList, shows : () -> Bool, reopening : mbt_compat::Ref[Bool], unalias : (String) -> String) -> (Array[String]) -> Unit {
+fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList, shows : () -> Bool, reopening : signals::Ref[Bool], unalias : (String) -> String) -> (Array[String]) -> Unit {
   let tracker = motion::StageOriginTracker::new(is_anchor=fn(k) { chat_key_hold_as_anchor(unalias(k)) })
-  let kinds : mbt_compat::OrderedMap[String, motion::StageArrivalKind] = mbt_compat::ordered_map_new()
+  let kinds : collections::OrderedMap[String, motion::StageArrivalKind] = mbt_compat::ordered_map_new()
   let kind_of = fn(k : String) -> motion::StageArrivalKind {
     match mbt_compat::ordered_map_get_mapkey(kinds, k) {
       Some(e) => e
@@ -2271,7 +2272,7 @@ fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList,
     }
   }
   // (the keys last judged: each change judged once, however often the list reads them)
-  let judged : mbt_compat::Ref[Option[Array[String]]] = mbt_compat::ref_new(Option::None)
+  let judged : signals::Ref[Option[Array[String]]] = mbt_compat::ref_new(Option::None)
   fn(ks : Array[String]) {
     match judged.v {
       Some(j) if physical_equal(j, ks) => return
@@ -2281,7 +2282,7 @@ fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList,
     let view = signals::untracked(here.view)
     let origin = tracker.classify(ks, view.thread is Some(_), reopening.v, !view.newer, kind_of, fn(k) { chat_key_live_removable(unalias(k)) })
     if !kinds.is_empty() {
-      let present : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let present : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
       for k in ks {
         present.set(k, true)
       }
@@ -2327,7 +2328,7 @@ fn chat_code_block(src : sfbase::Source, here : MessageNodeHere, lang : String) 
     Option::None
   }
 }
-fn __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers : mbt_compat::OrderedMap[String, Double], __mbt_cap_1_due_at : mbt_compat::Ref[Option[Double]], __mbt_cap_1_due_cancel : mbt_compat::Ref[Option[() -> Unit]], __mbt_cap_1_due_token : mbt_compat::Ref[Int], __mbt_cap_1_held_by : mbt_compat::OrderedMap[String, (AgentFace, Option[sfbase::Agent])], __mbt_cap_1_held_told : signals::Signal[Int], __mbt_cap_1_linger_rows : mbt_compat::OrderedMap[String, ChatBodyRow], __mbt_cap_1_out_plans : mbt_compat::OrderedMap[String, AgentOutPlan], __mbt_cap_1_recompute_bridged_pairs : () -> Unit, __mbt_cap_1_stage : motion::ListStage, __mbt_cap_1_turns : ChatTurnsOut, __mbt_cap_1_v : view::View) -> Unit {
+fn __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers : collections::OrderedMap[String, Double], __mbt_cap_1_due_at : signals::Ref[Option[Double]], __mbt_cap_1_due_cancel : signals::Ref[Option[() -> Unit]], __mbt_cap_1_due_token : signals::Ref[Int], __mbt_cap_1_held_by : collections::OrderedMap[String, (AgentFace, Option[sfbase::Agent])], __mbt_cap_1_held_told : signals::Signal[Int], __mbt_cap_1_linger_rows : collections::OrderedMap[String, ChatBodyRow], __mbt_cap_1_out_plans : collections::OrderedMap[String, AgentOutPlan], __mbt_cap_1_recompute_bridged_pairs : () -> Unit, __mbt_cap_1_stage : motion::ListStage, __mbt_cap_1_turns : ChatTurnsOut, __mbt_cap_1_v : view::View) -> Unit {
   match __mbt_cap_1_stage.next_due_at() {
     Option::None => {
       match __mbt_cap_1_due_cancel.v {
@@ -2410,7 +2411,7 @@ fn __mbt_local_chat_body_node_arm_stage_due_1(__mbt_cap_1_answered_lingers : mbt
   }
 }
 
-fn __mbt_local_chat_body_node_ask_older_2(__mbt_cap_2_asked_from : mbt_compat::Ref[Option[Double]], __mbt_cap_2_here : MessageNodeHere, __mbt_cap_2_older_fails : mbt_compat::Ref[Int], __mbt_cap_2_src : sfbase::Source, __mbt_cap_2_to : Option[sfbase::ChatRef], __mbt_cap_2_v : view::View, __mbt_cap_2_wants_older : () -> Bool, grow : Bool) -> Unit {
+fn __mbt_local_chat_body_node_ask_older_2(__mbt_cap_2_asked_from : signals::Ref[Option[Double]], __mbt_cap_2_here : MessageNodeHere, __mbt_cap_2_older_fails : signals::Ref[Int], __mbt_cap_2_src : sfbase::Source, __mbt_cap_2_to : Option[sfbase::ChatRef], __mbt_cap_2_v : view::View, __mbt_cap_2_wants_older : () -> Bool, grow : Bool) -> Unit {
   let now = signals::untracked(__mbt_cap_2_here.view)
   guard now.thread is Some(thread) else { return }
   let first = match now.first_entry {
@@ -2423,7 +2424,7 @@ fn __mbt_local_chat_body_node_ask_older_2(__mbt_cap_2_asked_from : mbt_compat::R
   }
   guard __mbt_cap_2_asked_from.v != Some(first) else { return }
   __mbt_cap_2_asked_from.v = Some(first)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_2_here.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_2_here.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
   if grow {
     params.set("rows", mbt_compat::MbtJson::Number(sfbase::chat_grow_rows.to_double(), Option::None))
   }
@@ -2443,7 +2444,7 @@ fn __mbt_local_chat_body_node_ask_older_2(__mbt_cap_2_asked_from : mbt_compat::R
   })
 }
 
-fn __mbt_local_chat_body_node_ask_newer_3(__mbt_cap_3_asked_after : mbt_compat::Ref[Option[Double]], __mbt_cap_3_here : MessageNodeHere, __mbt_cap_3_newer_fails : mbt_compat::Ref[Int], __mbt_cap_3_src : sfbase::Source, __mbt_cap_3_to : Option[sfbase::ChatRef], __mbt_cap_3_v : view::View, __mbt_cap_3_wants_newer : () -> Bool) -> Unit {
+fn __mbt_local_chat_body_node_ask_newer_3(__mbt_cap_3_asked_after : signals::Ref[Option[Double]], __mbt_cap_3_here : MessageNodeHere, __mbt_cap_3_newer_fails : signals::Ref[Int], __mbt_cap_3_src : sfbase::Source, __mbt_cap_3_to : Option[sfbase::ChatRef], __mbt_cap_3_v : view::View, __mbt_cap_3_wants_newer : () -> Bool) -> Unit {
   let now = signals::untracked(__mbt_cap_3_here.view)
   guard now.thread is Some(thread) else { return }
   let last = match now.last_entry {

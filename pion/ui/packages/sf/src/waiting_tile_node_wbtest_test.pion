@@ -18,7 +18,7 @@ import "view"
 
 ///|
 /// A window holding one tile, its state as `going`, `failed` and `video` say, its tries again counted in `again`.
-fn tile_tester(going : signals::Signal[Bool], failed : signals::Signal[Bool], video : signals::Signal[Bool], again : mbt_compat::Ref[Int]) -> ui::Tester {
+fn tile_tester(going : signals::Signal[Bool], failed : signals::Signal[Bool], video : signals::Signal[Bool], again : signals::Ref[Int]) -> ui::Tester {
   let t = ui::Tester::new(fn(_c) { }, w=200.0, h=160.0, platform=0, loc="src/controls/waiting_tile_node_wbtest.mbt:12:11-12:69@ui")
   set_dark(Some(false))
   ui::set_tree_theme(ui_theme_now)

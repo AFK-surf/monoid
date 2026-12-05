@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -38,12 +39,12 @@ struct RsCore {
   l : LongChat
   mut now : Double
   mut late : Double
-  gate : mbt_compat::Ref[Bool]
+  gate : signals::Ref[Bool]
   held : Array[(Double, () -> Unit)]
   told : signals::Signal[Int]
-  working : mbt_compat::Ref[Bool]
+  working : signals::Ref[Bool]
   grown : Array[Int]
-  carded : mbt_compat::OrderedMap[Int, Bool]
+  carded : collections::OrderedMap[Int, Bool]
   mut look : Option[() -> Unit]
   mut older : Int
 }
@@ -54,7 +55,7 @@ struct RsCore {
 
 ///|
 /// The long chat's value as `k` changes it.
-fn rs_value(k : RsCore, v : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn rs_value(k : RsCore, v : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let out = v.copy()
   if k.working.v {
     out.set("agents", mbt_compat::MbtJson::Array(mbt_compat::arr_map(settings::items(Some(mbt_compat::MbtJson::Object(v)), "agents"), fn(a) {

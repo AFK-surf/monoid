@@ -8,10 +8,12 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
 import "sf"
+import "signals"
 import "ui"
 import "view"
 
@@ -136,7 +138,7 @@ fn ScreenSess::passkey_took(self : ScreenSess, expected_gen : Int, expected_prin
   self.passkey_release_keepalive()
   let id = self.passkey_id
   if d.code == 0 && d.credential != "" && d.authenticator_data != "" && d.signature != "" {
-    let input : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("t", mbt_compat::MbtJson::String("passkey")), ("id", mbt_compat::MbtJson::String(id)), ("credential", mbt_compat::MbtJson::String(d.credential)), ("authenticatorData", mbt_compat::MbtJson::String(d.authenticator_data)), ("signature", mbt_compat::MbtJson::String(d.signature))])
+    let input : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("t", mbt_compat::MbtJson::String("passkey")), ("id", mbt_compat::MbtJson::String(id)), ("credential", mbt_compat::MbtJson::String(d.credential)), ("authenticatorData", mbt_compat::MbtJson::String(d.authenticator_data)), ("signature", mbt_compat::MbtJson::String(d.signature))])
     if d.user_handle != "" {
       input.set("userHandle", mbt_compat::MbtJson::String(d.user_handle))
     }
@@ -172,7 +174,7 @@ fn ScreenSess::passkey_took(self : ScreenSess, expected_gen : Int, expected_prin
 /// revocation), NOT by `c.owns` — so layout `pair` rebuilds or side-panel <-> fullscreen handoffs never cancel an
 /// in-flight WebAuthn request.
 fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
-  let looking : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let looking : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let stop_looking = fn() -> Unit {
     (looking.v)()
     looking.v = fn() { }
@@ -237,7 +239,7 @@ fn passkey_sign_node(c : view::View, s : ScreenSess) -> Unit {
     }, loc="src/sfpages/screen_passkey.mbt:210:5-253:7@stillfail")
   }, loc="src/sfpages/screen_passkey.mbt:206:3-254:5@stillfail")
 }
-fn __mbt_local_passkey_sign_node_look_1(__mbt_cap_1_c : view::View, __mbt_cap_1_looking : mbt_compat::Ref[() -> Unit], __mbt_cap_1_s : ScreenSess, expected_gen : Int, expected_principal : String) -> Unit {
+fn __mbt_local_passkey_sign_node_look_1(__mbt_cap_1_c : view::View, __mbt_cap_1_looking : signals::Ref[() -> Unit], __mbt_cap_1_s : ScreenSess, expected_gen : Int, expected_principal : String) -> Unit {
   __mbt_cap_1_looking.v = fn() { }
   if !__mbt_cap_1_c.alive() {
     return

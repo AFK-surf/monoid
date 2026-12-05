@@ -32,8 +32,8 @@ test "two view sources share a chat and the remaining view follows its next valu
   let sent : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = chat_client_source(client)
-  let first : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let second : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let first : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let second : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let first_tree = view::Tree::new(fn(view) { first.v = Some(base.owned_by(view)) })
   let second_tree = view::Tree::new(fn(view) { second.v = Some(base.owned_by(view)) })
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-owned-views", title: "", station_name: "" }
@@ -91,8 +91,8 @@ test "chat views with different projections do not share the first projection's 
       }
     }, topic_key: __mbt_su_b_16.topic_key, topic_keyed: __mbt_su_b_16.topic_keyed, topic_scope: __mbt_su_b_16.topic_scope, topic_alive: __mbt_su_b_16.topic_alive, topic_lease_own: __mbt_su_b_16.topic_lease_own, waits: __mbt_su_b_16.waits, generation: __mbt_su_b_16.generation, call: __mbt_su_b_16.call, call_bytes: __mbt_su_b_16.call_bytes, read_bytes: __mbt_su_b_16.read_bytes, read_going: __mbt_su_b_16.read_going, stream: __mbt_su_b_16.stream, cancel: __mbt_su_b_16.cancel, sign_in: __mbt_su_b_16.sign_in, signing_in: __mbt_su_b_16.signing_in, sign_in_step: __mbt_su_b_16.sign_in_step, picture: __mbt_su_b_16.picture, picture_waits: __mbt_su_b_16.picture_waits, fatal: __mbt_su_b_16.fatal, file: __mbt_su_b_16.file, poster: __mbt_su_b_16.poster, draft_picture: __mbt_su_b_16.draft_picture, images: __mbt_su_b_16.images, now: __mbt_su_b_16.now, leave: __mbt_su_b_16.leave, release: __mbt_su_b_16.release, refresh: __mbt_su_b_16.refresh, read_only: __mbt_su_b_16.read_only, reads_ahead: __mbt_su_b_16.reads_ahead, asks_devices: __mbt_su_b_16.asks_devices, asks_outline: __mbt_su_b_16.asks_outline, switches_ahead: __mbt_su_b_16.switches_ahead, asks_station_updates: __mbt_su_b_16.asks_station_updates, asks_station_move: __mbt_su_b_16.asks_station_move, asks_station_workspaces: __mbt_su_b_16.asks_station_workspaces, asks_terminals: __mbt_su_b_16.asks_terminals, asks_agent_rates: __mbt_su_b_16.asks_agent_rates, swr_views: __mbt_su_b_16.swr_views, gates_opens: __mbt_su_b_16.gates_opens } }
   }
-  let first : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let second : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let first : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let second : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let first_tree = view::Tree::new(fn(view) { first.v = Some(projected("first projection").owned_by(view)) })
   let second_tree = view::Tree::new(fn(view) { second.v = Some(projected("second projection").owned_by(view)) })
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-owned-projections", title: "", station_name: "" }
@@ -149,8 +149,8 @@ fn chat_left_projection_case(reverse : Bool, second_has_value : Bool) -> Unit {
       }
     }, topic_key: __mbt_su_b_28.topic_key, topic_keyed: __mbt_su_b_28.topic_keyed, topic_scope: __mbt_su_b_28.topic_scope, topic_alive: __mbt_su_b_28.topic_alive, topic_lease_own: __mbt_su_b_28.topic_lease_own, waits: __mbt_su_b_28.waits, generation: __mbt_su_b_28.generation, call: __mbt_su_b_28.call, call_bytes: __mbt_su_b_28.call_bytes, read_bytes: __mbt_su_b_28.read_bytes, read_going: __mbt_su_b_28.read_going, stream: __mbt_su_b_28.stream, cancel: __mbt_su_b_28.cancel, sign_in: __mbt_su_b_28.sign_in, signing_in: __mbt_su_b_28.signing_in, sign_in_step: __mbt_su_b_28.sign_in_step, picture: __mbt_su_b_28.picture, picture_waits: __mbt_su_b_28.picture_waits, fatal: __mbt_su_b_28.fatal, file: __mbt_su_b_28.file, poster: __mbt_su_b_28.poster, draft_picture: __mbt_su_b_28.draft_picture, images: __mbt_su_b_28.images, now: __mbt_su_b_28.now, leave: __mbt_su_b_28.leave, release: __mbt_su_b_28.release, refresh: __mbt_su_b_28.refresh, read_only: __mbt_su_b_28.read_only, reads_ahead: __mbt_su_b_28.reads_ahead, asks_devices: __mbt_su_b_28.asks_devices, asks_outline: __mbt_su_b_28.asks_outline, switches_ahead: __mbt_su_b_28.switches_ahead, asks_station_updates: __mbt_su_b_28.asks_station_updates, asks_station_move: __mbt_su_b_28.asks_station_move, asks_station_workspaces: __mbt_su_b_28.asks_station_workspaces, asks_terminals: __mbt_su_b_28.asks_terminals, asks_agent_rates: __mbt_su_b_28.asks_agent_rates, swr_views: __mbt_su_b_28.swr_views, gates_opens: __mbt_su_b_28.gates_opens } }
   }
-  let first : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let second : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let first : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let second : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let first_tree = view::Tree::new(fn(view) { first.v = Some(projected(101.0, true).owned_by(view)) })
   let second_tree = view::Tree::new(fn(view) { second.v = Some(projected(202.0, second_has_value).owned_by(view)) })
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-owned-leave", title: "", station_name: "" }

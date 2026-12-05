@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
+import "collections"
 import "mbt_compat"
 import "signals"
 
@@ -44,7 +45,7 @@ pub struct Sub {
   priv mut ending : Bool
   priv mut keeping : Bool
   priv mut held : Option[mbt_compat::MbtJson]
-  priv lists : mbt_compat::OrderedMap[String, KeyedField]
+  priv lists : collections::OrderedMap[String, KeyedField]
   priv mut told : Option[Array[mbt_compat::MbtJson]]
   priv mut later : Option[Later]
   priv mut sub_conn : Int64
@@ -180,7 +181,7 @@ fn prune_workspace_from_workspaces_json(v : Option[mbt_compat::MbtJson], ws : St
 
 ///|
 /// Parameter-map variant of `topic_matches_scope`, used by `@sfbase.invalidate_auth_scope`.
-pub fn topic_matches_scope_params(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], scope_ : AuthScope) -> Bool {
+pub fn topic_matches_scope_params(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], scope_ : AuthScope) -> Bool {
   topic_matches_scope_with(topic_json(name, params), scope_, client.device_global_policy)
 }
 
@@ -343,16 +344,16 @@ fn Sub::clear_retirement_watch(self : Sub) -> Unit {
 pub struct Client {
   priv send : (String) -> Unit
   priv send_bytes : (String, Bytes) -> Unit
-  priv subs : mbt_compat::OrderedMap[Int, Sub]
-  priv by_key : mbt_compat::OrderedMap[String, Sub]
-  priv calls : mbt_compat::OrderedMap[Int, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]
-  priv progress : mbt_compat::OrderedMap[Int, (mbt_compat::MbtJson, Option[Bytes]) -> Unit]
-  priv quiet_names : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Bool]
-  priv quiet_calls : mbt_compat::OrderedMap[Int, (mbt_compat::MbtJson) -> Bool]
-  priv unread_names : mbt_compat::OrderedMap[String, Bool]
-  priv unread_calls : mbt_compat::OrderedMap[Int, Bool]
-  priv said_names : mbt_compat::OrderedMap[String, Bool]
-  priv said_calls : mbt_compat::OrderedMap[Int, Bool]
+  priv subs : collections::OrderedMap[Int, Sub]
+  priv by_key : collections::OrderedMap[String, Sub]
+  priv calls : collections::OrderedMap[Int, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]
+  priv progress : collections::OrderedMap[Int, (mbt_compat::MbtJson, Option[Bytes]) -> Unit]
+  priv quiet_names : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Bool]
+  priv quiet_calls : collections::OrderedMap[Int, (mbt_compat::MbtJson) -> Bool]
+  priv unread_names : collections::OrderedMap[String, Bool]
+  priv unread_calls : collections::OrderedMap[Int, Bool]
+  priv said_names : collections::OrderedMap[String, Bool]
+  priv said_calls : collections::OrderedMap[Int, Bool]
   priv mut next_id : Int
   priv mut epoch : Int
   priv mut generation : Int
@@ -362,18 +363,18 @@ pub struct Client {
   fatal_said : signals::Signal[Int]
   priv mut start_wait : (String) -> Int
   priv mut end_wait : (Int) -> Unit
-  priv call_waits : mbt_compat::OrderedMap[Int, Int]
-  priv sub_waits : mbt_compat::OrderedMap[Int, Int]
-  priv echo_waits : mbt_compat::OrderedMap[Int, (Int, Bool, Bool)]
+  priv call_waits : collections::OrderedMap[Int, Int]
+  priv sub_waits : collections::OrderedMap[Int, Int]
+  priv echo_waits : collections::OrderedMap[Int, (Int, Bool, Bool)]
   priv mut timing : Option[(Int, String, Option[mbt_compat::MbtJson], Bool) -> Unit]
   priv mut focus : Option[mbt_compat::MbtJson]
   priv mut focus_chat : Option[mbt_compat::MbtJson]
   priv mut reports : Option[mbt_compat::MbtJson]
-  priv perf_calls : mbt_compat::OrderedMap[Int, String]
-  priv let_go_of : mbt_compat::OrderedMap[Int, String]
-  priv unheld_counts : mbt_compat::OrderedMap[String, (Int, Int)]
+  priv perf_calls : collections::OrderedMap[Int, String]
+  priv let_go_of : collections::OrderedMap[Int, String]
+  priv unheld_counts : collections::OrderedMap[String, (Int, Int)]
   priv mut keeps : (String, mbt_compat::MbtJson) -> Int
-  priv kept : mbt_compat::OrderedMap[String, (Later, String, String, mbt_compat::MbtJson)]
+  priv kept : collections::OrderedMap[String, (Later, String, String, mbt_compat::MbtJson)]
   priv mut tells : (String, mbt_compat::MbtJson) -> Array[(String, mbt_compat::MbtJson)]
   priv mut kept_most : () -> Int
   priv mut shows_kept_params : (String, mbt_compat::MbtJson) -> Bool
@@ -385,21 +386,21 @@ pub struct Client {
   priv mut min_restart_conn : Int64
   priv mut global_auth_gen : Int
   priv mut aggregate_auth_gen : Int
-  priv workspace_auth_gen : mbt_compat::OrderedMap[String, Int]
-  priv vault_gen : mbt_compat::OrderedMap[String, Int]
-  priv vaults_all_gen : mbt_compat::OrderedMap[String, Int]
+  priv workspace_auth_gen : collections::OrderedMap[String, Int]
+  priv vault_gen : collections::OrderedMap[String, Int]
+  priv vaults_all_gen : collections::OrderedMap[String, Int]
   priv mut vault_global_gen : Int
   priv mut awaiting_auth_sync : Bool
   priv mut masked_global_gen : Int
-  priv masked_ws_gen : mbt_compat::OrderedMap[String, Int]
+  priv masked_ws_gen : collections::OrderedMap[String, Int]
   priv mut masked_ws_agg_gen : Int
-  priv masked_vault_gen : mbt_compat::OrderedMap[String, Int]
+  priv masked_vault_gen : collections::OrderedMap[String, Int]
   priv mut masked_vault_global_gen : Int
-  priv mask_entries : mbt_compat::OrderedMap[Int, (AuthScope, Int, Int, Int)]
+  priv mask_entries : collections::OrderedMap[Int, (AuthScope, Int, Int, Int)]
   priv mut next_mask_id : Int
-  priv view_workspaces : mbt_compat::OrderedMap[String, (String, Int)]
-  priv call_view : mbt_compat::OrderedMap[Int, String]
-  priv call_auth_ctx : mbt_compat::OrderedMap[Int, (Int64, String, String, String, Int, Int, Bool)]
+  priv view_workspaces : collections::OrderedMap[String, (String, Int)]
+  priv call_view : collections::OrderedMap[Int, String]
+  priv call_auth_ctx : collections::OrderedMap[Int, (Int64, String, String, String, Int, Int, Bool)]
   priv auth_listeners : Array[(Int, (AuthScope) -> Unit)]
   priv mut next_auth_listener : Int
 }
@@ -1014,8 +1015,8 @@ fn Client::end_sub_wait(self : Client, id : Int) -> Unit {
 }
 
 ///|
-fn topic_json(topic : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(topic))])
+fn topic_json(topic : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(topic))])
   { let __mbt_mit_999 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_999.next)() { Some((k, v)) => {
     m.set(k, v)
   }, None => break } } }
@@ -1026,7 +1027,7 @@ fn topic_json(topic : String, params : mbt_compat::OrderedMap[String, mbt_compat
 /// Find an existing subscription without constructing and escaping its whole JSON object on every read. Each part is
 /// tagged and length-prefixed. `topic_json` lets a parameter named `topic` replace the supplied name, so do that here
 /// too and keep the remaining parameters in the same order as the object sent to the core.
-fn subscribe_key(topic : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn subscribe_key(topic : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
   let b = StringBuilder()
   let part = fn(kind : Char, x : String) {
     b.write_char(kind)
@@ -1096,7 +1097,7 @@ fn Client::echo_of(self : Client, name : String, params : mbt_compat::MbtJson) -
 /// The subscription to `topic` with `params`: made (and asked of the core) the first time, the same one after that,
 /// so a view can call this every frame. Repeated calls share one direct hold, not independently releasable handles;
 /// `unsubscribe` releases that direct hold, while any graph or legacy readers continue to hold the topic.
-pub fn Client::subscribe(self : Client, topic : String, params? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Sub {
+pub fn Client::subscribe(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Sub {
   let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
 
   self.subscribe_as(topic, params, true)
@@ -1104,14 +1105,14 @@ pub fn Client::subscribe(self : Client, topic : String, params? : mbt_compat::Or
 
 ///|
 /// Read a topic through the signal graph or a legacy source; unlike `subscribe`, this does not hold a raw Sub.
-pub fn Client::follow_topic(self : Client, topic : String, params? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Sub {
+pub fn Client::follow_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Sub {
   let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
 
   self.subscribe_as(topic, params, false).followed()
 }
 
 ///|
-fn Client::subscribe_as(self : Client, topic : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], direct : Bool) -> Sub {
+fn Client::subscribe_as(self : Client, topic : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], direct : Bool) -> Sub {
   let look = subscribe_key(topic, params)
   match mbt_compat::ordered_map_get_mapkey(self.by_key, look) {
     Some(s) => {
@@ -1247,7 +1248,7 @@ fn Client::watch_retirement(self : Client, s : Sub) -> Unit {
 
 ///|
 /// Look up an existing subscription without acquiring it.
-pub fn Client::peek_topic(self : Client, topic : String, params? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Sub] {
+pub fn Client::peek_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Sub] {
   let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
 
   mbt_compat::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params))
@@ -1255,7 +1256,7 @@ pub fn Client::peek_topic(self : Client, topic : String, params? : mbt_compat::O
 
 ///|
 /// The core generation and whether this topic's retained value came from it. This lookup acquires no subscription.
-pub fn Client::topic_generation(self : Client, topic : String, params? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Bool) {
+pub fn Client::topic_generation(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Bool) {
   let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
 
   let fresh = match self.peek_topic(topic, params=params) {
@@ -1274,7 +1275,7 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
   self.sub_waits.set(s.id, (self.start_wait)("core: \{s.key}"))
   perf_out("sub " + topic_name(s.topic))
   // keyed: lists the core keys (threads, chats…) change item by item rather than as whole lists (delta.mbt applies both)
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(s.id.to_double(), Option::None)), ("subscribe", s.topic), ("keyed", mbt_compat::MbtJson::True)])
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(s.id.to_double(), Option::None)), ("subscribe", s.topic), ("keyed", mbt_compat::MbtJson::True)])
   match s.from {
     Some(f) => m.set("from", mbt_compat::MbtJson::Number(f.to_double(), Option::None))
     Option::None => ()
@@ -1299,7 +1300,7 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
 
 ///|
 /// Ask for a fresh value while keeping the same Sub and its readers. A new wire id discards replies to the old ask.
-pub fn Client::refresh_topic(self : Client, topic : String, params? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn Client::refresh_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
 
   match mbt_compat::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
@@ -1369,7 +1370,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
       s.ending = true
       return
     }
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(s.id.to_double(), Option::None)), ("unsubscribe", mbt_compat::MbtJson::True)])
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(s.id.to_double(), Option::None)), ("unsubscribe", mbt_compat::MbtJson::True)])
     // (its value kept: let go of once the core says what it is, Client::take. Said so whether its first value has come
     // yet or not: what the app sends is what it means to do with it, never which came first, the core's answer or its
     // leaving (a replay, a slow core). What comes before the core's word of it is applied to it as ever; none come, none
@@ -1390,7 +1391,7 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
 
 ///|
 /// Ends a topic if it was asked, without asking the core for a topic the page never read.
-pub fn Client::unsubscribe_topic(self : Client, topic : String, params? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn Client::unsubscribe_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
 
   match mbt_compat::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
@@ -1406,7 +1407,7 @@ pub fn Client::unsubscribe_topic(self : Client, topic : String, params? : mbt_co
 
 ///|
 /// A legacy Source reader left; a direct Sub holder and other graph readers retain their interests.
-pub fn Client::leave_topic(self : Client, topic : String, params? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn Client::leave_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
 
   match mbt_compat::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
@@ -1421,7 +1422,7 @@ pub fn Client::leave_topic(self : Client, topic : String, params? : mbt_compat::
 
 ///|
 /// A graph-owned reader went away. Preserve any legacy untracked hold, and any other graph reader of this Sub.
-pub fn Client::release_topic(self : Client, topic : String, params? : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn Client::release_topic(self : Client, topic : String, params? : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let params = match params { Some(__mbt_v) => __mbt_v, None => mbt_compat::ordered_map_new() }
 
   match mbt_compat::ordered_map_get_mapkey(self.by_key, subscribe_key(topic, params)) {
@@ -1532,7 +1533,7 @@ fn Client::build_call_auth(self : Client, name : String, params : mbt_compat::Mb
   } else {
     0
   }
-  let auth : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("conn", mbt_compat::MbtJson::Number(self.conn_id.to_double(), Option::None)), ("authGen", mbt_compat::MbtJson::Number(auth_gen.to_double(), Option::None))])
+  let auth : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("conn", mbt_compat::MbtJson::Number(self.conn_id.to_double(), Option::None)), ("authGen", mbt_compat::MbtJson::Number(auth_gen.to_double(), Option::None))])
   if ws != "" {
     auth.set("workspace", mbt_compat::MbtJson::String(ws))
   }
@@ -1606,7 +1607,7 @@ pub fn Client::call(self : Client, name : String, params? : mbt_compat::MbtJson,
     Some(e) => self.echo_waits.set(id, (e.id, false, false))
     Option::None => ()
   }
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None)), ("call", mbt_compat::MbtJson::String(name)), ("params", params)])
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None)), ("call", mbt_compat::MbtJson::String(name)), ("params", params)])
   let (call_auth, call_ws, call_vault, call_auth_gen, call_vault_gen) = self.build_call_auth(name, params)
   let (raw_ws, eff_vault, _) = call_params_target(params)
   // (an operator's `admin.*` call of no workspace's scope, as `build_call_auth` says it)
@@ -1738,7 +1739,7 @@ pub fn Client::cancel(self : Client, id : Int) -> Unit {
     self.let_go(id, "call " + mbt_compat::ordered_map_get_mapkey(self.perf_calls, id).unwrap_or("?"))
     self.perf_calls.remove(id)
     self.end_call_wait(id)
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None)), ("cancel", mbt_compat::MbtJson::True)])
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None)), ("cancel", mbt_compat::MbtJson::True)])
     (self.send)(mbt_compat::MbtJson::Object(m).stringify())
   }
 }
@@ -1749,7 +1750,7 @@ pub fn Client::cancel(self : Client, id : Int) -> Unit {
 /// said by its topic's signal and nothing else (Sub::changed), so it may be taken as it comes, before the frame decides
 /// what it does (@ui.on_message_said). (A chat opened was built twice for its first values, taken by the frame: the
 /// frame it was opened in again, or the next whole, 2026-10-30.)
-pub fn Client::topic_said(self : Client, m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+pub fn Client::topic_said(self : Client, m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
   if mbt_compat::ordered_map_contains_mapkey(m, "fatal") || mbt_compat::ordered_map_contains_mapkey(m, "auth") {
     return false
   }
@@ -1817,7 +1818,7 @@ pub fn Client::said(self : Client, name : String) -> Unit {
 /// it changes nothing (Client::quiet), the answer of one whose answer nobody reads (Client::unread, its wait ended with
 /// it) or of one whose answer changes only signals (Client::said),
 /// so it may be taken as it comes, before the frame decides what it does (@ui.on_message_said).
-pub fn Client::call_said(self : Client, m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+pub fn Client::call_said(self : Client, m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
   if mbt_compat::ordered_map_contains_mapkey(m, "fatal") || mbt_compat::ordered_map_contains_mapkey(m, "auth") {
     return false
   }
@@ -2246,7 +2247,7 @@ pub fn Client::receive_json(self : Client, msg : mbt_compat::MbtJson, bytes? : O
 }
 
 ///|
-fn Client::take_auth(self : Client, auth : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let conn = match mbt_compat::ordered_map_get_mapkey(auth, "conn") {
     Some(mbt_compat::MbtJson::Number(d, _)) => d.to_int64()
     _ => return
@@ -2678,7 +2679,7 @@ fn Client::msg_stale_fields_resolved(self : Client, s : Sub, is_device : Bool, i
 ///|
 /// Extracts wire-identity fields from a parsed JSON object and checks staleness against pre-resolved flags.
 /// Precondition: caller has already checked `s.gen_expired || self.awaiting_auth_sync`.
-fn Client::msg_stale_for_resolved(self : Client, m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], s : Sub, is_device : Bool, is_vault : Bool) -> Bool {
+fn Client::msg_stale_for_resolved(self : Client, m : collections::OrderedMap[String, mbt_compat::MbtJson], s : Sub, is_device : Bool, is_vault : Bool) -> Bool {
   let conn_opt = match mbt_compat::ordered_map_get_mapkey(m, "conn") {
     Some(mbt_compat::MbtJson::Number(d, _)) => Some(d.to_int64())
     _ => Option::None
@@ -2695,7 +2696,7 @@ fn Client::msg_stale_for_resolved(self : Client, m : mbt_compat::OrderedMap[Stri
 }
 
 ///|
-fn Client::msg_stale_for(self : Client, m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], s : Sub) -> Bool {
+fn Client::msg_stale_for(self : Client, m : collections::OrderedMap[String, mbt_compat::MbtJson], s : Sub) -> Bool {
   if s.gen_expired || self.awaiting_auth_sync {
     return true
   }
@@ -3371,7 +3372,7 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
 /// frames directly to the app as `{"id": <call>, "value": {<kind>: ...}}` bypassing Core JS, so those
 /// envelopes omit wire `conn`/`authGen`. Accept them only for an active `screen.view` call whose own
 /// `(conn, authGen)` and mask state are still current.
-fn is_shell_tapped_screen_progress(name : String, m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], v : mbt_compat::MbtJson) -> Bool {
+fn is_shell_tapped_screen_progress(name : String, m : collections::OrderedMap[String, mbt_compat::MbtJson], v : mbt_compat::MbtJson) -> Bool {
   if name != "screen.view" || m.length() != 2 || !m.contains("id") || !m.contains("value") {
     return false
   }

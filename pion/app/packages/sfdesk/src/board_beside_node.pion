@@ -12,6 +12,7 @@ import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sfpages"
+import "signals"
 import "view"
 
 // The chat beside the board's page (board.mbt's board_beside, under its own bar): made as nodes, its messages
@@ -37,7 +38,7 @@ fn board_beside_nodes(p : view::View, src : sfbase::Source, r : sfbase::ChatRef,
   // (let go (closed, another card's chat in its place, or opened over the whole page): the core told it shows no more
   // and where it was left, as a page left is (sfapp's chat_left), by the source it outlives; said before what it reads
   // is let go, so its view is still there to tell it by)
-  let read_by : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let read_by : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   p.owns(fn() {
     let view = match read_by.v {
       Some(own) =>

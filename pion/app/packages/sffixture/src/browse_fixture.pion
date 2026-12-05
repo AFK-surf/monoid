@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -27,8 +28,8 @@ import "sfbase"
 pub struct FixBrowse {
   pub mut state : mbt_compat::MbtJson
   pub mut id : Int
-  pub prefs : mbt_compat::OrderedMap[String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]]
-  pub shown : mbt_compat::OrderedMap[String, Option[mbt_compat::MbtJson]]
+  pub prefs : collections::OrderedMap[String, collections::OrderedMap[String, mbt_compat::MbtJson]]
+  pub shown : collections::OrderedMap[String, Option[mbt_compat::MbtJson]]
   pub mut version : Int
   pub mut changes : Int
 }
@@ -61,7 +62,7 @@ pub fn fix_browse_reset() -> Unit {
 
 ///|
 /// The prefs kept here, into the prefs topic's value.
-pub fn fix_browse_prefs_into(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn fix_browse_prefs_into(o : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   for k in fix_browse_prefs {
     o.set(k, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_get_mapkey(fix_browse.prefs, k).unwrap_or(mbt_compat::ordered_map_new()).copy()))
   }
@@ -77,7 +78,7 @@ pub fn fix_browse_prefs_set(params : mbt_compat::MbtJson) -> Bool {
         let kept = match mbt_compat::ordered_map_get_mapkey(fix_browse.prefs, k) {
           Some(x) => x
           Option::None => {
-            let x : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+            let x : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
             fix_browse.prefs.set(k, x)
             x
           }
@@ -143,7 +144,7 @@ pub fn fix_browse_step(f : Option[Fixture], mode : String, op : mbt_compat::MbtJ
   let station = settings::text(params, "station")
   let root = settings::text(params, "root")
   // the folders it surely reads: the way down to the one shown (and to the one a press is in)
-  let folders : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let folders : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   let given = fn(path : String) {
     let mut so_far = ""
     let parts = if path == "" { [] } else { mbt_compat::arr_to_array(mbt_compat::arr_map(path.split("/"), fn(p) { p })) }
@@ -160,7 +161,7 @@ pub fn fix_browse_step(f : Option[Fixture], mode : String, op : mbt_compat::MbtJ
     }
   }
   // the stations for a path typed; the time for a letter typed (else none, so a step is the same at any time)
-  let stations : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let stations : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   if name == "files.go" {
     match f {
       Some(f) => stations.set(settings::text(params, "workspace"), fix_browse_stations(f, settings::text(params, "workspace")))
@@ -173,12 +174,12 @@ pub fn fix_browse_step(f : Option[Fixture], mode : String, op : mbt_compat::MbtJ
     ("type", Some(c)) => c.moment()
     _ => 0.0
   }
-  let prefs : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let prefs : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for k in ["driveViews", "filesTabs"] {
     prefs.set(k, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_get_mapkey(fix_browse.prefs, k).unwrap_or(mbt_compat::ordered_map_new()).copy()))
   }
   for _ in 0..<16 {
-    let fields : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("state", fix_browse.state), ("prefs", mbt_compat::MbtJson::Object(prefs)), ("folders", mbt_compat::MbtJson::Object(folders.copy())), ("stations", mbt_compat::MbtJson::Object(stations)), ("now", mbt_compat::MbtJson::Number(now, Option::None)), ("id", mbt_compat::MbtJson::Number(fix_browse.id.to_double(), Option::None)), ("op", op)])
+    let fields : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("state", fix_browse.state), ("prefs", mbt_compat::MbtJson::Object(prefs)), ("folders", mbt_compat::MbtJson::Object(folders.copy())), ("stations", mbt_compat::MbtJson::Object(stations)), ("now", mbt_compat::MbtJson::Number(now, Option::None)), ("id", mbt_compat::MbtJson::Number(fix_browse.id.to_double(), Option::None)), ("op", op)])
     if sf::language() == "en" && settings::text(settings::field(Some(op), "topic"), "topic") == "driveBrowse" {
       fields.set("lang", mbt_compat::MbtJson::String("en"))
     }
@@ -208,12 +209,12 @@ pub fn fix_browse_step(f : Option[Fixture], mode : String, op : mbt_compat::MbtJ
 
 ///|
 /// The `driveBrowse` or `filesTabs` topic's value, as the core gives it now.
-pub fn fix_browse_topic(f : Fixture, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fix_browse_topic(f : Fixture, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   if fix_browse.version != f.changes() {
     fix_browse.shown.clear()
     fix_browse.version = f.changes()
   }
-  let topic : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
+  let topic : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
   { let __mbt_mit_205 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_205.next)() { Some((k, v)) => {
     topic.set(k, v)
   }, None => break } } }

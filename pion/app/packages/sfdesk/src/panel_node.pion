@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 1cf0bc81ff372ae0da229430e9f659e781520bb7b246074317ccaf7e371f24b4
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -391,17 +392,17 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
           side_bar_node(inner, src, r, fn() { side_shown(src, r) }, false, tips)
         })
       }, loc="src/sfdesk/panel_node.mbt:380:7-387:9@stillfail")
-      let prev_front : mbt_compat::Ref[Option[(String, Int)]] = mbt_compat::ref_new(Option::None)
-      let tab_ways : mbt_compat::OrderedMap[(String, Int), (motion::NodeWay, mbt_compat::Ref[Double])] = mbt_compat::ordered_map_new_pair()
+      let prev_front : signals::Ref[Option[(String, Int)]] = mbt_compat::ref_new(Option::None)
+      let tab_ways : collections::OrderedMap[(String, Int), (motion::NodeWay, signals::Ref[Double])] = mbt_compat::ordered_map_new_pair()
       // Per-tab open generation (passive tabs only): when a passive tab leaves `side_now` (closed, even while parked
       // in background) or moves into a standalone window (`window_has_tab`), mark it dirty without bumping its key
       // mid-slide-out; increment `tab_gens` + `tab_gens_rev` only when it later re-enters `side_now` or returns from
       // the standalone window, so reopening never reuses a stale parked branch and closing never rebuilds mid-slide-out.
-      let tab_gens : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-      let tab_dirty : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let tab_gens : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+      let tab_dirty : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
       let tab_gens_rev : signals::Signal[Int] = signals::signal(0)
-      let tab_was_open : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
-      let tab_was_win : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let tab_was_open : signals::Ref[Array[String]] = mbt_compat::ref_new([])
+      let tab_was_win : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
       p.reacts(fn() {
         let open = mbt_compat::arr_filter(side_now(src, r).0, fn(t) { side_tab_passive(t) })
         let in_win = mbt_compat::arr_map(open, fn(t) { (t, sfbase::window_has_tab(r.station, r.session, t)) })
@@ -439,7 +440,7 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
           tab_gens_rev.set(tab_gens_rev.untracked() + 1)
         }
       })
-      let tab_enter = fn(q : view::View, agent : String, way : motion::NodeWay, dir : mbt_compat::Ref[Double]) {
+      let tab_enter = fn(q : view::View, agent : String, way : motion::NodeWay, dir : signals::Ref[Double]) {
         let (tabs, front) = signals::untracked(fn() { side_shown(src, r) })
         let cur_idx = mbt_compat::arr_search(tabs, front).unwrap_or(0)
         match prev_front.v {
