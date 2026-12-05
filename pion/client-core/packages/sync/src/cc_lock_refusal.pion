@@ -244,8 +244,9 @@ fn ClientCore::lock_outside_own(self : ClientCore, ws : String) -> Bool {
     return false
   }
   let left = self.lock_left_approvers(ws).is_some()
+  let sub = self.membership.effective_sub()
   match self.held_effective_lock(ws) {
-    Some(e) => (e.moved && e.safe_mode) || left
+    Some(e) => ((e.moved || (!e.state.disabled && sub.length() > 0 && e.state.persons.contains(sub))) && e.safe_mode) || left
     None => left
   }
 }
@@ -301,13 +302,8 @@ fn ClientCore::lock_read_admitted_answers(
   if self.lock_read_part(ws).refusals.length() == 0 {
     return
   }
-  let root = self.held_genesis_of(ws)
   for a in served {
-    let matches = match a.head {
-      Some(h) => root == Some(h.genesis) && a.known.is_some()
-      None => a.given_later.is_none()
-    }
-    if a.complete && !a.receipt_only && matches && !self.moved_still_lacked(ws, a.asked) {
+    if a.accepted && !self.moved_still_lacked(ws, a.asked) {
       self.lock_read_admitted(ws, a.id, rev, off_before)
     }
   }

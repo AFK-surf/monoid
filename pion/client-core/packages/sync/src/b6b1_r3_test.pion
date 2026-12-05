@@ -1,0 +1,394 @@
+// Wave B6b-1a R3 targeted regression tests:
+// 1. P1-1: unaccepted station replies (empty head without reset receipt, or rejected chain extension `held_ok=false`)
+//    never clear that station's `left` refusal, preserving pinned head, refusal record, and vault decision, while
+//    genuinely accepted stations still clear independently.
+// 2. P1-2: in-flight ordinary pairing (pending dial AND queued real-mesh `PairDuplex::send_checked` write) intercepts
+//    workspace `hello` when personal lock switches to `outside` and redirects to personal approval.
+// 3. P2-1: moved-workspace face-to-face approval persisted on station recovers success via effective lock device table
+//    (`held_effective_lock`) when the final `approved` frame is lost.
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+import "mesh"
+
+test "b6b1 R3 refusal: unaccepted station replies preserve pinned head, left refusal, and vault decision" {
+  let w = rd_world("b6b1-r3-unaccepted-refusal", "owner")
+  let core = w.core
+  b6b1_r2_confirm_workspace(core, [mv_st(), mv_st2()])
+  pt_settle(w.rt)
+  let (log, off) = b6b1_r2_signed_off(w.fx)
+  w.st1.routes.set("GET /lock?after=1", (200, rd_level(w.fx)))
+  w.st2.routes.set("GET /lock?after=1", (200, rd_level(w.fx)))
+  b6b1_station_given(w.st1, log, off)
+  b6b1_station_given(w.st2, log, off)
+  let _ = w.read([mv_st(), mv_st2()])
+  lw_must(mv_on(core) == "off", "signed off cached before station refusal")
+  let pinned_head = w.head()
+
+  b6b1_refusal(core, mv_st(), b6b1_left(Some(false)))
+  lw_must(core.lock_reopened(LW_WS), "left on cached off marks workspace reopened")
+  match core.vault_lock_of(LW_WS) {
+    Err(e) => lw_must(e.code == "vault_not_signer", "vault refuses personal fallback while reopened: " + e.code)
+    Ok(_) => panic("vault allowed personal fallback while reopened")
+  }
+  let vault0 = b6b1_work_sub(core, 701, "vaults")
+  lw_must(vault0.contains("\"locked\":true") && vault0.contains("\"canSign\":false"), "vault topic closed initially: " + vault0)
+
+  // (a) Unaccepted empty-head reply without a reset receipt must not clear `mv_st()`'s `left` refusal.
+  w.st1.routes.set("GET /lock?after=1", (200, "{\"head\":null,\"entries\":[],\"serves\":[\"told\",\"heads\"]}"))
+  w.st1.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"logs\":[],\"lacking\":[]}"))
+  w.st2.routes.set("GET /lock?after=1", (503, "{}"))
+  let out_empty = w.read([mv_st(), mv_st2()])
+  lw_must(out_empty.got && w.st1.count("GET /lock?after=1") > 0, "empty-head station reply was processed")
+  match core.held_lock_state(LW_WS) {
+    Some(st) => lw_must(st.head == pinned_head, "pinned head unchanged after unaccepted empty reply: " + st.head)
+    None => panic("pinned moved lock dropped on unaccepted empty reply")
+  }
+  lw_must(core.lock_read_part(LW_WS).refusals.get(mv_st()).is_some(), "mv_st refusal kept after unaccepted empty reply")
+  lw_must(core.lock_reopened(LW_WS), "lock_reopened stays true after unaccepted empty reply")
+  match core.vault_lock_of(LW_WS) {
+    Err(e) => lw_must(e.code == "vault_not_signer", "vault_lock_of unchanged after unaccepted empty reply: " + e.code)
+    Ok(_) => panic("vault reopened personal fallback after unaccepted empty reply")
+  }
+  let vault1 = b6b1_work_sub(core, 702, "vaults")
+  lw_must(vault1.contains("\"locked\":true") && vault1.contains("\"canSign\":false"), "vault topic unchanged after empty reply: " + vault1)
+
+  // (b) Unaccepted chain extension (`held_ok == false`: entry past `moved`) must not clear `mv_st()`'s `left` refusal.
+  let bad_ext = lw_entry(lw_keys().a1_sign, LW_WS, 2, Some(pinned_head), 3.0, "disable", form::Json::Obj([]))
+  let bad_reply = base_codec::json_stringify(base_codec::json_obj([
+    ("head", base_codec::json_obj([
+      ("seq", base_codec::json_int(2)),
+      ("hash", base_codec::json_str(lw_hash(bad_ext))),
+      ("genesis", base_codec::json_str(w.genesis())),
+    ])),
+    ("entries", lw_codec([w.fx.chain[0], w.fx.chain[1], bad_ext])),
+    ("serves", base_codec::json_arr([base_codec::json_str("told"), base_codec::json_str("heads")])),
+  ]))
+  w.st1.routes.set("GET /lock?after=1", (200, bad_reply))
+  b6b1_station_given(w.st1, log, off)
+  w.st1.routes.set("POST /lock/given", (200, base_codec::json_stringify(base_codec::json_obj([
+    ("bodies", base_codec::json_arr([form_to_codec(w.fx.open), form_to_codec(off)])),
+    ("chains", base_codec::json_arr([mv_log_json(w.fx.root, log)])),
+  ]))))
+  let out_bad = w.read([mv_st(), mv_st2()])
+  lw_must(out_bad.got && out_bad.err.is_none(), "rejected chain reply completed with held_ok=false")
+  match core.held_lock_state(LW_WS) {
+    Some(st) => lw_must(st.head == pinned_head, "pinned head unchanged after rejected chain reply: " + st.head)
+    None => panic("pinned moved lock dropped on rejected chain reply")
+  }
+  lw_must(core.lock_read_part(LW_WS).refusals.get(mv_st()).is_some(), "mv_st refusal kept after rejected chain reply")
+  lw_must(core.lock_reopened(LW_WS), "lock_reopened stays true after rejected chain reply")
+  match core.vault_lock_of(LW_WS) {
+    Err(e) => lw_must(e.code == "vault_not_signer", "vault_lock_of unchanged after rejected chain reply: " + e.code)
+    Ok(_) => panic("vault reopened personal fallback after rejected chain reply")
+  }
+  let vault2 = b6b1_work_sub(core, 703, "vaults")
+  lw_must(vault2.contains("\"locked\":true") && vault2.contains("\"canSign\":false"), "vault topic unchanged after rejected chain reply: " + vault2)
+
+  // (c) A genuinely accepted station (`mv_st2()`) still clears its own refusal independently while `mv_st()`'s stays.
+  b6b1_refusal(core, mv_st2(), b6b1_left(Some(false)))
+  lw_must(core.lock_read_part(LW_WS).refusals.get(mv_st2()).is_some(), "mv_st2 refusal recorded")
+  w.st1.routes.set("GET /lock?after=1", (200, "{\"head\":null,\"entries\":[],\"serves\":[\"told\",\"heads\"]}"))
+  w.st1.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"logs\":[],\"lacking\":[]}"))
+  w.st2.routes.set("GET /lock?after=1", (200, rd_level(w.fx)))
+  b6b1_station_given(w.st2, log, off)
+  let _ = w.read([mv_st(), mv_st2()])
+  lw_must(core.lock_read_part(LW_WS).refusals.get(mv_st2()).is_none(), "genuinely accepted station clears its own refusal")
+  lw_must(core.lock_read_part(LW_WS).refusals.get(mv_st()).is_some(), "unaccepted station retains its refusal in the same round")
+  lw_must(core.lock_reopened(LW_WS), "remaining left refusal keeps workspace reopened")
+}
+
+test "b6b1 R3 pair: personal lock switching to outside during dial or queued write intercepts workspace hello and redirects" {
+  for mode in ["dial", "queued_write"] {
+    let net = PmNet::new()
+    let _ = net.relay(PM_R1, 10)
+    let trusted_mesh = pm_mesh(net, 1, pair_mesh_binding())
+    let fresh_mesh = pm_mesh(net, 0, mesh::Binding::none())
+    let ws_approver = trusted_mesh.device_id()
+    let ws_received : Array[base_codec::Json] = []
+    if mode == "queued_write" {
+      let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        trusted_mesh.incoming_k(fn(ex : effect::Exit[Option[mesh::Incoming]]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(Some(inc)) =>
+            inc.accept_k(fn(aex : effect::Exit[Option[mesh::Inbound]]) -> Unit {
+              match aex {
+                effect::Exit::Succeeded(Some(inbound)) => {
+                  let peer = pair_stream_duplex(net.rt, inbound, fn() -> Unit { inc.close() }, true, fn() -> Unit { () })
+                  peer.listen(fn(msg : Option[base_codec::Json]) -> Unit {
+                    match msg {
+                      Some(j) => ws_received.push(j)
+                      None => ()
+                    }
+                  })
+                }
+                _ => ()
+              }
+              fk(effect::Exit::Succeeded(()))
+            })
+            _ => fk(effect::Exit::Succeeded(()))
+          }
+        })
+      })
+    }
+
+    let s1 = MvStation::new(net.rt)
+    s1.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+    let db = mv_db(net.rt, "b6b1-r3-outside-" + mode)
+    let fx = mv_fixture(lw_keys(), [mv_st()])
+    let core = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), net.rt, db, s1.transport(), fn() -> Unit {})
+    let _ = core.set_db_account_sub("u-bob")
+    core.set_viewer("bob@example.com", sub="u-bob", role="member")
+    core.membership.set_role(LW_WS, "member")
+    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(ed25519_key_id(pt_keys().n_sign)))
+    let fresh_pseed = lw_seed(590)
+    let phost = PlHost::new(fresh_pseed)
+    phost.id = Some(ed25519_key_id(fresh_pseed))
+    core.set_personal_host(phost.host())
+    core.set_pair_random(pt_random(610))
+    let own_seed = lw_seed(591)
+    let own_approver = lw_pub_hex(lw_seed(3))
+    let bob_g = lw_entry(own_seed, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
+      ("sub", lw_s("u-bob")),
+      ("device", form::Json::Obj([
+        ("key", lw_s(ed25519_key_id(own_seed))),
+        ("id", lw_s(own_approver)),
+        ("label", lw_s("Bob Primary")),
+        ("sign_key", lw_s(ed25519_key_id(lw_seed(592)))),
+      ])),
+    ]))
+    let bob_add_fresh = lw_entry(own_seed, "person:u-bob", 1, Some(lw_hash(bob_g)), 1.0, "device", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(fresh_pseed))),
+      ("id", lw_s(fresh_mesh.device_id())),
+      ("label", lw_s("Bob New")),
+      ("sign_key", lw_s(ed25519_key_id(pt_keys().n_sign))),
+    ]))
+    let bob_rm_fresh = lw_entry(own_seed, "person:u-bob", 2, Some(lw_hash(bob_add_fresh)), 2.0, "device.remove", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(fresh_pseed))),
+    ]))
+    lw_must(core.load_person_lock_json(lw_codec([bob_g, bob_add_fresh]), "u-bob"), "bob starts on his personal lock")
+    let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"members\":[{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"member\"}],\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"S\",\"last_seen\":0}]}"
+    let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1000L)])
+    let me_doc = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\"}]}"
+    let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me_doc), base_codec::json_int64(1000L)])
+    match core.apply_lock_chain(fx.chain, lw_hash(fx.chain[0])) {
+      Ok(_) => ()
+      Err(e) => panic("chain: " + e)
+    }
+
+    let switch_to_outside = fn() -> Unit {
+      let refusal_with_person = with_field(
+        b6b1_first_device([base_codec::json_str(ws_approver)], false),
+        "person",
+        Some(base_codec::json_arr([mv_log_json(lw_hash(bob_g), [bob_g, bob_add_fresh, bob_rm_fresh])])),
+      )
+      b6b1_refusal(core, mv_st(), refusal_with_person)
+    }
+
+    let dialed : Array[String] = []
+    let ws_dial_ends : Array[PtEnd] = []
+    let late_dial : Array[() -> Unit] = []
+    let personal_ends : Array[PtEnd] = []
+    let queued_on_mesh = [false]
+    core.set_pair_host(PairHost::new(
+      fn(_, k) -> Unit { k(Ok(pt_jwt(pt_keys().cloud, LW_WS, fresh_mesh.device_id(), "u-bob", "bob@example.com", 4000000000.0))) },
+      fn(id, _, k) -> Unit {
+        dialed.push(id)
+        if id == ws_approver {
+          if mode == "dial" {
+            let (fresh_end, _, peer, _) = pt_link(net.rt, 1)
+            ws_dial_ends.push(fresh_end)
+            late_dial.push(fn() -> Unit { k(Ok(peer)) })
+          } else {
+            pair_connect_k(net.rt, fresh_mesh, ws_approver, fn() -> Unit { () }, fn(r : Result[PairDuplex, String]) -> Unit {
+              k(r)
+              queued_on_mesh[0] = true
+              // Personal lock flips to `outside` after `pair_dial_k` queued `hello` via `send_checked`,
+              // before the forked `"pair send"` write fiber runs.
+              switch_to_outside()
+            })
+          }
+          return
+        }
+        let (p_end, _, peer, _) = pt_link(net.rt, 1)
+        personal_ends.push(p_end)
+        k(Ok(peer))
+      },
+    ))
+
+    b6b1_r2_left(core, ws_approver, false)
+    lw_must(core.personal_standing() == "member", "starts on personal lock before in-flight removal")
+    let _ = lw_call(core, 710, "lock.pair", b6b1_pair_args())
+    if mode == "dial" {
+      pt_settle(net.rt)
+      lw_must(dialed.length() == 1 && dialed[0] == ws_approver && late_dial.length() == 1, "ordinary workspace dial is in flight")
+      switch_to_outside()
+      pt_settle(net.rt)
+      lw_must(core.personal_standing() == "outside", "personal lock switched to outside while dial in flight")
+      (late_dial[0])()
+      net.rt.advance(PAIR_REDIAL_MS + 10)
+      pt_settle(net.rt)
+      lw_must(ws_dial_ends.length() == 1 && ws_dial_ends[0].sent.length() == 0 && ws_dial_ends[0].closed, "late workspace dial closed with 0 workspace hellos sent")
+    } else {
+      pm_settle(net.rt)
+      lw_must(queued_on_mesh[0], "queued_write reached real mesh send_checked boundary")
+      lw_must(core.personal_standing() == "outside", "personal lock switched to outside while mesh write queued")
+      let mut writes = 0
+      for call in net.said[0] {
+        if call.starts_with("istream.write ") {
+          writes += 1
+        }
+      }
+      lw_must(writes == 0 && ws_received.length() == 0, "queued workspace hello was cancelled before istream.write")
+    }
+    lw_must(dialed.length() == 2 && dialed[1] == own_approver, "redirected to personal lock approver without redialing workspace candidate: " + dialed.join(", "))
+    lw_must(personal_ends.length() == 1 && personal_ends[0].sent.length() == 1, "redirected personal try sent one personal hello")
+    let p_wire = personal_ends[0].sent[0]
+    let p_hello = b6b1_json_line(p_wire)
+    lw_must(pt_js(p_hello, "workspaces") == "[]" && !p_wire.contains("credential") && base_codec::json_get(p_hello, "personal").is_some(), "redirected hello carries personal request only and zero workspace credentials: " + p_wire)
+  }
+}
+
+test "b6b1 R3 pair: moved workspace approval persisted on station recovers via effective lock when final approved frame is lost" {
+  let trusted = pm_world("b6b1-r3-moved-recover-owner")
+  let rt = trusted.rt
+  trusted.set_pair_random(pt_random(317))
+  let a_sign = lw_keys().a1_sign
+  let pseed = lw_seed(501)
+  trusted.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(a_sign, words)
+    Some(sig)
+  }))
+  let t_cloud = LwCloud::new(rt)
+  t_cloud.wire(trusted)
+  trusted.set_lock_ask_person(fn(_r : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  trusted.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+
+  let f_station = MhStation::new(rt)
+  let chain = trusted.lock_kept_entries_for(LW_WS)
+  let fresh = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, mv_db(rt, "b6b1-r3-moved-recover-bob"), f_station.transport(), fn() -> Unit {})
+  let _ = fresh.set_db_account_sub("u-bob")
+  fresh.set_viewer("bob@example.com", sub="u-bob", role="member")
+  b6b1_r2_confirm_workspace(fresh, [mv_st()])
+  fresh.membership.set_role(LW_WS, "member")
+  let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  fresh.set_pair_random(pt_random(517))
+  let b_seed = lw_seed(611)
+  let b_host = PlHost::new(b_seed)
+  b_host.id = Some(ed25519_key_id(b_seed))
+  fresh.set_personal_host(b_host.host())
+  lw_must(fresh.load_person_lock_json(pm_log("u-bob", pm_peer()), "u-bob"), "bob holds his own personal log")
+  match fresh.apply_lock_chain(chain, lw_hash(chain[0])) {
+    Ok(_) => ()
+    Err(e) => panic("fresh chain: " + e)
+  }
+  pt_settle(rt)
+
+  let owner = trusted.device_id
+  let dropped_approved = [false]
+  fresh.set_pair_host(PairHost::new(
+    fn(_, k) -> Unit { k(Ok(pm_cred("u-bob", "bob@example.com"))) },
+    fn(_, _, k) -> Unit {
+      let (_, _, new_line, trusted_line) = pt_link(rt, 1)
+      // Intercept outbound frames from `trusted`: drop `"approved"` and close `trusted_line` to simulate lost final ACK.
+      let wrapped_trusted = PairDuplex::{
+        listen_fn: trusted_line.listen_fn,
+        send_fn: fn(msg : base_codec::Json) -> Unit {
+          if pair_jstr(msg, "t") == Some("approved") {
+            dropped_approved[0] = true
+            trusted_line.close()
+            return
+          }
+          trusted_line.send(msg)
+        },
+        checked_send_fn: Some(fn(msg : base_codec::Json, may : () -> Bool) -> Unit {
+          if !may() {
+            return
+          }
+          if pair_jstr(msg, "t") == Some("approved") {
+            dropped_approved[0] = true
+            trusted_line.close()
+            return
+          }
+          trusted_line.send(msg)
+        }),
+        close_fn: trusted_line.close_fn,
+      }
+      trusted.pair_serve(pm_peer(), wrapped_trusted)
+      k(Ok(new_line))
+    },
+  ))
+
+  b6b1_refusal(fresh, mv_st(), b6b1_first_device([base_codec::json_str(owner)], true))
+  let _ = lw_call(fresh, 720, "lock.pair", b6b1_pair_args())
+  pt_settle(rt)
+  let code = pt_code(trusted)
+  pt_call(fresh, 721, "lock.pairCode", pt_code_param(LW_WS, code))
+  pt_settle(rt)
+
+  // Trusted owner commits the `member` statement to Cloud CAS + station, then tries to send `"approved"` (which drops).
+  let _ = pseed
+  while t_cloud.waiting() > 0 {
+    t_cloud.reply(200, base_codec::json_obj([]))
+    pt_settle(rt)
+  }
+  // Mirror the persisted logs + statement bodies from `trusted` onto `f_station` (as the workspace station now serves them).
+  let root_log = trusted.personal_pinned()
+  let bodies = match trusted.moved_bodies_held(LW_WS) {
+    Ok(bs) => bs
+    Err(e) => panic("trusted bodies: " + e)
+  }
+  let body_hashes : Array[base_codec::Json] = []
+  let body_codecs : Array[base_codec::Json] = []
+  for b in bodies {
+    body_hashes.push(base_codec::json_str(mv_body_hash(b)))
+    body_codecs.push(form_to_codec(b))
+  }
+  let bob_log = fresh.personal_pinned()
+  let root_hash = lw_hash(root_log[0])
+  let root_head = lw_hash(root_log[root_log.length() - 1])
+  let bob_hash = lw_hash(bob_log[0])
+  let bob_head = lw_hash(bob_log[bob_log.length() - 1])
+  f_station.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(base_codec::json_obj([
+    ("head", base_codec::json_obj([
+      ("seq", base_codec::json_int(1)),
+      ("hash", base_codec::json_str(lw_hash(chain[1]))),
+      ("genesis", base_codec::json_str(lw_hash(chain[0]))),
+    ])),
+    ("entries", base_codec::json_arr([])),
+    ("serves", base_codec::json_arr([base_codec::json_str("told"), base_codec::json_str("heads")])),
+  ]))))
+  f_station.routes.set("GET /lock/heads", (200, base_codec::json_stringify(base_codec::json_obj([
+    ("bodies", base_codec::json_arr(body_hashes)),
+    ("logs", base_codec::json_arr([
+      base_codec::json_arr([base_codec::json_str(root_hash), base_codec::json_str(root_head)]),
+      base_codec::json_arr([base_codec::json_str(bob_hash), base_codec::json_str(bob_head)]),
+    ])),
+    ("lacking", base_codec::json_arr([])),
+  ]))))
+  f_station.routes.set("POST /lock/given", (200, base_codec::json_stringify(base_codec::json_obj([
+    ("bodies", base_codec::json_arr(body_codecs)),
+    ("chains", base_codec::json_arr([mv_log_json(root_hash, root_log), mv_log_json(bob_hash, bob_log)])),
+  ]))))
+
+  for _ in 0..<20 {
+    rt.advance(1000)
+    pt_settle(rt)
+  }
+  lw_must(dropped_approved[0], "the final approved frame was genuinely dropped")
+  let ans = pt_answer(fresh, 721)
+  let ans_ok = match ans {
+    Some(r) => base_codec::json_get(r, "ok").unwrap_or(base_codec::json_null())
+    None => base_codec::json_null()
+  }
+  lw_must(pt_ok(ans) && pt_js(ans_ok, "workspaces").contains(LW_WS), "moved pairing recovered success from effective lock state: " + pt_err(ans))
+  lw_must(pt_pair_state(fresh, LW_WS) == "-" || pt_pair_state(fresh, LW_WS) == "done", "pairing state settled done: " + pt_pair_state(fresh, LW_WS))
+  lw_must(fresh.lock_left_approvers(LW_WS).is_none(), "station read during recovery cleared old left refusal")
+  let eff = match fresh.held_effective_lock(LW_WS) {
+    Some(e) => e
+    None => panic("missing effective lock on fresh")
+  }
+  lw_must(eff.moved && eff.on == "on" && moved_device_for(eff.state, "u-bob", pm_peer()).is_some(), "bob's device is live in effective lock state")
+}

@@ -283,6 +283,9 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
 /// The hello a trusted device is sent (`buildPairHello`): every workspace's credential where it fits within
 /// PAIR_MAX_HELLO_BYTES, else those of the workspaces that device may approve in; None where even those do not fit.
 fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, got : Map[String, String], sign_key : Option[String], carried_key : Option[String], only : Option[String]) -> Option[base_codec::Json] {
+  if !self.pair_admission_matches(y) {
+    return None
+  }
   match y.hello {
     Some(checked) => return self.pair_checked_hello(y, checked, got, sign_key)
     None => ()
@@ -290,6 +293,9 @@ fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, got : Map[String, S
   let creds : Array[base_codec::Json] = []
   for i in 0..<y.workspaces.length() {
     let ws = y.workspaces[i]
+    if !y.approvers.contains(ws) {
+      continue
+    }
     let wanted = match only {
       Some(id) => match y.approvers.get(ws) {
         Some(ids) => ids.contains(id)
@@ -322,7 +328,7 @@ fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, got : Map[String, S
   let hello = with_field(with_field(hello, "log", log), "personal", personal)
   // (its box certificates, of the workspaces it says, so a vault is handed over as it is let in)
   let hello = self.vault_hello_boxed(hello, y.boxed, fn(ws : String) -> Bool {
-    got.get(ws).is_some() && (match only { Some(id) => match y.approvers.get(ws) { Some(ids) => ids.contains(id); None => false }; None => true })
+    got.get(ws).is_some() && y.approvers.contains(ws) && (match only { Some(id) => match y.approvers.get(ws) { Some(ids) => ids.contains(id); None => false }; None => true })
   })
   if creds.length() > 0 && base_codec::json_stringify(hello).to_bytes().length() <= PAIR_MAX_HELLO_BYTES {
     Some(hello)
@@ -340,13 +346,13 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
   for i in 0..<ks.length() {
     y.credentialed.push(ks[i])
   }
-  let full = self.pair_hello_of(y, got, sign_key, carried_key, None)
   y.searching = true
   y.active = 1
   let refresh = fn() -> Unit {
     if !self.pair_admission_current(y) {
       return
     }
+    let full = self.pair_hello_of(y, got, sign_key, carried_key, None)
     for i in 0..<y.workspaces.length() {
       let ws = y.workspaces[i]
       if !y.credentialed.contains(ws) {
@@ -389,7 +395,7 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
     let (_, now_approvers) = self.pair_waiting_in(y.base)
     match now_approvers.get(ws) {
       Some(ids) => y.approvers.set(ws, ids)
-      None => ()
+      None => y.approvers.remove(ws)
     }
     self.pair_changed()
     refresh()
@@ -488,7 +494,7 @@ fn ClientCore::pair_dial_k(self : ClientCore, y : PairTry, host : PairHost, id :
       None => 0
     }
     y.answering.set(id, n + 1)
-    line.send_checked(hello, fn() -> Bool { self.pair_looking(y) && self.pair_admission_matches(y) })
+    line.send_checked(hello, fn() -> Bool { self.pair_admission_current(y) })
     self.pair_next_k(line, PAIR_ANSWER_MS, fn(answer : Option[base_codec::Json]) -> Unit {
       // (what it answered is taken first, a code kept, and only then is a code typed meanwhile told it answered)
       self.pair_dial_answered(y, id, line, answer, k)
@@ -938,7 +944,7 @@ fn ClientCore::pair_try_one_k(
           }
           None => ()
         }
-        m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool { self.pair_looking(y) && self.pair_admission_matches(y) })
+        m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool { self.pair_admission_current(y) })
         // (the roots of the person's own locks it said: taken only now, from a device that proved it knows the code)
         m.roots = personal_roots_said(base_codec::json_get(reply, "roots"))
         m.confirmed = true
@@ -1260,10 +1266,18 @@ fn ClientCore::pair_signed_anyway_k(
     let now = self.pair_now_secs()
     let out : Array[String] = []
     for i in 0..<places.length() {
-      match self.held_lock_state(places[i]) {
-        Some(st) => match st.devices.get(y.base) {
-          Some(d) => if pair_live(d, now) && st.moved.is_none() { out.push(places[i]) }
-          None => ()
+      let ws = places[i]
+      if self.moved_held(ws).is_some() {
+        self.moved_effective_check(ws)
+      }
+      match self.held_effective_lock(ws) {
+        Some(eff) => {
+          let active = if eff.moved { eff.on == "on" } else { !eff.state.disabled }
+          let dev = if eff.moved && y.sub.length() > 0 { moved_device_for(eff.state, y.sub, y.base) } else { eff.state.devices.get(y.base) }
+          match dev {
+            Some(d) => if active && pair_live(d, now) { out.push(ws) }
+            None => ()
+          }
         }
         None => ()
       }
@@ -1328,6 +1342,9 @@ fn ClientCore::pair_signed_anyway_k(
       let unread : Array[String] = []
       for i in 0..<places.length() {
         if !inn.contains(places[i]) {
+          if unheard && self.moved_held(places[i]).is_some() {
+            self.wake_paused_stations_on_lock_change(places[i])
+          }
           unread.push(places[i])
         }
       }
@@ -1362,6 +1379,18 @@ pub fn ClientCore::pair_lock_moved(self : ClientCore, ws : String) -> Unit {
     Some(y) => match y.on_signed {
       Some(f) => f(ws)
       None => ()
+    }
+    None => ()
+  }
+}
+
+fn ClientCore::pair_personal_moved(self : ClientCore) -> Unit {
+  match self.pair.trying {
+    Some(y) => {
+      let wss = y.workspaces.copy()
+      for ws in wss {
+        self.pair_lock_moved(ws)
+      }
     }
     None => ()
   }

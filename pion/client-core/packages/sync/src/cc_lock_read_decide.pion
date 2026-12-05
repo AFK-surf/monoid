@@ -282,16 +282,27 @@ fn ClientCore::lock_read_decide_k(
       return
     }
     if was.head.is_none() {
-      self.lock_read_admitted_answers(ws, served, refusal_rev, off_before)
+      self.lock_accept_empty_served(ws, served, false, reset_ids, refusal_rev, off_before)
       k(LockReadOut::{ got: true, err: None, cloud: false })
       return
     }
     if was.cloud_only {
       // (a lock the cloud alone kept, every station it names keeping none: let go of here, the cloud's copy kept)
-      k(LockReadOut::{ got: true, err: match self.end_confirmed_lock(ws, was_g, was_h) { Err(e) => Some(e); Ok(_) => None }, cloud: false })
+      let ended = match self.end_confirmed_lock(ws, was_g, was_h) {
+        Err(e) => Some(e)
+        Ok(did_end) => {
+          if did_end {
+            self.lock_accept_empty_served(ws, served, is_moved_was, reset_ids, refusal_rev, off_before)
+          }
+          None
+        }
+      }
+      k(LockReadOut::{ got: true, err: ended, cloud: false })
       return
     }
-    self.lock_read_end_k(f, was, named, reset_ids, moved_resets, k)
+    self.lock_read_end_k(f, was, named, reset_ids, moved_resets, fn() -> Unit {
+      self.lock_accept_empty_served(ws, served, is_moved_was, reset_ids, refusal_rev, off_before)
+    }, k)
     return
   }
   if all_none && making_err.is_some() {
@@ -400,7 +411,7 @@ fn ClientCore::lock_read_decide_k(
       // A whole answer can clear its old refusal even when another station failed to give its logs.
       // Run after the deferred reads so they go through the same revision check.
       if kept_initial {
-        self.lock_read_admitted_answers(ws, served, refusal_rev, off_before)
+        self.lock_accept_held_served(ws, was, was_g, held_ok, served, skipped, refusal_rev, off_before)
       }
       self.lock_carry(f, may_carry, served)
       self.lock_carry_bodies(f, may_carry, served)
@@ -547,6 +558,78 @@ enum SeenKept {
 /// moved), another's read of the cloud saying no head; what is held looked at again as the cloud answers (the same
 /// head, still covered). A lock turned off ends here alone. A lost or failed answer of the cloud keeps the lock held,
 /// its cleanup kept to finish later (`resetGenesis`); a refusal keeps it and nothing.
+fn ClientCore::lock_accept_empty_served(
+  self : ClientCore,
+  ws : String,
+  served : Array[LockServed],
+  is_moved_was : Bool,
+  reset_ids : Map[String, Bool],
+  rev : Int64,
+  off_before : Option[(String, String)],
+) -> Unit {
+  for a in served {
+    let has_reset = reset_ids.get(a.id).is_some()
+    if a.complete && a.head.is_none() && a.given_later.is_none() && (!a.receipt_only || (is_moved_was && has_reset)) && (!is_moved_was || has_reset) && !self.moved_still_lacked(ws, a.asked) {
+      a.accepted = true
+    }
+  }
+  self.lock_read_admitted_answers(ws, served, rev, off_before)
+}
+
+fn ClientCore::lock_accept_held_served(
+  self : ClientCore,
+  ws : String,
+  was : LockWas,
+  was_g : String,
+  held_ok : Bool,
+  served : Array[LockServed],
+  skipped : Map[String, Bool],
+  rev : Int64,
+  off_before : Option[(String, String)],
+) -> Unit {
+  if self.lock_cloud_only_marked(ws) {
+    return
+  }
+  let (held_g, _, held_entries, _) = match self.held_lock_of(ws) {
+    Some(x) => x
+    None => return
+  }
+  if held_entries.length() == 0 || !(held_ok || (!was.cloud_only && was.head.is_some() && held_g == was_g)) {
+    return
+  }
+  let moved_now = self.moved_held(ws).is_some()
+  let c = native_lock_crypto()
+  for a in served {
+    if a.receipt_only || !a.complete || skipped.get(a.id).is_some() || a.known.is_none() || self.moved_still_lacked(ws, a.asked) {
+      continue
+    }
+    let ah = match a.head {
+      Some(h) => h
+      None => continue
+    }
+    if ah.genesis != held_g || ah.seq < 0 || ah.seq >= held_entries.length() || (moved_now && ah.seq != held_entries.length() - 1) || lock_entry_hash(held_entries[ah.seq], c) != ah.hash {
+      continue
+    }
+    let mut sigs_match = true
+    match a.entries {
+      Some(es) => if es.length() <= ah.seq {
+        sigs_match = false
+      } else {
+        for j in 0..<(ah.seq + 1) {
+          if person_signed_entry_key(es[j]) != person_signed_entry_key(held_entries[j]) {
+            sigs_match = false
+          }
+        }
+      }
+      None => ()
+    }
+    if sigs_match {
+      a.accepted = true
+    }
+  }
+  self.lock_read_admitted_answers(ws, served, rev, off_before)
+}
+
 fn ClientCore::lock_read_end_k(
   self : ClientCore,
   f : LockReadFence,
@@ -554,6 +637,7 @@ fn ClientCore::lock_read_end_k(
   named : Array[String],
   reset_ids : Map[String, Bool],
   moved_resets : Option[Array[base_codec::Json]],
+  on_ended : () -> Unit,
   k : (LockReadOut) -> Unit,
 ) -> Unit {
   let ws = f.ws
@@ -574,7 +658,7 @@ fn ClientCore::lock_read_end_k(
   let end = fn(kept : Bool) -> Unit {
     match self.end_confirmed_lock(ws, genesis, head, reset_kept=kept) {
       Err(e) => failed[0] = Some(e)
-      Ok(_) => ()
+      Ok(did_end) => if did_end { on_ended() }
     }
   }
   let is_moved = was.moved

@@ -1225,9 +1225,21 @@ fn ClientCore::pair_hide(self : ClientCore, device : String) -> Unit {
 /// read ended, whatever came of it.
 fn ClientCore::pair_read_lock_k(self : ClientCore, sub : String, ws : String, k : () -> Unit) -> Unit {
   let epoch = self.account_epoch
+  let settled = [false]
+  let done = fn() -> Unit {
+    if !settled[0] {
+      settled[0] = true
+      k()
+    }
+  }
+  if self.moved_held(ws).is_some() {
+    self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
+    self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
+    return
+  }
   self.cloud_lock_req_k(sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.account_epoch == epoch }, fn(step : CloudLockStep) -> Unit {
     if self.account_epoch != epoch || sub != self.membership.effective_sub() || !self.can_read_workspace(ws) {
-      k()
+      done()
       return
     }
     match step {
@@ -1238,6 +1250,11 @@ fn ClientCore::pair_read_lock_k(self : ClientCore, sub : String, ws : String, k 
       }
       CloudLockStep::Refused(_, _, _) => ()
     }
-    k()
+    if self.moved_held(ws).is_some() {
+      self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
+      self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
+      return
+    }
+    done()
   })
 }

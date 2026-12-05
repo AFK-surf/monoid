@@ -180,6 +180,7 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
           asked: moved_asked_none(),
           given_later: None,
           complete: true,
+          accepted: false,
         }])
         k(Ok(v))
       }

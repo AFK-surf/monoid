@@ -156,7 +156,7 @@ fn ClientCore::pair_admission_matches(self : ClientCore, y : PairTry) -> Bool {
     return true
   }
   for ws in y.workspaces {
-    if !self.can_read_workspace(ws) || self.lock_left_first(ws) != y.hello.is_some() {
+    if !self.can_read_workspace(ws) || self.lock_left_first(ws) != y.hello.is_some() || self.lock_outside_own(ws) {
       return false
     }
   }
@@ -174,9 +174,13 @@ fn ClientCore::pair_admission_current(self : ClientCore, y : PairTry) -> Bool {
     Some(checked) => checked.later = None
     None => ()
   }
-  self.pair_fail(y, pair_ended_text(self.lang, []))
+  y.boxed = None
   pair_drop(y)
   self.pair.moved_hook = None
+  if y.personal.is_none() && y.adopt.is_none() && self.pair_redirect_outside(y) {
+    return false
+  }
+  self.pair_fail(y, pair_ended_text(self.lang, []))
   false
 }
 

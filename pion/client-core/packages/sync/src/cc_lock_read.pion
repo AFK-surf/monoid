@@ -320,6 +320,7 @@ struct LockServed {
   /// of it; of a `given_later` station only once that read came whole and was kept, `lock_read_given_later_k`): one
   /// thing a read's end and whether its read stands both go by.
   mut complete : Bool
+  mut accepted : Bool
 }
 
 /// How a keeper's chain of the lock held stands to it (`ahead`).
@@ -511,12 +512,13 @@ fn ClientCore::lock_read_ask_k(
             asked: moved_asked_none(),
             given_later: None,
             complete: true,
+            accepted: false,
           }))
           None => k(None)
         }
       }
       match head {
-        Some(h) => if kept_moved && !was.off && h.genesis == was_genesis && (serves.contains("heads") || (serves.contains("bodies") && serves.contains("logs"))) {
+        Some(h) => if kept_moved && !was.off && h.genesis == was_genesis && h.seq == was.entries.length() - 1 && lock_entry_hash(was.entries[h.seq], native_lock_crypto()) == h.hash && (serves.contains("heads") || (serves.contains("bodies") && serves.contains("logs"))) {
           let mf = self.moved_read_fence(ws, was_genesis)
           self.moved_given_of_k(mf, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(g : MovedGiven) -> Unit {
             // (taken only whole; not whole, or not kept, the read's failure, the sync to read again; its head never
@@ -640,6 +642,7 @@ fn ClientCore::lock_read_ask_k(
             given_later: later,
             // (what a chain held only now is made of not read yet: whole only once it is, and kept)
             complete: later.is_none() && (!asked || g.complete),
+            accepted: false,
           }))
         }
         let nothing = MovedGiven::{ bodies: [], lacking: [], logs: [], answered: false, complete: false, asked: moved_asked_none() }

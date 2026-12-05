@@ -711,6 +711,11 @@ pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : S
   // `movedBySelf`; and the person's own lock for them, `ownLockFor`)
   self.moved_by_self_soon(ws)
   self.own_lock_soon(ws)
+  if ws.length() > 0 {
+    self.pair_lock_moved(ws)
+  } else {
+    self.pair_personal_moved()
+  }
   match self.on_workspace_lock_changed {
     Some(cb) => cb(ws)
     None => ()
