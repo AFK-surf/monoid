@@ -117,6 +117,17 @@ idle warm runner and makes a busy one start again before its next turn (`every_c
 on chats and sessions (`member_chat_marks.pion`, marks.ts: kept, dismissed, named by hand, widget states) are written
 straight to the store; a read-only member may still mark their own (`own_mark`, admin.ts `OWN_MARKS`).
 
+A member's archive and show-again (`member_unarchive.pion`: `POST|DELETE /threads/:id/archive`, `DELETE
+/sessions/:key/archive`, lifecycle.ts `archiveBy`, `archiveChat`) write the store on the sessions actor at once and bring
+the files back on a thread of the actor's scope once it holds the session's room (host_upkeep `unarchive.pion`, `unarchive_session.pion`:
+archive.ts `restoreWorkspace`, `restoreFile`, `unlockWorktrees` under the room's `archive.lock`, the current runtime
+session's transcripts found by the locator); a turn of a session whose room is still cold waits for that restore
+(`files_wait` in `deliver_pending`, hub.ts `restoreArchive`), and one whose restore failed fails once with why. A chat's
+title made anew and a selection's intent (`member_infer.pion`, `infer_job.pion`, `infer_run.pion`: regenerate-title.ts,
+selection-intent.ts) ask a model on the wait pool, text-only, on a process or Codex app-server of their own (`run_child`
+reporting to mailboxes of the helper's own, never the sessions actor's) or a keyed profile's chat completions; a title is
+kept by the sessions actor only while no person named the chat and no later request asked for one meanwhile.
+
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
 `profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
 (`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the

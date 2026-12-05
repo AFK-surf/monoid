@@ -123,6 +123,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     if owner.rooms.held(key) { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
+    // (a session shown again whose files are still put away: its turn waits for them, member_unarchive.pion; after
+    // one failed, input it already failed on does not start another restore, the next input does)
+    let thawing = if owner.active.contains(key) { None } else { files_wait(w,s,owner,row) }
+    if thawing == Some("") { continue }
     let running = owner.active.get(key)
     match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
     let rt = text_column(row,"runtime")
@@ -165,7 +169,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         cancel_waiting(owner,key)
         e.app.gen().counters.now = clock_now_ms(w).to_double()
         e.store("startTurnFor",[base_codec::json_str(turn),keyarg,base_codec::json_str(kind),by])?
-        match start_runner(w,s,e,db,owner,row,key,turn,prompt,false) {
+        match (match thawing { Some(why) => Err(why); None => start_runner(w,s,e,db,owner,row,key,turn,prompt,false) }) {
           Err(err) => {
             owner.borrow.release_slot(key)
             owner.borrow.sync_local_active(owner)

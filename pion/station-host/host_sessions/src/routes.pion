@@ -109,6 +109,8 @@ pub enum Request {
   MachineProfileFinish(String, String, host_http::Pending)
   // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
   Profiled(ProfileDone)
+  // A chat's title a model made, to keep and answer with (member_infer.pion).
+  Titled(TitleDone)
 }
 
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is

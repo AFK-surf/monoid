@@ -433,7 +433,8 @@ jobs:
   # shape (tests/e2e/overview-workspaces.test.ts), members' drive and reads over the member door
   # (tests/e2e/drive-members.test.ts, tests/e2e/member-reads.test.ts), members' settings and chat marks
   # (tests/e2e/settings-members.test.ts), and each workspace's routes, the agents' door's tools and the station's own
-  # door's reads (tests/e2e/member-workspaces.test.ts).
+  # door's reads (tests/e2e/member-workspaces.test.ts), a member's archive, show-again and one-shot
+  # model routes (tests/e2e/member-archive-infer.test.ts).
   # About 30 s once the host is built; apart from station-host-e2e's
   # shards, which take their 3 minutes.
   station-host-token:
@@ -504,9 +505,9 @@ jobs:
           STILLFAIL_MB_STATION_BIN="$host_bin" \
             STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
           at "workspaces ended"
-          grep -Fx '# pass 9' "$RUNNER_TEMP/workspaces.tap"
+          grep -Fx '# pass 11' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/workspaces.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
