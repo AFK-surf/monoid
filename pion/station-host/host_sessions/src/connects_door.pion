@@ -81,11 +81,12 @@ struct ConnectsDoor {
   regs : Registrations
   groups : host_connects::GroupBridge
   asks : Map[Int64,(ConnectsAsker,ConnectsCall)]
+  relay_claims : Map[String,String]
   mut next : Int64
 }
 
 fn ConnectsDoor::new(data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request], pool : WaitPool, plane : Option[host_mesh::PlaneInbox], groups : host_connects::GroupBridge) -> ConnectsDoor {
-  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,plane:plane,regs:Registrations::new(data),groups:groups,asks:Map::new(),next:0L}
+  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,plane:plane,regs:Registrations::new(data),groups:groups,asks:Map::new(),relay_claims:Map::new(),next:0L}
 }
 
 // The routes this door serves (connects.ts, slack.ts, feishu.ts, comma.ts, group.ts, workspace.ts `move`).
@@ -195,7 +196,9 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   let viewer = if call.local { None } else { Some(call.viewer) }
   match done.relay {
     Some(r) => {
-      match keep_relay(w,db,owner,home_workspace(w,self.data).unwrap_or(""),r) { Ok(v) => asker.answer(200,base_codec::json_stringify(v)); Err(e) => asker.answer(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))]))) }
+      let res = keep_relay(w,db,owner,home_workspace(w,self.data).unwrap_or(""),r)
+      if r.claim_key != "" { let _ = self.relay_claims.remove(r.claim_key) }
+      match res { Ok(v) => asker.answer(200,base_codec::json_stringify(v)); Err(e) => asker.answer(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))]))) }
       return true
     }
     None => ()

@@ -10,6 +10,18 @@ import "station_store"
 // pool (`relay_platforms.pion`, the store read through a connection of the pool's own), kept on the sessions actor,
 // the store's one writer (`RelayWrite`).
 
+// Atomic pre-post duplicate check and slot reservation on the sessions actor (`Request::RelayClaim`).
+pub struct RelayClaimReq {
+  key : String
+  surface : String
+  scoped_surface : String
+  channel : String
+  thread_ts : String
+  connect : String
+  session : String
+  reply : Channel[Result[Unit,String]]
+}
+
 // What a relay keeps, on the actor: the conversation begun there and its station's first message, the agent joined to
 // it, where it was relayed, the chat it came from told, the agent told.
 pub struct RelayWrite {
@@ -23,6 +35,7 @@ pub struct RelayWrite {
   opening : String
   opening_code : String
   from_thread : Int64
+  from_posted : Bool
   from_ts : String
   from_text : String
   from_code : String
@@ -30,6 +43,7 @@ pub struct RelayWrite {
   to : String
   place : String
   link : String
+  claim_key : String
 }
 
 // What the relay reads of the store for the chat: its thread, its agent and that session's run and workspace.
@@ -245,6 +259,38 @@ fn relay_surface(v : RelayVia) -> String {
   }
 }
 
+fn relay_claim_key(ws_scope : String, surface : String, channel : String, thread_ts : String, connect : String) -> String {
+  ws_scope + "\n" + surface + "\n" + channel + "\n" + thread_ts + "\n" + connect
+}
+
+// Atomically check existing membership (matching both bare and workspace-suffixed surfaces) and reserve an in-flight
+// slot on the sessions actor before posting externally, preventing concurrent duplicate relays.
+fn claim_relay_slot(
+  db : sql_db::Db,
+  claims : Map[String,String],
+  key : String,
+  surface : String,
+  scoped_surface : String,
+  channel : String,
+  thread_ts : String,
+  connect : String,
+  session : String,
+) -> Result[Unit,String] {
+  match claims.get(key) {
+    Some(other) if other == session => return Err("this chat's agent is in that thread already")
+    Some(_) => return Err("another chat's agent is in that thread: it cannot be relayed there")
+    None => ()
+  }
+  let members = match db.all(
+    "SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread = t.id WHERE (t.surface = ?1 OR t.surface = ?2) AND t.channel = ?3 AND t.thread_ts = ?4 AND m.connect = ?5 AND m.left_at IS NULL",
+    [base_codec::json_str(surface),base_codec::json_str(scoped_surface),base_codec::json_str(channel),base_codec::json_str(thread_ts),base_codec::json_str(connect)],
+  ) { Ok(rows) => rows; Err(e) => return Err(e.message) }
+  for m in members { if text_column(m,"session") == session { return Err("this chat's agent is in that thread already") } }
+  if members.length() > 0 { return Err("another chat's agent is in that thread: it cannot be relayed there") }
+  claims.set(key,session)
+  Ok(())
+}
+
 // POST /threads/:id/relay: the chat relayed by the asker, with their note; what is kept is the actor's.
 fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input : base_codec::Json) -> Result[RelayWrite,Refusal] {
   match pick_refused(asker,input) { Some(r) => return Err(r); None => () }
@@ -252,13 +298,24 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   let fail = fn(e : String) -> Refusal { refusal(400,e) }
   let (v,existing,channel,place) = match relay_target(w,job,vias,input) { Ok(t) => t; Err(e) => return Err(fail(e)) }
   let surface = relay_surface(v)
+  let mut claim_key = ""
   if existing != "" {
-    // (a thread another session of the same bot takes part in is that one's)
-    let db = relay_store(job.data)?
-    let members = match db.all("SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread = t.id WHERE t.surface = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 AND m.connect = ?4 AND m.left_at IS NULL",[base_codec::json_str(surface),base_codec::json_str(channel),base_codec::json_str(existing),base_codec::json_str(v.id)]) { Ok(rows) => rows; Err(_) => [] }
-    db.close()
-    for m in members { if text_column(m,"session") == chat.session { return Err(fail("this chat's agent is in that thread already")) } }
-    if members.length() > 0 { return Err(fail("another chat's agent is in that thread: it cannot be relayed there")) }
+    // Atomically check DB (including workspace-suffixed surface) and reserve an in-flight slot on the sessions actor.
+    let ws_scope = if chat.ws != "" { chat.ws } else { v.id }
+    let scoped_surf = surface + "@" + ws_scope
+    claim_key = relay_claim_key(ws_scope,surface,channel,existing,v.id)
+    let ch : Channel[Result[Unit,String]] = Channel::new(1)
+    let req = RelayClaimReq::{key:claim_key,surface:surface,scoped_surface:scoped_surf,channel:channel,thread_ts:existing,connect:v.id,session:chat.session,reply:ch}
+    if !job.box.send(Request::RelayClaim(req)) { return Err(refusal(503,"the station is stopping")) }
+    wake()
+    match ch.recv_timeout(15000L) {
+      Ok(Some(Ok(_))) => ()
+      Ok(Some(Err(e))) => return Err(fail(e))
+      _ => return Err(refusal(503,"the station is stopping"))
+    }
+  }
+  let release_claim = fn() -> Unit {
+    if claim_key != "" { if job.box.send(Request::RelayRelease(claim_key)) { wake() } }
   }
   let lang = station_ops::lang_of(Some(field(base_codec::json_obj(read_config_obj(w,job.data)),"language")))
   let by = if asker.viewer.name.trim() != "" { asker.viewer.name.trim() } else { asker.viewer.email }
@@ -275,25 +332,28 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   let opening_code = station_ops::notice_code("station.relay.opening",args=[("who",base_codec::json_str(who)),("chat",from)])
   let head = station_ops::notice_words(lang,opening_code)
   let opening = head + (if said == "" { "" } else { "\n\n" + said })
+  let kind_of = field(place,"kind")
   let (th_channel,th_ts,begun_ts) = if existing != "" {
-    match slack_post_in(w,v,channel,existing,opening) { Ok(ts) => (channel,existing,ts); Err(e) => return Err(fail(e)) }
+    match slack_post_in(w,v,channel,existing,opening) { Ok(ts) => (channel,existing,ts); Err(e) => { release_claim(); return Err(fail(e)) } }
   } else {
-    match relay_begin(w,job.groups,v,chat.ws,channel,opening,title) { Ok(b) => b; Err(e) => return Err(fail(e)) }
+    match relay_begin(w,job.data,job.groups,v,chat.ws,channel,kind_of,opening,title) { Ok(b) => b; Err(e) => { release_claim(); return Err(fail(e)) } }
   }
   let kept_code = if said == "" { opening_code } else { station_ops::notice_code("station.relay.opening",args=[("who",base_codec::json_str(who)),("chat",from)],rest_at=utf16_len(head) + 2) }
   let to = th_channel + "/" + th_ts
   let link = relay_permalink(w,v,th_channel,th_ts)
-  let place_name = if field(place,"kind") == "channel" { "#" + field(place,"name") } else { field(place,"name") }
+  let place_name = if kind_of == "channel" { "#" + field(place,"name") } else { field(place,"name") }
   let name = if existing != "" { station_ops::notice_code("station.relay.threadIn",args=[("place",base_codec::json_str(place_name))]) } else { base_codec::json_str(place_name) }
   let place_arg = match link { Some(l) => station_ops::notice_code("station.relay.linked",args=[("label",name),("link",base_codec::json_str(l))]); None => name }
   // (said in the chat it came from, for its people: where it went on; a platform's thread there told on it too)
   let from_code = station_ops::notice_code("station.relay.relayed",args=[("who",base_codec::json_str(by)),("place",place_arg)])
   let from_text = "↗ " + station_ops::notice_words(lang,from_code)
-  let from_ts = match relay_origin(vias,chat.here) {
-    Some(o) => match relay_post_in(w,job.groups,o,chat.ws,text_column(chat.thread,"channel"),text_column(chat.thread,"thread_ts"),from_text) { Ok(ts) => ts; Err(e) => { io_eprintln(w,"relay: not said in the chat it came from: " + e); "" } }
-    None => ""
+  let (from_posted,from_ts) = match relay_origin(vias,chat.here) {
+    Some(o) => match relay_post_in(w,job.data,job.groups,o,chat.ws,text_column(chat.thread,"channel"),text_column(chat.thread,"thread_ts"),from_text) {
+      Ok(ts) => (true,ts)
+      Err(e) => { io_eprintln(w,"relay: not said in the chat it came from: " + e); (false,"") }
+    }
+    None => (true,"")
   }
-  let kind_of = field(place,"kind")
   let where_said = if existing != "" { "a Slack thread people were already talking in, in #" + field(place,"name") } else if kind_of == "channel" { "a new thread in Slack channel #" + field(place,"name") } else if kind_of == "topics" { "a new topic in Feishu topic group " + field(place,"name") } else if kind_of == "space" { "a new topic in the group space " + field(place,"name") } else { "Feishu group " + field(place,"name") + ", whose conversation is now yours" }
   let addr = text_column(chat.thread,"channel") + "/" + text_column(chat.thread,"thread_ts")
   let notify = by + " relayed the chat " + addr + " to " + where_said + ": " + to + " is now one of your conversations, and replies there come to you. " +
@@ -302,7 +362,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   "Post there now with chat_post to=" + to + ": what this conversation is about, what is decided and what is open, so the people there can take part without reading it. " +
   (if said == "" { "" } else { "Their note: " + base_codec::json_stringify(base_codec::json_str(said)) + ". " }) + "Keep answering the chat it came from too."
   let shown_place = match name { Str(s) => s; code => station_ops::notice_words(lang,code) }
-  Ok(RelayWrite::{session:chat.session,connect:v.id,surface:surface,channel:th_channel,thread_ts:th_ts,begun_ts:begun_ts,by:by,opening:opening,opening_code:base_codec::json_stringify(kept_code),from_thread:match sql_db::row_val(chat.thread,"id") { Num(n,_) => n.to_int64(); _ => 0L },from_ts:from_ts,from_text:from_text,from_code:base_codec::json_stringify(from_code),notify:notify,to:to,place:shown_place,link:link.unwrap_or("")})
+  Ok(RelayWrite::{session:chat.session,connect:v.id,surface:surface,channel:th_channel,thread_ts:th_ts,begun_ts:begun_ts,by:by,opening:opening,opening_code:base_codec::json_stringify(kept_code),from_thread:match sql_db::row_val(chat.thread,"id") { Num(n,_) => n.to_int64(); _ => 0L },from_posted:from_posted,from_ts:from_ts,from_text:from_text,from_code:base_codec::json_stringify(from_code),notify:notify,to:to,place:shown_place,link:link.unwrap_or(""),claim_key:claim_key})
 }
 
 // The connect the chat came from (the agent's there, `here`), where it is a platform's (none for still.fail's own chat).
@@ -335,7 +395,7 @@ fn keep_relay(w : World, db : sql_db::Db, owner : TurnOwner, home : String, r : 
     let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,session) DO UPDATE SET left_at=NULL",[sql_db::int64_to_json(tid),base_codec::json_str(r.session),base_codec::json_str(r.connect),sql_db::int64_to_json(now)])?
     let opening = station_store::NewMessage::{thread:tid,ts:Some(r.begun_ts),author_kind:"station",author:"station",agent_identity:None,text:Some(r.opening),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     let _ = station_store::insert_message_in_tx(t,opening,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(r.opening,r.opening_code)}))?
-    if r.from_thread > 0L {
+    if r.from_thread > 0L && r.from_posted {
       let back = station_store::NewMessage::{thread:r.from_thread,ts:if r.from_ts == "" { None } else { Some(r.from_ts) },author_kind:"station",author:"station",agent_identity:None,text:Some(r.from_text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
       let _ = station_store::insert_message_in_tx(t,back,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(r.from_text,r.from_code)}))?
     }

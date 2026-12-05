@@ -101,6 +101,8 @@ pub enum Request {
   ConnectsChanged
   // What a connects' route came to (connects_door.pion), answered by the actor.
   ConnectsDone(ConnectsDone)
+  RelayClaim(RelayClaimReq)
+  RelayRelease(String)
   // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
   // took before is in the store (a whole move's, before its chats go).
   ConnectsPause(String,Channel[Bool])

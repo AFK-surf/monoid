@@ -1,0 +1,77 @@
+import "base_codec"
+
+// Node's `<data>/feishu-threads.json` (`station/src/feishu/threads.ts`): for each Feishu connect, the current
+// conversation root of each flat chat (`chats[chatId] = messageId`) and the root message of each topic
+// (`topics[topicId] = rootMessageId`), serialized by a process-wide lock.
+let FEISHU_THREADS_LOCK : Mutex[Int] = Mutex::new(0)
+
+fn feishu_threads_read(w : World, data : String) -> Array[(String, base_codec::Json)] {
+  match fs_read(w, data + "/feishu-threads.json") {
+    Ok(text) => match base_codec::json_parse(text) { Ok(Obj(fs)) => fs; _ => [] }
+    Err(_) => []
+  }
+}
+
+fn feishu_threads_get(w : World, data : String, connect : String, bucket : String, key : String) -> Option[String] {
+  if connect == "" || key == "" { return None }
+  let _ = FEISHU_THREADS_LOCK.lock()
+  let all = base_codec::json_obj(feishu_threads_read(w, data))
+  FEISHU_THREADS_LOCK.unlock()
+  let at = base_codec::json_get(all, connect).unwrap_or(base_codec::json_null())
+  let map = base_codec::json_get(at, bucket).unwrap_or(base_codec::json_null())
+  let v = j_str(map, key)
+  if v == "" { None } else { Some(v) }
+}
+
+fn feishu_threads_set(w : World, data : String, connect : String, bucket : String, key : String, value : String) -> Unit {
+  if connect == "" || key == "" || value == "" { return }
+  let _ = FEISHU_THREADS_LOCK.lock()
+  let all = feishu_threads_read(w, data)
+  let at = match base_codec::json_get(base_codec::json_obj(all), connect) { Some(Obj(fs)) => fs; _ => [] }
+  let map = match base_codec::json_get(base_codec::json_obj(at), bucket) { Some(Obj(fs)) => fs; _ => [] }
+  if j_str(base_codec::json_obj(map), key) != value {
+    base_codec::json_obj_set(map, key, base_codec::json_str(value))
+    base_codec::json_obj_set(at, bucket, base_codec::json_obj(map))
+    base_codec::json_obj_set(all, connect, base_codec::json_obj(at))
+    let _ = write_private_bytes(data + "/feishu-threads.json", (base_codec::json_stringify(base_codec::json_obj(all)) + "\n").to_bytes())
+  }
+  FEISHU_THREADS_LOCK.unlock()
+}
+
+pub fn feishu_threads_current(w : World, data : String, connect : String, chat : String) -> Option[String] {
+  feishu_threads_get(w, data, connect, "chats", chat)
+}
+
+pub fn feishu_threads_begin(w : World, data : String, connect : String, chat : String, message : String) -> Unit {
+  feishu_threads_set(w, data, connect, "chats", chat, message)
+}
+
+pub fn feishu_threads_topic_root(w : World, data : String, connect : String, topic : String) -> Option[String] {
+  feishu_threads_get(w, data, connect, "topics", topic)
+}
+
+pub fn feishu_threads_heard_topic(w : World, data : String, connect : String, topic : String, root : String) -> Unit {
+  feishu_threads_set(w, data, connect, "topics", topic, root)
+}
+
+// Resolve inbound Feishu message thread_ts: topic (`omt_…`) records its root message, replies follow root/parent,
+// and flat normal group messages without root/parent route to the chat's current conversation (`chats[chat_id]`).
+pub fn feishu_inbound_thread_ts(
+  w : World,
+  data : String,
+  connect : String,
+  chat_id : String,
+  mid : String,
+  msg_thread_id : String,
+  root_id : String,
+  parent_id : String,
+) -> String {
+  if msg_thread_id.starts_with("omt_") {
+    let root = if root_id != "" { root_id } else { mid }
+    feishu_threads_heard_topic(w, data, connect, msg_thread_id, root)
+    return msg_thread_id
+  }
+  if root_id != "" { return root_id }
+  if parent_id != "" { return parent_id }
+  feishu_threads_current(w, data, connect, chat_id).unwrap_or(mid)
+}
