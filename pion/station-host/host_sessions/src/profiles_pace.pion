@@ -514,18 +514,25 @@ struct ProfileCreateJob {
   label : String
   body_raw : String
   ask : host_mesh::MemberAsk
+  reserved : Bool
+}
+
+fn release_profile_slot(box : host_runtime::Mailbox[Request], ask : host_mesh::MemberAsk, reserved : Bool) -> Unit {
+  if reserved { if box.send(Request::ProfileCreated("", ask, true)) { wake() } }
 }
 
 fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
   if host_runtime::cancelled(self.stop) {
+    release_profile_slot(self.box, self.ask, self.reserved)
     self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     return
   }
-  let body = match base_codec::json_parse(self.body_raw) { Ok(v) => v; Err(_) => { self.ask.answer(400, "application/json", "{\"error\":\"invalid JSON\"}"); return } }
+  let body = match base_codec::json_parse(self.body_raw) { Ok(v) => v; Err(_) => { release_profile_slot(self.box, self.ask, self.reserved); self.ask.answer(400, "application/json", "{\"error\":\"invalid JSON\"}"); return } }
   let access = prop(body, "access")
   let trial_id = "new-" + station_sys::random_hex(4).unwrap_or(clock_now_ms(w).to_string())
   let trial_home = self.data + "/homes/" + trial_id
   if !station_sys::mkdir_p(trial_home) {
+    release_profile_slot(self.box, self.ask, self.reserved)
     self.ask.answer(500, "application/json", "{\"error\":\"cannot prepare profile home\"}")
     return
   }
@@ -544,6 +551,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
       // P2-3: Always clean up temporary homes/new-* directory on probe failure.
       let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
       let detail = { let d = field(chk, "detail"); if d != "" { d } else { "credential check failed" } }
+      release_profile_slot(self.box, self.ask, self.reserved)
       self.ask.answer(400, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(detail))])))
       return
     }
@@ -581,7 +589,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
   }) {
     Ok(_) => {
       // P0: Answer via sessions actor with workspace-filtered, secret-scrubbed overview & publish!
-      if !self.box.send(Request::ProfileCreated(assigned_id, self.ask)) {
+      if !self.box.send(Request::ProfileCreated(assigned_id, self.ask, self.reserved)) {
         self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
       } else {
         wake()
@@ -593,6 +601,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
       } else {
         let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
       }
+      release_profile_slot(self.box, self.ask, self.reserved)
       self.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     }
   }
@@ -721,10 +730,12 @@ struct MemberMachineProfileJob {
   body_raw : String
   machine : host_upkeep::MachineLogins
   ask : host_mesh::MemberAsk
+  reserved : Bool
 }
 
 fn MemberMachineProfileJob::run(self : MemberMachineProfileJob, w : World) -> Unit {
   if host_runtime::cancelled(self.stop) {
+    release_profile_slot(self.box, self.ask, self.reserved)
     self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     return
   }
@@ -732,12 +743,15 @@ fn MemberMachineProfileJob::run(self : MemberMachineProfileJob, w : World) -> Un
   match finish_adopt_machine_profile_id(w, self.data, self.runtime, list_json, body_raw=self.body_raw) {
     Ok(id) => {
       // P0: Answer via sessions actor with workspace-filtered, secret-scrubbed overview & publish!
-      if !self.box.send(Request::ProfileCreated(id, self.ask)) {
+      if !self.box.send(Request::ProfileCreated(id, self.ask, self.reserved)) {
         self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
       } else {
         wake()
       }
     }
-    Err((st, msg)) => self.ask.answer(st, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))])))
+    Err((st, msg)) => {
+      release_profile_slot(self.box, self.ask, self.reserved)
+      self.ask.answer(st, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))])))
+    }
   }
 }
