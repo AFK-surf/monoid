@@ -303,7 +303,13 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
         led_real_suite.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": real_suite.name}]}]), encoding="utf-8")
         _check(not part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_real_suite])["errors"],
                "ledger accepts file-only JS/TS citation with real test() inside describe()", failures)
-        n += 18
+        skip_suite = tmp / "skip_suite.test.mjs"
+        skip_suite.write_text('import {test} from "node:test";\ntest.todo("p");\ntest.skip("s", () => {});\n', encoding="utf-8")
+        led_skip = tmp / "test_coverage_skip.json"
+        led_skip.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": skip_suite.name}]}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_skip])["errors"]),
+               "ledger rejects test.skip()/test.todo() non-runnable cases", failures)
+        n += 19
     return n
 
 

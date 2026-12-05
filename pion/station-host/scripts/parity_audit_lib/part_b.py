@@ -226,11 +226,14 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
                     i = k + 1
             elif is_ts and ident in ("test", "it"):
                 j = i
-                # Optional `.only` / `.skip` / `.todo`
+                # Optional modifier (`.only` allowed; `.skip` / `.todo` are non-runnable and rejected).
                 if j < n and clean[j] == ".":
                     j += 1
+                    mod_start = j
                     while j < n and (clean[j].isalnum() or clean[j] == "_"):
                         j += 1
+                    if clean[mod_start:j] in ("skip", "todo"):
+                        continue
                 while j < n and clean[j] in " \t\r\n":
                     j += 1
                 if j < n and clean[j] == "(":
