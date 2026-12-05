@@ -69,12 +69,17 @@ struct ChatSubSnapshot {
   thread : Option[Int]
   session : Option[String]
   rows : Int
+  weighted : Bool
 }
 
 /// Record the resolved destination `(station, thread)` for an active `chat` subscription `id`.
 /// Updated on every `answer_chat_view` evaluation so moved chats and session-only subscriptions
 /// share one source of truth for `touched_threads` filtering and silent history backfill.
 fn ClientCore::note_chat_sub_target(self : ClientCore, id : Int64, station : String, thread : Option[Int]) -> Unit {
+  match self.chat_sub_snapshots.get(id) {
+    Some(snap) if snap.station != station || snap.thread != thread => self.drop_chat_sub_snapshot(id)
+    _ => ()
+  }
   self.chat_sub_targets.set(id, (station, thread))
 }
 
@@ -105,16 +110,33 @@ pub fn ClientCore::has_open_chat_sub_for_thread(self : ClientCore, station : Str
   false
 }
 
-/// Drop any stale per-subscription chat window snapshot when starting a fresh subscription on `id`.
-pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
-  self.chat_sub_snapshots.remove(id)
-  self.chat_sub_targets.remove(id)
-  self.chat_row_dest_ws.remove(id)
-}
-
 /// Snapshot `rows` (`chat.window`) once when a `chat` subscription opens and reuse it for every
 /// refresh (`EntryAdded` / `ConnectionChanged` / `chat.send`) on that subscription (`views.ts:1453`),
 /// so mid-subscription `chat.window` calls never reshape the active view.
+fn ClientCore::chat_sub_window(
+  self : ClientCore,
+  id : Int64,
+  station : String,
+  thread : Option[Int],
+  session : Option[String],
+) -> ChatSubSnapshot {
+  match self.chat_sub_snapshots.get(id) {
+    Some(snap) => snap
+    None => {
+      let wanted = self.requested_chat_rows(station, thread, session)
+      let snap = ChatSubSnapshot::{
+        station: station,
+        thread: thread,
+        session: session,
+        rows: if wanted > 0 { wanted } else { CHAT_PAGE },
+        weighted: wanted > 0,
+      }
+      self.chat_sub_snapshots.set(id, snap)
+      snap
+    }
+  }
+}
+
 pub fn ClientCore::chat_sub_window_rows_for(
   self : ClientCore,
   id : Int64,
@@ -122,19 +144,7 @@ pub fn ClientCore::chat_sub_window_rows_for(
   thread : Option[Int],
   session : Option[String],
 ) -> Int {
-  match self.chat_sub_snapshots.get(id) {
-    Some(snap) => snap.rows
-    None => {
-      let rows = self.chat_window_for(station, thread, session)
-      self.chat_sub_snapshots.set(id, ChatSubSnapshot::{
-        station: station,
-        thread: thread,
-        session: session,
-        rows: rows,
-      })
-      rows
-    }
-  }
+  self.chat_sub_window(id, station, thread, session).rows
 }
 
 fn ClientCore::prune_unused_failed_chat_peeks(self : ClientCore, ignore_sid : Option[Int64] = None) -> Unit {
@@ -176,9 +186,14 @@ fn ClientCore::prune_unused_failed_chat_peeks(self : ClientCore, ignore_sid : Op
 /// Drop a `chat` subscription's open snapshot on `Unsubscribe` and reclaim its `chat_windows` entry
 /// when no other live subscription targets the same chat (`views.ts:1453`).
 pub fn ClientCore::close_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
+  self.drop_chat_sub_snapshot(id)
+  self.prune_unused_failed_chat_peeks(ignore_sid=Some(id))
+}
+
+/// Release the prior page on unsubscribe, subscription id reuse, or a change of destination.
+pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
   self.chat_sub_targets.remove(id)
   self.chat_row_dest_ws.remove(id)
-  self.prune_unused_failed_chat_peeks(ignore_sid=Some(id))
   match self.chat_sub_snapshots.get(id) {
     None => ()
     Some(snap) => {
@@ -240,6 +255,16 @@ pub fn ClientCore::chat_window_for(
   thread : Option[Int],
   session : Option[String],
 ) -> Int {
+  let best = self.requested_chat_rows(station, thread, session)
+  if best > 0 { best } else { CHAT_PAGE }
+}
+
+fn ClientCore::requested_chat_rows(
+  self : ClientCore,
+  station : String,
+  thread : Option[Int],
+  session : Option[String],
+) -> Int {
   let mut best = 0
   match thread {
     Some(th) => match self.chat_windows.get(station + ":t:" + th.to_string()) {
@@ -257,7 +282,7 @@ pub fn ClientCore::chat_window_for(
     }
     None => ()
   }
-  if best > 0 { best } else { 30 }
+  best
 }
 
 fn chat_place_pref_key(station : String, thread : Int) -> String {

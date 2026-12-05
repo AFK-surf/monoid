@@ -168,9 +168,9 @@ test "runtime: drain emits zero non-protocol event: frames and targets only touc
   dc_must(emitted("\"event\":") == 0, "no non-protocol event: frames on wire: " + emitted_text())
   dc_must(emitted("\"id\":50") == 0, "unrelated thread 99 did not re-emit chat 42: " + emitted_text())
   // Now update entry for subscribed thread 42: chat 42 refreshes with 0 raw event: frames.
-  h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", [
-    base_codec::json_arr([base_codec::json_int(2), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k42\",\"ts\":\"t2\",\"text\":\"reply 42\",\"at\":2000}")]),
+  h.canned.set(store::sql_window_at(), [
     base_codec::json_arr([base_codec::json_int(1), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"a@x\",\"ts\":\"t1\",\"text\":\"hello 42\",\"at\":1000}")]),
+    base_codec::json_arr([base_codec::json_int(2), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k42\",\"ts\":\"t2\",\"text\":\"reply 42\",\"at\":2000}")]),
   ])
   pion_rt_test_emitted_clear()
   let e42 = store::Entry::of_json(2, base_codec::json_obj([("text", base_codec::json_str("reply 42"))]))

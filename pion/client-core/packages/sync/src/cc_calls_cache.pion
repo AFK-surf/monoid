@@ -104,21 +104,33 @@ fn ClientCore::call_cache_usage(self : ClientCore, id : Int64) -> Option[protoco
   if !self.cache_signed_in() {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
-  self.cache_count_then_answer(id, self.account_epoch)
+  self.cache_usage_requests.push((id, self.account_epoch))
   None
 }
 
-fn ClientCore::cache_count_then_answer(self : ClientCore, id : Int64, epoch : Int64) -> Unit {
-  let _ = self.rt.fork_quiet_named("cache-usage", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if self.account_epoch != epoch || !self.cache_signed_in() {
-      self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
-    } else if store::count_logs_step(self.db) {
-      self.cache_count_then_answer(id, epoch)
+/// Take one outstanding log count after the host delivers the page's requests.
+/// Calls waiting for the same account snapshot share the count and its answer.
+pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
+  if self.cache_usage_requests.length() == 0 { return false }
+  let signed_in = self.cache_signed_in()
+  let current : Array[(Int64, Int64)] = []
+  for req in self.cache_usage_requests {
+    if signed_in && req.1 == self.account_epoch {
+      current.push(req)
     } else {
-      self.reply_later(protocol::CoreEvent::Ok(id, self.cache_usage_answer(), None))
+      self.reply_later(protocol::CoreEvent::Err(req.0, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
     }
-    fk(effect::Exit::Succeeded(()))
-  })
+  }
+  self.cache_usage_requests.clear()
+  if current.length() > 0 {
+    if store::count_logs_step(self.db) {
+      for req in current { self.cache_usage_requests.push(req) }
+    } else {
+      let value = self.cache_usage_answer()
+      for req in current { self.reply_later(protocol::CoreEvent::Ok(req.0, value, None)) }
+    }
+  }
+  true
 }
 
 /// `cache.clear {station, thread}` (`cacheClear`, `forgetChat`): what is kept of a chat forgotten, its entries, its
