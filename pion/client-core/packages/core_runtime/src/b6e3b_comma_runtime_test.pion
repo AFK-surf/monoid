@@ -79,9 +79,11 @@ fn CommaRig::new(transport : Bool = false, kept : Bool = false, pending : Bool =
     })
   }
   let r = CommaRig::{ h: h, sess: sess, disk: disk, faults: [], lease: lease, read_next: read_next, closes: closes }
+  let provider = CommaProvider::new(CommaOptions::{ origin: TEST_COMMA_ORIGIN + "/", session: mode })
+  sess.comma = Some(provider)
   setup(r)
   core.changelog_start()
-  start_comma_session(sess, CommaOptions::{ origin: TEST_COMMA_ORIGIN + "/", session: mode })
+  start_comma_session(sess, provider)
   r.storage()
   r
 }
@@ -498,5 +500,58 @@ test "B6e3b Comma R2: a completed sign-out marker that cannot be cleared leaves 
   comma_test_must(r.disk.get(COMMA_PENDING_SIGNOUT_KEY).is_some(), "failed marker deletion is represented on disk")
   comma_test_must(r.sess.core.db_account_sub == Some("usr_1"), "marker cleanup does not block a kept account")
   comma_test_must(!r.h.deleted.contains(encode_account_db_name("usr_1")), "completed marker cannot purge the replacement")
+  stop_runtime_session(r.sess)
+}
+
+test "B6e3b Comma R3: deferred device choice hydration preserves mounted user's offline credential" {
+  let key = "credential/usr_1/ws1"
+  let r = CommaRig::new(kept=true, setup=fn(rig : CommaRig) -> Unit {
+    rig.sess.core.set_device_choice_unread()
+    rig.disk.set("device/choice", "{\"credWorkspaces/usr_1\":[\"ws1\"]}".to_bytes())
+    rig.disk.set(key, "{\"device\":\"dev\",\"credential\":\"kept\",\"issued_at\":0,\"expires_at\":86400}".to_bytes())
+    rig.sess.core.set_on_device_choice_saved(fn(doc : base_codec::Json) -> Result[Unit, String] {
+      rig.disk.set("device/choice", base_codec::json_stringify(doc).to_bytes())
+      Ok(())
+    })
+    let _ = reconcile_station_autodial(rig.sess)
+  })
+  comma_test_must(r.sess.core.db_account_sub == Some("usr_1"), "cached account failed to mount")
+  comma_test_must(r.disk.contains(key), "cached account mounted but hydration removed its credential")
+  stop_runtime_session(r.sess)
+}
+
+test "B6e3b Comma R3: host session replacement proceeds during a stalled identification" {
+  let r = CommaRig::new(kept=true, transport=true)
+  let old = r.fetch("/v1/comma/stations/me")
+  g_session[0] = Some(r.sess)
+  refresh_comma_runtime()
+  r.storage()
+  comma_test_must(r.h.fetches_of(TEST_COMMA_ORIGIN + "/v1/comma/stations/me") == 1, "host refresh starts a replacement request immediately")
+  let _ = r.answer("/v1/comma/stations/me", "{\"user\":{\"id\":\"usr_2\",\"email\":\"b@example.com\"}}")
+  r.h.reply(old,200,TEST_COMMA_ME)
+  r.storage()
+  comma_test_must(r.sess.core.db_account_sub == Some("usr_2"), "late identification replaced the new account")
+  stop_runtime_session(r.sess)
+}
+
+test "B6e3b Comma R3: retrying explicit signout completes cleanup after a transient marker write error" {
+  let r = CommaRig::new(kept=true)
+  r.start()
+  r.faults.push(("storage.set", COMMA_PENDING_SIGNOUT_KEY))
+  send(r.h, r.sess, "{\"id\":60,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.storage()
+  comma_test_must(emitted("\"id\":60,\"error\":{\"code\":\"storage_error\"") == 1, "marker write failure must reach the caller")
+  comma_test_must(r.sess.core.db_account_sub == Some("usr_1") && r.disk.contains(COMMA_ACCOUNT_KEY), "marker must be durable before unmount")
+  comma_test_must(!r.h.deleted.contains(encode_account_db_name("usr_1")), "marker write failure must not delete the database")
+  r.faults.clear()
+  r.h.fail_delete.push(encode_account_db_name("usr_1"))
+  send(r.h, r.sess, "{\"id\":61,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.storage()
+  comma_test_must(emitted("\"id\":61,\"error\":{\"code\":\"storage_error\"") == 1, "database delete failure must reach the caller")
+  comma_test_must(r.sess.core.db_account_sub.is_none() && r.disk.contains(COMMA_PENDING_SIGNOUT_KEY), "failed deletion leaves a replayable marker")
+  send(r.h, r.sess, "{\"id\":62,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.storage()
+  comma_test_must(emitted("\"id\":62,\"ok\":null") == 1, "retry did not answer")
+  comma_test_must(!r.disk.contains(COMMA_ACCOUNT_KEY) && r.h.deleted.contains(encode_account_db_name("usr_1")), "successful retry left persisted account=" + r.disk.contains(COMMA_ACCOUNT_KEY).to_string() + " and database deleted=" + r.h.deleted.contains(encode_account_db_name("usr_1")).to_string())
   stop_runtime_session(r.sess)
 }

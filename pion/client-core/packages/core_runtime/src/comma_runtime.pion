@@ -204,9 +204,7 @@ fn comma_account_loaded(sess : RuntimeSession, comma : CommaProvider) -> Unit {
   recover_account_credentials(sess)
 }
 
-fn start_comma_session(sess : RuntimeSession, options : CommaOptions) -> Unit {
-  let comma = CommaProvider::new(options)
-  sess.comma = Some(comma)
+fn start_comma_session(sess : RuntimeSession, comma : CommaProvider) -> Unit {
   comma_load_k(sess, fn(loaded : Result[Option[AccountInfo], String]) -> Unit {
     if sess.stopped { return }
     let loaded_done = fn() -> Unit {
@@ -236,7 +234,11 @@ pub fn refresh_comma_runtime() -> Unit {
   match g_session[0] {
     Some(sess) => match sess.comma {
       Some(comma) => {
-        if !comma.initializing && !comma.identifying { comma.stop() }
+        if !comma.initializing && (!comma.identifying || comma.reading_me) {
+          comma.stop()
+          comma.identifying = false
+          comma.identify_again = false
+        }
         comma_identify(sess, comma)
       }
       None => ()
@@ -316,12 +318,13 @@ fn comma_continue(sess : RuntimeSession, comma : CommaProvider) -> Unit {
     }
     let waiting = comma_signout_targets(pending, active)
     if waiting.length() > 0 {
-      // Unmount increments the generation even while the /me response is still outstanding.
+      // Fence a pending identify before waiting for the sign-out marker write.
+      if comma.reading_me { comma.stop() }
       comma.identifying = true
       comma.identify_again = false
       comma_forget_k(sess, comma, fn(result : Result[Unit, String]) -> Unit {
         comma_signout_finished(sess, comma, waiting, result)
-      })
+      }, local=true)
       return
     }
   }

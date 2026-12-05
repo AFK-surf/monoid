@@ -66,12 +66,15 @@ fn comma_drop_kept_k(sess : RuntimeSession, sub : String, sid : String, k : (Res
   })
 }
 
-fn comma_purge_k(sess : RuntimeSession, acct : AccountInfo, k : (Result[Unit, String]) -> Unit) -> Unit {
+fn comma_purge_k(sess : RuntimeSession, acct : AccountInfo, k : (Result[Unit, String]) -> Unit, before_delete : () -> Unit = fn() -> Unit {}) -> Unit {
   storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, Some(comma_marker(acct, false)), fn(saved : Result[Unit, String]) -> Unit {
     if sess.stopped { return }
     match saved {
       Err(e) => k(Err(e))
-      Ok(_) => comma_delete_db_k(sess, acct, k)
+      Ok(_) => {
+        before_delete()
+        comma_delete_db_k(sess, acct, k)
+      }
     }
   })
 }
@@ -136,21 +139,27 @@ fn comma_load_k(sess : RuntimeSession, k : (Result[Option[AccountInfo], String])
   })
 }
 
-fn comma_forget_k(sess : RuntimeSession, comma : CommaProvider, finish : (Result[Unit, String]) -> Unit) -> Unit {
+fn comma_forget_k(sess : RuntimeSession, comma : CommaProvider, finish : (Result[Unit, String]) -> Unit, local : Bool = false) -> Unit {
+  let done = fn(result : Result[Unit, String]) -> Unit {
+    if result.is_err() && sess.core.db_account_sub.is_none() { comma.account_loaded = false }
+    finish(result)
+  }
   match comma_account_now(sess) {
     Some(acct) => {
-      comma_unmount(sess, comma, acct.sub)
-      comma_purge_k(sess, acct, finish)
+      if !local { comma_unmount(sess, comma, acct.sub) }
+      comma_purge_k(sess, acct, done, before_delete=fn() -> Unit {
+        if local { comma_unmount(sess, comma, acct.sub) }
+      })
     }
     None => comma_drain_signout_k(sess, fn(drained : Result[Unit, String]) -> Unit {
       if sess.stopped { return }
-      match drained { Err(e) => { finish(Err(e)); return }; Ok(_) => () }
+      match drained { Err(e) => { done(Err(e)); return }; Ok(_) => () }
       comma_read_account_k(sess, fn(result : Result[Option[AccountInfo], String]) -> Unit {
         if sess.stopped { return }
         match result {
-          Ok(Some(acct)) => comma_purge_k(sess, acct, finish)
-          Ok(None) => finish(Ok(()))
-          Err(_) => storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, Some(base_codec::json_obj([("kind", base_codec::json_str("unknown"))])), finish)
+          Ok(Some(acct)) => comma_purge_k(sess, acct, done)
+          Ok(None) => done(Ok(()))
+          Err(_) => storage_put_json_k(sess.sh, COMMA_PENDING_SIGNOUT_KEY, Some(base_codec::json_obj([("kind", base_codec::json_str("unknown"))])), done)
         }
       })
     })
