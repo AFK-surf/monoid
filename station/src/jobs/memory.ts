@@ -550,9 +550,13 @@ export class MemoryWatch {
     if (!pressed) {
       this.#pressedLevel = null;
       this.#toldPressed.clear();
-      this.#allPausedSince = null;
-      this.#eased++;
-      if (this.#eased >= EASED_LOOKS) await this.#resumeEarliest(units);
+      // (an unread pressure is no ease; and one look's ease keeps how long all has been paused: a pressure that comes
+      // and goes still ends in a stop)
+      if (pressure === "normal") this.#eased++;
+      if (this.#eased >= EASED_LOOKS) {
+        this.#allPausedSince = null;
+        await this.#resumeEarliest(units);
+      }
       return pressure;
     }
     this.#eased = 0;
@@ -610,6 +614,7 @@ export class MemoryWatch {
         // A unit already told under pressure may still be the next one stopped.
         if (!toTell.has(largest)) await this.#whose([largest]);
         this.#lastStop = this.#fibers.now();
+        this.#allPausedSince = null;
         await this.#stop(largest);
       }
     }
@@ -681,11 +686,12 @@ export class MemoryWatch {
     if (this.#paused.has(first!.key) && rest.every((u) => this.#paused.has(u.key))) {
       const now = this.#fibers.now();
       this.#allPausedSince ??= now;
-      if (pressure === "high" && now - this.#allPausedSince >= SETTLE_MS) {
+      const settled = this.#lastStop === null || now - this.#lastStop >= SETTLE_MS;
+      if (pressure === "high" && now - this.#allPausedSince >= SETTLE_MS && settled) {
         const largest = [...big].sort((a, b) => b.bytes - a.bytes)[0]!;
         this.#allPausedSince = null;
         await this.#whose([largest]);
-        this.#lastStop = now;
+        this.#lastStop = this.#fibers.now();
         await this.#stop(largest, `This station's memory stayed under pressure with every large command the agents run here paused, so it stopped your ${largest.label} (${gib(largest.bytes)}), the largest: letting it go on would have run the machine out of memory. Run it again with less at once, or on another station (station_task).`);
       }
       return;

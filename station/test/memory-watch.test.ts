@@ -504,6 +504,12 @@ for (const later of ["critical", "high"] as const) test(`every big command pause
   if (later === "high") {
     await watch.look();
     assert.deepEqual(r.signals, [], "not at once: the pressure may yet ease");
+    // One look's ease, then high again: neither lets it go on nor starts the wait over.
+    r.state.pressure = "normal";
+    await watch.look();
+    r.state.pressure = "high";
+    await watch.look();
+    assert.deepEqual(r.signals, []);
     await Effect.runPromise(r.clock.adjust(`${SETTLE_MS} millis`));
   }
   const look = watch.look();
