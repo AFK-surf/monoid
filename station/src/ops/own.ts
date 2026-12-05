@@ -27,7 +27,34 @@ export class Own {
   }
 }
 
-/// The loopback ports this station's own servers listen on (the agents' door, the loopback port; behind a launcher's
-/// entrance, its ports too): never reached by other stations' programs (mesh/peer-http.ts), as the door would carry
-/// them on further and the rest is the station's own.
+/// The loopback ports this station's own permanent servers listen on (the agents' door, the loopback port; behind a
+/// launcher's entrance, its ports too): never reached by other stations' programs (mesh/peer-http.ts), as the door
+/// would carry them on further and the rest is the station's own.
 export const ownPorts = new Set<number>();
+
+/// Ephemeral per-owner loopback port reservations (e.g., per-process `agy` upstream proxies), kept separate from
+/// permanent `ownPorts` so one session can never release a permanent port or another session's reservation.
+const ephemeralOwners = new Map<string, number>();
+const ephemeralCounts = new Map<number, number>();
+
+export function reserveOwnPort(owner: string, port: number): void {
+  if (owner === "" || !Number.isInteger(port) || port < 1 || port > 65535) return;
+  const prev = ephemeralOwners.get(owner);
+  if (prev === port) return;
+  if (prev !== undefined) releaseOwnPort(owner);
+  ephemeralOwners.set(owner, port);
+  ephemeralCounts.set(port, (ephemeralCounts.get(port) ?? 0) + 1);
+}
+
+export function releaseOwnPort(owner: string): void {
+  const port = ephemeralOwners.get(owner);
+  if (port === undefined) return;
+  ephemeralOwners.delete(owner);
+  const next = (ephemeralCounts.get(port) ?? 1) - 1;
+  if (next <= 0) ephemeralCounts.delete(port);
+  else ephemeralCounts.set(port, next);
+}
+
+export function isOwnPort(port: number): boolean {
+  return ownPorts.has(port) || (ephemeralCounts.get(port) ?? 0) > 0;
+}

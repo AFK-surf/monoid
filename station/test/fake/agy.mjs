@@ -265,7 +265,7 @@ function runStopHooks(convId, fullyIdle) {
     }
   }
 }
-if (dump) appendFileSync(dump, JSON.stringify({ args, cwd: process.cwd(), key: process.env.GEMINI_API_KEY ?? null, adcAuth: process.env.AGY_ADC_AUTH ?? null, project: process.env.GOOGLE_CLOUD_PROJECT ?? null, location: process.env.GOOGLE_CLOUD_LOCATION ?? null, credentials: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null, stateDir: process.env.STILLFAIL_AGY_STATE_DIR ?? null }) + '\n');
+if (dump) appendFileSync(dump, JSON.stringify({ args, cwd: process.cwd(), key: process.env.GEMINI_API_KEY ?? null, adcAuth: process.env.AGY_ADC_AUTH ?? null, project: process.env.GOOGLE_CLOUD_PROJECT ?? null, location: process.env.GOOGLE_CLOUD_LOCATION ?? null, credentials: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null, stateDir: process.env.STILLFAIL_AGY_STATE_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, agyCaCert: process.env.AGY_CA_CERT ?? null, httpsProxy: process.env.HTTPS_PROXY ?? null, nodeDebug: process.env.NODE_DEBUG ?? null, nodeOptions: process.env.NODE_OPTIONS ?? null, nodeExtraCaCerts: process.env.NODE_EXTRA_CA_CERTS ?? null }) + '\n');
 const models = process.env.FAKE_AGY_SUBSCRIPTION
   ? {
       currentModelId: 'gemini-4-carbon-high',

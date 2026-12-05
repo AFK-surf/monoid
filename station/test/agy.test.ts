@@ -6,9 +6,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
+import { generateProxyHostname, resolvesStrictlyToLoopback } from "../assets/agents/agy-upstream-proxy.mjs";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_UPSTREAM_PROXY, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile } from "../src/agents/agy.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
-import { ACP_STALL_MS } from "../src/agents/acp.ts";
+import { ACP_PROXY_MAX_REARMS, ACP_STALL_MS } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
@@ -20,6 +21,8 @@ import { LoginManager, type LoginState, agyCallbackCode } from "../src/accounts/
 import { fakeBrowser } from "./accounts-fakes.ts";
 import { checkQuota } from "../src/accounts/quota.ts";
 import { ConfigFile } from "../src/ops/config.ts";
+import { readAgentEnvFrom } from "../src/ops/agent-env.ts";
+import { isOwnPort, ownPorts, releaseOwnPort, reserveOwnPort } from "../src/ops/own.ts";
 import { Accounts as SessionAccounts } from "../src/sessions/accounts.ts";
 import { urgency } from "../src/sessions/pool.ts";
 import { hubConfig } from "../src/sessions/config.ts";
@@ -3503,4 +3506,223 @@ test("Antigravity open() throws ModelUnsupportedError (not AgyNoCatalog) when no
   assert.match((setErr as Error).message, /Unknown model ID: gemini-3\.1-pro/);
   assert.equal(rpc(rejected.dump).filter((m) => m.method === "session/set_model").length, 1);
   assert.equal(isNonSessionOpenError(setErr), true);
+});
+
+test("agyIsConsumerToken, agyHasCustomUpstreamEnv, and AgyDriver upstreamProxy launch scoping", async () => {
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "consumer", token: { access_token: "ya29.ok" } })), true);
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "oauth", token: { access_token: "ya29.ok" } })), true);
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "consumer", project_id: "gcp-proj", token: { access_token: "ya29.ok" } })), false);
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "gcp", token: { access_token: "ya29.ok" } })), false);
+  assert.equal(agyIsConsumerToken(JSON.stringify({ auth_method: "consumer", token: {} })), false);
+
+  assert.equal(agyHasCustomUpstreamEnv({ PATH: "/usr/bin" }), false);
+  assert.equal(agyHasCustomUpstreamEnv({ CLOUD_CODE_URL: "https://custom.example" }), true);
+  assert.equal(agyHasCustomUpstreamEnv({ https_proxy: "http://127.0.0.1:8080" }), true);
+  assert.equal(agyHasCustomUpstreamEnv({ ALL_PROXY: "socks5://127.0.0.1:1080" }), true);
+  assert.equal(agyHasCustomUpstreamEnv({ AGY_CA_CERT: "/etc/ssl/corp-ca.pem" }), true);
+  assert.equal(agyHasCustomUpstreamEnv({ CLOUD_CODE_URL: "   " }), false);
+
+  // Permanent ownPorts and owner-scoped ephemeral port reservations stay strictly isolated.
+  const permPort = 54321;
+  const sharedPort = 54322;
+  ownPorts.add(permPort);
+  try {
+    reserveOwnPort("owner-perm-collide", permPort);
+    releaseOwnPort("owner-perm-collide");
+    assert.equal(isOwnPort(permPort), true, "ephemeral release must never clear a permanent ownPorts entry");
+
+    // Two ephemeral owners on the same port: releasing either leaves the other protected.
+    reserveOwnPort("owner-a", sharedPort);
+    reserveOwnPort("owner-b", sharedPort);
+    assert.equal(isOwnPort(sharedPort), true);
+    assert.equal(ownPorts.has(sharedPort), false, "ephemeral ports stay separate from permanent ownPorts");
+    releaseOwnPort("owner-a");
+    releaseOwnPort("owner-a"); // idempotent
+    assert.equal(isOwnPort(sharedPort), true, "releasing owner-a leaves owner-b protected");
+    releaseOwnPort("owner-b");
+    assert.equal(isOwnPort(sharedPort), false, "releasing both owners clears reservation");
+
+    reserveOwnPort("owner-a", sharedPort);
+    reserveOwnPort("owner-b", sharedPort);
+    releaseOwnPort("owner-b");
+    assert.equal(isOwnPort(sharedPort), true, "releasing owner-b leaves owner-a protected");
+    releaseOwnPort("owner-a");
+    assert.equal(isOwnPort(sharedPort), false);
+  } finally {
+    ownPorts.delete(permPort);
+    releaseOwnPort("owner-perm-collide");
+    releaseOwnPort("owner-a");
+    releaseOwnPort("owner-b");
+  }
+
+  const makeSub = (tokenObj: Record<string, unknown>, extraEnv: Record<string, string> = {}) => {
+    const id = ++n;
+    const dump = join(data, `dump-proxy-${id}`);
+    const home = join(data, `home-proxy-${id}`);
+    mkdirSync(dirname(agyToken(home)), { recursive: true });
+    writeFileSync(agyToken(home), JSON.stringify(tokenObj));
+    const options: OpenOptions = {
+      key: `agy-proxy-${id}`,
+      profile: { id: "sub", runtime: "agy", home, access: { kind: "subscription" }, env: { PATH: fake, FAKE_DUMP: dump, ...extraEnv } },
+      cwd: data,
+      instructions: "Use chat_post.",
+      mcpToken: "test-token",
+      mcpUrl: "http://127.0.0.1:12345/mcp",
+      route: "test",
+    };
+    return { options, dump };
+  };
+
+  // 1. Consumer subscription wraps with agy-upstream-proxy.mjs, passes per-wrapper HTTPS CLOUD_CODE_URL + AGY_CA_CERT
+  //    only in child env (never argv), scrubs Node diagnostic env vars while keeping NODE_EXTRA_CA_CERTS, reserves the
+  //    ephemeral port via reserveOwnPort (separate from permanent ownPorts), and releases it on dispose.
+  const canResolveSubdomain = process.platform !== "win32" && (await resolvesStrictlyToLoopback(generateProxyHostname()));
+  const sub = makeSub(
+    { auth_method: "consumer", token: { access_token: "ya29.consumer" } },
+    { NODE_DEBUG: "http,child_process", NODE_OPTIONS: "--inspect", NODE_EXTRA_CA_CERTS: "/tmp/custom-ca.pem" },
+  );
+  const proxyDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
+  drivers.push(proxyDriver);
+  const s1 = await proxyDriver.open(sub.options, () => {});
+  const start1 = JSON.parse(readFileSync(sub.dump, "utf8").trim().split("\n")[0]!);
+  assert.ok(!start1.args.includes("--cloud_code_endpoint"), "proxy URL must not be in argv");
+  assert.equal(start1.nodeDebug, null, "NODE_DEBUG must be scrubbed from wrapper launch env");
+  assert.equal(start1.nodeOptions, null, "NODE_OPTIONS must be scrubbed from wrapper launch env");
+  assert.equal(start1.nodeExtraCaCerts, "/tmp/custom-ca.pem", "NODE_EXTRA_CA_CERTS must be preserved");
+  assert.ok(existsSync(AGY_UPSTREAM_PROXY));
+  if (canResolveSubdomain) {
+    assert.match(start1.cloudCodeUrl ?? "", /^https:\/\/p-[0-9a-f]{24}\.s-[0-9a-f]{24}\.localhost:\d+\/[0-9a-f]{64}$/);
+    assert.equal(start1.agyCaCert, join(start1.stateDir, "_proxy_ca.pem"));
+    const proxyPort = Number(new URL(start1.cloudCodeUrl).port);
+    await until(() => isOwnPort(proxyPort));
+    assert.equal(isOwnPort(proxyPort), true, "wrapper ephemeral port must be reserved via isOwnPort");
+    assert.equal(ownPorts.has(proxyPort), false, "wrapper port must stay out of permanent ownPorts set");
+    await s1.dispose();
+    assert.equal(isOwnPort(proxyPort), false, "ephemeral port must be released on dispose");
+
+    // 1b. Handover (`freeze` + `detach` + `adopt`) preserves the ephemeral port reservation while the wrapper survives
+    //     and cleanly disposes the adopted runner (leaving zero background processes running).
+    const subHand = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } });
+    const handDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
+    drivers.push(handDriver);
+    const sHand = await handDriver.open(subHand.options, () => {});
+    const startHand = JSON.parse(readFileSync(subHand.dump, "utf8").trim().split("\n")[0]!);
+    const handPort = Number(new URL(startHand.cloudCodeUrl).port);
+    await until(() => isOwnPort(handPort));
+    await handDriver.freeze();
+    const snap = sHand.snapshot();
+    handDriver.detach();
+    await allLeft();
+    assert.equal(isOwnPort(handPort), true, "handover must preserve ephemeral port reservation while wrapper survives");
+    const adoptDriver = new AgyDriver({ data, upstreamProxy: true, node: process.execPath });
+    drivers.push(adoptDriver);
+    const sAdopted = await adoptDriver.adopt(subHand.options, snap, () => {});
+    assert.equal(isOwnPort(handPort), true, "adopted session keeps proxy port reserved");
+    await sAdopted.dispose();
+    // Both owners ran in the same test process; releasing the detached session's owner handle clears the reservation.
+    await sHand.dispose();
+    assert.equal(isOwnPort(handPort), false, "disposing adopted runner and releasing detached owner clears reservation");
+  } else {
+    assert.equal(start1.cloudCodeUrl, null, "without strict loopback .localhost resolution, falls back directly to Google HTTPS");
+    await s1.dispose();
+  }
+
+  // 2. Enterprise / GCP project subscription skips wrapper and leaves CLOUD_CODE_URL unset.
+  const gcp = makeSub({ auth_method: "gcp", project_id: "corp-1", token: { access_token: "ya29.gcp" } });
+  const s2 = await proxyDriver.open(gcp.options, () => {});
+  const start2 = JSON.parse(readFileSync(gcp.dump, "utf8").trim().split("\n")[0]!);
+  assert.equal(start2.cloudCodeUrl, null);
+  await s2.dispose();
+
+  // 3. Explicit CLOUD_CODE_URL, HTTPS_PROXY, or AGY_CA_CERT in effective env skips wrapper.
+  const custom = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { HTTPS_PROXY: "http://127.0.0.1:8888" });
+  const s3 = await proxyDriver.open(custom.options, () => {});
+  const start3 = JSON.parse(readFileSync(custom.dump, "utf8").trim().split("\n")[0]!);
+  assert.equal(start3.cloudCodeUrl, null);
+  assert.equal(start3.httpsProxy, "http://127.0.0.1:8888");
+  await s3.dispose();
+
+  const customCa = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { AGY_CA_CERT: "/etc/ssl/corp-ca.pem" });
+  const s3b = await proxyDriver.open(customCa.options, () => {});
+  const start3b = JSON.parse(readFileSync(customCa.dump, "utf8").trim().split("\n")[0]!);
+  assert.equal(start3b.cloudCodeUrl, null);
+  assert.equal(start3b.agyCaCert, "/etc/ssl/corp-ca.pem");
+  await s3b.dispose();
+
+  readAgentEnvFrom(() => ({ agentEnv: { CLOUD_CODE_URL: "https://agent-env.example" } }));
+  try {
+    const viaAgentEnv = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } });
+    const s4 = await proxyDriver.open(viaAgentEnv.options, () => {});
+    const start4 = JSON.parse(readFileSync(viaAgentEnv.dump, "utf8").trim().split("\n")[0]!);
+    assert.equal(start4.cloudCodeUrl, "https://agent-env.example");
+    await s4.dispose();
+  } finally {
+    readAgentEnvFrom(() => null);
+  }
+});
+
+test("AgySession re-arms AGY_STALL_MS on bounded _proxy_reset.json signals and enforces ACP_PROXY_MAX_REARMS cap", async () => {
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  const { options, events, dump } = setup();
+  const s = await driver.open(options, (e) => events.push(e));
+  const stateDir: string = JSON.parse(readFileSync(dump, "utf8").trim().split("\n")[0]!).stateDir;
+  assert.ok(existsSync(stateDir), "stateDir must be created before turn starts so watcher attaches");
+
+  await s.prompt("deaf");
+  await until(() => events.some((e) => e.type === "live" && e.event.kind === "delta"));
+  await settle(5);
+
+  // Advance 200s (inside 240s AGY_STALL_MS), then emit 4 bounded proxy reset/retry signals across Level 1 & Level 2.
+  const writeReset = (seq: number, event: "reset" | "retry", level: number) => {
+    const file = join(stateDir, "_proxy_reset.json");
+    const tmp = `${file}.${seq}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ seq, event, level, at: Date.now() }));
+    renameSync(tmp, file);
+  };
+
+  // Symlink, FIFO (must not block open on POSIX), and >4 KiB files must be rejected.
+  const targetOutside = join(data, `outside-reset-${n}.json`);
+  writeFileSync(targetOutside, JSON.stringify({ seq: 99, event: "reset", level: 1, at: Date.now() }));
+  symlinkSync(targetOutside, join(stateDir, "_proxy_reset.json"));
+  assert.equal(await readBoundedRegularFile(join(stateDir, "_proxy_reset.json"), 4096), null, "symlink rejected");
+  await new Promise((r) => setTimeout(r, 80));
+  rmSync(join(stateDir, "_proxy_reset.json"), { force: true });
+  if (process.platform !== "win32") {
+    const fifoPath = join(stateDir, "_proxy_reset.json");
+    const mk = spawnSync("mkfifo", [fifoPath]);
+    if (mk.status === 0) {
+      assert.equal(await readBoundedRegularFile(fifoPath, 4096), null, "FIFO must return null without blocking");
+      rmSync(fifoPath, { force: true });
+    }
+  }
+  writeFileSync(join(stateDir, "_proxy_reset.json"), `${JSON.stringify({ seq: 98, event: "reset", level: 1 })}${" ".repeat(4200)}`);
+  assert.equal(await readBoundedRegularFile(join(stateDir, "_proxy_reset.json"), 4096), null, ">4 KiB file rejected");
+  await new Promise((r) => setTimeout(r, 80));
+  rmSync(join(stateDir, "_proxy_reset.json"), { force: true });
+
+  for (let i = 1; i <= ACP_PROXY_MAX_REARMS; i++) {
+    await time.adjust(AGY_STALL_MS - 40_000);
+    await settle(10);
+    assert.equal(closed(events), false, `must stay alive before signal ${i}`);
+    writeReset(i, i % 2 === 1 ? "reset" : "retry", i <= 2 ? 1 : 2);
+    // Allow fs.watch + async readFile to run.
+    await new Promise((r) => setTimeout(r, 80));
+    await settle(10);
+  }
+
+  // A 5th signal without genuine ACP output exceeds ACP_PROXY_MAX_REARMS and must NOT extend the deadline again.
+  await time.adjust(AGY_STALL_MS - 40_000);
+  await settle(10);
+  writeReset(ACP_PROXY_MAX_REARMS + 1, "reset", 2);
+  await new Promise((r) => setTimeout(r, 80));
+  await settle(10);
+  assert.equal(closed(events), false, "still before final 40s remainder");
+
+  await time.adjust(40_000);
+  await until(() => closed(events));
+  const outcome = ended(events)[0]?.outcome;
+  assert.equal(outcome?.kind, "failed");
+  if (outcome?.kind === "failed") assert.equal(outcome.stalled, true);
 });

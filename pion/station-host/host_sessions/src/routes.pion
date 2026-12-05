@@ -89,6 +89,7 @@ pub enum Request {
   AccountClosed(String)
   Written(String,String)
   Background(String,String)
+  ReserveOwnPort(String,Int)
   Read(String,String)
   Ended(String,String,Option[String])
   // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).

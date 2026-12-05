@@ -215,6 +215,25 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     }
   }
   let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
+  let agy_proxy_script = station_drivers::agy_upstream_proxy_path(assets, opts.sep)
+  let eff_node_exec = if runtime == "agy" {
+    station_drivers::hook_node(agy_proxy_script, fn(path : String) -> Bool { fs_exists(w, path) }, node_exec, opts.sep)
+  } else {
+    node_exec
+  }
+  let agy_proxy = if (kind is station_drivers::RuntimeKind::Agy) &&
+  (profile.access_kind is station_drivers::AccessKind::Subscription) &&
+  !opts.text_only && !opts.probe &&
+  fs_exists(w, agy_proxy_script) &&
+  program_on_path(w, eff_node_exec) {
+    let tok_path = station_drivers::agy_token_path(profile.home, opts.sep)
+    match station_sys::read_file_strict(tok_path) {
+      Ok(raw) => station_drivers::agy_is_consumer_token(raw.to_string())
+      Err(_) => false
+    }
+  } else {
+    false
+  }
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
     "copilot" => find_copilot_sdk(w, data)
@@ -234,7 +253,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   let spec = build_planned_launch_spec(
     kind,
-    opts,
+    station_drivers::OpenOptions::{ ..opts, agy_upstream_proxy: agy_proxy },
     data,
     profile,
     row,
@@ -242,7 +261,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     skills,
     assets,
     agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())),
-    node_exec,
+    eff_node_exec,
     sdk_dir,
     ckey,
     ctok,
@@ -252,6 +271,9 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     session_git_identity(data, db, row, home),
   )?
   if !program_on_path(w, spec.program) { return Err(missing_runtime_error(runtime, spec.program)) }
+  if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" && !program_on_path(w, "agy") {
+    return Err(missing_runtime_error(runtime, "agy"))
+  }
   match kind {
     station_drivers::RuntimeKind::Dsh => dsh_prepare_launch(profile.home, skey, spec)?
     station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instructions, skills)?

@@ -613,6 +613,58 @@ pub fn agy_variant(model : String, effort : Option[String], available : Array[St
   Some(variants[0])
 }
 
+/// Path to the profile's Antigravity CLI OAuth token file (`<gemini_dir>/antigravity-cli/antigravity-oauth-token`).
+pub fn agy_token_path(home : String, sep : String) -> String {
+  nodepath::join(sep, [agy_gemini_dir(home, sep), "antigravity-cli", "antigravity-oauth-token"])
+}
+
+/// Path to the per-process Antigravity CLI upstream proxy wrapper (`<assets_dir>/agy-upstream-proxy.mjs`).
+pub fn agy_upstream_proxy_path(assets_dir : String, sep : String) -> String {
+  nodepath::join(sep, [assets_dir, "agy-upstream-proxy.mjs"])
+}
+
+/// Whether an Antigravity sign-in file belongs to a consumer Google subscription (`daily-cloudcode-pa.googleapis.com`)
+/// without a GCP project. Matches Node `agyIsConsumerToken`.
+pub fn agy_is_consumer_token(text : String) -> Bool {
+  let parsed = match base_codec::json_parse(text) {
+    Ok(v) => v
+    Err(_) => return false
+  }
+  match parsed {
+    Obj(_) => ()
+    _ => return false
+  }
+  let access = match base_codec::json_get(parsed, "token") {
+    Some(tok) => station_common::json_str_field(tok, "access_token").unwrap_or("")
+    None => ""
+  }
+  if access == "" {
+    return false
+  }
+  let method = station_common::json_str_field(parsed, "auth_method").unwrap_or("")
+  if method != "consumer" && method != "oauth" {
+    return false
+  }
+  let project_id = station_common::trim_ascii(station_common::json_str_field(parsed, "project_id").unwrap_or(""))
+  project_id == ""
+}
+
+/// Whether the effective launch environment sets a custom Cloud Code endpoint, HTTPS proxy, or custom CA bundle
+/// (`CLOUD_CODE_URL`, `HTTPS_PROXY`, `ALL_PROXY`, `AGY_CA_CERT`). Matches Node `agyHasCustomUpstreamEnv`.
+pub fn agy_has_custom_upstream_env(env : Array[(String, String)]) -> Bool {
+  for pair in env {
+    let (k, v) = pair
+    if station_common::trim_ascii(v) == "" {
+      continue
+    }
+    let lower = station_common::ascii_lower(k)
+    if lower == "cloud_code_url" || lower == "https_proxy" || lower == "all_proxy" || lower == "agy_ca_cert" {
+      return true
+    }
+  }
+  false
+}
+
 pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("agy: mcp_url must be a local loopback address")
@@ -661,13 +713,40 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       ]),
     )
   }
+  let node = station_common::trim_ascii(opts.node_exec)
+  let use_proxy = opts.agy_upstream_proxy &&
+  opts.os_name != "windows" &&
+  !opts.text_only &&
+  !opts.probe &&
+  (opts.profile.access_kind is AccessKind::Subscription) &&
+  node != "" &&
+  !agy_has_custom_upstream_env(env)
+  let (program, launch_args, bridge_script) = if use_proxy {
+    let scrubbed : Array[(String, String)] = []
+    for pair in env {
+      let lower = station_common::ascii_lower(pair.0)
+      if lower == "node_debug" || lower == "node_debug_native" || lower == "node_trace_events" || lower == "node_diagnostic_dir" || lower == "node_options" {
+        continue
+      }
+      scrubbed.push(pair)
+    }
+    env = scrubbed
+    let proxy = agy_upstream_proxy_path(opts.assets_dir, opts.sep)
+    let wrapped : Array[String] = [proxy, "--", "agy"]
+    for a in args {
+      wrapped.push(a)
+    }
+    (node, wrapped, Some(proxy))
+  } else {
+    ("agy", args, None)
+  }
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Agy,
-    program: "agy",
-    args: args,
+    program: program,
+    args: launch_args,
     env: env,
     cwd: opts.cwd,
-    bridge_script: None,
+    bridge_script: bridge_script,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
     setup_json: None,

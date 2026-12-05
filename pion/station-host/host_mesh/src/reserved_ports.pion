@@ -1,6 +1,12 @@
+pub struct EphemeralPort {
+  owner : String
+  port : Int
+}
+
 // A snapshot shared by the plane and the device workers. No IO runs under its lock.
 pub struct ReservedPorts {
   own : ImmArray[Int]
+  ephemeral : ImmArray[EphemeralPort]
   gateway : Int
   forwarded : ImmArray[Int]
   opening : Int
@@ -8,7 +14,7 @@ pub struct ReservedPorts {
 }
 
 fn ReservedPorts::new() -> ReservedPorts {
-  ReservedPorts::{ own: [], gateway: 0, forwarded: [], opening: 0, revision: 0L }
+  ReservedPorts::{ own: [], ephemeral: [], gateway: 0, forwarded: [], opening: 0, revision: 0L }
 }
 
 fn contains_port(ports : ImmArray[Int], port : Int) -> Bool {
@@ -16,8 +22,13 @@ fn contains_port(ports : ImmArray[Int], port : Int) -> Bool {
   false
 }
 
+fn contains_ephemeral_port(ports : ImmArray[EphemeralPort], port : Int) -> Bool {
+  for e in ports { if e.port == port { return true } }
+  false
+}
+
 fn ReservedPorts::refusal(self : ReservedPorts, port : Int) -> Option[String] {
-  if port == self.gateway || contains_port(self.own, port) {
+  if port == self.gateway || contains_port(self.own, port) || contains_ephemeral_port(self.ephemeral, port) {
     return Some("port " + port.to_string() + " is the station's own there, not a service's")
   }
   if contains_port(self.forwarded, port) {
@@ -28,13 +39,41 @@ fn ReservedPorts::refusal(self : ReservedPorts, port : Int) -> Option[String] {
 
 fn PlaneInbox::set_own_ports(self : PlaneInbox, ports : Array[Int]) -> Unit {
   let r = self.reservations.lock()
-  self.reservations.set(ReservedPorts::{ own: ports.to_imm(), gateway: r.gateway, forwarded: r.forwarded, opening: r.opening, revision: r.revision + 1L })
+  self.reservations.set(ReservedPorts::{ own: ports.to_imm(), ephemeral: r.ephemeral, gateway: r.gateway, forwarded: r.forwarded, opening: r.opening, revision: r.revision + 1L })
+  self.reservations.unlock()
+}
+
+pub fn PlaneInbox::reserve_own_port(self : PlaneInbox, owner : String, port : Int) -> Unit {
+  if owner == "" || port < 1 || port > 65535 { return }
+  let r = self.reservations.lock()
+  let mut same = false
+  for e in r.ephemeral { if e.owner == owner && e.port == port { same = true } }
+  if !same {
+    let next : Array[EphemeralPort] = []
+    for e in r.ephemeral { if e.owner != owner { next.push(e) } }
+    next.push(EphemeralPort::{ owner, port })
+    self.reservations.set(ReservedPorts::{ own: r.own, ephemeral: next.to_imm(), gateway: r.gateway, forwarded: r.forwarded, opening: r.opening, revision: r.revision + 1L })
+  }
+  self.reservations.unlock()
+}
+
+pub fn PlaneInbox::release_own_port(self : PlaneInbox, owner : String) -> Unit {
+  if owner == "" { return }
+  let r = self.reservations.lock()
+  let mut had = false
+  let kept : Array[EphemeralPort] = []
+  for e in r.ephemeral {
+    if e.owner == owner { had = true } else { kept.push(e) }
+  }
+  if had {
+    self.reservations.set(ReservedPorts::{ own: r.own, ephemeral: kept.to_imm(), gateway: r.gateway, forwarded: r.forwarded, opening: r.opening, revision: r.revision + 1L })
+  }
   self.reservations.unlock()
 }
 
 fn PlaneInbox::listener_starting(self : PlaneInbox) -> Unit {
   let r = self.reservations.lock()
-  self.reservations.set(ReservedPorts::{ own: r.own, gateway: r.gateway, forwarded: r.forwarded, opening: r.opening + 1, revision: r.revision + 1L })
+  self.reservations.set(ReservedPorts::{ own: r.own, ephemeral: r.ephemeral, gateway: r.gateway, forwarded: r.forwarded, opening: r.opening + 1, revision: r.revision + 1L })
   self.reservations.unlock()
 }
 
@@ -48,7 +87,7 @@ fn PlaneInbox::listener_started(self : PlaneInbox, port : Int, gateway : Bool = 
     ports.push(port)
     ports.to_imm()
   } else { r.forwarded }
-  self.reservations.set(ReservedPorts::{ own: r.own, gateway: bound, forwarded, opening: r.opening - 1, revision: r.revision + 1L })
+  self.reservations.set(ReservedPorts::{ own: r.own, ephemeral: r.ephemeral, gateway: bound, forwarded, opening: r.opening - 1, revision: r.revision + 1L })
   self.reservations.unlock()
 }
 
@@ -56,7 +95,7 @@ fn PlaneInbox::forget_forwarded_port(self : PlaneInbox, port : Int) -> Unit {
   let r = self.reservations.lock()
   let kept : Array[Int] = []
   for p in r.forwarded { if p != port { kept.push(p) } }
-  self.reservations.set(ReservedPorts::{ own: r.own, gateway: r.gateway, forwarded: kept.to_imm(), opening: r.opening, revision: r.revision + 1L })
+  self.reservations.set(ReservedPorts::{ own: r.own, ephemeral: r.ephemeral, gateway: r.gateway, forwarded: kept.to_imm(), opening: r.opening, revision: r.revision + 1L })
   self.reservations.unlock()
 }
 

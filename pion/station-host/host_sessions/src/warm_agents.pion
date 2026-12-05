@@ -64,6 +64,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         let peers = "STILLFAIL_PEER_HTTP"
         p.take(said,input.resume,input.mcp_url,env_value(env,peers) == station_drivers::env_get(spec.env,peers).unwrap_or(""))
         state.tracker.session_id = p.session
+        state.sync_proxy_port(input)
         if p.session != "" && AcpRun::of(spec,input).keeps { p.kept.named(p.session,spec.cwd,false) }
       }
       Ok(WarmAgent::{
@@ -74,7 +75,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
           result
         },
         leavable: fn() -> Bool { p.session != "" && !p.opening },
-        close: fn(left : Bool) -> String { if left { state.unwatch(w); p.snapshot(runner) } else { state.close(w); "" } },
+        close: fn(left : Bool) -> String { if !left { state.release_proxy_port(input) }; if left { state.unwatch(w); p.snapshot(runner) } else { state.close(w); "" } },
       })
     }
     Dsh => {
