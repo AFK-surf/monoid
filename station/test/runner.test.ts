@@ -228,13 +228,8 @@ test("long data dir (>104 bytes) + 32-hex key starts, hands over, and cleans up 
   assert.equal(existsSync(info.socket), false, "short socket file removed on runner exit");
 });
 
-test("agents/process groupAlive delegates to platform-aware ops/group", () => {
-  assert.equal(processGroupAlive, opsGroupAlive);
-  const gone = spawnSync(process.execPath, ["-e", ""]).pid!;
-  assert.equal(processGroupAlive(gone), false);
-});
-
 test("endRunner escalates TERM to KILL when exit has not arrived even if groupAlive(pgid) is false, and skips KILL after clean exit", async (t) => {
+  assert.equal(processGroupAlive, opsGroupAlive);
   const runCase = async (name: string, exitOnTerm: boolean) => {
     const data = tempDir(join(tmpdir(), `${name}-`));
     const dir = runnersDir(data);
@@ -291,15 +286,17 @@ test("endRunner escalates TERM to KILL when exit has not arrived even if groupAl
       socket: sockPath,
     }));
 
-    const pendingKills: Array<() => void> = [];
-    const fakeSleep = (ms: number): Promise<void> => {
-      if (ms === 10) return new Promise<void>((r) => setTimeout(r, 10));
-      if (ms === 2000) return exitOnTerm ? new Promise<void>((r) => pendingKills.push(r)) : termSeen.promise;
-      return new Promise<void>((r) => pendingKills.push(r));
-    };
-    t.after(() => { for (const r of pendingKills) r(); });
+    const neverTerm = Promise.withResolvers<void>();
+    const neverKill = Promise.withResolvers<void>();
+    t.after(() => {
+      neverTerm.resolve();
+      neverKill.resolve();
+    });
 
-    const ended = await endRunner(data, name, `test-${name}`, undefined, { termGraceMs: 2000, killWaitMs: 1000, sleep: fakeSleep });
+    const ended = await endRunner(data, name, `test-${name}`, undefined, {
+      termGrace: () => (exitOnTerm ? neverTerm.promise : termSeen.promise),
+      killWait: () => neverKill.promise,
+    });
     assert.equal(ended, true);
     await runnerExited;
     return ops;

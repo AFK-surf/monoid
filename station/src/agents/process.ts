@@ -61,11 +61,11 @@ export async function endRunner(
   id: string,
   label: string,
   only?: RunnerInfo,
-  timing?: { termGraceMs?: number; killWaitMs?: number; sleep?: (ms: number) => Promise<void> },
+  timing?: { termGrace?: () => Promise<void>; killWait?: () => Promise<void>; pollSleep?: (ms: number) => Promise<void> },
 ): Promise<boolean> {
-  const pause = timing?.sleep ?? sleep;
-  const termGraceMs = timing?.termGraceMs ?? 2000;
-  const killWaitMs = timing?.killWaitMs ?? 1000;
+  const termGrace = timing?.termGrace ?? (() => sleep(2000));
+  const killWait = timing?.killWait ?? (() => sleep(1000));
+  const pollSleep = timing?.pollSleep ?? sleep;
   const info = await runnerOf(data, id);
   if (!info || info.id !== id || (only !== undefined && (info.runner !== only.runner || info.startedAt !== only.startedAt))) return false;
   if (!(await liveRunner(info))) return false;
@@ -80,15 +80,15 @@ export async function endRunner(
     const exited = await Promise.race([
       conn.exited.then(() => true),
       closed.then(() => false),
-      pause(termGraceMs).then(() => false),
+      termGrace().then(() => false),
     ]);
     if (!sock.destroyed && (!exited || groupAlive(info.pgid))) conn.signal("KILL", true);
-    if (!sock.destroyed) await Promise.race([conn.exited, closed, pause(killWaitMs)]);
+    if (!sock.destroyed) await Promise.race([conn.exited, closed, killWait()]);
     conn.done();
   } else {
     log.info("agents::process", "waiting for an exiting runner to finish", { label, runner: info.runner });
   }
-  for (let i = 0; i < 300 && pidAlive(info.runner); i++) await pause(10);
+  for (let i = 0; i < 300 && pidAlive(info.runner); i++) await pollSleep(10);
   return listening;
 }
 
