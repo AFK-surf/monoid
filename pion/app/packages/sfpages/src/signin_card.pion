@@ -395,7 +395,7 @@ fn signin_pick_manual(core : settings::Core, station : String, session : String,
     signin_bitwarden_manual(core, station, sess, ask, from, still)
     return
   }
-  signin_manual_open(core, station, ask, from)
+  signin_manual_open(core, station, ask, from, still)
 }
 
 ///|
@@ -404,13 +404,15 @@ fn signin_pick_manual(core : settings::Core, station : String, session : String,
 /// (panel_list_node: a vault holds hundreds, more than a pick's list may draw at once); as tall as they are, up to
 /// signin_pick_tall of the window. One picked is confirmed in the dialog itself (signin_confirm_words: the login, its
 /// account, the site and the station whose browser it fills), the card left as it is: 确认填入 sends it
-/// (signin_confirm_send) and closes the dialog, 重新选择 goes back to the list.
-fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::SignInAsk, from : view::View) -> Unit {
+/// (signin_confirm_send) and closes the dialog, 重新选择 goes back to the list. `still`: whether its message still waits
+/// for a login as it is now (not code, person, left or over); the dialog goes once it does not, and nothing in it is
+/// taken or sent but while it does.
+fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::SignInAsk, from : view::View, still : () -> Bool) -> Unit {
   ignore(from)
   let r = signin_run(ask.id)
   let all = r.choices.untracked()
   // (its card's: opened only while the card's nodes are made, and of what it holds now)
-  if all.is_empty() || !signin_card_here(ask.id) || signin_bitwarden_held(core, station, ask.id) != SignInHeld::Fresh {
+  if all.is_empty() || !signals::untracked(still) || !signin_card_here(ask.id) || signin_bitwarden_held(core, station, ask.id) != SignInHeld::Fresh {
     return
   }
   // (the one picked to confirm, the dialog's own; the card's staged one (a pick confirmed again) checked until then)
@@ -444,7 +446,7 @@ fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::Sig
           let note = if l.title == "" { "" } else { l.username }
           sf::choice_row_node(row, fn() { label }, fn() { staged != "" && l.id == staged }, note=fn() { note }, press=fn() {
             // (taken to confirm only while the card still waits for one, of the plugin as it is now; else the dialog goes)
-            if signin_manual_waits(id) && signin_bitwarden_may(core, station, id) {
+            if signals::untracked(still) && signin_manual_waits(id) && signin_bitwarden_may(core, station, id) {
               chosen.set(Some(l))
             } else {
               close()
@@ -462,10 +464,10 @@ fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::Sig
         sf::words_node(in_, fn() { mbt_compat::opt_map(chosen.get(), fn(l) { signin_confirm_words(station, ask, l) }).unwrap_or("") }, fn() { sf::paragraph }) |> ignore
       }) |> ignore
     })
-    // (its card let go of the logins (the plugin's turn moved past them), no longer waiting for one, its nodes gone, or
+    // (its card let go of the logins (the plugin's turn moved past them), its message or card no longer waiting for one, its nodes gone, or
     // what it holds no longer known to be of the plugin as it is now (not read yet: kept by the card, opened again
     // once the topic says so): the dialog goes too)
-    pv.reacts(fn() { r.choices.get().is_empty() || !signin_manual_waits(id) || signin_cards_here.get(id).unwrap_or(0) == 0 || signin_bitwarden_held(core, station, id) != SignInHeld::Fresh }, fn(gone) { if gone { close() } })
+    pv.reacts(fn() { r.choices.get().is_empty() || !still() || !signin_manual_waits(id) || signin_cards_here.get(id).unwrap_or(0) == 0 || signin_bitwarden_held(core, station, id) != SignInHeld::Fresh }, fn(gone) { if gone { close() } })
   }, from=.Unanchored, foot=fn(f, close) {
     f.show(fn() { chosen.get() is Some(_) }, fn(row) {
       sf::style_node(row, fn() { signin_confirm_foot }, in_row=true)
@@ -475,7 +477,7 @@ fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::Sig
         guard chosen.untracked() is Some(l) else { return }
         close()
         // (of the card still waiting for one, of the plugin as it is now: staged and sent; else nothing filled)
-        if signin_manual_waits(id) && signin_bitwarden_may(core, station, id) {
+        if signals::untracked(still) && signin_manual_waits(id) && signin_bitwarden_may(core, station, id) {
           signin_stage_item(ask, l)
           signin_confirm_send(core, station, ask)
         }
@@ -589,7 +591,7 @@ fn signin_bitwarden_manual(core : settings::Core, station : String, session : St
         // (opened only while the card still waits for a login and its nodes are made: not once it was done, left or
         // asks something else, nor while it is away; held, its button opens them as it is made again)
         if signin_manual_waits(ask.id) && signin_card_here(ask.id) {
-          signin_manual_open(core, station, ask, from)
+          signin_manual_open(core, station, ask, from, still)
         }
       }
     }

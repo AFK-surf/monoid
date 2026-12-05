@@ -1720,3 +1720,51 @@ test "the manual panel open, the Bitwarden topic left with no value (a read of i
     }
   }
 }
+
+///|
+test "a login picked to confirm in the dialog, its message then no longer waiting for a login (a code asked, the person's step, left, expired): the dialog goes, and 确认填入 pressed as it goes fills nothing" {
+  let more = fn(status : String) {
+    let p : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://www.npmjs.com")), ("farview", mbt_compat::MbtJson::False)]
+    if status != "" {
+      p.push(("status", mbt_compat::MbtJson::String(status)))
+    }
+    if status == "person" {
+      p.push(("why", mbt_compat::MbtJson::String("blocked")))
+    }
+    signin_post_with(more=mbt_compat::ordered_map_from_array(p))
+  }
+  let confirm = "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？"
+  for w in [760.0, 390.0] {
+    for then in ["code", "person", "left", "expired"] {
+      let at = "\{then} at \{mbt_compat::double_to_string(w)}"
+      let unlocked = signals::signal(true)
+      let turns = mbt_compat::ref_new(1)
+      let hold = mbt_compat::ref_new(false)
+      let held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let post = signals::signal(more(""))
+      let t = card_new(w, signin_bitwarden_locking_src(calls, signin_manual_items(1000), unlocked, turns, hold, held), fn() { post.get() }, begun=signin_host(.NoManager))
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用 Bitwarden 登录")
+      signin_press(t, "手动选择条目")
+      t.run_for(motion::dialog_ms)
+      t.click(.TextField, label="搜索")
+      t.type_text("npm")
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "NPM Registry")
+      t.run_for(motion::dialog_ms)
+      if !card_has(t, confirm) { panic("confirmed in the dialog \{at}") }
+      let sent = fn() { mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" }).length() }
+      // (the message no longer waits for a login: 确认填入 pressed at once, as the dialog goes)
+      post.set(more(then))
+      t.run_for(1.0)
+      if t.find("确认填入") is Some(_) {
+        t.tap_text("确认填入")
+      }
+      t.run_for(motion::dialog_ms)
+      t.run_for(ui::move_most_ms)
+      if card_has(t, confirm) { panic("the dialog gone \{at}") }
+      if sent() != 0 { panic("nothing filled \{at}: \{sent()}") }
+    }
+  }
+}
