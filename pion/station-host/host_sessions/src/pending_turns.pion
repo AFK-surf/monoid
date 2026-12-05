@@ -353,12 +353,10 @@ fn run_legacy_edits_prep(
     }
     let mut installed_ok = true
     while !host_runtime::cancelled(stop) {
-      let has_native = match bg_db.has_schema("index", "entries_edits") { Ok(b) => b; Err(_) => false }
-      if has_native { break }
       match station_store::install_legacy_edits(bg_db, prefer_native=true) {
         Ok(_) => { backoff_ms = 20; break }
         Err(e) if sql_db::is_busy(e) => {
-          // timer: SQLITE_BUSY backoff while installing legacy edit metadata
+          // timer: SQLITE_BUSY backoff while installing or repairing legacy edit metadata
           sleep(backoff_ms)
           if backoff_ms < 200 { backoff_ms = backoff_ms * 2 }
         }
@@ -367,18 +365,34 @@ fn run_legacy_edits_prep(
     }
     if !installed_ok { bg_db.close(); break }
     let mut converged = false
+    let mut repair_attempts = 0
     while !host_runtime::cancelled(stop) {
+      match builders_legacy::merged_read_ready(bg_db) {
+        Ok(true) => { converged = true; break }
+        Err(builders_core::StepError::Sql(e)) if sql_db::is_busy(e) => {
+          // timer: SQLITE_BUSY backoff while checking merged_read_ready
+          sleep(backoff_ms)
+          if backoff_ms < 200 { backoff_ms = backoff_ms * 2 }
+          continue
+        }
+        Err(_) => break
+        Ok(false) => ()
+      }
       match builders_legacy::edits_maintenance(bg_db) {
         Ok(true) => match builders_legacy::merged_read_ready(bg_db) {
           Ok(true) => { converged = true; break }
-          Ok(false) => match station_store::install_legacy_edits(bg_db, prefer_native=true) {
-            Ok(_) => { backoff_ms = 20 }
-            Err(e) if sql_db::is_busy(e) => {
-              // timer: SQLITE_BUSY backoff while repairing legacy edit view
-              sleep(backoff_ms)
-              if backoff_ms < 200 { backoff_ms = backoff_ms * 2 }
+          Ok(false) => {
+            if repair_attempts >= 4 { break }
+            repair_attempts = repair_attempts + 1
+            match station_store::install_legacy_edits(bg_db, prefer_native=true) {
+              Ok(_) => { backoff_ms = 20 }
+              Err(e) if sql_db::is_busy(e) => {
+                // timer: SQLITE_BUSY backoff while repairing legacy edit view
+                sleep(backoff_ms)
+                if backoff_ms < 200 { backoff_ms = backoff_ms * 2 }
+              }
+              Err(_) => break
             }
-            Err(_) => break
           }
           Err(builders_core::StepError::Sql(e)) if sql_db::is_busy(e) => {
             // timer: SQLITE_BUSY backoff while checking merged_read_ready
@@ -387,7 +401,7 @@ fn run_legacy_edits_prep(
           }
           Err(_) => break
         }
-        Ok(false) => { backoff_ms = 20 }
+        Ok(false) => { backoff_ms = 20; repair_attempts = 0 }
         Err(builders_core::StepError::Sql(e)) if sql_db::is_busy(e) => {
           // timer: SQLITE_BUSY backoff during async legacy edit preparation
           sleep(backoff_ms)

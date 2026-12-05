@@ -198,30 +198,9 @@ fn has_legacy_edits(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
 }
 
 fn has_old_edit_index(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  let columns = match db.all(
-    "SELECT name,coll FROM pragma_index_xinfo('entries_target') WHERE \"key\"=1 ORDER BY seqno",
-    [],
-  ) {
-    Ok(r) => r
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  if columns.length() != 2 {
-    return Ok(false)
-  }
-  let a = columns[0]
-  let b = columns[1]
-  if !base_codec::json_eq(sql_db::row_val(a, "name"), base_codec::json_str("thread")) ||
-  !base_codec::json_eq(sql_db::row_val(a, "coll"), base_codec::json_str("BINARY")) ||
-  !base_codec::json_eq(sql_db::row_val(b, "name"), base_codec::json_str("target")) ||
-  !base_codec::json_eq(sql_db::row_val(b, "coll"), base_codec::json_str("BINARY")) {
-    return Ok(false)
-  }
-  match db.all(
-    "EXPLAIN QUERY PLAN SELECT MAX(n) FROM entries INDEXED BY entries_target WHERE thread=? AND target=?",
-    [base_codec::json_num(0.0), base_codec::json_num(0.0)],
-  ) {
-    Ok(_) => Ok(true)
-    Err(_) => Ok(false)
+  match db.has_old_edit_index() {
+    Ok(v) => Ok(v)
+    Err(e) => Err(builders_core::StepError::Sql(e))
   }
 }
 
