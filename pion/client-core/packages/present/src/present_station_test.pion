@@ -309,3 +309,25 @@ test "station_part: a part's times put in words again as its topic goes out, as 
   pst_has(window("zh"), "{\"label\":\"5 小时\",\"mark\":\"5H\"}", "zh")
   pst_has(window("en"), "{\"label\":\"5 hours\",\"mark\":\"5H\"}", "en")
 }
+
+test "wire conformance keeps a valid chat after dropping a malformed optional field and its malformed sibling" {
+  let chat = SchTy::Named("ChatItem")
+  let list = SchTy::Vec(chat)
+  let ok = pst_parse(
+    #|{"id":"a","session":"s-a","title":"Work","agents":[],"unread":false,"station":"w/s","stationName":"S","watch":{"text":"Watching"}}
+  )
+  let bad = pst_parse(
+    #|{"id":123,"session":"s-bad"}
+  )
+  let rows = base_codec::json_arr([bad, ok])
+  pst_must(conform_ty(chat, ok).is_none(), "the incomplete optional watch fails strict conformance")
+  pst_must(conform_ty(list, rows).is_none(), "the malformed chat fails strict conformance")
+  match conform_ty(list, rows, tolerant=true) {
+    Some(base_codec::Json::Arr(items)) => {
+      pst_must(items.length() == 1, "only the valid chat keeps its place")
+      pst_must(cj_string(items[0], "id") == Some("a"), "the correct chat stays")
+      pst_must(cj_get(items[0], "watch").is_none(), "the optional watch is left out")
+    }
+    _ => panic("wire conformance refused the list")
+  }
+}

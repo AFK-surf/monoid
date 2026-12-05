@@ -696,7 +696,7 @@ fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : pr
     lang=self.lang,
     allow_station=Some(fn(s : String) -> Bool { self.can_read_station(s) }),
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", j, tolerant=true), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -775,7 +775,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
                 self.rt.now(),
                 lang=self.lang,
               )
-              return Some(protocol::CoreEvent::Value(id, row_j, None))
+              return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", row_j, tolerant=true), None))
             }
           }
           ChatPeekState::Loaded(None, ag) => {
@@ -800,7 +800,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
       }
       return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
     }
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", j, tolerant=true), None))
   }
 }
 

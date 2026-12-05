@@ -10,7 +10,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       await pion.open(sql);
       sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({ id: "ws", role: "owner", stations: [{ id: "st" }] })]);
       const row = (id, session, title) => ({ id, session, title, agents: [], lastActiveAt: 1 });
-      const first = row("a", "session-a", "First");
+      const first = { ...row("a", "session-a", "First"), watch: "malformed" };
       const other = row("b", "session-b", "Second");
       for (const chat of [first, other]) sql.run("INSERT INTO chat(station,id,session,title,archived,ord,json) VALUES (?,?,?,?,0,1,?)",
         [station, chat.id, chat.session, chat.title, JSON.stringify(chat)]);
@@ -18,6 +18,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       const subscribe = (id, session) => pion.call(sql, "core.wire", { msg: { id, subscribe: { topic: "chatRow", station, session } } });
       const before = (await subscribe(21, first.session)).value;
       assert.equal(before.title, "First");
+      assert.equal(before.watch, undefined, "a malformed optional field does not hide a valid chat row");
       assert.equal((await subscribe(22, other.session)).value.title, "Second");
       assert.equal((await subscribe(23, "session-c")).value, null);
       const observed = [];
