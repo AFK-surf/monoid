@@ -35,7 +35,7 @@ fn mb_v_join_plan(rows : Array[String]) -> String {
 
 fn mb_v_int_field(j : base_codec::Json, k : String) -> Int64 {
   match base_codec::json_get(j, k) {
-    Some(Num(n, _)) => n.to_int64()
+    Some(Num(n, _)) if n == n.to_int64().to_double() => n.to_int64()
     _ => -1L
   }
 }
