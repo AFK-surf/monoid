@@ -344,11 +344,66 @@ const TCP_MULTI_ADDR_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration:
 
 /// Dial a TCP connection to `(host, port)` with `SO_KEEPALIVE` (first probe after 30 s idle) and `TCP_NODELAY`.
 pub(crate) async fn tcp_connect_keepalive(host: &str, port: u16) -> Result<tokio::net::TcpStream, String> {
+    tcp_connect_keepalive_dscp(host, port, None).await
+}
+
+/// Validates an optional DSCP value (1 to 63) for marking an outbound TCP socket before `connect(2)`.
+pub(crate) fn parse_tcp_dscp(dscp: Option<&Value>) -> Result<Option<u8>, String> {
+    let Some(dscp) = dscp.filter(|v| !v.is_null()) else { return Ok(None) };
+    let dscp = dscp
+        .as_u64()
+        .and_then(|d| u8::try_from(d).ok())
+        .filter(|d| (1..=63).contains(d))
+        .ok_or_else(|| format!("the DSCP to mark the mesh's packets with must be 1 to 63, not {dscp}"))?;
+    if !cfg!(any(target_os = "linux", target_os = "android", target_os = "macos")) {
+        return Err(format!("the mesh's packets cannot be marked with a DSCP ({dscp}) on this system"));
+    }
+    Ok(Some(dscp))
+}
+
+/// Applies `IP_TOS` / `IPV6_TCLASS` (`dscp << 2`) to `socket` before `connect(2)` so the SYN and every packet carry it.
+fn set_tcp_dscp(socket: &tokio::net::TcpSocket, dscp: u8, ipv4: bool) -> Result<(), String> {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    {
+        use std::os::fd::AsRawFd;
+        let value: libc::c_int = libc::c_int::from(dscp) << 2;
+        let (level, option) = if ipv4 {
+            (libc::IPPROTO_IP, libc::IP_TOS)
+        } else {
+            (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+        };
+        // SAFETY: setsockopt on a live socket fd owned by `socket`, with one initialized `c_int`.
+        let rc = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                level,
+                option,
+                (&value as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if rc != 0 {
+            return Err(format!("marking TCP socket with DSCP {dscp}: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        let _ = (socket, ipv4);
+        Err(format!("the mesh's packets cannot be marked with a DSCP ({dscp}) on this system"))
+    }
+}
+
+/// Dial a TCP connection to `(host, port)` with `SO_KEEPALIVE`, `TCP_NODELAY`, and optional pre-connect DSCP mark.
+pub(crate) async fn tcp_connect_keepalive_dscp(host: &str, port: u16, dscp: Option<u8>) -> Result<tokio::net::TcpStream, String> {
     let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
     let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port)).await.map_err(err)?.collect();
     let mut failed: Option<String> = None;
     for (idx, addr) in addrs.iter().copied().enumerate() {
         let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4() } else { tokio::net::TcpSocket::new_v6() }.map_err(err)?;
+        if let Some(d) = dscp {
+            set_tcp_dscp(&socket, d, addr.is_ipv4())?;
+        }
         socket.set_keepalive(true).map_err(err)?;
         keep_idle(&socket);
         let is_last = idx + 1 == addrs.len();
@@ -440,8 +495,8 @@ fn ms_of(a: &Value, key: &str) -> Option<std::time::Duration> {
 }
 
 /// A TCP connection a WebSocket goes over, to `host` (a name or an address, in brackets where IPv6) and `port`.
-async fn ws_tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream, String> {
-    tcp_connect_keepalive(host, port).await.map_err(|e| format!("websocket: {e}"))
+async fn ws_tcp(host: &str, port: u16, dscp: Option<u8>) -> Result<tokio::net::TcpStream, String> {
+    tcp_connect_keepalive_dscp(host, port, dscp).await.map_err(|e| format!("websocket: {e}"))
 }
 
 /// A kept-alive socket's first probe after 30 s idle (the system's own is two hours). Where the system has no such
@@ -1144,6 +1199,7 @@ impl Inner {
             None => self.tls.clone(),
         };
         let entry = entry_of(a)?;
+        let dscp = parse_tcp_dscp(a.get("dscp"))?;
         let use_race = race_of(a) && entry.is_some();
         let hedge = hedge_of(a);
         let mut ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
@@ -1154,6 +1210,9 @@ impl Inner {
         let within = ms_of(a, "timeoutMs").unwrap_or(std::time::Duration::from_millis(WS_OPEN_WITHIN_MS));
         let opening = async {
             if use_race {
+                if dscp.is_some() {
+                    return Err("websocket: dscp is not supported with race".into());
+                }
                 let entry = entry.unwrap();
                 let uri = request.uri();
                 if uri.scheme_str() != Some("wss") {
@@ -1178,7 +1237,7 @@ impl Inner {
                     }
                 };
                 let connector = Some(Connector::Rustls(tls_cfg));
-                let stream = ws_tcp(&host, port).await?;
+                let stream = ws_tcp(&host, port, dscp).await?;
                 tokio_tungstenite::client_async_tls_with_config(request, stream, Some(ws_config), connector)
                     .await
                     .map_err(ws_error)

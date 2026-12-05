@@ -40,6 +40,17 @@ pub fn BindEnv::of(no_discovery : Option[String], no_dht : Option[String], bind_
   }
 }
 
+// Parses STILLFAIL_MESH_DSCP for both iroh binds and outbound Hub WebSockets.
+pub fn parse_mesh_dscp(dscp : Option[String]) -> (Option[Int], String) {
+  match dscp {
+    Some(d) => match dscp_of(d) {
+      Ok(n) => (Some(n), "")
+      Err(e) => (None, e)
+    }
+    None => (None, "")
+  }
+}
+
 // STILLFAIL_MESH_DSCP as Node takes it: one to three digits (native.ts), 1 to 63 (the shell's `mark_with_dscp`).
 fn dscp_of(d : String) -> Result[Int, String] {
   let mut digits = d.length() >= 1 && d.length() <= 3

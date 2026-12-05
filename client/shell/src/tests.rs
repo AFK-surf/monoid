@@ -3792,6 +3792,79 @@ fn ws_send_then_close_delivers_accepted_message_before_close() {
 }
 
 #[test]
+fn ws_open_rejects_invalid_dscp() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+
+    shell.runtime.block_on(async move {
+        for bad in [json!(0), json!(64), json!(-1), json!("43")] {
+            let err = inner
+                .run("ws.open", json!({ "url": "ws://127.0.0.1:1/ws", "dscp": bad }), None)
+                .await
+                .err()
+                .expect("invalid dscp must fail");
+            assert!(err.contains("must be 1 to 63"), "{bad}: {err}");
+        }
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn ws_open_and_tcp_connect_mark_dscp_on_ipv4_and_ipv6() {
+    use futures::StreamExt;
+    use std::os::fd::AsRawFd;
+    use tokio::net::TcpListener;
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+
+    shell.runtime.block_on(async move {
+        for (bind_ip, host, ipv4) in [("127.0.0.1:0", "127.0.0.1", true), ("[::1]:0", "[::1]", false)] {
+            let listener = TcpListener::bind(bind_ip).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+            let marked = crate::net::tcp_connect_keepalive_dscp(host, port, Some(43)).await.unwrap();
+            let (level, option) = if ipv4 {
+                (libc::IPPROTO_IP, libc::IP_TOS)
+            } else {
+                (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+            };
+            let mut val: libc::c_int = 0;
+            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            // SAFETY: getsockopt reads one `c_int` from a live socket fd.
+            let rc = unsafe { libc::getsockopt(marked.as_raw_fd(), level, option, (&mut val as *mut libc::c_int).cast(), &mut len) };
+            assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+            assert_eq!((val as u8) & !0b11, 43 << 2, "{host}");
+            drop(marked);
+            let _ = accept.await.unwrap();
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.next().await.expect("must receive marked message").unwrap()
+        });
+        let opened = inner
+            .run("ws.open", json!({ "url": format!("ws://127.0.0.1:{port}/ws"), "dscp": 43 }), None)
+            .await
+            .unwrap();
+        let wid = opened.json["id"].as_u64().unwrap();
+        inner.run("ws.send", json!({ "id": wid, "text": "marked" }), None).await.unwrap();
+        inner.run("ws.close", json!({ "id": wid }), None).await.unwrap();
+        // timer: test assertion deadline verifying marked WebSocket frame arrives
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("server must receive marked message")
+            .unwrap();
+        assert_eq!(msg, Message::text("marked"));
+    });
+}
+
+#[test]
 fn tls_tcp_write_flushes_without_tcp_end() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();

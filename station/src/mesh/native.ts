@@ -33,6 +33,9 @@ export type Mesh = Endpoints & {
   /// `FILE_FLAG_FIRST_PIPE_INSTANCE`) speaking `[u32be len][payload]` frames. `close()` stops accepting and drops all
   /// active client connections.
   localPipeServe?(path: string, callback: (msg: Buffer) => Buffer): { close(): void };
+  /// dscp.rs `dial_tcp_dscp`: dials a TCP connection with IP_TOS / IPV6_TCLASS set before connect(2) and returns the
+  /// connected non-blocking raw file descriptor. Absent from an addon from before.
+  dialTcpDscp?(host: string, port: number, dscp: number, timeoutMs?: number): Promise<number>;
   /// Where the endpoint is the front's (mesh/front.ts `withFront`): whether this process is linked to it now, or is
   /// linking to it again. Absent where this process binds the endpoint itself.
   frontLink?(): "ok" | "reconnecting";
@@ -85,15 +88,25 @@ export function withRelays(mesh: Mesh): Mesh {
 /// Loaded once: the mesh (services.ts) and the thumbnails (drive/thumbs.ts) share it.
 let loaded: Mesh | undefined;
 
+/// Parses and validates `STILLFAIL_MESH_DSCP` (1 to 63); returns undefined when unset, throws on invalid values so a
+/// station never silently sends unmarked mesh or Hub traffic.
+export function meshDscpOf(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const dscp = env.STILLFAIL_MESH_DSCP;
+  if (dscp === undefined) return undefined;
+  if (!/^[0-9]{1,3}$/.test(dscp)) throw new Error(`STILLFAIL_MESH_DSCP must be a DSCP, 1 to 63, not ${JSON.stringify(dscp)}`);
+  const value = Number(dscp);
+  if (value < 1 || value > 63) throw new Error(`the DSCP to mark the mesh's packets with must be 1 to 63, not ${value}`);
+  return value;
+}
+
 /// A fixed UDP address lets an operator admit LAN connections through an egress firewall. The native bind rejects
 /// invalid or occupied addresses; never fall back to a random port when an address was explicitly configured.
-/// `STILLFAIL_MESH_DSCP` marks every iroh packet of the station with that DSCP, its relays' connections too, for a
-/// router that sends them their own way (docs/station-lan-firewall.md); the native bind rejects one outside 1 to 63,
-/// and anything not a number is rejected here: never a station silently unmarked.
+/// `STILLFAIL_MESH_DSCP` marks every iroh and Hub packet of the station with that DSCP, its relays' connections too,
+/// for a router that sends them their own way (docs/station-lan-firewall.md); invalid values or values outside 1 to 63
+/// are rejected: never a station silently unmarked.
 export async function bindStation(mesh: Endpoints, options: Bind, env: NodeJS.ProcessEnv = process.env): Promise<Endpoint> {
-  const dscp = env.STILLFAIL_MESH_DSCP;
-  if (dscp !== undefined && !/^[0-9]{1,3}$/.test(dscp)) throw new Error(`STILLFAIL_MESH_DSCP must be a DSCP, 1 to 63, not ${JSON.stringify(dscp)}`);
-  return mesh.bind({ ...options, bindAddr: env.STILLFAIL_MESH_BIND_ADDR, ...(dscp !== undefined ? { dscp: Number(dscp) } : {}) });
+  const dscp = meshDscpOf(env);
+  return mesh.bind({ ...options, bindAddr: env.STILLFAIL_MESH_BIND_ADDR, ...(dscp !== undefined ? { dscp } : {}) });
 }
 
 export function loadMesh(): Mesh {

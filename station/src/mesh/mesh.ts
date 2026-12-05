@@ -41,6 +41,7 @@ import { Superseded } from "./superseded.ts";
 import { Storms } from "./storms.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { followHub } from "./hub-sync.ts";
+import { hubDialFor } from "./hub-client.ts";
 import { RESCUE_ID_LOOK_MS, RescueRelayToken, RescueTrustSync } from "../rescue/trust.ts";
 import { dialRescueOnce } from "../rescue/client.ts";
 
@@ -144,6 +145,7 @@ export const MeshLive = Layer.effectDiscard(
       const hub = yield* followHub(plane, () => config.raw(), {
         station: endpoint.id(), data, iroh: irohCall, peers, side,
         admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential,
+        dial: hubDialFor(native),
         answerDirectory: (peer, workspace, request) => meshDirectory === undefined
           ? Promise.reject(new Error("native mesh directory is not available"))
           : meshDirectory.answer(peer, workspace, request),

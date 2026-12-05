@@ -157,7 +157,7 @@ test "an ask with a file still queued as the plane stops is told so, its file cl
   debug_assert(g.pread(0L,1L).is_err(), "closed")
 }
 
-fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : Option[SpoolBudget] = None) -> Plane {
+fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : Option[SpoolBudget] = None, dscp_env : Option[String] = None) -> Plane {
   let fs = MemFs::{ files: Map::new() }
   let self_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let peers_json = if admitted { "[{\"id\":\"" + peer_id + "\",\"name\":\"Peer\"}]" } else { "[]" }
@@ -183,7 +183,7 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     outside: None,
   }
   Plane::{
-    hub: HubRuntime::new("", "", "", store.fs, 0L),
+    hub: HubRuntime::new("", "", "", store.fs, 0L, dscp_env=dscp_env),
     net: net,
     front: Some(fl),
     forwards: Forwards::new(),
