@@ -424,7 +424,7 @@ test "share_records presets goneKept stars drafts and progress" {
   }
 
   // Progress validation.
-  match validate_progress(ProgressPrefs::{ minutes: 3, strength: "require", rev: 1, at: 100.to_int64() }) {
+  match validate_progress(ProgressPrefs::{ minutes: 3, strength: "require", rev: 1L, at: 100.to_int64() }) {
     Ok(_) => assert(false)
     Err(_) => assert(true)
   }
@@ -1220,10 +1220,10 @@ test "head_to_bytes nothing_held and newer_progress" {
   let h = make_head("lz0abc12-deadbeef", 10L, 1000L, [], files, None, false)
   let raw = head_to_bytes(h)
   assert(raw.length() > 0)
-  let p1 = ProgressPrefs::{ minutes: 5, strength: "remind", rev: 1, at: 100L }
-  let p2 = ProgressPrefs::{ minutes: 10, strength: "require", rev: 2, at: 200L }
+  let p1 = ProgressPrefs::{ minutes: 5, strength: "remind", rev: 1L, at: 100L }
+  let p2 = ProgressPrefs::{ minutes: 10, strength: "require", rev: 2L, at: 200L }
   let best = newer_progress(p1, p2)
-  assert(best.rev == 2 && best.minutes == 10)
+  assert(best.rev == 2L && best.minutes == 10)
 }
 
 test "copies restore sha256 verification rejects tampered batch, single file, transcript, and S3 stream" {

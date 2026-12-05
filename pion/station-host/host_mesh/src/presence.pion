@@ -185,6 +185,12 @@ pub enum PlaneMessage {
   VerifyRigAdd(String, String, Channel[Option[Bool]])
   TakeRigAdd(String, String, String, String, Option[String], Channel[Result[Option[String], (Int, String)]])
   ReloadCloud(Channel[Unit])
+  // config.json's congestion controller changed (api/routes/network.ts): the endpoint's connections from now on take it
+  // (mesh.ts `applyNetwork`).
+  NetworkChanged
+  // The legacy cloud origin switched to monoid's (api/routes/network.ts `/station/cloud-origin`): cloud.json kept by the
+  // store that owns it, the presence socket dialled again at once; answered whether it changed, else the refusal.
+  SwitchOrigin(String,Channel[Result[Bool,(Int,String)]])
 }
 
 pub struct PlaneInbox {
@@ -211,6 +217,22 @@ pub fn PlaneInbox::own_ports(self : PlaneInbox, ports : Array[Int]) -> Bool {
 // Stops the plane while the shell still carries its calls (before the sessions actor lets it go): its connections
 // closed with the endpoint, so other stations and devices are told at once instead of waiting out QUIC's idle
 // timeout. Waits `ms` at most across both signaling and waiting for the close (never blocking on a full `input`).
+// The congestion controller config.json names now, for the endpoint's connections from now on.
+pub fn PlaneInbox::network_changed(self : PlaneInbox) -> Bool { let msg = PlaneMessage::NetworkChanged; self.input.send(move msg) }
+
+// The station's cloud origin switched from a legacy still.fail one to monoid's (station_cloud `switch_to_monoid_origin`).
+// Waits for the plane: called off the actors that answer members.
+pub fn PlaneInbox::switch_origin(self : PlaneInbox, origin : String) -> Result[Bool,(Int,String)] {
+  let reply : Channel[Result[Bool,(Int,String)]] = Channel::new(1)
+  let msg = PlaneMessage::SwitchOrigin(origin, reply)
+  if !self.input.send(move msg) { return Err((503, "station mesh stopped")) }
+  match reply.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    Ok(None) => Err((503, "station mesh stopped"))
+    Err(_) => Err((504, "the station mesh did not answer"))
+  }
+}
+
 pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   let done : Channel[Bool] = Channel::new(1)
   if self.stopping.fetch_add(1) == 0 {
@@ -768,6 +790,20 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(TakeRigAdd(ws, rig_id, rig_owner, signed_json, pin_json, reply))) => {
         let res = take_rig_add_in_store(store, ws, rig_id, rig_owner, signed_json, pin_json, clock_now_ms(w) / 1000L)
         if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
+        let _ = reply.send(res)
+      }
+      Ok(Some(NetworkChanged)) => p.apply_congestion()
+      Ok(Some(SwitchOrigin(origin, reply))) => {
+        let res = store.switch_to_monoid_origin(origin)
+        match res {
+          Ok(true) => {
+            p.hub_on_change(now,secs); p.ways_cloud_changed(now, secs)
+            if p.opening != 0L { p.stale_open = true }
+            if p.client.ws_handle.is_some() { p.disconnect(None, "cloud origin changed", now, secs) }
+            store.reached = false; p.next = now
+          }
+          _ => ()
+        }
         let _ = reply.send(res)
       }
       Ok(Some(ReloadCloud(reply))) => {

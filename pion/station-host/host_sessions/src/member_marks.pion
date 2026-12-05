@@ -9,6 +9,11 @@ fn personal_thread_mark(method : String, parts : Array[String]) -> Bool {
   method == "PUT" && parts.length() == 4 && parts[1] == "threads" && ["read","hidden","muted"].contains(parts[3])
 }
 
+// What a read-only member may still mark, of their own (admin.ts `OWN_MARKS`).
+fn own_mark(method : String, parts : Array[String]) -> Bool {
+  method == "PUT" && parts.length() == 4 && parts[1] == "threads" && ["read","hidden","muted","dismissed","closed-card"].contains(parts[3])
+}
+
 fn Remoting::personal_mark(self : Remoting, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
   let parts = path.split("/")
   if parts.length() != 4 { return None }

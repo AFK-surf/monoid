@@ -27,7 +27,7 @@ fn said(status : Int, error : String) -> host_http::Reply {
 fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   let path = path_of(ask)
   if ask.viewer.read_only() && ask.method != "GET" && ask.method != "HEAD" &&
-  !(ask.method == "POST" && path == "/batch") && !personal_thread_mark(ask.method,path.split("/")) {
+  !(ask.method == "POST" && path == "/batch") && !own_mark(ask.method,path.split("/")) {
     return Some(said(403,"read-only members cannot change this station"))
   }
   match unseen(w,data,db,ask.viewer,ask.method,path) {
@@ -55,6 +55,8 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
   match remoting.personal_mark(ask,path) { Some(r) => return Some(r); None => () }
   match remoting.personal_records(ask,path) { Some(r) => return Some(r); None => () }
+  match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers) { Some(r) => return Some(r); None => () }
+  match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
   if path == "/move" || path == "/move/back" || path == "/moved" || path == "/retire" || path == "/retire/preview" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
@@ -96,12 +98,6 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query) { Some(r) => r; None => said(404,"this station does not serve GET /admin/api" + path + " yet") } }
     ("POST",4) if thread != "" && parts[3] == "messages" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); message(w,db,owner.data,thread,ask.body,author,events=Some(events)) }
     ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner))
-    ("GET",3) if parts[1] == "tools" && parts[2] == "access" => {
-      // (how far the control plane's device tools may go here, tools.ts: config.json `tools.access`)
-      let cfg = disk_json(w,owner.data+"/config.json").unwrap_or(base_codec::json_null())
-      let access = match field(prop(cfg,"tools"),"access") { "read" => "read"; "full" => "full"; _ => "off" }
-      reply(200,base_codec::json_stringify(base_codec::json_obj([("access",base_codec::json_str(access)),("levels",base_codec::json_arr([base_codec::json_str("off"),base_codec::json_str("read"),base_codec::json_str("full")]))])))
-    }
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     _ => match member_read(w,db,owner.data,owner.names,ask,path,query) {
       Some(r) => r

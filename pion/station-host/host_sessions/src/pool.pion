@@ -111,6 +111,7 @@ enum Job {
   Profile(ProfileJob)
   Password(PasswordJob)
   PasswordAsked(MemberPassword)
+  SettingsAsked(MemberSettingsJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -282,6 +283,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Profile(job)) => job.run(w)
           Some(Password(job)) => job.run(w)
           Some(PasswordAsked(job)) => job.run(w)
+          Some(SettingsAsked(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -322,6 +324,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     Profile(_) => ()
     Password(j) => j.refuse("station stopping")
     PasswordAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    SettingsAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
   }
 }
 
