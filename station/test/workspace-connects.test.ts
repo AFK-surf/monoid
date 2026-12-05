@@ -3,7 +3,7 @@
 // what the mesh does (a JSON head, bytes after it).
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -51,7 +51,7 @@ type Station = {
 
 /// Two stations of workspace "ws", each a hub of its own whose connects are config.json's and the other's it was told
 /// of; H has the Slack connect `cl`.
-function workspace(): { h: Station; s: Station; close(): Promise<void> } {
+function workspace(o: { more?: Json[] } = {}): { h: Station; s: Station; close(): Promise<void> } {
   const stations = new Map<string, Station>();
   const make = (id: string): Station => {
     const rig = new Rig({ place: { workspace: "ws", station: id } });
@@ -79,7 +79,7 @@ function workspace(): { h: Station; s: Station; close(): Promise<void> } {
         bus,
         here: () => id,
         home: () => "ws",
-        stations: (ws) => (ws === "ws" ? roster : []),
+        stations: (ws) => (ws === "ws" ? [...roster, ...(o.more ?? [])] : []),
         names: () => null,
         feishuThreads: {
           snapshot: (c) => (station.log.push(`snapshot ${c}`), station.hooks.snapshot !== undefined ? station.hooks.snapshot(c) : station.threads.snapshot(c)),
@@ -91,7 +91,8 @@ function workspace(): { h: Station; s: Station; close(): Promise<void> } {
             station.paused.add(c);
           },
           resume: async (c) => {
-            if (station.paused.delete(c)) station.log.push(`resume ${c}`);
+            station.paused.delete(c);
+            station.log.push(`resume ${c}`);
           },
         },
       });
@@ -749,6 +750,73 @@ test("a Feishu connect stopped to move runs here again where the other refuses i
     assert.equal(h.paused.has("fl"), false, `${tookIt}: no longer stopped (${tookIt ? "gone from here" : "running here again"})`);
     await close();
   }
+});
+
+test("a Feishu connect's move kept under way across a stop keeps it from running here until settled: once the other says it never took it, it runs here again", async () => {
+  const { h, s, close } = workspace();
+  feishuOnH(h);
+  const handle = s.bus.handle.bind(s.bus);
+  s.bus.handle = async (ws: string, from: string, request: Json) => {
+    if (request?.method !== "connect.take") return handle(ws, from, request);
+    s.up = false;
+    return null;
+  };
+  await assert.rejects(h.connects.move("fl", S, "ws"));
+  // (H stops and starts again: what it paused in memory gone, its move kept on disk)
+  h.paused.clear();
+  h.restart();
+  assert.equal(h.connects.isMoving("fl"), true, "its move kept under way: its connects do not connect it (connects.ts `moving`)");
+  s.restart();
+  await h.connects.settleMoving(S);
+  assert.equal(h.connects.isMoving("fl"), false, "settled: never taken");
+  assert.equal(h.log.at(-1), "resume fl", "brought in line again: it connects here");
+  assert.deepEqual(holders2(h, s, "fl"), ["H"]);
+  await close();
+});
+
+test("a connect whose move to one station is not settled goes to no other meanwhile; asked again to the same one, it is settled first: taken there, done; still unknown, refused, its move kept as it was", async () => {
+  const C = "cccc3333";
+  const { h, s, close } = workspace({ more: [{ id: C, name: "third" }] });
+  feishuOnH(h);
+  // (S takes it, its answer lost)
+  const handle = s.bus.handle.bind(s.bus);
+  s.bus.handle = async (ws: string, from: string, request: Json) => {
+    if (request?.method !== "connect.take") return handle(ws, from, request);
+    await handle(ws, from, request);
+    s.up = false;
+    return null;
+  };
+  await assert.rejects(h.connects.move("fl", S, "ws"));
+  const record = () => readdirSync(join(h.rig.dir, "replica", "connects-moving")).map((n) => readFileSync(join(h.rig.dir, "replica", "connects-moving", n), "utf8"));
+  const before = record();
+  assert.equal(before.length, 1);
+  await assert.rejects(h.connects.move("fl", C, "ws"), (e: Error & { status?: number }) => e.status === 409);
+  assert.deepEqual(record(), before, "not to a third station: its move kept as it was");
+  // (S still away: asked again to it, refused, kept)
+  await assert.rejects(h.connects.move("fl", S, "ws"), (e: Error & { status?: number }) => e.status === 409);
+  assert.deepEqual(record(), before, "still unknown: kept as it was, its token too");
+  // (S back, holding it: asked again, it is done)
+  s.up = true;
+  s.bus.handle = handle;
+  await h.connects.move("fl", S, "ws");
+  assert.deepEqual(holders2(h, s, "fl"), ["S"], "settled as the move it was");
+  assert.deepEqual(kept(h), []);
+  await close();
+});
+
+test("a Feishu connect stopped before it is asked to be taken says so (drained, as Pion's host asks); one that is not stopped does not", async () => {
+  const { h, s, close } = workspace();
+  feishuOnH(h);
+  const said: Json[] = [];
+  const handle = s.bus.handle.bind(s.bus);
+  s.bus.handle = async (ws: string, from: string, request: Json) => {
+    if (request?.method === "connect.take") said.push([request.connect.id, request.drained]);
+    return handle(ws, from, request);
+  };
+  await h.connects.move("fl", S, "ws");
+  await h.connects.move("cl", S, "ws");
+  assert.deepEqual(said, [["fl", true], ["cl", undefined]]);
+  await close();
 });
 
 test("a taken Feishu part keeps only well-formed entries, and the later reconnect position of the two", async () => {

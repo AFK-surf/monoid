@@ -516,6 +516,12 @@ export class WorkspaceConnects {
   }
   #settling: Promise<void> = Promise.resolve();
 
+  /// Whether a move of connect `id` to another station is under way, kept on disk from before it was asked until it is
+  /// settled (the connects' `moving`: a Feishu one is not connected meanwhile, a start after a stop too).
+  isMoving(id: string): boolean {
+    return this.moving.has(id);
+  }
+
   /// The moves under way (of those to `peer`, where given), settled by asking each station whether it holds the connect.
   settleMoving(peer?: string): Promise<void> {
     const turn = this.#settling.then(async () => {
@@ -547,6 +553,7 @@ export class WorkspaceConnects {
           // (its end here cut short after its entry went: what is left of it let go too, where the other proves it took it)
           if (proven) await this.d.feishuThreads?.drop(m.id);
           await this.doneMoving(m.id);
+          await this.d.feishuThreads?.resume?.(m.id);
         } else {
           this.handing.delete(m.id);
           await this.doneMoving(m.id);
@@ -1051,6 +1058,15 @@ export class WorkspaceConnects {
     if (to === this.d.here() || !this.inWorkspace(ws, to)) throw new Refused(400, tr(lang, "station.connect.moveWhere"));
     // (one move of it at a time: two would stop and start it under each other)
     if (this.asking.has(id)) throw new Refused(409, `connect ${id} is moving already`);
+    // (one whose move is not settled yet: to another station, it goes nowhere else meanwhile (two could take it); to
+    // this one, settled first: taken there already, done; not, moved now; still unknown, it waits for that station)
+    const pending = this.moving.get(id);
+    if (pending !== undefined) {
+      if (pending.to !== to) throw new Refused(409, `connect ${id}'s move to another station is not settled yet: it goes once that station answers`);
+      await this.settleMoving(to);
+      if (this.moving.has(id)) throw new Refused(409, `connect ${id}'s move to that station is not settled yet: it goes once that station answers`);
+      if (this.entryOf(id) === undefined) return;
+    }
     const known = knownOf(id, this.d.here());
     const feishu = kindOf(entry) === "feishu";
     // (kept before it is asked: a stop from here on is settled by asking it, as this station starts; settled by its
@@ -1063,11 +1079,15 @@ export class WorkspaceConnects {
     let feishuThreads: FeishuThreadsSnapshot | null = null;
     let answer: Json = null;
     let asked = false;
+    let drained = false;
     try {
       // (a Feishu connect stopped first, what it was taking kept: its threads' stations and its part of
       // feishu-threads.json are read still, and nothing it hears goes on here meanwhile; Feishu gives what it says to the
       // station that connects it next. Others go on here and hand what their socket gives to the holder, `handing`)
-      if (feishu) await this.d.feishuThreads?.pause?.(id);
+      if (feishu && this.d.feishuThreads?.pause !== undefined) {
+        await this.d.feishuThreads.pause(id);
+        drained = true;
+      }
       // (a thread routed elsewhere already, a chat of it handed from here to another station, goes on there)
       const routed = this.d.store.connectThreads(id);
       const seen = new Set(routed.map((t) => `${t.channel}\0${t.threadTs}`));
@@ -1076,7 +1096,7 @@ export class WorkspaceConnects {
       this.handing.set(id, { to: taken.promise, ws });
       await this.keepMoving({ id, to, ws, localsTo, transferId });
       asked = true;
-      answer = await this.d.bus.ask(to, { method: TAKE, workspace: ws, connect: known, entry: { ...given, workspace: ws, epoch: nextEpoch(entry.epoch) }, threads, transferId, ...(feishuThreads !== null ? { feishuThreads } : {}), ...(awaiting.length > 0 ? { awaiting } : {}) });
+      answer = await this.d.bus.ask(to, { method: TAKE, workspace: ws, connect: known, entry: { ...given, workspace: ws, epoch: nextEpoch(entry.epoch) }, threads, transferId, ...(drained ? { drained: true } : {}), ...(feishuThreads !== null ? { feishuThreads } : {}), ...(awaiting.length > 0 ? { awaiting } : {}) });
     } catch (e) {
       this.handing.delete(id);
       this.asking.delete(id);

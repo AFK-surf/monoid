@@ -1025,7 +1025,7 @@ test("routes: a connect of an app given by its id and secret, or made by a scan;
   }
 });
 
-test("connects: one stopped to move (pause) is disconnected and stays so through config edits until let go (resume), then connects again", async () => {
+test("connects: one whose move is under way is not connected until it is settled; one stopped to move (pause) is disconnected and stays so through config edits until let go (resume), then connects again", async () => {
   const fake = await FakeFeishu.start();
   const was = process.env.STILLFAIL_FEISHU_API;
   process.env.STILLFAIL_FEISHU_API = fake.base;
@@ -1038,9 +1038,14 @@ test("connects: one stopped to move (pause) is disconnected and stays so through
   const { makeFeishu } = await import("../src/feishu/index.ts");
   const config = new ConfigFile(data);
   const store = Store.open(":memory:", null);
-  const feishu = makeFeishu({ data, store, config, receive: async () => {}, bound: () => true });
+  // (a move of it kept under way, from before a stop: not connected until settled)
+  let moving = true;
+  const feishu = makeFeishu({ data, store, config, receive: async () => {}, bound: () => true, moving: () => moving });
   try {
     await feishu.reconcile();
+    assert.equal(feishu.chat("fl"), undefined, "its move under way: not connected");
+    moving = false;
+    await feishu.resume("fl");
     await fake.until("connected", () => feishu.state("fl")?.state === "connected");
     await feishu.pause("fl");
     assert.equal(feishu.chat("fl"), undefined, "disconnected once it settles");
