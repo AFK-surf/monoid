@@ -22,6 +22,7 @@ pub struct Wake {
   pub away : Int64
   pub network : Bool
   pub retry : Bool
+  pub station : String
 }
 
 pub fn Wake::left(self : Wake) -> Int64 {
@@ -67,7 +68,11 @@ pub fn wake_of(at : Int64, params : base_codec::Json) -> Wake {
     }
   }
   let retry = flag("retry")
-  Wake::{ at: at, away: away, network: flag("network") && !retry, retry: retry }
+  let station = match base_codec::json_get(params, "station") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  Wake::{ at: at, away: away, network: flag("network") && !retry, retry: retry, station: station }
 }
 
 /// The stations a wake is told to, those of the workspace in view first, each once (`#prioritizedOpenLinks`, as
@@ -123,17 +128,20 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake) -> Unit {
   if counts {
     match sess.station_mesh {
       Some(sm) => {
-        let _ = sm.wake(wake.network, wake.retry, wake.away, checks)
+        let _ = sm.wake(wake.network, wake.retry, wake.away, checks, target=wake.station)
       }
       None => ()
     }
   }
   for st in wake_stations(sess) {
+    if wake.station.length() > 0 && st != wake.station {
+      continue
+    }
     // (a transport on a mesh of its own told as its own: one on the shared mesh tells nothing more)
     if counts {
       match sess.mesh_transports.get(st) {
         Some(ctrl) => if !ctrl.shares_mesh() {
-          let _ = ctrl.wake(wake.network, wake.retry, wake.away, checks)
+          let _ = ctrl.wake(wake.network, wake.retry, wake.away, checks, target=wake.station)
         }
         None => ()
       }

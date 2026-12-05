@@ -766,6 +766,7 @@ export class Links {
     return Effect.forever( // timer: none of its own, each turn waits for the app to return
       Effect.flatMap(core.wakes.next, (wake) =>
         Effect.sync(() => {
+          if (!wake.forTarget(link.address)) return;
           self.#noteWake(link, wake);
           if (wake.retry || (!wake.network && wake.away < BACK_AWAY_MS)) return;
           link.back?.end("again");
@@ -940,6 +941,7 @@ export class Links {
             // Still opening as the UI comes back from being away since before: tried anew.
             const dropped = Effect.flatMap(
               core.wakes.until((w) => {
+                if (!w.forTarget(address)) return false;
                 self.#noteWake(link, w);
                 if (w.suspectsConnections() || w.dropsRequest(sent)) {
                   if (!(!races && w.dropsRequest(sent))) self.#retrying(address);
@@ -1066,6 +1068,7 @@ export class Links {
             let postFreezeIdle = false;
             const replaced = !viaHub && self.#requests.wire.replaced ? self.#requests.wire.replaced(link.addr).pipe(Effect.as({ replaced: true } as const)) : Effect.never;
             const gone = Effect.suspend(() => core.wakes.until((w) => {
+              if (!w.forTarget(address)) return false;
               self.#noteWake(link, w);
               return !races && w.dropsStream(heard);
             })).pipe(Effect.as({ gone: true } as const));
@@ -1259,7 +1262,7 @@ export class Links {
         const woken = yield* Effect.raceFirst(
           Effect.sleep(wait).pipe(Effect.as(null)),
           Effect.raceFirst(
-            core.wakes.next.pipe(Effect.map((wake) => ({ wake }) as const)),
+            core.wakes.until((w) => w.forTarget(address)).pipe(Effect.map((wake) => ({ wake }) as const)),
             back.pipe(Effect.as("back" as const)),
           ),
         );

@@ -181,8 +181,10 @@ int main(void) {
     CHECK(core_starts == 1 && core_stops == 1 && core_up == 0, "its own core started and stopped: %d %d", core_starts, core_stops);
     CHECK(sent(@"client.wake") == 1 && sent(@"notice.bring") == 1, "woken, then brought");
     pthread_mutex_lock(&core_lock);
+    NSString *wake = core_got.count >= 2 ? core_got[core_got.count - 2] : @"";
     NSString *bring = core_got.lastObject;
     pthread_mutex_unlock(&core_lock);
+    CHECK([wake containsString:@"\"call\":\"client.wake\""] && [wake containsString:@"\"station\":\"ws\\/st\""], "wake scoped to pushed station: %s", wake.UTF8String);
     CHECK([bring containsString:@"\"id\":2147483"] && [bring containsString:@"\"station\":\"ws\\/st\""] && [bring containsString:@"\"seq\":7"], "its id a push's, what it is about: %s", bring.UTF8String);
     run_until(^BOOL { return NO; });
     CHECK(finished == 1, "finished once");

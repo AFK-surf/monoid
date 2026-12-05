@@ -1945,7 +1945,7 @@ extern "C" void mb_core_pushed(NSString *workspace, NSString *station, NSString 
     ask_bring();
     return;
   }
-  mb_core_ask("client.wake", push_json_of(@{@"away" : @(away)}).UTF8String, ^(int ok) {
+  mb_core_ask("client.wake", push_json_of(@{@"away" : @(away), @"station" : bring[@"station"]}).UTF8String, ^(int ok) {
     (void)ok;
     dispatch_async(dispatch_get_main_queue(), ask_bring);
   });
