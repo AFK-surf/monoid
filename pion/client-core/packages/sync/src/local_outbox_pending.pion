@@ -385,9 +385,6 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
         if item.thread > 0 {
           op.made = Some((item.session, item.thread))
         }
-        if op.made.is_some() {
-          self.resolved_pending.set(op.client_key, op)
-        }
         op.queue = []
       }
       None => ()
@@ -583,7 +580,7 @@ pub fn LocalOutbox::pending_of(self : LocalOutbox, key : String) -> Option[Pendi
       return Some(self.queued_pending[i])
     }
   }
-  self.resolved_pending.get(key)
+  None
 }
 
 /// A chat asked for here on `station`: None when it is none; `Some(None)` while not made; its thread once made
@@ -788,9 +785,6 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
       op.failed = None
       op.making = false
       let still_pending = self.pending_of(op.client_key).is_some() && self.chat_of_client_key(op.station, op.client_key).is_none()
-      if self.pending_of(op.client_key).is_none() {
-        self.resolved_pending.set(op.client_key, op)
-      }
       if op.queue.length() > 0 {
         self.flush_pending_queue(rt, op)
       } else if still_pending {

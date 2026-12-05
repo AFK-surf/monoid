@@ -71,14 +71,14 @@ test "r2: bound_enter and bound_leave refcount concurrent bound mutations" {
   }
 }
 
-test "r2: reconciled pending reply keeps alias without resurrecting SQLite ghost row" {
+test "r2: reconciled pending reply does not resurrect SQLite ghost row" {
   let rt = effect::Runtime::new()
   let db = r2_open_db(rt)
   let station = SimStation::new(rt)
   let core = ClientCore::new("ws1", "ws1/st1", rt, db, station.transport(), fn() -> Unit {})
   let op = PendingChatOp::{
     station: "ws1/st1",
-    client_key: "ck-ghost-1",
+    client_key: "new:ck-ghost-1",
     title: "hi",
     created_at: 100L,
     ask: Some(base_codec::json_obj([])),
@@ -91,12 +91,8 @@ test "r2: reconciled pending reply keeps alias without resurrecting SQLite ghost
   // before `POST /sessions` returns `{key: "s1", thread: {id: 7}}`.
   let reply_bytes = "{\"key\":\"s1\",\"thread\":{\"id\":7}}".to_bytes()
   core.local_outbox.pending_answered(rt, op, reply_bytes)
-  match core.local_outbox.resolved_pending.get("ck-ghost-1") {
-    Some(r) => match r.made {
-      Some(("s1", 7)) => ()
-      _ => panic("expected resolved_pending alias (s1, 7)")
-    }
-    None => panic("expected resolved_pending entry for reconciled pending op")
+  if core.local_outbox.pending_of("new:ck-ghost-1").is_some() {
+    panic("reconciled pending op must stay absent from pending_of")
   }
   match store::list_pending_for_station(db, "ws1/st1") {
     sql::SqlResult::Ok(rows) => if rows.length() != 0 {

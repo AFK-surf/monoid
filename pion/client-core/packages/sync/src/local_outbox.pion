@@ -93,9 +93,6 @@ pub struct LocalOutbox {
   mut next_change_id : Int
   queued_messages : Array[OutboxMessage]
   queued_pending : Array[PendingChatOp]
-  // Made `new:` chats whose server row already landed (`reconcile_pending_chat_in_burst`): kept in memory so
-  // subscriptions and calls still naming the `new:` key keep resolving to `(made_key, thread)` (`views/local.ts` `#pending` `listed`).
-  resolved_pending : Map[String, PendingChatOp]
   queued_overlays : Array[ChangingOverlay]
   in_flight_threads : Map[String, String]
   in_flight_pending : Map[String, Bool]
@@ -169,7 +166,6 @@ pub fn LocalOutbox::new(
     next_change_id: 1,
     queued_messages: [],
     queued_pending: [],
-    resolved_pending: Map::new(),
     queued_overlays: [],
     in_flight_threads: Map::new(),
     in_flight_pending: Map::new(),
@@ -209,7 +205,6 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.db = new_db
   self.queued_messages.clear()
   self.queued_pending.clear()
-  self.resolved_pending.clear()
   self.queued_overlays.clear()
   self.in_flight_threads.clear()
   self.in_flight_pending.clear()
@@ -315,13 +310,6 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   self.queued_pending.clear()
   for i in 0..<kept_pend.length() {
     self.queued_pending.push(kept_pend[i])
-  }
-  let rks = self.resolved_pending.keys()
-  for i in 0..<rks.length() {
-    match self.resolved_pending.get(rks[i]) {
-      Some(rp) => if rp.station == station { self.resolved_pending.remove(rks[i]) }
-      None => ()
-    }
   }
   let kept_ovs : Array[ChangingOverlay] = []
   for i in 0..<self.queued_overlays.length() {
