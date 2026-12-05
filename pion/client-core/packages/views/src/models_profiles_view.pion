@@ -464,10 +464,7 @@ pub fn project_models(
         }
       }
       if p_rts.length() == 0 {
-        match j_opt_str(p, "runtime") {
-          Some(rt) => p_rts.push(rt)
-          None => ()
-        }
+        continue
       }
       let raw_models = j_arr(p, "models")
       for mi in 0..<raw_models.length() {

@@ -33,20 +33,28 @@ struct ModelsSlot {
   mut pending : Option[ModelsBatch]
 }
 
-/// Every profile's models being saved, and the writes of each, by `[station, id]`.
+struct LoginStep {
+  id : String
+  job : base_codec::Json
+  from : Option[String]
+}
+
+/// Every profile's models being saved, sign-in steps in flight, and the writes of each, by `[station, id]`.
 pub struct ProfileModels {
   edits : Map[String, ModelEdit]
   slots : Map[String, ModelsSlot]
+  login_steps : Map[String, LoginStep]
   mut made : Int
 }
 
 pub fn ProfileModels::new() -> ProfileModels {
-  ProfileModels::{ edits: Map::new(), slots: Map::new(), made: 0 }
+  ProfileModels::{ edits: Map::new(), slots: Map::new(), login_steps: Map::new(), made: 0 }
 }
 
 fn ProfileModels::clear(self : ProfileModels) -> Unit {
   self.edits.clear()
   self.slots.clear()
+  self.login_steps.clear()
 }
 
 /// What is shown and written of the stations `of_ws` takes let go of (`purge_workspace_memory`); a write of them on its
@@ -66,6 +74,11 @@ fn ProfileModels::drop_stations(self : ProfileModels, of_ws : (String) -> Bool) 
   for k in self.slots.keys() {
     if gone(k) {
       self.slots.remove(k)
+    }
+  }
+  for k in self.login_steps.keys() {
+    if gone(k) {
+      self.login_steps.remove(k)
     }
   }
 }
@@ -189,31 +202,132 @@ fn ClientCore::overview_held(self : ClientCore, station : String) -> Option[base
   }
 }
 
-/// `Data.shown`'s profiles: each whose models are being saved shown as asked (`modelsSaving` the models it changes;
-/// its `named`, `disabledModels` and the `models` they make).
-fn ClientCore::overview_shown(self : ClientCore, station : String, overview : base_codec::Json) -> base_codec::Json {
-  if self.profile_models.edits.length() == 0 {
-    return overview
-  }
+fn pm_login_at(overview : Option[base_codec::Json], id : String) -> Option[String] {
   match overview {
-    base_codec::Json::Obj(fs) =>
-    match base_codec::json_obj_get(fs, "profiles") {
-      Some(base_codec::Json::Arr(ps)) => {
-        let out : Array[base_codec::Json] = []
-        for p in ps {
-          out.push(self.profile_shown(station, p))
+    Some(o) => {
+      for l in present::cj_arr(o, "logins") {
+        if present::cj_text(l, "id") == Some(id) {
+          return present::cj_string(present::cj_at(l, "job"), "state")
         }
-        let next : Array[(String, base_codec::Json)] = []
-        for f in fs {
-          next.push(f)
-        }
-        base_codec::json_obj_set(next, "profiles", base_codec::json_arr(out))
-        base_codec::json_obj(next)
       }
-      _ => overview
+      None
     }
-    _ => overview
+    None => None
   }
+}
+
+/// `Data.stepLogin` (`data.ts`): show `login.new` / `login.code` immediately over the overview while the raw overview
+/// still holds the login at `from`; drop on `login.drop` (`job == None`).
+pub fn ClientCore::step_login(
+  self : ClientCore,
+  station : String,
+  id : String,
+  job : Option[base_codec::Json],
+  from : Option[Array[String]],
+) -> Unit {
+  let key = pm_key(station, id)
+  self.profile_models.login_steps.remove(key)
+  let was = pm_login_at(self.overview_held(station), id)
+  let took = match from {
+    Some(allowed) =>
+    match was {
+      Some(w) => pm_in(allowed, w)
+      None => false
+    }
+    None => was.is_none()
+  }
+  match job {
+    Some(j) =>
+    if present::cj_is_obj(j) && took {
+      self.profile_models.login_steps.set(key, LoginStep::{ id, job: j, from: was })
+    }
+    None => ()
+  }
+  self.outbox.tell(CoreEvent::OverlayApplied(station, "overview", "overview"))
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    (t.name == "overview" || t.name == "stationPart" || t.name == "station") && topic_text(t, "station") == station
+  })
+}
+
+/// `Data.#loginsMoved` (`data.ts`): clear optimistic login steps once the station's raw overview has moved past `step.from`.
+pub fn ClientCore::logins_moved(self : ClientCore, station : String) -> Unit {
+  let raw = self.overview_held(station)
+  let prefix = station + "\n"
+  for k in self.profile_models.login_steps.keys() {
+    if k.starts_with(prefix) {
+      match self.profile_models.login_steps.get(k) {
+        Some(step) =>
+        if pm_login_at(raw, step.id) != step.from {
+          self.profile_models.login_steps.remove(k)
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+/// `Data.shown`'s profiles and logins: each whose models are being saved shown as asked, and each in-flight new-profile
+/// sign-in step shown while the raw overview is still at `step.from`.
+fn ClientCore::overview_shown(self : ClientCore, station : String, overview : base_codec::Json) -> base_codec::Json {
+  let mut cur = overview
+  if self.profile_models.edits.length() > 0 {
+    match cur {
+      base_codec::Json::Obj(fs) =>
+      match base_codec::json_obj_get(fs, "profiles") {
+        Some(base_codec::Json::Arr(ps)) => {
+          let out : Array[base_codec::Json] = []
+          for p in ps {
+            out.push(self.profile_shown(station, p))
+          }
+          let next : Array[(String, base_codec::Json)] = []
+          for f in fs {
+            next.push(f)
+          }
+          base_codec::json_obj_set(next, "profiles", base_codec::json_arr(out))
+          cur = base_codec::json_obj(next)
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  if self.profile_models.login_steps.length() > 0 && present::cj_is_obj(cur) {
+    let prefix = station + "\n"
+    for k in self.profile_models.login_steps.keys() {
+      if !k.starts_with(prefix) {
+        continue
+      }
+      match self.profile_models.login_steps.get(k) {
+        None => ()
+        Some(step) => {
+          if pm_login_at(Some(cur), step.id) != step.from {
+            continue
+          }
+          let logins = present::cj_arr(cur, "logins").copy()
+          let mut found = -1
+          for i in 0..<logins.length() {
+            if present::cj_is_obj(logins[i]) && present::cj_text(logins[i], "id") == Some(step.id) {
+              found = i
+              break
+            }
+          }
+          if found < 0 {
+            logins.push(base_codec::json_obj([
+              ("id", base_codec::json_str(step.id)),
+              ("runtime", present::cj_at(step.job, "runtime")),
+              ("job", step.job),
+              ("created", base_codec::json_null()),
+              ("error", base_codec::json_null()),
+            ]))
+          } else {
+            logins[found] = present::cj_with(logins[found], "job", step.job)
+          }
+          cur = present::cj_with(cur, "logins", base_codec::json_arr(logins))
+        }
+      }
+    }
+  }
+  cur
 }
 
 /// One profile of a station's overview as `shown` makes it while its models are saved.

@@ -47,6 +47,22 @@ pub fn owed_read_of(topic : String) -> Option[String] {
   None
 }
 
+/// Workspace-scoped views that show every station's owed reads (`views.ts` `#longJobs` -> `screens` + `terminals`).
+pub fn owed_scope_shown_by(what : String) -> Array[String] {
+  match what {
+    "screens" | "terminals" => ["longJobs"]
+    _ => []
+  }
+}
+
+/// Which station owed reads a workspace-scoped view requires when shown (`views.ts` `#longJobs`).
+pub fn owed_scope_reads_of(topic : String) -> Array[String] {
+  match topic {
+    "longJobs" => ["screens", "terminals"]
+    _ => []
+  }
+}
+
 /// Whether a station's link is taken for down (`link.ts` `down`): found offline, being opened again after it was, or
 /// not up while it said it was updating itself.
 pub fn link_down(state : String, last : Option[String], cause : Option[String]) -> Bool {
