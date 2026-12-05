@@ -204,45 +204,34 @@ test "parity(close-card-bounded): untold choices use card_choices_untold, fall b
   debug_assert(rem_b == 2L, "session b choice n=2 still pending")
   db.close()
 
-  // Legacy v13 DB missing card_choices_untold:
-  // (a) under concurrent write lock -> choices() falls back cleanly;
-  // (b) on large history (>=64 rows) -> install_card_choices_untold_index is a non-blocking no-op (zero full-table scan);
-  // (c) on tiny table (<64 rows) -> install_card_choices_untold_index restores index.
+  // Legacy v13 DB missing card_choices_untold under a concurrent BEGIN IMMEDIATE write lock:
+  // both production read_indexes(rdb) and choices(rdb, "a") must return Ok immediately without
+  // blocking on the write lock or attempting synchronous CREATE INDEX.
   let dir = station_sys::tmpdir() + "/stillfail-v13-choices-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let _ = station_sys::unlink(db_path)
   let wdb = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(wdb, 1).is_ok(), "init file db")
+  debug_assert(read_indexes(wdb).is_ok(), "prepare standard read_indexes")
   debug_assert(wdb.exec("DROP INDEX IF EXISTS card_choices_untold").is_ok(), "simulate v13 missing index")
   debug_assert(
     wdb.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(1,1,'a','ts1','person','yes',5)", []).is_ok(),
     "seed v13 choice",
   )
-  let rdb = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let rdb = match sql_db::Db::create(db_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
   let read_ok = wdb.tx(fn(_t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    match read_indexes(rdb) {
+      Ok(_) => ()
+      Err(e) => panic("read_indexes blocked/failed under write lock on v13 missing card_choices_untold: " + e)
+    }
     match choices(rdb, base_codec::json_str("a")) {
       Ok((_, rows)) => Ok(rows.length() == 1)
       Err(e) => panic("choices failed under write lock without index: " + e)
     }
   })
-  debug_assert(match read_ok { Ok(true) => true; _ => false }, "v13 choices read succeeded under write lock")
-  // Seed >=64 historical rows: install_card_choices_untold_index must skip synchronous CREATE INDEX.
-  debug_assert(
-    wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 2..<70 {
-        let _ = t.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at,told_at) VALUES(1,?1,'a','ts','person','yes',?1,99)", [sql_db::int64_to_json(i.to_int64())])?
-      }
-      Ok(())
-    }).is_ok(),
-    "seed 68 historical rows",
-  )
-  debug_assert(station_store::install_card_choices_untold_index(wdb).is_ok(), "large table skip ok")
-  debug_assert(match wdb.has_schema("index", "card_choices_untold") { Ok(false) => true; _ => false }, "large v13 table must not synchronously build index")
-  // Once tiny (<64 rows), O(1) install restores the index.
-  debug_assert(wdb.run("DELETE FROM card_choices WHERE n > 1", []).is_ok(), "shrink to 1 row")
-  debug_assert(station_store::install_card_choices_untold_index(wdb).is_ok(), "small table install ok")
-  debug_assert(match wdb.has_schema("index", "card_choices_untold") { Ok(true) => true; _ => false }, "small table index restored")
+  debug_assert(match read_ok { Ok(true) => true; _ => false }, "v13 read_indexes + choices succeeded under write lock")
+  debug_assert(match wdb.has_schema("index", "card_choices_untold") { Ok(false) => true; _ => false }, "read_indexes did not synchronously build card_choices_untold")
   rdb.close()
   wdb.close()
   let _ = station_sys::unlink(db_path)

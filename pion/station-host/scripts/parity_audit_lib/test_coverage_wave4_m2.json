@@ -22,10 +22,11 @@
       ],
       "bugs_fixed": [
         "Aligned host_sessions/src/cards.pion close_card 1:1 with Node Store.closeCard (SYSTEM_CARD_AT_SQL, ANSWER_AFTER_SQL with chat/deliveries surface rule, card_posts_ready_in_tx + CLOSED_CARD_AFTER_SQL)",
-        "Added O(1) install_card_choices_untold_index in station_store/src/read_indexes.pion and safe index-existence fallback in cards.pion choices() so v13 stores under write lock never fail delivery"
+        "Added safe index-existence fallback in cards.pion choices() (using INDEXED BY card_choices_untold when present and unhinted query when absent) so legacy v13 stores under write lock never block or fail delivery"
       ],
       "missing_assertions": [
-        "5000-row SQLite UDF visit counter (visited <= 16) via JS Proxy on store.db.prepare; boundedness is verified via EXPLAIN QUERY PLAN on CLOSED_CARD_AFTER_SQL and UNTOLD_CARD_CHOICES_SQL"
+        "5000-row SQLite UDF visit counter (visited <= 16) via JS Proxy on store.db.prepare; boundedness is verified via EXPLAIN QUERY PLAN on CLOSED_CARD_AFTER_SQL and UNTOLD_CARD_CHOICES_SQL",
+        "Background async backfill creating card_choices_untold on legacy v13 stores that predate the partial index (new stores get it in init_schema; legacy stores use safe unhinted fallback without blocking read_indexes)"
       ],
       "notes": "All 7 close_card cases, Slack undelivered person / later login / vault system card parity, v13 missing-index write-lock fallback, and pending_turns::commit_pending_input verified."
     },
