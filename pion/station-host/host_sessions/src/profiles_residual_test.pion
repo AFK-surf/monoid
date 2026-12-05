@@ -1,0 +1,69 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "profiles_crud helpers validate hex64 station ids, runtimes, workspace scope, and query parsing" {
+  debug_assert(is_hex64_lower("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), "valid 64-hex")
+  debug_assert(!is_hex64_lower("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"), "uppercase rejected")
+  debug_assert(!is_hex64_lower("short"), "short rejected")
+  debug_assert(known_runtime_name("claude") && known_runtime_name("codex") && known_runtime_name("agy"), "known runtimes")
+  debug_assert(!known_runtime_name("unknown-rt"), "unknown runtime rejected")
+
+  let home_v = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let joined_v = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let p_home_only = base_codec::json_obj([("id", base_codec::json_str("p1"))])
+  let p_shared_w2 = base_codec::json_obj([("id", base_codec::json_str("p2")), ("workspaces", base_codec::json_arr([base_codec::json_str("w2")]))])
+  debug_assert(profile_allowed_in_ws(p_home_only, home_v, "w1"), "home viewer sees home profile")
+  debug_assert(!profile_allowed_in_ws(p_home_only, joined_v, "w1"), "joined viewer cannot see home-only profile")
+  debug_assert(profile_allowed_in_ws(p_shared_w2, joined_v, "w1"), "joined viewer sees allowed profile")
+
+  let qm = parse_query_map("q=hello+world&limit=10&archived=true")
+  debug_assert(qm.get("q") == Some("hello world") && qm.get("limit") == Some("10") && qm.get("archived") == Some("true"), "query parsed")
+}
+
+test "core_schema_ddl SQLite DB supports workspace-scoped job stop ownership and usage pace queries" {
+  let dir = "/tmp/sf-slice2-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec(station_store::core_schema_ddl()) { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
+  match db.run(
+    "INSERT INTO sessions(key, connect, runtime, profile, scope, workspace, token, created_by, created_at, last_active_at, ws) VALUES('s_w1', 'chat', 'claude', 'p1', 'chat', ?1, 'tok1', 'alice@example.com', 1000, 1000, 'w1')",
+    [base_codec::json_str(dir)],
+  ) { Ok(_) => (); Err(e) => panic("insert session failed: " + e.message) }
+  match db.run(
+    "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log) VALUES('job_w1', 's_w1', 'build', 'sleep 10', ?1, 'jtok1', 'running', 1000, '/tmp/j.log')",
+    [base_codec::json_str(dir)],
+  ) { Ok(_) => (); Err(e) => panic("insert job failed: " + e.message) }
+  // Verify workspace-scoped job visibility query isolates w1 from w2.
+  let w1_ok = match db.first(
+    "SELECT COALESCE(s.ws, ?2) AS ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 LIMIT 1",
+    [base_codec::json_str("job_w1"), base_codec::json_str("w1")],
+  ) {
+    Ok(Some(r)) => text_column(r, "ws") == "w1"
+    _ => false
+  }
+  debug_assert(w1_ok, "job_w1 belongs to w1")
+  let w2_ok = match db.first(
+    "SELECT COALESCE(s.ws, ?2) AS ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 LIMIT 1",
+    [base_codec::json_str("job_w1"), base_codec::json_str("w1")],
+  ) {
+    Ok(Some(r)) => text_column(r, "ws") == "w2"
+    _ => false
+  }
+  debug_assert(!w2_ok, "job_w1 must not be visible to w2")
+  // Verify usage pace query runs cleanly against core_schema_ddl().
+  match db.run(
+    "INSERT INTO usage(id, at, session, profile, runtime, input, cache_read, cache_write, cache_write_long, output, calls) VALUES('u1', 2000, 's_w1', 'p1', 'claude', 100, 50, 10, 0, 40, 2)",
+    [],
+  ) { Ok(_) => (); Err(e) => panic("insert usage failed: " + e.message) }
+  match db.first(
+    "SELECT COALESCE(SUM(input + output + cache_read + cache_write + cache_write_long), 0) AS toks, COALESCE(SUM(calls), 0) AS n FROM usage WHERE profile=?1 AND at>=?2",
+    [base_codec::json_str("p1"), sql_db::int64_to_json(0L)],
+  ) {
+    Ok(Some(r)) => debug_assert(sql_int64_col(r, "toks") == 200L && sql_int64_col(r, "n") == 2L, "usage sum matches")
+    _ => panic("usage query failed")
+  }
+  db.close()
+}

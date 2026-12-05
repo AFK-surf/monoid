@@ -76,9 +76,8 @@ fn config_now(w : World, data : String) -> base_codec::Json { disk_json(w,data +
 fn overview_changed(owner : TurnOwner) -> Unit { if owner.box.try_send(Request::PublishOverview) { wake() } }
 
 fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, path : String) -> SettingsRouted {
-  let m = ask.method
   let a = settings_ask(ask)
-  match (m,path) {
+  match (ask.method,path) {
     ("GET","/workspace-settings") | ("PUT","/workspace-settings") => SettingsAnswered(workspace_settings(self.db,self.events,a))
     ("GET","/progress") | ("PUT","/progress") => SettingsAnswered(progress_prefs(self.db,self.events,a))
     ("PUT","/network/settings") => SettingsAnswered(network_settings(w,owner,self.plane,a))
@@ -87,14 +86,6 @@ fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool 
     ("PUT","/diagnostics/settings") => SettingsAnswered(diagnostics_settings(w,owner,a))
     ("PUT","/search/settings") => SettingsAnswered(search_settings(w,owner,a))
     ("GET","/tools/access") | ("PUT","/tools/access") => SettingsAnswered(tools_access(w,owner,a))
-    ("POST","/station/cloud-origin") => {
-      let words = ask_words(w,owner.data,a)
-      if !ask.viewer.manages() || !ask.viewer.home { return SettingsAnswered(said(403,words.tr("station.cloudOrigin.managersOnly",[]))) }
-      let body = match body_of(a,false) { Some(b) => b; None => return SettingsAnswered(said(400,"invalid JSON")) }
-      if !is_obj(body) || field(body,"origin") != MONOID_ORIGIN || !(prop(body,"origin") is Str(_)) { return SettingsAnswered(said(400,"origin: expected " + MONOID_ORIGIN)) }
-      let plane = match self.plane { Some(p) => p; None => return SettingsAnswered(said(409,words.tr("station.cloudOrigin.cannot",[]))) }
-      if pool.submit(SettingsAsked(MemberSettingsJob::{ask:ask,plane:plane,words:words,box:owner.box})) { SettingsLater } else { SettingsAnswered(said(503,"the station is busy; try again shortly")) }
-    }
     _ => SettingsNot
   }
 }

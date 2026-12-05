@@ -216,6 +216,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   if path == "/logins" || path.starts_with("/logins/") {
     return self.pending_login_route(w,ask,path,publish)
   }
+  match self.crud_route(w,db,ask,path,overview) { Some(r) => return Some(r); None => () }
   if ask.method != "POST" && ask.method != "DELETE" { return None }
   if !path.starts_with("/profiles/") { return None }
   if ask.viewer.read_only() { return Some(Some(said_json(403,"read-only members cannot change this station"))) }

@@ -110,13 +110,14 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   }
   if path == "/memory" || path == "/skills" { return memory_route(w, db, owner, pool, ask, path, query) }
   // (chats shared with other workspaces: api/routes/xshare.ts)
-  let parts = path.split("/")
-  if ask.method == "PUT" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "xshare" {
+  let xparts = path.split("/")
+  if ask.method == "PUT" && xparts.length() == 4 && xparts[1] == "sessions" && xparts[3] == "xshare" {
     return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
   }
   if ask.method == "PUT" && path_of(ask) == "/xshare/hosts" {
     return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
   }
+  match member_residual_route(w, db, jobs, owner, pool, remoting.plane, ask, path, query) { Some(r) => return r; None => () }
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
