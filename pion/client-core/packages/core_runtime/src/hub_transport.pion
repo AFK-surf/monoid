@@ -65,6 +65,10 @@ fn clear_hub_pool(sess : RuntimeSession) -> Unit {
 }
 
 fn reconcile_hub_routes(sess : RuntimeSession) -> Unit {
+  // Every Hub socket needs a cloud grant. A runtime without a cloud origin serves its cached views alone.
+  if sess.cloud.is_none() && sess.origin == "" {
+    return
+  }
   let routes = sess.core.hub_routes()
   if routes.length() == 0 && sess.hub_pool.is_none() {
     return
