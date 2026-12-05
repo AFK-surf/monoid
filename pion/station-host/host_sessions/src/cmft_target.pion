@@ -11,6 +11,8 @@ import "station_jobs"
 
 let CMFT_EFFORTS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 let CMFT_APPLIED_TARGET_SIG_KEY : String = "_applied_target_sig"
+// The tier a session of a connect's automatic run started on (model_tiers.pion), kept as Node keeps it.
+let CMFT_AUTO_TIER_KEY : String = "_auto_tier"
 
 struct CmftBind {
   runtime : String
@@ -53,11 +55,7 @@ fn cmft_connect_bind(cfg : base_codec::Json, connect_id : String, worker : Bool)
     if field(c, "id") != connect_id { continue }
     let bind = match (worker, prop(c, "workerBind")) { (true, Obj(fs)) => base_codec::json_obj(fs); _ => prop(c, "bind") }
     if !(bind is Obj(_)) { return None }
-    let listed : Array[String] = []
-    for p in string_items(prop(bind, "profiles")) { if !listed.contains(p) { listed.push(p) } }
-    station_jobs::sort_strings_asc(listed)
-    let profiles = if listed.length() > 0 { Some(listed) } else if field(bind, "profile") != "" { Some([field(bind, "profile")]) } else { None }
-    return Some(CmftBind::{ runtime: field(bind, "runtime"), model: optional(field(bind, "model")), effort: field(bind, "effort"), profiles })
+    return Some(cmft_bind_of(bind))
   }
   None
 }
@@ -118,16 +116,17 @@ fn cmft_read_target_sig(meta_json : String) -> Option[String] {
 
 /// `mergeSessionMetaJson`: what Cue said of the session now over what it said before (empty values left out), and the
 /// target applied where one is given.
-fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String]) -> String {
+fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String], auto_tier : Option[String] = None) -> String {
   let merged : Array[(String, base_codec::Json)] = match base_codec::json_parse(prev_json) { Ok(Obj(fs)) => fs; _ => [] }
   match incoming {
     Obj(fs) => { for it__ in fs { let (k, v) = it__;
-      if k == CMFT_APPLIED_TARGET_SIG_KEY || v is Null || v is Str("") { continue }
+      if k == CMFT_APPLIED_TARGET_SIG_KEY || k == CMFT_AUTO_TIER_KEY || v is Null || v is Str("") { continue }
       base_codec::json_obj_set(merged, k, v)
     } }
     _ => ()
   }
   match applied { Some(sig) => base_codec::json_obj_set(merged, CMFT_APPLIED_TARGET_SIG_KEY, base_codec::json_str(sig)); None => () }
+  match auto_tier { Some(t) => base_codec::json_obj_set(merged, CMFT_AUTO_TIER_KEY, base_codec::json_str(t)); None => () }
   base_codec::json_stringify(base_codec::json_obj(merged))
 }
 

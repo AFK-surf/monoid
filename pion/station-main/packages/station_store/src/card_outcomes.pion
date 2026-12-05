@@ -4,7 +4,8 @@
 import "sql_db"
 
 /// What JavaScript's `trim()` takes off a string's ends (WhiteSpace and LineTerminator), for SQLite's `trim(X, Y)`.
-let CARD_TRIMMED_SQL : String = "char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)"
+let CARD_TRIMMED_SQL : String =
+"char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)"
 
 fn card_options_sql(card : String, options : String) -> String {
   "CASE WHEN json_valid(" +
@@ -44,7 +45,7 @@ fn said_label_sql(labels : String, text : String) -> String {
   ")))"
 }
 
-fn card_outcomes_answered_trigger_sql() -> String {
+pub fn card_outcomes_answered_trigger_sql() -> String {
   "CREATE TRIGGER card_outcomes_answered AFTER INSERT ON entries WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' BEGIN UPDATE card_outcomes SET answered = 1, said = " +
   said_label_sql("card_outcomes.labels", "NEW.text") +
   " WHERE thread = NEW.thread AND n < NEW.n AND n > COALESCE((SELECT p.n FROM entries p INDEXED BY entries_people_by_n WHERE p.thread = NEW.thread AND p.kind = 'message' AND p.author_kind = 'person' AND p.n < NEW.n ORDER BY p.n DESC LIMIT 1), -1) AND answered = 0; /* trigger */ END;"
@@ -69,7 +70,16 @@ fn card_outcomes_trigger_bounded(db : sql_db::Db) -> Result[Bool, sql_db::SqlErr
   }
 }
 
+/// Whether `card_outcomes` and its bounded `entries_people_by_n` answered trigger are installed.
+pub fn card_outcomes_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !db.has_schema("table", "card_outcomes")? {
+    return Ok(false)
+  }
+  card_outcomes_trigger_bounded(db)
+}
+
 /// Install empty decision-card statistics and triggers without reconstructing old messages.
+/// Only checks `SELECT 1 FROM entries LIMIT 1` (zero column reads on `entries`).
 /// If `entries` already has rows, records `card_outcomes_incomplete` so `usageHistory` knows
 /// historical card coverage is incomplete. Upgrades an older unbounded `card_outcomes_answered`
 /// trigger in place without rebuilding.
@@ -96,4 +106,22 @@ pub fn install_card_outcomes(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] 
     })?
   }
   Ok(())
+}
+
+pub fn add_card_outcomes(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  install_card_outcomes(db)
+}
+
+/// Non-blocking `install_card_outcomes` for existing v13 store opens and handover ownership:
+/// yields immediately with `SQLITE_BUSY` if another writer holds the lock so HTTP startup
+/// and handover never stall.
+pub fn add_card_outcomes_nonblocking(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if card_outcomes_installed(db)? {
+    return Ok(true)
+  }
+  match try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] { install_card_outcomes(db) }) {
+    Ok(_) => Ok(true)
+    Err(e) if sql_db::is_busy(e) => Ok(false)
+    Err(e) => Err(e)
+  }
 }

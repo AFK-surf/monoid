@@ -325,7 +325,9 @@ fn serve_rig(
             }
           })
           if remoting_ready.recv() == Some(true) {
-            read_indexes_bg = Some(host_sessions::ReadIndexBuilder::start(w, owners, data + "/stillfail.db", token))
+            let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
+            bg.release_handover()
+            read_indexes_bg = Some(bg)
             let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
             let _ = plane.member_duplex(duplex_queue)
             let duplex_devices = devices.clone()

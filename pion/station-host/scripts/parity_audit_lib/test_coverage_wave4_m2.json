@@ -281,18 +281,20 @@
     },
     {
       "ts_file": "station/test/context-settings.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/move_paths_context_parity_test.pion",
           "test": "parity(context-settings): context_view defaults, validates nonnegative afreshAbove, and tracks afreshWhenCold independently"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
+          "test": "blackbox HTTP: context-settings (PUT /context/settings RBAC, validation, config persistence)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "PUT /context/settings HTTP route RBAC (member 403, admin 200), empty body 400, and config.json round-trip persistence"
-      ],
-      "notes": "host_sessions/src/member_settings.pion context_view validation and defaults verified."
+      "missing_assertions": [],
+      "notes": "Context view validation + live PUT /context/settings RBAC, validation, and config.json round-trip persistence verified on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/context.test.ts",

@@ -57,7 +57,23 @@ export type ConnectMode = "multi-session" | "single-session";
 /// AFK-surf/group (src/group: a member of it), or personal WeChat via ClawBot/iLink (src/weixin).
 export type ConnectKind = "slack" | "feishu" | "comma" | "group" | "weixin";
 
-export type ConnectBind = { runtime: Runtime; profile?: string; profiles?: string[]; model?: string; effort?: string };
+export type ConnectBind = {
+  runtime: Runtime;
+  profile?: string;
+  profiles?: string[];
+  model?: string;
+  effort?: string;
+  /// Its new conversations' run chosen by how demanding their first message is (model-tiers.ts): its runtime, model,
+  /// effort and profile(s) above are `medium`'s, as a station or core from before reads them.
+  auto?: AutoBind;
+};
+
+/// How demanding a new conversation's work is (model-tiers.ts).
+export type Tier = "low" | "medium" | "high";
+export const TIERS: readonly Tier[] = ["low", "medium", "high"];
+
+/// A connect's automatic run as config.json keeps it: the decision model asked and each tier's run.
+export type AutoBind = { decisionModel: string; tiers: Record<Tier, ConnectBind> };
 
 export type Connect = {
   id: string;
@@ -133,7 +149,7 @@ const machineName = (name: string | undefined) => name?.replace(/（本机）$| 
 /// config.json name (`found` and opt-in ones such as Devin Fusion combinations, accounts/index.ts `allowedModels`).
 /// A connect's `bind` (or a Comma connect's `workerBind`) as config.json has it: its runtime (Claude if none), model,
 /// effort and the profile(s) its sessions keep to.
-function connectBindOf(bind: any): ConnectBind {
+function connectBindOf(bind: any, withAuto = true): ConnectBind {
   const bindProfiles: string[] = Array.isArray(bind.profiles)
     ? [...new Set<string>(bind.profiles.filter((x: unknown): x is string => typeof x === "string" && x.trim() !== "").map((x: string) => x.trim()))]
     : [];
@@ -144,7 +160,23 @@ function connectBindOf(bind: any): ConnectBind {
     ...(bindProfiles.length > 0 ? { profiles: bindProfiles } : singleProfile !== undefined ? { profiles: [singleProfile] } : {}),
     model: nonEmpty(bind.model),
     effort: nonEmpty(bind.effort),
+    ...(withAuto ? autoBindOf(bind.auto) : {}),
   };
+}
+
+/// `bind.auto` as config.json has it: none unless it names its decision model and every tier's run.
+function autoBindOf(auto: any): { auto?: AutoBind } {
+  if (auto === null || typeof auto !== "object" || Array.isArray(auto)) return {};
+  const decisionModel = nonEmpty(auto.decisionModel);
+  const tiers = auto.tiers;
+  if (decisionModel === undefined || tiers === null || typeof tiers !== "object") return {};
+  const out = {} as Record<Tier, ConnectBind>;
+  for (const tier of TIERS) {
+    const t = tiers[tier];
+    if (t === null || typeof t !== "object" || Array.isArray(t) || runtimeKind(t.runtime) === undefined) return {};
+    out[tier] = connectBindOf(t, false);
+  }
+  return { auto: { decisionModel, tiers: out } };
 }
 
 export function hubConfig(

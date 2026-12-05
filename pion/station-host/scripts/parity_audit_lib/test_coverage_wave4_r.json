@@ -260,7 +260,8 @@
       "ts_file": "station/test/updates-routes.test.ts",
       "status": "partial",
       "pion_tests": [
-        {"file": "pion/station-host/tests/e2e/ops-members.test.ts", "test": "members' updates: settings kept as Node keeps them, a runtime installed and removed the way it was, refusals in their words"}
+        {"file": "pion/station-host/tests/e2e/ops-members.test.ts", "test": "members' updates: settings kept as Node keeps them, a runtime installed and removed the way it was, refusals in their words"},
+        {"file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts", "test": "blackbox HTTP: updates-routes (POST /updates/check, /updates/channel, /updates/auto, /updates)"}
       ],
       "bugs_fixed": [],
       "missing_assertions": ["Isolated unit coverage of all 10 updates-routes.test.ts edge cases (e.g. non-member/read-only variants, schedule window validation)"],

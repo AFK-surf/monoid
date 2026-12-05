@@ -245,3 +245,27 @@ test "choose_same_run: a Workers' pick picked back to the connect's own run foll
   if choose_same_run(j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"profile\":\"p1\"}"), bind) { panic("another account") }
   if !choose_same_run(j("{\"runtime\":\"claude\",\"profiles\":[\"p1\",\"p2\"]}"), j("{\"runtime\":\"claude\",\"profiles\":[\"p2\",\"p1\"]}")) { panic("same accounts in another order") }
 }
+
+test "choose_of: a tier of a connect's automatic run (connect-tier:, connect-worker-tier:)" {
+  match choose_of("connect-tier:c1:low", "en") {
+    Ok(ChooseOf::ConnectTier(id, worker, tier)) => if id != "c1" || worker || tier != "low" { panic("connect-tier:c1:low") }
+    _ => panic("connect-tier:c1:low not a tier")
+  }
+  match choose_of("connect-worker-tier:c1@st:high", "en") {
+    Ok(ChooseOf::ConnectTier(id, worker, tier)) => if id != "c1@st" || !worker || tier != "high" { panic("connect-worker-tier") }
+    _ => panic("connect-worker-tier not a tier")
+  }
+  match choose_of("connect-tier:c1:huge", "en") { Err(_) => (); Ok(_) => panic("no such tier") }
+  match choose_of("connect-tier::low", "en") { Err(_) => (); Ok(_) => panic("no connect named") }
+}
+
+test "connect_auto: as views.ts connectAuto says a connect's automatic run" {
+  let j = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(v) => v; Err(_) => panic(s) } }
+  let shown = fn(s : String) -> String { match connect_auto(j(s)) { Some(v) => base_codec::json_stringify(v); None => "none" } }
+  if shown("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}") != "none" { panic("a station from before") }
+  if shown("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"},\"autoModels\":[]}") != "none" { panic("none verified, none on") }
+  let on = shown("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\",\"auto\":{\"decisionModel\":\"jev-latest\"}},\"autoModels\":[{\"id\":\"jev-latest\",\"name\":\"Jev\"}]}")
+  if on != "{\"models\":[{\"id\":\"jev-latest\",\"name\":\"Jev\"}],\"run\":{\"decisionModel\":\"jev-latest\",\"decisionName\":\"Jev\"}}" { panic(on) }
+  let worker = shown("{\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\"},\"workerBind\":{\"runtime\":\"claude\",\"auto\":{\"decisionModel\":\"gone\"}},\"autoModels\":[]}")
+  if worker != "{\"models\":[],\"worker\":{\"decisionModel\":\"gone\",\"decisionName\":\"gone\"}}" { panic(worker) }
+}

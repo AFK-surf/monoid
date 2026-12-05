@@ -94,7 +94,20 @@ fn find_workspace_thread_in_tx(
 
 // Handles an inbound Slack or Feishu message event on the sessions actor thread.
 // Returns true if a new deliverable message was inserted so the actor runs deliver_pending.
-fn handle_connect_inbound_in_db(db : sql_db::Db, data : String, home_ws : Option[String], now : Int64, ev : host_connects::ConnectInboundEvent, hub_description : base_codec::Json = base_codec::json_null(), quoted : String = "", quoted_text : String = "", quoted_files_json : String = "") -> Result[Bool, String] {
+fn handle_connect_inbound_in_db(
+  db : sql_db::Db,
+  data : String,
+  home_ws : Option[String],
+  now : Int64,
+  ev : host_connects::ConnectInboundEvent,
+  hub_description : base_codec::Json = base_codec::json_null(),
+  quoted : String = "",
+  quoted_text : String = "",
+  quoted_files_json : String = "",
+  auto : Option[AutoRun] = None,
+  made : Array[String] = [],
+  picked : Option[InboundRun] = None,
+) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
     let mut binding_ok = false
@@ -152,33 +165,34 @@ fn handle_connect_inbound_in_db(db : sql_db::Db, data : String, home_ws : Option
           Ok(true)
         }
         None => {
-          let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, ev.bind_profile)
+          let run = inbound_run(data, ev, hub_bind, auto, picked=picked)
           let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
           let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
           if !station_sys::mkdir_p(wd) { return Err(reject("could not create connect workspace")) }
-          let model = match optional(field(hub_bind,"model")) { Some(m) => Some(m); None => model_opt }
-          let mval = match model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
-          let effort = prop(hub_bind,"effort")
+          let mval = match run.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
           let at = sql_db::int64_to_json(now)
           let _ = t.run(
-            "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,?13,?3,?4,?5,?6,?7,?12,?8,?9,?10,?10,?11)",
+            "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws,profiles,profile_pinned) VALUES(?1,?2,?13,?3,?4,?5,?6,?7,?12,?8,?9,?10,?10,?11,?14,?15)",
             [
               base_codec::json_str(key),
               base_codec::json_str(ev.connect_id),
               base_codec::json_str(ev.channel),
               base_codec::json_str(ev.author),
-              base_codec::json_str(rt),
-              base_codec::json_str(prof),
+              base_codec::json_str(run.runtime),
+              base_codec::json_str(run.profile),
               mval,
               base_codec::json_str(wd),
               base_codec::json_str(token),
               at,
               ws_json,
-              effort,
+              run.effort,
               base_codec::json_str(if single { "all" } else { key }),
+              run.profiles,
+              base_codec::json_int(if run.pinned { 1 } else { 0 }),
             ],
           )?
           if single { let _ = t.run("INSERT OR REPLACE INTO bindings(connect,session_key) VALUES(?1,?2)",[base_codec::json_str(ev.connect_id),base_codec::json_str(key)])? }
+          made.push(key)
           Ok(true)
         }
       }
@@ -314,11 +328,21 @@ fn handle_connect_inbound_in_db(db : sql_db::Db, data : String, home_ws : Option
   }
 }
 
-fn handle_connect_inbound(w : World, db : sql_db::Db, data : String, ev : host_connects::ConnectInboundEvent) -> Bool {
+// (a session it makes for a connect's automatic run held for its tier, asked of the message: model_tiers.pion)
+fn handle_connect_inbound(w : World, db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent) -> Bool {
+  let data = owner.data
   let ack = ev.ack
-  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), clock_now_ms(w), ev) {
+  let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
+  let auto = if ev.kind == "slack-edit" { None } else { connect_auto(cfg, ev.connect_id, false) }
+  let home = home_workspace(w, data)
+  let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
+  // (an automatic run's new session made on `medium` as the actor picks it among its accounts: model_tiers.pion)
+  let picked = match auto { Some(a) => tier_pick(w, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null())); None => None }
+  let made : Array[String] = []
+  match handle_connect_inbound_in_db(db, data, home, clock_now_ms(w), ev, auto=auto, made=made, picked=picked) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      match auto { Some(a) => { for key in made { hold_for_tier(w, db, owner, "connect", key, ev.text, a.decision_model, Map::new(), ws) } }; None => () }
       v
     }
     Err(e) => {

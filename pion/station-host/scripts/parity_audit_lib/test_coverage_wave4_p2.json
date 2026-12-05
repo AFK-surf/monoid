@@ -1,7 +1,10 @@
 {
   "track": "Test-Matrix-P",
   "part": "wave4_p2",
-  "range": ["policy-decisions-scope.test.ts", "projects-jsonl-and-sync.test.ts"],
+  "range": [
+    "policy-decisions-scope.test.ts",
+    "projects-jsonl-and-sync.test.ts"
+  ],
   "files": [
     {
       "ts_file": "station/test/policy-decisions-scope.test.ts",
@@ -157,6 +160,10 @@
         {
           "file": "pion/station-host/host_sessions/src/presets_test.pion",
           "test": "presets: made here by an app from before, carried by their person's devices, kept in Node's presets.json"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-drive-vault.test.ts",
+          "test": "blackbox HTTP: presets & stars (GET/POST/PUT/DELETE /presets, GET/PUT /stars)"
         }
       ],
       "bugs_fixed": [],
@@ -172,6 +179,10 @@
         {
           "file": "pion/station-host/host_sessions/src/presets_test.pion",
           "test": "presets: made here by an app from before, carried by their person's devices, kept in Node's presets.json"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-drive-vault.test.ts",
+          "test": "blackbox HTTP: presets & stars (GET/POST/PUT/DELETE /presets, GET/PUT /stars)"
         }
       ],
       "bugs_fixed": [],
@@ -216,13 +227,17 @@
         {
           "file": "pion/station-host/host_main/src/preview_redirect_parity_test.pion",
           "test": "parity(preview-route): parse_preview_target extracts port and preserves query string"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
+          "test": "blackbox HTTP: preview-route (local HTTP POST /preview/:port/... preserves method, query, body, multi Set-Cookie)"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "live loopback HTTP server round-trip preserving POST body, query string, and multi-value Set-Cookie headers"
+        "member-door /admin/api/preview/:port/... proxy routing (local HTTP /preview/:port/... passes live loopback round-trip; member door currently returns 404)"
       ],
-      "notes": "Preview target path/port/query parsing verified; live loopback HTTP proxy round-trip remains partial."
+      "notes": "Live loopback HTTP round-trip preserving POST body, query string, and multi-value Set-Cookie verified on local HTTP door; member-door /preview/:port/... proxy remains missing (404)."
     },
     {
       "ts_file": "station/test/preview.test.ts",

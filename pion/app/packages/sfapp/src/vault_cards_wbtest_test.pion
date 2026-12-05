@@ -400,7 +400,7 @@ test "the vault's page's request where it is not this device's to answer, or dec
 /// phone's window, drawn.
 fn vault_ask(src : sfbase::Source) -> ui::Tester {
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" }
-  let asked : settings::Asked = settings::Asked::{ name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "" }
+  let asked : settings::Asked = settings::Asked::{ name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", hosts: [], save_plain: false }
   let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/sfapp/vault_cards_wbtest.mbt:429:11-429:69@stillfail")
   let core = sfbase::settings_core(src, w)
   ui::set_view_app(fn(root) {
@@ -770,9 +770,10 @@ test "a save request card defaults to personal vault and only shows shared notic
   }
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" }
   // Even if an older station sent save_shared=true, default stays personal vault with no shared warning.
-  let asked : settings::Asked = settings::Asked::{ name: "Sentry DSN", reason: "存入错误上报配置", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env", command: "", how_text: "环境变量 · SENTRY_DSN", save_kind: "token", save_vault_name: "Workspace 密钥库", save_shared: true, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "" }
+  let asked : settings::Asked = settings::Asked::{ name: "Sentry DSN", reason: "存入错误上报配置", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env", command: "", how_text: "环境变量 · SENTRY_DSN", save_kind: "token", save_vault_name: "Workspace 密钥库", save_shared: true, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", hosts: [], save_plain: false }
 
-  // 1. Default save goes to personal vault (v1) with no shared notice.
+  // 1. Default save shows the personal vault (v1) with no shared notice, and names no vault: the core keeps it where it
+  // would with no choice (the person's own vault), never a vault the person did not choose.
   new_run()
   let calls1 : Array[String] = []
   let t1 = ui::Tester::new(fn(_c) { }, w=480.0, h=844.0, platform=0, loc="src/sfapp/vault_cards_wbtest.mbt:799:12-799:70@stillfail")
@@ -784,7 +785,7 @@ test "a save request card defaults to personal vault and only shows shared notic
   { let __mbt_aa_163 = t1.find("个人密钥库") is Some(_); if !(__mbt_aa_163) { panic("assertion failed at vault_cards_wbtest.mbt:805: expected true") } }
   { let __mbt_aa_164 = t1.find("将存入团队共享密钥库「Workspace 密钥库」") is Option::None; if !(__mbt_aa_164) { panic("assertion failed at vault_cards_wbtest.mbt:806: expected true") } }
   vt_press(t1, "存入")
-  { let __mbt_aa_165 = vt_vault_calls(calls1); let __mbt_aa_166 = ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r1\",\"scope\":\"once\",\"vault\":\"v1\"}"]; if !(__mbt_aa_165 == __mbt_aa_166) { panic("assert_eq failed at vault_cards_wbtest.mbt:808") } }
+  { let __mbt_aa_165 = vt_vault_calls(calls1); let __mbt_aa_166 = ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r1\",\"scope\":\"once\"}"]; if !(__mbt_aa_165 == __mbt_aa_166) { panic("assert_eq failed at vault_cards_wbtest.mbt:808") } }
 
   // 2. Manually switching chooser to Workspace 密钥库 shows shared notice and approves with vault=v-ws.
   new_run()

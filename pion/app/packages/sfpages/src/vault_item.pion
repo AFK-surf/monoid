@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "text"
 import "ui"
@@ -105,6 +106,20 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
       settings::vault_instance_invalidate(inst_id)
     }
   }, at_start=false)
+  let pw_view = fn() -> Option[mbt_compat::MbtJson] {
+    if ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() {
+      return Option::None
+    }
+    (core.topic)("passwords", mbt_compat::ordered_map_from_array([("workspace", settings::str(ws()))])).get().value
+  }
+  let can_save_bw = fn() -> Bool {
+    if !settings::bitwarden_save_kind_supported(settings::text(rv(), "kind")) {
+      return false
+    }
+    let pv = pw_view()
+    settings::flag(pv, "enabled") && settings::flag(pv, "connected")
+  }
+  let bw_unlocked = fn() -> Bool { settings::flag(pw_view(), "unlocked") }
   // (its blocks' keys, worked out once for each change of what it reads: what holds the page's list reads them alone)
   let keys = signals::computed(fn(_) {
     if view() is None || list() is None {
@@ -112,7 +127,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
     } else if vv() is Option::None || rv() is None {
       ["empty"]
     } else {
-      vault_item_keys(rv(), plain())
+      vault_item_keys(rv(), plain(), bitwarden=can_save_bw())
     }
   }, loc="src/sfpages/vault_item.mbt:105:14-113:5@stillfail")
   let open = fn(reveal : String, then : (mbt_compat::MbtJson) -> Unit) { settings::open_item(inst_id, core, scope_now, active, then, reveal=reveal) }
@@ -189,6 +204,34 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
       dialog_serial.v = Some(my_serial.v)
     })
   }
+  let save_to_bw = fn() {
+    let r = signals::untracked(rv)
+    let kind = settings::text(r, "kind")
+    if !settings::bitwarden_save_kind_supported(kind) {
+      return
+    }
+    let hosts = settings::strings(r, "hosts")
+    let initial_uri = if hosts.length() > 0 { settings::bitwarden_initial_uri(hosts[0]) } else { "" }
+    let initial_notes = settings::text(r, "about")
+    close_own_dialog()
+    let my_serial : signals::Ref[Int] = mbt_compat::ref_new(0)
+    settings::bitwarden_save_dialog(
+      core,
+      signals::untracked(ws),
+      .VaultItem(vault, item),
+      kind,
+      settings::text(r, "name"),
+      initial_uri=initial_uri,
+      initial_notes=initial_notes,
+      on_gone=fn() {
+        if dialog_serial.v == Some(my_serial.v) {
+          dialog_serial.v = Option::None
+        }
+      },
+    )
+    my_serial.v = sf::last_presented()
+    dialog_serial.v = Some(my_serial.v)
+  }
   let editing_busy = fn() { settings::item_opening(inst_id) && settings::item_reveal(inst_id) is Option::None }
   // (说明 beside 编辑, at its head's end: back's line where its head is under back; wide each with its words)
   let actions = fn(a : view::View) {
@@ -213,7 +256,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
         }, loc="src/sfpages/vault_item.mbt:248:13-250:15@stillfail")
       }, loc="src/sfpages/vault_item.mbt:246:11-251:13@stillfail")
       "empty" => sf::page_note_node(b, fn() { sf::t("web-pages.vault.empty") }, loc="src/sfpages/vault_item.mbt:252:20-252:82@stillfail")
-      k => item_block_node(b, core, ws, inst_id, vv, rv, uses, open, k)
+      k => item_block_node(b, core, ws, inst_id, vv, rv, uses, open, k, save_to_bw=save_to_bw, bw_unlocked=bw_unlocked)
     }
   })
 }
@@ -221,8 +264,9 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
 ///|
 /// What an item's page holds (`rv`, in a library not locked where `plain`), by its blocks' keys: a library not
 /// locked said so ("risk"), what it is for where it says ("about"), its content ("content"), how agents may use it
-/// ("use"), when they used it ("uses").
-fn vault_item_keys(rv : Option[mbt_compat::MbtJson], plain : Bool) -> Array[String] {
+/// ("use"), optionally saving into Bitwarden ("bitwarden"), when they used it ("uses").
+fn vault_item_keys(rv : Option[mbt_compat::MbtJson], plain : Bool, bitwarden? : Bool) -> Array[String] {
+  let bitwarden = match bitwarden { Some(__mbt_v) => __mbt_v, None => false }
   let out : Array[String] = []
   if plain {
     out.push("risk")
@@ -230,13 +274,16 @@ fn vault_item_keys(rv : Option[mbt_compat::MbtJson], plain : Bool) -> Array[Stri
   if settings::text(rv, "about") != "" {
     out.push("about")
   }
-  mbt_compat::arr_concat(out, ["content", "use", "uses"])
+  let tail = if bitwarden { ["content", "use", "bitwarden", "uses"] } else { ["content", "use", "uses"] }
+  mbt_compat::arr_concat(out, tail)
 }
 
 ///|
 /// An item's block `key` (vault_item_keys') in `b`, page instance `inst_id` (`rv`, in vault `vv`, its uses `uses`, each
 /// as it is now); its content opened by `open`.
-fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, inst_id : Int, vv : () -> Option[mbt_compat::MbtJson], rv : () -> Option[mbt_compat::MbtJson], uses : () -> Option[mbt_compat::MbtJson], open : (String, (mbt_compat::MbtJson) -> Unit) -> Unit, key : String) -> Unit {
+fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, inst_id : Int, vv : () -> Option[mbt_compat::MbtJson], rv : () -> Option[mbt_compat::MbtJson], uses : () -> Option[mbt_compat::MbtJson], open : (String, (mbt_compat::MbtJson) -> Unit) -> Unit, key : String, save_to_bw? : () -> Unit, bw_unlocked? : () -> Bool) -> Unit {
+  let save_to_bw = match save_to_bw { Some(__mbt_v) => __mbt_v, None => fn() { () } }
+  let bw_unlocked = match bw_unlocked { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   // (a section under its title: narrow on a card of the page's, wide as it is, on the page's ground)
   let section = fn(title : String, body : (view::View) -> Unit) {
     sf::section_node(b, fn() { sf::t(title) }, fn(s) { sf::narrow_card_node(s, body, loc="src/sfpages/vault_item.mbt:290:56-290:85@stillfail") }, loc="src/sfpages/vault_item.mbt:290:5-290:88@stillfail")
@@ -327,6 +374,15 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
         }, loc="src/sfpages/vault_item.mbt:338:11-371:13@stillfail")
         |> ignore
       }, loc="src/sfpages/vault_item.mbt:333:9-373:11@stillfail")
+    })
+    // save a copy directly into the user's connected Bitwarden vault (never exposes plaintext to UI)
+    "bitwarden" =>
+    sf::section_node(b, fn() { sf::t("web-pages.plugins.bitwarden.vaultSourceHeading") }, fn(s) {
+      sf::group_node(s, fn(g) {
+        sf::link_row_node(g, fn() { sf::t("web-pages.plugins.bitwarden.saveAction") }, save_to_bw, note=fn() { sf::t("web-pages.plugins.bitwarden.saveItemNote") }, value=fn() {
+          if bw_unlocked() { "" } else { sf::t("web-pages.plugins.state.locked") }
+        })
+      })
     })
     // when agents used it
     // when agents used it

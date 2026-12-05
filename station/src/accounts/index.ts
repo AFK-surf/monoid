@@ -2880,11 +2880,14 @@ export class Accounts {
 
   // ── the automatic decisions ──
 
-  /// The models the decisions may ask: each a usable profile's verified one, with the profiles that have it.
-  decisionModels(): { id: string; name: string; profiles: string[] }[] {
+  /// The models the decisions may ask: each a usable profile's verified one, with the profiles that have it. With
+  /// `workspace` (a connect's automatic run, sessions/model-tiers.ts), only of profiles that workspace may use.
+  decisionModels(workspace?: string | null): { id: string; name: string; profiles: string[] }[] {
     const models = new Map<string, string[]>();
+    const home = this.deps.workspaces?.()[0] ?? null;
     for (const profile of this.profiles()) {
       if (profile.enabled === false) continue;
+      if (workspace !== undefined && !allowedIn(profile, workspace, home)) continue;
       const health = this.deps.hub?.accounts.healthOf(profile.id) ?? this.health(profile.id);
       if (!usable(health)) continue;
       const capability: Capability | undefined = health.check?.decision;

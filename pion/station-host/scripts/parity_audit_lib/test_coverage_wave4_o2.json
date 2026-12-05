@@ -34,13 +34,18 @@
     },
     {
       "ts_file": "station/test/network-settings.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
+          "test": "blackbox HTTP: network-settings (PUT /network/settings & POST /station/restart)"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "PUT /network congestion controller persistence + live setCongestion, cloud origin switch, and member authorization"
+        "pageRestart delayed front handover timer (FRONT_AFTER_MS) and no-launcher 409 path"
       ],
-      "notes": "Exercised at E2E level by tests/e2e/settings-members.test.ts; unit-level parity for all 226L assertions remains deferred."
+      "notes": "Live PUT /network/settings RBAC/validation/config persistence and POST /station/restart verified on real stillfail-station-pion binary; pageRestart timer remains partial."
     },
     {
       "ts_file": "station/test/new-account-cap.test.ts",
@@ -218,7 +223,7 @@
     },
     {
       "ts_file": "station/test/once.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/hub_member_test.pion",
@@ -227,13 +232,15 @@
         {
           "file": "pion/station-host/tests/e2e/member-reads.test.ts",
           "test": "a member reads their own workspace's chats, jobs and status on a fresh store, none of the other's; a keyed write is answered once"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
+          "test": "blackbox HTTP: once (Idempotency-Key concurrent/sequential replay, viewer scoping, 404 kept)"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Full end-to-end member write idempotency replay across host restart with non-2xx/4xx status codes"
-      ],
-      "notes": "OnceBook unit tests, hub_member 4xx replay, and member-reads E2E cover core idempotency; cross-restart HTTP replay remains partial."
+      "missing_assertions": [],
+      "notes": "OnceBook unit tests, hub_member 4xx replay, member-reads E2E, and live blackbox-http-core Idempotency-Key concurrent/sequential/404 replay verified on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/open-stuck.test.ts",

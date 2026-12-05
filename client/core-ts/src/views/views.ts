@@ -1133,6 +1133,25 @@ function connectCandidates(connect: J, connects: J[], sessions: J[], clock: pres
     });
 }
 
+/// A connect's automatic run as its page shows it (ConnectView `auto`, station sessions/model-tiers.ts): the decision
+/// models its station said with it (`autoModels`, none from a station before it: then nothing), its own run and its
+/// Workers'. Nothing where the station verified no decision model and none is on.
+export function connectAuto(connect: J): J | null {
+  const listed = get(connect, "autoModels");
+  if (!Array.isArray(listed)) return null;
+  const models = listed.filter((m) => typeof get(m, "id") === "string").map((m) => ({ id: str(get(m, "id"))!, name: str(get(m, "name")) ?? str(get(m, "id"))! }));
+  const runOf = (bind: J): J | null => {
+    const auto = get(bind, "auto");
+    const id = str(get(auto, "decisionModel"));
+    if (id === null || id === undefined || id === "") return null;
+    return { decisionModel: id, decisionName: models.find((m) => m.id === id)?.name ?? id };
+  };
+  const run = runOf(get(connect, "bind"));
+  const worker = get(connect, "kind") === "comma" ? runOf(get(connect, "workerBind")) : null;
+  if (models.length === 0 && run === null && worker === null) return null;
+  return { models, ...(run !== null ? { run } : {}), ...(worker !== null ? { worker } : {}) };
+}
+
 /// What the connects' list reads of a station's overview (`undefined`: not read): its connects, the Slack apps not
 /// taken yet, whether it has a profile (`profiled`, none known while it cannot be read), why it could not be read
 /// (`err`). Its rows are made again only as these change, not with each quota or decision of its overview.
@@ -5105,7 +5124,8 @@ export class Views implements Owner {
     const threads = arr(this.ok({ topic: "threads", station }));
     const resume = get(connect, "hubTransferPending") === true && this.#core.hubCanResume?.(scope) === true
       ? { hubCanResume: true } : {};
-    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...connectSessions(connect, sessions, threads) } };
+    const auto = connectAuto(connect);
+    return { ok: { station, stationName: s.name, ...hubFlags, ...resume, connect: this.#connectShown(connect, me, members_, false), runtimeChanges: get(v.ok, "connectRuntimeChange") === true, ...(auto !== null ? { auto } : {}), ...connectSessions(connect, sessions, threads) } };
   }
 
   // ── a chat ──
