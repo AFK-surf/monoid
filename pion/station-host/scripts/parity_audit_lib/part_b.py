@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import _regex_context, _regex_end, blank_comments, blank_pion_multiline_strings, match_close, read_text, rel, walk_files
+from .common import _regex_context, _regex_end, blank_comments, blank_pion_multiline_strings, blank_strings, match_close, read_text, rel, walk_files
 
 LEDGER_STATUSES = ("ported_new", "covered_existing", "partial", "deferred_gap", "deferred_parity4", "node_only")
 BURNDOWN_BUCKETS = (*LEDGER_STATUSES, "unmapped")
@@ -276,6 +276,48 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
     return names
 
 
+_E2E_PION_FN = re.compile(r"^[ \t]*(?:pub(?:\([a-z]+\))?\s+)?fn\s+(test_\w+)\s*\(", re.M)
+_JS_STR_LIT = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`')
+_MJS_ASSERT_IMPORT = re.compile(r"""["']node:assert(?:/strict)?["']""")
+_MJS_TEST_IMPORT = re.compile(r"""["']node:test["']""")
+_MJS_ASSERT_CALL = re.compile(
+    r"\bassert\.(?:ok|equal|notEqual|strictEqual|notStrictEqual|deepEqual|deepStrictEqual|notDeepEqual|notDeepStrictEqual|match|doesNotMatch|throws|rejects|doesNotThrow|doesNotReject)\s*\("
+)
+_MJS_LAUNCH_CALL = re.compile(r"\b(?:spawn|execFile)\s*\(")
+
+
+def _e2e_pion_entry_names(p: Path, text: str) -> set[str]:
+    """`fn test_*` entry functions in `tests/.../*_e2e.pion` that are actually invoked by sibling `main.pion` (or self `fn main`)."""
+    if not (p.name.endswith("_e2e.pion") and "tests" in p.parts):
+        return set()
+    code = blank_strings(blank_comments(text, ts=False))
+    candidates = set(_E2E_PION_FN.findall(code))
+    if not candidates:
+        return set()
+    main_file = p.parent / "main.pion"
+    if main_file.is_file():
+        main_code = blank_strings(blank_comments(read_text(main_file), ts=False))
+        return {fn for fn in candidates if re.search(r"\b" + re.escape(fn) + r"\s*\(", main_code)}
+    if re.search(r"^[ \t]*(?:pub(?:\([a-z]+\))?\s+)?fn\s+main\s*\(", code, re.M):
+        return {fn for fn in candidates if len(re.findall(r"\b" + re.escape(fn) + r"\s*\(", code)) >= 2}
+    return set()
+
+
+def _is_standalone_mjs_e2e(pf_rel: str, p: Path) -> bool:
+    """Standalone executable Pion E2E script directly under `pion/station-host/tests/*.mjs` (not `*.test.mjs` / `*_fixture.mjs`)
+    that does not use `node:test`, imports `node:assert`, runs real assertions, and spawns the Pion binary."""
+    prefix = "pion/station-host/tests/"
+    if not pf_rel.startswith(prefix) or "/" in pf_rel[len(prefix):]:
+        return False
+    if p.suffix != ".mjs" or p.name.endswith(".test.mjs") or p.name.endswith("_fixture.mjs"):
+        return False
+    clean = blank_comments(read_text(p), ts=True)
+    if _MJS_TEST_IMPORT.search(clean) or not _MJS_ASSERT_IMPORT.search(clean):
+        return False
+    code_only = _JS_STR_LIT.sub('""', clean)
+    return bool(_MJS_ASSERT_CALL.search(code_only) and _MJS_LAUNCH_CALL.search(code_only))
+
+
 def _parse_pion_ref(item: Any) -> tuple[str | None, str | None]:
     if isinstance(item, dict):
         return item.get("file"), item.get("test")
@@ -319,7 +361,10 @@ def validate_ledgers(
                     }
             else:
                 is_ts = p.suffix in (".ts", ".mjs", ".js")
-                got = _find_declared_test_names(read_text(p), is_ts=is_ts)
+                text = read_text(p)
+                got = _find_declared_test_names(text, is_ts=is_ts)
+                if not is_ts:
+                    got |= _e2e_pion_entry_names(p, text)
             names_cache[p] = got
         return got
 
@@ -386,9 +431,10 @@ def validate_ledgers(
                         pf_rel.startswith("pion/")
                         or pf_rel in pion_covered_node_tests
                         or (pf_rel.startswith("station/side/pion-station-") and pf_rel.endswith(".test.ts"))
+                        or pf_rel == "station/side/pion-scale-gate.test.ts"
                     )
                     if not is_pion_root:
-                        errors.append(f"{fname}: {ts_path} cites non-Pion evidence path {pf_rel} (must be under pion/, station/side/pion-station-*.test.ts, or a direct Pion-running station/test)")
+                        errors.append(f"{fname}: {ts_path} cites non-Pion evidence path {pf_rel} (must be under pion/, station/side/pion-station-*.test.ts, station/side/pion-scale-gate.test.ts, or a direct Pion-running station/test)")
                         continue
                 elif pf_rel.startswith("station/test/") and pf_rel.endswith(".test.ts"):
                     errors.append(f"{fname}: {ts_path} cites non-Pion station/test file {pf_rel}")
@@ -397,7 +443,7 @@ def validate_ledgers(
                 if tn:
                     if tn not in declared:
                         errors.append(f"{fname}: {ts_path} cites missing test {tn!r} in {pf}")
-                elif not declared:
+                elif not declared and not _is_standalone_mjs_e2e(pf_rel, target):
                     errors.append(f"{fname}: {ts_path} cites {pf} which declares no tests")
             if ts_path not in entries_by_test and status in LEDGER_STATUSES:
                 entries_by_test[ts_path] = {"status": status, "ledger": fname, "pion_refs_count": len(refs)}

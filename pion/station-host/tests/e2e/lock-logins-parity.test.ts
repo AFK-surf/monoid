@@ -209,7 +209,7 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     assert.ok(againId && againId !== failHead.id, `expected new login id from again: ${againRes.body}`);
     // Insert a pending login card for the NEW againId on A; when againId finishes on B, login.told must close it on A!
     {
-      const dbWrite = new DatabaseSync(join(a.data, "stillfail.db"));
+      const dbWrite = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       const th = (dbWrite.prepare("SELECT thread FROM thread_sessions WHERE session = ? LIMIT 1").get(key) as { thread: number }).thread;
       const maxN = (dbWrite.prepare("SELECT COALESCE(MAX(n), 0) AS n FROM entries WHERE thread = ?").get(th) as { n: number }).n;
       const loginCard = JSON.stringify({ type: "login", login: againId, station: b.id });
