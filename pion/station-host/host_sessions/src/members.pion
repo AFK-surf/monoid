@@ -27,12 +27,24 @@ fn said(status : Int, error : String) -> host_http::Reply {
 fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   let path = path_of(ask)
   if ask.viewer.read_only() && ask.method != "GET" && ask.method != "HEAD" &&
-  !(ask.method == "POST" && path == "/batch") && !own_mark(ask.method,path.split("/")) {
+  !(ask.method == "POST" && reads_posted(path)) && !own_mark(ask.method,path.split("/")) {
     return Some(said(403,"read-only members cannot change this station"))
   }
   match unseen(w,data,db,ask.viewer,ask.method,path) {
     None if ask.method == "PUT" && path == "/drive/upload" => host_connects::drive_upload_length_error(ask.headers, ask.body.to_bytes().length().to_int64())
     refused => refused
+  }
+}
+
+// The reads a client sends what it holds with (admin.ts `READS`: a list's changes, routes/changed.ts, and `batch`).
+fn reads_posted(path : String) -> Bool {
+  if path.ends_with("/") { return false }
+  let parts : Array[String] = []
+  for p in path.split("/") { if p != "" { parts.push(p) } }
+  match parts.length() {
+    1 => parts[0] == "batch"
+    2 => parts[0] == "changed" && (parts[1] == "chats" || parts[1] == "threads" || parts[1] == "sessions" || parts[1] == "shared")
+    _ => false
   }
 }
 
@@ -54,7 +66,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
   match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
   match remoting.personal_mark(ask,path) { Some(r) => return Some(r); None => () }
-  match remoting.personal_records(ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.personal_records(pool,ask,path) { Some(r) => return r; None => () }
   match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers) { Some(r) => return Some(r); None => () }
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }

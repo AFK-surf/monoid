@@ -2,6 +2,8 @@ import "base_codec"
 import "sql_db"
 import "station_drivers"
 import "station_store"
+import "host_upkeep"
+import "station_ops"
 
 fn configure_store() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -27,14 +29,14 @@ fn test_picker(picked : Array[String]) -> (String) -> Picker {
       picked.push(ws + ":" + runtime + ":" + named)
       if named != "" && named != "p-" + runtime { return Err(reject("no " + runtime + " profile available in this workspace")) }
       Ok(station_drivers::Profile::default("p-" + runtime,station_drivers::runtime_kind_from_str(runtime),"/h"))
-    }}
+    },runtimes:fn(model : String) -> Array[String] { if model.starts_with("gpt") { ["codex"] } else if model == "both" { ["codex","cursor"] } else { ["claude"] } }}
   }
 }
 
 fn no_presets() -> Array[base_codec::Json] { [] }
 
 fn here(db : sql_db::Db, caller : String, args : String, picked : Array[String]) -> Result[(String,base_codec::Json),sql_db::SqlError] {
-  configure_here(db,test_cloud(),Some("ws1"),caller,test_args(args),1000L,no_presets,test_picker(picked))
+  match configure_here(db,test_cloud(),Some("ws1"),caller,test_args(args),1000L,no_presets,test_picker(picked)) { Ok((t,o,_)) => Ok((t,o)); Err(e) => Err(e) }
 }
 
 test "chat_configure reads itself by self, by its link and by its thread's address, never another workspace's" {
@@ -126,5 +128,68 @@ test "leading a chat: never itself, never one that leads it, handed back to peop
     Ok((_,out)) => debug_assert(prop(prop(out,"after"),"led") is Bool(false),"handed back")
     Err(e) => panic(e.message)
   }
+  db.close()
+}
+
+test "a model asked alone moves the chat to the one runtime that runs it; one of several runtimes is asked for" {
+  let db = configure_store()
+  let picked : Array[String] = []
+  match here(db,"me","{\"model\":\"gpt-6\"}",picked) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='me' AND runtime='codex' AND profile='p-codex' AND model='gpt-6'",[]) is Ok(Some(_)),"moved to codex")
+  match here(db,"kid","{\"model\":\"both\"}",picked) {
+    Err(e) => debug_assert(e.message == "model both runs on multiple runtimes (codex, cursor): pass runtime",e.message)
+    Ok(_) => panic("several runtimes")
+  }
+  // (one its runtime runs stays on it: what chat-configure.ts asks of the logins that run its runtime)
+  match here(db,"me","{\"model\":\"gpt-7\"}",picked) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='me' AND runtime='codex' AND model='gpt-7'",[]) is Ok(Some(_)),"stays")
+  db.close()
+}
+
+test "logins listed for a chat: a model changed keeps it on one of them, never one outside" {
+  let db = configure_store()
+  // (`other` serves nothing here: the test picker refuses any login but `p-<runtime>`)
+  debug_assert(db.run("UPDATE sessions SET profile='other',profiles='[\"other\",\"p-claude\"]' WHERE key='me'",[]).is_ok(),"listed")
+  let picked : Array[String] = []
+  match here(db,"me","{\"model\":\"opus-2\"}",picked) { Ok(_) => (); Err(e) => panic(e.message) }
+  let got = match db.first("SELECT profile,profiles FROM sessions WHERE key='me'",[]) { Ok(Some(r)) => text_column(r,"profile") + "|" + text_column(r,"profiles"); _ => "" }
+  debug_assert(got == "p-claude|[\"other\",\"p-claude\"]","the one of the list that serves: " + got)
+  debug_assert(picked.join(",") == "ws1:claude:other,ws1:claude:p-claude","asked of the list alone: " + picked.join(","))
+  debug_assert(db.run("UPDATE sessions SET profile='p-claude',profiles='[\"x\",\"y\"]' WHERE key='me'",[]).is_ok(),"none serves")
+  match here(db,"me","{\"model\":\"opus-3\"}",picked) { Err(_) => (); Ok(_) => panic("a login outside the list") }
+  db.close()
+}
+
+test "a chat named that is not this workspace's is said as it is: another's, or none at all" {
+  let db = configure_store()
+  let picked : Array[String] = []
+  match here(db,"me","{\"chat\":\"far\",\"model\":\"m\"}",picked) { Err(e) => debug_assert(e.message.starts_with("that chat is in another workspace"),e.message); Ok(_) => panic("another's") }
+  match here(db,"me","{\"chat\":\"nobody\",\"model\":\"m\"}",picked) { Err(e) => debug_assert(e.message.starts_with("\"nobody\" is not a chat of this station"),e.message); Ok(_) => panic("none") }
+  match here(db,"me","{\"chat\":\"CHAT/99\",\"model\":\"m\"}",picked) { Err(e) => debug_assert(e.message == "no conversation CHAT/99 on this station",e.message); Ok(_) => panic("no thread") }
+  db.close()
+}
+
+test "a lead change is said in the led chat, coded, naming its leader" {
+  let db = configure_store()
+  debug_assert(db.run("UPDATE sessions SET title='Planner' WHERE key='me'",[]).is_ok(),"titled")
+  let picked : Array[String] = []
+  match configure_here(db,test_cloud(),Some("ws1"),"me",test_args("{\"chat\":\"kid\",\"for\":\"me\"}"),1000L,no_presets,test_picker(picked)) {
+    Ok((_,_,Some(was))) => debug_assert(was.is_none(),"none led it before")
+    Ok(_) => panic("its leader changed")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(base_codec::json_stringify(lead_from(db,"kid")) == "\"Planner\"","its leader by its session's title")
+  let words = host_upkeep::Words::{lang:station_ops::lang_of(Some("en")),product:station_ops::product_of("")}
+  match say_lead_notice(db,words,"kid","station.session.adoptedByAgent",2000L) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.first("SELECT text,notice,author_kind FROM entries WHERE thread=2 ORDER BY n DESC LIMIT 1",[]) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r,"author_kind") == "station" && text_column(r,"text").contains("Planner"),text_column(r,"text"))
+      debug_assert(text_column(r,"notice") == "{\"key\":\"station.session.adoptedByAgent\",\"args\":{\"from\":\"Planner\"}}",text_column(r,"notice"))
+    }
+    _ => panic("said")
+  }
+  // (one led from another station is named by the title it sent, else as an untitled chat)
+  debug_assert(db.run("UPDATE opened_chats SET parent_station='st2',opener_title=NULL WHERE child='kid'",[]).is_ok(),"far")
+  debug_assert(base_codec::json_stringify(lead_from(db,"kid")) == "{\"key\":\"station.chat.untitled\"}","untitled")
   db.close()
 }

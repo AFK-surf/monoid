@@ -131,8 +131,11 @@ fn git_identities_route(data : String, viewer : Option[host_mesh::Viewer], home 
 }
 
 // A job's environment with the commit identity of its session's member (jobs.ts `withJobGitIdentity`: the session's
-// starter by email, its workspace else the home one).
+// starter by email, its workspace else the home one). As jobs.ts `applyJobGitIdentity`, the starter is taken as written
+// (`resolveMemberEmail` with no Slack lookup): a job of a chat a Slack person began gets no identity, unlike its agent's
+// process (`session_member_email`); a remote station's task (`remote:`) none either.
 fn job_git_env(data : String, db : sql_db::Db, home : Option[String], session : String, env : Array[String]) -> Array[String] {
+  if session.starts_with("remote:") { return env }
   let member = match db.first("SELECT created_by FROM sessions WHERE key=?",[base_codec::json_str(session)]) {
     Ok(Some(r)) => station_drivers::normalize_member_email(text_column(r,"created_by"))
     _ => None

@@ -42,6 +42,7 @@ test "git_identity keeps a member's commit identity in Node's v2 file, by worksp
   debug_assert(env.contains("STILLFAIL_GIT_MEMBER=lin@example.com") && env.contains("GIT_CONFIG_COUNT=3") && env.contains("GIT_CONFIG_KEY_1=user.name") && env.contains("GIT_CONFIG_VALUE_2=lin@users.example.com"),env.join(";"))
   debug_assert(!env.contains("GIT_AUTHOR_NAME=someone") && env.contains("GIT_CONFIG_KEY_0=core.pager"),"its own config kept, the author's let go")
   debug_assert(job_git_env(data,db,Some("home-ws"),"bot",["PATH=/bin"]).length() == 1,"nobody's")
+  debug_assert(job_git_env(data,db,Some("home-ws"),"remote:mine",["PATH=/bin"]).length() == 1,"another station's task: none (jobs.ts)")
   // (what a session's process is started with: launch.pion `session_git_identity`)
   match db.first("SELECT * FROM sessions WHERE key='mine'",[]) {
     Ok(Some(row)) => match session_git_identity(data,db,row,Some("home-ws")) {

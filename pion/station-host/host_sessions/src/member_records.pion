@@ -106,26 +106,8 @@ fn member_draft_json(d : station_replica::DraftRecord) -> base_codec::Json {
 // Node and Pion use the same paths for draft attachments.
 fn board_key(text : String) -> String { crypto::sha256_hex(text.to_bytes()).slice(0,32) }
 
-fn Remoting::board_files(self : Remoting, viewer : host_mesh::Viewer, drafts : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let home = self.data + "/board-files/" + board_key(viewer.workspace + "\u{0}" + viewer.sub)
-  let files : Array[String] = []
-  for draft in drafts {
-    let dir = home + "/" + board_key(field(draft,"id"))
-    match prop(draft,"files") {
-      Arr(list) => { for file in list {
-        let id = field(file,"id")
-        match (self.fs.lstat)(dir + "/" + board_key(id)) { Some(stat) if stat.is_file() => files.push(id); _ => () }
-      } }
-      _ => ()
-    }
-  }
-  files.sort()
-  let said : Array[base_codec::Json] = []
-  for id in files { said.push(base_codec::json_str(id)) }
-  said
-}
-
-fn Remoting::personal_records(self : Remoting, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+// Some(None): answered later, by `pool` (a person's drafts' files looked at, and carried on a change: board_files.pion).
+fn Remoting::personal_records(self : Remoting, pool : WaitPool, ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {
   let (table,column,event,limit) = match path {
     "/stars" => ("model_stars","stars","stars",262144)
     "/board/drafts" => ("board_drafts","drafts","boardDrafts",4194304)
@@ -133,22 +115,22 @@ fn Remoting::personal_records(self : Remoting, ask : host_mesh::MemberAsk, path 
   }
   if ask.method != "PUT" && ask.method != "GET" { return None }
   let viewer = ask.viewer
-  if viewer.sub == "" { return Some(said(403,"these settings are personal")) }
-  if ask.body.to_bytes().length() > limit { return Some(said(413,"request too large")) }
+  if viewer.sub == "" { return Some(Some(said(403,"these settings are personal"))) }
+  if ask.body.to_bytes().length() > limit { return Some(Some(said(413,"request too large"))) }
   let keys = [base_codec::json_str(viewer.workspace),base_codec::json_str(viewer.sub)]
   let query = "SELECT " + column + " FROM " + table + " WHERE ws=?1 AND sub=?2"
   let raw = match self.db.first(query,keys) {
     Ok(Some(r)) => text_column(r,column)
     Ok(None) => "{}"
-    Err(_) => return Some(said(500,"cannot read personal settings"))
+    Err(_) => return Some(Some(said(500,"cannot read personal settings")))
   }
-  let stored = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Some(said(500,"cannot read personal settings")) }
+  let stored = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Some(Some(said(500,"cannot read personal settings"))) }
   let (kept, response) = if column == "stars" {
     let before = member_stars(stored).unwrap_or(Map::new())
     let after = if ask.method == "PUT" {
       match member_stars(prop(ask.json(),"stars")) {
         Some(given) => station_replica::merge_stars(before,given)
-        None => return Some(said(400,"invalid stars"))
+        None => return Some(Some(said(400,"invalid stars")))
       }
     } else { before }
     let stars = member_stars_json(after)
@@ -160,10 +142,10 @@ fn Remoting::personal_records(self : Remoting, ask : host_mesh::MemberAsk, path 
       _ => ()
     }
     let after = if ask.method == "PUT" {
-      let input = match prop(ask.json(),"drafts") { Arr(xs) => xs; _ => return Some(said(400,"drafts must be a list")) }
+      let input = match prop(ask.json(),"drafts") { Arr(xs) => xs; _ => return Some(Some(said(400,"drafts must be a list"))) }
       let given : Array[station_replica::DraftRecord] = []
       for j in input {
-        match member_draft(j,viewer.sub) { Some(d) => given.push(d); None => return Some(said(400,"invalid draft for this account")) }
+        match member_draft(j,viewer.sub) { Some(d) => given.push(d); None => return Some(Some(said(400,"invalid draft for this account"))) }
       }
       station_replica::merge_drafts(before,given)
     } else { before }
@@ -176,18 +158,19 @@ fn Remoting::personal_records(self : Remoting, ask : host_mesh::MemberAsk, path 
       object.push((id,draft))
       list.push(draft)
     }
-    (base_codec::json_obj(object),base_codec::json_obj([("drafts",base_codec::json_arr(list)),("files",base_codec::json_arr(self.board_files(viewer,list)))]))
+    (base_codec::json_obj(object),base_codec::json_obj([("drafts",base_codec::json_arr(list))]))
   }
   let text = base_codec::json_stringify(kept)
   if ask.method == "PUT" && text != raw {
     let sql = "INSERT INTO " + table + "(ws,sub," + column + ") VALUES(?1,?2,?3) ON CONFLICT(ws,sub) DO UPDATE SET " + column + "=excluded." + column
-    if self.db.run(sql,[keys[0],keys[1],base_codec::json_str(text)]).is_err() { return Some(said(500,"cannot save personal settings")) }
+    if self.db.run(sql,[keys[0],keys[1],base_codec::json_str(text)]).is_err() { return Some(Some(said(500,"cannot save personal settings"))) }
     let data = base_codec::json_obj([("workspace",keys[0])])
     self.events.tell(event,data,base_codec::json_obj([("workspace",keys[0]),("subs",base_codec::json_arr([keys[1]]))]),
       Some(event + "\u{0}" + viewer.workspace + "\u{0}" + viewer.sub))
   }
-  // (a draft gone has its files put aside for a day, a file it no longer names dropped, what was put aside a day ago let
-  // go: board-drafts.ts `carry`)
-  if ask.method == "PUT" && column == "drafts" { board_carried(self.data,viewer.workspace,viewer.sub,stored,kept,host_shim::wall_ms()) }
-  Some(reply(200,base_codec::json_stringify(response)))
+  if column == "drafts" {
+    let job = BoardCarry::{data:self.data,ask:ask,was:if ask.method == "PUT" { Some(base_codec::json_stringify(stored)) } else { None },kept:text,said:base_codec::json_stringify(response)}
+    return Some(if pool.submit(BoardCarried(job)) { None } else { Some(said(503,"the station is busy; try again shortly")) })
+  }
+  Some(Some(reply(200,base_codec::json_stringify(response))))
 }

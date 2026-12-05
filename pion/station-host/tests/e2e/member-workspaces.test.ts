@@ -40,7 +40,7 @@ test("each workspace's members list and reach only its chats, sessions, threads 
   const station = await launch(a.data, a.app, { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const [homeEp, joinedEp] = [await bound(), await bound()];
+  const [homeEp, joinedEp, viewerEp] = [await bound(), await bound(), await bound()];
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -74,6 +74,12 @@ test("each workspace's members list and reach only its chats, sessions, threads 
     const changed = await ask(joined, "POST", "/changed/sessions", { held: {} });
     assert.equal(changed.status, 200, changed.text);
     assert.deepEqual(changed.json.order, [c.b.key], changed.text);
+    // A read-only member still reads a list's changes (admin.ts READS), and changes nothing.
+    const viewer = (await openAdminConn(viewerEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", viewerEp.id(), "viewer"))).conn;
+    const seen = await ask(viewer, "POST", "/changed/sessions", { held: {} });
+    assert.equal(seen.status, 200, seen.text);
+    assert.deepEqual([...seen.json.order].sort(), [c.w.key, oldKey].sort(), seen.text);
+    assert.equal((await ask(viewer, "POST", "/sessions", { runtime: "claude", profile: "p", title: "a viewer's" })).status, 403);
     const bk = encodeURIComponent(c.b.key);
     for (const [method, path, body] of [
       ["GET", `/sessions/${bk}`],
@@ -114,6 +120,7 @@ test("each workspace's members list and reach only its chats, sessions, threads 
   } finally {
     await homeEp.close();
     await joinedEp.close();
+    await viewerEp.close();
     await station.stop();
   }
 });

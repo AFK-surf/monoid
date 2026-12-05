@@ -195,7 +195,7 @@ fn peer_configure(w : World, r : Remoting, owner : TurnOwner, cloud : base_codec
   let key_j = base_codec::json_str(key)
   let change = prop(ask,"change")
   let lead = prop(ask,"lead")
-  let previous = r.db.first("SELECT parent,parent_station FROM opened_chats WHERE child_station='' AND child=?1 AND (led IS NULL OR led!=0)",[key_j])?
+  let previous = lead_was(r.db,key)
   let result = r.db.tx(fn(db : sql_db::Db) -> Result[(base_codec::Json,Bool),sql_db::SqlError] {
     let before = describe(db,key_j)?
     if change is Null && lead is Null { return Ok((before,false)) }
@@ -223,29 +223,7 @@ fn peer_configure(w : World, r : Remoting, owner : TurnOwner, cloud : base_codec
     let after = describe(db,key_j)?
     Ok((base_codec::json_obj([("updated",base_codec::json_bool(change is Obj(_) || changed)),("before",before),("after",after)]),changed))
   })?
-  if result.1 {
-    match previous {
-      Some(row) => {
-        let old = text_column(row,"parent_station")
-        if old!="" && old!=peer {
-          match r.plane {
-            Some(plane) => {
-              let message = base_codec::json_obj([
-                ("method",base_codec::json_str("session.configure")),("session",key_j),
-                ("leadMirror",base_codec::json_obj([("child",key_j),("led",base_codec::json_bool(false))])),
-              ])
-              let reply = r.pending(fn(answer : Result[host_mesh::PeerAnswer,String]) -> Unit {
-                match answer { Err(e) => io_eprintln(w,"could not clear the previous leader: "+e); _ => () }
-              })
-              let _ = plane.ask_to(Some(ws),old,message,None,reply)
-            }
-            None => ()
-          }
-        }
-      }
-      None => ()
-    }
-  }
+  if result.1 { r.lead_changed(ws,key,field(lead,"mode"),previous,clock_now_ms(w),key,skip=peer) }
   if change is Obj(_) || result.1 { told_session(owner,key) }
   Ok(base_codec::json_obj([
     ("text",base_codec::json_str(base_codec::json_stringify(result.0))),("target",key_j),

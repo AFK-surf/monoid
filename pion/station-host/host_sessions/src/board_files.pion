@@ -209,3 +209,29 @@ fn Remoting::board_route(self : Remoting, pool : WaitPool, ask : host_mesh::Memb
   let job = BoardAsked(MemberBoard::{data:self.data,ask:ask,path:path,query:query,drafts:drafts})
   if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
 }
+
+// A person's drafts read or changed by the actor (member_records.pion `personal_records`), their files looked at here on
+// the wait pool: a change carried first (board-drafts.ts `carry`: a draft gone has its files put aside for a day, a file
+// it no longer names dropped, what was put aside a day ago let go), then the files there are said with the drafts.
+struct BoardCarry {
+  data : String
+  ask : host_mesh::MemberAsk
+  // The drafts as they were before a PUT; none for a GET.
+  was : Option[String]
+  // The drafts as kept now, by id, and what the answer says of them (`drafts`).
+  kept : String
+  said : String
+}
+
+fn BoardCarry::run(self : BoardCarry) -> Unit {
+  let ws = self.ask.viewer.workspace
+  let sub = self.ask.viewer.sub
+  let kept = match base_codec::json_parse(self.kept) { Ok(k) => k; Err(_) => base_codec::json_obj([]) }
+  match self.was {
+    Some(text) => board_carried(self.data,ws,sub,match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_obj([]) },kept,host_shim::wall_ms())
+    None => ()
+  }
+  let answer = match base_codec::json_parse(self.said) { Ok(Obj(fs)) => fs; _ => [] }
+  answer.push(("files",base_codec::json_arr(board_kept(self.data,ws,sub,kept))))
+  self.ask.answer(200,"application/json",base_codec::json_stringify(base_codec::json_obj(answer)))
+}

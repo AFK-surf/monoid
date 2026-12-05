@@ -268,7 +268,9 @@ station starts (`screen_claims.pion`). A session_send's files are copied on the 
 its letter kept by the actor (`Request::LetterFiled`); feedback_send/feedback_reply post signed to the cloud there too
 (`feedback.pion`, declared only on a stable still.fail station). Each member's Git commit identity is Node's
 `<data>/git-identities.json` (v2), given each process and job as GIT_CONFIG_* (`git_identities.pion`, a warm runner's
-signature carrying it); a draft's files on the board are `<data>/board-files` shared with Node (`board_files.pion`);
+signature carrying it); a draft's files on the board are `<data>/board-files` shared with Node (`board_files.pion`,
+looked at and carried on the wait pool, the drafts kept by the actor); chat_configure's `for` says the change in the led
+chat, coded, and tells a leader on another station to let it go (`lead_notice.pion`);
 the station's own door reads a chat's files as a member's does (`session_files_local.pion` over `member_files.pion`).
 `tests/e2e/member-workspaces.test.ts` checks these and each workspace's routes on the real host.
 
