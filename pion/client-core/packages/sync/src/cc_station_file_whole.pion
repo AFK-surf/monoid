@@ -67,7 +67,7 @@ fn ClientCore::kept_file(self : ClientCore, st : String, session : String, name 
 }
 
 /// Keeps what a chat shows small as its station sent it (`bytes`: base64); past `FILES_KEPT`, the least lately shown go.
-fn ClientCore::keep_file(self : ClientCore, st : String, session : String, name : String, kind : String, type_ : String, bytes : String) -> Unit {
+pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, name : String, kind : String, type_ : String, bytes : String) -> Unit {
   if bytes.length() > FILE_KEPT_MOST {
     return
   }
@@ -80,6 +80,7 @@ fn ClientCore::keep_file(self : ClientCore, st : String, session : String, name 
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(_) => return
   }
+  self.forget_drawn_file(st, session, Some(name))
   let mut total = match self.db.all(FILE_KEPT_TOTAL, []) {
     sql::SqlResult::Ok(r) => if r.length() > 0 { sql::col_int64(r[0], 0) } else { 0L }
     sql::SqlResult::Err(_) => 0L
@@ -97,6 +98,7 @@ fn ClientCore::keep_file(self : ClientCore, st : String, session : String, name 
     }
     let r = rows[i]
     let _ = self.db.run(FILE_KEPT_DROP, [r[0], r[1], r[2], r[3]])
+    self.forget_drawn_file(sql::col_text(r, 0), sql::col_text(r, 1), Some(sql::col_text(r, 2)))
     total = total - sql::col_int64(r, 4)
   }
 }

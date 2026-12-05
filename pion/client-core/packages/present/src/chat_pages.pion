@@ -447,6 +447,27 @@ pub fn page_shown(message : base_codec::Json, agents : Array[base_codec::Json], 
   m
 }
 
+pub fn attachment_owner(agents : Array[base_codec::Json], path : Option[String], author : Option[String]) -> Option[String] {
+  match path {
+    Some(pth) => {
+      for a in agents {
+        let ws = match cj_text(cj_at(a, "session"), "workspace") {
+          Some(w) => w
+          None => "\u{0}"
+        }
+        if pth.starts_with(ws + "/") {
+          return cj_text(cj_at(a, "session"), "key")
+        }
+      }
+    }
+    None => ()
+  }
+  match author {
+    Some(a) => Some(a)
+    None => if agents.length() > 0 { cj_text(cj_at(agents[0], "session"), "key") } else { None }
+  }
+}
+
 /// What a page draws each message with (`drawn`): whose session keeps each of its files (`owner`, the agent whose
 /// workspace its path is in, else an agent's message's own, else the chat's first agent's), whether its agent is one of
 /// the chat's (`by.here`), its words read as Markdown (`md`, of `md_of`: an agent's and still.fail's, never a person's)
@@ -457,26 +478,6 @@ pub fn page_drawn(messages : Array[base_codec::Json], agents : Array[base_codec:
     match cj_text(cj_at(a, "session"), "key") {
       Some(k) => keys.push(k)
       None => ()
-    }
-  }
-  let owner = fn(path : Option[String], author : Option[String]) -> Option[String] {
-    match path {
-      Some(pth) => {
-        for a in agents {
-          let ws = match cj_text(cj_at(a, "session"), "workspace") {
-            Some(w) => w
-            None => "\u{0}"
-          }
-          if pth.starts_with(ws + "/") {
-            return cj_text(cj_at(a, "session"), "key")
-          }
-        }
-      }
-      None => ()
-    }
-    match author {
-      Some(a) => Some(a)
-      None => if agents.length() > 0 { cj_text(cj_at(agents[0], "session"), "key") } else { None }
     }
   }
   let out : Array[base_codec::Json] = []
@@ -495,7 +496,7 @@ pub fn page_drawn(messages : Array[base_codec::Json], agents : Array[base_codec:
             owned.push(f)
             continue
           }
-          match owner(cj_text(f, "path"), author) {
+          match attachment_owner(agents, cj_text(f, "path"), author) {
             Some(k) => owned.push(cj_with(f, "owner", base_codec::json_str(k)))
             None => owned.push(f)
           }

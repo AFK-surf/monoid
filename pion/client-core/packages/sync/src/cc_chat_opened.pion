@@ -41,9 +41,9 @@ fn ClientCore::chat_opened_source(self : ClientCore, station : String, thread : 
 }
 
 /// `#opened(station, row)`: the chats `row`'s agent opened, each shaped as `OpenedChat`, in their order.
-pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_codec::Json, lang : String) -> Array[base_codec::Json] {
+pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads] = None) -> Array[base_codec::Json] {
   let items : Array[base_codec::Json] = []
-  for e in self.chat_opened_entries(station, row, lang, false, places=true) {
+  for e in self.chat_opened_entries(station, row, lang, false, places=true, draw=draw) {
     items.push(e.0)
   }
   present::opened_ordered(items)
@@ -58,6 +58,7 @@ pub fn ClientCore::chat_opened_entries(
   lang : String,
   archived_records : Bool,
   places : Bool = false,
+  draw : Option[DrawReads] = None,
 ) -> Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int)] {
   let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int)] = []
   let raw = present::hw_arr(row, "opened")
@@ -92,9 +93,12 @@ pub fn ClientCore::chat_opened_entries(
       targets.push((at, session))
     }
   }
-  let found = match store::chat_named_many(self.db, targets, archived_records) {
-    sql::SqlResult::Ok(m) => m
-    sql::SqlResult::Err(_) => Map::new()
+  let found = match draw {
+    Some(d) => d.named(self.db, targets, false)
+    None => match store::chat_named_many(self.db, targets, archived_records) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(_) => Map::new()
+    }
   }
   // (the stations each workspace has, asked once, of a workspace this account may read)
   let stations_in : Map[String, Array[base_codec::Json]] = Map::new()
@@ -153,12 +157,13 @@ pub fn ClientCore::with_opened(
   thread : Option[Int],
   session : Option[String],
   lang : String,
+  draw : Option[DrawReads] = None,
 ) -> base_codec::Json {
   let row = match self.chat_opened_source(station, thread, session) {
     Some(r) => r
     None => return value
   }
-  let opened = self.chat_opened(station, row, lang)
+  let opened = self.chat_opened(station, row, lang, draw=draw)
   if opened.length() == 0 {
     return value
   }

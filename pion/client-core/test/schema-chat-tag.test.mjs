@@ -132,7 +132,7 @@ class Pion {
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_archive", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
 const madeOf = (sql) =>
@@ -175,9 +175,16 @@ test("chat_tag, its indexes and triggers, and chat_project are the same whicheve
   for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project"]) assert.ok(columns(pn, "chat").includes(c), `chat.${c}`);
   assert.deepEqual(columns(pn, "chat_tag"), columns(ts, "chat_tag"));
 
-  // Pion opening schema.ts's database writes nothing; schema.ts opening Pion's makes none of these again.
+  // Pion adds its per-station archive index once, alongside the shared indexes.
+  const archiveIndex = db => db.all("SELECT sql FROM sqlite_master WHERE name = 'chat_station_archive'");
+  assert.deepEqual(archiveIndex(ts), []);
   const ranOnTs = await pion.open(ts);
-  assert.deepEqual(writes(ranOnTs).filter((s) => /chat_tag|chat_agent|chat_made_set|ALTER TABLE chat/.test(s)), [], "nothing of chat_tag or chat_agent made again on schema.ts's database");
+  assert.deepEqual(archiveIndex(ts), archiveIndex(pn));
+  assert.equal(archiveIndex(ts).length, 1);
+  const chatWrites = writes(ranOnTs).flatMap(q => q.split(";")).map(q => q.trim())
+    .filter(q => /chat_tag|chat_agent|chat_made_set|ALTER TABLE chat/.test(q));
+  assert.ok(chatWrites.every(q => /^CREATE (TABLE|INDEX) IF NOT EXISTS /.test(q)), JSON.stringify(chatWrites));
+  assert.deepEqual(writes(await pion.open(ts)), [], "next Pion open writes nothing");
   assert.deepEqual(madeOf(ts), tsMade);
   ensureChatColumns(pn, derive);
   assert.deepEqual(madeOf(pn), tsMade);
@@ -230,10 +237,10 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   assert.equal(cols.filter((c) => c === "hidden").length, 1, "hidden kept, not added twice");
   const rows = sql.all("SELECT id, project, hidden, title, archived_mark, archived_at, made FROM chat ORDER BY id").map((r) => r.map(num));
   assert.deepEqual(rows, [
-    ["c1", "Alpha", 1, null, 0, null, null],
-    ["c2", null, 0, null, 0, null, null],
-    ["c3", null, 0, "T", 1, 9, null],
-  ], "derived as schema.ts CHAT_COLUMNS; made left for the TypeScript core");
+    ["c1", "Alpha", 1, null, 0, null, 3],
+    ["c2", null, 0, null, 0, null, 3],
+    ["c3", null, 0, "T", 1, 9, 3],
+  ], "derived and marked current as schema.ts does");
   assert.deepEqual(tags(sql), [
     ["blue", "ws/st", "c1", "Alpha", 1],
     ["red", "ws/st", "c1", "Alpha", 1],

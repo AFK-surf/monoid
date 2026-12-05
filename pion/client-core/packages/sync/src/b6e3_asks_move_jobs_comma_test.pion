@@ -251,13 +251,13 @@ test "b6e3 long-jobs: multi-member workspace folds others' jobs/simulators/views
       base_codec::json_str(addr), base_codec::json_str("own"), base_codec::json_int(0), base_codec::json_num(1.0),
       base_codec::json_int(1), base_codec::json_str("own"), base_codec::Json::Null, base_codec::json_int64(now - 1000L),
       base_codec::Json::Null, base_codec::json_int(0), base_codec::json_int(1), base_codec::json_int(0),
-      base_codec::Json::Null, base_codec::json_int(0), base_codec::Json::Null, base_codec::json_str(own_doc),
+      base_codec::Json::Null, base_codec::json_int(0), base_codec::Json::Null, base_codec::json_str(own_doc), base_codec::json_null(), base_codec::json_int(0),
     ])
     let _ = core.db.run(sql_chat_upsert(), params=[
       base_codec::json_str(addr), base_codec::json_str("theirs"), base_codec::json_int(0), base_codec::json_num(2.0),
       base_codec::json_int(2), base_codec::json_str("theirs"), base_codec::Json::Null, base_codec::json_int64(now - 2000L),
       base_codec::Json::Null, base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0),
-      base_codec::Json::Null, base_codec::json_int(0), base_codec::Json::Null, base_codec::json_str(theirs_doc),
+      base_codec::Json::Null, base_codec::json_int(0), base_codec::Json::Null, base_codec::json_str(theirs_doc), base_codec::json_null(), base_codec::json_int(0),
     ])
 
     let jobs_snap = [
