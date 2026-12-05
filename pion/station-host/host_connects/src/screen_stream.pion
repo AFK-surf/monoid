@@ -64,13 +64,13 @@ fn screen_failure(link : SocketStream, w : World, status : Int, message : String
   link.write(w,"{\"status\":"+status.to_string()+",\"headers\":{\"content-type\":\"application/json\"}}\n"+body)
 }
 
-fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, ms : Int, words : host_upkeep::Words) -> Result[Unit,String] {
+pub fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, ms : Int, words : host_upkeep::Words) -> Result[Unit,String] {
   let input = ScreenInput::new()
   let version = views.version()
   let driving = screen_control(view)
   link.write(w,screen_state(views,pipe,view)+screen_packet(1,first.config)+screen_packet(2,first.payload))?
   let result = screen_frames_loop(w,link,views,view,pipe,input,version,driving,first.config,ms,words)
-  input.release(pipe)
+  if pipe.screen == "desktop" { input.release_helper(pipe) } else { input.release(pipe) }
   result
 }
 

@@ -170,15 +170,9 @@ fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String) 
   }
 }
 
-/// Member-layer control handoff (`ScreenHub.watchOnly`): releases held pointer buttons and every
-/// still-down key (both regular keys with their original `key`/`mods` and modifier keys) in order.
+/// Member-layer control handoff (`ScreenHub.watchOnly`): releases every still-down key first
+/// (keeping its original `key`/`mods` on the member wire) and then held pointer buttons (with 0 modifier flags).
 fn ScreenInput::release(self : ScreenInput, pipe : ScreenCapture) -> Unit {
-  for bit in [1,2,4] {
-    if (self.buttons&bit) != 0 {
-      self.buttons ^= bit
-      let _ = screen_mouse(pipe,self.x,self.y,"up",self.buttons,bit,self.held_flags(),[])
-    }
-  }
   let codes : Array[String] = []
   for code in self.held_order { codes.push(code) }
   for code in codes {
@@ -187,11 +181,16 @@ fn ScreenInput::release(self : ScreenInput, pipe : ScreenCapture) -> Unit {
     let is_mod = modifier_flag(code) != 0
     let extra = match desktop_keycodes(code) { Some((mac_code,_)) => mac_key_extra_flags(mac_code); None => 0 }
     let mac_flags = if is_mod { self.held_flags() } else { port_input_flags(hk.mods) | self.held_flags() | extra }
-    let out_mods = if is_mod { 0 } else { hk.mods }
-    let _ = member_key(pipe,code,hk.key,false,out_mods,mac_flags)
+    let _ = member_key(pipe,code,hk.key,false,hk.mods,mac_flags)
   }
   self.held.clear()
   self.held_order.clear()
+  for bit in [1,2,4] {
+    if (self.buttons&bit) != 0 {
+      self.buttons ^= bit
+      let _ = screen_mouse(pipe,self.x,self.y,"up",self.buttons,bit,self.held_flags(),[])
+    }
+  }
 }
 
 /// Desktop helper close (`MacInput.release`): releases only held pointer buttons and modifier keys.

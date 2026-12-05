@@ -169,18 +169,19 @@ test "parity(screen-input): member handoff release drops button, modifiers, and 
   w.clear()
   inp.release(pipe)
   debug_assert(w.mac.length() == 0, "already-released key emits 0 ops on release")
-  // Desktop helper close (`release_helper`) releases only buttons and modifiers, not bare regular keys.
+  // Desktop helper close (`release_helper`) releases buttons first (with held modifier flags) then modifiers only, omitting bare regular keys.
   send_key(inp, pipe, "down", "KeyC", 0)
   w.clear()
   inp.release_helper(pipe)
   debug_assert(w.mac.length() == 0, "helper close emits 0 ops for bare non-modifier key")
+  send_key(inp, pipe, "down", "KeyC", 0)
   send_key(inp, pipe, "down", "MetaLeft", 4)
   send_key(inp, pipe, "down", "ShiftLeft", 12)
   send_ptr(inp, pipe, "down", 0.2, 0.3, 1)
   send_ptr(inp, pipe, "move", 0.6, 0.7, 1)
   w.clear()
-  inp.release(pipe)
-  debug_assert(w.mac.length() == 3, "mouse up + 2 modifier ups")
+  inp.release_helper(pipe)
+  debug_assert(w.mac.length() == 3, "helper close emits mouse up + 2 modifier ups (no KeyC up)")
   debug_assert(
     station_common::json_str_field(w.mac[0], "op") == Some("mouse") &&
     station_common::json_str_field(w.mac[0], "type") == Some("up") &&
@@ -189,21 +190,57 @@ test "parity(screen-input): member handoff release drops button, modifiers, and 
     j_int(w.mac[0], "button") == 0 &&
     j_int(w.mac[0], "buttons") == 0 &&
     j_int(w.mac[0], "flags") == (cmd | shift),
-    "mouse up at exact (0.6, 0.7) with cmd|shift",
+    "helper close releases mouse first at (0.6, 0.7) with cmd|shift",
   )
-  debug_assert(base_codec::json_get(w.linux[0], "flags").is_none(), "linux release mouse omits flags")
+  debug_assert(base_codec::json_get(w.linux[0], "flags").is_none(), "linux helper close mouse omits flags")
   debug_assert(
     j_int(w.mac[1], "keycode") == 55 &&
     station_common::json_bool_field(w.mac[1], "down") == Some(false) &&
     j_int(w.mac[1], "flags") == shift,
-    "MetaLeft released first with remaining shift flag",
+    "helper close releases MetaLeft second with remaining shift flag",
   )
   debug_assert(
     j_int(w.mac[2], "keycode") == 56 &&
     station_common::json_bool_field(w.mac[2], "down") == Some(false) &&
     j_int(w.mac[2], "flags") == 0,
-    "ShiftLeft released second with 0 flags",
+    "helper close releases ShiftLeft third with 0 flags",
   )
+  // Member handoff (`release`, ScreenHub.#watchOnly) releases keys first (keeping original portal mods) and then mouse buttons (with flags=0).
+  send_key(inp, pipe, "down", "MetaLeft", 4)
+  send_key(inp, pipe, "down", "ShiftLeft", 12)
+  send_ptr(inp, pipe, "down", 0.2, 0.3, 1)
+  send_ptr(inp, pipe, "move", 0.6, 0.7, 1)
+  w.clear()
+  inp.release(pipe)
+  debug_assert(w.mac.length() == 3 && w.portal.length() == 3, "handoff emits 2 modifier ups + mouse up")
+  debug_assert(
+    station_common::json_str_field(w.portal[0], "t") == Some("key") &&
+    j_int(w.portal[0], "mods") == 4 &&
+    j_int(w.mac[0], "keycode") == 55 &&
+    station_common::json_bool_field(w.mac[0], "down") == Some(false) &&
+    j_int(w.mac[0], "flags") == shift,
+    "handoff releases MetaLeft first with portal mods=4 and remaining shift flag",
+  )
+  debug_assert(
+    station_common::json_str_field(w.portal[1], "t") == Some("key") &&
+    j_int(w.portal[1], "mods") == 12 &&
+    j_int(w.mac[1], "keycode") == 56 &&
+    station_common::json_bool_field(w.mac[1], "down") == Some(false) &&
+    j_int(w.mac[1], "flags") == 0,
+    "handoff releases ShiftLeft second with portal mods=12 and mac flags=0",
+  )
+  debug_assert(
+    station_common::json_str_field(w.portal[2], "t") == Some("pointer") &&
+    station_common::json_str_field(w.mac[2], "op") == Some("mouse") &&
+    station_common::json_str_field(w.mac[2], "type") == Some("up") &&
+    j_num(w.mac[2], "x") == 0.6 &&
+    j_num(w.mac[2], "y") == 0.7 &&
+    j_int(w.mac[2], "button") == 0 &&
+    j_int(w.mac[2], "buttons") == 0 &&
+    j_int(w.mac[2], "flags") == 0,
+    "handoff releases mouse last at (0.6, 0.7) with mac flags=0",
+  )
+  debug_assert(base_codec::json_get(w.linux[2], "flags").is_none(), "linux handoff mouse omits flags")
   w.clear()
   inp.release(pipe)
   debug_assert(w.mac.length() == 0, "second release emits nothing")
