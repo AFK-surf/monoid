@@ -44,10 +44,12 @@ pub struct ConnectsHandle {
   pub user_screens : UserBrowserScreens
   // The member terminals open now (terminal_hub.pion).
   pub open_terminals : AtomicInt
+  // The folders members' devices watch (drive_watches.pion), none where its thread could not start.
+  pub watches : Option[DriveWatches]
 }
 
 pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
-  ConnectsHandle::{ box: self.box, browser:self.browser, running_browsers:self.running_browsers, data_dir: self.data_dir, next_term_id: self.next_term_id, hub_cmds: self.hub_cmds, drive: self.drive, screen_views:self.screen_views, user_screens:self.user_screens, open_terminals: self.open_terminals }
+  ConnectsHandle::{ box: self.box, browser:self.browser, running_browsers:self.running_browsers, data_dir: self.data_dir, next_term_id: self.next_term_id, hub_cmds: self.hub_cmds, drive: self.drive, screen_views:self.screen_views, user_screens:self.user_screens, open_terminals: self.open_terminals, watches: self.watches }
 }
 
 pub struct ConnectsRoutes {
@@ -656,7 +658,8 @@ pub fn with_connects_with_sink(
     if ready.recv() == Some(true) && browser_ready.recv() == Some(true) {
       let _ = hub_ready.recv()
       started.store(1)
-      run(ConnectsHandle::{ box: box, browser, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:ScreenViews::new(), user_screens:users, open_terminals: open_terminals })
+      let watches = match DriveWatches::start(w, s, stop) { Ok(x) => Some(x); Err(e) => { io_eprintln(w, "drive: folders not watched: " + e); None } }
+      run(ConnectsHandle::{ box: box, browser, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:ScreenViews::new(), user_screens:users, open_terminals: open_terminals, watches: watches })
     }
     host_runtime::cancel(stop)
     hub_cmds.close()

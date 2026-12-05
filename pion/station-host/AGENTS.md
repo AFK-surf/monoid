@@ -40,8 +40,10 @@ workspace has its own pinned folders (`drive.workspaces[<id>]`), every folder (t
 home member who may write, roots pinned through host_upkeep's `update_config`, a member's transfers their own, `GET
 /overview`'s drive `GET /drive`'s (host_connects `drive_view.pion`); a zip is made apart in the temporary files and read
 from its own `root`; a file or folder sent in a chat (`POST /drive/stage`) waits where uploads wait, named and placed
-by host_sessions `upload_place` as an upload is, so a message takes it as it takes one; no `/drive/watch` over the door
-(`watch: false`), the app reading a folder as it shows it. Copies into the drive (drive/transfers.ts, grants.ts,
+by host_sessions `upload_place` as an upload is, so a message takes it as it takes one; a folder a device shows is
+watched (`GET /drive/watch`, drive/watch.ts) by host_connects' `DriveWatches` (`drive_watches.pion`, one thread for all,
+a reactor over their descriptors): followed as events, a keepalive written so a stream gone is found and let go on its
+`MemberNote::Gone`, or asked again and again by a device from before (`id`). Copies into the drive (drive/transfers.ts, grants.ts,
 module.ts) are host_connects' `DriveService`: a grant signed with `<data>/drive-grant.key` in Node's form (`drive_grants.pion`,
 so either engine checks the other's), other stations' `drive.walk`/`drive.part`/`drive.release` answered over
 `PlaneInbox::serve` as the member the grant names would read, and the transfers run one at a time on a thread of their
@@ -277,12 +279,22 @@ chunks there and never older, files by hash, a fold only by the station a copy i
 every batch and file, no copy taken while the disk is low). A separate worker sends this station's own copies to
 `backup.s3` with SigV4 and SFB1. It lists each target on startup and after a failed request, then sends missing objects.
 It publishes a chat head before sending transcripts. Changes to `config.json` wake the worker and cancel any old request.
-The backup settings read shows target progress without credentials. One chat of a copy kept here is read for another
+The backup settings read shows target progress without credentials; members change them (`PUT /copies/settings`,
+written to config.json's `backup` in Node's form through `update_config`), try an S3 target (`POST /copies/s3/test`) and
+read the backup history (`GET /copies/history`: `<data>/replica/history.json` in Node's form, written by both threads
+and the S3 worker, `copies_history.pion`) on host_sessions' wait pool (`member_copies.pion`). One chat of a copy kept here is read for another
 station's handoff (`replica.chat`, `copies_chat.pion`: `--builder replica-chat` in a process of its own, one at a time,
-three waiting at most, one asked again meanwhile sharing its reading, the last four kept). Copies are not handed over between keepers here yet.
+three waiting at most, one asked again meanwhile sharing its reading, the last four kept), and for this station's own
+(`POST /copies/handoff`, host_sessions `member_handoff.pion`: refused while that station answers `replica.hello`, the
+newest copy read first among the keepers, the chat opened on the sessions actor as the member's with the handoff prompt,
+its key made of the client's so a retry finds it). A lost station's copy is brought from a station that keeps it into
+`<data>/restore/` (`POST /copies/restore`, `copies_restore.pion`, only into a station with no chat of its own), and the
+station asks the launcher to start it again (`CopiesHandle.restarts`) for `take_back.pion` to put it in; from an S3
+target (`s3:<id>`) each object is read and opened as the S3 worker sealed it. Copies are not handed over between keepers here yet.
 
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
-(`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;
+(`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back` and `/move/stop` (station_move
+`stop`, `move_stop.pion`: nothing further of the turn starts, the chat under way finishes); one turn at a time;
 the peers' `handover.*`, `move.*`, `session.message` over `PlaneInbox::serve`) on host_upkeep's
 `handover_*.pion`: Node's request names and shapes (no packs; `move.back` is a told step both ways, `move_told.pion`:
 answered `under` at once, its end told by `move.told`, since a Node station answers a request in 30 s at most and its
@@ -291,7 +303,10 @@ it runs on lent for that workspace where it goes, never moved (`move_lend.pion` 
 `share_move.pion`: `share.borrow`), one login to one station at a time; kept in `<data>/move/accounts-lent.log` in Node's
 `LentLog` format as the one record of it (a begun lend noted first, put right at start), and taken back only once its
 last chat is home by any way and `move.uses` there says none runs on it, looked at again as stations are settled with
-and on `move.unused`. Logins are known across stations by one rule for plan and hand-over (`accounts_of.pion`, Node's
+and on `move.unused`. A chat moved without what it needs whose login the other station lacks is refused in Node's
+words (`needsFirst`) unless asked to go ahead (`arriveStopped`, `move_arrive.pion` both sides): it goes saying what it
+waits for (`stoppedFor`), and the station taking it holds it (`<data>/move/stopped.log` in Node's `KeptLog` format, reading legacy `stopped.json`, held again as it starts)
+till `move.arrived` says that login came, which a whole move tells as it moves each login's host. Logins are known across stations by one rule for plan and hand-over (`accounts_of.pion`, Node's
 `accountOf`). A chat is held through the sessions
 actor's lease (`Request::Hold`) and never runs while `handed_over` names it. The receiver admits only the station and
 workspace the mesh authenticated, rows of its own sessions and their threads, and keeps what it put in with each
@@ -329,7 +344,8 @@ either side refusing the move, never written over; the move kept in `<data>/repl
 it is asked again, the connect taking nothing here meanwhile), and runs its
 connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
 (Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused
-(replica/module.ts `RETIRE_STARTS`); of the peers' `retire.*` (`retire_asked.pion`) only `retire.ask`'s `preview`,
+(replica/module.ts `RETIRE_STARTS`), `DELETE /retire` answers that nothing retires here and `POST /retire/again` that
+nothing is to try again, as does station_retire (`retire_tool.pion`, hidden from tools/list); of the peers' `retire.*` (`retire_asked.pion`) only `retire.ask`'s `preview`,
 `status` and `cancel` and `retire.room` are answered, every step of a retirement refused in station_retire's words for one
 switched off. What a move carries besides chats and logins, as the station taking it answers, is host_sessions'
 `MoveItems` (`move_items.pion`, its own threads and sink): `move.repo.*` (host_upkeep `move_repos.pion`: a clone in

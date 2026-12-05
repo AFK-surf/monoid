@@ -393,6 +393,11 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               None => return None
             }
             "station_version" => handle_station_version_mcp(w, owner.data, app, coerced)
+            // (hidden from tools/list on purpose, as on Node: tools/retire.ts)
+            "station_retire" => match moves {
+              Some(m) => { m.retire_tool_later(base_codec::json_stringify(coerced),session,workspace.unwrap_or(""),base_codec::json_stringify(id),done); return None }
+              None => text_result("retiring a station is not available on this station",true)
+            }
             "station_move" => match moves {
               Some(m) => { m.tool_later(base_codec::json_stringify(coerced),session,workspace.unwrap_or(""),base_codec::json_stringify(id),done); return None }
               None => text_result("moving chats is not available on this station",true)
