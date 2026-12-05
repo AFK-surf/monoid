@@ -126,3 +126,42 @@ test "another station's connect.list: by the secret's fingerprint, of that works
   debug_assert(!ask("w2","slack","{\"botToken\":\"xoxb-1\"}"), "not of another workspace")
   debug_assert(ask("w2","feishu","{\"appId\":\"cli_x\"}") && !ask("w2","feishu","{\"appId\":\"cli_y\"}"), "a joined workspace's by its app")
 }
+
+test "feishu registration keeps polled credentials across consecutive write failures and saves on recovery" {
+  let data = station_sys::tmpdir() + "/host-sessions-feishu-retry-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  debug_assert(station_sys::mkdir_p(data), "data dir")
+  let regs = Registrations::new(data)
+  let r = jp("{\"id\":\"reg1\",\"by\":\"kai@example.com\",\"url\":\"https://open.feishu.cn/x\",\"expiresAt\":9999999999999,\"state\":\"waiting\",\"error\":null,\"domain\":\"feishu\",\"app\":null,\"appId\":null,\"deviceCode\":\"dc-once\",\"interval\":1,\"workspace\":null,\"context\":null,\"connectId\":null}")
+  debug_assert(regs.write([r]).is_ok(), "initial waiting registration written")
+  // Make the directory read-only so atomic write fails while read still sees the waiting record.
+  debug_assert(station_sys::chmod(data, 320), "chmod 0500")
+  let mut polls = 0
+  let ask = fn(_domain : String, _code : String) -> Result[base_codec::Json, String] {
+    polls = polls + 1
+    if polls == 1 {
+      Ok(jp("{\"client_id\":\"cli_first\",\"client_secret\":\"sec_first\",\"user_info\":{\"open_id\":\"ou_first\"}}"))
+    } else {
+      Ok(jp("{\"error\":\"expired_token\"}"))
+    }
+  }
+  let noop = fn(_m : String) -> Unit { () }
+  // Six consecutive attempts while storage is unwritable: must poll Feishu only once and keep credentials in memory.
+  for _ in 0..<6 {
+    debug_assert(!poll_registration_with(regs, r, 1000L, ask, noop), "write must fail while dir is 0500")
+  }
+  debug_assert(polls == 1, "must not re-poll Feishu after receiving credentials")
+  debug_assert(regs.has_pending("reg1"), "credentials kept in memory")
+  // Storage recovers: next attempt persists the first returned credentials without re-polling.
+  debug_assert(station_sys::chmod(data, 448), "chmod 0700")
+  debug_assert(poll_registration_with(regs, r, 2000L, ask, noop), "persists once storage recovers")
+  debug_assert(polls == 1, "still no second poll on recovery")
+  debug_assert(!regs.has_pending("reg1"), "pending cleared after persist")
+  let saved = match regs.read_disk() { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(saved.length() == 1, "one registration")
+  debug_assert(field(saved[0], "state") == "done", "marked done")
+  debug_assert(field(prop(saved[0], "app"), "appId") == "cli_first", "kept first appId")
+  debug_assert(field(prop(saved[0], "app"), "appSecret") == "sec_first", "kept first appSecret")
+  debug_assert(prop(saved[0], "deviceCode") is Null, "deviceCode cleared")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

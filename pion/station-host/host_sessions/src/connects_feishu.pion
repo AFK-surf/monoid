@@ -134,7 +134,7 @@ fn feishu_secret(w : World, data : String, asker : Asker, id : String, input : b
   let (_,errors) = verify_feishu_app(w,asker.words,jtext(prop(f,"appId")),secret,domain_of(prop(f,"domain")))
   if errors.length() > 0 { return Err(refusal(400,errors.join(asker.tr("station.list.semicolon",[])))) }
   set_connect_part(w,data,id,"feishu",fn(x : base_codec::Json) -> base_codec::Json { with_key(x,"appSecret",base_codec::json_str(secret)) })?
-  Ok(route_answer(base_codec::json_null(),"*",true))
+  Ok(Answered::{body:base_codec::json_null(),overview:"*",changed:true,reconnect:id})
 }
 
 // ── the registrar ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -152,14 +152,28 @@ fn run_registrar(w : World, job : MemberConnects) -> Unit {
   let backoff : Map[String,Int64] = Map::new()
   while !host_runtime::cancelled(job.stop) {
     let now = clock_now_ms(w)
+    for pid in job.regs.pending_ids() {
+      if now < due.get(pid).unwrap_or(0L) { continue }
+      if job.regs.flush_pending(w,pid) {
+        let _ = due.remove(pid)
+        job.told(200,base_codec::json_obj([]),"*",false,"")
+      } else {
+        due.set(pid,clock_now_ms(w) + 5000L)
+      }
+    }
     let all = match job.regs.read(w) { Ok(a) => a; Err(e) => { io_eprintln(w,"feishu: registrations not read: " + e); [] } }
     for r in all {
       let id = field(r,"id")
       if now < due.get(id).unwrap_or(0L) { continue }
       if field(r,"state") == "waiting" && field(r,"deviceCode") != "" {
         // (an app made or an end shown at once: register.ts `end`, `changed`)
-        if poll_registration(w,job.regs,r) { job.told(200,base_codec::json_obj([]),"*",false,"") }
-        due.set(id,clock_now_ms(w) + (match prop(r,"interval") { Num(n,_) if n > 0.0 => n.to_int64(); _ => 5L }) * 1000L)
+        if poll_registration(w,job.regs,r) {
+          let _ = due.remove(id)
+          job.told(200,base_codec::json_obj([]),"*",false,"")
+        } else {
+          let wait = if job.regs.has_pending(id) { 5L } else { match prop(r,"interval") { Num(n,_) if n > 0.0 => n.to_int64(); _ => 5L } }
+          due.set(id,clock_now_ms(w) + wait * 1000L)
+        }
       } else if field(r,"state") == "done" && !(prop(r,"app") is Null) && !(prop(r,"context") is Null) && field(r,"connectId") == "" {
         let ctx = prop(r,"context")
         let viewer = scan_viewer_of(prop(ctx,"viewer"))

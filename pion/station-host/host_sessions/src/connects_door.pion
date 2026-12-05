@@ -77,7 +77,7 @@ struct ConnectsDoor {
 }
 
 fn ConnectsDoor::new(data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request], pool : WaitPool, plane : Option[host_mesh::PlaneInbox]) -> ConnectsDoor {
-  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,plane:plane,regs:Registrations::{data:data,lock:Mutex::new(0)},asks:Map::new(),next:0L}
+  ConnectsDoor::{data:data,stop:stop,box:box,pool:pool,plane:plane,regs:Registrations::new(data),asks:Map::new(),next:0L}
 }
 
 // The routes this door serves (connects.ts, slack.ts, feishu.ts, comma.ts, group.ts, workspace.ts `move`).

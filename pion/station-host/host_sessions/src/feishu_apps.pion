@@ -95,19 +95,91 @@ fn feishu_addons() -> base_codec::Json {
 }
 
 // The registrations as kept, one at a time: what reads and writes them holds `lock` (`Registrations.all`).
+// `pending` keeps an app returned by Feishu while storage cannot be written yet (register.ts:285), so the only copy is
+// never lost and Feishu is never polled again for it.
 struct Registrations {
   data : String
   lock : Mutex[Int]
+  pending : Mutex[Map[String,String]]
+}
+
+fn Registrations::new(data : String) -> Registrations {
+  Registrations::{data:data,lock:Mutex::new(0),pending:Mutex::new(Map::new())}
+}
+
+fn Registrations::has_pending(self : Registrations, id : String) -> Bool {
+  let m = self.pending.lock()
+  let has = m.contains(id)
+  self.pending.unlock()
+  has
+}
+
+fn Registrations::pending_ids(self : Registrations) -> Array[String] {
+  let m = self.pending.lock()
+  let ids = m.keys()
+  self.pending.unlock()
+  ids
+}
+
+fn Registrations::set_pending(self : Registrations, id : String, app : base_codec::Json) -> Unit {
+  let m = self.pending.lock()
+  m.set(id,base_codec::json_stringify(app))
+  self.pending.unlock()
+}
+
+fn Registrations::flush_pending(self : Registrations, w : World, id : String) -> Bool {
+  self.flush_pending_with(id,fn(m : String) { io_eprintln(w,m) })
+}
+
+fn Registrations::flush_pending_with(self : Registrations, id : String, warn : (String) -> Unit) -> Bool {
+  let _ = self.lock.lock()
+  let pm = self.pending.lock()
+  let raw = pm.get(id)
+  self.pending.unlock()
+  let app = match raw {
+    Some(s) => match base_codec::json_parse(s) { Ok(j) => j; Err(_) => { self.lock.unlock(); return false } }
+    None => { self.lock.unlock(); return false }
+  }
+  let ok = match self.read_disk() {
+    Err(e) => { warn("feishu: registration not stored; retrying: " + e); false }
+    Ok(all) => {
+      let at = reg_index(all,id)
+      if at < 0 {
+        let pm2 = self.pending.lock()
+        let _ = pm2.remove(id)
+        self.pending.unlock()
+        false
+      } else {
+        all[at] = with_key(with_key(with_key(with_key(all[at],"app",app),"appId",prop(app,"appId")),"deviceCode",base_codec::json_null()),"state",base_codec::json_str("done"))
+        match self.write(all) {
+          Ok(_) => {
+            let pm2 = self.pending.lock()
+            let _ = pm2.remove(id)
+            self.pending.unlock()
+            true
+          }
+          Err(e) => { warn("feishu: registration not stored; retrying: " + e); false }
+        }
+      }
+    }
+  }
+  self.lock.unlock()
+  ok
 }
 
 fn Registrations::path(self : Registrations) -> String { self.data + "/feishu-registrations.json" }
 
 // What the file keeps (none: an empty list); one that is there and cannot be read is never written over.
-fn Registrations::read(self : Registrations, w : World) -> Result[Array[base_codec::Json],String] {
-  match fs_read(w,self.path()) {
-    Ok(t) => match base_codec::json_parse(t) { Ok(Arr(xs)) => Ok(xs); Ok(_) => Err("invalid feishu registration store"); Err(_) => Err("invalid JSON in " + self.path()) }
+fn Registrations::read_disk(self : Registrations) -> Result[Array[base_codec::Json],String] {
+  match station_sys::read_file_strict(self.path()) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(Arr(xs)) => Ok(xs); Ok(_) => Err("invalid feishu registration store"); Err(_) => Err("invalid JSON in " + self.path()) }
     Err(_) => if station_sys::lstat_raw(self.path()) is Some(_) { Err("cannot read " + self.path()) } else { Ok([]) }
   }
+}
+
+fn Registrations::read(self : Registrations, w : World) -> Result[Array[base_codec::Json],String] {
+  let _ = w
+  self.read_disk()
 }
 
 fn Registrations::write(self : Registrations, all : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -115,14 +187,19 @@ fn Registrations::write(self : Registrations, all : Array[base_codec::Json]) -> 
 }
 
 // `f` over what is kept, written once it changed something, under the lock; its answer.
-fn[T] Registrations::change(self : Registrations, w : World, f : (Array[base_codec::Json]) -> Result[(Bool,T),String]) -> Result[T,String] {
+fn[T] Registrations::change_disk(self : Registrations, f : (Array[base_codec::Json]) -> Result[(Bool,T),String]) -> Result[T,String] {
   let _ = self.lock.lock()
-  let res = match self.read(w) {
+  let res = match self.read_disk() {
     Err(e) => Err(e)
     Ok(all) => match f(all) { Ok((true,v)) => match self.write(all) { Ok(_) => Ok(v); Err(e) => Err(e) }; Ok((false,v)) => Ok(v); Err(e) => Err(e) }
   }
   self.lock.unlock()
   res
+}
+
+fn[T] Registrations::change(self : Registrations, w : World, f : (Array[base_codec::Json]) -> Result[(Bool,T),String]) -> Result[T,String] {
+  let _ = w
+  self.change_disk(f)
 }
 
 fn reg_index(all : Array[base_codec::Json], id : String) -> Int { for i in 0..<all.length() { if field(all[i],"id") == id { return i } }; -1 }
@@ -186,8 +263,8 @@ fn begin_registration(w : World, regs : Registrations, by : String, domain : Str
 }
 
 // Registration `id` with `f` put on it (None: gone meanwhile, nothing written).
-fn update_registration(w : World, regs : Registrations, id : String, f : (base_codec::Json) -> base_codec::Json) -> Result[Option[base_codec::Json],String] {
-  regs.change(w,fn(all : Array[base_codec::Json]) -> Result[(Bool,Option[base_codec::Json]),String] {
+fn update_registration_disk(regs : Registrations, id : String, f : (base_codec::Json) -> base_codec::Json) -> Result[Option[base_codec::Json],String] {
+  regs.change_disk(fn(all : Array[base_codec::Json]) -> Result[(Bool,Option[base_codec::Json]),String] {
     let at = reg_index(all,id)
     if at < 0 { return Ok((false,None)) }
     all[at] = f(all[at])
@@ -196,34 +273,35 @@ fn update_registration(w : World, regs : Registrations, id : String, f : (base_c
 }
 
 // Registration `r` asked of Feishu once (`ask`'s one turn); whether what the overview shows of it changed (an app made,
-// an end, another domain): the app's id and secret kept (written again until they
-// are: the only copy), a refusal or end kept; `every` its interval as it stands then (slowed by Feishu's word).
+// an end, another domain): the app's id and secret kept in memory and retried until persisted (the only copy), a
+// refusal or end kept; `every` its interval as it stands then (slowed by Feishu's word).
 fn poll_registration(w : World, regs : Registrations, r : base_codec::Json) -> Bool {
+  poll_registration_with(regs,r,clock_now_ms(w),fn(domain : String, code : String) -> Result[base_codec::Json,String] {
+    feishu_post(w,domain,[("action","poll"),("device_code",code)])
+  },fn(m : String) { io_eprintln(w,m) })
+}
+
+fn poll_registration_with(regs : Registrations, r : base_codec::Json, now_ms : Int64, ask : (String,String) -> Result[base_codec::Json,String], warn : (String) -> Unit) -> Bool {
   let id = field(r,"id")
+  if regs.has_pending(id) { return regs.flush_pending_with(id,warn) }
   let ended = fn(state : String, error : base_codec::Json) {
-    let _ = update_registration(w,regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(with_key(with_key(x,"state",base_codec::json_str(state)),"error",error),"deviceCode",base_codec::json_null()) })
+    let _ = update_registration_disk(regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(with_key(with_key(x,"state",base_codec::json_str(state)),"error",error),"deviceCode",base_codec::json_null()) })
   }
-  match prop(r,"expiresAt") { Num(n,_) if clock_now_ms(w).to_double() >= n => { ended("expired",base_codec::json_null()); return true }; _ => () }
-  let d = match feishu_post(w,field(r,"domain"),[("action","poll"),("device_code",field(r,"deviceCode"))]) { Ok(d) => d; Err(e) => { io_eprintln(w,"feishu: registration not asked: " + e); return false } }
+  match prop(r,"expiresAt") { Num(n,_) if now_ms.to_double() >= n => { ended("expired",base_codec::json_null()); return true }; _ => () }
+  let d = match ask(field(r,"domain"),field(r,"deviceCode")) { Ok(d) => d; Err(e) => { warn("feishu: registration not asked: " + e); return false } }
   if prop(d,"client_id") is Str(_) && prop(d,"client_secret") is Str(_) {
     let app = base_codec::json_obj([("appId",prop(d,"client_id")),("appSecret",prop(d,"client_secret")),("openId",match at_path(d,["user_info","open_id"]) { Str(s) => base_codec::json_str(s); _ => base_codec::json_null() })])
-    let mut tries = 0
-    while tries < 5 {
-      match update_registration(w,regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(with_key(with_key(with_key(x,"app",app),"appId",prop(app,"appId")),"deviceCode",base_codec::json_null()),"state",base_codec::json_str("done")) }) {
-        Ok(_) => return true
-        Err(e) => { io_eprintln(w,"feishu: registration not stored; retrying: " + e); tries = tries + 1; sleep_ms(w,1000) }
-      }
-    }
-    return false
+    regs.set_pending(id,app)
+    return regs.flush_pending_with(id,warn)
   }
   if field(prop(d,"user_info"),"tenant_brand") == "lark" && field(r,"domain") != "lark" && !(prop(r,"switched") is Bool(true)) {
-    let _ = update_registration(w,regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(with_key(x,"domain",base_codec::json_str("lark")),"switched",base_codec::json_bool(true)) })
+    let _ = update_registration_disk(regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(with_key(x,"domain",base_codec::json_str("lark")),"switched",base_codec::json_bool(true)) })
     return true
   }
   let every = match prop(r,"interval") { Num(n,_) if n > 0.0 => n.to_int(); _ => 5 }
   match field(d,"error") {
     "" | "authorization_pending" => false
-    "slow_down" => { let _ = update_registration(w,regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(x,"interval",base_codec::json_int(every + 5)) }); false }
+    "slow_down" => { let _ = update_registration_disk(regs,id,fn(x : base_codec::Json) -> base_codec::Json { with_key(x,"interval",base_codec::json_int(every + 5)) }); false }
     "access_denied" => { ended("denied",base_codec::json_null()); true }
     "expired_token" => { ended("expired",base_codec::json_null()); true }
     e => { ended("failed",base_codec::json_str((e + " " + field(d,"error_description")).trim())); true }
@@ -236,7 +314,7 @@ fn cancel_registration(w : World, regs : Registrations, id : String, by : String
     let at = reg_index(all,id)
     if at < 0 { return Ok((false,false)) }
     let r = all[at]
-    if field(r,"by") != by || !(prop(r,"workspace") is Null || field(r,"workspace") == ws) || field(r,"state") == "done" || !(prop(r,"context") is Null) { return Ok((false,false)) }
+    if regs.has_pending(id) || field(r,"by") != by || !(prop(r,"workspace") is Null || field(r,"workspace") == ws) || field(r,"state") == "done" || !(prop(r,"context") is Null) { return Ok((false,false)) }
     let kept : Array[base_codec::Json] = []
     for i in 0..<all.length() { if i != at { kept.push(all[i]) } }
     all.clear()

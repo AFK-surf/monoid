@@ -47,7 +47,8 @@ test("connects' routes over the member door and the station's own: Slack, Feishu
   // Slack's Web API (web.ts), its app API (apps.ts) and the bots' tokens checked (surface.ts `verifySlackTokens`).
   s["/api/auth.test"] = (a) => a.auth === "Bearer xoxb-good" ? { ok: true, team: "Acme", team_id: "T1", url: "https://acme.slack.com/", user_id: "UBOT", user: "bot", bot_id: "B1" }
     : a.auth.startsWith("Bearer xoxe.xoxp-") ? { ok: true, team: "Acme", user_id: "UME", user: "me" } : { ok: false, error: "invalid_auth" };
-  s["/api/users.info"] = (a) => a.form.get("user") === "UBOT" ? { ok: true, user: { real_name: "Mock Bot", profile: { display_name: "Mock Bot", image_72: "https://img/bot.png" } } } : { ok: true, user: { profile: { display_name: "Lin", email: "lin@example.com" } } };
+  let botDisplayName = "Mock Bot";
+  s["/api/users.info"] = (a) => a.form.get("user") === "UBOT" ? { ok: true, user: { real_name: botDisplayName, profile: { display_name: botDisplayName, image_72: "https://img/bot.png" } } } : { ok: true, user: { profile: { display_name: "Lin", email: "lin@example.com" } } };
   s["/api/team.info"] = () => ({ ok: true, team: { name: "Acme Inc", domain: "acme" } });
   s["/api/apps.connections.open"] = (a) => a.auth === "Bearer xapp-good" ? { ok: true, url: "ws://127.0.0.1:1/never" } : { ok: false, error: "invalid_auth" };
   s["/api/tooling.tokens.rotate"] = (a) => a.form.get("refresh_token") === "xoxe-1-refresh" ? { ok: true, token: "xoxe.xoxp-access", refresh_token: "xoxe-1-next", exp: Math.floor(Date.now() / 1000) + 43200, team_id: "T1" } : { ok: false, error: "invalid_refresh_token" };
@@ -55,7 +56,11 @@ test("connects' routes over the member door and the station's own: Slack, Feishu
   let manifest: any = null;
   s["/api/apps.manifest.export"] = () => ({ ok: true, manifest });
   s["/api/apps.manifest.validate"] = () => ({ ok: true });
-  s["/api/apps.manifest.update"] = (a) => { manifest = JSON.parse(a.form.get("manifest")!); return { ok: true, permissions_updated: true }; };
+  s["/api/apps.manifest.update"] = (a) => {
+    manifest = JSON.parse(a.form.get("manifest")!);
+    if (manifest?.display_information?.name) botDisplayName = manifest.display_information.name;
+    return { ok: true, permissions_updated: true };
+  };
   s["/api/bots.info"] = () => ({ ok: true, bot: { app_id: "A7" } });
   s["/api/users.list"] = () => ({ ok: true, members: [
     { id: "U2", name: "zed", profile: { email: "Zed@Example.com", real_name: "Zed" }, is_restricted: true },
@@ -179,6 +184,8 @@ test("connects' routes over the member door and the station's own: Slack, Feishu
     assert.equal(changed.json.permissionsUpdated, true, changed.text);
     assert.equal(manifest.display_information.name, "Renamed");
     assert.ok(!manifest.oauth_config.scopes.bot.includes("files:read"));
+    await given("reconnected Slack worker refreshes local botName", () => connect("mock-bot")?.slack?.botName === "Renamed", station.err);
+    assert.equal((await ask(owner, "GET", "/overview")).json.connects.find((c: any) => c.id === "mock-bot")?.name, "Renamed");
     assert.equal((await ask(owner, "PUT", "/connects/mock-bot/slack-app", { backgroundColor: "red" })).status, 400);
     assert.equal((await ask(owner, "POST", "/connects/mock-bot/slack-app", {})).status, 400, "it has an app already");
     assert.equal((await ask(owner, "DELETE", "/slack/config-tokens/T1")).status, 200);
@@ -200,9 +207,12 @@ test("connects' routes over the member door and the station's own: Slack, Feishu
     const fc = await ask(owner, "POST", "/feishu/connects", { feishu: { appId: "cli_abc", appSecret: "good", threads: true }, bind: { runtime: "claude" } });
     assert.equal(fc.json.id, "fei-bot", fc.text);
     assert.deepEqual(connect("fei-bot").feishu, { appId: "cli_abc", appSecret: "good", domain: "feishu", threads: true, botName: "Fei Bot", botOpenId: "ou_bot", botImage: "https://img/fei.png", tenant: { key: "tk1", name: "Acme" } });
+    await given("initial Feishu worker authenticates with old secret", () => p0.of("/open-apis/auth/v3/tenant_access_token/internal").filter((a) => a.json?.app_id === "cli_abc" && a.json?.app_secret === "good").length >= 2, station.err);
     assert.equal((await ask(owner, "PUT", "/feishu/connects/fei-bot/secret", { appSecret: "wrong" })).status, 400);
+    const newSecretBefore = p0.of("/open-apis/auth/v3/tenant_access_token/internal").filter((a) => a.json?.app_id === "cli_abc" && a.json?.app_secret === "new").length;
     assert.equal((await ask(owner, "PUT", "/feishu/connects/fei-bot/secret", { appSecret: "new" })).status, 200);
     assert.equal(connect("fei-bot").feishu.appSecret, "new");
+    await given("reconnected Feishu worker authenticates with rotated secret", () => p0.of("/open-apis/auth/v3/tenant_access_token/internal").filter((a) => a.json?.app_id === "cli_abc" && a.json?.app_secret === "new").length >= newSecretBefore + 2, station.err);
     assert.equal((await ask(joined, "PUT", "/feishu/connects/fei-bot/secret", { appSecret: "new" })).status, 404);
     const scan = await ask(owner, "POST", "/feishu/registrations", { name: "Scanned", bind: { runtime: "claude" } });
     assert.equal(scan.status, 200, scan.text);
