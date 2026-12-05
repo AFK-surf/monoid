@@ -50,6 +50,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "../native/station_uninstall.h"  // this machine's station taken away with the app (station_with_app)
+#include "../native/station_with_app.h"   // cross-brand coexistence & path boundary helpers for uninstall
 
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "cabinet.lib")
@@ -123,7 +124,7 @@ static void env_get(const wchar_t *name, wchar_t *out, size_t cap) {
 }
 
 static unsigned char *read_all(const wchar_t *path, size_t *n) {
-  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
   if (f == INVALID_HANDLE_VALUE) return NULL;
   LARGE_INTEGER size;
   GetFileSizeEx(f, &size);
@@ -478,10 +479,21 @@ static int raw(const wchar_t *to) {
 static wchar_t app_name[128], app_id[128], exe_name[128], dir_name[128], version[64];
 static wchar_t install_dir[MAX_PATH];
 
+// UTF-16 to UTF-8 helper into a fixed buffer (empty string on failure).
+static void wide_to_utf8(const wchar_t *w, char *out, size_t cap) {
+  if (!out || cap == 0) return;
+  out[0] = 0;
+  if (!w || !*w) return;
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL);
+  if (n <= 0) out[0] = 0;
+}
+
 // what the uninstall entry of an install at `dir` is called (the desktop app's installer's GUID, or this one's id):
 // found by where its entries point, "" none
 static void uninstall_key_of(const wchar_t *dir, wchar_t *out, size_t cap) {
   out[0] = 0;
+  char dir8[MAX_PATH * 4];
+  wide_to_utf8(dir, dir8, sizeof dir8);
   HKEY root;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ, &root) != ERROR_SUCCESS)
     return;
@@ -493,8 +505,10 @@ static void uninstall_key_of(const wchar_t *dir, wchar_t *out, size_t cap) {
     DWORD wn = sizeof where, un = sizeof uninstall;
     RegGetValueW(root, name, L"InstallLocation", RRF_RT_REG_SZ, NULL, where, &wn);
     RegGetValueW(root, name, L"UninstallString", RRF_RT_REG_SZ, NULL, uninstall, &un);
-    size_t dn = wcslen(dir);
-    if ((where[0] && !_wcsicmp(where, dir)) || (uninstall[0] && _wcsnicmp(uninstall + (uninstall[0] == L'"'), dir, dn) == 0)) {
+    char where8[MAX_PATH * 4], uninst8[MAX_PATH * 4];
+    wide_to_utf8(where, where8, sizeof where8);
+    wide_to_utf8(uninstall, uninst8, sizeof uninst8);
+    if ((where8[0] && station_dirs_equal(dir8, where8)) || (uninst8[0] && station_uninstall_cmd_in_dir(dir8, uninst8))) {
       lstrcpynW(out, name, (int)cap);
       break;
     }
@@ -1361,31 +1375,170 @@ static int run_hidden(wchar_t *command, DWORD ms) {
   return (int)code;
 }
 
+// Reads `APP_ID=<val>` from `<dir>\setup.env` into `out` (UTF-8), returning 1 if found.
+static int read_dir_app_id(const wchar_t *dir, char *out, size_t cap) {
+  if (!dir || !*dir || !out || cap == 0) return 0;
+  out[0] = 0;
+  wchar_t envp[MAX_PATH * 2];
+  _snwprintf(envp, MAX_PATH * 2, L"%ls\\setup.env", dir);
+  size_t en = 0;
+  unsigned char *eb = read_all(envp, &en);
+  if (!eb) return 0;
+  const char *s = (const char *)eb;
+  size_t pos = 0;
+  int found = 0;
+  while (pos < en) {
+    size_t end = pos;
+    while (end < en && s[end] != '\n') end++;
+    size_t len = end - pos;
+    while (len > 0 && (s[pos + len - 1] == '\r' || s[pos + len - 1] == ' ')) len--;
+    if (len > 7 && memcmp(s + pos, "APP_ID=", 7) == 0) {
+      size_t vlen = len - 7;
+      if (vlen >= cap) vlen = cap - 1;
+      memcpy(out, s + pos + 7, vlen);
+      out[vlen] = 0;
+      found = 1;
+      break;
+    }
+    pos = end + 1;
+  }
+  free(eb);
+  return found;
+}
+
+static void record_other_brand(const char *self8, const wchar_t *cand_dir, const wchar_t *reg_key,
+                               const wchar_t *display_name, const wchar_t *uninstall_cmd, int fallback_brand,
+                               int *other_stillfail, int *other_monoid) {
+  if (!cand_dir || !*cand_dir) return;
+  char cand8[MAX_PATH * 4];
+  wide_to_utf8(cand_dir, cand8, sizeof cand8);
+  if (!cand8[0] || station_dirs_equal(self8, cand8)) return;
+  DWORD attrs = GetFileAttributesW(cand_dir);
+  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) return;
+  char cid[128] = "";
+  int brand = 0;
+  if (read_dir_app_id(cand_dir, cid, sizeof cid)) {
+    brand = station_app_brand(cid);
+  } else {
+    if (reg_key && *reg_key) {
+      char key8[256];
+      wide_to_utf8(reg_key, key8, sizeof key8);
+      brand = station_app_brand(key8);
+    }
+    if (brand == 0 && ((display_name && *display_name) || (uninstall_cmd && *uninstall_cmd))) {
+      char disp8[256], uninst8[MAX_PATH * 4];
+      wide_to_utf8(display_name, disp8, sizeof disp8);
+      wide_to_utf8(uninstall_cmd, uninst8, sizeof uninst8);
+      brand = station_legacy_product_brand(disp8, uninst8);
+    }
+    if (brand == 0) brand = fallback_brand;
+  }
+  if (brand == 1) *other_stillfail = 1;
+  else if (brand == 2) *other_monoid = 1;
+}
+
+// Scans HKCU\...\Uninstall and default/sibling folders (before this app removes its own Uninstall entry) to detect
+// whether any other still.fail or monoid desktop release remains installed.
+static void scan_other_desktop_apps(const wchar_t *self_dir, int *other_stillfail, int *other_monoid) {
+  *other_stillfail = 0;
+  *other_monoid = 0;
+  char self8[MAX_PATH * 4];
+  wide_to_utf8(self_dir, self8, sizeof self8);
+
+  HKEY root;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ, &root) == ERROR_SUCCESS) {
+    wchar_t name[256];
+    for (DWORD i = 0;; i++) {
+      DWORD n = 256;
+      if (RegEnumKeyExW(root, i, name, &n, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+      wchar_t where[MAX_PATH * 2] = L"", uninst[MAX_PATH * 2] = L"", disp[256] = L"";
+      DWORD wn = sizeof where, un = sizeof uninst, dn = sizeof disp;
+      RegGetValueW(root, name, L"InstallLocation", RRF_RT_REG_SZ, NULL, where, &wn);
+      RegGetValueW(root, name, L"UninstallString", RRF_RT_REG_SZ, NULL, uninst, &un);
+      RegGetValueW(root, name, L"DisplayName", RRF_RT_REG_SZ, NULL, disp, &dn);
+      if (where[0]) {
+        record_other_brand(self8, where, name, disp, uninst, 0, other_stillfail, other_monoid);
+      } else if (uninst[0]) {
+        const wchar_t *p = uninst[0] == L'"' ? uninst + 1 : uninst;
+        wchar_t exe_dir[MAX_PATH * 2];
+        lstrcpynW(exe_dir, p, MAX_PATH * 2);
+        wchar_t *q = wcschr(exe_dir, L'"');
+        if (q) *q = 0;
+        wchar_t *slash = wcsrchr(exe_dir, L'\\');
+        if (slash) {
+          *slash = 0;
+          record_other_brand(self8, exe_dir, name, disp, uninst, 0, other_stillfail, other_monoid);
+        }
+      }
+    }
+    RegCloseKey(root);
+  }
+
+  // Fallback: check sibling folders beside `self_dir` and under `%LOCALAPPDATA%\Programs` in case a registry entry is missing.
+  static const struct {
+    const wchar_t *leaf;
+    int brand;
+  } known_dirs[] = {
+      {L"stillfail", 1},
+      {L"stillfail-beta", 1},
+      {L"monoid", 2},
+      {L"monoid-beta", 2},
+  };
+  wchar_t bases[2][MAX_PATH * 2];
+  int nbases = 0;
+  lstrcpynW(bases[0], self_dir, MAX_PATH * 2);
+  size_t slen = wcslen(bases[0]);
+  while (slen > 0 && (bases[0][slen - 1] == L'\\' || bases[0][slen - 1] == L'/')) bases[0][--slen] = 0;
+  wchar_t *sep = wcsrchr(bases[0], L'\\');
+  if (sep) {
+    *sep = 0;
+    nbases = 1;
+  }
+  wchar_t local_app[MAX_PATH] = L"";
+  known(&FOLDERID_LocalAppData, local_app);
+  if (local_app[0]) {
+    _snwprintf(bases[nbases], MAX_PATH * 2, L"%ls\\Programs", local_app);
+    nbases++;
+  }
+  for (int b = 0; b < nbases; b++) {
+    for (int k = 0; k < 4; k++) {
+      wchar_t cand[MAX_PATH * 2];
+      _snwprintf(cand, MAX_PATH * 2, L"%ls\\%ls", bases[b], known_dirs[k].leaf);
+      record_other_brand(self8, cand, NULL, NULL, NULL, known_dirs[k].brand, other_stillfail, other_monoid);
+    }
+  }
+}
+
 // This machine's station goes with the app that looked after it (the app's 卸载本机 Station, the same: the scheduled
 // task would otherwise run it at every sign-in with no app to stop it): still.fail's and monoid's apps, stable or beta,
-// never the preview (fail.still.mbui), which looks after none; and not while the other channel's app of the same
-// product (its folder beside this one: stillfail and stillfail-beta, monoid and monoid-beta) is still here to. Its
-// data stays, said taken away, as the question said (「你的对话和设置会留着」).
-static void station_with_app(const wchar_t *dir) {
-  const wchar_t *id = NULL, *name = NULL;
-  if (!wcscmp(app_id, L"fail.still.desktop") || !wcscmp(app_id, L"fail.still.desktop.beta")) id = L"stillfail", name = L"still.fail";
-  else if (!wcscmp(app_id, L"build.monoid.desktop") || !wcscmp(app_id, L"build.monoid.desktop.beta")) id = L"monoid", name = L"monoid";
-  if (!id) return;
-  wchar_t other[MAX_PATH * 2], data[MAX_PATH * 2], app[MAX_PATH * 2], query[MAX_PATH];
-  _snwprintf(other, MAX_PATH * 2, L"%ls", dir);
-  wchar_t *leaf = wcsrchr(other, L'\\');
-  if (!leaf) return;
-  size_t ln = wcslen(leaf);
-  // (this one's folder with -beta taken off or put on)
-  if (ln > 5 && !_wcsicmp(leaf + ln - 5, L"-beta")) leaf[ln - 5] = 0;
-  else wcsncat(other, L"-beta", MAX_PATH * 2 - wcslen(other) - 1);
-  if (GetFileAttributesW(other) != INVALID_FILE_ATTRIBUTES) {
-    say(L"%ls is here still: its station left as it is", other);
-    return;
-  }
+// never the preview (fail.still.mbui), which looks after none. Uninstalling still.fail/youdid.wtf leaves `.stillfail`
+// alone if another still.fail OR monoid desktop app is installed, or if `.stillfail/mesh/cloud.json` already points at
+// monoid. Its data stays, said taken away, as the question said (「你的对话和设置会留着」).
+static void station_with_app(const wchar_t *dir, int other_stillfail, int other_monoid) {
+  (void)dir;
+  char app_id8[256];
+  wide_to_utf8(app_id, app_id8, sizeof app_id8);
+  int brand = station_app_brand(app_id8);
+  if (brand == 0) return;
+  const wchar_t *id = brand == 1 ? L"stillfail" : L"monoid";
+  const wchar_t *name = brand == 1 ? L"still.fail" : L"monoid";
   const wchar_t *home = _wgetenv(L"USERPROFILE");
   if (!home || !*home) return;
+  wchar_t data[MAX_PATH * 2], app[MAX_PATH * 2], cloud_path[MAX_PATH * 2], query[MAX_PATH];
   _snwprintf(data, MAX_PATH * 2, L"%ls\\.%ls", home, id);
+  _snwprintf(cloud_path, MAX_PATH * 2, L"%ls\\mesh\\cloud.json", data);
+  int cloud_is_monoid = 0;
+  size_t cn = 0;
+  unsigned char *cb = read_all(cloud_path, &cn);
+  if (cb) {
+    cb[cn] = 0;
+    cloud_is_monoid = station_cloud_json_is_monoid((const char *)cb);
+    free(cb);
+  }
+  if (!station_with_app_should_uninstall(app_id8, other_stillfail, other_monoid, cloud_is_monoid)) {
+    say(L"%ls's station left as it is (other_stillfail=%d other_monoid=%d cloud_monoid=%d)", data, other_stillfail, other_monoid, cloud_is_monoid);
+    return;
+  }
   _snwprintf(app, MAX_PATH * 2, L"%ls\\app", data);
   _snwprintf(query, MAX_PATH, L"schtasks.exe /Query /TN \"%ls station\"", name);
   if (GetFileAttributesW(app) == INVALID_FILE_ATTRIBUTES && run_hidden(query, 30000) != 0) return;
@@ -1434,6 +1587,8 @@ static int uninstall_from(const wchar_t *dir, int silent, DWORD after) {
     _snwprintf(q, 256, zh ? L"要从这台电脑上移除 %ls 吗？你的对话和设置会留着。" : L"Remove %ls from this PC? Your chats and settings are kept.", app_name);
     if (MessageBoxW(NULL, q, app_name, MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return 0;
   }
+  int other_stillfail = 0, other_monoid = 0;
+  scan_other_desktop_apps(dir, &other_stillfail, &other_monoid);
   end_running(dir);
   wchar_t key[256], sub[400];
   uninstall_key_of(dir, key, 256);
@@ -1464,7 +1619,7 @@ static int uninstall_from(const wchar_t *dir, int silent, DWORD after) {
     _snwprintf(lnk, MAX_PATH * 2, L"%ls\\%ls.lnk", folder, app_name);
     DeleteFileW(lnk);
   }
-  station_with_app(dir);
+  station_with_app(dir, other_stillfail, other_monoid);
   remove_tree(dir);
   // Clear install-slot metadata (`state.json`, `lkg.json`) since `releases\` was removed, keeping user chats/settings.
   if (app_id[0]) {

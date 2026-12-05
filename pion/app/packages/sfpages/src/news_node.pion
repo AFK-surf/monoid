@@ -145,15 +145,10 @@ pub fn stale_build_card_node(parent : view::View, src : sfbase::Source) -> Unit 
 // moved to 00_init_order.pion: stale_build_progress
 
 ///|
-/// Platform-adaptive primary action label and destination URL for the monoid migration guide dialog.
+/// Platform- and channel-adaptive primary action label and destination URL for the monoid migration guide dialog.
 fn monoid_hint_action() -> (String, String) {
-  match ui::platform() {
-    4 => (sf::t("web-main.monoidHint.actionOpenWeb"), "https://app.monoid.build")
-    0 => (sf::t("web-main.monoidHint.actionDownload"), "https://app.monoid.build/releases/latest/mac")
-    2 => (sf::t("web-main.monoidHint.actionDownload"), "https://app.monoid.build/releases/latest/android")
-    3 => (sf::t("web-main.monoidHint.actionDownload"), "https://app.monoid.build/releases/latest/win")
-    _ => (sf::t("web-main.monoidHint.actionSite"), "https://monoid.build/")
-  }
+  let (key, args, url) = sfbase::monoid_hint_target(ui::platform(), sfbase::is_test_channel(), ui::env("MBUI_UPDATE_FEED"))
+  (sf::t(key, args=args), url)
 }
 
 ///|
