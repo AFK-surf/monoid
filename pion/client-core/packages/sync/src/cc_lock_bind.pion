@@ -303,20 +303,20 @@ fn ClientCore::keep_to_person(self : ClientCore, ws : String) -> Unit {
   }
   let epoch = self.account_epoch
   let fence = self.lock_fence(ws, sub)
-  let mut step : (Int) -> Unit = fn(_ : Int) -> Unit { () }
-  step = fn(idx : Int) -> Unit {
-    if idx >= gone.length() || self.account_epoch != epoch {
-      return
-    }
-    let gid = gone[idx]
-    let body = form::Json::Obj([("id", form::Json::Str(gid))])
-    self.lock_append_k(fence, "device.remove", fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      match r {
-        Err(_) => if self.account_epoch == epoch { self.lock_writes.keeping.remove(key) }
-        Ok(_) => ()
-      }
-      step(idx + 1)
-    })
+  self.keep_to_person_remove_k(fence, key, epoch, gone, 0)
+}
+
+fn ClientCore::keep_to_person_remove_k(self : ClientCore, fence : LockFence, key : String, epoch : Int, gone : Array[String], idx : Int) -> Unit {
+  if idx >= gone.length() || self.account_epoch != epoch {
+    return
   }
-  step(0)
+  let gid = gone[idx]
+  let body = form::Json::Obj([("id", form::Json::Str(gid))])
+  self.lock_append_k(fence, "device.remove", fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Err(_) => if self.account_epoch == epoch { self.lock_writes.keeping.remove(key) }
+      Ok(_) => ()
+    }
+    self.keep_to_person_remove_k(fence, key, epoch, gone, idx + 1)
+  })
 }
