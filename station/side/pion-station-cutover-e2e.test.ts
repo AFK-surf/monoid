@@ -2606,7 +2606,7 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
               if (c.includes(10)) break;
             }
             const head = JSON.parse(Buffer.concat(chunks).toString("utf8").split("\n")[0]!);
-            const answer = head.request?.method === "connect.call" ? (calls.push(head), { result: "1800.000200" }) : { error: "not served here" };
+            const answer = head.request?.method === "connect.call" ? (calls.push(head), { result: { result: "1800.000200" } }) : { error: "not served here" };
             await stream.write(Buffer.from(JSON.stringify(answer) + "\n")).catch(() => {});
             await stream.finish().catch(() => {});
           }
