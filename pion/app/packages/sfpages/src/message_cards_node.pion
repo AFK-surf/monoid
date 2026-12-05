@@ -369,7 +369,7 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
       settings::vault_card_node(r, core, fn() { settings::workspace_of(here.station) }, fn() { mbt_compat::opt_map(card(), fn(c) { c.vault }).unwrap_or("") }, asked, fn() {
         let c = card()
         settings::card_answer(ask().answer, ask().lasts, mine_to_node(here, mbt_compat::opt_map(c, fn(c) { c.assignee }).unwrap_or("")), who=mbt_compat::opt_bind(c, fn(c) { c.assignee_text }))
-      }, fn() { if ask().status != "" { Some((ask().status, ask().scope_)) } else { Option::None } })
+      }, fn() { if ask().status != "" { Some((ask().status, ask().scope_)) } else { Option::None } }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
       Option::None => settings::vault_ask_words_node(r, asked)
     }
   }, fn(p) {

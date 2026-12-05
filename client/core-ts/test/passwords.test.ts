@@ -33,6 +33,9 @@ import {
   wrapUserKeyWithPin,
 } from "../src/passwords/bitwarden-crypto.ts";
 import {
+  buildCreateCipherBody,
+  createCipher,
+  createFolder,
   customFieldDisclosure,
   decryptSyncCiphers,
   decryptSyncFolders,
@@ -41,15 +44,30 @@ import {
   matchBitwardenItems,
   loginPassword,
   normalizeBitwardenUrls,
+  sshKeyFingerprint,
   type BitwardenItem,
 } from "../src/passwords/bitwarden.ts";
+import {
+  BOX_KEY,
+  BOX_PUB,
+} from "../src/views/vault.ts";
+import {
+  TAG,
+  boxPublic,
+  encryptWith,
+  itemContext,
+  keyContext,
+  saveContext,
+  sealWith,
+  sign,
+} from "../src/vault/crypto.ts";
 import {
   PASSWORD_SEAL_INFO,
   PASSWORD_TAG,
   passwordGrantContext,
   sealPasswordSecret,
 } from "../src/passwords/crypto.ts";
-import { canonical, Signer } from "../src/lock.ts";
+import { canonical, entryHash, next, Signer, type Entry } from "../src/lock.ts";
 import { base32Bytes, totpCode } from "../src/passwords/totp.ts";
 import { matchSiteUri, ruleMayFill } from "../src/passwords/site-match.ts";
 import { base64, fromBase64, fromUtf8, hex, utf8 } from "../src/util.ts";
@@ -2581,5 +2599,651 @@ test("Bitwarden Round-5 (#1/#2): SSH exact host & symmetric port-22 check, tight
     matchBitwardenItems([sshWrongHostname], { name: "Bastion Key", uri: "ssh://deploy@prod.example.com", kind: "ssh_key", sshMode: true }),
     [],
   );
+});
+
+test("Bitwarden write primitives: sshKeyFingerprint, buildCreateCipherBody (token/login/ssh_key), createFolder, createCipher", async () => {
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 11 + 7) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  let seq = 1;
+  const detRandom = (buf: Uint8Array) => {
+    for (let i = 0; i < buf.length; i++) buf[i] = (seq++ * 31) & 0xff;
+  };
+
+  // OpenSSH public key fingerprint (SHA256:<unpadded base64 of decoded key blob>)
+  const keyBlob = new Uint8Array([0, 0, 0, 11, ...utf8("ssh-ed25519"), 0, 0, 0, 32, ...new Uint8Array(32).fill(0x42)]);
+  const pubLine = `ssh-ed25519 ${base64(keyBlob)} alice@devbox`;
+  const expectedFp = `SHA256:${base64(sha256(keyBlob)).replace(/=+$/, "")}`;
+  assert.equal(sshKeyFingerprint(pubLine), expectedFp);
+  assert.equal(sshKeyFingerprint("not-a-valid-key"), null);
+  assert.equal(sshKeyFingerprint(""), null);
+
+  // 1) Token -> Login cipher (type 1) with per-item cipherKey
+  const tokenInput = {
+    kind: "token" as const,
+    name: "GitHub OAuth Secret",
+    password: "ghs_super_secret_token",
+    uri: "https://github.com/settings/apps",
+    notes: "Generated for sayu-bot",
+    folderId: "folder-1",
+  };
+  const tokenBody = buildCreateCipherBody(tokenInput, userKey, detRandom) as {
+    type: number;
+    folderId: string | null;
+    key: string;
+    name: string;
+    notes: string | null;
+    login?: { username: string | null; password: string | null; totp: string | null; uris: { uri: string }[] };
+  };
+  assert.equal(tokenBody.type, 1);
+  assert.equal(tokenBody.folderId, "folder-1");
+  assert.ok(typeof tokenBody.key === "string" && tokenBody.key.startsWith("2."));
+  const tokenKey = decryptCipherKey(tokenBody.key, userKey);
+  assert.equal(decryptEncString(tokenBody.name, tokenKey), "GitHub OAuth Secret");
+  assert.equal(decryptEncString(tokenBody.notes!, tokenKey), "Generated for sayu-bot");
+  assert.equal(tokenBody.login?.username, null);
+  assert.equal(tokenBody.login?.totp, null);
+  assert.equal(decryptEncString(tokenBody.login!.password!, tokenKey), "ghs_super_secret_token");
+  assert.equal(tokenBody.login?.uris?.length, 1);
+  assert.equal(decryptEncString(tokenBody.login!.uris[0]!.uri, tokenKey), "https://github.com/settings/apps");
+
+  // 2) Login -> Login cipher (type 1) with username, password, totp, multiple uris
+  const loginBody = buildCreateCipherBody(
+    {
+      kind: "login",
+      name: "Staging Console",
+      username: "admin@staging.test",
+      password: "pw-staging-value",
+      totp: "JBSWY3DPEHPK3PXP",
+      uris: ["https://staging.test/login", "https://api.staging.test"],
+    },
+    userKey,
+    detRandom,
+  ) as {
+    type: number;
+    key: string;
+    login: { username: string; password: string; totp: string; uris: { uri: string }[] };
+  };
+  assert.equal(loginBody.type, 1);
+  const loginKey = decryptCipherKey(loginBody.key, userKey);
+  assert.equal(decryptEncString(loginBody.login.username, loginKey), "admin@staging.test");
+  assert.equal(decryptEncString(loginBody.login.password, loginKey), "pw-staging-value");
+  assert.equal(decryptEncString(loginBody.login.totp, loginKey), "JBSWY3DPEHPK3PXP");
+  assert.deepEqual(
+    loginBody.login.uris.map((u) => decryptEncString(u.uri, loginKey)),
+    ["https://staging.test/login", "https://api.staging.test"],
+  );
+
+  // 3) SSH Key -> SSH Key cipher (type 5)
+  const sshBody = buildCreateCipherBody(
+    {
+      kind: "ssh_key",
+      name: "Deploy Key",
+      sshPrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
+      sshPublicKey: pubLine,
+      notes: "Production deploy key",
+    },
+    userKey,
+    detRandom,
+  ) as {
+    type: number;
+    login?: unknown;
+    key: string;
+    sshKey: { privateKey: string; publicKey: string; keyFingerprint: string };
+  };
+  assert.equal(sshBody.type, 5);
+  assert.equal(sshBody.login, undefined);
+  const sshKey = decryptCipherKey(sshBody.key, userKey);
+  assert.equal(decryptEncString(sshBody.sshKey.privateKey, sshKey), "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n");
+  assert.equal(decryptEncString(sshBody.sshKey.publicKey, sshKey), pubLine);
+  assert.equal(decryptEncString(sshBody.sshKey.keyFingerprint, sshKey), expectedFp);
+
+  // 4) createFolder & createCipher HTTP calls
+  const urls = normalizeBitwardenUrls("https://bw.example.test");
+  const seen: { method: string; url: string; auth?: string; body: Record<string, unknown> }[] = [];
+  const fakeHost = {
+    fetch: (req: { method: string; url: string; headers?: readonly [string, string][]; body?: Uint8Array }) => {
+      const parsed = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as Record<string, unknown>;
+      const auth = req.headers?.find(([k]) => k.toLowerCase() === "authorization")?.[1];
+      seen.push({ method: req.method, url: req.url, auth, body: parsed });
+      if (req.url.endsWith("/api/folders")) return Effect.succeed(jsonResponse(200, { id: "fld-new", name: parsed.name }));
+      if (req.url.endsWith("/api/ciphers")) return Effect.succeed(jsonResponse(200, { id: "cph-new" }));
+      return Effect.succeed(jsonResponse(404, { error: "not found" }));
+    },
+  } as unknown as Parameters<typeof createFolder>[0];
+
+  const folder = await Effect.runPromise(createFolder(fakeHost, urls, "tok-abc", userKey, "still.fail", detRandom));
+  assert.equal(folder.id, "fld-new");
+  assert.equal(folder.name, "still.fail");
+  assert.equal(seen[0]!.url, "https://bw.example.test/api/folders");
+  assert.equal(seen[0]!.auth, "Bearer tok-abc");
+  assert.equal(decryptEncString(seen[0]!.body.name as string, userKey), "still.fail");
+
+  const created = await Effect.runPromise(createCipher(fakeHost, urls, "tok-abc", userKey, tokenInput, detRandom));
+  assert.equal(created.id, "cph-new");
+  assert.equal(seen[1]!.url, "https://bw.example.test/api/ciphers");
+  assert.equal(seen[1]!.auth, "Bearer tok-abc");
+});
+
+test("password.saveFromVault: saves built-in vault items and secret_save requests into Bitwarden without exposing plaintext", async () => {
+  const email = "dana@example.com";
+  const masterPassword = "dana-master-password";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const expectedHash = deriveMasterPasswordHash(masterKey, masterPassword);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 5 + 9) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretchMasterKey(masterKey), new Uint8Array(16).fill(0x11));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x12));
+
+  const secureStore = new Map<string, Uint8Array>();
+  let biometricAsks = 0;
+  let onBiometric: (() => Promise<void>) | null = null;
+
+  // Build local vault box key + encrypted vault + plain vault item + pending secret_save requests
+  const boxPriv = new Uint8Array(32).fill(0x55);
+  const boxPub = boxPublic(boxPriv);
+  const vaultKey = new Uint8Array(32).fill(0x66);
+  const vaultId = "v_01JASAVE000000000000000000";
+  const sshItemId = "i_01JASAVE000000000000000099";
+  const sshPub = `ssh-ed25519 ${base64(new Uint8Array([0, 0, 0, 11, ...utf8("ssh-ed25519"), 0, 0, 0, 32, ...new Uint8Array(32).fill(0x77)]))} dana@dev`;
+  const sshPriv = "-----BEGIN OPENSSH PRIVATE KEY-----\ndana-key\n-----END OPENSSH PRIVATE KEY-----\n";
+
+  // Bitwarden server state
+  const bwFolders: Array<{ id: string; name: string }> = [{ id: "f-sf", name: enc("still.fail") }];
+  const bwCreatedFolders: Array<{ id: string; name: string }> = [];
+  const bwCreatedCiphers: Array<Record<string, unknown>> = [];
+  let failCipher401Once = false;
+  let refreshCount = 0;
+  let activeAccessToken = "bw-tok-1";
+  let stationVaultSavesCalled = 0;
+
+  let signer!: Signer;
+  let boxCert!: Record<string, unknown>;
+  let encryptedVault!: Record<string, unknown>;
+  let encryptedSshItem!: Record<string, unknown>;
+  let plainItems: Record<string, unknown>[] = [];
+  let vaultRequests: Record<string, unknown>[] = [];
+
+  const { host, core } = await started(
+    {
+      "GET /passwords/requests": { requests: [] },
+    },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key, opts) =>
+        Effect.promise(async () => {
+          if (opts?.user) {
+            biometricAsks += 1;
+            if (onBiometric) await onBiometric();
+          }
+          return secureStore.get(key) ?? null;
+        });
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () =>
+        Effect.promise(async () => {
+          biometricAsks += 1;
+          if (onBiometric) await onBiometric();
+        });
+    },
+  );
+  signer = await Effect.runPromise(Signer.make(host));
+  const deviceId = "ab".repeat(32);
+  const genesisRaw = next("ws", null, 1000, "genesis", {
+    owner: "me",
+    origins: ["https://stillfail.test"],
+    rp_id: "stillfail.test",
+    cloud_keys: {},
+    members: [{ sub: "me", email, role: "owner" }],
+    devices: [{ id: deviceId, sub: "me", kind: "app", label: "this", sign_key: signer.id }],
+    passkeys: [],
+    stations: [],
+    gateways: [],
+  });
+  const genesis: Entry = {
+    ...genesisRaw,
+    sig: {
+      key: signer.id,
+      alg: "Ed25519",
+      sig: signer.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...fromHex(entryHash(genesisRaw))])),
+    },
+  };
+  core.inner.data.put("lock", "ws", {
+    head: { seq: 0, hash: entryHash(genesis), genesis: entryHash(genesis) },
+    entries: [genesis],
+    requests: [],
+  });
+  core.inner.syncWorkspaceAuth?.("ws");
+  secureStore.set(BOX_KEY, boxPriv);
+  secureStore.set(BOX_PUB, utf8(boxPub));
+
+  boxCert = sign(
+    { v: 1 as const, ws: "ws", device: deviceId, box: boxPub, at: 1000 },
+    TAG.box,
+    signer,
+  );
+  encryptedVault = sign(
+    {
+      v: 1 as const,
+      ws: "ws",
+      id: vaultId,
+      seq: 0,
+      owner: "me",
+      name: "Personal",
+      members: ["me"],
+      epoch: 0,
+      keys: [
+        {
+          cert: boxCert,
+          wrapped: sealWith(boxPub, vaultKey, keyContext("ws", vaultId, 0), new Uint8Array(32).fill(0x21)),
+        },
+      ],
+      at: 1000,
+    },
+    TAG.vault,
+    signer,
+  );
+  const encSshPayload = encryptWith(
+    vaultKey,
+    utf8(
+      JSON.stringify({
+        name: "Prod SSH",
+        kind: "ssh_key",
+        fields: { private_key: sshPriv, public_key: sshPub },
+        domains: [],
+        notes: "Primary prod key",
+      }),
+    ),
+    itemContext("ws", vaultId, sshItemId, 0, 0),
+    new Uint8Array(12).fill(0x31),
+  );
+  encryptedSshItem = sign(
+    {
+      v: 1 as const,
+      ws: "ws",
+      vault: vaultId,
+      id: sshItemId,
+      version: 0,
+      epoch: 0,
+      listing: {
+        name: "Prod SSH",
+        kind: "ssh_key",
+        about: "Primary prod key",
+        hosts: [],
+        modes: ["ssh"],
+      },
+      ct: encSshPayload,
+      at: 1000,
+    },
+    TAG.item,
+    signer,
+  );
+  plainItems = [
+    {
+      id: "it-plain-login",
+      version: 0,
+      deleted: false,
+      owner: email,
+      kind: "login",
+      name: "GitHub Admin",
+      notes: "",
+      listing: {
+        name: "GitHub Admin",
+        kind: "login",
+        about: "Org admin login",
+        hosts: ["github.com"],
+        modes: ["proxy"],
+        env: "",
+      },
+      fields: {
+        username: "dana-admin",
+        password: "super-secret-login-pw",
+        totp: "JBSWY3DPEHPK3PXP",
+      },
+      at: 1000,
+    },
+  ];
+  vaultRequests = [
+    {
+      id: "req-sealed-tok",
+      ws: "ws",
+      status: "pending",
+      vault: vaultId,
+      item: "i_01JASAVE000000000000000001",
+      session: "ember:s",
+      chat: "7",
+      mode: "proxy",
+      hosts: ["api.github.com"],
+      reason: "Save GitHub OAuth secret",
+      box: "",
+      owner: email,
+      save: {
+        name: "sayu-bot OAuth Secret",
+        kind: "token",
+        about: "GitHub App OAuth client secret",
+        hosts: ["api.github.com"],
+        modes: ["proxy"],
+        env: "GITHUB_CLIENT_SECRET",
+      },
+      sealed: [
+        {
+          device: deviceId,
+          box: boxPub,
+          secret: sealWith(
+            boxPub,
+            utf8(JSON.stringify({ value: "gho_once_only_secret_999" })),
+            saveContext("ws", "req-sealed-tok"),
+            new Uint8Array(32).fill(0x41),
+          ),
+        },
+      ],
+      at: 2000,
+    },
+    {
+      id: "req-typed-tok",
+      ws: "ws",
+      status: "pending",
+      vault: vaultId,
+      item: "i_01JASAVE000000000000000002",
+      session: "ember:s",
+      chat: "7",
+      mode: "proxy",
+      hosts: ["api.stripe.com"],
+      reason: "Save Stripe test key",
+      box: "",
+      owner: email,
+      save: {
+        name: "Typed Stripe Key",
+        kind: "token",
+        about: "Stripe test key",
+        hosts: ["api.stripe.com"],
+        modes: ["proxy"],
+        env: "STRIPE_KEY",
+        typed: true,
+      },
+      at: 2001,
+    },
+    {
+      id: "req-file",
+      ws: "ws",
+      status: "pending",
+      vault: vaultId,
+      item: "i_01JASAVE000000000000000003",
+      session: "ember:s",
+      chat: "7",
+      mode: "file",
+      hosts: [],
+      reason: "Save kubeconfig",
+      box: "",
+      owner: email,
+      save: {
+        name: "Kubeconfig",
+        kind: "file",
+        about: "Cluster kubeconfig",
+        hosts: [],
+        modes: ["file"],
+        env: "KUBECONFIG",
+      },
+      sealed: [
+        {
+          device: deviceId,
+          box: boxPub,
+          secret: sealWith(
+            boxPub,
+            utf8(JSON.stringify({ file: "yaml-content" })),
+            saveContext("ws", "req-file"),
+            new Uint8Array(32).fill(0x42),
+          ),
+        },
+      ],
+      at: 2002,
+    },
+  ];
+
+  // Register station vault routes
+  stationReplies(host, (req) => {
+    const path = req.url.replace("https://stillfail.test/admin/api", "");
+    const [route, query] = path.split("?");
+    if (req.method === "GET" && route === "/vault/plain") {
+      return { items: plainItems.map(({ fields: _, ...rest }) => rest), locked: false };
+    }
+    if (req.method === "GET" && route === "/vault/plain/item") {
+      const id = new URLSearchParams(query).get("id") ?? "";
+      return { item: plainItems.find((i) => i.id === id) };
+    }
+    if (req.method === "GET" && route === "/vault/vaults") {
+      return { vaults: [encryptedVault] };
+    }
+    if (req.method === "GET" && route === "/vault/items") {
+      return { items: [encryptedSshItem] };
+    }
+    if (req.method === "GET" && route === "/vault/boxes") {
+      return { boxes: [boxCert] };
+    }
+    if (req.method === "GET" && route === "/vault/requests") {
+      return { requests: vaultRequests };
+    }
+    if (req.method === "GET" && route === "/vault/uses") {
+      return { uses: [] };
+    }
+    if (req.method === "GET" && route === "/vault/asks") {
+      return { asks: [] };
+    }
+    if (req.method === "POST" && route === "/vault/saves") {
+      stationVaultSavesCalled += 1;
+      return { ok: true };
+    }
+    return undefined;
+  });
+
+  // Register fake Bitwarden server
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw.save.test/identity/accounts/prelogin")) {
+      return Promise.resolve(jsonResponse(200, kdf));
+    }
+    if (req.url.startsWith("https://bw.save.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (form.includes("grant_type=refresh_token")) {
+        refreshCount += 1;
+        activeAccessToken = `bw-tok-refreshed-${refreshCount}`;
+        return Promise.resolve(
+          jsonResponse(200, {
+            access_token: activeAccessToken,
+            refresh_token: "bw-ref-1",
+            expires_in: 3600,
+          }),
+        );
+      }
+      if (!form.includes(encodeURIComponent(expectedHash))) {
+        return Promise.resolve(jsonResponse(400, { error_description: "invalid credentials" }));
+      }
+      return Promise.resolve(
+        jsonResponse(200, {
+          access_token: activeAccessToken,
+          refresh_token: "bw-ref-1",
+          expires_in: 3600,
+          Key: protectedKey,
+          Kdf: 0,
+          KdfIterations: 5000,
+        }),
+      );
+    }
+    if (req.url.startsWith("https://bw.save.test/api/sync")) {
+      return Promise.resolve(
+        jsonResponse(200, {
+          profile: { email, key: protectedKey },
+          folders: bwFolders,
+          ciphers: [],
+        }),
+      );
+    }
+    if (req.method === "POST" && req.url === "https://bw.save.test/api/folders") {
+      const auth = req.headers?.find(([k]) => k.toLowerCase() === "authorization")?.[1];
+      if (auth !== `Bearer ${activeAccessToken}`) {
+        return Promise.resolve(jsonResponse(401, { message: "unauthorized" }));
+      }
+      const parsed = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as { name: string };
+      const created = { id: `f-created-${bwCreatedFolders.length + 1}`, name: parsed.name };
+      bwCreatedFolders.push(created);
+      bwFolders.push(created);
+      return Promise.resolve(jsonResponse(200, created));
+    }
+    if (req.method === "POST" && req.url === "https://bw.save.test/api/ciphers") {
+      if (failCipher401Once) {
+        failCipher401Once = false;
+        return Promise.resolve(jsonResponse(401, { message: "token expired" }));
+      }
+      const auth = req.headers?.find(([k]) => k.toLowerCase() === "authorization")?.[1];
+      if (auth !== `Bearer ${activeAccessToken}`) {
+        return Promise.resolve(jsonResponse(401, { message: "unauthorized" }));
+      }
+      const parsed = JSON.parse(fromUtf8(req.body ?? new Uint8Array())) as Record<string, unknown>;
+      bwCreatedCiphers.push(parsed);
+      return Promise.resolve(jsonResponse(200, { id: `c-created-${bwCreatedCiphers.length}` }));
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  // Subscribe to vaults + vaultItems topics so held plain/encrypted items are hydrated
+  subscribe(core, ui, 200, { topic: "vaults", workspace: "ws" });
+  await host.time.pass(100);
+  subscribe(core, ui, 201, { topic: "vaultItems", workspace: "ws", vault: vaultId });
+  await host.time.pass(100);
+  await host.settle();
+
+  // Enable & connect Bitwarden
+  await askCall(host, core, ui, 1, "password.setEnabled", { workspace: "ws", enabled: true });
+  const conn = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw.save.test",
+    email,
+    masterPassword,
+  });
+  assert.equal(conn.ok?.status, "connected");
+
+  // 1) Save plain vault login item reusing existing folder case-insensitively ("STILL.FAIL" -> "f-sf")
+  const savePlain = await askCall(host, core, ui, 3, "password.saveFromVault", {
+    workspace: "ws",
+    item: "it-plain-login",
+    vault: "plain",
+    folder: "STILL.FAIL",
+  });
+  assert.equal(savePlain.error, undefined, JSON.stringify(savePlain.error));
+  assert.equal(savePlain.ok?.itemId, "c-created-1");
+  assert.equal(savePlain.ok?.name, "GitHub Admin");
+  assert.equal(savePlain.ok?.folderId, "f-sf");
+  assert.equal(savePlain.ok?.folder, "still.fail");
+  assert.equal(JSON.stringify(savePlain.ok).includes("super-secret-login-pw"), false);
+  assert.equal(bwCreatedFolders.length, 0);
+  const c1 = bwCreatedCiphers[0] as { type: number; folderId?: string; key: string; name: string; notes?: string; login: { username: string; password: string; totp: string; uris: { uri: string }[] } };
+  assert.equal(c1.type, 1);
+  assert.equal(c1.folderId, "f-sf");
+  const c1Key = decryptCipherKey(c1.key, userKey);
+  assert.equal(decryptEncString(c1.name, c1Key), "GitHub Admin");
+  assert.equal(decryptEncString(c1.login.username, c1Key), "dana-admin");
+  assert.equal(decryptEncString(c1.login.password, c1Key), "super-secret-login-pw");
+  assert.equal(decryptEncString(c1.login.totp, c1Key), "JBSWY3DPEHPK3PXP");
+  assert.equal(decryptEncString(c1.login.uris[0]!.uri, c1Key), "https://github.com");
+  assert.equal(decryptEncString(c1.notes!, c1Key), "Org admin login");
+
+  // 2) Save encrypted vault SSH key into a brand-new folder "Prod Keys"
+  const saveSsh = await askCall(host, core, ui, 4, "password.saveFromVault", {
+    workspace: "ws",
+    item: sshItemId,
+    vault: vaultId,
+    folder: "Prod Keys",
+  });
+  assert.equal(saveSsh.error, undefined, JSON.stringify(saveSsh.error));
+  assert.equal(saveSsh.ok?.itemId, "c-created-2");
+  assert.equal(saveSsh.ok?.folderId, "f-created-1");
+  assert.equal(saveSsh.ok?.folder, "Prod Keys");
+  assert.equal(JSON.stringify(saveSsh.ok).includes("dana-key"), false);
+  assert.equal(bwCreatedFolders.length, 1);
+  assert.equal(decryptEncString(bwCreatedFolders[0]!.name, userKey), "Prod Keys");
+  const c2 = bwCreatedCiphers[1] as { type: number; folderId?: string; key: string; name: string; sshKey: { privateKey: string; publicKey: string; keyFingerprint: string } };
+  assert.equal(c2.type, 5);
+  assert.equal(c2.folderId, "f-created-1");
+  const c2Key = decryptCipherKey(c2.key, userKey);
+  assert.equal(decryptEncString(c2.sshKey.privateKey, c2Key), sshPriv);
+  assert.equal(decryptEncString(c2.sshKey.publicKey, c2Key), sshPub);
+  assert.equal(decryptEncString(c2.sshKey.keyFingerprint, c2Key), sshKeyFingerprint(sshPub));
+
+  // 3) Save pending sealed secret_save request with custom overrides + 401 refresh retry
+  failCipher401Once = true;
+  const saveSealed = await askCall(host, core, ui, 5, "password.saveFromVault", {
+    workspace: "ws",
+    request: "req-sealed-tok",
+    name: "sayu-bot OAuth (Prod)",
+    uri: "https://github.com/settings/apps/sayu-bot",
+    notes: "Rotated Dec 2026",
+  });
+  assert.equal(saveSealed.error, undefined, JSON.stringify(saveSealed.error));
+  assert.equal(saveSealed.ok?.itemId, "c-created-3");
+  assert.equal(saveSealed.ok?.name, "sayu-bot OAuth (Prod)");
+  assert.equal(JSON.stringify(saveSealed.ok).includes("gho_once_only_secret_999"), false);
+  assert.equal(refreshCount, 1);
+  assert.equal(stationVaultSavesCalled, 0, "pure client-side Bitwarden save must not write to built-in vault");
+  const c3 = bwCreatedCiphers[2] as { type: number; key: string; name: string; notes?: string; login: { password: string; uris: { uri: string }[] } };
+  const c3Key = decryptCipherKey(c3.key, userKey);
+  assert.equal(decryptEncString(c3.name, c3Key), "sayu-bot OAuth (Prod)");
+  assert.equal(decryptEncString(c3.login.password, c3Key), "gho_once_only_secret_999");
+  assert.equal(decryptEncString(c3.login.uris[0]!.uri, c3Key), "https://github.com/settings/apps/sayu-bot");
+  assert.equal(decryptEncString(c3.notes!, c3Key), "Rotated Dec 2026");
+
+  // 4) Save pending typed secret_save request
+  const saveTyped = await askCall(host, core, ui, 6, "password.saveFromVault", {
+    workspace: "ws",
+    request: "req-typed-tok",
+    typed: { secret: "sk_test_typed_secret" },
+  });
+  assert.equal(saveTyped.error, undefined, JSON.stringify(saveTyped.error));
+  assert.equal(saveTyped.ok?.itemId, "c-created-4");
+  const c4 = bwCreatedCiphers[3] as { key: string; login: { password: string } };
+  assert.equal(decryptEncString(c4.login.password, decryptCipherKey(c4.key, userKey)), "sk_test_typed_secret");
+
+  // Local cache was updated with all 4 saved items and the newly created folder
+  const stAfter = await askCall(host, core, ui, 7, "password.state", { workspace: "ws" });
+  assert.equal(stAfter.ok?.itemCount, 4);
+  assert.deepEqual(stAfter.ok?.folders, ["Prod Keys", "still.fail"]);
+
+  // 5) Unsupported kind (`file`) fails BEFORE asking biometric
+  const asksBeforeFile = biometricAsks;
+  const saveFile = await askCall(host, core, ui, 8, "password.saveFromVault", {
+    workspace: "ws",
+    request: "req-file",
+  });
+  assert.equal(saveFile.error?.code, "password_unsupported_kind");
+  assert.equal(biometricAsks, asksBeforeFile);
+
+  // 6) Concurrent lock during vault biometric aborts cleanly and makes ZERO Bitwarden writes
+  await askCall(host, core, ui, 90, "vault.lock", { workspace: "ws" });
+  const ciphersBeforeRace = bwCreatedCiphers.length;
+  onBiometric = async () => {
+    onBiometric = null;
+    await askCall(host, core, ui, 91, "password.lock", { workspace: "ws" });
+  };
+  call(core, ui, 9, "password.saveFromVault", { workspace: "ws", request: "req-sealed-tok" });
+  const raceIdx = () => host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 9 && ("ok" in (m as object) || "error" in (m as object)));
+  for (let i = 0; i < 10 && raceIdx() < 0; i++) await host.settle();
+  assert.ok(raceIdx() >= 0);
+  const [[, raceReply]] = host.emitted.splice(raceIdx(), 1);
+  assert.equal((raceReply as { error?: { code: string } }).error?.code, "password_locked");
+  assert.equal(bwCreatedCiphers.length, ciphersBeforeRace);
+
+  // 7) Locked Bitwarden fails BEFORE prompting vault biometric
+  const asksWhileLocked = biometricAsks;
+  const saveLocked = await askCall(host, core, ui, 10, "password.saveFromVault", {
+    workspace: "ws",
+    request: "req-sealed-tok",
+  });
+  assert.equal(saveLocked.error?.code, "password_locked");
+  assert.equal(biometricAsks, asksWhileLocked);
+
+  core.close();
 });
 

@@ -47,9 +47,12 @@ import {
   wrapUserKeyWithPin,
 } from "../passwords/bitwarden-crypto.ts";
 import {
+  type BitwardenCreateCipherInput,
   type BitwardenFolder,
   type BitwardenItem,
   type BitwardenUrls,
+  createCipher,
+  createFolder,
   customFieldDisclosure,
   filterCustomFieldsForGrant,
   filterItemsByFolder,
@@ -61,6 +64,7 @@ import {
   refreshAccessToken,
   syncVault,
 } from "../passwords/bitwarden.ts";
+import { openForExternalSave } from "./vault.ts";
 import {
   PASSWORD_TAG,
   type PasswordDeny,
@@ -1535,6 +1539,191 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         m.settled.set(r.id, { status: "denied" });
         notifyChanged(inner, ws);
         return { request: r.id, status: "denied" };
+      }
+
+      case "saveFromVault": {
+        const m0 = mem(inner);
+        if (!m0.enabled) {
+          return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+        }
+        const config = m0.config;
+        if (!config) {
+          return yield* fail("password_disconnected", t("core-views.passwords.saveConnect"));
+        }
+        const userKey = m0.userKey;
+        if (!m0.unlocked || !userKey) {
+          return yield* fail("password_locked", t("core-views.passwords.saveUnlock"));
+        }
+        const itemParam = typeof p.item === "string" ? p.item.trim() : "";
+        const requestParam = typeof p.request === "string" ? p.request.trim() : "";
+        if ((itemParam === "" && requestParam === "") || (itemParam !== "" && requestParam !== "")) {
+          return yield* fail("password_invalid", t("core-views.passwords.saveMissingSource"));
+        }
+        const vaultParam = typeof p.vault === "string" && p.vault.trim() !== "" ? p.vault.trim() : undefined;
+        const epoch = m0.unlockEpoch;
+        const isFenceValid = (): boolean => {
+          const cur = mem(inner);
+          return (
+            cur.enabled &&
+            cur.config !== null &&
+            cur.unlocked &&
+            cur.userKey !== null &&
+            cur.unlockEpoch === epoch &&
+            cur.config.serverUrl === config.serverUrl &&
+            cur.config.email === config.email
+          );
+        };
+
+        const opened = yield* openForExternalSave(
+          inner,
+          ws,
+          itemParam !== ""
+            ? { item: itemParam, ...(vaultParam ? { vault: vaultParam } : {}) }
+            : { request: requestParam, ...(p.typed !== undefined ? { typed: p.typed } : {}) },
+          ctx,
+        );
+        if (!isFenceValid()) {
+          return yield* fail("password_locked", t("core-views.passwords.saveUnlock"));
+        }
+        if (opened.kind !== "token" && opened.kind !== "login" && opened.kind !== "ssh_key") {
+          return yield* fail("password_unsupported_kind", t("core-views.passwords.saveUnsupportedKind"));
+        }
+
+        const finalName = typeof p.name === "string" ? p.name.trim() : opened.name.trim();
+        if (finalName === "") {
+          return yield* fail("password_invalid", t("core-views.passwords.saveMissingName"));
+        }
+        const finalNotes = typeof p.notes === "string" ? p.notes : opened.notes;
+        const defaultHost = opened.domains.find((d) => d.trim() !== "")?.trim() ?? "";
+        const rawUri = typeof p.uri === "string"
+          ? p.uri.trim()
+          : (defaultHost !== "" ? (defaultHost.includes("://") ? defaultHost : `https://${defaultHost}`) : "");
+        const folderName = typeof p.folder === "string"
+          ? p.folder.trim()
+          : (config.folderName?.trim() ?? "");
+
+        let cipherInput: BitwardenCreateCipherInput;
+        if (opened.kind === "token") {
+          const val = opened.fields.value ?? "";
+          if (val === "") {
+            return yield* fail("password_invalid", t("core-views.passwords.saveMissingSecret"));
+          }
+          cipherInput = {
+            kind: "token",
+            name: finalName,
+            password: val,
+            ...(rawUri !== "" ? { uri: rawUri } : {}),
+            ...(finalNotes !== "" ? { notes: finalNotes } : {}),
+          };
+        } else if (opened.kind === "login") {
+          const pwd = opened.fields.password ?? "";
+          if (pwd === "") {
+            return yield* fail("password_invalid", t("core-views.passwords.saveMissingSecret"));
+          }
+          const uname = opened.fields.username ?? "";
+          const totp = opened.fields.totp ?? "";
+          cipherInput = {
+            kind: "login",
+            name: finalName,
+            ...(uname !== "" ? { username: uname } : {}),
+            password: pwd,
+            ...(totp !== "" ? { totp } : {}),
+            ...(rawUri !== "" ? { uri: rawUri } : {}),
+            ...(finalNotes !== "" ? { notes: finalNotes } : {}),
+          };
+        } else {
+          const privKey = opened.fields.private_key ?? "";
+          if (privKey === "") {
+            return yield* fail("password_invalid", t("core-views.passwords.saveMissingSecret"));
+          }
+          const pubKey = opened.fields.public_key ?? "";
+          cipherInput = {
+            kind: "ssh_key",
+            name: finalName,
+            sshPrivateKey: privKey,
+            ...(pubKey !== "" ? { sshPublicKey: pubKey } : {}),
+            ...(finalNotes !== "" ? { notes: finalNotes } : {}),
+          };
+        }
+
+        const urls = normalizeBitwardenUrls(config.serverUrl);
+        const withToken = <A>(op: (token: string) => Effect.Effect<A, CoreError>): Effect.Effect<A, CoreError> =>
+          Effect.gen(function* () {
+            const hadCached = Boolean(mem(inner).accessToken && inner.host.nowMs() < mem(inner).tokenExpiresAt - 30_000);
+            const tok1 = yield* ensureAccessToken(inner, config, urls);
+            if (!isFenceValid()) {
+              return yield* fail("password_locked", t("core-views.passwords.saveUnlock"));
+            }
+            const first = yield* Effect.result(op(tok1));
+            if (first._tag === "Success") return first.success;
+            if (first.failure.code !== "password_auth_expired" || !hadCached) {
+              return yield* Effect.fail(first.failure);
+            }
+            // Cached token rejected by Bitwarden; force refresh once and retry.
+            mem(inner).accessToken = null;
+            mem(inner).tokenExpiresAt = 0;
+            const tok2 = yield* ensureAccessToken(inner, config, urls);
+            if (!isFenceValid()) {
+              return yield* fail("password_locked", t("core-views.passwords.saveUnlock"));
+            }
+            return yield* op(tok2);
+          });
+
+        const rand = (buf: Uint8Array) => inner.host.randomBytes(buf);
+        let folderId: string | null = null;
+        let resolvedFolderName = folderName;
+        let createdFolder: BitwardenFolder | null = null;
+        if (folderName !== "") {
+          const lower = folderName.toLowerCase();
+          const existing = mem(inner).folders.find((f) => f.name.trim().toLowerCase() === lower);
+          if (existing) {
+            folderId = existing.id;
+            resolvedFolderName = existing.name;
+          } else {
+            createdFolder = yield* withToken((token) => createFolder(inner.host, urls, token, userKey, folderName, rand));
+            if (!isFenceValid()) {
+              return yield* fail("password_locked", t("core-views.passwords.saveUnlock"));
+            }
+            folderId = createdFolder.id;
+            resolvedFolderName = createdFolder.name;
+            if (!mem(inner).folders.some((f) => f.id === createdFolder!.id)) {
+              mem(inner).folders = [...mem(inner).folders, createdFolder];
+            }
+          }
+        }
+
+        const created = yield* withToken((token) =>
+          createCipher(inner.host, urls, token, userKey, { ...cipherInput, folderId }, rand),
+        );
+
+        if (isFenceValid()) {
+          const m = mem(inner);
+          const itemUris = rawUri !== "" && opened.kind !== "ssh_key" ? [rawUri] : [];
+          const newItem: BitwardenItem = {
+            id: created.id,
+            name: finalName,
+            cipherType: opened.kind === "ssh_key" ? 5 : 1,
+            kind: opened.kind === "ssh_key" ? "ssh_key" : (cipherInput.username ? "login" : "token"),
+            ...(folderId ? { folderId } : {}),
+            ...(cipherInput.username ? { username: cipherInput.username } : {}),
+            ...(cipherInput.password ? { password: cipherInput.password } : {}),
+            ...(cipherInput.totp ? { totp: cipherInput.totp } : {}),
+            uris: itemUris,
+            ...(itemUris.length > 0 ? { uriRules: itemUris.map((u) => ({ uri: u, match: null })) } : {}),
+            ...(cipherInput.sshPrivateKey ? { sshPrivateKey: cipherInput.sshPrivateKey } : {}),
+            ...(cipherInput.sshPublicKey ? { sshPublicKey: cipherInput.sshPublicKey } : {}),
+          };
+          m.items = [...m.items, newItem];
+          armLockTimer(inner);
+          notifyChanged(inner, null);
+        }
+
+        return {
+          itemId: created.id,
+          name: finalName,
+          folder: resolvedFolderName,
+          ...(folderId ? { folderId } : {}),
+        };
       }
 
       default:

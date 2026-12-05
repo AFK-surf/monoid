@@ -511,7 +511,7 @@ fn vault_request_node(card : view::View, core : settings::Core, ws : () -> Strin
       }, tone=.Ghost, loc="src/sfpages/vault.mbt:614:7-622:8@stillfail")
       |> ignore
     }, loc="src/sfpages/vault.mbt:613:5-624:7@stillfail")
-  })
+  }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
 }
 
 ///|
