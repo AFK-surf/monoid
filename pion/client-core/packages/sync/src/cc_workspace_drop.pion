@@ -57,6 +57,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
       }
     }
   }
+  self.forget_chat_pages(ws + "/")
   self.drop_md_stores_for(stations)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)
@@ -175,7 +176,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     for k in 0..<qks.length() { if qks[k].starts_with(spref) { self.viewer_marks.quoted_threads.remove(qks[k]) } }
     let w_t = st + ":t:"
     let w_s = st + ":s:"
-    self.forget_chat_pages(w_t)
+    self.forget_chat_pages(st + "\u{01}")
     let cwks = self.chat_windows.keys()
     for k in 0..<cwks.length() {
       if cwks[k].starts_with(w_t) || cwks[k].starts_with(w_s) {

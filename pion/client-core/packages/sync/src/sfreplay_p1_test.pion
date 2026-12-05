@@ -618,9 +618,7 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
     ("seq", base_codec::json_int(4)),
     ("offset", base_codec::json_num(12.5)),
   ]))
-  // Even with persisted `chat.place(seq=4, offset=12.5)`, Part 1 opens `chat` at the tail window
-  // (`at` omitted) so newer tail messages are never hidden while `newer` / `chat.newer` / `chat.latest`
-  // are not yet wired. Seed 50 entries on thread 10 to prove the tail entry (seq=50) stays visible!
+  // A saved place opens a full page around it even when the UI asks for six rows.
   for en in 1..<51 {
     let ejson = "{\"kind\":\"message\",\"n\":" + en.to_string() + ",\"at\":" + (1730000000000L + en.to_int64() * 1000L).to_string() + ",\"author\":\"alice\",\"text\":\"msg-" + en.to_string() + "\"}"
     let _ = db.run(
@@ -642,18 +640,10 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
     ("station", base_codec::json_str("ws-1/st-1")),
     ("thread", base_codec::json_int(10)),
   ])
-  sfreplay_p1_must(base_codec::json_get(ch_view, "at").is_none(), "Part 1 chat open must not anchor at persisted place before chat.newer exists")
-  sfreplay_p1_must(base_codec::json_get(ch_view, "atOffset").is_none(), "Part 1 chat open must not emit atOffset before chat.newer exists")
-  sfreplay_p1_must(base_codec::json_stringify(ch_view).contains("msg-50"), "tail entry msg-50 must be visible on chat open even with chat.place(seq=4)")
-  let init_msg_count = match base_codec::json_get(ch_view, "messages") {
-    Some(base_codec::Json::Arr(ms)) => ms.length()
-    _ => 0
-  }
-  sfreplay_p1_must(init_msg_count > 0 && init_msg_count <= 6, "chat.window(rows=6) must bound opening window")
-
-  // Subscription-period `chat.window` snapshot invariance: while sub #41 is active (opened with rows=6),
-  // calling `chat.place(seq=2)` and `chat.window(rows=50)` then triggering a refresh via `chat.send` MUST
-  // keep sub #41 pinned to its opening `rows=6` snapshot (not expanding to 50) and keep `at` absent!
+  sf_expect_int(ch_view, "at", 4)
+  sfreplay_p1_must(base_codec::json_stringify(ch_view).contains("\"atOffset\":12.5"), "the saved offset")
+  sfreplay_p1_must(match base_codec::json_get(ch_view, "messages") { Some(base_codec::Json::Arr(ms)) => ms.length() == 50; _ => false }, "the full page about entry four")
+  // Recording a new place and row count changes the next open, not this window.
   let _ = sf_call_ok(core, 4101L, "chat.place", base_codec::json_obj([
     ("station", base_codec::json_str("ws-1/st-1")),
     ("thread", base_codec::json_int(10)),
@@ -676,7 +666,7 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   sfreplay_p1_must(refresh_evs.length() == 1, "expected 1 live refresh event for active chat sub #41")
   let (ref_wire, _) = protocol::encode_core_event(refresh_evs[0])
   sfreplay_p1_must(ref_wire.contains("new msg during active sub"), "live refresh must include new message: " + ref_wire)
-  sfreplay_p1_must(!ref_wire.contains("msg-1\"") && !ref_wire.contains("\"at\""), "active sub refresh must keep opening rows=6 snapshot and omit at: " + ref_wire)
+  sfreplay_p1_must(!ref_wire.contains("\"path\":[\"messages\"]") && !ref_wire.contains("\"path\":[\"at\"]") && !ref_wire.contains("\"path\":[\"atOffset\"]"), "the outbox delta kept the opening window: " + ref_wire)
   // Unsubscribing #41 removes snapshot AND reclaims `chat_windows` entry (`views.ts:1453`).
   let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(41L, true, false))
   sfreplay_p1_must(core.chat_windows.get("ws-1/st-1:t:10").is_none(), "unsubscribe must reclaim chat_windows entry")
@@ -700,7 +690,7 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
     ("station", base_codec::json_str("ws-1/st-1")),
     ("thread", base_codec::json_int(10)),
   ])
-  sfreplay_p1_must(base_codec::json_get(ch_after_restart, "at").is_none(), "restarted chat sub must still open at tail window")
+  sfreplay_p1_must(proto_int(ch_after_restart, "at") == Some(4), "restarted chat opens at the saved place")
   sfreplay_p1_must(base_codec::json_stringify(ch_after_restart).contains("msg-50"), "restarted chat sub must keep tail entry msg-50 visible")
   // The `chats` topic's filters and project groups (`views.ts` `filterOfTopic`, `#window`, `projectGroupsOf`): each list
   // only the rows its filter keeps, never an unfiltered list, and an unknown `groupBy` refused by the protocol.

@@ -293,6 +293,7 @@ pub fn ClientCore::sent_elsewhere_of(
   more : Bool,
   newer : Bool,
   lang : String,
+  overview : base_codec::Json,
 ) -> Array[base_codec::Json] {
   if !self.can_read_station(st) {
     return []
@@ -344,7 +345,7 @@ pub fn ClientCore::sent_elsewhere_of(
     messages,
     more,
     newer,
-    overview: self.choose_overview_or_null(st),
+    overview,
     sessions: fn() -> Array[base_codec::Json] { store::sessions_listed(self.db, st) },
     bots,
     members: self.live_members(present::choose_scope_of(st)),
@@ -358,9 +359,10 @@ pub fn ClientCore::elsewhere_reads(
   st : String,
   ident : String,
   lang : String,
+  overview : base_codec::Json,
 ) -> (Array[base_codec::Json], Array[base_codec::Json], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json] {
   fn(shown : Array[base_codec::Json], raws : Array[base_codec::Json], own : Option[String], messages : Array[base_codec::Json], more : Bool, newer : Bool) -> Array[base_codec::Json] {
-    self.sent_elsewhere_of(st, ident, shown, raws, own, messages, more, newer, lang)
+    self.sent_elsewhere_of(st, ident, shown, raws, own, messages, more, newer, lang, overview)
   }
 }
 

@@ -146,7 +146,7 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
     match s.overview {
       // (`profiled`: none known of one that is not an object)
       Some(o) => {
-        if !cj_is_obj(o) || cj_arr(o, "profiles").length() > 0 {
+        if !cj_is_obj(o) || cj_true(o, "profiled") || cj_arr(o, "profiles").length() > 0 {
           no_profile = false
         }
         for app in cj_arr(o, "slackApps") {

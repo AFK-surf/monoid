@@ -684,6 +684,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.pause_station_contacts()
   self.chat_move_reads.clear()
   self.profile_pace_reads.clear()
+  self.cache_usage_requests.clear()
+  self.chat_pages.clear()
   self.md_ahead_reset()
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None

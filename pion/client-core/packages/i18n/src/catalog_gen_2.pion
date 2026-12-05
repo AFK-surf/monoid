@@ -3,6 +3,9 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.present.local_page" => Some(LangEntries::{ zh: CatalogEntry::Plain("本机管理页"), zh_tw: CatalogEntry::Plain("本機管理頁"), en: CatalogEntry::Plain("Local admin page"), ja: CatalogEntry::Plain("ローカル管理ページ"), ko: CatalogEntry::Plain("로컬 관리 페이지") })
+    "core-views.present.models_o_series" => Some(LangEntries::{ zh: CatalogEntry::Plain("o 系列"), zh_tw: CatalogEntry::Plain("o 系列"), en: CatalogEntry::Plain("o series"), ja: CatalogEntry::Plain("o シリーズ"), ko: CatalogEntry::Plain("o 시리즈") })
+    "core-views.present.models_other" => Some(LangEntries::{ zh: CatalogEntry::Plain("其他"), zh_tw: CatalogEntry::Plain("其他"), en: CatalogEntry::Plain("Other"), ja: CatalogEntry::Plain("その他"), ko: CatalogEntry::Plain("기타") })
     "core-views.present.need_help" => Some(LangEntries::{ zh: CatalogEntry::Plain("需要你处理：{need}"), zh_tw: CatalogEntry::Plain("需要你處理：{need}"), en: CatalogEntry::Plain("Needs you: {need}"), ja: CatalogEntry::Plain("要対応: {need}"), ko: CatalogEntry::Plain("처리 필요: {need}") })
     "core-views.present.net.choosing" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在选择线路"), zh_tw: CatalogEntry::Plain("正在選擇線路"), en: CatalogEntry::Plain("Routing…"), ja: CatalogEntry::Plain("経路を選択中"), ko: CatalogEntry::Plain("경로 선택 중") })
     "core-views.present.net.direct" => Some(LangEntries::{ zh: CatalogEntry::Plain("直连"), zh_tw: CatalogEntry::Plain("直連"), en: CatalogEntry::Plain("Direct"), ja: CatalogEntry::Plain("直接接続"), ko: CatalogEntry::Plain("직접 연결") })
@@ -1400,9 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.slack.standsNeed" => Some(LangEntries::{ zh: CatalogEntry::Plain("需要你处理：{need}"), zh_tw: CatalogEntry::Plain("需要你處理：{need}"), en: CatalogEntry::Plain("Needs you: {need}"), ja: CatalogEntry::Plain("対応が必要です: {need}"), ko: CatalogEntry::Plain("확인 필요: {need}") })
     "station.slack.standsNeedBare" => Some(LangEntries::{ zh: CatalogEntry::Plain("需要你处理"), zh_tw: CatalogEntry::Plain("需要你處理"), en: CatalogEntry::Plain("Needs you"), ja: CatalogEntry::Plain("対応が必要です"), ko: CatalogEntry::Plain("확인 필요") })
     "station.slack.viewFigure" => Some(LangEntries::{ zh: CatalogEntry::Plain("在 still.fail 中查看图表"), zh_tw: CatalogEntry::Plain("在 still.fail 中查看圖表"), en: CatalogEntry::Plain("View the chart in still.fail"), ja: CatalogEntry::Plain("still.fail でチャートを表示"), ko: CatalogEntry::Plain("still.fail 내 차트 보기") })
-    "station.slack.viewFigureAndFiles" => Some(LangEntries::{ zh: CatalogEntry::Plain("在 still.fail 中查看图表和附件"), zh_tw: CatalogEntry::Plain("在 still.fail 中查看圖表與附件"), en: CatalogEntry::Plain("View the chart and files in still.fail"), ja: CatalogEntry::Plain("still.fail でチャートとファイルを表示"), ko: CatalogEntry::Plain("still.fail 내 차트 및 첨부파일 보기") })
-    "station.slack.viewFiles" => Some(LangEntries::{ zh: CatalogEntry::Plain("在 still.fail 中查看附件"), zh_tw: CatalogEntry::Plain("在 still.fail 中查看附件"), en: CatalogEntry::Plain("View the files in still.fail"), ja: CatalogEntry::Plain("still.fail でファイルを表示"), ko: CatalogEntry::Plain("still.fail 내 첨부파일 보기") })
-    "station.slack.viewSession" => Some(LangEntries::{ zh: CatalogEntry::Plain("在 still.fail 中查看此会话"), zh_tw: CatalogEntry::Plain("在 still.fail 中查看此工作階段"), en: CatalogEntry::Plain("View this session in still.fail"), ja: CatalogEntry::Plain("still.fail でこのセッションを表示"), ko: CatalogEntry::Plain("still.fail 내 이 세션 보기") })
     _ => catalog_entries_3(key)
   }
 }

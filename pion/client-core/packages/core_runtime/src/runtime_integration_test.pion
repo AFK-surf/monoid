@@ -340,6 +340,29 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     self.prefs.set(param_text(p, 0) + "\u{1}" + param_text(p, 1), param_text(p, 2))
   } else if stmt == "DELETE FROM workspace_pref WHERE workspace = ? AND key = ?" {
     self.prefs.remove(param_text(p, 0) + "\u{1}" + param_text(p, 1))
+  } else if stmt.contains(" IS NOT NULL, ") && stmt.contains(" FROM station_part") {
+    match self.overviews.get(param_text(p, 0)) {
+      Some(text) => match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(doc) => {
+          let part = if stmt.starts_with("SELECT profiles ") {
+            let mut selected = base_codec::Json::Null
+            match base_codec::json_get(doc, "profiles") {
+              Some(base_codec::Json::Arr(profiles)) => { for profile in profiles {
+                match base_codec::json_get(profile, "id") {
+                  Some(id) if "$." + base_codec::json_stringify(id) == param_text(p, 1) => { selected = profile }
+                  _ => ()
+                }
+              } }
+              _ => ()
+            }
+            selected
+          } else { doc }
+          rows.push(base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(base_codec::json_stringify(part))]))
+        }
+        _ => ()
+      }
+      None => ()
+    }
   } else if stmt == "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?" {
     if param_text(p, 1) == "overview" {
       match self.overviews.get(param_text(p, 0)) {

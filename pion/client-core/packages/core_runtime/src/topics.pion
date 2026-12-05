@@ -32,7 +32,10 @@ fn emit_refresh_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit {
 fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
   former_history_turn(sess.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
     if sess.core.db_account_sub != Some(sub) { return }
-    if table == "entry" { emit_topic_refresh(sess,"chat",touched_threads=Some(owners)) }
+    if table == "entry" {
+      sess.core.imported_chat_entries(owners)
+      emit_topic_refresh(sess,"chat",touched_threads=Some(owners))
+    }
     else {
       for name in ["live","agentCard","history"] {
         emit_topic_refresh(sess,name,touched_sessions=Some(owners))

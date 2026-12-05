@@ -79,6 +79,7 @@ struct RuntimeSession {
   ws_confirm_401_inflight_gen : Map[String, Int64]
   ws_confirm_401_transient_count : Map[String, Int]
   rejected_tuples_in_memory : Map[String, (String, String)]
+  mut comma : Option[CommaProvider]
   mut cloud : Option[sync::CloudSync]
   mut origin : String
   mut session_gen : Int64
@@ -270,6 +271,7 @@ fn is_station_online(sess : RuntimeSession, addr : String) -> Bool {
 /// stop `ClientCore`, close SQLite and `secure.*`, stop the native shell and release `<dir>/.core.lock`.
 fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.stopped = true
+  match sess.comma { Some(comma) => { sess.comma = None; comma.stop() }; None => () }
   // (approving face to face ends with the session: its connections let go, its endpoint the stations' one mesh)
   sess.core.pair_let_go()
   cancel_startup_dir_sync_retry(sess)
@@ -379,6 +381,7 @@ fn new_runtime_session(
     ws_confirm_401_inflight_gen: Map::new(),
     ws_confirm_401_transient_count: Map::new(),
     rejected_tuples_in_memory: Map::new(),
+    comma: None,
     cloud: cloud_opt,
     origin: origin,
     session_gen: 1L,
