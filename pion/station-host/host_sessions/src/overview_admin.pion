@@ -225,7 +225,7 @@ fn build_overview_fields(
     ("weixinRegistrations", weixin_registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
-    ("apiProviders", base_codec::json_arr([])),
+    ("apiProviders", base_codec::json_arr(api_providers_overview_json())),
     ("machineLogins", base_codec::json_arr(machine_arr)),
     ("rigs", base_codec::json_arr([])),
     ("sessionRuntimeChange", base_codec::json_bool(true)),
@@ -670,17 +670,18 @@ fn admin_get_usage(w : World, db : sql_db::Db, data : String) -> host_http::Repl
   ])))
 }
 
-fn admin_get_session_detail(w : World, db : sql_db::Db, data : String, key : String) -> host_http::Reply {
-  let _ = w
-  let _ = data
+fn admin_session_detail_reply(db : sql_db::Db, key : String) -> host_http::Reply {
   let row = match db.first("SELECT key, connect, runtime, profile, model, effort, title, archived_at, archived_by FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return reply(404, "{\"error\":\"unknown session\"}")
     Err(e) => return reply(500, e.message)
   }
-  let usage_val = match db.first("SELECT usage FROM session_usage WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(ur)) => match base_codec::json_parse(text_column(ur, "usage")) { Ok(j) => j; Err(_) => base_codec::json_null() }
-    _ => base_codec::json_null()
+  let usage_val = match station_store::usage_totals_complete(db, key) {
+    Ok(false) => base_codec::json_null()
+    _ => match db.first("SELECT usage FROM session_usage WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(ur)) => match base_codec::json_parse(text_column(ur, "usage")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      _ => base_codec::json_null()
+    }
   }
   let sess = base_codec::json_obj([
     ("key", sql_db::row_val(row, "key")),
@@ -695,6 +696,12 @@ fn admin_get_session_detail(w : World, db : sql_db::Db, data : String, key : Str
     ("usage", usage_val),
   ])
   reply(200, base_codec::json_stringify(base_codec::json_obj([("session", sess)])))
+}
+
+fn admin_get_session_detail(w : World, db : sql_db::Db, data : String, key : String) -> host_http::Reply {
+  let _ = w
+  let _ = data
+  admin_session_detail_reply(db, key)
 }
 pub fn prepare_session_chat_scope(data : String, session_key : String) -> Result[Option[base_codec::Json], String] {
   if session_key == "" { return Ok(None) }

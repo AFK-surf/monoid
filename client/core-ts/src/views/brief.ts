@@ -3,7 +3,7 @@
 // and used (its tokens, the cache's hit rate, how full its context is), the latest of what it did and what it does now,
 // its jobs at work, and what is wrong.
 import { args, doing, type Known, tasksOf, toolName } from "../activity.ts";
-import { coldAfresh, coldWorth } from "../cache-policy.ts";
+import { coldAfresh, coldWorth, thresholdFor } from "../cache-policy.ts";
 import * as format from "../format.ts";
 import { usageOf } from "../history.ts";
 import { t } from "../i18n.ts";
@@ -153,13 +153,14 @@ export function cacheCold(agents: unknown, now: number, station = false, thresho
     // The price makes a small context worth mentioning even when automatic replacement is off: the person can still
     // choose what to do with it. An older station gives no threshold and keeps its former 50K-token rule.
     const count = typeof context === "number" ? context : null;
+    const above = thresholdFor(get(session, "runtime"), ms, threshold);
     if (typeof at !== "number" || typeof ms !== "number" ||
-      !coldWorth(count ?? 0, cost, threshold, chosen, station)) continue;
+      !coldWorth(count ?? 0, cost, above, chosen, station)) continue;
     if (at + ms > now) {
       next = Math.min(next, at + ms - now);
       continue;
     }
-    const afresh = coldAfresh(chosen, station, threshold, cost);
+    const afresh = coldAfresh(chosen, station, above, cost);
     if (cold === null || (count ?? 0) > (cold.context ?? 0)) cold = { session: key, context: count, cost: cost ?? null, afresh };
   }
   if (cold === null) return [null, next];

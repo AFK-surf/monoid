@@ -78,6 +78,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let screens = ScreenUpdates::new(connects)
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L}
     register_session_counts_sink(data + "/stillfail.db", box)
+    register_workspace_activity_sink(data + "/stillfail.db", box)
+    let awaiting_workspace_activity : Map[String, Bool] = Map::new()
     let overview_for = fn(viewer : Option[host_mesh::Viewer]) -> OverviewBuild {
       build_overview_json(w, db, data, match viewer { Some(v) => Some(v.workspace); None => None }, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=viewer, elevation=ops.elevation)
     }
@@ -250,6 +252,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if remoting.notified {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+        }
+        if awaiting_workspace_activity.length() > 0 && take_undelivered_workspace_activity_ready(data + "/stillfail.db") {
+          let waiting_ws : Array[String] = []
+          for ws in awaiting_workspace_activity.keys() { waiting_ws.push(ws) }
+          for ws in waiting_ws { handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws) }
         }
         if serving { fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L) }
         // (Slack cards that stopped waiting since the last look, changed where they show: card-ends.ts)
@@ -686,6 +693,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
             Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text) }
             Some(StationNotice(key,text)) => remoting.notify(key,text)
+            Some(RunningSessions(ch)) => {
+              let keys : Array[String] = []
+              for k in owner.active.keys() { keys.push(k) }
+              let _ = ch.send(keys.join("\n"))
+            }
+            Some(IsSessionRunning(key,ch)) => { let _ = ch.send(owner.active.contains(key)) }
+            Some(WorkspaceBack(ws)) => handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws)
+            Some(WorkspaceActivityReady) => {
+              let _ = take_undelivered_workspace_activity_ready(data + "/stillfail.db")
+              let waiting_ws : Array[String] = []
+              for ws in awaiting_workspace_activity.keys() { waiting_ws.push(ws) }
+              for ws in waiting_ws { handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws) }
+            }
             Some(LetterFiled(filed)) => { letter_filed(w,db,filed); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             Some(RuntimeId(key,turn,id)) => match owner.active.get(key) {
               Some(r) if r.turn == turn => { let _ = engine.store("setRuntimeSessionId",[base_codec::json_str(key),base_codec::json_str(id)]) }
@@ -785,7 +805,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       counter.done.close()
       awake.release(w)
       jobs.detach_all_for_handover()
-      owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
+      owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); unregister_workspace_activity_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
       drain_tar_waiters_stopping(owner)
       // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)
       let tar_deadline = clock_monotonic_us() / 1000L + TAR_SETTLE_MS

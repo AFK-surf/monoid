@@ -119,7 +119,32 @@ fn call_devices(name : String, args : Json) -> Option[Json] {
 
     # A mount's evidence holds however its caller is spaced.
     _check(bool(pion_routes._loose("path.slice(6,path.length())").search("path.slice( 6, path.length() )")), "mount evidence ignores spacing", failures)
-    n += 1
+    # Part C: early-return chains do not truncate later methods; `Some(None)` is async-accepted (not a refusal),
+    # whereas `None` is a refusal; `let x = if route == ...` extracts routes; unwired device bridge is ignored.
+    early_src = (
+        'fn member_early(ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {\n'
+        '  if ask.method == "GET" && path == "/overview" { answer(); return Some(None) }\n'
+        '  if ask.method == "GET" && path == "/nope" { return None }\n'
+        + "".join(f'  if ask.method == "POST" && path == "/p{i}" {{ return Some(Some(reply(200, "{{}}"))) }}\n' for i in range(8))
+        + '  if ask.method == "POST" && path == "/after-many" { return Some(Some(reply(200, "{}"))) }\n'
+        '  None\n}\n'
+    )
+    early_routes, _ = pion_routes.member_routes_of([("pion/station-host/host_sessions/src/early.pion", early_src)], [])
+    early_keys = {r["canonical"] for r in early_routes}
+    _check("GET /overview" in early_keys, f"Some(None) async route is accepted, got {early_keys}", failures)
+    _check("GET /nope" not in early_keys, f"None refusal is rejected, got {early_keys}", failures)
+    _check("POST /after-many" in early_keys, f"early-return chain preserves later POST routes, got {early_keys}", failures)
+    let_if_src = (
+        'pub fn changed_read(route : String) -> Route {\n'
+        '  let list = if route == "/admin/api/changed/chats" { "chats" } else { return Route::Not }\n'
+        '  Route::Read(list, base_codec::json_obj([]))\n}\n'
+    )
+    let_if_routes, _ = pion_routes.member_routes_of(
+        [("pion/station/packages/reader_serve/src/proto.pion", let_if_src)],
+        [{"fn": "changed_read", "file": "pion/station/packages/reader_serve/src/proto.pion", "prefix": "", "methods": frozenset({"POST"}), "strip": "/admin/api"}],
+    )
+    _check({r["canonical"] for r in let_if_routes} == {"POST /changed/chats"}, f"let-if extracts route and drops Route::Not else, got {let_if_routes}", failures)
+    n += 5
 
     # Part B: naming a binary or importing the reader is not running it; resolving and spawning it is.
     res_b = {"mbStationBinary": "station", "pionBinary": "reader"}
@@ -466,7 +491,7 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     for x in d["rpcs"]:
         if x["status"] == "covered" and x["kind"] not in ("hub_frame_out",):
             q = re.escape(x["method"])
-            if not any(re.search(r'(?:==\s*"' + q + r'"|"' + q + r'"\s*(?:=>|\|)|serve\(|SERVED)', pion_txt.get(h, "")) for h in x["pion_handlers"]):
+            if not any(re.search(r'(?:==\s*"' + q + r'"|"' + q + r'"\s*\)*\s*(?:=>|\|)|serve\(|SERVED)', pion_txt.get(h, "")) for h in x["pion_handlers"]):
                 failures.append(f"rpc {x['method']} covered without a dispatch in {x['pion_handlers']}")
     n += 1
 

@@ -118,7 +118,7 @@ fn ClientCore::open_fence_broken(self : ClientCore, f : LockFence, genesis : Str
         return None
       }
       match self.lock_writes.last_gen_move.get(f.ws) {
-        Some((from, to, _, newly)) => if from == f.gen && to == cur && newly.contains(genesis) {
+        Some((from, to, _, newly, _)) => if from == f.gen && to == cur && newly.contains(genesis) {
           f.gen = cur
           return None
         }

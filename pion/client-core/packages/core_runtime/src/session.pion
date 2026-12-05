@@ -78,6 +78,8 @@ struct RuntimeSession {
   ws_confirm_401_rotated_count : Map[String, Int]
   ws_confirm_401_inflight_gen : Map[String, Int64]
   ws_confirm_401_transient_count : Map[String, Int]
+  ws_confirm_retry_attempt : Map[String, Int]
+  ws_confirm_retry_pending : Map[String, Bool]
   rejected_tuples_in_memory : Map[String, (String, String)]
   mut comma : Option[CommaProvider]
   mut cloud : Option[sync::CloudSync]
@@ -106,6 +108,8 @@ struct RuntimeSession {
   mut wakes : Int
   // what this run read of each account's sign-ins, by its sub (login_sessions.pion)
   login_sessions : Map[String, LoginSessionsRead]
+  // `(sub + ":" + ws_id)` whose disk `cred:<ws>` deletion/overwrite failed; survives `account.switch` A -> B -> A.
+  cred_disk_delete_failed : Map[String, Bool]
 }
 
 let g_session : Array[Option[RuntimeSession]] = [None]
@@ -148,7 +152,12 @@ fn effect_err_msg(e : effect::EffectError) -> String {
   }
 }
 
+extern "C" fn pion_core_e2e_use_mesh() -> Int
+
 fn is_loopback_http_url(url : String) -> Bool {
+  if pion_core_e2e_use_mesh() != 0 {
+    return false
+  }
   url.starts_with("http://127.0.0.1:") ||
   url.starts_with("http://127.0.0.1/") ||
   url.starts_with("http://localhost:") ||
@@ -345,6 +354,7 @@ fn new_runtime_session(
   startup_sync_pending : Bool,
   checked_db : Bool = false,
   device_writes : Option[DeviceWrites] = None,
+  cred_disk_delete_failed : Option[Map[String, Bool]] = None,
 ) -> RuntimeSession {
   let refresh_coord = sync::AccountRefreshCoordinator::new()
   let pool = AccountDbPool::new(dir=dir)
@@ -380,6 +390,8 @@ fn new_runtime_session(
     ws_confirm_401_rotated_count: Map::new(),
     ws_confirm_401_inflight_gen: Map::new(),
     ws_confirm_401_transient_count: Map::new(),
+    ws_confirm_retry_attempt: Map::new(),
+    ws_confirm_retry_pending: Map::new(),
     rejected_tuples_in_memory: Map::new(),
     comma: None,
     cloud: cloud_opt,
@@ -403,6 +415,7 @@ fn new_runtime_session(
     device_seed: DeviceSeed::new(),
     wakes: 0,
     login_sessions: Map::new(),
+    cred_disk_delete_failed: match cred_disk_delete_failed { Some(m) => m; None => Map::new() },
   }
 }
 

@@ -759,6 +759,13 @@ fn ClientCore::call_lock_moved(self : ClientCore, id : Int64, call_name : String
     "lock.open" => self.on_off_moved_k(ws, true, answer)
     "lock.switchToMonoid" => self.switch_to_monoid_moved_k(ws, answer)
     "lock.joinStation" => self.station_moved_k(ws, param("station"), answer)
+    "lock.addStation" => {
+      let station = param("station")
+      if lock_short_code(station) != ascii_upper(param("code").trim()) {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "the code does not match that station's" }))
+      }
+      self.station_moved_k(ws, station, answer)
+    }
     "lock.renew" => self.web_moved_k(ws, param("device"), "web", answer)
     _ => return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
   }

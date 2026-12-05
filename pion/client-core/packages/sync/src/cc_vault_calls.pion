@@ -74,7 +74,7 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
     if !self.vault_ws_shown(ws) {
       return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
     }
-  } else if call_name != "vault.lock" && self.membership.has_pending_auth_confirm(ws) {
+  } else if call_name != "vault.lock" && (match self.membership.pending_auth_confirm_of(ws) { Some(p) => p.confirmed_keys.get("workspace:" + ws).is_none(); None => false }) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let gen = self.vault_answer_gen(t)

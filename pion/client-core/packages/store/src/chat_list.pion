@@ -169,6 +169,10 @@ pub fn sql_account_doc_put() -> String {
   "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)"
 }
 
+pub fn sql_account_doc_delete() -> String {
+  "DELETE FROM account_doc WHERE name = ?"
+}
+
 pub fn sql_workspace_put() -> String {
   "INSERT OR REPLACE INTO workspace (id, json, confirmed) VALUES (?, ?, ?)"
 }
@@ -794,6 +798,14 @@ pub fn put_account_doc(
   }
 }
 
+/// Delete an `account_doc` row by `name`.
+pub fn delete_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
+  match db.run(sql_account_doc_delete(), params=[base_codec::json_str(name)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
 /// Upsert a workspace roster record (`workspace` table).
 pub fn upsert_workspace(
   db : sql::Sql,
@@ -1008,12 +1020,14 @@ fn merge_one_workspace_stations(
     }
   }
   let emitted : Map[String, Bool] = Map::new()
+  let mut has_ws_stations = false
   match ws_row_opt {
     Some(wr) => {
       match base_codec::json_parse(wr.json) {
         base_codec::JsonParseResult::Ok(wj) => {
           match base_codec::json_get(wj, "stations") {
             Some(base_codec::Json::Arr(ws_stations)) => {
+              has_ws_stations = true
               for i in 0..<ws_stations.length() {
                 let ws_st = ws_stations[i]
                 let sid = match base_codec::json_get(ws_st, "id") {
@@ -1060,16 +1074,20 @@ fn merge_one_workspace_stations(
     }
     None => ()
   }
-  // Append any overview rows for this workspace not listed in `workspace.json` (e.g. local cache / tests).
-  for i in 0..<ov_addrs.length() {
-    let addr = ov_addrs[i]
-    if emitted.get(addr).is_none() {
-      match ov_by_addr.get(addr) {
-        Some(ov_row) => {
-          emitted.set(addr, true)
-          out.push(ov_row)
+  // Append overview rows for this workspace ONLY when `workspace.json` does not carry an authoritative
+  // `stations` roster (local cache / unit tests); once Cloud's `stations` list is present, removed stations
+  // and stations converted to tasks-only rigs must not reappear from stale cached `overview` rows.
+  if !has_ws_stations {
+    for i in 0..<ov_addrs.length() {
+      let addr = ov_addrs[i]
+      if emitted.get(addr).is_none() {
+        match ov_by_addr.get(addr) {
+          Some(ov_row) => {
+            emitted.set(addr, true)
+            out.push(ov_row)
+          }
+          None => ()
         }
-        None => ()
       }
     }
   }

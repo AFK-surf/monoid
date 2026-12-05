@@ -150,9 +150,9 @@ test "a choice resolved: speed kept where its runtime has one; accounts' levels;
   let caps = cpj("{\"profiles\":[{\"id\":\"cc\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-haiku-4-5\"]},{\"id\":\"ds\",\"runtimes\":[\"dsh\"],\"models\":[\"deepseek-v4\"]}],\"contextCaps\":{\"runtimes\":[\"claude\",\"codex\"],\"least\":100000,\"windows\":{\"claude-opus-5-5\":1000000,\"claude-haiku-4-5\":200000,\"deepseek-v4\":1000000}}}")
   let list = station_models(caps, 0L, "zh")
   let opus = match option_of(list, Some("claude-opus-5-5"), "zh") { Some(o) => o; None => panic("opus") }
-  cpt_must(base_codec::json_stringify(cj_at(cj_at(opus, "contexts"), "claude")) == "[500000,300000,200000]" && cpt_s(opus, "contextWindow") == "1000000", "steps: " + base_codec::json_stringify(opus))
+  cpt_must(base_codec::json_stringify(cj_at(cj_at(opus, "contexts"), "claude")) == "[500000,400000,300000,200000]" && cpt_s(opus, "contextWindow") == "1000000", "steps: " + base_codec::json_stringify(opus))
   cpt_must(resolve_choice(list, cpj("{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"context\":\"500000\"}"), "zh").context == Some(500000.0), "in digits")
-  cpt_must(resolve_choice(list, cpj("{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"context\":400000}"), "zh").context.is_none(), "one not offered")
+  cpt_must(resolve_choice(list, cpj("{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"context\":450000}"), "zh").context.is_none(), "one not offered")
 }
 
 test "a quota in a line names only the window running low; an allowance with credits is not used up" {

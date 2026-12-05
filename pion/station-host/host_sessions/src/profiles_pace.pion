@@ -305,7 +305,7 @@ fn MemberPaceJob::run(self : MemberPaceJob, w : World) -> Unit {
 }
 
 // P2-1: Cross-platform native host sampler using station_sys::machine_stats_json() off the sessions actor.
-fn member_host_json(w : World, data : String) -> base_codec::Json {
+fn member_host_json(w : World, stop : host_runtime::CancelToken, data : String) -> base_codec::Json {
   let host_name = { let h = station_sys::hostname(); if h != "" { h } else { "localhost" } }
   let stats = match base_codec::json_parse(station_sys::machine_stats_json()) {
     Ok(v) => v
@@ -360,7 +360,7 @@ fn member_host_json(w : World, data : String) -> base_codec::Json {
     ("stationRssBytes", sql_db::int64_to_json(rss)),
     ("emberRssBytes", sql_db::int64_to_json(rss)),
     ("checkedAt", sql_db::int64_to_json(now)),
-    ("gpus", base_codec::json_arr([])),
+    ("gpus", host_upkeep::probe_host_gpus(w, stop)),
   ])
 }
 
@@ -375,7 +375,7 @@ fn MemberHostJob::run(self : MemberHostJob, w : World) -> Unit {
     self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     return
   }
-  self.ask.answer(200, "application/json", base_codec::json_stringify(member_host_json(w, self.data)))
+  self.ask.answer(200, "application/json", base_codec::json_stringify(member_host_json(w, self.stop, self.data)))
 }
 
 // P1-2 R5: Build canonical `station_drivers::Profile` from config.json object and delegate runtime derivation to `station_drivers::profile_runtimes`.

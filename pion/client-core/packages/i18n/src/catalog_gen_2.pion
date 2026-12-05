@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.present.host.gpu_idle" => Some(LangEntries::{ zh: CatalogEntry::Plain("{gpu} 空闲率"), zh_tw: CatalogEntry::Plain("{gpu} 閒置率"), en: CatalogEntry::Plain("{gpu} idle"), ja: CatalogEntry::Plain("{gpu} アイドル率"), ko: CatalogEntry::Plain("{gpu} 유휴율") })
+    "core-views.present.host.gpu_idle_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("{gpu} 空闲"), zh_tw: CatalogEntry::Plain("{gpu} 閒置"), en: CatalogEntry::Plain("{gpu} idle"), ja: CatalogEntry::Plain("{gpu} アイドル"), ko: CatalogEntry::Plain("{gpu} 유휴") })
     "core-views.present.host.gpu_memory_all" => Some(LangEntries::{ zh: CatalogEntry::Plain("总显存 {size}"), zh_tw: CatalogEntry::Plain("總顯示記憶體 {size}"), en: CatalogEntry::Plain("of {size}"), ja: CatalogEntry::Plain("総 VRAM {size}"), ko: CatalogEntry::Plain("총 VRAM {size}") })
     "core-views.present.host.gpu_memory_free" => Some(LangEntries::{ zh: CatalogEntry::Plain("显存剩 {free}/{total}G"), zh_tw: CatalogEntry::Plain("顯示記憶體剩 {free}/{total}G"), en: CatalogEntry::Plain("VRAM left {free}/{total}G"), ja: CatalogEntry::Plain("空き VRAM {free}/{total}G"), ko: CatalogEntry::Plain("VRAM 여유 {free}/{total}G") })
     "core-views.present.host.gpu_memory_left" => Some(LangEntries::{ zh: CatalogEntry::Plain("{gpu} 可用显存"), zh_tw: CatalogEntry::Plain("{gpu} 可用顯示記憶體"), en: CatalogEntry::Plain("{gpu} VRAM left"), ja: CatalogEntry::Plain("{gpu} 空き VRAM"), ko: CatalogEntry::Plain("{gpu} 가용 VRAM") })
@@ -1401,8 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.slack.loginSubmit" => Some(LangEntries::{ zh: CatalogEntry::Plain("提交"), zh_tw: CatalogEntry::Plain("送出"), en: CatalogEntry::Plain("Submit"), ja: CatalogEntry::Plain("送信"), ko: CatalogEntry::Plain("제출") })
     "station.slack.newChatBy" => Some(LangEntries::{ zh: CatalogEntry::Plain("{who} 用 {model} 开的对话"), zh_tw: CatalogEntry::Plain("{who} 用 {model} 開啟的對話"), en: CatalogEntry::Plain("{who} started this chat with {model}"), ja: CatalogEntry::Plain("{who} が {model} で開始したチャット"), ko: CatalogEntry::Plain("{who} 님이 {model}(으)로 시작한 대화") })
     "station.slack.newChatCancel" => Some(LangEntries::{ zh: CatalogEntry::Plain("取消"), zh_tw: CatalogEntry::Plain("取消"), en: CatalogEntry::Plain("Cancel"), ja: CatalogEntry::Plain("キャンセル"), ko: CatalogEntry::Plain("취소") })
-    "station.slack.newChatDefaultModel" => Some(LangEntries::{ zh: CatalogEntry::Plain("默认模型"), zh_tw: CatalogEntry::Plain("預設模型"), en: CatalogEntry::Plain("default model"), ja: CatalogEntry::Plain("デフォルトモデル"), ko: CatalogEntry::Plain("기본 모델") })
-    "station.slack.newChatEmpty" => Some(LangEntries::{ zh: CatalogEntry::Plain("请先写要说的话"), zh_tw: CatalogEntry::Plain("請先輸入要說的話"), en: CatalogEntry::Plain("Write a message first"), ja: CatalogEntry::Plain("先にメッセージを入力してください"), ko: CatalogEntry::Plain("먼저 메시지를 입력하세요") })
     _ => catalog_entries_3(key)
   }
 }

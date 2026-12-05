@@ -314,6 +314,7 @@ fn ClientCore::call_cloud_op_moved(
   }
   let p = cloud_path_parts(req.path)
   let adding = req.method == "POST" && p.length() == 4 && p[3] == "members"
+  let enrolling = req.method == "POST" && p.length() == 4 && (p[3] == "enrollments" || p[3] == "provision-keys")
   let write = fn() -> Unit {
     if !stands() {
       reply(Err(self.gate_err()))
@@ -335,8 +336,12 @@ fn ClientCore::call_cloud_op_moved(
               None => "member"
             }
             self.added_moved(ws, role, answer)
+            reply(Ok(answer))
+          } else if enrolling {
+            reply(Ok(self.enrolled_with_head(ws, answer)))
+          } else {
+            reply(Ok(answer))
           }
-          reply(Ok(answer))
         }
         Err(e) => reply(Err(e))
       }

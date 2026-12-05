@@ -639,7 +639,10 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   // P1-4: Initial check inspects "v0-no-due" -> NoChange while disk already moved to "v1-has-due"!
   // last_cloud MUST be set to "v0-no-due" (the inspected snapshot), NOT "v1-has-due", so next tick catches "v1-has-due"!
   let (y0, c0) = step_rig_watch(rw, 900L, true, "v0-no-due", fn() -> Bool { false }, fn(_s : String) -> RigApplyOutcome { RigApplyOutcome::NoChange }, fn() -> String { "v1-has-due" })
-  debug_assert(!y0 && !c0 && rw.checked_initial && rw.last_cloud == "v0-no-due", "P1-4: NoChange records only the inspected cloud snapshot")
+  debug_assert(!y0 && c0 && rw.checked_initial && rw.last_cloud == "v0-no-due", "P1-4: NoChange reports pre-MCP cloud change and records only the inspected cloud snapshot")
+  let rw_same = RigWatchState::{ checked_initial: false, last_cloud: "v0", pending_rig_due: false, retry_at: 0L, backoff_ms: 500L }
+  let (y_same, c_same) = step_rig_watch(rw_same, 900L, true, "v0", fn() -> Bool { false }, fn(_s : String) -> RigApplyOutcome { RigApplyOutcome::NoChange }, fn() -> String { "v0" })
+  debug_assert(!y_same && !c_same && rw_same.checked_initial && rw_same.last_cloud == "v0", "initial NoChange with unchanged cloud reports cloud_changed=false")
 
   let mut attempts = 0
   let mut ws_b_pending = false

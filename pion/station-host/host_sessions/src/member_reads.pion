@@ -368,10 +368,15 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_cc_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_archive_mark_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_card_outcomes(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_usage_chat_stats(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_incremental_usage_totals(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_usage_compactions(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_remote_runs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_ends(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_workspace_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_workspace_activity(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_decision_check_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_name_first(db) { Err(e) => return Err(e.message); Ok(_) => () }
   station_store::install_said_state_index(db)?
@@ -379,6 +384,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   if !made(db,"session_list_meta") { while true { match builders_index::session_list_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
   if !made(db,"session_binding_meta") { while true { match builders_core::session_bindings_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
   if !made(db,"job_ends_meta") { enqueue_job_ends() }
+  if !made(db,"workspace_activity_meta") { enqueue_workspace_activity() }
   let _ = READ_INDEXES_MADE.fetch_add(1)
   Ok(())
 }

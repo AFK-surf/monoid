@@ -159,6 +159,13 @@ fn profile_view(w : World, data : String, p : base_codec::Json, check : base_cod
     out.push(("claudeArtifacts",base_codec::json_bool(!(prop(p,"claudeArtifacts") is Bool(false)))))
   }
   for k in ["maxConcurrentSessions","priority"] { match prop(p,k) { Num(_,_) => out.push((k,prop(p,k))); _ => () } }
+  // The most context its chats that chose none run with, where its runtimes take one (context-cap.ts): 0 for the
+  // model's whole window, as config.json's within configure.pion's bounds.
+  let names = string_items(runtimes)
+  if has_name(names,"claude") || has_name(names,"codex") || has_name(names,"agy") {
+    let most = match prop(p,"contextDefault") { Num(n,_) if n >= CONTEXT_LEAST.to_double() && n <= CONTEXT_MOST.to_double() && n.to_int64().to_double() == n => n; _ => 0.0 }
+    out.push(("contextDefault",base_codec::json_num(most)))
+  }
   if prop(p,"newAccountProtection") is Bool(true) && prop(p,"maxConcurrentSessions") is Num(_,_) { out.push(("newAccountProtection",base_codec::json_bool(true))) }
   out.push(("fast",fast))
   out.push(("check",check))

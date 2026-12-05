@@ -584,6 +584,22 @@
         "Full 82-case HTTP /profiles/* CRUD, sharing, reset-quota, and edge-error matrix"
       ],
       "notes": "Core 11 /profiles/* member routes, permissions, borrowed-pause guards, and pace buckets covered in unit tests and real Pion ELF E2E."
+    },
+    {
+      "ts_file": "station/test/accounts-refill-spin.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
+          "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "0-ms refill spin-loop regression on session-capped/disabled/tools-out candidates and stale refill timestamps",
+        "end-to-end Hub + sessions_actors anti-spin backoff floor when refillsAt returns <= now"
+      ],
+      "notes": "Core account failover, cooldowns, and session-cap selection are covered in station_drivers_test.pion; dedicated 0-ms refill spin-loop and stale-timestamp regression assertions remain to be ported."
     }
   ]
 }
