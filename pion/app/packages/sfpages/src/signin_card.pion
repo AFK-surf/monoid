@@ -400,11 +400,10 @@ fn signin_pick_manual(core : settings::Core, station : String, session : String,
 
 ///|
 /// The dialog of card `ask`'s logins as they are held now (a sheet on 小屏; `from`, the button, only what opened it): a
-/// search over them, then matching items by name with account under it in a list that makes only the rows in sight
+/// search over them, then each by its name, its account under it, in a list that makes only the rows in sight
 /// (panel_list_node: a vault holds hundreds, more than a pick's list may draw at once); as tall as they are, up to
-/// signin_pick_tall of the window. When the search query is empty, unrelated logins stay hidden and no empty-match
-/// note is shown until the user types a query. One picked is confirmed in the dialog itself (signin_confirm_words: the
-/// login, its account, the site and the station whose browser it fills), the card left as it is: 确认填入 sends it
+/// signin_pick_tall of the window. One picked is confirmed in the dialog itself (signin_confirm_words: the login, its
+/// account, the site and the station whose browser it fills), the card left as it is: 确认填入 sends it
 /// (signin_confirm_send) and closes the dialog, 重新选择 goes back to the list. `still`: whether its message still waits
 /// for a login as it is now (not code, person, left or over); the dialog goes once it does not, and nothing in it is
 /// taken or sent but while it does.
@@ -435,11 +434,9 @@ fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::Sig
           |> ignore
         }, loc="src/sfpages/signin_card.mbt:350:9-354:11@stillfail")
         |> ignore
-        // (found once each time the words change, read by the line saying none and by the list alike;
-        // empty search hides unrelated entries and suppresses the no-match note)
-        let has_query = col.memo(fn() { !signin_query_words(query.get()).is_empty() })
+        // (found once each time the words change, read by the line saying none and by the list alike)
         let found = col.memo(fn() { signin_found(hay, query.get()) }, loc="src/sfpages/signin_card.mbt:357:21-357:70@stillfail")
-        col.show(fn() { has_query() && found().is_empty() }, fn(e) {
+        col.show(fn() { found().is_empty() }, fn(e) {
           sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { sf::ask_note }, loc="src/sfpages/signin_card.mbt:359:11-359:85@stillfail") |> ignore
         }, loc="src/sfpages/signin_card.mbt:358:9-360:11@stillfail")
         sf::panel_list_node(col, found, est=signin_pick_row_est, fn(row, k) {
@@ -500,25 +497,13 @@ fn signin_confirm_words(station : String, ask : sfbase::SignInAsk, l : hostapi::
 }
 
 ///|
-/// The lower-cased search words in `query`, with surrounding whitespace trimmed.
-fn signin_query_words(query : String) -> Array[String] {
+/// The logins `hay` holds (by their place) whose name or account holds every word of `query`, in their order.
+fn signin_found(hay : Array[String], query : String) -> Array[Int] {
   let words : Array[String] = []
   for w in mbt_compat::str_to_lower(query).split(" ") {
-    let t = mbt_compat::str_trim(w, chars=" \t\n\r\u{3000}")
-    if mbt_compat::utf16_len(t) > 0 {
-      words.push(t)
+    if mbt_compat::utf16_len(w) > 0 {
+      words.push(w)
     }
-  }
-  words
-}
-
-///|
-/// The logins `hay` holds (by their place) whose name or account holds every word of `query`, in their order.
-/// Returns empty when `query` has no search words so unrelated vault entries stay hidden until the user searches.
-fn signin_found(hay : Array[String], query : String) -> Array[Int] {
-  let words = signin_query_words(query)
-  if words.is_empty() {
-    return []
   }
   let out : Array[Int] = []
   for let mut i = 0; i < hay.length(); i = i + 1 {
