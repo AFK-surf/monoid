@@ -17,14 +17,12 @@ on:
       - "cloud/src/push.ts"
       - "cloud/src/directory/types.ts"
       - "station/src/api/oldest.ts"
-      - "client/core-ts/src/station/oldest.ts"
       - "pion/base/**"
       - "pion/rules/**"
       - "client/hermes-host/**"
       - "bin/stillfail.ps1"
-      - "client/core-ts/src/db/**"
-      - "client/core-ts/src/math-font.ts"
-      - "client/core-ts/src/mermaid-widths.ts"
+      - "client/core-ts/src/**"
+      - "client/i18n/**"
       - ".github/workflows/pion-ui.yml"
       - ".github/win-warm.py"
       - ".github/test_win_warm.py"
@@ -3177,16 +3175,8 @@ jobs:
             pion/base
             pion/rules
             pion/app/scripts
-            client/core-ts/src/db
-            client/core-ts/src/math-font.ts
-            client/core-ts/src/mermaid-widths.ts
-            client/core-ts/src/features.ts
-            client/core-ts/src/picture-relay.ts
-            client/core-ts/src/util.ts
-            client/core-ts/src/station/usage-part.ts
-            client/core-ts/src/lang.zh.json
-            client/core-ts/src/lang.en.json
-            client/i18n/catalog
+            client/core-ts/src
+            client/i18n
             pion/ui/packages/sf_assets_data
 
       - uses: ./.github/actions/node

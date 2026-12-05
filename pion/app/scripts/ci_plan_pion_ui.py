@@ -41,18 +41,6 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/ci_plan_pion_ui.py",
 })
 
-CLIENT_CORE_TEST_EXACT = frozenset({
-    ".node-version",
-    "client/core-ts/src/math-font.ts",
-    "client/core-ts/src/mermaid-widths.ts",
-    "client/core-ts/src/features.ts",
-    "client/core-ts/src/picture-relay.ts",
-    "client/core-ts/src/util.ts",
-    "client/core-ts/src/station/usage-part.ts",
-    "client/core-ts/src/lang.zh.json",
-    "client/core-ts/src/lang.en.json",
-})
-
 CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
@@ -111,12 +99,13 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["client_core_contract"] = True
         elif p == "scripts/native.ts":
             out["client_core_contract"] = True
-        elif p.startswith("client/core-ts/src/db/") or p.startswith("client/i18n/catalog/"):
+        elif p.startswith(("client/core-ts/src/", "client/i18n/")):
             out["client_core_test"] = True
 
-        if p in CLIENT_CORE_TEST_EXACT:
+        if p == ".node-version":
             out["client_core_test"] = True
-        if p == ".node-version" or p.startswith(CONTRACT_PREFIXES):
+            out["client_core_contract"] = True
+        elif p.startswith(CONTRACT_PREFIXES):
             out["client_core_contract"] = True
 
     return out
