@@ -32,6 +32,7 @@ pub fn language_from_prefs(prefs : Option[mbt_compat::MbtJson]) -> Unit {
   sf::set_language(if prefs is Some(_) { Some(settings::text(prefs, "lang")) } else { Option::None })
   // and the product the words name, its cloud's (still.fail, monoid)
   sf::set_product(settings::text(prefs, "product"))
+  set_test_channel(if prefs is Some(_) { Some(settings::flag(prefs, "testChannel")) } else { Option::None })
 }
 
 ///|
@@ -649,6 +650,7 @@ fn app_frame_reset() -> Unit {
   on_list_query_pref.v = Option::None
   told_list_query_pref.v = Option::None
   board_told.v = false
+  test_channel_told.v = Option::None
   selection_intent_told.v = false
   cmd_quote_told.v = false
   attention.told = false

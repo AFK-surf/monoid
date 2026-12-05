@@ -3,6 +3,9 @@
 //   cc -Wall -Werror -I native native/station_uninstall_test.c -o out/station_uninstall_test && out/station_uninstall_test
 // (run in pion/app, as pion-ui.yml's pion-ui-check does: it reads ../../bin/stillfail.ps1). `station_uninstall_test
 // command <data>` says the command line alone (station_uninstall_win.ps1 runs it on Windows).
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +57,12 @@ static char *script_of(const char *command) {
 }
 
 int main(int argc, char **argv) {
+  if (argc >= 2 && !strcmp(argv[1], "--dir")) {
+#ifdef _WIN32
+    Sleep(600000);
+#endif
+    return 0;
+  }
   if (argc == 3 && !strcmp(argv[1], "command")) {
     char *c = station_uninstall_command(argv[2]);
     if (!c) return 1;
