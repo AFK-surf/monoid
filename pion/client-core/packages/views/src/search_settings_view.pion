@@ -104,13 +104,14 @@ pub fn search_chat_item(station : String, station_name : String, id : String, th
 
 /// Use the list's projection for the chat attached to a message hit.
 pub fn search_message_chat(
-  brief : StationBrief, multi_station : Bool, hit : store::ListedMessage,
-  marks : ViewerMarks, lang : String, now_ms : Int64 = 0L,
+  brief : StationBrief, multi_station : Bool, id : String, thread : Int, doc : base_codec::Json,
+  last_active : Int64, marks : ViewerMarks, lang : String, now_ms : Int64 = 0L,
+  pinned_at : Option[Int64] = None, unread : Option[Int] = None,
 ) -> base_codec::Json {
-  let raw = nv_set(parse_json_or_null(hit.chat_json), "thread", base_codec::json_int(hit.thread))
+  let raw = nv_set(doc, "thread", base_codec::json_int(thread))
   let (chat, _, _, _, _) = build_listed_chat(
-    brief, multi_station, hit.chat_id, raw, hit.pinned_at, hit.last_active, empty_change_overlay(), false, marks,
-    db_unread=hit.unread, now_ms=now_ms, lang=lang,
+    brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks,
+    db_unread=unread, now_ms=now_ms, lang=lang,
   )
   chat
 }
@@ -200,6 +201,7 @@ pub fn project_search(
   lang : String = "zh",
   terms : Option[Array[String]] = None,
   exclude : String = "",
+  cached_chats : Option[(Array[base_codec::Json], Bool)] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let words = terms.unwrap_or(split_words_ssv(query))
   let words_j : Array[base_codec::Json] = []
@@ -233,9 +235,9 @@ pub fn project_search(
     _ => false
   }
 
-  let items_out : Array[base_codec::Json] = []
-  let mut chats_more = false
-  if wants_chat && stations.length() > 0 {
+  let (items_out, has_more) = cached_chats.unwrap_or(([], false))
+  let mut chats_more = has_more
+  if cached_chats.is_none() && wants_chat && stations.length() > 0 {
     match listed_search_hits(db, briefs, stations, words, exclude, limit + 1, lang) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(hits) => {
@@ -267,7 +269,7 @@ pub fn project_search(
           }
           let m = hits[i]
           let brief = match station_brief_map.get(m.station) { Some(b) => b; None => continue }
-          let chat = search_message_chat(brief, briefs.length() > 1, m, ViewerMarks::new(""), lang)
+          let chat = search_message_chat(brief, briefs.length() > 1, m.chat_id, m.thread, parse_json_or_null(m.chat_json), m.last_active, ViewerMarks::new(""), lang, pinned_at=m.pinned_at, unread=m.unread)
           let fields = [
             ("station", base_codec::json_str(m.station)), ("thread", base_codec::json_int(m.thread)),
             ("seq", base_codec::json_int(m.seq)), ("chat", chat),

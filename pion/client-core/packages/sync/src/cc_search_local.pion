@@ -13,6 +13,8 @@ struct LocalSearch {
   mut ready : Bool
   mut station_keys : String
   mut hits : Option[Array[store::ListedMessage]]
+  mut chat_context : String
+  mut chat_matches : Option[(Array[base_codec::Json], Bool)]
 }
 
 fn ClientCore::search_touches_stations(self : ClientCore, topic : protocol::Topic, stations : Array[String]) -> Bool {
@@ -28,16 +30,19 @@ fn ClientCore::search_touches_stations(self : ClientCore, topic : protocol::Topi
   false
 }
 
-fn ClientCore::search_local_state(self : ClientCore, topic : protocol::Topic, ws : String) -> LocalSearch {
+fn ClientCore::search_local_state(self : ClientCore, topic : protocol::Topic, ws : String, defer_messages : Bool = true) -> LocalSearch {
   let key = protocol::topic_key(topic)
   let local = self.station_searches.local
   match local.get(key) {
-    Some(held) => return held
-    None => ()
+    Some(held) if held.workspace == ws => return held
+    _ => ()
   }
-  let held = LocalSearch::{ workspace: ws, ready: false, station_keys: "", hits: None }
+  let held = LocalSearch::{ workspace: ws, ready: !defer_messages, station_keys: "", hits: None, chat_context: "", chat_matches: None }
   let epoch = self.account_epoch
   local.set(key, held)
+  if !defer_messages {
+    return held
+  }
   let _ = self.rt.fork_quiet_named("search-local", fn(done : (effect::Exit[Unit]) -> Unit) {
     match local.get(key) {
       Some(current) if physical_equal(current, held) && self.account_epoch == epoch => {
@@ -52,6 +57,22 @@ fn ClientCore::search_local_state(self : ClientCore, topic : protocol::Topic, ws
     }
     done(effect::Exit::Succeeded(()))
   })
+  held
+}
+
+fn ClientCore::search_chat_state(self : ClientCore, topic : protocol::Topic, ws : String, briefs : Array[views::StationBrief], defer_messages : Bool) -> LocalSearch {
+  let held = self.search_local_state(topic, ws, defer_messages=defer_messages)
+  let parts = [base_codec::json_str(self.lang)]
+  for brief in briefs {
+    parts.push(base_codec::json_str(brief.address))
+    parts.push(base_codec::json_str(brief.name))
+    parts.push(base_codec::json_int(self.station_gen(brief.address)))
+  }
+  let context = base_codec::json_stringify(base_codec::json_arr(parts))
+  if context != held.chat_context {
+    held.chat_context = context
+    held.chat_matches = None
+  }
   held
 }
 
@@ -121,7 +142,10 @@ fn ClientCore::with_local_search_messages(
       break
     }
     let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
-    let chat = views::search_message_chat(brief, briefs.length() > 1, hit, self.viewer_marks, self.lang, now_ms=self.rt.now())
+    let chat = views::search_message_chat(
+      brief, briefs.length() > 1, hit.chat_id, hit.thread, search_decode(hit.chat_json), hit.last_active,
+      self.viewer_marks, self.lang, now_ms=self.rt.now(), pinned_at=hit.pinned_at, unread=hit.unread,
+    )
     let fields = search_marked(hit.text, words)
     fields.push(("station", base_codec::json_str(hit.station)))
     fields.push(("thread", base_codec::json_int(hit.thread)))

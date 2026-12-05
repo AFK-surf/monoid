@@ -133,7 +133,7 @@ fn ClientCore::evaluate_share_in_topic(self : ClientCore, id : Int64, topic : pr
     None => base_codec::json_null()
   }
   match all {
-    Some(rows) if query.length() == 0 && present::share_kept_at(rows, kept) < 0 => {
+    Some(rows) if present::share_kept_at(rows, kept) < 0 => {
       let station = present::cj_text(kept, "station").unwrap_or("")
       let chat_id = present::cj_text(kept, "id").unwrap_or("")
       if station.length() > 0 && chat_id.length() > 0 {
