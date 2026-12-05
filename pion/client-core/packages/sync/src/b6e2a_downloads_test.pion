@@ -451,3 +451,108 @@ test "B6e-2a downloads: chat and drive reads resume after bytes from three cut r
     dl_must(dl_same(bytes.unwrap_or(Bytes::new(0)), dl_bytes(0L, 16L)) && streams.reads.length() == 4, "the completed file is assembled once: " + answer)
   }
 }
+
+test "B6e-2a downloads: an installer and save share every known range in either order" {
+  for install_first in [false, true] {
+    let rt = effect::Runtime::new()
+    let station = FileStation::new()
+    let disk = KeptSim::new(rt)
+    let core = dl_core(rt, station, disk)
+    let size = DL_PART * 2L + 8L
+    let name = "2026-11-17T19-15-04-build.apk"
+    let start = b6e2a_chat_download(name, size)
+    let install = start.slice(0, start.length() - 1) + ",\"progress\":true,\"keep\":true}"
+    if install_first {
+      let _ = dl_call(core, 2, "station.file", install)
+      let _ = rt.run_ready()
+      let _ = dl_call(core, 1, "download.start", start)
+    } else {
+      let _ = dl_call(core, 1, "download.start", start)
+      let _ = rt.run_ready()
+      let _ = dl_call(core, 2, "station.file", install)
+    }
+    let _ = rt.run_ready()
+    dl_must(station.seen.length() == 1, "both consumers start with one request")
+    station.part(size, None, dl_bytes(0L, DL_PART))
+    let _ = rt.run_ready()
+    dl_must(station.seen.length() == 2 && station.seen[1].ends_with("offset=4194304&length=4194304"), "the second range is shared")
+    dl_must(dl_list(core, 90).contains("\"keeping\":[]"), "the same file appears once in the transfer list")
+    station.part(size, None, dl_bytes(DL_PART, DL_PART))
+    let _ = rt.run_ready()
+    dl_must(station.seen.length() == 3 && station.seen[2].starts_with("GET /sessions/k1/parts?"), "the remaining bytes are only requested once")
+    station.part(size, None, dl_bytes(DL_PART * 2L, 8L))
+    let _ = rt.run_ready()
+    let _ = dl_call(core, 3, "station.file", install)
+    let _ = rt.run_ready()
+    let frames = sx_said(core)
+    for id in [2, 3] {
+      let mut complete = false
+      for frame in sx_of(frames, id) {
+        match frame.1 {
+          Some(bytes) => complete = frame.0.contains("\"ok\"") && dl_same(bytes, dl_bytes(0L, size))
+          None => ()
+        }
+      }
+      dl_must(complete, "the installer gets the complete file")
+    }
+    dl_must(station.seen.length() == 3 && dl_list(core, 91).contains("\"state\":\"ready\""), "later reads reuse all three ranges")
+  }
+}
+
+test "B6e-2a downloads: cancelling a save leaves the installer on the original request" {
+  let rt = effect::Runtime::new()
+  let station = FileStation::new()
+  let core = dl_core(rt, station, KeptSim::new(rt))
+  let name = "tiny.apk"
+  let start = b6e2a_chat_download(name, 4L)
+  let install = start.slice(0, start.length() - 1) + ",\"keep\":true}"
+  let _ = dl_call(core, 1, "download.start", start)
+  let _ = rt.run_ready()
+  let _ = dl_call(core, 2, "station.file", install)
+  let _ = rt.run_ready()
+  let _ = dl_call(core, 3, "download.cancel", dl_id_param(chat_kept_id(DL_ST, "k1", name)))
+  let _ = rt.run_ready()
+  dl_must(station.seen.length() == 1, "the installer joins the original range")
+  station.part(4L, None, "file".to_bytes())
+  let _ = rt.run_ready()
+  let (answer, bytes) = dl_answer(core, 2)
+  dl_must(bytes_to_str(bytes.unwrap_or(Bytes::new(0))) == "file", "the installer's request completes: " + answer)
+  let _ = dl_call(core, 4, "station.file", install)
+  let _ = rt.run_ready()
+  let (answer, bytes) = dl_answer(core, 4)
+  dl_must(station.seen.length() == 1 && bytes_to_str(bytes.unwrap_or(Bytes::new(0))) == "file", "the installer can reopen it locally: " + answer)
+}
+
+test "B6e-2a downloads: a saved drive copy is read only for the matching version" {
+  let rt = effect::Runtime::new()
+  let station = FileStation::new()
+  let disk = KeptSim::new(rt)
+  let core = dl_core(rt, station, disk)
+  let files : Map[String, Bytes] = Map::new()
+  let reads : Array[String] = []
+  core.drive_kept = disk.drive_kept_saving(rt, files, reads)
+  let path = "/downloads/big.bin"
+  let params = dl_id_param(DL_DRIVE_ID)
+  let _ = dl_start_drive(core, 1, 4L, 77L)
+  let _ = rt.run_ready()
+  station.part(4L, Some(77L), "old!".to_bytes())
+  let _ = rt.run_ready()
+  let _ = dl_call(core, 2, "download.take", params)
+  files.set(path, "old!".to_bytes())
+  let _ = dl_call(core, 3, "download.done", params.slice(0, params.length() - 1) + ",\"at\":\"" + path + "\"}")
+  let _ = rt.run_ready()
+  let _ = dl_start_drive(core, 4, 4L, 77L)
+  let _ = rt.run_ready()
+  dl_must(station.seen.length() == 1 && dl_list(core, 90).contains("\"state\":\"ready\""), "the same version stays local")
+  let _ = dl_call(core, 5, "download.done", params)
+  let _ = rt.run_ready()
+  let _ = dl_start_drive(core, 6, 4L, 78L)
+  let _ = rt.run_ready()
+  dl_must(station.seen.length() == 2, "the content changed at the same size")
+  station.part(4L, Some(78L), "new!".to_bytes())
+  let _ = rt.run_ready()
+  let _ = dl_call(core, 7, "download.read", params.slice(0, params.length() - 1) + ",\"offset\":0,\"length\":4}")
+  let _ = rt.run_ready()
+  let (answer, bytes) = dl_answer(core, 7)
+  dl_must(bytes_to_str(bytes.unwrap_or(Bytes::new(0))) == "new!", "save reads only the new version: " + answer)
+}
