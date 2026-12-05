@@ -371,6 +371,30 @@ fn remote_runs_done(db : sql_db::Db) -> Bool {
   match db.first("SELECT 1 FROM remote_run_progress WHERE id = 1 AND done = 1", []) { Ok(Some(_)) => true; _ => false }
 }
 
+fn remote_runs_backfill_loop(
+  db : sql_db::Db,
+  token : host_runtime::CancelToken,
+  on_busy : () -> Unit,
+) -> Unit {
+  // Idempotent install before backfill: recovers when startup read_indexes missed install under a write lock.
+  while !host_runtime::cancelled(token) {
+    match station_store::install_remote_runs(db) {
+      Ok(_) => break
+      Err(e) => if sql_db::is_busy(e) { on_busy() } else { return }
+    }
+  }
+  if remote_runs_done(db) {
+    return
+  }
+  while !host_runtime::cancelled(token) {
+    match station_store::backfill_remote_runs(db, limit=32) {
+      Ok((true, _)) => break
+      Ok((false, _)) => ()
+      Err(e) => if sql_db::is_busy(e) { on_busy() } else { break }
+    }
+  }
+}
+
 /// Cancellable, resumable background backfill of legacy `remote_runs` rows into `remote_run_lookup`.
 /// Keeps startup `read_indexes` O(1) while converging old v13 stores in bounded 32-row transactions.
 pub fn run_remote_runs_backfill(w : World, db_path : String, token : host_runtime::CancelToken) -> Unit {
@@ -378,17 +402,7 @@ pub fn run_remote_runs_backfill(w : World, db_path : String, token : host_runtim
     Ok(d) => d
     Err(_) => return
   }
-  if remote_runs_done(db) {
-    db.close()
-    return
-  }
-  while !host_runtime::cancelled(token) {
-    match station_store::backfill_remote_runs(db, limit=32) {
-      Ok((true, _)) => break
-      Ok((false, _)) => ()
-      Err(e) => if sql_db::is_busy(e) { sleep_watch_ms(w, token, 25) } else { break }
-    }
-  }
+  remote_runs_backfill_loop(db, token, fn() -> Unit { sleep_watch_ms(w, token, 25) })
   db.close()
 }
 

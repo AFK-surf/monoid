@@ -1,11 +1,14 @@
 ///| Real-SQLite parity tests for remote-queue-bounded, remote-run-bounded, remote-run-index, and remote-task-workspace.
 
 import "base_codec"
+import "host_runtime"
+import "host_shim"
 import "readops_core"
 import "readops_local"
 import "readops_usage"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 fn rps_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -336,4 +339,47 @@ test "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL 
     rps_must(range_count == 4, "expected 4 session range searches, got " + range_count.to_string())
   }
   db.close()
+}
+
+test "remote-run-backfill-worker parity: recovers missing tables and converges 96 rows across multiple batches" {
+  let dir = "/tmp/pion-remote-backfill-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  rps_must(station_sys::mkdir_p(dir), "mkdir_p temp dir")
+  let path = dir + "/stillfail.db"
+  let st = match station_store::Store::open(path) {
+    Ok(s) => s
+    Err(e) => panic("Store::open: " + e.message)
+  }
+  let _ = st.db.exec(
+    "DROP TRIGGER IF EXISTS remote_run_add; DROP TRIGGER IF EXISTS remote_run_drop; DROP TRIGGER IF EXISTS remote_run_change;" +
+    "DROP TRIGGER IF EXISTS remote_run_lookup_add; DROP TRIGGER IF EXISTS remote_run_lookup_drop;" +
+    "DROP TABLE IF EXISTS remote_run_progress; DROP TABLE IF EXISTS remote_run_lookup; DROP TABLE IF EXISTS remote_run_by_time;" +
+    "DROP TABLE IF EXISTS remote_run_by_job; DROP TABLE IF EXISTS remote_run_counts; DROP TABLE IF EXISTS remote_run_total;",
+  )
+  match st.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<96 {
+      let _ = t.run(
+        "INSERT INTO remote_runs VALUES (?1, ?2, 'remote:w1:st:c')",
+        [base_codec::json_str("j" + i.to_string()), sql_db::int64_to_json(1_800_000_000_000L + i.to_int64())],
+      )?
+    }
+    Ok(())
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("seed 96 rows: " + e.message)
+  }
+  st.db.close()
+
+  let worker_db = match sql_db::Db::attach(path) {
+    Ok(d) => d
+    Err(e) => panic("attach worker: " + e.message)
+  }
+  let token = host_runtime::CancelToken::new()
+  remote_runs_backfill_loop(worker_db, token, fn() -> Unit { () })
+  rps_must(rps_count(worker_db, "SELECT done AS n FROM remote_run_progress WHERE id = 1", []) == 1, "worker installs missing tables and converges done=1")
+  rps_must(rps_count(worker_db, "SELECT COUNT(*) AS n FROM remote_run_lookup", []) == 96, "worker backfills all 96 rows across >= 3 batches")
+  worker_db.close()
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+  let _ = station_sys::rmdir(dir)
 }
