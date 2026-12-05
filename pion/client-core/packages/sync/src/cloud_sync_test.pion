@@ -1469,7 +1469,7 @@ test "W27a-P0: ClientCore constructed with offline_transport routes SSE chat-sha
         } else if full.contains("/chats?marks=1&own=1") {
           mesh_get_marks_count += 1
           stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n{\"chats\":[]}")
-        } else if full.contains("\"/admin/api/chats") {
+        } else if full.contains("\"/admin/api/chats?shared=1") {
           mesh_get_chats_count += 1
           stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n{\"chats\":[],\"entries\":[]}")
         }

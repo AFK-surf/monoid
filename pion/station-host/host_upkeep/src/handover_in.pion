@@ -183,7 +183,9 @@ fn rows_ours(table : String, rows : Array[Map[String,base_codec::Json]], keys : 
       continue
     }
     if table == "opened_chats" {
-      match sql_db::row_val(r,"child") { Str(k) if keys.contains(k) => (); _ => return Some("a chat that is not this hand-over's") }
+      let child = sql_db::row_val(r,"child_station") is Str("") && (sql_db::row_val(r,"child") is Str(k) && keys.contains(k))
+      let parent = sql_db::row_val(r,"parent_station") is Str("") && (sql_db::row_val(r,"parent") is Str(k) && keys.contains(k))
+      if !child && !parent { return Some("a chat that is not this hand-over's") }
       continue
     }
     if by_session.contains(table) {

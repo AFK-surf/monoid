@@ -3,6 +3,7 @@
 import "base_codec"
 import "effect"
 import "sql"
+import "shell"
 import "store"
 import "wire"
 
@@ -19,15 +20,39 @@ fn push_unique_str(xs : Array[String], seen : Map[String, Bool], v : String) -> 
 /// only affected `(station, id)` / `thread` entries refresh.
 pub fn StationEvents::apply_marks_to_db(
   self : StationEvents,
-  payload : base_codec::Json,
+  answer : base_codec::Json,
   is_whole : Bool,
   scoped_sessions : Array[String] = [],
   scoped_threads : Array[Int] = [],
+  journal : Map[String, SharedMarkChange] = Map::new(),
+  shared_fence : String = "",
 ) -> sql::SqlResult[Array[String]] {
+  if !valid_station_marks(answer) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_chat_marks" })
+  }
+  let payload = retell_station_marks(answer, journal)
+  let staged = if is_whole { self.staged_shared } else { None }
+  let ready = match staged {
+    Some(snapshot) if snapshot.fence == shared_fence => Some(snapshot)
+    _ => None
+  }
+  let incoming_selves : Array[String] = []
+  for value in shared_items(payload, "selves") {
+    match value {
+      base_codec::Json::Str(s) => incoming_selves.push(s)
+      _ => ()
+    }
+  }
+  let selves = incoming_selves
+  let hidden_known = shared_field(payload, "hidden") is base_codec::Json::Arr(_)
+  let muted_known = shared_field(payload, "muted") is base_codec::Json::Arr(_)
   let affected : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
+  let staged_ids : Array[String] = []
+  let staged_first = [false]
+  if is_whole { self.rows_told_clear() }
   let burst = sql::Burst::new(self.db)
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[(SharedViewer, Bool)] {
     let old_hidden : Array[Int] = []
     let old_muted : Array[Int] = []
     if is_whole {
@@ -78,8 +103,8 @@ pub fn StationEvents::apply_marks_to_db(
           sql::SqlResult::Ok(_) => ()
         }
         match b.run(
-          "DELETE FROM shared_mark WHERE station = ? AND kind = 'dismissed' AND k LIKE ?",
-          params=[base_codec::json_str(self.station), base_codec::json_str(tk + ":%")],
+          "DELETE FROM shared_mark WHERE station = ? AND kind = 'dismissed' AND k >= ? AND k < ?",
+          params=[base_codec::json_str(self.station), base_codec::json_str(tk + ":"), base_codec::json_str(tk + ";")],
         ) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
@@ -207,7 +232,7 @@ pub fn StationEvents::apply_marks_to_db(
     if is_whole {
       for i in 0..<old_hidden.length() {
         let th = old_hidden[i]
-        if new_hidden.get(th).is_none() {
+        if hidden_known && new_hidden.get(th).is_none() {
           match patch_chats_for_thread_bool_in_burst(b, self.station, th, "hidden", false) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(ids) => {
@@ -221,7 +246,7 @@ pub fn StationEvents::apply_marks_to_db(
       }
       for i in 0..<old_muted.length() {
         let th = old_muted[i]
-        if new_muted.get(th).is_none() {
+        if muted_known && new_muted.get(th).is_none() {
           match patch_chats_for_thread_bool_in_burst(b, self.station, th, "muted", false) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(ids) => {
@@ -253,15 +278,79 @@ pub fn StationEvents::apply_marks_to_db(
       }
       _ => ()
     }
-    sql::SqlResult::Ok(())
+    let (was_hidden_known, was_muted_known) = self.shared_visibility_in_burst(b)
+    let viewer = SharedViewer::{
+      me: self.viewer_email, selves,
+      hidden_known: hidden_known || (!is_whole && was_hidden_known),
+      muted_known: muted_known || (!is_whole && was_muted_known),
+    }
+    let changed = match self.shared_identity_changed(b, viewer) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(value) => value
+    }
+    match ready {
+      Some(snapshot) => {
+        let rows = self.retold_shared_rows(snapshot.rows)
+        match self.apply_retold_shared_removals(b, staged_ids) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        match self.drop_unlisted_shared_in_burst(b, rows, staged_ids) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      None => {
+        // Reproject marks only under the identity that made the on-disk rows. A new identity needs the raw list.
+        if changed || staged.is_some() {
+          return sql::SqlResult::Ok((viewer, true))
+        }
+        if is_whole && !self.shared_list_read {
+          match self.apply_retold_shared_rows(b, viewer, staged_ids) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
+        match self.reproject_shared_marks_in_burst(b, is_whole, scoped_sessions, scoped_threads, selves, viewer.hidden_known, viewer.muted_known, affected, seen) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
+    match self.put_shared_meta(b, viewer) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((viewer, false))
+    }
   })
   match res {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
+    sql::SqlResult::Err(e) => {
+      if is_whole { self.rows_told_clear() }
+      sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok((viewer, refetch)) => {
+      self.shared_viewer = Some(viewer)
+      self.shared_refetch = refetch
+      if is_whole {
+        self.marks_pending = false
+        self.staged_shared = None
+      }
+      for id in staged_ids { push_unique_str(affected, seen, id) }
       let cb = self.on_marks_applied
       cb(payload, is_whole, affected, scoped_sessions, scoped_threads)
       if affected.length() > 0 {
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, affected))
+      }
+      if is_whole && !refetch && !self.shared_list_read {
+        self.shared_events.clear()
+        self.take_rows_told(staged_first[0])
+      }
+      match ready {
+        Some(snapshot) => self.heard_list_read("chats", snapshot.reading, true)
+        None => ()
       }
       sql::SqlResult::Ok(affected)
     }
@@ -276,6 +365,8 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
     return sql::SqlResult::Ok(0)
   }
   let changed_chats : Array[String] = []
+  let retold_marks : Array[SharedMarkChange] = []
+  let deferred_rows : Array[(String, Option[base_codec::Json])] = []
   let pending_events : Array[CoreEvent] = []
   let missed_flag : Array[Bool] = [false]
   let marks_dirty : Array[(String, base_codec::Json)] = []
@@ -289,6 +380,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let changed_peek_sessions : Array[String] = []
   let changed_peek_threads : Array[Int] = []
   let mut pending_last_event_id : Option[String] = None
+  let hold_shared = self.marks_pending || self.shared_refetch || (self.shared_viewer.is_none() && self.is_running())
   // (where the device is, as it was before this burst: put back where its writes are rolled back)
   let cursor_was = self.cursor.copy()
   // (rows told before a station's are listed are where it starts from, as none is told then: `chats.ts` `putChat`)
@@ -360,6 +452,24 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         memory_events.push((ev_name, payload, again))
         continue
       }
+      if hold_shared || self.shared_list_read {
+        if (ev_name == "chat-shared" && is_shared_chat_row(payload)) || ev_name == "chat-shared-removed" {
+          match j_opt_str(payload, "id") {
+            Some(id) => deferred_rows.push((id, if ev_name == "chat-shared" { Some(payload) } else { None }))
+            None => ()
+          }
+          if hold_shared { continue }
+        }
+      }
+      match station_mark_change(ev_name, payload) {
+        Some(mark) => {
+          match write_station_mark(b, self.station, mark) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(current) => if self.marks_reads.length() > 0 { retold_marks.push(current) }
+          }
+        }
+        None => ()
+      }
       match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
@@ -405,7 +515,9 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
     }
     // Written down in the same write as what the events changed (`link.ts` `toKeep`): a core after this one takes up
     // from it. Not where the station said it missed some (read afresh now, `snapshot`'s `reading`).
-    if !missed_flag[0] {
+    // Keep the old cursor while it would pass a shared row still waiting for marks in memory.
+    let shared_not_saved = hold_shared && (deferred_rows.length() > 0 || self.shared_events.length() > 0)
+    if !missed_flag[0] && !shared_not_saved {
       match self.cursor.to_keep() {
         Some(id) => match store::heard_put_in_burst(b, self.workspace, self.heard_address(), id) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -429,6 +541,15 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
+      for item in deferred_rows { self.shared_events.set(item.0, item.1) }
+      if retold_marks.length() > 0 {
+        for ticket in self.marks_reads.keys() {
+          match self.marks_reads.get(ticket) {
+            Some(journal) => remember_station_marks(journal, retold_marks)
+            None => ()
+          }
+        }
+      }
       match pending_last_event_id {
         Some(eid) => self.last_event_id = Some(eid)
         None => ()
@@ -858,6 +979,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       k(effect::Exit::Interrupted)
       return
     }
+    self.cancel_marks_retry()
     self.stop_idle_watch()
     self.active_stream_fiber = None
     self.active_cancel = None
@@ -1066,6 +1188,7 @@ fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Uni
     // (waiting to open again: its next try asks as it is now)
     _ => return
   }
+  if !handover { self.cancel_marks_retry() }
   self.stream_epoch += 1L
   self.cancel_active_stream()
   match self.stream_fiber {
@@ -1128,8 +1251,43 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
   self.stream_fiber = Some(f)
 }
 
+/// Reset all in-memory stream state (`sessions`, `jobs`, `dirty_threads`, `last_event_id`)
+/// and bump `stream_epoch` so late callbacks from prior streams are discarded.
+pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
+  self.stream_epoch += 1L
+  self.overview_refused = None
+  self.clear_handover()
+  self.heard_at = -1L
+  self.heard_wall_at = -1L
+  self.drop_wait()
+  self.last_event_id = None
+  self.cursor = store::EventCursor::new(None)
+  self.heard_readings.clear()
+  self.clear_shared_reconciliation()
+  self.last_stream_resumed = false
+  self.attempts = 0
+  self.link.forget()
+  self.paused_for_admission = false
+  self.sessions.clear()
+  self.session_order.clear()
+  self.jobs.clear()
+  self.job_order.clear()
+  self.authoritative_jobs_loaded = false
+  self.authoritative_jobs_by_id.clear()
+  self.authoritative_jobs_order.clear()
+  self.jobs_sse_seq = 0L
+  self.jobs_reset_gen += 1L
+  self.jobs_snapshot_inflight = 0
+  self.jobs_sse_journal_overflow = false
+  self.jobs_sse_journal.clear()
+  self.dirty_threads.clear()
+  self.resync_needed = 0
+  self.marks_dirty_count = 0
+}
+
 /// Stop the `/events` stream fiber and immediately cancel any active underlying stream & backoff sleep.
 pub fn StationEvents::stop(self : StationEvents) -> Unit {
+  self.clear_shared_reconciliation()
   self.stopped = true
   self.clear_handover()
   self.drop_wait()

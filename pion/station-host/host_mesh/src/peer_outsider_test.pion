@@ -5,7 +5,7 @@ test "connections of stations no workspace here admits are counted apart, so a f
   outside.outsider = true
   net.active.set(10L, inside)
   net.active.set(11L, outside)
-  debug_assert(net.outsiders() == 1 && net.busy() == 2, "one outsider among two exchanges")
+  debug_assert(net.outsiders() == 1 && net.load_for("peer-in",false).count == 2, "one outsider among two exchanges")
   let waiting = exchange_for("peer-out2", "", Bytes::new(0), None, None, None, 3L, AcceptStream, 0L)
   waiting.outsider = true
   net.waiting.set(12L, waiting)

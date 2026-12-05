@@ -726,7 +726,7 @@ static void *handle_client_body(int fd, int *counted) {
         return NULL;
     }
 
-    if (strncmp(buf, "GET /chats ", 11) == 0) {
+    if (strncmp(buf, "GET /chats?shared=1 ", sizeof("GET /chats?shared=1 ") - 1) == 0) {
         send_http_json(fd, 200, "OK", "{\"chats\":[],\"entries\":[]}");
         close(fd);
         return NULL;

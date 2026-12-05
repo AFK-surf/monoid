@@ -14,7 +14,7 @@ Self-contained flat 2-layer Actor/CSP package for ADB / Phone sharing, local pro
 
 ## Verification
 
-Use the toolchain locked in `pion/station-host/pion.lock` (`eb21eeb966`):
+Use the toolchain locked in `pion/station-host/pion.lock`.
 
 ```sh
 for p in adb_proto adb_wire_proto grant_proto rig_proto rig_signed_proto rig_use_proto; do

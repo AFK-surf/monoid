@@ -294,18 +294,14 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
     self.inflight_confirm_refresh.remove(dedup_key)
   }
   if resource_key == "chats:" + station {
+    self.schedule_marks_read(station, sy, [], [], true, at_once=true)
     let heard_epoch = match self.station_events(station) { Some(ev) => ev.heard_epoch(); None => 0 }
     let _ = self.rt.fork_quiet_named("confirm-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
         clear_flag()
         match self.station_events(station) {
-          Some(ev) => ev.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
+          Some(ev) => ev.heard_shared_snapshot(heard_epoch, ex is effect::Exit::Succeeded(_))
           None => ()
-        }
-        // (its chats confirmed: its history, held back while they were confirmed again, swept now)
-        match ex {
-          effect::Exit::Succeeded(_) => self.history_stream_opened(station)
-          _ => ()
         }
         k(effect::Exit::Succeeded(()))
       })

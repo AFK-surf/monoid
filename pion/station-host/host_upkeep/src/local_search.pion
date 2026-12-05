@@ -2,6 +2,8 @@ import "base_codec"
 import "builders_core"
 import "builders_index"
 import "host_runtime"
+import "host_shim"
+import "station_sys"
 import "sql_db"
 import "station_common"
 import "upkeep_routes_wire"
@@ -96,46 +98,59 @@ fn is_protected_path(p : String, protect : Array[String]) -> Bool {
   }
 }
 
-fn walk_files_for_search(w : World, dir : String, protect : Array[String], words : Array[String], limit : Int, depth : Int, visited : Array[Int], hits : Array[base_codec::Json], stop : host_runtime::CancelToken) -> Unit {
-  if depth > 6 || hits.length() >= limit || visited[0] >= 4000 || host_runtime::cancelled(stop) { return }
-  if stat(dir).kind != 1 || is_protected_path(dir, protect) { return }
-  let entries = fs_list_dir(w, dir)
+let SEARCH_SKIPPED_DIRS : Array[String] = ["node_modules","target","dist","build","__pycache__","venv","Pods","DerivedData","Library","AppData"]
+
+struct SearchWalk {
+  until : Int64
+  stop : host_runtime::CancelToken
+  limit : Int
+  words : Array[String]
+  protected : Array[String]
+  hits : Array[base_codec::Json]
+  mut visited : Int
+  mut more : Bool
+}
+
+fn SearchWalk::room(self : SearchWalk) -> Bool {
+  if self.hits.length() >= self.limit || self.visited >= 200000 || host_shim::now_ms() >= self.until || host_runtime::cancelled(self.stop) {
+    self.more = true
+    return false
+  }
+  true
+}
+
+fn SearchWalk::read_dir(self : SearchWalk, w : World, dir : String, dev : Int64, depth : Int) -> Unit {
+  if depth > 16 || !self.room() { return }
+  let entries = fs_list_dir(w,dir)
   entries.sort()
   for entry in entries {
-    if hits.length() >= limit || visited[0] >= 4000 || host_runtime::cancelled(stop) { break }
-    if entry.starts_with(".") || entry == "node_modules" || entry == "target" || entry == ".git" { continue }
-    visited[0] = visited[0] + 1
-    let p = dir + "/" + entry
-    if is_protected_path(p, protect) { continue }
-    let st = stat(p)
-    if st.kind == 1 {
-      walk_files_for_search(w, p, protect, words, limit, depth + 1, visited, hits, stop)
-    } else if st.kind == 2 {
-      let name_lower = station_common::ascii_lower(entry)
-      let mut matched = contains_all_words(name_lower, words)
+    if !self.room() { break }
+    self.visited += 1
+    if entry.starts_with(".") || entry.ends_with(".app") || SEARCH_SKIPPED_DIRS.contains(entry) { continue }
+    let path = dir+"/"+entry
+    if is_protected_path(path,self.protected) { continue }
+    let status = stat(path)
+    if status.dev != dev { continue }
+    if status.kind == 1 {
+      self.read_dir(w,path,dev,depth+1)
+    } else if status.kind == 2 {
+      let mut matched = contains_all_words(station_common::ascii_lower(entry),self.words)
       if !matched && is_text_ext(entry) {
-        let sz = file_size(p)
-        if sz >= 0L && sz <= 1048576L {
-          match fs_read(w, p) {
-            Ok(text) => {
-              if contains_all_words(station_common::ascii_lower(text), words) { matched = true }
-            }
-            _ => ()
-          }
+        match station_sys::read_under_nofollow(dir,entry,0L,262144L) {
+          Some((bytes,n)) if n <= 262144L => matched = contains_all_words(station_common::ascii_lower(entry+"\n"+bytes.to_string()),self.words)
+          _ => ()
         }
       }
       if matched {
-        hits.push(base_codec::json_obj([
-          ("path", base_codec::json_str(p)),
-          ("name", base_codec::json_str(entry)),
-          ("mtime", base_codec::json_int64(st.mtime)),
+        self.hits.push(base_codec::json_obj([
+          ("path",base_codec::json_str(path)),("name",base_codec::json_str(entry)),("mtime",base_codec::json_int64(status.mtime)),
         ]))
       }
     }
   }
 }
 
-fn search_files_group(w : World, data : String, viewer : UpkeepViewer, words : Array[String], limit : Int, stop : host_runtime::CancelToken) -> Result[Option[base_codec::Json], String] {
+fn search_files_group(w : World, data : String, viewer : UpkeepViewer, words : Array[String], limit : Int, stop : host_runtime::CancelToken, deadline : Int64) -> Result[Option[base_codec::Json], String] {
   let scopes = viewer.scopes.to_array()
   let can_write = scopes.contains("write")
   let pinned = drive_roots_for_viewer(w, data, viewer)
@@ -148,17 +163,18 @@ fn search_files_group(w : World, data : String, viewer : UpkeepViewer, words : A
     if pinned.length() == 0 { return Ok(None) }
     pinned
   }
-  let protect = protected_search_dirs(w, data)
-  let hits : Array[base_codec::Json] = []
-  let visited = [0]
-  for r in roots {
-    if hits.length() >= limit { break }
-    walk_files_for_search(w, r, protect, words, limit, 0, visited, hits, stop)
+  let now = host_shim::now_ms()
+  let file_until = if now+FILE_SEARCH_MS < deadline { now+FILE_SEARCH_MS } else { deadline }
+  let walk = SearchWalk::{until:file_until,stop:stop,limit:limit,words:words,protected:protected_search_dirs(w,data),hits:[],visited:0,more:false}
+  for top in roots {
+    if !walk.room() { break }
+    let root = real(top).unwrap_or(top)
+    let st = stat(root)
+    if st.kind == 1 && !is_protected_path(root,walk.protected) { walk.read_dir(w,root,st.dev,0) }
   }
-  if hits.length() == 0 { return Ok(None) }
+  if walk.hits.length() == 0 && !walk.more { return Ok(None) }
   Ok(Some(base_codec::json_obj([
-    ("kind", base_codec::json_str("file")),
-    ("hits", base_codec::json_arr(hits)),
+    ("kind",base_codec::json_str("file")),("hits",base_codec::json_arr(walk.hits)),("more",base_codec::json_bool(walk.more)),
   ])))
 }
 
@@ -176,10 +192,11 @@ pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_r
   }
   let origin = station_common::json_str_field(cloud, "origin").unwrap_or("")
   let id = station_common::json_str_field(cloud, "station").unwrap_or("")
+  let deadline = host_shim::now_ms()+HOST_SEARCH_MS
   let flags = AtomicInt::new(0)
   let catalog = SearchCatalog::{
     files: Some(fn(v : UpkeepViewer, words : Array[String], limit : Int, t : host_runtime::CancelToken) -> Result[Option[base_codec::Json], String] {
-      search_files_group(w, data, v, words, limit, t)
+      search_files_group(w, data, v, words, limit, t, deadline)
     }),
     index_pending: fn(scope_pending : Bool, list_pending : Bool) -> Unit {
       flags.store(flags.load() | (if scope_pending { 1 } else { 0 }) | (if list_pending { 2 } else { 0 }))
@@ -189,14 +206,18 @@ pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_r
       Some(origin + "/o/" + station_common::encode_uri_component(v.workspace) + "/" + station_common::encode_uri_component(id) + "/" + station_common::encode_uri_component(chat))
     },
   }
-  let found = search_query(db, data, stop, viewer, ask, catalog, archived=archived, offset=offset)?
+  let found = search_query(db, data, stop, viewer, ask, catalog, archived=archived, offset=offset, until_ms=Some(deadline))?
   let pending = flags.load()
+  if host_shim::now_ms() >= deadline {
+    return Ok(upkeep_routes_wire::SearchResult::{groups:found.groups,building:pending != 0}.to_json())
+  }
   let mut still_pending = false
   if (pending & 1) != 0 {
     let mut turn = 0
     for _ in 0..<64 {
+      if host_shim::now_ms() >= deadline { still_pending = true; break }
       match builders_index::search_scope_step(db, turn) {
-        Err(e) => return Err(index_error(e))
+        Err(e) => { io_eprintln(w,"search index: "+index_error(e)); still_pending = true; break }
         Ok((done, next_turn)) => {
           turn = next_turn
           if done { break }
@@ -206,10 +227,15 @@ pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_r
     }
   }
   if (pending & 2) != 0 {
-    match builders_index::session_list_step(db) {
-      Err(e) => return Err(index_error(e))
-      Ok(true) => match builders_index::session_list_audit(db) { Err(e) => return Err(index_error(e)); Ok(_) => () }
-      Ok(false) => { still_pending = true }
+    if host_shim::now_ms() >= deadline { still_pending = true } else {
+      match builders_index::session_list_step(db) {
+        Err(e) => { io_eprintln(w,"search session list: "+index_error(e)); still_pending = true }
+        Ok(true) => match builders_index::session_list_audit(db) {
+          Err(e) => { io_eprintln(w,"search session list: "+index_error(e)); still_pending = true }
+          Ok(_) => ()
+        }
+        Ok(false) => { still_pending = true }
+      }
     }
   }
   Ok(upkeep_routes_wire::SearchResult::{ groups: found.groups, building: still_pending }.to_json())

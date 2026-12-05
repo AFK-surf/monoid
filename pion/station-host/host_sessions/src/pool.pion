@@ -12,14 +12,6 @@ import "host_vault"
 // command) are done here, off the sessions actor, by a fixed set of threads. Past what a pool holds a call is
 // refused at once, never queued without end and never a thread of its own.
 
-struct Wait {
-  pending : Channel[Result[String,String]]
-  // The JSON-RPC id the answer carries.
-  id : String
-  query : String
-  done : host_http::Pending
-}
-
 // workspace_limit, skill_read: the station named looked up first.
 struct StationTool {
   name : String
@@ -34,9 +26,8 @@ struct StationTool {
   done : host_http::Pending
 }
 
-fn format_search_mcp(query : String, raw : String) -> String {
+fn format_search_groups(raw : String) -> String {
   let sb = StringBuilder()
-  sb.write_string("Search for \"" + query + "\":\n")
   match base_codec::json_parse(raw) {
     Ok(j) => match base_codec::json_get(j, "groups") {
       Some(Arr(groups)) => {
@@ -89,6 +80,9 @@ fn format_search_mcp(query : String, raw : String) -> String {
               }
               _ => ()
             }
+            if prop(g,"more") is Bool(true) {
+              sb.write_string("- More matches may be available. Search this kind on its own to continue.\n")
+            }
           }
         }
       }
@@ -100,7 +94,7 @@ fn format_search_mcp(query : String, raw : String) -> String {
 }
 
 enum Job {
-  Waited(Wait)
+  PeerRead(PeerRead)
   Tool(StationTool)
   Grant(GrantJob)
   ConnectApi(ConnectApiJob)
@@ -271,21 +265,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
             let _ = held.fetch_add(-1)
             continue
           }
-          Some(Waited(job)) => {
-            let mut found : Result[String,String] = Err("upkeep stopped")
-            while stopped.load() == 0 {
-              match job.pending.recv_timeout(200L) {
-                Ok(Some(v)) => { found = v; break }
-                Ok(None) => break
-                Err(_) => ()
-              }
-            }
-            let formatted = match found {
-              Ok(v) => Ok(if job.query != "" { format_search_mcp(job.query, v) } else { v })
-              Err(e) => Err(e)
-            }
-            answer(job.id,formatted,job.done)
-          }
+          Some(PeerRead(job)) => job.run(w)
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
           Some(ConnectApi(job)) => run_connect_api_job(w, job)
@@ -325,7 +305,7 @@ fn WaitPool::stop(self : WaitPool) -> Unit {
 
 fn refuse_wait_job(job : Job) -> Unit {
   match job {
-    Waited(j) => answer(j.id, Err("station stopping"), j.done)
+    PeerRead(j) => j.ask.answer(Err("station stopping"))
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
@@ -356,11 +336,20 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   let params = match base_codec::json_parse(self.args) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let home = home_workspace(w,self.data)
   let raw_station = field(params,"station").trim()
+  if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search","chat_create","session_send"].contains(self.name) {
+    return peer_tool(w,self,home,params)
+  }
   if self.name == "skill_read" {
     if raw_station == "" { return local_skill(w,self.data,self.assets,home,self.workspace,params) }
     return match workspace_station(self.plane,self.workspace,raw_station) {
       Ok("") => local_skill(w,self.data,self.assets,home,self.workspace,params)
-      Ok(_) => Err("remote skill reader unavailable")
+      Ok(peer) => {
+        let p = match self.plane { Some(value) => value; None => return Err("station directory unavailable") }
+        let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("skill.read")),("name",prop(params,"name")),("session",base_codec::json_str(self.session))]
+        match base_codec::json_get(params,"file") { Some(v) => fields.push(("file",v)); None => () }
+        let answer = p.ask(self.workspace,peer,base_codec::json_obj(fields),None)?
+        match prop(answer.json(),"text") { Str(t) => Ok(t); _ => Err("the station did not return a skill") }
+      }
       Err(_) => Err("No such station in this workspace")
     }
   }

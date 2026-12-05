@@ -188,7 +188,7 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
     bring_back:fn(entry : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       self.bring_back(entry,reply)
     },
-    sandboxes_for:fn(_ws : String, done : (Array[station_sessions_host::SandboxInfo]) -> Unit) -> Unit { done(sandboxes_info(self.data)) },
+    sandboxes_for:fn(ws : String, done : (Array[station_sessions_host::SandboxInfo]) -> Unit) -> Unit { done(self.task_sandboxes(ws)) },
     land_sync_put_async:fn(dir : String, stem : String, payload : Bytes, most : Int, done : (Result[String,String]) -> Unit) -> Unit {
       if payload.length()>most { done(Err("sync pieces exceed the limit")); return }
       // (its own directory under the landing root, 0700, then the file in it: no link followed on the way)
@@ -225,14 +225,24 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
       Some(p) => { let _ = p.roster_to(match arg_str(args,0) { "" => None; w => Some(w) },self.pending(answered(reply))) }
       None => reply(Err(rpc_err("this station is not on the mesh")))
     }
-    "sandboxes" => reply(Ok(sandboxes_names_json(self.data)))
-    "remoteSandboxes" => reply(Ok(base_codec::json_arr([])))
-    "diskLow" => reply(Ok(base_codec::json_bool(false)))
+    "sandboxes" => {
+      let ws = optional(arg_str(args,0)).unwrap_or(field(self.cloud_state(),"workspace"))
+      let boxes = values(sandboxes_names_json(self.data))
+      for box in self.colab_boxes(ws) { boxes.push(box) }
+      reply(Ok(base_codec::json_arr(boxes)))
+    }
+    "remoteSandboxes" => self.station_directory(optional(arg_str(args,0)),fn(result : Result[Array[base_codec::Json],String]) -> Unit {
+      match result {
+        Ok(rows) => reply(Ok(base_codec::json_arr(listed_colab_sandboxes(rows,false))))
+        Err(e) => reply(Err(rpc_err(e)))
+      }
+    })
+    "diskLow" => reply(Ok(base_codec::json_bool(self.disk_low())))
     "ensureIdentity" => match ensure_sandbox_identity(self.w, self.data) {
       Ok(_) => reply(Ok(base_codec::json_null()))
       Err(e) => reply(Err(rpc_err(e)))
     }
-    "load" => reply(Ok(base_codec::json_obj([("unavailable",base_codec::json_str("not measured"))])))
+    "load" => reply(Ok(self.host_load()))
     "tail" => reply(Ok(base_codec::json_str(log_tail(arg_str(args,0),arg_i64(args,1,50L).to_int()))))
     "jobJson" => reply(Ok(job_json(arg(args,0))))
     "written" => reply(Ok(base_codec::json_null()))
@@ -301,16 +311,12 @@ fn Remoting::close_room(self : Remoting, room : String, dirs : base_codec::Json,
   base_codec::json_obj([("aside",base_codec::json_arr(aside)),("room",gone)])
 }
 
-// A notice told to a session's agent (its home thread, delivered to it).
+// A notice to an agent is kept apart from the conversation its people read.
 fn Remoting::notify(self : Remoting, session : String, text : String) -> Unit {
-  let _ = self.db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT th.id AS thread FROM threads th JOIN sessions s ON s.key=th.home WHERE th.home=? AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(session)])? { Some(r) => r; None => return Ok(()) }
-    let thread = match sql_db::row_val(row,"thread") { Num(n,_) => n.to_int64(); _ => return Ok(()) }
-    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:remote_now()}
-    let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[session])?
-    Ok(())
-  })
-  self.notified = true
+  match self.notices.push(self.db,session,text,remote_now()) {
+    Ok(pushed) => if pushed { self.notified = true }
+    Err(e) => io_eprintln(self.w,"could not queue station notice: "+e.message)
+  }
 }
 
 // file.put here: a file sent whole after the request (`bytes`, either spooled on disk or in-memory), or a chunk of it.

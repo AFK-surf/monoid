@@ -130,6 +130,8 @@ export class PerfStation {
       return { id: t.key, thread: t.id, session: t.key, title: t.title, agents: [{ key: t.key, process: t.id === BIG ? "warm" : "cold" }], lastActiveAt: last.at, last: { seq: last.n, text: last.text.slice(0, 200) }, unread: t.read < t.entries.length, mine: true };
     });
     this.lists = chatsOf(rows);
+    // The station leaves shared titles to the viewer's language and naming inputs.
+    for (const row of this.lists["GET /chats?shared=1"]) if (row.named) row.title = "";
     return this.lists;
   }
 

@@ -187,6 +187,7 @@ test "where the device is in its station's events: written with them once its li
   let _ = ev.apply_sse_batch([wire::Event::{ name: "unknown-x", data: "{}", id: Some("ab.7") }])
   jk_must(kept().is_none(), "not while read afresh: " + sim_db.prefs.get(key).unwrap_or("none"))
   ev.heard_list_read("chats", epoch, true)
+  ev.heard_list_read("marks", epoch, true)
   ev.heard_list_read("threads", epoch, false)
   ev.heard_list_read("sessions", epoch, true)
   jk_must(kept().is_none(), "a list owed holds it back")

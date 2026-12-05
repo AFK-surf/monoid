@@ -74,7 +74,7 @@ pub fn sql_chat_by_key() -> String {
 }
 
 pub fn sql_chat_by_thread() -> String {
-  "SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"
+  "SELECT station, archived, id, json FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"
 }
 
 pub fn sql_chat_by_thread_any() -> String {
@@ -101,6 +101,10 @@ pub fn sql_outbox_all() -> String {
   "SELECT station, thread, json FROM outbox ORDER BY station, thread"
 }
 
+pub fn sql_pending_by_stations() -> String {
+  "SELECT key, station, json FROM pending WHERE station IN (SELECT value FROM json_each(?)) ORDER BY station, key"
+}
+
 pub fn sql_pending_by_station() -> String {
   "SELECT key, station, json FROM pending WHERE station = ? ORDER BY key"
 }
@@ -113,8 +117,16 @@ pub fn sql_draft_one() -> String {
   "SELECT station, chat, json FROM draft WHERE station = ? AND chat = ?"
 }
 
+pub fn sql_draft_by_stations() -> String {
+  "SELECT station, chat, json FROM draft WHERE station IN (SELECT value FROM json_each(?)) ORDER BY station, chat"
+}
+
 pub fn sql_draft_by_station() -> String {
   "SELECT station, chat, json FROM draft WHERE station = ? ORDER BY chat"
+}
+
+pub fn sql_changing_by_stations() -> String {
+  "SELECT station, id, json FROM changing WHERE station IN (SELECT value FROM json_each(?)) ORDER BY station, id"
 }
 
 pub fn sql_changing_by_station() -> String {
@@ -166,7 +178,7 @@ pub fn sql_station_doc_delete() -> String {
 }
 
 pub fn sql_station_doc_delete_ws_kind() -> String {
-  "DELETE FROM station WHERE substr(address, 1, length(?)) = ? AND kind = ?"
+  "DELETE FROM station WHERE address >= ? AND address < ? AND kind = ?"
 }
 
 pub fn sql_station_doc_delete_kind() -> String {
@@ -534,7 +546,15 @@ pub fn get_entry_json(db : sql::Sql, station : String, thread : Int, n : Int) ->
 
 /// Read local pending-chat overlays for `station`.
 pub fn list_pending_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[PendingRow]] {
-  match db.all(sql_pending_by_station(), params=[base_codec::json_str(station)]) {
+  read_pending_rows(db.all(sql_pending_by_station(), params=[base_codec::json_str(station)]))
+}
+
+pub fn list_pending_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[PendingRow]] {
+  read_pending_rows(db.all(sql_pending_by_stations(), params=[json_array_param(stations)]))
+}
+
+fn read_pending_rows(result : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[PendingRow]] {
+  match result {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[PendingRow] = []
@@ -572,7 +592,15 @@ pub fn get_draft(db : sql::Sql, station : String, chat : String) -> sql::SqlResu
 
 /// List local draft overlays for `station`.
 pub fn list_drafts_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[DraftRow]] {
-  match db.all(sql_draft_by_station(), params=[base_codec::json_str(station)]) {
+  read_draft_rows(db.all(sql_draft_by_station(), params=[base_codec::json_str(station)]))
+}
+
+pub fn list_drafts_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[DraftRow]] {
+  read_draft_rows(db.all(sql_draft_by_stations(), params=[json_array_param(stations)]))
+}
+
+fn read_draft_rows(result : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[DraftRow]] {
+  match result {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[DraftRow] = []
@@ -591,7 +619,15 @@ pub fn list_drafts_for_station(db : sql::Sql, station : String) -> sql::SqlResul
 
 /// List local optimistic `changing` overlays for `station`.
 pub fn list_changing_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[ChangingRow]] {
-  match db.all(sql_changing_by_station(), params=[base_codec::json_str(station)]) {
+  read_changing_rows(db.all(sql_changing_by_station(), params=[base_codec::json_str(station)]))
+}
+
+pub fn list_changing_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[ChangingRow]] {
+  read_changing_rows(db.all(sql_changing_by_stations(), params=[json_array_param(stations)]))
+}
+
+fn read_changing_rows(result : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlResult[Array[ChangingRow]] {
+  match result {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[ChangingRow] = []
@@ -826,7 +862,8 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
       let prefix = w + "/"
       db.run(sql_station_doc_delete_ws_kind(), params=[
         base_codec::json_str(prefix),
-        base_codec::json_str(prefix),
+        // BINARY collation. "0" is the next byte after the "/" suffix.
+        base_codec::json_str(w + "0"),
         base_codec::json_str(kind),
       ])
     }

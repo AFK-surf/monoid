@@ -102,7 +102,8 @@ struct Body {
 let json_limit : Int = 1048576
 let raw_text_limit : Int = 8388608
 
-fn handler_body_limit(handler : Handler) -> Int {
+fn handler_body_limit(c : Client, handler : Handler) -> Int {
+  if c.json_reply { return json_limit }
   match handler {
     LaterText(_) => raw_text_limit
     Upload(most, _) => most
@@ -115,7 +116,7 @@ fn begin_body(c : Client, head : http1::Request, handler : Handler) -> Unit {
   match handler {
     Respond(r) => { reply(c,r.status.to_string(),r.body); return }
     Raw(code, hdrs, body) => { reply_raw(c,code,hdrs,body); return }
-    Text(_) | Json(_) | Later(_) | LaterText(_) | Upload(_, _) => if remaining > handler_body_limit(handler).to_int64() { reply(c,"413 Payload Too Large",""); return }
+    Text(_) | Json(_) | Later(_) | LaterText(_) | Upload(_, _) => if remaining > handler_body_limit(c,handler).to_int64() { reply(c,"413 Payload Too Large",""); return }
     Stream(s) => {
       c.response = "HTTP/1.1 " + s.status.to_string() + " \r\nConnection: close\r\n\r\n"
       c.stream_close = Some(s.close)
@@ -129,7 +130,7 @@ fn body_chunk(c : Client, b : Body, data : Bytes) -> Bool {
   match b.handler {
     Stream(s) => { c.response = c.response + (s.chunk)(data); true }
     Text(_) | Json(_) | Later(_) | LaterText(_) | Upload(_, _) => {
-      if data.length() > handler_body_limit(b.handler) - b.size { reply(c,"413 Payload Too Large",""); return false }
+      if data.length() > handler_body_limit(c,b.handler) - b.size { reply(c,"413 Payload Too Large",""); return false }
       b.buf.write_string(data.to_string())
       b.size = b.size + data.length()
       true

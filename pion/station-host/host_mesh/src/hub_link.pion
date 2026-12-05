@@ -37,6 +37,7 @@ struct HubRuntime {
   mut cloud_managed : Bool
   mut workspaces : Array[String]
   mut announced : Array[String]
+  mut description_generation : Int
   mut cursor_path : String
   mut machine : station_mesh::HubLinkMachine
   mut key : Option[HubIdentity]
@@ -73,7 +74,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
   let cursor = station_mesh::HubCursor::empty()
   cursor.epoch = station_mesh::hub_cursor_next_epoch(cursor, ms)
   HubRuntime::{
-    fs, data, config_path: path, env_url, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [],
+    fs, data, config_path: path, env_url, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
     cursor_path: "", machine: station_mesh::HubLinkMachine::new(cursor), key: None, token: None, handle: None, opening: 0L, stale_open: false,
     reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(),
@@ -206,6 +207,11 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   if h.workspaces.length() == 0 { return }
   if h.handle.is_some() {
     self.hub_input(h.machine.tick(now), now, secs)
+    let generation = self.inbox.description_generation.load()
+    if h.machine.welcomed && generation != h.description_generation {
+      h.description_generation = generation
+      for ws in h.announced { self.hub_state_put(ws,"describe",self.client.key.id,self.described(ws)) }
+    }
     return
   }
   if now < h.retry || h.opening != 0L { return }
