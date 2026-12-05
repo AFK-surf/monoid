@@ -140,9 +140,25 @@ fn former_mark(kind : String) -> base_codec::Json {
   base_codec::json_obj([("kind",base_codec::json_str(kind))])
 }
 
+fn filter_revoked_workspaces(db : sql::Sql, owned : Array[String]) -> Result[Array[String], String] {
+  let raw = match store::get_meta(db, sync::META_REVOKED_WORKSPACES_KEY) {
+    sql::SqlResult::Ok(None) => return Ok(owned)
+    sql::SqlResult::Ok(Some(s)) => s
+    sql::SqlResult::Err(e) => return Err(e.message)
+  }
+  let invalid = "invalid account workspace revocation record"
+  let doc = match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(v) => v; _ => return Err(invalid) }
+  let ids = match base_codec::json_get(doc,"revoked") { Some(base_codec::Json::Arr(xs)) => xs; _ => return Err(invalid) }
+  let revoked : Map[String,Bool] = Map::new()
+  for id in ids { match id { base_codec::Json::Str(ws) => revoked.set(ws,true); _ => return Err(invalid) } }
+  let kept : Array[String] = []
+  for ws in owned { if !revoked.contains(ws) { kept.push(ws) } }
+  Ok(kept)
+}
+
 fn read_former_account(sh : shell::Shell, src : sql::Sql, db : sql::Sql, accounts : Array[AccountInfo], sub : String) -> Result[Option[Array[String]], String] {
   match store::get_meta(db, "imported") { sql::SqlResult::Ok(Some(_)) => return Ok(None); sql::SqlResult::Err(e) => return Err(e.message); _ => () }
-  let owned = match former_workspaces(src, accounts, sub) { Ok(ws) => ws; Err(e) => return Err(e) }
+  let owned = filter_revoked_workspaces(db, former_workspaces(src, accounts, sub)?)?
   match import_former_device(sh, src) { Ok(_) => (); Err(e) => return Err(e) }
   match store::get_meta(db,"formerRows") { sql::SqlResult::Ok(Some(_)) => return Ok(Some(owned)); sql::SqlResult::Err(e) => return Err(e.message); _ => () }
   let names : Array[base_codec::Json] = []
