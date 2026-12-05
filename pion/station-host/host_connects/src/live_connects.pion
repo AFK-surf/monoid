@@ -267,14 +267,18 @@ fn run_feishu_worker(
 ) -> Unit {
   let base = feishu_base_url(w, cfg.feishu_domain)
   let mut backoff = 500L
+  let chat_topics : Map[String, Bool] = Map::new()
   while !host_runtime::cancelled(stop) {
     // 1. Fetch tenant_access_token
-    if feishu_tenant_token_cancel(w, stop, base, cfg.feishu_app_id, cfg.feishu_app_secret).is_err() {
-      if host_runtime::cancelled(stop) { break }
-      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("tenant token failed"))
-      sleep_cancellable(w, stop, backoff)
-      backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
-      continue
+    let tenant_token = match feishu_tenant_token_cancel(w, stop, base, cfg.feishu_app_id, cfg.feishu_app_secret) {
+      Ok(tok) => tok
+      Err(_) => {
+        if host_runtime::cancelled(stop) { break }
+        let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("tenant token failed"))
+        sleep_cancellable(w, stop, backoff)
+        backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+        continue
+      }
     }
     // 2. Request WS endpoint
     let ep_body = base_codec::json_stringify(base_codec::json_obj([
@@ -331,8 +335,24 @@ fn run_feishu_worker(
                     let msg_thread_id = j_str(msg, "thread_id")
                     let root_id = j_str(msg, "root_id")
                     let parent_id = j_str(msg, "parent_id")
-                    let thread_ts = feishu_inbound_thread_ts(w, data_dir, cfg.id, chat_id, mid, msg_thread_id, root_id, parent_id)
                     let chat_type = j_str(msg, "chat_type")
+                    let is_topic_group = if msg_thread_id.starts_with("omt_") && chat_type != "p2p" {
+                      match chat_topics.get(chat_id) {
+                        Some(v) => v
+                        None => {
+                          let fetched = match http_request_cancel(w, stop, "GET", base + "/open-apis/im/v1/chats/" + url_encode_form_part(chat_id), [("Authorization", "Bearer " + tenant_token)], "", 10000) {
+                            Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+                              Ok(cj) => j_str(base_codec::json_get(cj, "data").unwrap_or(base_codec::json_null()), "group_message_type") == "thread"
+                              Err(_) => !cfg.feishu_threads && feishu_threads_topic_root(data_dir, cfg.id, root_id).is_none()
+                            }
+                            _ => !cfg.feishu_threads && feishu_threads_topic_root(data_dir, cfg.id, root_id).is_none()
+                          }
+                          chat_topics.set(chat_id, fetched)
+                          fetched
+                        }
+                      }
+                    } else { false }
+                    let thread_ts = feishu_inbound_thread_ts(data_dir, cfg.id, chat_id, mid, msg_thread_id, root_id, parent_id, is_topic_group, cfg.feishu_threads)
                     let content_raw = j_str(msg, "content")
                     let text_raw = match base_codec::json_parse(content_raw) {
                       Ok(cj) => j_str(cj, "text")
