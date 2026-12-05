@@ -409,11 +409,194 @@ fn named_end(parts : Array[String], f : String) -> Option[Int] {
   None
 }
 
-fn touched(env : PlaceEnv, repo : String) -> Double {
-  let mut at = 0.0
+enum PlaceMatch {
+  Disk(String)
+  GitObj(String, String, String, String, Double)
+}
+
+fn same_segment(env : PlaceEnv, a : String, b : String) -> Bool {
+  if env.win() {
+    jscase::lower(a) == jscase::lower(b)
+  } else {
+    a == b
+  }
+}
+
+fn parse_nonneg_double(s : String) -> Option[Double] {
+  let t = jscase::trim(s)
+  let tb = t.to_bytes()
+  if tb.length() == 0 {
+    return None
+  }
+  let mut acc = 0.0
+  for i in 0..<tb.length() {
+    let c = tb[i].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return None
+    }
+    acc = acc * 10.0 + (c - 48).to_double()
+  }
+  Some(acc)
+}
+
+fn git_run(env : PlaceEnv, args : Array[String], timeout_ms : Int = 5000) -> Option[String] {
+  let jargs : Array[base_codec::Json] = []
+  for i in 0..<args.length() {
+    jargs.push(base_codec::json_str(args[i]))
+  }
+  match env.client.shell_sync_json(
+    "proc.run",
+    base_codec::json_obj([
+      ("command", base_codec::json_str("git")),
+      ("args", base_codec::json_arr(jargs)),
+      ("timeoutMs", base_codec::json_int(timeout_ms)),
+      ("maxBytes", base_codec::json_int(67108864)),
+    ]),
+  ) {
+    Ok(base_codec::Json::Str(out)) => Some(out)
+    _ => None
+  }
+}
+
+fn git_ref_commit(env : PlaceEnv, repo : String, ref_name : String) -> Option[(String, Double)] {
+  let out = match git_run(env, ["-C", repo, "log", "-1", "--format=%H%x09%ct", ref_name]) {
+    Some(s) => s
+    None => return None
+  }
+  let line = jscase::trim(out)
+  if line == "" {
+    return None
+  }
+  let cols = str_split_byte(line, 9)
+  if cols.length() < 2 || cols[0] == "" {
+    return None
+  }
+  match parse_nonneg_double(cols[1]) {
+    Some(ct) => Some((cols[0], ct))
+    None => None
+  }
+}
+
+/// For shared repository caches (`<data>/repos`, `latest=true`), resolve the latest remote tracking
+/// default ref (`origin/HEAD`, `origin/main`, `origin/master`, or `HEAD` for bare repos) when the
+/// repository is bare or its working tree `HEAD` is behind the fetched remote ref.
+/// Returns `Some((commit_oid, commit_mtime_ms))` when files should be read from git objects, or
+/// `None` when the working tree on disk is already current (or has no origin refs).
+fn repo_git_ref(env : PlaceEnv, repo : String, is_bare : Bool) -> Option[(String, Double)] {
+  let out = git_run(env, [
+    "-C",
+    repo,
+    "for-each-ref",
+    "--format=%(refname)%09%(objectname)%09%(committerdate:unix)%09%(symref)",
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+  ]).unwrap_or("")
+  let by_ref : Map[String, (String, Double)] = Map::new()
+  let mut origin_head_target = ""
+  let lines = str_split_byte(out, 10)
+  for i in 0..<lines.length() {
+    let line = jscase::trim(lines[i])
+    if line == "" {
+      continue
+    }
+    let cols = str_split_byte(line, 9)
+    if cols.length() < 3 {
+      continue
+    }
+    let refname = cols[0]
+    let oid = cols[1]
+    let ct = parse_nonneg_double(cols[2]).unwrap_or(0.0)
+    let sym = if cols.length() >= 4 { cols[3] } else { "" }
+    if refname == "refs/remotes/origin/HEAD" && sym != "" {
+      origin_head_target = sym
+    }
+    if oid != "" {
+      by_ref.set(refname, (oid, ct))
+    }
+  }
+  let from_origin_head : Option[(String, Double)] = if origin_head_target != "" {
+    match by_ref.get(origin_head_target) {
+      Some(v) => Some(v)
+      None => git_ref_commit(env, repo, origin_head_target)
+    }
+  } else {
+    None
+  }
+  let target : Option[(String, Double)] = match from_origin_head {
+    Some(v) => Some(v)
+    None =>
+    match by_ref.get("refs/remotes/origin/main") {
+      Some(v) => Some(v)
+      None =>
+      match by_ref.get("refs/remotes/origin/master") {
+        Some(v) => Some(v)
+        None => if is_bare { git_ref_commit(env, repo, "HEAD") } else { None }
+      }
+    }
+  }
+  let (ref_oid, ref_ct) = match target {
+    Some(v) => v
+    None => return None
+  }
+  if is_bare {
+    return Some((ref_oid, ref_ct * 1000.0))
+  }
+  match git_ref_commit(env, repo, "HEAD") {
+    Some((head_oid, head_ct)) => {
+      if head_oid == ref_oid || head_ct > ref_ct {
+        None
+      } else {
+        Some((ref_oid, ref_ct * 1000.0))
+      }
+    }
+    None => Some((ref_oid, ref_ct * 1000.0))
+  }
+}
+
+fn is_bare_repo(env : PlaceEnv, dir : String) -> Bool {
+  let head_ok = match meta_of(env, nodepath::join(env.sep, [dir, "HEAD"])) {
+    Some(m) =>
+    match json_val(m, "dir") {
+      Some(base_codec::Json::Bool(true)) => false
+      _ => true
+    }
+    None => false
+  }
+  if !head_ok {
+    return false
+  }
+  let obj_ok = match meta_of(env, nodepath::join(env.sep, [dir, "objects"])) {
+    Some(m) =>
+    match json_val(m, "dir") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    None => false
+  }
+  if !obj_ok {
+    return false
+  }
+  match meta_of(env, nodepath::join(env.sep, [dir, "refs"])) {
+    Some(m) =>
+    match json_val(m, "dir") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn touched(env : PlaceEnv, repo : String, is_bare : Bool, ref_mtime : Double) -> Double {
+  let mut at = ref_mtime
   let files = ["FETCH_HEAD", "HEAD", "index"]
   for i in 0..<files.length() {
-    match meta_of(env, nodepath::join(env.sep, [repo, ".git", files[i]])) {
+    let p = if is_bare {
+      nodepath::join(env.sep, [repo, files[i]])
+    } else {
+      nodepath::join(env.sep, [repo, ".git", files[i]])
+    }
+    match meta_of(env, p) {
       Some(m) => {
         match json_val(m, "mtime") {
           Some(base_codec::Json::Num(mt, _)) => {
@@ -430,18 +613,32 @@ fn touched(env : PlaceEnv, repo : String) -> Double {
   at
 }
 
-fn look_repos(env : PlaceEnv, repos : Array[String], dir : String, depth : Int) -> Unit {
+fn push_repo(repos : Array[(String, Bool)], dir : String, is_bare : Bool) -> Unit {
+  for i in 0..<repos.length() {
+    if repos[i].0 == dir {
+      return ()
+    }
+  }
+  repos.push((dir, is_bare))
+}
+
+fn look_repos(
+  env : PlaceEnv,
+  repos : Array[(String, Bool)],
+  dir : String,
+  depth : Int,
+  allow_bare : Bool,
+) -> Unit {
   match meta_of(env, nodepath::join(env.sep, [dir, ".git"])) {
     Some(_) => {
-      for i in 0..<repos.length() {
-        if repos[i] == dir {
-          return ()
-        }
-      }
-      repos.push(dir)
+      push_repo(repos, dir, false)
       return ()
     }
     None => ()
+  }
+  if allow_bare && is_bare_repo(env, dir) {
+    push_repo(repos, dir, true)
+    return ()
   }
   if depth == 0 {
     return ()
@@ -463,7 +660,7 @@ fn look_repos(env : PlaceEnv, repos : Array[String], dir : String, depth : Int) 
           match (pair[0], pair[1]) {
             (base_codec::Json::Str(name), base_codec::Json::Str("dir")) => {
               if !name.starts_with(".") && name != "node_modules" {
-                look_repos(env, repos, nodepath::join(env.sep, [dir, name]), depth - 1)
+                look_repos(env, repos, nodepath::join(env.sep, [dir, name]), depth - 1, allow_bare)
               }
             }
             _ => ()
@@ -475,19 +672,136 @@ fn look_repos(env : PlaceEnv, repos : Array[String], dir : String, depth : Int) 
   }
 }
 
+fn same_place_path(env : PlaceEnv, a : String, b : String) -> Bool {
+  if env.win() {
+    jscase::lower(a) == jscase::lower(b)
+  } else {
+    a == b
+  }
+}
+
+fn look_repos_up(env : PlaceEnv, repos : Array[(String, Bool)], dir : String) -> Unit {
+  let clean_home = if env.home != "" { clean_path(env, env.home) } else { "" }
+  let clean_homedir = if env.homedir != "" { clean_path(env, env.homedir) } else { "" }
+  let mut cur = clean_path(env, dir)
+  for _step in 0..<8 {
+    let parent = nodepath::dirname(env.sep, cur)
+    if parent == "" || parent == cur {
+      return ()
+    }
+    if (clean_home != "" && same_place_path(env, parent, clean_home))
+    || (clean_homedir != "" && same_place_path(env, parent, clean_homedir)) {
+      return ()
+    }
+    if env.mac {
+      let check_p = match real_outside(env, parent) {
+        Some(o) => o
+        None => parent
+      }
+      match protected_place(env, check_p) {
+        Some(_) => return ()
+        None => ()
+      }
+    }
+    match meta_of(env, nodepath::join(env.sep, [parent, ".git"])) {
+      Some(_) => {
+        push_repo(repos, parent, false)
+        return ()
+      }
+      None => ()
+    }
+    cur = parent
+  }
+}
+
+fn list_git_tree_files(env : PlaceEnv, repo : String, ref_oid : String) -> Array[String] {
+  match env.cache.tree_listed.get(repo) {
+    Some((cached_oid, fs)) => {
+      if cached_oid == ref_oid {
+        return fs
+      }
+    }
+    None => ()
+  }
+  let res : Array[String] = match git_run(env, ["-C", repo, "ls-tree", "-r", "-z", "--name-only", ref_oid]) {
+    Some(out) => {
+      let raw = str_split_byte(out, 0)
+      let out_arr : Array[String] = []
+      for i in 0..<raw.length() {
+        if raw[i] != "" {
+          out_arr.push(raw[i])
+        }
+      }
+      out_arr
+    }
+    None => []
+  }
+  env.cache.tree_listed.set(repo, (ref_oid, res))
+  res
+}
+
+fn git_entry_meta(env : PlaceEnv, repo : String, ref_oid : String, rel_file : String) -> Option[(Bool, Double)] {
+  let out = match git_run(env, ["--literal-pathspecs", "-C", repo, "ls-tree", "-l", "-z", ref_oid, "--", rel_file], timeout_ms=15000) {
+    Some(s) => s
+    None => return None
+  }
+  let entries = str_split_byte(out, 0)
+  for i in 0..<entries.length() {
+    let entry = entries[i]
+    if entry == "" {
+      continue
+    }
+    let tab = match str_find_byte(entry, 9) {
+      Some(idx) => idx
+      None => continue
+    }
+    let header = host_shim::str_slice_bytes(entry, 0, tab)
+    let path_part = host_shim::str_slice_bytes(entry, tab + 1, entry.to_bytes().length())
+    if path_part != rel_file {
+      continue
+    }
+    let raw_toks = str_split_byte(header, 32)
+    let toks : Array[String] = []
+    for k in 0..<raw_toks.length() {
+      if raw_toks[k] != "" {
+        toks.push(raw_toks[k])
+      }
+    }
+    if toks.length() < 4 {
+      continue
+    }
+    let mode = toks[0]
+    let kind = toks[1]
+    let size_tok = toks[3]
+    if mode == "120000" {
+      return None
+    }
+    if kind == "tree" {
+      return Some((true, 0.0))
+    }
+    if kind == "blob" {
+      match parse_nonneg_double(size_tok) {
+        Some(sz) => return Some((false, sz))
+        None => return None
+      }
+    }
+  }
+  None
+}
+
 fn in_repositories(
   env : PlaceEnv,
   dirs : Array[Option[String]],
   given : String,
   latest : Bool = false,
-) -> Option[String] {
+) -> Option[PlaceMatch] {
   let cp = clean_posix(env, given)
   let tail = host_shim::str_slice_bytes(cp, 1, cp.to_bytes().length())
   if tail == "" {
     return None
   }
   let parts = str_split_byte(tail, 47)
-  let repos : Array[String] = []
+  let repos : Array[(String, Bool)] = []
   for i in 0..<dirs.length() {
     let d = match dirs[i] {
       Some(s) => if s != "" { s } else { continue }
@@ -503,7 +817,10 @@ fn in_repositories(
         None => ()
       }
     }
-    look_repos(env, repos, d, 2)
+    look_repos(env, repos, d, 2, latest)
+    if !latest {
+      look_repos_up(env, repos, d)
+    }
   }
   let mut has_ellipsis = false
   for i in 0..<parts.length() {
@@ -513,30 +830,30 @@ fn in_repositories(
     }
   }
   let mut best : Option[String] = None
-  let mut best_real : Option[String] = None
+  let mut best_match : Option[PlaceMatch] = None
   let mut best_at = -1.0
-  let take_candidate = fn(path : String, resolved : String, at : Double) -> Unit {
+  let take_candidate = fn(path : String, resolved : PlaceMatch, at : Double) -> Unit {
     let better = match best {
       None => true
       Some(b) => at > best_at || (at == best_at && path.length() < b.length())
     }
     if better {
       best = Some(path)
-      best_real = Some(resolved)
+      best_match = Some(resolved)
       best_at = at
     }
   }
-  let search_files = fn(repo : String, files : Array[String], at : Double) -> Bool {
+  let search_disk_files = fn(repo : String, files : Array[String], cand_parts : Array[String], at : Double) -> Bool {
     let mut matched = false
     for j in 0..<files.length() {
       let f = files[j]
-      match named_end(parts, f) {
+      match named_end(cand_parts, f) {
         Some(end) => {
           let path = nodepath::join(env.sep, [repo, host_shim::str_slice_bytes(f, 0, end)])
           match real_outside(env, clean_path(env, path)) {
             Some(resolved) => {
               matched = true
-              take_candidate(path, resolved, at)
+              take_candidate(path, PlaceMatch::Disk(resolved), at)
             }
             None => ()
           }
@@ -546,18 +863,81 @@ fn in_repositories(
     }
     matched
   }
-  for i in 0..<repos.length() {
-    let repo = repos[i]
-    let at = if latest { touched(env, repo) } else { 0.0 }
-    if !has_ellipsis {
-      let direct = nodepath::join(env.sep, [repo, tail])
-      match real_outside(env, clean_path(env, direct)) {
-        Some(resolved) => {
-          take_candidate(direct, resolved, at)
-          continue
+  let search_tree_files = fn(
+    repo : String,
+    real_repo : String,
+    ref_oid : String,
+    commit_mtime : Double,
+    files : Array[String],
+    cand_parts : Array[String],
+    at : Double,
+  ) -> Bool {
+    let mut matched = false
+    for j in 0..<files.length() {
+      let f = files[j]
+      match named_end(cand_parts, f) {
+        Some(end) => {
+          let rel = host_shim::str_slice_bytes(f, 0, end)
+          let path = nodepath::join(env.sep, [repo, rel])
+          let virtual_real = clean_path(env, nodepath::join(env.sep, [real_repo, rel]))
+          matched = true
+          take_candidate(path, PlaceMatch::GitObj(virtual_real, real_repo, ref_oid, rel, commit_mtime), at)
         }
         None => ()
       }
+    }
+    matched
+  }
+  for i in 0..<repos.length() {
+    let (repo, is_bare) = repos[i]
+    let git_ref = if latest { repo_git_ref(env, repo, is_bare) } else { None }
+    let ref_mtime = match git_ref {
+      Some((_, mt)) => mt
+      None => 0.0
+    }
+    let at = if latest { touched(env, repo, is_bare, ref_mtime) } else { 0.0 }
+    let variants : Array[(String, Array[String])] = [(tail, parts)]
+    if parts.length() >= 2 && same_segment(env, parts[0], place_name(env, repo)) {
+      let stripped_parts : Array[String] = []
+      for k in 1..<parts.length() {
+        stripped_parts.push(parts[k])
+      }
+      variants.push((host_shim::join_strings(stripped_parts, "/"), stripped_parts))
+    }
+    match git_ref {
+      Some((ref_oid, commit_mtime)) => {
+        let real_repo = match real_outside(env, clean_path(env, repo)) {
+          Some(r) => r
+          None => continue
+        }
+        let files = list_git_tree_files(env, repo, ref_oid)
+        for vi in 0..<variants.length() {
+          let (_, v_parts) = variants[vi]
+          let _ = search_tree_files(repo, real_repo, ref_oid, commit_mtime, files, v_parts, at)
+        }
+        continue
+      }
+      None => ()
+    }
+    if is_bare {
+      continue
+    }
+    let mut direct_hit = false
+    if !has_ellipsis {
+      for vi in 0..<variants.length() {
+        let (v_tail, _) = variants[vi]
+        let direct = nodepath::join(env.sep, [repo, v_tail])
+        match real_outside(env, clean_path(env, direct)) {
+          Some(resolved) => {
+            take_candidate(direct, PlaceMatch::Disk(resolved), at)
+            direct_hit = true
+          }
+          None => ()
+        }
+      }
+    }
+    if direct_hit {
+      continue
     }
     let (files, from_cache) = match env.cache.listed.get(repo) {
       Some((cached_at, fs)) => {
@@ -575,37 +955,28 @@ fn in_repositories(
         (fresh, false)
       }
     }
-    if !search_files(repo, files, at) && from_cache {
+    let mut matched = false
+    for vi in 0..<variants.length() {
+      let (_, v_parts) = variants[vi]
+      if search_disk_files(repo, files, v_parts, at) {
+        matched = true
+      }
+    }
+    if !matched && from_cache {
       let fresh = list_git_files(env, repo)
       env.cache.listed.set(repo, (env.now, fresh))
-      let _ = search_files(repo, fresh, at)
+      for vi in 0..<variants.length() {
+        let (_, v_parts) = variants[vi]
+        let _ = search_disk_files(repo, fresh, v_parts, at)
+      }
     }
   }
-  best_real
+  best_match
 }
 
 fn list_git_files(env : PlaceEnv, repo : String) -> Array[String] {
-  match env.client.shell_sync_json(
-    "proc.run",
-    base_codec::json_obj([
-      ("command", base_codec::json_str("git")),
-      (
-        "args",
-        base_codec::json_arr([
-          base_codec::json_str("-C"),
-          base_codec::json_str(repo),
-          base_codec::json_str("ls-files"),
-          base_codec::json_str("-z"),
-          base_codec::json_str("--cached"),
-          base_codec::json_str("--others"),
-          base_codec::json_str("--exclude-standard"),
-        ]),
-      ),
-      ("timeoutMs", base_codec::json_int(5000)),
-      ("maxBytes", base_codec::json_int(67108864)),
-    ]),
-  ) {
-    Ok(base_codec::Json::Str(out)) => {
+  match git_run(env, ["-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]) {
+    Some(out) => {
       let raw = str_split_byte(out, 0)
       let res : Array[String] = []
       for i in 0..<raw.length() {
@@ -615,7 +986,7 @@ fn list_git_files(env : PlaceEnv, repo : String) -> Array[String] {
       }
       res
     }
-    _ => []
+    None => []
   }
 }
 
@@ -662,6 +1033,65 @@ fn js_round_double(d : Double) -> Double {
   let tr = js_json::js_trunc(d)
   let f = if d < tr { tr - 1.0 } else { tr }
   if d - f >= 0.5 { f + 1.0 } else { f }
+}
+
+fn rel_under_dir(env : PlaceEnv, path : String, dir : String) -> Option[String] {
+  if !within_dir(env, path, dir) || same_place_path(env, path, dir) {
+    return None
+  }
+  let pb = path.to_bytes()
+  let db = dir.to_bytes()
+  if pb.length() <= db.length() {
+    return None
+  }
+  let suffix = host_shim::str_slice_bytes(path, db.length(), pb.length())
+  let cp = clean_posix(env, suffix)
+  let rel = host_shim::str_slice_bytes(cp, 1, cp.to_bytes().length())
+  if rel == "" { None } else { Some(rel) }
+}
+
+fn shared_repo_abs(env : PlaceEnv, repos_dir : String, target : String) -> Option[PlaceMatch] {
+  let clean_repos = clean_path(env, repos_dir)
+  let real_repos = real_outside(env, clean_repos)
+  let in_repos = within_dir(env, target, clean_repos)
+  || match real_repos {
+    Some(rr) => within_dir(env, target, rr)
+    None => false
+  }
+  if !in_repos {
+    return None
+  }
+  let repos : Array[(String, Bool)] = []
+  look_repos(env, repos, repos_dir, 2, true)
+  for i in 0..<repos.length() {
+    let (repo, is_bare) = repos[i]
+    let clean_repo = clean_path(env, repo)
+    let real_repo = match real_outside(env, clean_repo) {
+      Some(r) => r
+      None => continue
+    }
+    let rel = match rel_under_dir(env, target, real_repo) {
+      Some(r) => r
+      None =>
+      match rel_under_dir(env, target, clean_repo) {
+        Some(r) => r
+        None => continue
+      }
+    }
+    match repo_git_ref(env, repo, is_bare) {
+      Some((ref_oid, commit_mtime)) => {
+        match git_entry_meta(env, real_repo, ref_oid, rel) {
+          Some(_) => {
+            let virtual_real = clean_path(env, nodepath::join(env.sep, [real_repo, rel]))
+            return Some(PlaceMatch::GitObj(virtual_real, real_repo, ref_oid, rel, commit_mtime))
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  None
 }
 
 pub fn session_place(
@@ -728,7 +1158,8 @@ pub fn session_place(
   } else {
     asked
   }
-  let outside = real_outside(env, clean_path(env, full))
+  let clean_full = clean_path(env, full)
+  let outside = real_outside(env, clean_full)
   match outside {
     Some(o) => {
       if env.mac {
@@ -740,22 +1171,67 @@ pub fn session_place(
     }
     None => ()
   }
-  let path_opt = match outside {
-    Some(o) => Some(o)
-    None => {
-      if relative {
+  let ws_outside : Option[String] = match outside {
+    Some(_) => None
+    None =>
+    if relative && workspace != "" {
+      match cwd {
+        Some(_) => {
+          let wo = real_outside(env, clean_path(env, nodepath::join(state.sep, [workspace, asked])))
+          match wo {
+            Some(o) => {
+              if env.mac {
+                match protected_place(env, o) {
+                  Some(_) => return Err(refused(403, word("protected")))
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
+          wo
+        }
+        None => None
+      }
+    } else {
+      None
+    }
+  }
+  let repos_dir = nodepath::join(state.sep, [data, "repos"])
+  let found_opt : Option[PlaceMatch] = if !relative {
+    let abs_target = match outside {
+      Some(o) => o
+      None => clean_full
+    }
+    match shared_repo_abs(env, repos_dir, abs_target) {
+      Some(m) => Some(m)
+      None =>
+      match outside {
+        Some(o) => Some(PlaceMatch::Disk(o))
+        None => None
+      }
+    }
+  } else {
+    match outside {
+      Some(o) => Some(PlaceMatch::Disk(o))
+      None =>
+      match ws_outside {
+        Some(o) => Some(PlaceMatch::Disk(o))
+        None =>
         match in_repositories(env, [Some(workspace), cwd], asked) {
           Some(p) => Some(p)
-          None => in_repositories(env, [Some(nodepath::join(state.sep, [data, "repos"]))], asked, latest=true)
+          None => in_repositories(env, [Some(repos_dir)], asked, latest=true)
         }
-      } else {
-        None
       }
     }
   }
-  let path = match path_opt {
+  let found = match found_opt {
     Some(p) => p
     None => return Err(refused(404, word("notFound")))
+  }
+  let path = match found {
+    PlaceMatch::Disk(p) => p
+    PlaceMatch::GitObj(p, _, _, _, _) => p
   }
   let raw = match read_json(state.client, join_path(state.sep, data, "config.json")) {
     Ok(v) => v
@@ -769,7 +1245,7 @@ pub fn session_place(
   let cand_roots : Array[Option[String]] = [
     Some(workspace),
     cwd,
-    Some(nodepath::join(state.sep, [data, "repos"])),
+    Some(repos_dir),
     Some(agent),
   ]
   let mut allowed = false
@@ -794,30 +1270,58 @@ pub fn session_place(
   if !allowed {
     return Err(refused(403, word("outside")))
   }
-  let m = match meta_of(env, path) {
-    Some(meta) => meta
-    None => return Err(refused(404, word("notFound")))
+  match found {
+    PlaceMatch::Disk(_) => {
+      let m = match meta_of(env, path) {
+        Some(meta) => meta
+        None => return Err(refused(404, word("notFound")))
+      }
+      let dir_v = match json_val(m, "dir") {
+        Some(v) => v
+        None => base_codec::json_bool(false)
+      }
+      let size_v = match json_val(m, "size") {
+        Some(v) => v
+        None => base_codec::json_num(0.0)
+      }
+      let mtime_v = match json_val(m, "mtime") {
+        Some(base_codec::Json::Num(t, _)) => base_codec::json_num(js_round_double(t))
+        _ => base_codec::json_null()
+      }
+      Ok(
+        base_codec::json_obj([
+          ("path", base_codec::json_str(path)),
+          ("name", base_codec::json_str(place_name(env, path))),
+          ("dir", dir_v),
+          ("size", size_v),
+          ("mtime", mtime_v),
+          ("contentType", base_codec::json_str(place_mime(env, path))),
+        ]),
+      )
+    }
+    PlaceMatch::GitObj(_, real_repo, ref_oid, rel_file, commit_mtime) => {
+      let (is_dir, size) = match git_entry_meta(env, real_repo, ref_oid, rel_file) {
+        Some(v) => v
+        None => return Err(refused(404, word("notFound")))
+      }
+      Ok(
+        base_codec::json_obj([
+          ("path", base_codec::json_str(path)),
+          ("name", base_codec::json_str(place_name(env, path))),
+          ("dir", base_codec::json_bool(is_dir)),
+          ("size", base_codec::json_num(size)),
+          ("mtime", base_codec::json_num(js_round_double(commit_mtime))),
+          ("contentType", base_codec::json_str(place_mime(env, path))),
+          (
+            "git",
+            base_codec::json_obj([
+              ("repo", base_codec::json_str(real_repo)),
+              ("ref", base_codec::json_str(ref_oid)),
+              ("file", base_codec::json_str(rel_file)),
+            ]),
+          ),
+        ]),
+      )
+    }
   }
-  let dir_v = match json_val(m, "dir") {
-    Some(v) => v
-    None => base_codec::json_bool(false)
-  }
-  let size_v = match json_val(m, "size") {
-    Some(v) => v
-    None => base_codec::json_num(0.0)
-  }
-  let mtime_v = match json_val(m, "mtime") {
-    Some(base_codec::Json::Num(t, _)) => base_codec::json_num(js_round_double(t))
-    _ => base_codec::json_null()
-  }
-  Ok(
-    base_codec::json_obj([
-      ("path", base_codec::json_str(path)),
-      ("name", base_codec::json_str(place_name(env, path))),
-      ("dir", dir_v),
-      ("size", size_v),
-      ("mtime", mtime_v),
-      ("contentType", base_codec::json_str(place_mime(env, path))),
-    ]),
-  )
 }

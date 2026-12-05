@@ -28,6 +28,7 @@ struct KeptSub {
 pub struct Slice1Router {
   pub mut db : sql::Sql
   pub md_store : store::MdStore
+  pub md_stores : store::MdStores
   pub mut workspace : String
   subs : Map[Int64, ActiveSub]
   sub_ids : Array[Int64]
@@ -40,10 +41,20 @@ pub struct Slice1Router {
   mut gen_of : Option[(Topic) -> (Int64, Int64)]
 }
 
-pub fn Slice1Router::new(db : sql::Sql, md_store : store::MdStore, workspace : String = "default") -> Slice1Router {
+pub fn Slice1Router::new(
+  db : sql::Sql,
+  md_store : store::MdStore,
+  workspace : String = "default",
+  md_stores : Option[store::MdStores] = None,
+) -> Slice1Router {
+  let reg = match md_stores {
+    Some(r) => r
+    None => store::MdStores::from_default(db, md_store)
+  }
   Slice1Router::{
     db: db,
     md_store: md_store,
+    md_stores: reg,
     workspace: workspace,
     subs: Map::new(),
     sub_ids: [],
@@ -106,10 +117,26 @@ pub fn Slice1Router::from_base(self : Slice1Router, fid : Int64) -> Option[FromB
   }
 }
 
+/// Canonical per-station `MdStore` from the shared account-level `store::MdStores` registry.
+pub fn Slice1Router::md_store_for(self : Slice1Router, station : String) -> store::MdStore {
+  self.md_stores.for_station(station)
+}
+
+/// Flush all pending `md_kept` / `log_use` writes across the shared `store::MdStores` registry.
+pub fn Slice1Router::flush_md_stores(self : Slice1Router) -> Unit {
+  self.md_stores.flush_all()
+}
+
+/// Clear and drop all extra per-station `MdStore`s in the shared `store::MdStores` registry.
+pub fn Slice1Router::clear_md_stores(self : Slice1Router) -> Unit {
+  self.md_stores.clear_all()
+}
+
 /// Switch backing SQLite handle atomically (e.g. first sign-in from unauthenticated DB to `<sub_db>`),
 /// clearing kept caches and active subscription snapshots so no state carries across databases.
 pub fn Slice1Router::switch_db(self : Slice1Router, new_db : sql::Sql) -> Unit {
   self.db = new_db
+  self.md_stores.switch_db(new_db)
   self.kept.clear()
   self.kept_order.clear()
   self.kept_by_token.clear()
@@ -959,11 +986,7 @@ fn Slice1Router::handle_chat_open(self : Slice1Router, id : Int64, params : base
     Some(t) => t
     None => return CoreEvent::Err(id, CoreError::{ code: "bad_params", message: "missing thread or session" })
   }
-  let target_md = if eff_station == self.md_store.station {
-    self.md_store
-  } else {
-    store::MdStore::new(self.db, eff_station)
-  }
+  let target_md = self.md_store_for(eff_station)
   match store::open_chat(target_md, thread, now, rows=rows, at=at) {
     sql::SqlResult::Err(e) => CoreEvent::Err(id, CoreError::{ code: "sql_error", message: e.to_string() })
     sql::SqlResult::Ok(view) => {

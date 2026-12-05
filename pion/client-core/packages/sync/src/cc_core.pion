@@ -58,6 +58,8 @@ pub struct ClientCore {
   pub rt : effect::Runtime
   pub mut db : sql::Sql
   pub md_store : store::MdStore
+  pub md_stores : store::MdStores
+  md_ahead : MdAheadState
   pub outbox : outbox::FrameOutbox[CoreEvent]
   pub mut events : StationEvents
   pub local_outbox : LocalOutbox
@@ -293,6 +295,7 @@ pub struct ClientCore {
   chat_places : Map[String, Option[(Int, Option[Double])]]
   chat_place_order : Array[String]
   chat_sub_snapshots : Map[Int64, ChatSubSnapshot]
+  chat_sub_targets : Map[Int64, (String, Option[Int])]
   chat_row_dest_ws : Map[Int64, String]
   station_workloads : Map[String, base_codec::Json]
   station_workload_keys : Array[String]
@@ -346,7 +349,6 @@ pub fn ClientCore::new(
   conn_seq : Option[Int64] = None,
 ) -> ClientCore {
   let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
-  let md_store = store::MdStore::new(db, station)
   // (the first station's transport says this core's build as every one attached after it does: `station_build.pion`)
   let build_said = BuildSaid::new()
   let transport = transport.with_build(build_said)
@@ -363,13 +365,17 @@ pub fn ClientCore::new(
   if workspace.length() > 0 && workspace != "ws-default" && station.length() > 0 {
     let _ = membership.bind_station(workspace, station)
   }
-  let router = protocol::Slice1Router::new(db, md_store, workspace=workspace)
+  let md_stores = store::MdStores::new(db, station)
+  let md_store = md_stores.default_store
+  let router = protocol::Slice1Router::new(db, md_store, workspace=workspace, md_stores=Some(md_stores))
   let core = ClientCore::{
     workspace: workspace,
     station: station,
     rt: rt,
     db: db,
     md_store: md_store,
+    md_stores: md_stores,
+    md_ahead: MdAheadState::new(),
     outbox: frame_outbox,
     events: events,
     local_outbox: local_outbox,
@@ -520,6 +526,7 @@ pub fn ClientCore::new(
     chat_places: Map::new(),
     chat_place_order: [],
     chat_sub_snapshots: Map::new(),
+    chat_sub_targets: Map::new(),
     chat_row_dest_ws: Map::new(),
     station_workloads: Map::new(),
     station_workload_keys: [],

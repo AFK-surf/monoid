@@ -391,6 +391,7 @@ pub fn JobManager::unfollow(self : JobManager, id : String) -> Bool {
     return false
   }
   self.followed_jobs.remove(id)
+  (self.on_unfollowed)(id)
   true
 }
 

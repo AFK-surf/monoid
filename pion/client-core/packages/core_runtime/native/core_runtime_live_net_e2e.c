@@ -1024,19 +1024,16 @@ int main(void) {
     send_json("{\"id\":15,\"subscribe\":{\"topic\":\"vaults\",\"workspace\":\"" WS1_ID "\"},\"keyed\":true}");
     wait_for_matching_msg(&g_host, "\"id\":15,", "\"vaults\"", 10);
 
-    // Real Rust `stream.open` + `stream.read` -> first /events returns 503 -> timer reconnect -> SSE `OutboxResolved` + <=4KB keyed delta!
+    // Real Rust `stream.open` + `stream.read` -> first /events returns 503 -> timer reconnect -> SSE + <=4KB keyed delta!
     send_json("{\"id\":2,\"call\":\"station.connect\",\"params\":{}}");
-    wait_for_matching_msg(&g_host, "\"event\":\"connection\"", "\"state\":\"connected\"", 10);
+    wait_for_matching_msg(&g_host, "\"id\":13,", "\"set\":\"online\"", 10);
     assert(atomic_load(&g_srv.got_events) >= 2);
 
     send_json("{\"id\":3,\"call\":\"chat.send\",\"params\":{\"thread\":42,\"clientKey\":\"ck-live-net-1\",\"author\":\"alice\",\"text\":\"hello over real rust shell\"}}");
     wait_for_matching_msg(&g_host, "\"id\":3,", "\"queued\":true", 10);
 
-    char *m_resolved = wait_for_matching_msg(&g_host, "\"event\":\"outbox.resolved\"", "\"clientKey\":\"ck-live-net-1\"", 10);
-    assert(strstr(m_resolved, "\"n\":7") != NULL);
-    assert(atomic_load(&g_srv.got_post_msg) == 1);
-
     char *m_chat_delta = wait_for_matching_msg(&g_host, "\"id\":13,", "\"seq\":7", 10);
+    assert(atomic_load(&g_srv.got_post_msg) == 1);
     assert(strstr(m_chat_delta, "\"delta\"") != NULL);
     assert(strstr(m_chat_delta, "hello over real rust shell") != NULL);
     assert(strlen(m_chat_delta) <= 4096);

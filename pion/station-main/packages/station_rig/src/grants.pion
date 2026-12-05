@@ -1303,7 +1303,8 @@ fn RigGrants::end_grant(self : RigGrants, ws_key : String, req_key : String, liv
 pub fn RigGrants::look(self : RigGrants) -> Unit {
   self.next_deadline = None
   if self.held_flag || self.closed_flag { return }
-  let now = self.secs()
+  let now_ms = (self.deps.now_ms)()
+  let now = now_ms / 1000L
   let mut has_next = false
   let mut next_sec = 0L
   let ws_entries = self.kept.grants.entries()
@@ -1335,10 +1336,11 @@ pub fn RigGrants::look(self : RigGrants) -> Unit {
   let relws = self.kept.released_by_ws.values()
   for i in 0..<relws.length() { sweep_i64_map(relws[i], now) }
   if has_next {
-    let diff = next_sec - now
-    let wait_s = if diff < 1L { 1L } else { diff }
-    self.next_deadline = Some((self.deps.now_ms)() + wait_s * 1000L)
+    let due = next_sec * 1000L
+    self.next_deadline = Some(if due <= now_ms { now_ms + 1000L } else { due })
   }
 }
+
+pub fn RigGrants::deadline(self : RigGrants) -> Option[Int64] { self.next_deadline }
 
 pub fn RigGrants::tick(self : RigGrants) -> Unit { self.look() }
