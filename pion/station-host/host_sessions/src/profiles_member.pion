@@ -252,9 +252,6 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       Some(self.later(QuotaAny(id,base_codec::json_stringify(p)),ask))
     }
     "reset-quota" => {
-      if ask.viewer.role != "owner" && ask.viewer.role != "admin" {
-        return Some(Some(said_json(403,"only workspace owners and admins can reset quota")))
-      }
       let hdr_key = match base_codec::json_parse(ask.headers) {
         Ok(hj) => field(hj,"idempotency-key")
         Err(_) => ""
@@ -271,7 +268,8 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
           _ => ()
         }
       }
-      let kind = field(body,"reset")
+      let raw_kind = field(body,"reset")
+      let kind = if reset_kind_ok(raw_kind) { raw_kind } else { "" }
       Some(self.later(ResetQuota(id,base_codec::json_stringify(p),key,kind),ask))
     }
     _ => {

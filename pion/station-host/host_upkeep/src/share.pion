@@ -20,9 +20,8 @@ pub enum ShareMsg {
   Heard(host_mesh::PeerReply)
   // A profile shared or not (`POST /profiles/:id/share`): its id, the request's body, who asked.
   Profile(String,String,String,host_http::Pending)
-  // A borrowed profile's login lent for a process here: its id, the session's workspace, whether the one lent before
-  // was refused.
-  Lend(String,String,Bool,host_mesh::Reply)
+  // A borrowed profile's login lent for a process here: its id, the session's workspace, rejected token ("" if none).
+  Lend(String,String,String,host_mesh::Reply)
   // A login renewed here, a Codex one by the Codex running on it, an Antigravity CLI one by `agy` ("": done; else why
   // not).
   Renewed(String,String)

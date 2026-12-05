@@ -1,6 +1,5 @@
 import "base_codec"
 import "host_mesh"
-import "station_sys"
 
 // Cross-station account concurrency limits (station/src/share/index.ts):
 // A shared subscription profile's `maxConcurrentSessions` applies across every station sharing
@@ -65,71 +64,10 @@ fn SlotBook::new() -> SlotBook {
   }
 }
 
-fn read_json_strict(path : String) -> Option[base_codec::Json] {
-  match station_sys::read_file_strict(path) {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(v) => Some(v); Err(_) => None }
-    Err(_) => None
-  }
-}
-
-fn slot_config_profiles(data : String) -> Array[base_codec::Json] {
-  if data == "" { return [] }
-  match read_json_strict(data + "/config.json") {
-    Some(cfg) => match jget(cfg, "profiles") { Arr(ps) => ps; _ => [] }
-    None => []
-  }
-}
-
-fn slot_profile_by_id(data : String, id : String) -> Option[base_codec::Json] {
-  for p in slot_config_profiles(data) {
-    if jstr(p, "id") == id { return Some(p) }
-  }
-  None
-}
-
-/// Reads the subscription account email for `p` without requiring `World`, matching `email_of` (`share_profiles.pion`).
-fn slot_email_of(data : String, p : base_codec::Json) -> Option[String] {
-  let said = jstr(jget(p, "share"), "email")
-  if said != "" { return Some(said) }
-  if !subscription(p) || data == "" { return None }
-  let home = home_of(data, p)
-  match jstr(p, "runtime") {
-    "codex" => {
-      let auth = match read_json_strict(home + "/auth.json") { Some(j) => j; None => return None }
-      let claims = jwt_claims(jstr(jget(auth, "tokens"), "id_token"))
-      let email = jstr(claims, "email")
-      if email != "" { Some(email) } else { match jstr(jget(claims, "https://api.openai.com/profile"), "email") { "" => None; e => Some(e) } }
-    }
-    "claude" => {
-      for file in [home + "/.claude.json", home + "/claude.json"] {
-        match read_json_strict(file) {
-          Some(j) => match jstr(jget(j, "oauthAccount"), "emailAddress") { "" => (); e => return Some(e) }
-          None => ()
-        }
-      }
-      None
-    }
-    "agy" => {
-      match read_json_strict(home + "/agy/account.json") {
-        Some(j) => match jstr(j, "email") { "" => (); e => return Some(e) }
-        None => ()
-      }
-      match read_json_strict(agy_token_file(home)) {
-        Some(j) => match jstr(j, "id_token_email") { "" => None; e => Some(e) }
-        None => None
-      }
-    }
-    "cursor" => match read_json_strict(home + "/cursor/auth.json") { Some(j) => match jstr(j, "email") { "" => None; e => Some(e) }; None => None }
-    "devin" => match read_json_strict(home + "/devin/account.json") { Some(j) => match jstr(j, "email") { "" => None; e => Some(e) }; None => None }
-    "kiro" => match read_json_strict(home + "/kiro/account.json") { Some(j) => match jstr(j, "email") { "" => None; e => Some(e) }; None => None }
-    _ => None
-  }
-}
-
 /// Single canonical account key across claim, renew, broadcast, and selection (`sessions/accounts.ts:260-266`):
 /// `account:<email>` when subscription email or `share.email` is known, else `profile:<id>`.
 pub fn resolve_account_key(data : String, p : base_codec::Json) -> String {
-  match slot_email_of(data, p) {
+  match email_of_disk(data, p) {
     Some(e) if e != "" => "account:" + e
     _ => "profile:" + jstr(p, "id")
   }
@@ -153,7 +91,7 @@ fn resolve_account_cap(data : String, p : base_codec::Json, slots : SlotBook) ->
   if sid != "" {
     match slots.borrowed_host_cap.get(sid) { Some(Some(c)) => consider(c); _ => () }
   }
-  for other in slot_config_profiles(data) {
+  for other in config_profiles_disk(data) {
     if resolve_account_key(data, other) != ak { continue }
     match jget(other, "maxConcurrentSessions") { Num(n, _) => consider(n.to_int()); _ => () }
     let osid = jstr(jget(other, "share"), "id")
@@ -224,7 +162,7 @@ fn Sharing::local_active_for(self : Sharing, account_key : String) -> Int {
   for k in m.keys() { snap.set(k, m[k]) }
   self.local_active.unlock()
   let mut total = 0
-  for p in slot_config_profiles(self.data) {
+  for p in config_profiles_disk(self.data) {
     let pid = jstr(p, "id")
     match snap.get(pid) {
       Some(c) if c > 0 && resolve_account_key(self.data, p) == account_key => total = total + c
@@ -288,7 +226,7 @@ pub fn ShareHandle::set_local_active(self : ShareHandle, counts : Map[String, In
 /// Active sessions on other stations sharing `profile_id`'s account (`share/index.ts` `remoteActive`).
 pub fn ShareHandle::remote_active(self : ShareHandle, w : World, data : String, profile_id : String) -> Int {
   let _ = w
-  let p = match slot_profile_by_id(data, profile_id) { Some(p) => p; None => return 0 }
+  let p = match profile_by_id_disk(data, profile_id) { Some(p) => p; None => return 0 }
   let sid = jstr(jget(p, "share"), "id")
   if sid == "" { return 0 }
   let view = self.slots_view.lock()
@@ -302,7 +240,7 @@ pub fn ShareHandle::remote_active(self : ShareHandle, w : World, data : String, 
 /// Host-reported concurrency cap for a borrowed profile (`share/index.ts` `remoteCap`).
 pub fn ShareHandle::remote_cap(self : ShareHandle, w : World, data : String, profile_id : String) -> Option[Int] {
   let _ = w
-  let p = match slot_profile_by_id(data, profile_id) { Some(p) => p; None => return None }
+  let p = match profile_by_id_disk(data, profile_id) { Some(p) => p; None => return None }
   if !borrowed_profile(p) || !subscription(p) { return None }
   let sid = jstr(jget(p, "share"), "id")
   if sid == "" { return None }
@@ -317,17 +255,8 @@ pub fn ShareHandle::remote_cap(self : ShareHandle, w : World, data : String, pro
   }
 }
 
-fn Sharing::own_shares_disk(self : Sharing) -> Map[String, base_codec::Json] {
-  let out : Map[String, base_codec::Json] = Map::new()
-  for p in slot_config_profiles(self.data) {
-    let s = jget(p, "share")
-    if jstr(s, "id") != "" && !jtrue(s, "borrowed") { out.set(jstr(s, "id"), p) }
-  }
-  out
-}
-
 fn Sharing::broadcast_slots_for_account(self : Sharing, now : Int64, account_key : String, skip_peer : String) -> Unit {
-  let own = self.own_shares_disk()
+  let own = hosted_shares_disk(self.data)
   let local_active = self.local_active_for(account_key)
   for id in own.keys() {
     let p = own[id]
@@ -361,7 +290,7 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, now : Int64, account_key
 
 fn Sharing::local_active_changed(self : Sharing, now : Int64) -> Unit {
   let seen_accounts : Map[String, Bool] = Map::new()
-  let own = self.own_shares_disk()
+  let own = hosted_shares_disk(self.data)
   for id in own.keys() {
     let p = own[id]
     let ak = resolve_account_key(self.data, p)
@@ -468,7 +397,7 @@ fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, reques
   let affected : Map[String, Bool] = Map::new()
   let mut freed = false
   for k in self.slots.prune_expired(now) { affected.set(k, true); freed = true }
-  let own = self.own_shares_disk()
+  let own = hosted_shares_disk(self.data)
   let wanted : Map[String, (String, String, String)] = Map::new()
   match jget(request, "active") {
     Arr(items) => {
@@ -571,7 +500,7 @@ fn Sharing::heard_slots(self : Sharing, peer : String, id : String, request : ba
     Some(h) if jstr(base_codec::json_obj(h), "host") == peer => true
     _ => {
       let mut ok = false
-      for p in slot_config_profiles(self.data) {
+      for p in config_profiles_disk(self.data) {
         let s = jget(p, "share")
         if jstr(s, "id") == id && jtrue(s, "borrowed") && jstr(s, "host") == peer { ok = true; break }
       }
@@ -623,7 +552,7 @@ fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String) -> Unit
 }
 
 fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String, force : Bool, reply : Channel[Result[String, String]]) -> Unit {
-  let (host, share_id) = match slot_profile_by_id(self.data, profile_id) {
+  let (host, share_id) = match profile_by_id_disk(self.data, profile_id) {
     Some(p) if borrowed_profile(p) && subscription(p) => {
       let s = jget(p, "share")
       let h = jstr(s, "host")
@@ -661,7 +590,7 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
 /// Re-registers a borrowed slot for an adopted/reconnected running turn (`adoptBorrowedSlot`) so the 120s
 /// `share.slotRenew` heartbeat keeps its lease alive on the host.
 fn Sharing::adopt_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String) -> Unit {
-  match slot_profile_by_id(self.data, profile_id) {
+  match profile_by_id_disk(self.data, profile_id) {
     Some(p) if borrowed_profile(p) && subscription(p) => {
       let s = jget(p, "share")
       let host = jstr(s, "host")

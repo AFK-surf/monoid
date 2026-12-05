@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "station_common"
 import "station_ops"
+import "station_sys"
 
 // What profile sharing reads and writes on disk (station/src/share/index.ts, station/mb/src/share_sync): a profile as
 // another station gets it, why one cannot be shared, the station's `config.json` profiles and `<data>/share/state.json`
@@ -170,13 +171,43 @@ pub fn write_private(path : String, text : String) -> Result[Unit,String] {
   if upkeep_write_private(path.as_cstr(),text.as_cstr(),text.to_bytes().length()) == 1 { Ok(()) } else { Err("cannot write " + path) }
 }
 
+fn read_json_disk(path : String) -> Option[base_codec::Json] {
+  match station_sys::read_file_strict(path) {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(v) => Some(v); Err(_) => None }
+    Err(_) => None
+  }
+}
+
+fn config_profiles_disk(data : String) -> Array[base_codec::Json] {
+  if data == "" { return [] }
+  match read_json_disk(data + "/config.json") {
+    Some(cfg) => match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
+    None => []
+  }
+}
+
+fn profile_by_id_disk(data : String, id : String) -> Option[base_codec::Json] {
+  for p in config_profiles_disk(data) { if jstr(p,"id") == id { return Some(p) } }
+  None
+}
+
+fn hosted_shares_disk(data : String) -> Map[String,base_codec::Json] {
+  let out : Map[String,base_codec::Json] = Map::new()
+  for p in config_profiles_disk(data) {
+    let s = jget(p,"share")
+    if jstr(s,"id") != "" && !jtrue(s,"borrowed") { out.set(jstr(s,"id"),p) }
+  }
+  out
+}
+
 fn config_profiles(w : World, data : String) -> Array[base_codec::Json] {
-  match read_json(w,data + "/config.json") { Ok(cfg) => match jget(cfg,"profiles") { Arr(a) => a; _ => [] }; Err(_) => [] }
+  let _ = w
+  config_profiles_disk(data)
 }
 
 fn profile_by_id(w : World, data : String, id : String) -> Option[base_codec::Json] {
-  for p in config_profiles(w,data) { if jstr(p,"id") == id { return Some(p) } }
-  None
+  let _ = w
+  profile_by_id_disk(data,id)
 }
 
 // The profile of share `share` (a copy, `borrowed`, or this station's own) as config.json says now; one that cannot be
@@ -305,69 +336,66 @@ pub fn jwt_expiry_ms(token : String) -> Int64 {
   match jget(jwt_claims(token),"exp") { Num(n,_) => (n * 1000.0).to_int64(); _ => 0L }
 }
 
-// The account a profile is signed in to, as its files say (index.ts `emailOf`).
-fn email_of(w : World, data : String, p : base_codec::Json) -> Option[String] {
+// The account a profile is signed in to, as its files say on disk (index.ts `emailOf`), without requiring `World`.
+fn email_of_disk(data : String, p : base_codec::Json) -> Option[String] {
   let said = jstr(jget(p,"share"),"email")
   if said != "" { return Some(said) }
+  if data == "" { return None }
   let home = home_of(data,p)
   match jstr(p,"runtime") {
     "codex" => {
-      let auth = match read_json(w,codex_file(w,data,p)) { Ok(j) => j; Err(_) => return None }
+      let auth = match read_json_disk(home + "/auth.json") { Some(j) => j; None => return None }
       let claims = jwt_claims(jstr(jget(auth,"tokens"),"id_token"))
       let email = jstr(claims,"email")
       if email != "" { Some(email) } else { match jstr(jget(claims,"https://api.openai.com/profile"),"email") { "" => None; e => Some(e) } }
     }
     "claude" => {
       for file in [home + "/.claude.json",home + "/claude.json"] {
-        match read_json(w,file) {
-          Ok(j) => match jstr(jget(j,"oauthAccount"),"emailAddress") { "" => (); e => return Some(e) }
-          Err(_) => ()
+        match read_json_disk(file) {
+          Some(j) => match jstr(jget(j,"oauthAccount"),"emailAddress") { "" => (); e => return Some(e) }
+          None => ()
         }
       }
       None
     }
     "agy" => {
-      match read_json(w,home + "/agy/account.json") {
-        Ok(j) => match jstr(j,"email") { "" => (); e => return Some(e) }
-        Err(_) => ()
+      match read_json_disk(home + "/agy/account.json") {
+        Some(j) => match jstr(j,"email") { "" => (); e => return Some(e) }
+        None => ()
       }
-      match read_json(w,agy_token_file(home)) {
-        Ok(j) => match jstr(j,"id_token_email") { "" => None; e => Some(e) }
-        Err(_) => None
-      }
-    }
-    "cursor" => {
-      match read_json(w,home + "/cursor/auth.json") {
-        Ok(j) => match jstr(j,"email") { "" => None; e => Some(e) }
-        Err(_) => None
+      match read_json_disk(agy_token_file(home)) {
+        Some(j) => match jstr(j,"id_token_email") { "" => None; e => Some(e) }
+        None => None
       }
     }
-    "devin" => {
-      match read_json(w,home + "/devin/account.json") {
-        Ok(j) => match jstr(j,"email") { "" => None; e => Some(e) }
-        Err(_) => None
-      }
-    }
-    "kiro" => {
-      match read_json(w,home + "/kiro/account.json") {
-        Ok(j) => match jstr(j,"email") { "" => None; e => Some(e) }
-        Err(_) => None
-      }
-    }
-    "grok" => {
-      match read_json(w,home + "/grok/auth.json") {
-        Ok(j) => {
-          for kv in obj_fields(j) {
-            let e = jstr(kv.1,"email")
-            if e != "" { return Some(e) }
-          }
-          None
+    "cursor" => match read_json_disk(home + "/cursor/auth.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
+    "devin" => match read_json_disk(home + "/devin/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
+    "kiro" => match read_json_disk(home + "/kiro/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
+    "grok" => match read_json_disk(home + "/grok/auth.json") {
+      Some(j) => {
+        for kv in obj_fields(j) {
+          let e = jstr(kv.1,"email")
+          if e != "" { return Some(e) }
         }
-        Err(_) => None
+        None
       }
+      None => None
     }
     _ => None
   }
+}
+
+// The account a profile is signed in to, as its files say (index.ts `emailOf`).
+fn email_of(w : World, data : String, p : base_codec::Json) -> Option[String] {
+  if jstr(p,"runtime") == "codex" && jtrue(p,"machine") {
+    let said = jstr(jget(p,"share"),"email")
+    if said != "" { return Some(said) }
+    let auth = match read_json(w,codex_file(w,data,p)) { Ok(j) => j; Err(_) => return None }
+    let claims = jwt_claims(jstr(jget(auth,"tokens"),"id_token"))
+    let email = jstr(claims,"email")
+    return if email != "" { Some(email) } else { match jstr(jget(claims,"https://api.openai.com/profile"),"email") { "" => None; e => Some(e) } }
+  }
+  email_of_disk(data,p)
 }
 
 // What a shared profile is, hashed: changed, its version is raised and its borrowers told (index.ts `profileHash`).

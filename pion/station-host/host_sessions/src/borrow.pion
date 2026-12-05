@@ -86,7 +86,7 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
   let share = match self.share { Some(sh) => sh; None => { self.lent.set(key,Err("this station borrows no logins")); return false } }
   self.next += 1L
   self.asked.set(self.next,key)
-  if !share.send(host_upkeep::ShareMsg::Lend(profile,ws,false,host_mesh::Reply::{queue:self.replies,token:self.next,wake:MESH_WAKE})) {
+  if !share.send(host_upkeep::ShareMsg::Lend(profile,ws,"",host_mesh::Reply::{queue:self.replies,token:self.next,wake:MESH_WAKE})) {
     let _ = self.asked.remove(self.next)
     self.lent.set(key,Err("station stopping"))
     return false

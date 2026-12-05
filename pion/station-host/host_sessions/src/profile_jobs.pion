@@ -104,7 +104,7 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
     }
     ResetQuota(id,profile_json,key,kind) => {
       let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-      let (st,body_j,quota_j,notify) = run_quota_reset(w,self.stop,self.data,prof,key,kind)
+      let (st,body_j,quota_j,notify) = run_quota_reset(w,self.stop,self.data,self.share,prof,key,kind)
       self.told(QuotaResetDone(self.ask,id,key,st,body_j,quota_j,notify))
     }
     Probe(id,home,token,generation,ticket) => {

@@ -106,7 +106,7 @@ The overview is one for the station's own door and a member's (`overview_admin.p
 stations a share names, this one and those of their workspace, a home member's too), told to each member stream's
 device whenever it changes for them, and whole to a stream that comes back (`first_told`). Members' profile routes
 (`profiles_member.pion`: `GET /overview`, `POST /profiles/claude-token`, `/profiles/:id/login-token`, `/check`,
-`/quota`, `/quota-reset`, `/share`) keep what comes of them on the sessions actor, the store's one writer; what blocks (Anthropic asked
+`/quota`, `/reset-quota`, `/share`) keep what comes of them on the sessions actor, the store's one writer; what blocks (Anthropic asked
 of a token, `claude auth status`, a `claude setup-token` login's one-turn `claude -p` probe, multi-runtime `CheckAny`/`QuotaAny` probes in `profile_check.pion`/`profile_quota.pion`/`profile_quota_agy_kiro.pion`, a copy's host asked
 `share.status`) runs on the wait pool (`profile_jobs.pion`, `claude_token.pion`) and names the member it answers by a
 token alone. A token login's allowance follows accounts/index.ts (`TokenQuotas`: probed at once when none was told of

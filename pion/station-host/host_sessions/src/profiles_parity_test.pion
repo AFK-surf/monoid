@@ -1,4 +1,5 @@
 import "base_codec"
+import "crypto"
 import "host_upkeep"
 
 // 1:1 ported tests from station/test/{accounts-check,accounts-config,accounts-console,
@@ -99,4 +100,165 @@ test "accounts-quota: agy allowance, scope, verify URL, link clipping, and kiro 
   debug_assert(field(kq, "state") == "ok" && field(kq, "plan") == "Kiro Pro+", "kiro quota parsed")
   debug_assert(field(prop(kq, "credits"), "balance") == "375 / 500", "kiro balance")
   debug_assert(is_kiro_token_rejected(401, "") && is_kiro_token_rejected(403, "expired token") && !is_kiro_token_rejected(403, "account suspended"), "kiro token rejection")
+}
+
+test "claude-reset: claude_claim selection, ends_at ordering, sha256 request_id, and outcomes" {
+  let g_early = "{\"id\":\"g-early\",\"resets_total\":1,\"resets_left\":1,\"ends_at\":\"2027-01-01T00:00:00Z\",\"paused\":false,\"usable_now\":true,\"type\":\"full\"}"
+  let g_late = "{\"id\":\"g-late\",\"resets_total\":1,\"resets_left\":1,\"ends_at\":\"2027-03-09T07:59:00Z\",\"paused\":false,\"usable_now\":true,\"type\":\"full\"}"
+  let at_wall = "{\"eligible\":true,\"arm\":\"reset\",\"available\":true}"
+  let not_wall = "{\"eligible\":false,\"arm\":null,\"available\":false}"
+
+  // Weekly 5h juniper_tide preferred when ready.
+  match claude_claim(pjson("{\"juniper_tide\":" + at_wall + ",\"cedar_ember\":{\"eligible\":true,\"grants\":[" + g_late + "],\"next_grant_id\":\"g-late\"}}"), "k", "") {
+    Claim(j) => debug_assert(field(j, "program") == "juniper_tide" && field(j, "grant_id") == "", "juniper_tide only program")
+    _ => panic("expected juniper_tide claim")
+  }
+
+  // cedar_ember honors next_grant_id and hashes key with sha256.
+  let expected_req = crypto::sha256_hex("key-1".to_bytes())
+  match claude_claim(pjson("{\"juniper_tide\":" + not_wall + ",\"cedar_ember\":{\"eligible\":true,\"grants\":[" + g_early + "," + g_late + "],\"next_grant_id\":\"g-late\"}}"), "key-1", "") {
+    Claim(j) => {
+      debug_assert(field(j, "program") == "cedar_ember", "program cedar_ember")
+      debug_assert(field(j, "grant_id") == "g-late", "next_grant_id picked")
+      debug_assert(field(j, "request_id") == expected_req && expected_req.length() == 64, "sha256 request_id")
+    }
+    _ => panic("expected cedar_ember claim")
+  }
+
+  // Without next_grant_id, picks earliest ends_at.
+  match claude_claim(pjson("{\"cedar_ember\":{\"eligible\":true,\"grants\":[" + g_late + "," + g_early + "]}}"), "k", "") {
+    Claim(j) => debug_assert(field(j, "grant_id") == "g-early", "earliest ends_at picked")
+    _ => panic("expected earliest grant")
+  }
+
+  // By kind: full picks cedar_ember even with juniper_tide ready; weekly missing -> noCredit.
+  match claude_claim(pjson("{\"juniper_tide\":" + at_wall + ",\"cedar_ember\":{\"eligible\":true,\"grants\":[" + g_early + "]}}"), "k", "full") {
+    Claim(j) => debug_assert(field(j, "grant_id") == "g-early", "kind=full picks full grant")
+    _ => panic("expected full claim")
+  }
+  match claude_claim(pjson("{\"juniper_tide\":" + at_wall + ",\"cedar_ember\":{\"eligible\":true,\"grants\":[" + g_early + "]}}"), "k", "weekly") {
+    ClaimNoCredit => ()
+    _ => panic("expected ClaimNoCredit for missing weekly kind")
+  }
+
+  // Held but usable_now=false -> ClaimNone; none held -> ClaimNoCredit.
+  match claude_claim(pjson("{\"juniper_tide\":" + not_wall + ",\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"u\",\"resets_left\":1,\"usable_now\":false,\"type\":\"full\"}]}}"), "k", "") {
+    ClaimNone => ()
+    _ => panic("expected ClaimNone when unusable")
+  }
+  match claude_claim(pjson("{\"juniper_tide\":" + not_wall + ",\"cedar_ember\":{\"eligible\":true,\"grants\":[]}}"), "k", "") {
+    ClaimNoCredit => ()
+    _ => panic("expected ClaimNoCredit when empty")
+  }
+
+  // Outcomes 1:1 with claimOutcome.
+  debug_assert(claude_claim_outcome("reset") == "reset", "reset")
+  debug_assert(claude_claim_outcome("already_used") == "alreadyRedeemed", "already_used")
+  debug_assert(claude_claim_outcome("not_limited") == "nothingToReset", "not_limited")
+  debug_assert(claude_claim_outcome("cooldown") == "unavailable", "cooldown")
+  debug_assert(claude_claim_outcome("ineligible") == "unavailable", "ineligible")
+  debug_assert(claude_claim_outcome("unavailable") == "unconfirmed", "unknown -> unconfirmed")
+  debug_assert(parse_claude_version("2.1.321 (Claude Code)\n") == Some("2.1.321"), "parse version")
+  debug_assert(parse_claude_version("").is_none(), "empty version")
+  debug_assert(reset_kind_ok("session") && reset_kind_ok("full") && !reset_kind_ok("") && !reset_kind_ok("BAD"), "reset_kind_ok")
+}
+
+test "claude-reset: mock upstream verifies headers, request body, 401 refresh retry, and outcome mapping" {
+  let calls : Array[(String, String, Array[(String, String)], String)] = []
+  let mut usage_status = 200
+  let mut post_status = 200
+  let mut post_body = "{\"result\":\"reset\",\"resets_left\":0}"
+  let mut usage_json = "{\"juniper_tide\":{\"eligible\":false,\"arm\":null,\"available\":false},\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"g-early\",\"resets_left\":1,\"usable_now\":true,\"ends_at\":\"2027-01-01T00:00:00Z\",\"type\":\"full\"}]}}"
+
+  let ask = fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
+    calls.push((method, url, hdrs, body))
+    if url.contains("/api/oauth/usage") { return Ok((usage_status, usage_json)) }
+    if url.ends_with("/api/oauth/profile") { return Ok((200, "{\"organization\":{\"uuid\":\"9a8b-7c6d\"}}")) }
+    Ok((post_status, post_body))
+  }
+
+  // 1. cedar_ember POST sends {program, grant_id, request_id} + claude-cli/<ver> User-Agent.
+  match claude_reset_with("https://api.example", "tok-1", "2.1.321", "idem-1", "", ask) {
+    ResetOutcome(o) => debug_assert(o == "reset", "reset outcome")
+    _ => panic("expected ResetOutcome(reset)")
+  }
+  debug_assert(calls.length() == 3, "usage + profile + reset")
+  debug_assert(calls[0].1 == "https://api.example/api/oauth/usage?at_wall=1", "usage path with at_wall=1")
+  let mut saw_ua = false
+  let mut saw_beta = false
+  for kv in calls[0].2 {
+    if kv.0 == "user-agent" && kv.1 == "claude-cli/2.1.321 (external, cli)" { saw_ua = true }
+    if kv.0 == "anthropic-beta" && kv.1 == "oauth-2025-04-20" { saw_beta = true }
+  }
+  debug_assert(saw_ua && saw_beta, "claudeHeaders sent")
+  debug_assert(calls[2].0 == "POST" && calls[2].1 == "https://api.example/api/organizations/9a8b-7c6d/reset_rate_limits", "org reset url")
+  let posted = pjson(calls[2].3)
+  debug_assert(field(posted, "program") == "cedar_ember", "body program")
+  debug_assert(field(posted, "grant_id") == "g-early", "body grant_id")
+  debug_assert(field(posted, "request_id") == crypto::sha256_hex("idem-1".to_bytes()), "body request_id sha256")
+  debug_assert(field(posted, "idempotency_key") == "" && field(posted, "kind") == "", "no legacy fields")
+
+  // 2. 429 -> unavailable, not_limited -> nothingToReset.
+  post_status = 429
+  match claude_reset_with("https://api.example", "tok-1", "2.1.321", "idem-1", "", ask) {
+    ResetOutcome(o) => debug_assert(o == "unavailable", "429 -> unavailable")
+    _ => panic("expected unavailable")
+  }
+  post_status = 200
+  post_body = "{\"result\":\"not_limited\"}"
+  match claude_reset_with("https://api.example", "tok-1", "2.1.321", "idem-1", "", ask) {
+    ResetOutcome(o) => debug_assert(o == "nothingToReset", "not_limited -> nothingToReset")
+    _ => panic("expected nothingToReset")
+  }
+
+  // 3. 401 triggers one token refresh + retry with new token, succeeding on retry.
+  let rejected_seen : Array[String] = []
+  let mut attempt = 0
+  post_body = "{\"result\":\"reset\"}"
+  usage_json = "{\"juniper_tide\":{\"eligible\":true,\"arm\":\"reset\",\"available\":true},\"cedar_ember\":{\"eligible\":true,\"grants\":[]}}"
+  let ask_401 = fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
+    let mut auth = ""
+    for kv in hdrs { if kv.0 == "authorization" { auth = kv.1 } }
+    if url.contains("/api/oauth/usage") {
+      attempt = attempt + 1
+      if auth == "Bearer tok-old" { return Ok((401, "{}")) }
+      return Ok((200, usage_json))
+    }
+    if url.ends_with("/api/oauth/profile") { return Ok((200, "{\"organization\":{\"uuid\":\"9a8b-7c6d\"}}")) }
+    debug_assert(method == "POST" && body == "{\"program\":\"juniper_tide\"}", "juniper_tide post body")
+    Ok((200, "{\"result\":\"reset\"}"))
+  }
+  let get_tok = fn(rejected : String) -> Result[String, (Int, String)] {
+    rejected_seen.push(rejected)
+    if rejected == "" { Ok("tok-old") } else { Ok("tok-new") }
+  }
+  match claude_reset_retry("https://api.example", "2.1.321", "idem-2", "", get_tok, ask_401, "expired", "unconfirmed") {
+    Ok(o) => debug_assert(o == "reset", "401 retried and succeeded")
+    Err(_) => panic("expected 401 retry to succeed")
+  }
+  debug_assert(rejected_seen.length() == 2 && rejected_seen[0] == "" && rejected_seen[1] == "tok-old", "rejected token forwarded")
+  debug_assert(attempt == 2, "retried once after 401")
+
+  // 4. Persistent 401 after refresh -> 502 signInExpired.
+  usage_status = 401
+  match claude_reset_retry("https://api.example", "2.1.321", "idem-3", "", get_tok, ask, "expired", "unconfirmed") {
+    Err((st, msg)) => debug_assert(st == 502 && msg == "expired", "double 401 -> 502 expired")
+    Ok(_) => panic("expected 502 on double 401")
+  }
+
+  // 5. map_reset_outcome matches accounts/index.ts:2851-2865.
+  let words = host_upkeep::words_for("zh")
+  let open_q = pjson("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}")
+  let full_q = pjson("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}]}")
+  let (st1, _, n1) = map_reset_outcome("reset", full_q, words)
+  debug_assert(st1 == 200 && n1, "reset always notifies")
+  let (st2, _, n2) = map_reset_outcome("alreadyRedeemed", open_q, words)
+  debug_assert(st2 == 200 && n2, "alreadyRedeemed with open windows notifies")
+  let (st3, _, n3) = map_reset_outcome("alreadyRedeemed", full_q, words)
+  debug_assert(st3 == 200 && !n3, "alreadyRedeemed while capped does not notify")
+  let (st4, _, _) = map_reset_outcome("nothingToReset", open_q, words)
+  let (st5, _, _) = map_reset_outcome("noCredit", open_q, words)
+  let (st6, _, _) = map_reset_outcome("unavailable", open_q, words)
+  let (st7, _, _) = map_reset_outcome("unconfirmed", open_q, words)
+  debug_assert(st4 == 409 && st5 == 409 && st6 == 409 && st7 == 502, "error status mapping")
 }
