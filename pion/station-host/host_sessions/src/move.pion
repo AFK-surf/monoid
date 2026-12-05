@@ -28,6 +28,10 @@ pub enum MoveAsk {
   Send(Bool,String,String,String,String,host_http::Pending)
   // GET /retire/preview (false) or POST /retire (true), for a viewer of workspace (second).
   Retire(Bool,String,host_http::Pending)
+  // POST /connects/takeover: the workspace, its body, who asked (`{id, name}` as JSON).
+  Takeover(String,String,String,host_http::Pending)
+  // POST /connects/drain: the workspace, its body.
+  Drain(String,String,host_http::Pending)
   // station_retire's arguments, the asking session and its workspace ("": the home one), the JSON-RPC id it answers.
   RetireTool(String,String,String,String,host_http::Pending)
   // POST /move/stop: workspace and who asked.
@@ -166,12 +170,12 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
 }
 
 // Methods of other stations' requests the mover answers (kept explicit so `move.vault.*` stays routed to `remote.pion`).
-let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list"]
+let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list", "connect.claim", "connect.directory", "connect.threadsOwned"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
   let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
   for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; let m = h.state.lock(); m.set("last:" + ws,base_codec::json_stringify(l)); h.state.unlock() }
-  spawn(s,fn() -> Unit { h.front(w,data,plane) })
+  spawn(s,fn() -> Unit { h.front(w,s,data,plane,box) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
   // (which hand-overs' files the mesh writes as they come: only those begun here and still taking them, so a request of
   // any other has nothing of it written, as handover.ts reads none of its bytes)
@@ -192,6 +196,13 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       let req = match h.peers.recv() { Some(r) => r; None => break }
       if req.is_cancelled() { req.discard_spool(); continue }
       let method = req.method()
+      // (a station heard from that was not told this one's connect directory as it stands: told on the turns' thread)
+      // (once a version: one that failed is asked again as the directory changes or a move is settled, never at each
+      // request, which would have the two ask each other on and on)
+      if req.peer != "" && (h.get("dirLocal") is Arr(_)) && !h.told_whole(req.peer) && method != "connect.directory" && base_codec::json_stringify(h.get("tried:" + req.peer)) != h.dir_version().to_string() {
+        h.set("tried:" + req.peer,base_codec::json_int64(h.dir_version()))
+        h.note("heard:" + req.peer,req.workspace)
+      }
       let lang = host_upkeep::config_lang(w,data)
       if method == "handover.still" || method == "handover.usage" {
         // (beside the hand-over a chat takes: handover_asked.pion)
@@ -232,6 +243,9 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           h.note("unused:" + req.peer + "\n" + share,req.workspace)
           req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
         }
+      } else if method == "connect.claim" || method == "connect.directory" || method == "connect.threadsOwned" {
+        let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_null() }
+        match h.claims_answer(w,data,plane,box,req,method,request) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method.starts_with("connect.") {
         match connect_answer(w,data,plane,box,req,method) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "session.message" {
@@ -263,7 +277,7 @@ fn handover_asked(w : World, data : String, home : String, req : host_mesh::Peer
 
 fn query_of(q : String, k : String) -> String { http::query_params(q).get(k).unwrap_or("") }
 
-fn MoveHandle::front(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox) -> Unit {
+fn MoveHandle::front(self : MoveHandle, w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Unit {
   while true {
     let next = self.asks.recv()
     let lang = host_upkeep::config_lang(w,data)
@@ -273,6 +287,8 @@ fn MoveHandle::front(self : MoveHandle, w : World, data : String, plane : host_m
       Some(Start(back,ws,body,by,done)) => { let _ = done.send(self.begin(lang,plane,ws,back,body,by)) }
       Some(MoveAsk::List(ws,q,done)) => { let _ = done.send(moved_list(data,plane,ws,q)) }
       Some(MoveAsk::Retire(post,ws,done)) => { let _ = done.send(retire_answer(w,lang,data,plane,ws,post)) }
+      Some(MoveAsk::Takeover(ws,body,by,done)) => { let _ = done.send(self.takeover(w,s,data,plane,box,ws,body,match base_codec::json_parse(by) { Ok(j) => j; Err(_) => base_codec::json_null() })) }
+      Some(MoveAsk::Drain(ws,body,done)) => { let _ = done.send(self.drain(w,data,plane,box,ws,body)) }
       Some(MoveAsk::Tool(args,session,ws,rid,done)) => answer(rid,self.tool(w,lang,data,plane,session,ws,args),done)
       Some(MoveAsk::Stop(ws,by,done)) => {
         let (_,home) = here_of(plane)
@@ -465,7 +481,11 @@ fn settle(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_ru
 
 fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String) -> Unit {
   settle(w,data,plane,box,only)
-  settle_connects(w,data,plane,box,only)
+  // (the connect directory in line with config.json, and with the station settled with: before a move of its kept is
+  // taken for one that never went (move/connects.ts: H→S lost, S→T, H must not run it again))
+  self.refresh_directory(w,data,plane,box)
+  if only != "" { let _ = self.exchange_directory(w,data,plane,box,only,PROBE_MS) }
+  settle_connects(w,data,plane,box,only,fn(p : String) -> Bool { self.exchange_directory(w,data,plane,box,p,PROBE_MS) })
   // (what a stop left of lending put right, the hand-overs settled first: no turn under way)
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let r = host_upkeep::lent_recover(w,data,db); db.close(); match r { Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e); Ok(_) => () } }
@@ -581,7 +601,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         self.release_turn()
         self.back_ended(w,lang,plane,req,field(request,"told"),r)
       }
-      Some(Pending) => self.pending_now(w,data,plane)
+      Some(Pending) => self.pending_now(w,data,plane,box)
     }
   }
 }

@@ -57,6 +57,16 @@ fn remote_connect_learn(data : String, local : String, station : String, describ
   if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) { Ok(()) } else { Err("the remote connect was not kept") }
 }
 
+/// `RemoteConnects.moved` to this station: one of another station's taken over here is this station's own now.
+fn remote_connect_forget(data : String, local : String) -> Result[Unit, String] {
+  let kept = remote_connects_kept(data)
+  let rest : Array[(String, base_codec::Json)] = []
+  let mut had = false
+  match kept { Obj(fs) => { for kv in fs { if kv.0 == local { had = true } else { rest.push(kv) } } }; _ => () }
+  if !had { return Ok(()) }
+  if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(base_codec::json_obj(rest)) + "\n").to_bytes(), mode=384) { Ok(()) } else { Err("the remote connect was not let go") }
+}
+
 fn local_connect_entry(data : String, local : String) -> Option[host_connects::LiveConnectConfig] {
   for c in host_connects::read_connects_config_path(data) {
     if c.id == local { return Some(c) }

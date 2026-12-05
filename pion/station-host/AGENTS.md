@@ -358,7 +358,30 @@ entry kept `movedInFeishuThreads` with the hand-over it came by: one a host of b
 stays here), an unreadable file on
 either side refusing the move, never written over; the move kept in `<data>/replica/connects-moving/` until either answer settles it, settled before
 it is asked again, the connect taking nothing here meanwhile), and runs its
-connects again as config.json says (one gone let go from the registry too). It takes no connect that is not routed
+connects again as config.json says (one gone let go from the registry too). The workspace's connect directory (Node's
+`connects-directory.json`, host_upkeep `connect_directory.pion`: claims ordered by `epoch` then `claimHash`, Node's
+vectors, each add, edit, delete, move, take and takeover one term past every one seen) is kept by the mover
+(`connect_claims.pion`): brought in line with config.json as stations are settled with, exchanged as `connect.directory`
+before the actor starts its connects (`fence`, 2.5 s at most, none answering lets it start; on a thread of its own,
+the actor serving meanwhile and starting them on `ConnectsFenced`, at once where config.json names no connect, whose
+station fences all the same to have the workspace's directory: `tests/e2e/connect-directory.test.ts`) and with a station heard
+from that was not told its latest, `connect.claim` told on every change; a claim that takes a connect of this
+station's yields it (config.json, its threads and move let go, `remote-connects.json` pointing its chats at the holder),
+never while a move of it to that very holder settles it; nothing is taken because a station went quiet. Only full
+stations take part (the roster's `mode: "tasks"` or `rig` ones neither told nor heard, a claim one holds dropped); a
+station pushes only claims it holds (the taker of a move tells it), directories and a takeover's threads go a page at a
+time by cursor (`directory_page`, `threads_owned_answer` of the workspace asked alone), told whole only once every page
+went both ways. Full stations trust each other here as for `connect.take`, `share.*` and `move.*`: no claim is signed
+and the cloud neither issues nor arbitrates one; task-only stations and rigs are what is kept out. Every connect here
+whose claim lost to the directory's is let go at each merge (`directory_yields`), so one cut short is done with the same
+claim next time; a merge or let-go that fails fails the exchange (`exchange_directory` false) and keeps the move, and
+`settle_connect_moves` lets go, never resumes, one the directory says another holds; a station heard from is asked once a
+directory version (`tried:`), never at each request. Only an
+owner's or admin's `POST /connects/takeover` (its holder asked `connect.holds` first, 2 s; another bot's credentials
+only with `confirmRotate`; refused where the directory changed meanwhile; its entry written before its claim) takes a
+down station's connect here under its own id, then routes the threads the stations
+that answer `connect.threadsOwned` run chats of; `POST /connects/drain` moves every connect of the workspace here to one
+station as a whole move moves them. A connect whose move is kept is neither edited nor deleted (409). It takes no connect that is not routed
 (Comma, single-session) nor one whose threads are routed to chats on other stations. `POST /retire` stays refused
 (replica/module.ts `RETIRE_STARTS`), `DELETE /retire` answers that nothing retires here and `POST /retire/again` that
 nothing is to try again, as does station_retire (`retire_tool.pion`, hidden from tools/list); of the peers' `retire.*` (`retire_asked.pion`) only `retire.ask`'s `preview`,

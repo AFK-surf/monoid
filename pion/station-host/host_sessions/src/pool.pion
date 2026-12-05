@@ -232,6 +232,8 @@ fn MemberMove::run(self : MemberMove) -> Unit {
     ("POST","/move/stop") => self.moves.stop_later(ws,by,done)
     ("GET","/retire/preview") => self.moves.retire_later(ws,false,done)
     ("POST","/retire") => self.moves.retire_later(ws,true,done)
+    ("POST","/connects/takeover") => self.moves.takeover_later(ws,self.ask.body,base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_str(by)),("name",base_codec::json_str(if self.ask.viewer.name != "" { self.ask.viewer.name } else { by }))])),done)
+    ("POST","/connects/drain") => self.moves.drain_later(ws,self.ask.body,done)
     // (nothing is retiring here, retire.ts `cancel` and `again`: called off answers at once, tried again is refused)
     ("DELETE","/retire") => { let _ = done.send(reply(200,"{\"ok\":true}")) }
     ("POST","/retire/again") => { let _ = done.send(said(409,NOT_RETIRING)) }

@@ -127,6 +127,8 @@ fn build_overview_fields(
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
+    // (every connect of the workspace wherever it runs, up or not, none of its secrets: connects/directory.ts)
+    ("connectDirectory", host_upkeep::directory_view(w, data, ws_id, field(cloud, "station"))),
     ("profiles", base_codec::json_arr(visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer),profile_logins,viewer))),
     ("counts", base_codec::json_obj([
       ("sessions", base_codec::json_int(total_sessions)),
@@ -376,6 +378,8 @@ fn admin_put_connect(
     Ok(Obj(fs)) => base_codec::json_obj(fs)
     _ => return reply(400, "{\"error\":\"invalid JSON\"}")
   }
+  // (moving to another station: edited once it is there, never a snapshot the move sends written over)
+  if host_upkeep::connect_busy(w, data, connect_id) { return reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: edit it once it is there"))]))) }
   let (prev_is_group, prev_group_enabled, prev_group_sig) = {
     let mut is_g = false
     let mut en = false
@@ -443,6 +447,7 @@ fn admin_delete_connect_begin(
   connects : Option[host_connects::ConnectsHandle],
   owner : TurnOwner,
 ) -> Result[Option[Channel[Bool]], host_http::Reply] {
+  if host_upkeep::connect_busy(w, data, connect_id) { return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: delete it once it is there"))])))) }
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     host_connects::delete_connect_config_fields(fields, connect_id)
   }) {

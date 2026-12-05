@@ -114,6 +114,8 @@ pub enum Request {
   ConnectsPause(String,Channel[Bool])
   // Those paused to run again as config.json says.
   ConnectsResume
+  // The connect directory exchanged as the station starts (connect_claims.pion `fence`): its connects start now.
+  ConnectsFenced
   // This one paused to run again as config.json says, the others staying paused (a connect's own move ended).
   ConnectsResumeOne(String)
   // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.
@@ -410,6 +412,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
         }))
         routes.add("POST","/admin-api/retire",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
           host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { m.retire_later("",true,done) })
+        }))
+        routes.add("POST","/admin-api/connects/takeover",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+          host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { m.takeover_later("",text,"{\"id\":\"local\",\"name\":\"local\"}",done) })
+        }))
+        routes.add("POST","/admin-api/connects/drain",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+          host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { m.drain_later("",text,done) })
         }))
         routes.get("/admin-api/moved",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
           let q = req.query

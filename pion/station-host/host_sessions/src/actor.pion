@@ -216,10 +216,24 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         hostname: station_sys::hostname(),
         version: env_get(w, "STILLFAIL_VERSION").unwrap_or(current_station_version(w, data)),
       }
-      match connects {
-        Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()))
-        None => ()
+      // (the connect directory exchanged with the workspace's other stations first, bounded: a connect another station
+      // took over while this one was down is let go before it connects here, never connected twice; connect_claims.pion)
+      // It runs on a thread of its own, the actor serving meanwhile (`/overview` never refused for it); the connects start
+      // as it says it is done (`ConnectsFenced`), at once where this station has no connect to start.
+      let start_connects = fn() -> Unit {
+        match connects {
+          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()))
+          None => ()
+        }
       }
+      // (a station with none fences all the same, off the actor: its directory brought in line and had from the others,
+      // so what it shows of the workspace's connects is theirs from the start)
+      let fenced_first = host_upkeep::has_connects(w, data)
+      match (moves, plane) {
+        (Some(m), Some(p)) => spawn(s, fn() -> Unit { m.fence(w, s, data, p, box); if fenced_first && box.send(Request::ConnectsFenced) { wake() } })
+        _ => ()
+      }
+      if !fenced_first || moves is None || plane is None { start_connects() }
       let mut stall_ms = test_stall_ms(w)
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
@@ -395,11 +409,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
             }
             Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
-            Some(ConnectsDone(done)) => { if connects_door.done(w,db,owner,done,overview_for,connects_reload,publish) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
+            Some(ConnectsDone(done)) => { directory_soon(moves); if connects_door.done(w,db,owner,done,overview_for,connects_reload,publish) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
             Some(RelayClaim(req)) => { let _ = req.reply.send(claim_relay_slot(db,connects_door.relay_claims,req.key,req.token,req.cancelled,req.surface,req.scoped_surface,req.channel,req.thread_ts,req.connect,req.session)) }
             Some(RelayRelease(key,token)) => release_relay_slot(connects_door.relay_claims,key,token)
             Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
             Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
+            Some(ConnectsFenced) => start_connects()
             Some(ConnectsResumeOne(id)) => { let _ = connects_reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
             Some(LocalEventsOpen(query, last_id, out, ch)) => {
               let token = remoting.events.open_local(query, last_id, out)
@@ -465,7 +480,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
             }
             Some(PublishOverview) => if serving { publish(); owner.comma_bridge.push_metadata_all() }
-            Some(DeleteConnectFinish(done)) => { publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
+            Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
             Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
               let due_ws : Array[String] = []
               for part in due_csv.split(",") { if part != "" { due_ws.push(part) } }
@@ -533,6 +548,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 PutConnect(cid, body) => {
                   let res = admin_put_connect(w,db,data,cid,body,connects,owner,admin,events,member_events=Some(remoting.events),profile_logins=Some(profile_logins),machine_logins=machine_logins)
                   let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+                  directory_soon(moves)
                   owner.comma_bridge.reconcile_connects()
                   owner.comma_bridge.push_metadata_all()
                   owner.group_bridge.reconcile_connects()
