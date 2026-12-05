@@ -221,6 +221,17 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       }))
       None => ()
     }
+    match share {
+      // A skill of the agents' shared with the home workspace's other stations, or no longer (accounts.ts
+      // `skills/:name/share`): the share actor's.
+      Some(sh) => routes.pattern("POST","/admin-api/skills/:name/share",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let name = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+        host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+          if !sh.send(host_upkeep::ShareMsg::Skill(name,text,done)) { let _ = done.send(host_http::Reply::{status:503,body:"{\"error\":\"station starting\"}"}) }
+        })
+      }))
+      None => ()
+    }
     routes.add("POST","/admin-api/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostLogin(text), done) })
     }))

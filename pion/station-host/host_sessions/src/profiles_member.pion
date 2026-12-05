@@ -211,6 +211,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if ask.method == "GET" && path == "/overview" { return Some(Some(reply(200,base_codec::json_stringify(overview())))) }
+  if ask.method == "POST" && path.starts_with("/skills/") && path.ends_with("/share") { return self.skill_share(w,ask,path) }
   if ask.method != "POST" || !path.starts_with("/profiles/") { return None }
   if ask.viewer.read_only() { return Some(Some(said_json(403,"read-only members cannot change this station"))) }
   let words = host_upkeep::config_lang(w,self.data)
@@ -486,6 +487,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       }
     }
     Shared(token,_) => { let ask = self.asker(token); answer_json(ask,overview(ask)); true }
+    SkillShared(token) => { answer_json(self.asker(token),base_codec::json_obj([])); false }
   }
 }
 
@@ -547,4 +549,15 @@ fn ProfileDoor::made(self : ProfileDoor, w : World, trial : String) -> Result[St
     Ok(_) => Ok(id)
     Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(self.data + "/homes/" + id); Err(e) }
   }
+}
+
+// A skill of the agents' shared with the home workspace's other stations, or no longer (accounts.ts
+// `skills/:name/share`): its managers' to decide, the share actor's to do (None: not this route).
+fn ProfileDoor::skill_share(self : ProfileDoor, w : World, ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {
+  let parts = path.split("/")
+  if parts.length() != 4 || parts[1] != "skills" || parts[3] != "share" { return None }
+  if self.share.is_none() { return Some(Some(said_json(503,"station starting"))) }
+  let words = host_upkeep::config_lang(w,self.data)
+  if ask.viewer.read_only() || (ask.viewer.role != "owner" && ask.viewer.role != "admin") { return Some(Some(said_json(403,words.tr("station.share.managersOnly",[])))) }
+  Some(self.later(ShareSkill(http::url_decode(parts[2].replace("+","%2B")),ask.body),ask))
 }
