@@ -1188,6 +1188,7 @@ fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Uni
     // (waiting to open again: its next try asks as it is now)
     _ => return
   }
+  if !handover { self.cancel_marks_retry() }
   self.stream_epoch += 1L
   self.cancel_active_stream()
   match self.stream_fiber {

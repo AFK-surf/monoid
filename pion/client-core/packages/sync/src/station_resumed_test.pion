@@ -463,3 +463,36 @@ test "R3review delayed shared create ack clears pending" {
   rs_must(core.local_outbox.pending_of("new:review").is_none(), "confirmed chat installed alongside its pending create")
   core.stop()
 }
+
+test "whole marks retries survive a seamless stream handover and stop when the core stops" {
+  for stop in [false, true] {
+    let rt = effect::Runtime::new()
+    let sim = SimAccountDb::new(rt)
+    let db = rs_open_db(rt, "marks-retry-link", sim=Some(sim))
+    let st = ResumedStation::new()
+    st.marks_json = "review503"
+    st.shared_json = "[{\"id\":\"row-key\",\"thread\":2,\"title\":\"Delivery\",\"mineOf\":[]}]"
+    let core = rs_core(rt, db, st)
+    core.start()
+    let _ = rt.run_ready()
+    (st.streams[0].on_chunk)(": connected\n\n".to_bytes())
+    let _ = rt.run_ready()
+    rs_must(core.events.marks_retry.is_some(), "first whole marks response schedules one retry")
+    if stop {
+      core.stop()
+      rs_must(core.events.marks_retry.is_none(), "stop cancels the timer")
+    } else {
+      core.events.set_wants_host(rt, true)
+      let _ = rt.run_ready()
+      rs_must(st.streams.length() == 2, "the stream is replaced to add host readings")
+      (st.streams[1].on_chunk)(": connected\n\n".to_bytes())
+      let _ = rt.run_ready()
+      rs_must(rs_count_prefix(st, "GET /chats?marks=1") == 1, "handover keeps the existing backoff")
+    }
+    rt.advance(2000)
+    let _ = rt.run_ready()
+    rs_must(rs_count_prefix(st, "GET /chats?marks=1") == (if stop { 1 } else { 2 }), "only a live link retries")
+    rs_must(sim.chats.get(OPS_WS + "/st-res:0:row-key").is_some() == !stop, "a live retry publishes the staged snapshot")
+    core.stop()
+  }
+}

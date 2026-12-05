@@ -1216,6 +1216,7 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 
 /// Pause the SSE stream while awaiting post-downgrade station admission (zero reconnect timers).
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
+  self.cancel_marks_retry()
   self.paused_for_admission = true
   self.clear_handover()
   self.drop_wait()

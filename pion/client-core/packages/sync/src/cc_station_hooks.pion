@@ -541,7 +541,10 @@ fn ClientCore::drain_marks_wanted(
     let ev = sync.events
     let heard_epoch = ev.heard_epoch()
     let fence = sync.shared_read_fence()
-    let stream = ev.stream_no()
+    let retry_stands = fn() -> Bool {
+      !mw.gone && ev.marks_pending && fence == sync.shared_read_fence() &&
+      ev.state is ConnectionState::Connected && (ev.active_stream_fiber.is_some() || ev.handing_over)
+    }
     if want_whole {
       ev.cancel_marks_retry()
       ev.marks_pending = true
@@ -553,15 +556,13 @@ fn ClientCore::drain_marks_wanted(
           ev.heard_list_read("marks", heard_epoch, ex is effect::Exit::Succeeded(_))
         }
         if want_whole && ex is effect::Exit::Failed(effect::EffectError::IoError(_)) &&
-        attempt < 5 && !mw.gone && ev.marks_pending && ev.state is ConnectionState::Connected &&
-        fence == sync.shared_read_fence() && stream == ev.stream_no() && ev.active_stream_fiber.is_some() {
+        attempt < 5 && retry_stands() {
           ev.marks_retry = Some(self.rt.fork_quiet_named("marks-retry:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             // timer: retry a transient whole marks read with bounded exponential backoff (sync.ts #marksWhole).
             effect::sleep_k(2000 << attempt, fn(slept : effect::Exit[Unit]) -> Unit {
               if slept is effect::Exit::Succeeded(_) {
                 ev.marks_retry = None
-                if !mw.gone && ev.marks_pending && ev.state is ConnectionState::Connected &&
-                fence == sync.shared_read_fence() && stream == ev.stream_no() && ev.active_stream_fiber.is_some() {
+                if retry_stands() {
                   mw.whole = true
                   if !mw.in_flight {
                     mw.in_flight = true
