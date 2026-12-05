@@ -1,0 +1,96 @@
+// Install legacy edit lookup tables, triggers, and merged view on large older stores
+// without building a full-table index synchronously (station/src/store/legacy-edits-build.ts).
+
+import "base_codec"
+import "sql_db"
+
+fn legacy_has_old_edit_index(db : sql_db::Db) -> Bool {
+  match db.has_schema("index", "entries_target") {
+    Ok(false) => return false
+    Err(_) => return false
+    Ok(true) => ()
+  }
+  match db.all(
+    "EXPLAIN QUERY PLAN SELECT MAX(n) FROM entries INDEXED BY entries_target WHERE thread=? AND target=?",
+    [base_codec::json_int(0), base_codec::json_int(0)],
+  ) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+fn legacy_edit_latest_sql(old_index : Bool) -> String {
+  let witness = if old_index {
+    "witness AS MATERIALIZED (SELECT x.n FROM entries x INDEXED BY entries_target WHERE x.thread=m.thread AND x.target=m.n ORDER BY x.rowid DESC LIMIT 1), "
+  } else {
+    ""
+  }
+  let from_witness = if old_index { "witness w CROSS JOIN " } else { "" }
+  let dirty_bound = if old_index { " AND t.n>=w.n" } else { "" }
+  let prepared_bound = if old_index { "w.n" } else { "-9223372036854775808" }
+  let witness_result = if old_index { "SELECT n FROM witness UNION ALL " } else { "" }
+  let old_hint = if old_index { " INDEXED BY entries_target" } else { "" }
+  "CASE WHEN (SELECT scanned FROM legacy_edit_meta WHERE id=1)=0 THEN " +
+  "(SELECT x.n FROM entries x" + old_hint + " WHERE x.thread=m.thread AND x.target=m.n ORDER BY x.n DESC LIMIT 1) " +
+  "WHEN NOT EXISTS (SELECT 1 FROM legacy_edit_dirty LIMIT 1) THEN " +
+  "(SELECT s.n FROM legacy_edit_build s WHERE s.thread=m.thread AND s.target=m.n ORDER BY s.n DESC LIMIT 1) " +
+  "WHEN NOT EXISTS (SELECT 1 FROM legacy_edit_targets t WHERE t.thread=m.thread AND t.target=m.n) THEN " +
+  "(SELECT s.n FROM legacy_edit_build s WHERE s.thread=m.thread AND s.target=m.n AND NOT EXISTS (SELECT 1 FROM legacy_edit_dirty d WHERE d.thread=s.thread AND d.n=s.n) ORDER BY s.n DESC LIMIT 1) " +
+  "ELSE (WITH " + witness + "dirty_latest AS MATERIALIZED (" +
+  "SELECT x.n FROM " + from_witness + "legacy_edit_meta lm CROSS JOIN legacy_edit_targets t CROSS JOIN entries x ON x.thread=t.thread AND x.n=t.n " +
+  "WHERE lm.id=1 AND lm.scanned=1 AND t.thread=m.thread AND t.target=m.n AND x.target=t.target" + dirty_bound + " ORDER BY t.n DESC LIMIT 1" +
+  ") SELECT n FROM (" + witness_result + "SELECT n FROM dirty_latest UNION ALL " +
+  "SELECT n FROM (SELECT s.n FROM " + from_witness + "legacy_edit_meta lm CROSS JOIN legacy_edit_build s " +
+  "WHERE lm.id=1 AND lm.scanned=1 AND s.thread=m.thread AND s.target=m.n AND s.n>=COALESCE((SELECT n FROM dirty_latest)," + prepared_bound + ") " +
+  "AND NOT EXISTS (SELECT 1 FROM legacy_edit_dirty d WHERE d.thread=s.thread AND d.n=s.n) ORDER BY s.n DESC LIMIT 1)" +
+  ") ORDER BY n DESC LIMIT 1) END"
+}
+
+fn legacy_merged_view_sql(old_index : Bool) -> String {
+  "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, " +
+  "CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, " +
+  "CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, " +
+  "CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, " +
+  "m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter " +
+  "FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (" +
+  legacy_edit_latest_sql(old_index) + ") WHERE m.kind = 'message';"
+}
+
+/// Install `legacy_edit_meta` + build/dirty/targets tables, triggers, and legacy `merged` view
+/// on stores lacking `entries_edits` (matches `station/src/store/legacy-edits-build.ts`).
+pub fn install_legacy_edits(db : sql_db::Db, prefer_native : Bool = true) -> Result[Bool, sql_db::SqlError] {
+  if prefer_native && db.has_schema("index", "entries_edits")? { return Ok(false) }
+  if !db.has_schema("index", "entries_ts")? { return Ok(false) }
+  let body = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let has_native = t.has_schema("index", "entries_edits")?
+    if prefer_native && has_native { return Ok(false) }
+    if !t.has_schema("table", "legacy_edit_meta")? {
+      let old_idx = if legacy_has_old_edit_index(t) { 1 } else { 0 }
+      let trig_ins = "CREATE TRIGGER legacy_edit_before_insert BEFORE INSERT ON entries WHEN NEW.target IS NOT NULL BEGIN INSERT INTO legacy_edit_dirty(thread,n,old_target) SELECT NEW.thread,NEW.n,e.target FROM (SELECT 1) x LEFT JOIN entries e ON e.thread=NEW.thread AND e.n=NEW.n WHERE NEW.thread IS NOT NULL AND NEW.n IS NOT NULL AND NOT EXISTS (SELECT 1 FROM legacy_edit_dirty d WHERE d.thread=NEW.thread AND d.n=NEW.n); INSERT INTO legacy_edit_targets(thread,target,n) SELECT NEW.thread,NEW.target,NEW.n WHERE NEW.thread IS NOT NULL AND NEW.n IS NOT NULL AND NEW.target IS NOT NULL AND NOT EXISTS (SELECT 1 FROM legacy_edit_targets x WHERE x.thread=NEW.thread AND x.target=NEW.target AND x.n=NEW.n); END;"
+      let trig_conf = "CREATE TRIGGER legacy_edit_before_insert_conflict BEFORE INSERT ON entries WHEN (EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.n=NEW.n AND e.target IS NOT NULL) OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.ts=NEW.ts AND e.target IS NOT NULL)) OR EXISTS (SELECT 1 FROM entries e WHERE e.rowid=NEW.rowid AND e.target IS NOT NULL)) BEGIN INSERT INTO legacy_edit_dirty(thread,n,old_target) SELECT k.thread,k.n,e.target FROM (SELECT e.thread,e.n FROM (SELECT rowid AS id FROM entries WHERE thread=NEW.thread AND n=NEW.n UNION SELECT rowid FROM entries INDEXED BY entries_ts WHERE NEW.ts IS NOT NULL AND thread=NEW.thread AND ts=NEW.ts UNION SELECT rowid FROM entries WHERE rowid=NEW.rowid) p CROSS JOIN entries e ON e.rowid=p.id WHERE e.target IS NOT NULL) k LEFT JOIN entries e ON e.thread=k.thread AND e.n=k.n WHERE k.thread IS NOT NULL AND k.n IS NOT NULL AND NOT EXISTS (SELECT 1 FROM legacy_edit_dirty d WHERE d.thread=k.thread AND d.n=k.n); INSERT INTO legacy_edit_targets(thread,target,n) SELECT t.thread,t.target,t.n FROM (SELECT e.thread,e.target,e.n FROM (SELECT e.thread,e.n FROM (SELECT rowid AS id FROM entries WHERE thread=NEW.thread AND n=NEW.n UNION SELECT rowid FROM entries INDEXED BY entries_ts WHERE NEW.ts IS NOT NULL AND thread=NEW.thread AND ts=NEW.ts UNION SELECT rowid FROM entries WHERE rowid=NEW.rowid) p CROSS JOIN entries e ON e.rowid=p.id WHERE e.target IS NOT NULL) k JOIN entries e ON e.thread=k.thread AND e.n=k.n WHERE e.target IS NOT NULL) t WHERE t.thread IS NOT NULL AND t.n IS NOT NULL AND t.target IS NOT NULL AND NOT EXISTS (SELECT 1 FROM legacy_edit_targets x WHERE x.thread=t.thread AND x.target=t.target AND x.n=t.n); END;"
+      let trig_upd = "CREATE TRIGGER legacy_edit_before_update BEFORE UPDATE ON entries WHEN (OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.rowid IS NOT NEW.rowid OR OLD.target IS NOT NEW.target OR OLD.ts IS NOT NEW.ts) AND (OLD.target IS NOT NULL OR NEW.target IS NOT NULL OR (EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.n=NEW.n AND e.target IS NOT NULL) OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.ts=NEW.ts AND e.target IS NOT NULL)) OR EXISTS (SELECT 1 FROM entries e WHERE e.rowid=NEW.rowid AND e.target IS NOT NULL))) BEGIN INSERT INTO legacy_edit_dirty(thread,n,old_target) SELECT k.thread,k.n,e.target FROM (SELECT OLD.thread AS thread,OLD.n AS n WHERE OLD.target IS NOT NULL UNION SELECT NEW.thread AS thread,NEW.n AS n WHERE NEW.target IS NOT NULL UNION SELECT e.thread,e.n FROM (SELECT rowid AS id FROM entries WHERE thread=NEW.thread AND n=NEW.n UNION SELECT rowid FROM entries INDEXED BY entries_ts WHERE NEW.ts IS NOT NULL AND thread=NEW.thread AND ts=NEW.ts UNION SELECT rowid FROM entries WHERE rowid=NEW.rowid) p CROSS JOIN entries e ON e.rowid=p.id WHERE e.target IS NOT NULL) k LEFT JOIN entries e ON e.thread=k.thread AND e.n=k.n WHERE k.thread IS NOT NULL AND k.n IS NOT NULL AND NOT EXISTS (SELECT 1 FROM legacy_edit_dirty d WHERE d.thread=k.thread AND d.n=k.n); INSERT INTO legacy_edit_targets(thread,target,n) SELECT t.thread,t.target,t.n FROM (SELECT e.thread,e.target,e.n FROM (SELECT OLD.thread AS thread,OLD.n AS n WHERE OLD.target IS NOT NULL UNION SELECT NEW.thread AS thread,NEW.n AS n WHERE NEW.target IS NOT NULL UNION SELECT e.thread,e.n FROM (SELECT rowid AS id FROM entries WHERE thread=NEW.thread AND n=NEW.n UNION SELECT rowid FROM entries INDEXED BY entries_ts WHERE NEW.ts IS NOT NULL AND thread=NEW.thread AND ts=NEW.ts UNION SELECT rowid FROM entries WHERE rowid=NEW.rowid) p CROSS JOIN entries e ON e.rowid=p.id WHERE e.target IS NOT NULL) k JOIN entries e ON e.thread=k.thread AND e.n=k.n WHERE e.target IS NOT NULL UNION SELECT NEW.thread AS thread,NEW.target AS target,NEW.n AS n WHERE NEW.target IS NOT NULL) t WHERE t.thread IS NOT NULL AND t.n IS NOT NULL AND t.target IS NOT NULL AND NOT EXISTS (SELECT 1 FROM legacy_edit_targets x WHERE x.thread=t.thread AND x.target=t.target AND x.n=t.n); END;"
+      let trig_del = "CREATE TRIGGER legacy_edit_before_delete BEFORE DELETE ON entries WHEN OLD.target IS NOT NULL BEGIN INSERT INTO legacy_edit_dirty(thread,n,old_target) SELECT k.thread,k.n,e.target FROM (SELECT OLD.thread AS thread,OLD.n AS n WHERE OLD.target IS NOT NULL) k LEFT JOIN entries e ON e.thread=k.thread AND e.n=k.n WHERE k.thread IS NOT NULL AND k.n IS NOT NULL AND NOT EXISTS (SELECT 1 FROM legacy_edit_dirty d WHERE d.thread=k.thread AND d.n=k.n); INSERT INTO legacy_edit_targets(thread,target,n) SELECT t.thread,t.target,t.n FROM (SELECT e.thread,e.target,e.n FROM (SELECT OLD.thread AS thread,OLD.n AS n WHERE OLD.target IS NOT NULL) k JOIN entries e ON e.thread=k.thread AND e.n=k.n WHERE e.target IS NOT NULL) t WHERE t.thread IS NOT NULL AND t.n IS NOT NULL AND t.target IS NOT NULL AND NOT EXISTS (SELECT 1 FROM legacy_edit_targets x WHERE x.thread=t.thread AND x.target=t.target AND x.n=t.n); END;"
+      t.exec(
+        "CREATE TABLE legacy_edit_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,scanned INTEGER NOT NULL,old_index INTEGER NOT NULL,cursor_thread INTEGER,cursor_n INTEGER,end_thread INTEGER,end_n INTEGER) WITHOUT ROWID;" +
+        "INSERT INTO legacy_edit_meta VALUES(1,1,0," + old_idx.to_string() + ",NULL,NULL,(SELECT thread FROM entries ORDER BY thread DESC,n DESC LIMIT 1),(SELECT n FROM entries ORDER BY thread DESC,n DESC LIMIT 1));" +
+        "CREATE TABLE legacy_edit_build(thread INTEGER NOT NULL,target INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(thread,target,n)) WITHOUT ROWID;" +
+        "CREATE TABLE legacy_edit_dirty(thread INTEGER NOT NULL,n INTEGER NOT NULL,old_target INTEGER,PRIMARY KEY(thread,n)) WITHOUT ROWID;" +
+        "CREATE TABLE legacy_edit_targets(thread INTEGER NOT NULL,target INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(thread,target,n)) WITHOUT ROWID;" +
+        "CREATE INDEX legacy_edit_targets_by_key ON legacy_edit_targets(thread,n,target);" +
+        trig_ins + trig_conf + trig_upd + trig_del,
+      )?
+    }
+    if t.has_schema("table", "legacy_edit_meta")? && !has_native {
+      let cur_view = match t.sqlite_master_sql("view", "merged")? { Some(s) => s; None => "" }
+      if !cur_view.contains("legacy_edit_meta") {
+        let use_old = match t.first("SELECT old_index FROM legacy_edit_meta WHERE id=1", [])? {
+          Some(r) => sql_db::row_int(r, "old_index") == 1 && legacy_has_old_edit_index(t)
+          None => false
+        }
+        t.exec("DROP VIEW IF EXISTS merged; " + legacy_merged_view_sql(use_old))?
+      }
+    }
+    t.has_schema("table", "legacy_edit_meta")
+  }
+  if db.autocommit() { db.tx(body) } else { db.savepoint_err("install_legacy_edits", body, fn(e : sql_db::SqlError) -> sql_db::SqlError { e }) }
+}

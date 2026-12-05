@@ -1,8 +1,10 @@
 import "base_codec"
 import "builders_core"
 import "builders_legacy"
+import "host_runtime"
 import "readops_core"
 import "sql_db"
+import "station_store"
 import "host_connects"
 
 struct InputMark {
@@ -325,22 +327,83 @@ fn pending_batches_read(
 }
 
 fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let (batches, has_unprepared) = pending_batches_read(db, notices)?
-  if !has_unprepared || !db.autocommit() { return Ok(batches) }
-  // Outside the read snapshot: drive bounded legacy edit preparation (matching member_reads::bring_on),
-  // then re-read in a fresh snapshot once ready so deferred sessions deliver their latest edited text.
-  let mut ready = false
-  for _ in 0..<4096 {
-    match builders_legacy::edits_maintenance(db) {
-      Ok(true) => { ready = true; break }
-      Ok(false) => ()
-      Err(builders_core::StepError::Sql(e)) => return Err(e)
+  let (batches, _) = pending_batches_read(db, notices)?
+  Ok(batches)
+}
+
+let LEGACY_EDITS_PREP_RUNNING : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
+fn run_legacy_edits_prep(
+  db_path : String,
+  stop : host_runtime::CancelToken,
+  sleep : (Int) -> Unit,
+  wake : () -> Unit,
+) -> Unit {
+  let mut backoff_ms = 20
+  while !host_runtime::cancelled(stop) {
+    let bg_db = match sql_db::Db::attach(db_path, wait_ms=250) {
+      Ok(d) => d
+      Err(e) if sql_db::is_busy(e) => {
+        // timer: SQLITE_BUSY backoff while attaching DB for async legacy edit preparation
+        sleep(backoff_ms)
+        if backoff_ms < 200 { backoff_ms = backoff_ms * 2 }
+        continue
+      }
       Err(_) => break
     }
+    let mut installed_ok = true
+    while !host_runtime::cancelled(stop) {
+      let has_native = match bg_db.has_schema("index", "entries_edits") { Ok(b) => b; Err(_) => false }
+      if has_native { break }
+      match station_store::install_legacy_edits(bg_db, prefer_native=true) {
+        Ok(_) => { backoff_ms = 20; break }
+        Err(e) if sql_db::is_busy(e) => {
+          // timer: SQLITE_BUSY backoff while installing legacy edit metadata
+          sleep(backoff_ms)
+          if backoff_ms < 200 { backoff_ms = backoff_ms * 2 }
+        }
+        Err(_) => { installed_ok = false; break }
+      }
+    }
+    if !installed_ok { bg_db.close(); break }
+    let mut converged = false
+    while !host_runtime::cancelled(stop) {
+      match builders_legacy::edits_maintenance(bg_db) {
+        Ok(true) => { converged = true; break }
+        Ok(false) => { backoff_ms = 20 }
+        Err(builders_core::StepError::Sql(e)) if sql_db::is_busy(e) => {
+          // timer: SQLITE_BUSY backoff during async legacy edit preparation
+          sleep(backoff_ms)
+          if backoff_ms < 200 { backoff_ms = backoff_ms * 2 }
+        }
+        Err(_) => break
+      }
+    }
+    bg_db.close()
+    if converged && !host_runtime::cancelled(stop) { wake() }
+    break
   }
-  if !ready { return Ok(batches) }
-  let (after, _) = pending_batches_read(db, notices)?
-  Ok(after)
+}
+
+fn start_legacy_edits_prep(
+  w : World,
+  s : Scope,
+  db_path : String,
+  stop : host_runtime::CancelToken,
+  box : host_runtime::Mailbox[Request],
+) -> Unit {
+  if db_path == "" { return }
+  let active = LEGACY_EDITS_PREP_RUNNING.lock()
+  let already = active.contains(db_path)
+  if !already { active.set(db_path, true) }
+  LEGACY_EDITS_PREP_RUNNING.unlock()
+  if already { return }
+  spawn(s, fn() -> Unit {
+    run_legacy_edits_prep(db_path, stop, fn(ms : Int) -> Unit { sleep_ms(w, ms) }, fn() -> Unit { let _ = box.send(Request::Notified("")) })
+    let done = LEGACY_EDITS_PREP_RUNNING.lock()
+    let _ = done.remove(db_path)
+    LEGACY_EDITS_PREP_RUNNING.unlock()
+  })
 }
 
 fn deliver_pending_cmft_prepare(db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64) -> Result[Option[CmftPrepared], String] {
@@ -355,7 +418,10 @@ fn deliver_pending_cmft_prepare(db : sql_db::Db, owner : TurnOwner, key : String
 
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Result[Unit,String] {
   owner.borrow.reconcile_slots(owner)
-  let batches = match pending_batches(db,owner.notices) { Ok(v) => v; Err(err) => return Err(err.message) }
+  let (batches, has_unprepared) = match pending_batches_read(db,owner.notices) { Ok(v) => v; Err(err) => return Err(err.message) }
+  if has_unprepared && owner.data != "" {
+    start_legacy_edits_prep(w, s, owner.data + "/stillfail.db", owner.stop, owner.box)
+  }
   for batch in batches {
     let row = batch.session
     let key = text_column(row,"key")
