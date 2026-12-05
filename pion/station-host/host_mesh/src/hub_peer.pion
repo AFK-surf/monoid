@@ -156,7 +156,10 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
 fn Plane::hub_state_put(self : Plane, ws : String, kind : String, key : String, value : base_codec::Json) -> Unit {
   if !self.hub.machine.welcomed || !self.hub.announced.contains(ws) { return }
   self.serial -= 1L
-  self.hub_send_text(station_mesh::hub_state_put("s" + self.serial.to_string(), ws, kind, key, value, None))
+  let id = "s" + self.serial.to_string()
+  // (what the hub answers it, by its id: hub_fanout.pion `hub_state_put_answered`)
+  if self.hub.puts.length() < 4096 { self.hub.puts.set(id, ws + "\n" + kind + "\n" + key) }
+  self.hub_send_text(station_mesh::hub_state_put(id, ws, kind, key, value, None))
 }
 
 fn Plane::hub_publish_ways(self : Plane, ws : String) -> Unit {
@@ -184,7 +187,13 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
       let seq = hub_number(frame, "headSeq")
       if seq > self.hub.heads.get(ws).unwrap_or(0L) { self.hub.heads.set(ws, seq) }
     }
-    "ask.ok" | "ask.err" | "tell.ok" | "tell.err" | "error" => self.hub_peer_result(frame, kind, now, secs)
+    "fanout.ask.ok" | "sleep.ok" | "sleep.rejected" => { let _ = self.hub_answered(frame, kind, now, secs) }
+    "state.put.ok" | "state.put.err" => self.hub_state_put_answered(frame, kind)
+    "ask.ok" | "ask.err" | "tell.ok" | "tell.err" | "error" => {
+      if !self.hub_answered(frame, kind, now, secs) { self.hub_peer_result(frame, kind, now, secs) }
+    }
+    // (a waker's task, said to the station it wakes: nothing for the station itself, hub-client.ts)
+    "wake.task" => ()
     _ => ()
   }
 }

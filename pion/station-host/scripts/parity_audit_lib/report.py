@@ -58,6 +58,8 @@ def format_summary(report: dict[str, Any]) -> str:
 
     out += ["", "## D. Requests between stations and hub frames", f"- Node: **{d['total_node_rpcs']}**; covered {d['covered_count']}, missing {d['missing_count']}",
             f"- By kind: `{_j(d['by_kind'])}`"]
+    if d.get("other_role"):
+        out.append("- Hub frames of another role (a waker's, a client's), not the station's: " + ", ".join(f"`{m}`" for m in d["other_role"]))
     if d["prefix_served_without_handler"]:
         out.append("- Served by a Pion prefix with no handler of their own: " + ", ".join(f"`{m}`" for m in d["prefix_served_without_handler"]))
     miss = [x for x in d["rpcs"] if x["status"] == "missing"]

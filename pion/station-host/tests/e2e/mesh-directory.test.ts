@@ -1,0 +1,132 @@
+// The workspaces' mesh directory between two hosts of one workspace on loopback iroh (mesh/scope-sync.ts): each
+// configures its endpoint's scope and announces itself, the stations bring their announcements and a relay's record
+// level (`meshScopes.exchange`, `meshRelays.exchange`), and an agent on the station that did not issue the relay
+// revokes it with the `relays` tool through its issuer (`meshRelays.revoke`), every record checked by Node's own
+// rules (relay-records.ts). Under scripts/native.ts run (mesh runner), as ways-told.test.ts.
+import assert from "node:assert/strict";
+import { createPrivateKey, sign } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer as httpServer, request } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import type { WebSocket } from "ws";
+import { relayRecordOf, signRelayRecord } from "../../../../station/src/mesh/relay-records.ts";
+import { workspaceScope } from "../../../../station/src/mesh/enrollment-door.ts";
+import { makeGrantKeysAndSigner } from "./member-door.ts";
+import { closers, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+
+const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
+setupRetireHarness();
+
+async function plane(stateOf: (station: string) => object) {
+  const sockets = new Map<WebSocket, string>();
+  const server = httpServer((req, res) => { req.resume(); req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}")); });
+  const wss = new WebSocketServer({ noServer: true });
+  const send = (ws: WebSocket, station: string) => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "state", relay_urls: [], revocations: [], ...stateOf(station) })); };
+  server.on("upgrade", (req, socket, head) => {
+    if (!req.url?.startsWith("/v1/stations/connect")) return void socket.destroy();
+    const station = String(req.headers["x-stillfail-station"] ?? "");
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      sockets.set(ws, station);
+      ws.on("close", () => sockets.delete(ws));
+      ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+      send(ws, station);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  closers.push(() => { for (const s of sockets.keys()) s.terminate(); wss.close(); server.closeAllConnections(); server.close(); });
+  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, push: () => { for (const [ws, st] of sockets) send(ws, st); } };
+}
+
+const rows = (data: string, sql: string): any[] => {
+  const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+  try { return db.prepare(sql).all() as any[]; } finally { db.close(); }
+};
+
+function tool(port: number, token: string, name: string, args: object): Promise<{ text: string; error: boolean }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path: "/mcp", method: "POST", agent: false, headers: { "content-type": "application/json", authorization: `Bearer ${token}` } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (d) => chunks.push(d as Buffer));
+      res.on("end", () => {
+        const j = JSON.parse(Buffer.concat(chunks).toString());
+        resolve({ text: (j.result?.content ?? []).map((c: any) => c.text ?? "").join("\n"), error: j.result?.isError === true });
+      });
+    });
+    req.on("error", reject);
+    req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }));
+  });
+}
+
+/// A station's own signature, by the key the program made in its data (`<data>/mesh/secret.key`, the Ed25519 seed).
+const signerOf = (data: string) => {
+  const seed = readFileSync(join(data, "mesh", "secret.key"));
+  const key = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
+  return (text: string) => sign(null, Buffer.from(text), key).toString("hex");
+};
+
+test("the mesh directory brought level between two hosts, a relay revoked through its issuer by the relays tool", { skip, timeout: 90_000 }, async () => {
+  const { grantKeys } = makeGrantKeysAndSigner();
+  const [a, b] = [stationDir({ language: "en" }), stationDir({ language: "en" })];
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }, { id: b.id, name: "b", ips: [] as string[] }];
+  const placeOf = (st: string) => ({ workspace: "w1", workspace_name: "Team", name: st === a.id ? "a" : "b", peers, grant_keys: grantKeys });
+  const p = await plane(placeOf);
+  for (const s of [a, b]) {
+    mkdirSync(join(s.data, "mesh"), { recursive: true });
+    writeFileSync(join(s.data, "mesh", "cloud.json"), JSON.stringify({ origin: p.origin, station: s.id, relay_url: "", relay_urls: [], revocations: [], ...placeOf(s.id) }));
+  }
+  const env = { PATH: process.env.PATH!, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
+  const [sa, sb] = [await launch(a.data, a.app, env), await launch(b.data, b.app, env)];
+  const detail = () => `A ${sa.err()}\nB ${sb.err()}`;
+  try {
+    const [pa, pb] = [await given("A's mesh", () => sa.meshPort(), detail), await given("B's mesh", () => sb.meshPort(), detail)];
+    peers[0]!.ips = [`127.0.0.1:${pa}`];
+    peers[1]!.ips = [`127.0.0.1:${pb}`];
+    p.push();
+    for (const s of [a, b]) await given("online at the plane", () => readJson(join(s.data, "run", "presence.json"))?.online === true, detail);
+    const scope = workspaceScope(p.origin, "w1");
+    // Each endpoint configured with the workspace's scope and its own announcement signed; each keeps the other's.
+    for (const s of [a, b]) {
+      await given("both announcements kept", () => rows(s.data, `SELECT node FROM mesh_announcements WHERE scope='${scope}'`).length === 2, detail, 30_000);
+    }
+    // A relay registered by A (as enrollment.ts `redeem` leaves it), its record signed by A's key as Node signs it.
+    const relay = "c".repeat(64);
+    const record = { scope, node: relay, issuer: a.id, generation: 1, name: "edge", made_by: "relay chat", revoked: 0 };
+    const signed = signRelayRecord(record, signerOf(a.data));
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    try {
+      db.prepare("INSERT INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?,?,?,1,'edge','relay chat',0)").run(scope, relay, a.id);
+      db.prepare("INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?,?,?,1,?,?)").run(scope, relay, a.id, signed.body, signed.signature);
+    } finally { db.close(); }
+    p.push();
+    await given("B takes A's relay record", () => rows(b.data, `SELECT body, signature FROM mesh_relay_records WHERE node='${relay}'`)[0], detail, 30_000);
+    // An agent on B lists the workspace's relays (its own URLs and the registered mesh relays) and revokes R.
+    const bdb = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+    try {
+      bdb.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('relay-chat','chat','relay-chat','Relay chat','lin','claude','cc',?,'relay-token',1,1,'w1')").run(b.data);
+    } finally { bdb.close(); }
+    const listed = await tool(sb.door, "relay-token", "relays", { action: "list" });
+    assert.equal(listed.error, false, listed.text);
+    const list = JSON.parse(listed.text);
+    assert.equal(list.workspace, "w1");
+    assert.deepEqual(list.mesh.map((m: any) => [m.node, m.issuer, m.revoked]), [[relay, a.id, 0]], listed.text);
+    const revoked = await tool(sb.door, "relay-token", "relays", { action: "revoke", node: relay });
+    assert.equal(revoked.error, false, revoked.text + "\n" + detail());
+    // A's revocation, checked by Node's rules as A's own signature.
+    const reply = relayRecordOf(JSON.parse(revoked.text), scope, new Set([a.id]));
+    assert.deepEqual([reply.node, reply.revoked, reply.generation], [relay, 1, 2]);
+    assert.deepEqual(rows(a.data, `SELECT revoked, generation FROM mesh_relay_registrations WHERE node='${relay}'`).map((r) => [r.revoked, r.generation]), [[1, 2]]);
+    const keptB = rows(b.data, `SELECT body, signature FROM mesh_relay_records WHERE node='${relay}'`)[0];
+    assert.equal(relayRecordOf(keptB, scope, new Set([a.id])).revoked, 1);
+    await given("A keeps its revocation", () => rows(a.data, `SELECT generation AS g FROM mesh_relay_records WHERE node='${relay}'`)[0]?.g === 2, detail);
+    // An unreachable form refused, as Node's tool refuses it.
+    const bad = await tool(sb.door, "relay-token", "relays", { action: "revoke", node: "nope" });
+    assert.deepEqual([bad.error, bad.text], [true, "node must be a mesh relay public key from list"]);
+  } finally {
+    await sa.stop();
+    await sb.stop();
+  }
+});

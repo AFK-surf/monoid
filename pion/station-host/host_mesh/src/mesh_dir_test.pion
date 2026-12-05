@@ -1,0 +1,245 @@
+import "base_codec"
+import "crypto"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// The mesh directory as two stations run it: each its own store made by station_store's schema, its own Ed25519
+// key, the plane's messages carried between them by hand (what the mesh carries), nothing faked but the endpoint's
+// descriptor, which a configure answers with as the shell's mesh would (signed by the station's key).
+
+fn md_seed(fill : Int) -> Bytes {
+  let b = Bytes::new(32)
+  for i in 0..<32 { b[i] = ((fill * 7 + i) & 255) as Byte }
+  b
+}
+
+fn md_id(seed : Bytes) -> String {
+  match crypto::ed25519_public_key(seed) { Ok(p) => crypto::bytes_to_hex(p); Err(_) => panic("no key") }
+}
+
+fn md_db(name : String) -> sql_db::Db {
+  let path = "/tmp/stillfail-mesh-dir-" + name + "-" + host_shim::pid().to_string() + ".db"
+  let _ = station_sys::unlink(path)
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec(station_store::core_schema_ddl()) { Ok(_) => (); Err(e) => panic(e.message) }
+  db
+}
+
+fn md_dir(seed : Bytes, db : sql_db::Db, plane : PlaneInbox) -> MeshDir {
+  MeshDir::{
+    db, seed, id: md_id(seed), plane, answers: ReplyQueue::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(),
+    known: [], jobs: Map::new(), asks: Map::new(), next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false,
+    rosters_again: false, last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false,
+  }
+}
+
+let MD_ORIGIN : String = "https://app.still.fail"
+let MD_WS : String = "w1"
+
+fn md_rosters(ids : Array[String]) -> base_codec::Json {
+  let nodes : Array[base_codec::Json] = []
+  for id in ids { nodes.push(base_codec::json_str(id)) }
+  base_codec::json_obj([
+    ("station", base_codec::json_str(ids[0])), ("current", base_codec::json_bool(true)),
+    ("scopes", base_codec::json_arr([base_codec::json_obj([
+      ("workspace", base_codec::json_str(MD_WS)), ("scope", base_codec::json_str(workspace_scope(MD_ORIGIN, MD_WS))),
+      ("nodes", base_codec::json_arr(nodes)), ("relayUrls", base_codec::json_arr([])), ("off", base_codec::json_arr([])),
+      ("globals", base_codec::json_arr([])), ("endpoint", base_codec::json_obj([("id", base_codec::json_str(ids[0]))])),
+    ])])),
+  ])
+}
+
+fn md_bytes(b : Bytes) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<b.length() { out.push(base_codec::json_int(b[i].to_int())) }
+  base_codec::json_arr(out)
+}
+
+/// A descriptor as the endpoint's mesh makes it: the binding of `seed`'s endpoint to a neighbor key, signed by it.
+fn md_descriptor(seed : Bytes, sid : String, generation : Int64) -> base_codec::Json {
+  let scope_b = crypto::hex_to_bytes(sid).unwrap_or(Bytes::new(32))
+  let policy = Bytes::new(32)
+  let endpoint = crypto::hex_to_bytes(md_id(seed)).unwrap_or(Bytes::new(32))
+  let neighbor = crypto::hex_to_bytes(md_id(md_seed(seed[0].to_int() + 91))).unwrap_or(Bytes::new(32))
+  let message = station_common_concat([("mesh-neighbor-binding/v2\u{0}").to_bytes(), scope_b, policy, endpoint, neighbor, be64(generation), one_byte(1)])
+  let sig = match crypto::ed25519_sign(seed, message) { Ok(s) => s; Err(_) => panic("sign") }
+  base_codec::json_obj([
+    ("binding", base_codec::json_obj([
+      ("scope", md_bytes(scope_b)), ("policy", md_bytes(policy)), ("endpoint", md_bytes(endpoint)), ("neighbor", md_bytes(neighbor)),
+      ("generation", base_codec::json_int64(generation)), ("transit", base_codec::json_bool(true)), ("signature", md_bytes(sig)),
+    ])),
+    ("address", base_codec::json_obj([("id", base_codec::json_str(crypto::bytes_to_hex(neighbor))), ("addrs", base_codec::json_arr([base_codec::json_obj([("Ip", base_codec::json_str("10.0.0.2:4433"))])]))])),
+  ])
+}
+
+fn station_common_concat(parts : Array[Bytes]) -> Bytes {
+  let mut n = 0
+  for p in parts { n += p.length() }
+  let out = Bytes::new(n)
+  let mut at = 0
+  for p in parts { for i in 0..<p.length() { out[at + i] = p[i] }; at += p.length() }
+  out
+}
+
+// The answer a station's plane was handed for the request it served, what else it was handed kept for later.
+fn md_answered(plane : PlaneInbox) -> Result[PeerAnswer, String] {
+  let later : Array[PlaneMessage] = []
+  let mut got : Result[PeerAnswer, String] = Err("no answer")
+  while true {
+    match plane.input.try_recv() {
+      Ok(Some(Answered(_, result))) => { got = result; break }
+      Ok(Some(m)) => later.push(m)
+      _ => break
+    }
+  }
+  for m in later { let _ = plane.input.send(m) }
+  got
+}
+
+struct MdStation {
+  dir : MeshDir
+  plane : PlaneInbox
+  seed : Bytes
+  configures : Array[base_codec::Json]
+}
+
+/// The plane's messages of each station carried: an endpoint's configure answered with its descriptor, a peer's
+/// ask served by the station it names; then each station's answers taken in. Until nothing moves.
+fn md_carry(stations : Array[MdStation]) -> Unit {
+  let mut moved = true
+  let mut rounds = 0
+  while moved && rounds < 200 {
+    moved = false
+    rounds += 1
+    for st in stations {
+      while true {
+        match st.plane.input.try_recv() {
+          Ok(Some(MeshOp(op, args, reply))) => {
+            moved = true
+            let a = decoded(args)
+            st.configures.push(a)
+            if op == "iroh.meshConfigure" {
+              let sid = match base_codec::json_get(a, "scope") { Some(Str(s)) => s; _ => "" }
+              reply.tell(Ok(PeerAnswer::of(md_descriptor(st.seed, sid, 1L), None)))
+            } else { reply.tell(Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }
+          }
+          Ok(Some(Ask(ws, peer, request, _, _, reply))) => {
+            moved = true
+            let mut served = false
+            for other in stations {
+              if other.dir.id == peer {
+                served = true
+                other.dir.serve(PeerRequest::local(ws.unwrap_or(""), st.dir.id, request, other.plane), 0L)
+                reply.tell(md_answered(other.plane))
+              }
+            }
+            if !served { reply.tell_unreached("not reached") }
+          }
+          Ok(Some(_)) => moved = true
+          _ => break
+        }
+      }
+      while true {
+        match st.dir.answers.try_recv() {
+          Ok(Some(r)) => {
+            moved = true
+            match st.dir.asks.get(r.token) { Some(a) => { let _ = st.dir.asks.remove(r.token); st.dir.heard(a, r, 0L) }; None => () }
+          }
+          _ => break
+        }
+      }
+      st.dir.pump(0L)
+    }
+  }
+}
+
+fn md_station(fill : Int, name : String) -> MdStation {
+  let plane = PlaneInbox::new()
+  let seed = md_seed(fill)
+  MdStation::{ dir: md_dir(seed, md_db(name), plane), plane, seed, configures: [] }
+}
+
+fn md_registration(db : sql_db::Db, issuer_seed : Bytes, sid : String, node : String, generation : Int64, revoked : Int) -> SignedRecord {
+  let r = RelayRegistration::{ sid, node, issuer: md_id(issuer_seed), generation, name: "edge", made_by: "relay chat", revoked }
+  let _ = db.run("INSERT OR REPLACE INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+    [base_codec::json_str(sid), base_codec::json_str(node), base_codec::json_str(r.issuer), base_codec::json_int64(generation), base_codec::json_str(r.name), base_codec::json_str(r.made_by), base_codec::json_int(revoked)])
+  match sign_relay_record(r, issuer_seed) { Ok(s) => s; Err(e) => panic(e) }
+}
+
+fn md_count(db : sql_db::Db, sql : String) -> Int64 {
+  match db.first(sql, []) { Ok(Some(row)) => match sql_db::row_val(row, "n") { Num(n, _) => n.to_int64(); _ => -1L }; _ => -1L }
+}
+
+test "mesh directory: relay records and announcements brought level between two stations, a revocation through its issuer" {
+  let a = md_station(1, "a")
+  let b = md_station(2, "b")
+  let ids = [a.dir.id, b.dir.id]
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let relay = md_id(md_seed(40))
+  // (A registered relay R in the workspace, as enrollment.ts `redeem` leaves it, its record signed and kept)
+  let signed = md_registration(a.dir.db, a.seed, sid, relay, 1L, 0)
+  debug_assert(relay_take(a.dir.db, signed, sid, ids) == Ok(true), "the issuer's own record kept")
+  a.dir.last_rosters = md_rosters(ids)
+  b.dir.last_rosters = md_rosters([b.dir.id, a.dir.id])
+  debug_assert(a.dir.apply_rosters().is_ok() && b.dir.apply_rosters().is_ok(), "rosters applied")
+  md_carry([a, b])
+  // Both endpoints configured with their scope; each announced itself; each keeps the other's announcement.
+  debug_assert(a.configures.length() >= 1 && b.configures.length() >= 1, "each endpoint configured")
+  debug_assert(md_count(b.dir.db, "SELECT COUNT(*) AS n FROM mesh_relay_records WHERE node='" + relay + "'") == 1L, "B keeps A's relay record")
+  debug_assert(md_count(a.dir.db, "SELECT COUNT(*) AS n FROM mesh_announcements") == 2L, "A keeps both announcements")
+  debug_assert(md_count(b.dir.db, "SELECT COUNT(*) AS n FROM mesh_announcements") == 2L, "B keeps both announcements")
+  let bs = b.dir.scopes[sid]
+  debug_assert(bs.nodes.contains(relay) && bs.generations.get(relay) == Some(1L), "the registered relay joins B's roster for the scope")
+  // B's endpoint was told A's descriptor as its peer.
+  let last = b.configures[b.configures.length() - 1]
+  debug_assert(base_codec::json_stringify(last).contains(md_id(md_seed(98))), "B's endpoint told A's neighbor key")
+  // B revokes R through A, its issuer: A signs the revocation, both keep it.
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  b.dir.tool("revoke", MD_WS, relay, "", "", reply)
+  md_carry([a, b])
+  let got = match reply.recv_timeout(0L) { Ok(Some(Ok(t))) => t; Ok(Some(Err(e))) => panic(e); _ => panic("no revoke answer") }
+  debug_assert(got.contains("revoked\\\":1"), "the revocation is A's signed record")
+  debug_assert(md_count(a.dir.db, "SELECT revoked AS n FROM mesh_relay_registrations WHERE node='" + relay + "'") == 1L, "A's registration revoked")
+  debug_assert(md_count(b.dir.db, "SELECT generation AS n FROM mesh_relay_records WHERE node='" + relay + "'") == 2L, "B keeps generation 2")
+  debug_assert(!b.dir.scopes[sid].nodes.contains(relay), "a revoked relay leaves the roster")
+  a.dir.db.close()
+  b.dir.db.close()
+}
+
+test "mesh directory: a forged or foreign record refused whole, a station off the roster answered nothing" {
+  let a = md_station(3, "c")
+  let b = md_station(4, "d")
+  let ids = [a.dir.id, b.dir.id]
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  a.dir.last_rosters = md_rosters(ids)
+  debug_assert(a.dir.apply_rosters().is_ok(), "rosters applied")
+  let relay = md_id(md_seed(41))
+  let good = md_registration(b.dir.db, b.seed, sid, relay, 1L, 0)
+  // (one byte of the body changed: the signature no longer holds)
+  let forged = SignedRecord::{ body: good.body.replace("\"edge\"", "\"edgf\""), signature: good.signature }
+  let give = base_codec::json_obj([("method", base_codec::json_str("meshRelays.exchange")), ("give", base_codec::json_arr([good.to_json(), forged.to_json()]))])
+  a.dir.serve(PeerRequest::local(MD_WS, b.dir.id, base_codec::json_stringify(give), a.plane), 0L)
+  match md_answered(a.plane) {
+    Err(e) => debug_assert(e.contains("signature"), "refused for its signature: " + e)
+    _ => debug_assert(false, "a forged record must be refused")
+  }
+  debug_assert(md_count(a.dir.db, "SELECT COUNT(*) AS n FROM mesh_relay_records") == 0L, "nothing of the page kept")
+  // A record signed by a station off the roster: not an issuer here.
+  let outsider = md_seed(77)
+  let foreign = md_registration(b.dir.db, outsider, sid, relay, 1L, 0)
+  debug_assert(relay_record_of(foreign, sid, ids).is_err(), "an outsider issues nothing")
+  // A station off the roster asks: nothing answered but the refusal.
+  let ask = base_codec::json_obj([("method", base_codec::json_str("meshScopes.exchange"))])
+  a.dir.serve(PeerRequest::local(MD_WS, md_id(outsider), base_codec::json_stringify(ask), a.plane), 0L)
+  match md_answered(a.plane) {
+    Err(e) => debug_assert(e == "mesh workspace membership required", e)
+    _ => debug_assert(false, "an outsider must be refused")
+  }
+  // A token issued for a relay: one use, hashed, a day.
+  let issued = relay_token_issue(a.dir.db, a.dir.id, sid, "edge", "relay chat", 1000L, md_seed(5))
+  debug_assert(issued.is_ok() && md_count(a.dir.db, "SELECT COUNT(*) AS n FROM mesh_relay_tokens WHERE expires=86401000") == 1L, "token kept by its hash")
+  a.dir.db.close()
+  b.dir.db.close()
+}

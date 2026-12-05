@@ -247,6 +247,14 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }
+            "relays" => {
+              // (who changed the relays: the chat's name, as its messages are headed, messages.ts `sender`)
+              let fields = match coerced { Obj(f) => f; _ => [] }
+              base_codec::json_obj_set(fields,"by",base_codec::json_str(sender_name(db,session)))
+              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
+              if waits.submit(Tool(call)) { return None }
+              text_result("the station is busy; ask again shortly",true)
+            }
             "station_list" => {
               let rid=base_codec::json_stringify(id)
               remoting.list_stations(workspace,field(coerced,"station").trim(),fn(r : Result[base_codec::Json,String]) -> Unit {
@@ -365,4 +373,12 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
     _ => return Some(failure(id,-32601,"method not found"))
   }
   Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:result}.to_json()))
+}
+
+// A chat as its messages are headed (messages.ts `senderTitle`): its thread's name, its own title, else its key.
+fn sender_name(db : sql_db::Db, session : String) -> String {
+  match db.first("SELECT COALESCE((SELECT NULLIF(TRIM(th.title),'') FROM threads th WHERE th.home=s.key ORDER BY th.id DESC LIMIT 1),NULLIF(TRIM(s.title),''),s.key) AS name FROM sessions s WHERE s.key=?1",[base_codec::json_str(session)]) {
+    Ok(Some(row)) => match sql_db::row_val(row,"name") { Str(n) => n; _ => session }
+    _ => session
+  }
 }

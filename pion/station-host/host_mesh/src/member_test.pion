@@ -273,6 +273,7 @@ test "member 413 early rejection frees frame, drains inbound bytes until EOF, an
   let store = station_cloud::CloudStore::open("/tmp/empty-413-test", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
+    mesh_ops: Map::new(), mesh_watch: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),

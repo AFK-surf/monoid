@@ -345,6 +345,18 @@ chat_configure's `preset` taken from it. `tests/e2e/projects-members.test.ts` ch
 
 Rig device tunnels run over `host_mesh`'s multi-stream `stillfail/http/1` acceptor (`forward_plane.pion`, keeping the control connection accept loop alive and reclaiming single streams via `DuplexQueue` + `front_link` dual-FIN without closing the parent connection), authorized strictly by authenticated mesh peer station ID into `host_devices` (`rig_cloud.pion` + `rig_handlers.pion`). `host_devices` aligns 1:1 with Node `<data>/mesh/cloud.json` (`rig` + `joined[].rig`) and `<data>/rig/grants.json` (Ed25519-signed devices defaulting to `open: false`, signed `settings`/`deviceSettings`, `scopedGrants`/`scopedRevoked`), partitions rigs strictly by `(workspace, station)`, keeps `probe: true` zero-dial without renewing `last-used`, and cuts active tunnels immediately on `reload_rig_grants`, revocation, device detach/rebind, or workspace leave (`run_rig_cloud_sync_watcher` + `peer_duplex_check`).
 
+The workspaces' mesh directory (mesh/scope-sync.ts, scope-directory.ts, relay-records.ts, announcements.ts) is
+host_mesh's `MeshDirHandle` (`mesh_dir*.pion`, a thread of its own with its own connection to the store): each full
+workspace a scope of the endpoint's mesh (`iroh.meshConfigure`/`meshRemove` asked of the plane, the front's
+`meshScopes` told back), relay records and announcements checked by Ed25519 as Node checks them (`mesh_records.pion`)
+and kept in the store's `mesh_*` tables (`mesh_store.pion`), each peer brought level by `meshRelays.exchange` then
+`meshScopes.exchange` only as a roster or a record changes, `meshRelays.revoke` answered by the issuer alone. The
+`relays` tool (host_sessions `relays_tool.pion`) changes the ways through the plane after reaching the relay
+(`probe_relay`) and lists, enrolls and revokes mesh relays through the directory. Through a hub, station_list's
+describes and a search ask every station at once (`fanout.ask`), and a serverless station sleeps as hub-sleep.ts says
+(host_mesh `hub_fanout.pion`: idle when no turn, job, terminal or mailbox message runs, `StationBusy` said by
+the sessions actor and the terminals' pump; let sleep, it stops as at any stop and never dials the hub again).
+
 host_native compiles the station shell shim and SQLite shim once. Sessions
 owns the completion queue but the plane's answers, which host_mesh's `run_shell_side` takes from the shell's side lane
 on a thread of its own (the native stdin and system-event byte limits stay with the main queue). `actor_watch.pion` says in the log where the sessions actor stalled once it

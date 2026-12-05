@@ -184,6 +184,7 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
   }
   Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L, dscp_env=dscp_env),
+    mesh_ops: Map::new(), mesh_watch: None,
     net: net,
     front: Some(fl),
     forwards: Forwards::new(),

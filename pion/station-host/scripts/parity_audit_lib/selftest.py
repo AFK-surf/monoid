@@ -252,6 +252,14 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
                 failures.append(f"rpc {x['method']} covered without a dispatch in {x['pion_handlers']}")
     n += 1
 
+    # D: a hub frame of another role is set apart; the station's own requests and their answers never are.
+    role = {x["method"]: x["status"] for x in d["rpcs"] if x["kind"].startswith("hub_frame")}
+    for m in ("wake.pending", "wake.fail", "client.stations", "client.stations.ok", "client.life"):
+        _check(role.get(m) == "other_role", f"hub frame {m} is another role's, got {role.get(m)}", failures)
+    for m in ("sleep.req", "sleep.ok", "sleep.rejected", "fanout.ask", "fanout.ask.ok", "state.put", "state.put.ok", "wake.task", "inbox.ack", "reply"):
+        _check(role.get(m) not in (None, "other_role"), f"hub frame {m} is the station's, got {role.get(m)}", failures)
+    n += 15
+
     # D: a method a library only parses is missing while the host matches on nothing it is turned into.
     host_txt = "\n".join(pion_txt[k] for k in pion_txt if k.startswith("pion/station-host/"))
     if "CmftDispatch" not in host_txt:
@@ -293,7 +301,7 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     _check(sum(a["status_counts"].values()) == a["total_files"] == len(a["files"]), "Part A sums", failures)
     _check(sum(b["by_pion_status"].values()) == b["total_tests"] == len(b["tests"]), "Part B sums", failures)
     _check(c["covered_count"] + c["stub_501_count"] + c["missing_count"] == c["total_node_routes"] == len(c["routes"]), "Part C sums", failures)
-    _check(d["covered_count"] + d["missing_count"] == d["total_node_rpcs"] == len(d["rpcs"]), "Part D sums", failures)
+    _check(d["covered_count"] + d["missing_count"] == d["total_node_rpcs"] == len(d["rpcs"]) - len(d.get("other_role", [])), "Part D sums", failures)
     _check(sum(e[f"{k}_count"] for k in mcp.STATUSES) == e["total_node_tools"], "Part E sums", failures)
     _check(f["total_findings"] == len(f["findings"]), "Part F sums", failures)
     _check(json.dumps(report, sort_keys=True) == json.dumps(json.loads(json.dumps(report)), sort_keys=True), "report round-trips as JSON", failures)

@@ -21,6 +21,9 @@ struct StationListing {
   done : (Result[Array[base_codec::Json],String]) -> Unit
 }
 
+// How long the hub gives every station to say what it is (agents.ts `setDescribedAll`).
+let DESCRIBED_ALL_MS : Int64 = 2000L
+
 fn Remoting::station_directory(self : Remoting, ws : Option[String], done : (Result[Array[base_codec::Json],String]) -> Unit) -> Unit {
   let plane = match self.plane { Some(p) => p; None => { done(Err("station directory unavailable")); return } }
   let _ = plane.list_to(ws,"",self.pending(fn(result : Result[host_mesh::PeerAnswer,String]) -> Unit {
@@ -28,20 +31,48 @@ fn Remoting::station_directory(self : Remoting, ws : Option[String], done : (Res
       Ok(answer) => values(prop(answer.json(),"stations"))
       Err(e) => { done(Err(e)); return }
     }
-    let pending = StationListing::{rows:rows,remaining:0,done:done}
-    let lookups : Array[(Int,String)] = []
-    for i in 0..<rows.length() {
-      let id = field(rows[i],"id")
-      if id == "" || id.starts_with("sandbox:") { continue }
-      lookups.push((i,id))
-    }
-    pending.remaining = lookups.length()
-    if pending.remaining == 0 { done(Ok(rows)); return }
-    for item in lookups {
-      let (i,id) = item
-      let _ = plane.list_to(ws,id,self.pending(fn(answer : Result[host_mesh::PeerAnswer,String]) -> Unit { pending.complete(i,answer) }))
+    match ws {
+      // (through the hub: every station's describe in one read; one it has none of asked as ever, jobs/remote.ts)
+      Some(w) => {
+        let request = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(w))])
+        let _ = plane.fanout_to(w,request,DESCRIBED_ALL_MS,self.pending(fn(all : Result[host_mesh::PeerAnswer,String]) -> Unit {
+          let answers = match all { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
+          self.describe_rows(plane,ws,rows,answers,done)
+        }))
+      }
+      None => self.describe_rows(plane,ws,rows,base_codec::json_null(),done)
     }
   }))
+}
+
+// Each station of `rows` said what it is: by the hub's answers where it gave one (`all`, null for none), else asked.
+fn Remoting::describe_rows(self : Remoting, plane : host_mesh::PlaneInbox, ws : Option[String], rows : Array[base_codec::Json], all : base_codec::Json, done : (Result[Array[base_codec::Json],String]) -> Unit) -> Unit {
+  let pending = StationListing::{rows:rows,remaining:0,done:done}
+  let lookups : Array[(Int,String)] = []
+  for i in 0..<rows.length() {
+    let id = field(rows[i],"id")
+    if id == "" || id.starts_with("sandbox:") { continue }
+    let whole = !(prop(rows[i],"here") is Bool(true)) && field(rows[i],"mode") == ""
+    let kept = prop(all,id)
+    if whole && kept is Obj(_) {
+      let ok = prop(kept,"ok")
+      if ok is Obj(_) { rows[i] = host_mesh::described_station(rows[i],ok); continue }
+      if field(kept,"code") == "sleeping" {
+        match rows[i] {
+          Obj(fields) => base_codec::json_obj_set(fields,"offline",base_codec::json_str(optional(field(kept,"error")).unwrap_or("station is sleeping")))
+          _ => ()
+        }
+        continue
+      }
+    }
+    lookups.push((i,id))
+  }
+  pending.remaining = lookups.length()
+  if pending.remaining == 0 { done(Ok(rows)); return }
+  for item in lookups {
+    let (i,id) = item
+    let _ = plane.list_to(ws,id,self.pending(fn(answer : Result[host_mesh::PeerAnswer,String]) -> Unit { pending.complete(i,answer) }))
+  }
 }
 
 fn listed_colab_sandboxes(rows : Array[base_codec::Json], include_local : Bool) -> Array[base_codec::Json] {

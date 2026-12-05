@@ -7,7 +7,10 @@ counts. A served prefix (`serve(["share."])`) only says where requests go: each 
 test of its own, never by the prefix (`prefix_served_without_handler` lists what such a prefix lets in unanswered).
 
 Hub frames (mesh/hub-protocol.ts `type: "…"`) are inbound where Node dispatches on them and outbound where it only
-builds them: an inbound one needs a Pion dispatch, an outbound one a Pion hub file (`hub*.pion`) that writes it. A
+builds them: an inbound one needs a Pion dispatch, an outbound one a Pion hub file (`hub*.pion`) that writes it. A frame
+the Node station neither writes (`type: "…"` in a hub file of its own) nor dispatches on nor takes as the answer to one
+it writes (`sleep.ok` to `sleep.req`, by the type less its last part) is another role's (a waker's `wake.pending`, a
+client's `client.stations`): listed apart as `other_role`, never missing nor covered. A
 dispatch that only turns a method into an enum variant (`CommaStep::CmftDispatch`) counts only where some code matches
 on that variant (`parsed_not_consumed` lists those that none does)."""
 
@@ -161,7 +164,19 @@ def hub_frames(raw: str) -> list[str]:
     return sorted(set(re.findall(r'\btype:\s*"([a-z][a-z.]*)"', blank_comments(raw, ts=True))))
 
 
-def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[str], hub_inbound: set[str]) -> dict[str, Any]:
+def _base(frame: str) -> str:
+    return frame.rsplit(".", 1)[0]
+
+
+def station_role(frame: str, written: set[str], inbound: set[str]) -> bool:
+    """Whether the Node station sends, dispatches on, or is answered with `frame` (hub-client.ts)."""
+    if frame in written or frame in inbound:
+        return True
+    return any(_base(frame) in (w, _base(w)) for w in written if "." in frame)
+
+
+def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[str], hub_inbound: set[str],
+            hub_written: set[str] | None = None) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     for name in sorted(node):
         r = node[name]
@@ -173,6 +188,10 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
                      "parsed_not_consumed": pion.get("unconsumed", {}).get(name, [])})
     for name in frames:
         inbound = name in hub_inbound
+        if hub_written is not None and not station_role(name, hub_written, hub_inbound):
+            rows.append({"method": name, "kind": "hub_frame_other_role", "sources": [HUB_PROTOCOL], "status": "other_role",
+                         "pion_handlers": [], "prefix_served_by": [], "parsed_not_consumed": []})
+            continue
         if inbound:
             handlers = pion["hub_dispatch"].get(name, [])
         else:
@@ -183,12 +202,14 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
         })
     rows.sort(key=lambda x: (x["kind"], x["method"]))
     missing = [x for x in rows if x["status"] == "missing"]
+    other = [x for x in rows if x["status"] == "other_role"]
     unhandled_prefix = sorted({x["method"] for x in missing if x["prefix_served_by"]})
     return {
-        "total_node_rpcs": len(rows),
-        "covered_count": len(rows) - len(missing),
+        "total_node_rpcs": len(rows) - len(other),
+        "covered_count": len(rows) - len(missing) - len(other),
+        "other_role": [x["method"] for x in other],
         "missing_count": len(missing),
-        "by_kind": {k: {"total": sum(1 for x in rows if x["kind"] == k), "missing": sum(1 for x in missing if x["kind"] == k)} for k in sorted({x["kind"] for x in rows})},
+        "by_kind": {k: {"total": sum(1 for x in rows if x["kind"] == k), "missing": sum(1 for x in missing if x["kind"] == k)} for k in sorted({x["kind"] for x in rows if x["status"] != "other_role"})},
         "prefix_served_without_handler": unhandled_prefix,
         "rpcs": rows,
     }
@@ -200,10 +221,12 @@ def audit_rpcs(repo: Path) -> dict[str, Any]:
     hp = repo / HUB_PROTOCOL
     frames = hub_frames(read_text(hp)) if hp.is_file() else []
     inbound: set[str] = set()
+    written: set[str] = set()
     for source, raw in node_files:
         if source.startswith("station/src/mesh/hub-") and source != HUB_PROTOCOL:
             text = blank_comments(raw, ts=True)
+            written |= set(re.findall(r'\btype:\s*"([a-z][a-z.]*)"', text))
             inbound |= set(re.findall(r'\bcase\s+"([a-z][a-z.]*)"\s*:', text))
             inbound |= set(re.findall(r'\.type\s*===\s*"([a-z][a-z.]*)"', text))
     pion = pion_served((rel(repo, p), read_text(p)) for p in pion_prod_files(repo))
-    return compare(node, pion, frames, inbound & set(frames))
+    return compare(node, pion, frames, inbound & set(frames), written & set(frames))
