@@ -656,6 +656,8 @@ export async function verifyAgentBrowser({ member, foreignMember, origin, page, 
       assert.equal(info.address, address.href);
       assert.ok(info.openedBy);
       assert.equal(info.control, true);
+      assert.match((await tool(token, "browser", { action: "status" })).content[0].text, /, 1 view\(s\) by people/);
+      assert.match((await tool(foreignToken, "browser", { action: "status" })).content[0].text, /, 0 view\(s\) by people/);
       const picture = await active.reader.until(2);
       assert.deepEqual([...picture.subarray(9, 11)], [255, 216]);
       const evaluate = () => cdp(primary, "Runtime.evaluate", { expression: "6 * 7", returnByValue: true }, sessionId);
