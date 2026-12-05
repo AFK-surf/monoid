@@ -61,17 +61,14 @@ fn ClientCore::adopt_stations(self : ClientCore, ws : String, old_genesis : Stri
 
 /// The held lock a root's adoption replaces: a head confirmed by a station (not the cloud's alone) of a lock not off.
 fn ClientCore::adopt_was(self : ClientCore, ws : String) -> Option[(String, String)] {
-  let (g, h, entries, _) = match self.held_lock_of(ws) {
-    Some(x) => x
+  let st = match self.held_lock_state(ws) {
+    Some(s) => s
     None => return None
   }
-  if !is_hex64(g) || !is_hex64(h) || self.lock_cloud_only_marked(ws) {
+  if st.disabled || !is_hex64(st.genesis) || !is_hex64(st.head) || self.lock_cloud_only_marked(ws) {
     return None
   }
-  match lock::fold(entries, None, native_lock_crypto()) {
-    Ok(st) => if st.disabled { None } else { Some((g, h)) }
-    Err(_) => None
-  }
+  Some((st.genesis, st.head))
 }
 
 /// `replacedGenesis` (`replacedWorkspaceLock`): the one other 64-hex genesis the stations reached last said, where none

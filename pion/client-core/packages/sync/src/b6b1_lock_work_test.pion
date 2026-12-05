@@ -1,6 +1,69 @@
 import "base_codec"
+import "effect"
 import "form"
 import "lock"
+
+fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture, moved : Bool) -> Array[form::Json] {
+  let members : Array[form::Json] = [
+    form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))]),
+  ]
+  for n in 1..<300 {
+    let sub = "member-" + n.to_string()
+    members.push(form::Json::Obj([("sub", lw_s(sub)), ("email", lw_s(sub + "@example.com")), ("role", lw_s("member"))]))
+  }
+  let fields = match mv_fget(fixture.chain[0], "body") {
+    Some(form::Json::Obj(fs)) => fs.copy()
+    _ => panic("workspace genesis body missing")
+  }
+  for i in 0..<fields.length() {
+    if fields[i].0 == "members" {
+      fields[i] = ("members", form::Json::Arr(members))
+    }
+  }
+  let g = lw_entry(keys.a1_sign, LW_WS, 0, None, 0.0, "genesis", form::Json::Obj(fields))
+  let bound = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")), ("person", lw_s(fixture.root)),
+  ]))
+  if moved {
+    [g, bound, lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(bound)), 2.0, "moved", form::Json::Obj([("root", lw_s(fixture.root))]))]
+  } else {
+    [g, bound]
+  }
+}
+
+fn b6b1_work_sub(core : ClientCore, id : Int, topic : String) -> String {
+  let request = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"" + topic + "\",\"workspace\":\"" + LW_WS + "\"}}"
+  match core.handle_wire(request) {
+    Some((msg, _)) => msg
+    None => panic("no reply to " + topic)
+  }
+}
+
+test "b6b1 lock-topic-work: unchanged lock and vault pages for 300 members do not step either workspace chain" {
+  for moved in [false, true] {
+    let rt = effect::Runtime::new()
+    let station = MhStation::new(rt)
+    let keys = lw_keys()
+    let fixture = mv_fixture(keys, [mv_st()])
+    let chain = b6b1_crowd_chain(keys, fixture, moved)
+    let side = if moved { "moved" } else { "unmoved" }
+    let db = mv_db(rt, "b6b1-topic-crowd-" + side)
+    mh_records(db, fixture)
+    let core = mh_core(rt, db, keys, station, LW_WS, chain)
+    lw_must(core.safe_mode_view_for(LW_WS).members_json.length() == 300, "all 300 members are in view, " + side)
+    let expected_lock = b6b1_work_sub(core, 635, "lock")
+    let expected_vaults = b6b1_work_sub(core, 636, "vaults")
+    lw_must(expected_lock.contains("\"locked\":true") && expected_vaults.contains("\"locked\":true"), "both pages use safe mode, " + side)
+    pt_settle(rt)
+    let steps = lock::stepped_count()
+    for _ in 0..<5 {
+      lw_must(b6b1_work_sub(core, 635, "lock") == expected_lock, "the lock view stays equal, " + side)
+      lw_must(b6b1_work_sub(core, 636, "vaults") == expected_vaults, "the vault view stays equal, " + side)
+      lw_must(core.safe_mode_view_for(LW_WS).locked, "safe mode stays on, " + side)
+    }
+    lw_must(lock::stepped_count() == steps, "neither workspace chain was replayed, " + side)
+  }
+}
 
 test "b6b1 lock-topic-work: an unchanged handover page does not step its workspace chain again" {
   let (rt, core, _, _) = ho_world("b6b1-topic-handover", HAND_OVER_FROM + 10.0)
@@ -36,4 +99,62 @@ test "b6b1 lock-moved-carried: growing the root log changes the public lock with
   let _ = core.set_device_identity(device, Some(ed25519_key_id(phone)))
   lw_must(core.safe_mode_view_for(LW_WS).me.confirmed, "the moved workspace recognizes the new device")
   lw_must(lock::stepped_count() == before, "the workspace chain is not stepped when the personal log grows")
+}
+
+test "b6b1 lock-topic-work: an unchanged moved station reply runs no workspace chain steps" {
+  let rt = effect::Runtime::new()
+  let station = MhStation::new(rt)
+  let (core, fixture, _) = mh_said(rt, "b6b1-unchanged-read", [mv_st()], station)
+  station.routes.set("GET /lock?after=1", (200, rd_level(fixture)))
+  station.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"logs\":[],\"lacking\":[]}"))
+  let _ = lw_call(core, 631, "lock.state", b6b1_pair_args())
+  pt_settle(rt)
+  let requests = station.count("GET /lock?after=1")
+  let steps = lock::stepped_count()
+  let _ = lw_call(core, 632, "lock.state", b6b1_pair_args())
+  pt_settle(rt)
+  lw_must(station.count("GET /lock?after=1") > requests, "a second lock.state really reads the station")
+  lw_must(station.count("GET /lock/devices") == 0, "refreshing the chain does not fetch the devices a station saw")
+  lw_must(lock::stepped_count() == steps, "a second read of the same head does not replay the workspace chain")
+}
+
+test "b6b1 lock-moved-carried: a station's new statement reuses the checked chain, and a new chain is checked" {
+  let rt = effect::Runtime::new()
+  let station = MhStation::new(rt)
+  let before = lock::stepped_count()
+  let (core, fixture, _) = mh_said(rt, "b6b1-carried-statement", [mv_st()], station)
+  lw_must(lock::stepped_count() > before, "the first moved chain is checked")
+  let off = form::Json::Obj([
+    ("ws", lw_s(LW_WS)),
+    ("kind", lw_s("off")),
+    ("prev", lw_s(mv_body_hash(fixture.open))),
+    ("salt", lw_s("62626262626262626262626262626262")),
+  ])
+  let sign = lw_keys().a1_sign
+  let tail = fixture.root_log[fixture.root_log.length() - 1]
+  let entry = lw_entry(sign, lock::person_ws("u-alice"), fixture.root_log.length(), Some(lw_hash(tail)), 3.0, "ws", form::Json::Obj([
+    ("t", lw_s(lock::ws_tag(LW_WS, fixture.root, native_lock_crypto()))),
+    ("h", lw_s(mv_body_hash(off))),
+  ]))
+  let grown = fixture.root_log.copy()
+  grown.push(entry)
+  station.routes.set("GET /lock?after=1", (200, rd_level(fixture)))
+  station.routes.set("GET /lock/heads", (200, "{\"bodies\":[\"" + mv_body_hash(off) + "\"],\"logs\":[[\"" + fixture.root + "\",\"" + lw_hash(entry) + "\"]],\"lacking\":[]}"))
+  station.routes.set("POST /lock/given", (200, base_codec::json_stringify(base_codec::json_obj([
+    ("bodies", base_codec::json_arr([form_to_codec(off)])),
+    ("chains", base_codec::json_arr([mv_log_json(fixture.root, grown)])),
+  ]))))
+  let checked = lock::stepped_count()
+  let _ = lw_call(core, 633, "lock.state", b6b1_pair_args())
+  pt_settle(rt)
+  lw_must(station.count("POST /lock/given") == 1, "read only the new signed statement and its log")
+  lw_must(!core.safe_mode_view_for(LW_WS).locked, "the verified statement turned safe mode off")
+  lw_must(lock::stepped_count() == checked, "the station's new statement did not replay the carried chain")
+
+  let next_rt = effect::Runtime::new()
+  let next_station = MhStation::new(next_rt)
+  let (next_core, next, _) = mh_said(next_rt, "b6b1-carried-other-chain", [mv_st(), mv_st2()], next_station)
+  lw_must(lw_hash(next.chain[1]) != lw_hash(fixture.chain[1]), "a distinct signed workspace chain")
+  lw_must(next_core.safe_mode_view_for(LW_WS).locked, "the new chain has its own state in force")
+  lw_must(lock::stepped_count() > checked, "the new chain is checked")
 }

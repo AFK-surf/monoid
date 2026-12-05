@@ -189,7 +189,6 @@ fn ClientCore::lock_read_decide_k(
   let was_g = match was.head { Some(h) => h.genesis; None => "" }
   let was_h = match was.head { Some(h) => h.hash; None => "" }
   let is_moved_was = was.head.is_some() && was.moved
-  let now_secs = self.rt.now().to_double() / 1000.0
   // (where the chain moved, its logs and bodies of this read merged first, so a station a log of this round names is
   // not missed by the end's check; the state in force before them kept to see an `off` that came)
   if !changed && is_moved_was {
@@ -216,11 +215,8 @@ fn ClientCore::lock_read_decide_k(
   // (the stations the state in force names, where the chain moved and it is said; else the chain's)
   let named : Array[String] = if was.head.is_none() {
     []
-  } else if is_moved_was {
-    match self.moved_effective_of(ws, was.entries, now_secs) {
-      Some(e) => if e.moved && e.on != "waiting" { e.state.stations.keys() } else { [] }
-      None => []
-    }
+  } else if is_moved_was && !was.off {
+    self.lock_named_stations(ws, was)
   } else {
     match self.lock_slot_state(ws) {
       Some(s) => if s.genesis == was_g { s.stations.keys() } else { [] }

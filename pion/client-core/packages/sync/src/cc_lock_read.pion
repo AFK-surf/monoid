@@ -178,8 +178,15 @@ fn ClientCore::lock_named_stations(self : ClientCore, ws : String, was : LockWas
     return []
   }
   if was.moved {
-    let now_secs = self.rt.now().to_double() / 1000.0
-    return match self.moved_effective_of(ws, was.entries, now_secs) {
+    let current = self.held_lock_state(ws)
+    let cached = match (current, was.head) {
+      (Some(state), Some(head)) if state.head == head.hash => {
+        self.moved_effective_check(ws)
+        self.held_effective_lock(ws)
+      }
+      _ => self.moved_effective_of(ws, was.entries, self.rt.now().to_double() / 1000.0)
+    }
+    return match cached {
       Some(e) => if e.moved && e.on != "waiting" { e.state.stations.keys() } else { [] }
       None => []
     }

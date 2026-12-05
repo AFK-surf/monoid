@@ -193,3 +193,14 @@ test "b6b1 lock-statements: only a station advertising rootout lets another owne
   lw_must(!force.state.members.contains("u-alice") && force.state.members.contains("u-bob"), "the removal affects only the root's person")
   lw_must(bodies.contains("\"member.remove\"") && bodies.contains("\"cancels\":[\"" + root + "\"]"), "the signed removal commits to the old root")
 }
+
+test "b6b1 lock-statements: renewing the viewer's own app on a moved lock succeeds without writing" {
+  let w = mw_world("b6b1-moved-app-renew", [mv_st()], [mv_st()])
+  let device = w.core.device_id
+  let kept_before = w.core.person_lock_kept_entries().length()
+  let _ = w.call(634, "lock.renew", "\"device\":\"" + device + "\"")
+  lw_must(lw_ok(w.frame(634)), "an app is already trusted without an expiry")
+  lw_must(w.host.asked.length() == 0, "the person is not asked")
+  lw_must(w.cloud.asked.length() == 0 && w.st1.count("POST /lock/person") == 0, "no write goes to the cloud or station")
+  lw_must(w.core.person_lock_kept_entries().length() == kept_before, "no entry was signed")
+}
