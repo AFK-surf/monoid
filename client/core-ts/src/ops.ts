@@ -339,46 +339,63 @@ export function hubOperation(name: string, raw: unknown): HubConnectOperation | 
       if (state.split("~")[0]?.endsWith("/hub")) throw CoreError.invalid(t("core-logic.hubConnect.invalid"));
       return null;
     }
-    if (typeof params.code !== "string" || params.code === "") throw CoreError.invalid(t("core-logic.hubConnect.invalid"));
-    return { workspace: match[1]!, action: "admin", body: { kind: "slack", action: "installApp", params: { state, code: params.code } } };
+    const { code, workspace } = params;
+    if (typeof code !== "string" || code === "" || (workspace !== undefined && workspace !== match[1])) {
+      throw CoreError.invalid(t("core-logic.hubConnect.invalid"));
+    }
+    return { workspace: match[1]!, action: "admin", body: { kind: "slack", action: "installApp", params: { state, code } } };
   }
   if (!HUB_OPS.has(name)) return null;
-  const { workspace, station, config, resume } = params;
-  const action = typeof params.action === "string" ? params.action : "";
-  const id = typeof params.id === "string" ? params.id : "";
-  const revision = typeof params.revision === "number" && Number.isSafeInteger(params.revision) && params.revision > 0 ? params.revision : 0;
-  const validId = /^[A-Za-z0-9_-]{1,128}$/.test(id);
+  const { workspace } = params;
   if (typeof workspace !== "string" || workspace === "" || workspace.includes("/")) throw CoreError.invalid(t("core-logic.hubConnect.invalid"));
+  const id = typeof params.id === "string" ? params.id : "";
+  const validId = /^[A-Za-z0-9_-]{1,128}$/.test(id);
+  const expectedRevision = () => {
+    const { revision } = params;
+    return typeof revision === "number" && Number.isSafeInteger(revision) && revision > 0 ? revision : 0;
+  };
   switch (name) {
-    case "connect.hubUpsert":
+    case "connect.hubUpsert": {
+      const { config } = params;
+      const revision = expectedRevision();
       if ((id === "" || validId && revision > 0) && isObject(config)) return { workspace, action: "upsert", id, revision, config };
       break;
-    case "connect.hubDelete":
+    }
+    case "connect.hubDelete": {
+      const revision = expectedRevision();
       if (validId && revision > 0) return { workspace, action: "delete", id, revision };
       break;
+    }
     case "connect.hubVerify":
     case "connect.hubReconnect":
       if (validId) return { workspace, action: name === "connect.hubVerify" ? "verify" : "reconnect", id };
       break;
     case "connect.hubAdmin": {
-      const kind = params.kind;
+      const { kind, action } = params;
       const actions = kind === "slack" ? HUB_SLACK_ACTIONS : kind === "feishu" || kind === "lark" ? HUB_FEISHU_ACTIONS : null;
-      if (actions?.has(action) && (id === "" || validId)) {
+      if (typeof action === "string" && actions?.has(action) && (id === "" || validId)) {
         return { workspace, action: "admin", body: { kind, action, ...(id !== "" ? { connectId: id } : {}), params: params.params ?? {} } };
       }
       break;
     }
-    case "connect.hubMoveIn":
+    case "connect.hubMoveIn": {
+      const { station } = params;
       if (id !== "" && typeof station === "string") return { workspace, action: "toHub", station, id };
       break;
-    case "connect.hubMoveOut":
+    }
+    case "connect.hubMoveOut": {
+      const { station } = params;
+      const revision = expectedRevision();
       if (validId && typeof station === "string" && revision > 0) return { workspace, action: "toStation", station, id, revision };
       break;
-    case "connect.hubResume":
+    }
+    case "connect.hubResume": {
+      const { station, resume } = params;
       if (id !== "" && typeof station === "string" && (resume === "finish" || resume === "abort")) {
         return { workspace, action: "resume", station, id, resume };
       }
       break;
+    }
   }
   throw CoreError.invalid(t("core-logic.hubConnect.invalid"));
 }

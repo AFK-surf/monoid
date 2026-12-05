@@ -74,6 +74,9 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
   let lang = self.lang
   let unavailable = hub_connect_fault(lang, "hub_connectors_unavailable").error
   let invalid = hub_connect_fault(lang, "invalid_params").error
+  if oauth_ws != "" && j_opt_str(params, "workspace").unwrap_or(oauth_ws) != oauth_ws {
+    return Some(protocol::CoreEvent::Err(id, invalid))
+  }
   let pool = match self.hub_connects.pool {
     Some(p) if self.hub_can_manage(ws) => p
     _ => return Some(protocol::CoreEvent::Err(id, unavailable))

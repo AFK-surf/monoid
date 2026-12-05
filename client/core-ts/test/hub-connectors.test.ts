@@ -72,6 +72,7 @@ test("Slack callback locates the workspace from Hub OAuth state and preserves th
     workspace: "ws", action: "admin", body: { kind: "slack", action: "installApp", params: { state, code } },
   });
   assert.equal(hubOperation("slack.installed", { state: "ws/st~A123~nonce", code }), null);
+  assert.throws(() => hubOperation("slack.installed", { code, state, workspace: "other" }));
   assert.throws(() => hubOperation("slack.installed", { state: "ws/hub~A123", code }));
   assert.throws(() => hubOperation("connect.hubAdmin", { workspace: "ws", kind: "slack", action: "exportForStation", id: "test" }));
 });
