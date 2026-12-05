@@ -339,7 +339,7 @@ fn ProfileDoor::crud_route(
         Ok(x) => x
         Err(e) => return Some(Some(said_json(400, e)))
       }
-      let job = ProfileCreateJob::{ stop: self.stop, data: self.data, runtime: rt, kind: kind, label: label, body_raw: ask.body, ask: ask }
+      let job = ProfileCreateJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, kind: kind, label: label, body_raw: ask.body, ask: ask }
       return if self.pool.submit(Job::ProfileCreate(job)) { Some(None) } else { Some(Some(said_json(503, "the station is busy; try again shortly"))) }
     }
     ("GET", 3) if parts[1] == "profiles" && parts[2] == "pace" => {
@@ -362,7 +362,7 @@ fn ProfileDoor::crud_route(
         Ok(x) => x
         Err(r) => return Some(Some(r))
       }
-      let job = MemberMachineProfileJob::{ stop: self.stop, data: self.data, runtime: rt, machine: m, ask: ask }
+      let job = MemberMachineProfileJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, body_raw: ask.body, machine: m, ask: ask }
       return if self.pool.submit(Job::MemberMachineProfile(job)) { Some(None) } else { Some(Some(said_json(503, "the station is busy; try again shortly"))) }
     }
     ("PUT", 3) if parts[1] == "profiles" && parts[2] != "" => {

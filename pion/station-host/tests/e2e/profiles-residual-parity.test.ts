@@ -17,10 +17,11 @@ setupRetireHarness();
 const json = (o: unknown) => Buffer.from(JSON.stringify(o));
 const baseProfile = { id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] };
 const subProfile = { id: "subp", name: "Sub", runtime: "claude", home: "homes/subp", access: { kind: "subscription" }, models: ["claude-opus-5-5"] };
+const w1OnlyProfile = { id: "w1only", name: "W1Only", runtime: "claude", home: "homes/w1only", withheld: ["w2"], access: { kind: "anthropic-api", key: "sk-ant-w1-secret-never-leak" }, models: ["claude-opus-5-5"] };
 
 test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes with strict permissions", { skip, timeout: 120_000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const a = stationDir({ language: "en", profiles: [baseProfile, subProfile], connects: [] });
+  const a = stationDir({ language: "en", profiles: [baseProfile, subProfile, w1OnlyProfile], connects: [] });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
   const joined = [{ workspace: "w2", workspace_name: "Other", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], revocations: [] }];
   const p = await plane(() => ({ workspace: "w1", workspace_name: "Team", name: "a", peers, grant_keys: grantKeys, joined, workspaces: joined }));
@@ -59,6 +60,15 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     assert.equal(created.status, 200, created.body);
     const pid = created.json.id as string;
     assert.ok(pid && created.json.overview && Array.isArray(created.json.overview.profiles), `expected {id, overview}: ${created.body}`);
+    // P0 R4: POST /profiles overview MUST be workspace-filtered and MUST NEVER leak raw access.key secrets!
+    assert.ok(!created.body.includes("sk-ant-fixture-key"), `P0 leak: baseProfile key leaked in POST /profiles response: ${created.body}`);
+    assert.ok(!created.body.includes("sk-ant-w1-secret-never-leak"), `P0 leak: w1OnlyProfile key leaked in POST /profiles response: ${created.body}`);
+    const w2Created = await call(w2Owner, "POST", "/profiles", { runtime: "claude", name: "W2 Team", access: { kind: "env" } });
+    assert.equal(w2Created.status, 200, w2Created.body);
+    assert.ok(!w2Created.body.includes("sk-ant-fixture-key") && !w2Created.body.includes("sk-ant-w1-secret-never-leak"), `P0 leak in w2 POST /profiles: ${w2Created.body}`);
+    const w1onlyInW2 = w2Created.json.overview.profiles.find((x: { id?: string }) => x.id === "w1only");
+    assert.ok(!w1onlyInW2 || (w1onlyInW2.serves === false && !String(w1onlyInW2.access?.key ?? "").includes("never-leak")), `P0 leak: w1only in w2 overview must not serve w2 or leak key: ${w2Created.body}`);
+    assert.equal((await call(owner, "DELETE", `/profiles/${w2Created.json.id}`)).status, 200);
 
     // P1-1: regular writable member cannot toggle enabled/workspaces/withheld (403); both workspaces+withheld rejected 400.
     assert.equal((await call(viewer, "PUT", `/profiles/${pid}`, { name: "No" })).status, 403);
@@ -105,9 +115,11 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     const loginGetActive = await call(owner, "GET", "/profiles/subp/login");
     assert.equal(loginGetActive.status, 200, loginGetActive.body);
     assert.ok(loginGetActive.json.job && loginGetActive.json.job.runtime === "claude", `expected active login job: ${loginGetActive.body}`);
-    // Read-only viewer and cross-workspace w2Owner must NOT see the active login job, and w2Owner must get 403 on DELETE!
+    // Read-only viewer and cross-workspace w2Owner must NOT see or mutate the active login job!
     assert.equal((await call(viewer, "GET", "/profiles/subp/login")).json.job, null, "read-only viewer must not see active login");
     assert.equal((await call(w2Owner, "GET", "/profiles/subp/login")).json.job, null, "cross-workspace viewer must not see w1 login");
+    assert.equal((await call(w2Owner, "POST", "/profiles/subp/login")).status, 403, "cross-workspace POST login must 403");
+    assert.equal((await call(w2Owner, "POST", "/profiles/subp/login-code", { code: "1234" })).status, 403, "cross-workspace POST login-code must 403");
     assert.equal((await call(w2Owner, "DELETE", "/profiles/subp/login")).status, 403, "cross-workspace DELETE login must 403");
     assert.equal((await call(viewer, "DELETE", "/profiles/subp/login")).status, 403);
     assert.equal((await call(owner, "DELETE", "/profiles/subp/login")).status, 200);
