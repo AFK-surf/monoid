@@ -282,10 +282,9 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
 
 // Restores `prev` into config.json after a bound-session sync failure so config.json never diverges from SQLite.
 fn ConnectsDoor::finish_enable(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, call : ConnectsCall) -> Result[Unit,Refusal] {
-  let parts = call.path.split("/").filter(fn(p : String) -> Bool { p != "" })
-  let cid = seg(parts[1])
-  if host_upkeep::connect_busy(w,self.data,cid) { return Err(refusal(409,"connect " + cid + " is moving to another station: edit it once it is there")) }
   let existing = match base_codec::json_parse(call.hub_enable) { Ok(j) => j; Err(_) => return Err(refusal(409,"The Station connector changed. Retry the edit")) }
+  let cid = field(existing,"id")
+  if host_upkeep::connect_busy(w,self.data,cid) { return Err(refusal(409,"connect " + cid + " is moving to another station: edit it once it is there")) }
   let input = match base_codec::json_parse(call.body) { Ok(j) => j; Err(_) => return Err(refusal(400,"invalid JSON")) }
   apply_connect_edit(w,db,owner,self.data,asker_of(w,self.data,call),cid,input,existing,expected=call.hub_enable,local=call.local)
 }

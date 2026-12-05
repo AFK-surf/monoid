@@ -260,17 +260,24 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
 
   // Recover a transfer already on disk, with no transfer token in the requesting client.
   let requestId = 30;
-  const resume = async (connect: string, stage: "finish" | "abort", role = "admin") => {
+  const connectRequest = async (method: string, path: string, body: object, role = "admin") => {
     const id = requestId++;
     send({ id, kind: "OPEN", workspace: "w1", station: station.id, flags: FLAG_FIN,
-      meta: { method: "POST", path: `/admin/api/connects/${connect}/hub/${stage}`,
+      meta: { method, path: `/admin/api/connects/${path}`,
         headers: [["content-type", "application/json"]], credential: signMemberJwt("w1", peer, role), sse: false },
-      body: Buffer.from('{"resume":true}') });
+      body: Buffer.from(JSON.stringify(body)) });
     const result = await head(id);
     assert.ok(result.kind === "RES");
+    await given("complete connect response " + id, () => frames.some((f) =>
+      f.id === id && (f.kind === "RES" || f.kind === "DATA") && (f.flags & FLAG_FIN) !== 0), detail);
     return { status: result.meta.status, text: text(id) };
   };
+  const resume = (connect: string, stage: "finish" | "abort", role = "admin") =>
+    connectRequest("POST", `${connect}/hub/${stage}`, { resume: true }, role);
   const [finishing, aborting] = hubConnects;
+  assert.ok(finishing && aborting);
+  assert.equal((await connectRequest("PUT", aborting.connectId, { enabled: true })).status, 409);
+  assert.equal((await connectRequest("DELETE", aborting.connectId, {})).status, 409);
   const inactive = await resume(finishing!.connectId, "finish");
   assert.equal(inactive.status, 409, inactive.text);
   assert.match(inactive.text, /Activate the same Hub connector/);
@@ -299,6 +306,16 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const resumed = restored.find((row: { id: string }) => row.id === aborting!.connectId);
   assert.equal(resumed?.enabled, true);
   assert.equal("hubTransferPending" in resumed, false);
+
+  assert.equal((await connectRequest("PUT", aborting.connectId, { enabled: false })).status, 200);
+  aborting.enabled = true;
+  const duplicateEnable = await connectRequest("PUT", aborting.connectId, { enabled: true });
+  assert.equal(duplicateEnable.status, 409, duplicateEnable.text);
+  assert.match(duplicateEnable.text, /active Monoid Hub connector/);
+  aborting.enabled = false;
+  const enabled = await connectRequest("PUT", aborting.connectId, { enabled: true });
+  assert.equal(enabled.status, 200, enabled.text);
+  assert.equal(JSON.parse(enabled.text).connects.find((row: { id: string }) => row.id === aborting.connectId)?.enabled, true);
 
   cloud.send(JSON.stringify({ type: "state", ...state, revocations: [{ kind: "sub", id: "user-lin", at: Math.floor(Date.now() / 1000) }] }));
   for (const id of [1]) {
