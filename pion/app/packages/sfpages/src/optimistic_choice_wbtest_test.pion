@@ -386,8 +386,9 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   { let __mbt_aa_124 = calls.length(); let __mbt_aa_125 = 3; let __mbt_aa_126 : String = "3 clicks must issue 3 RPCs immediately"; if !(__mbt_aa_124 == __mbt_aa_125) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:407" + ": " + __mbt_aa_126) } }
   { let __mbt_aa_127 = t.get(.Radio, label="30").check; let __mbt_aa_128 : String = "minute 30 must be selected optimistically"; if !(__mbt_aa_127 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:408" + ": " + __mbt_aa_128) } }
   { let __mbt_aa_129 = t.find(sf::t("web-pages.progress.remindNote")) is Some(_); let __mbt_aa_130 : String = "optimistic note must switch to remindNote immediately"; if !(__mbt_aa_129) { panic("assertion failed at optimistic_choice_wbtest.mbt:409: " + __mbt_aa_130) } }
-  { let __mbt_aa_131 = t.drawn_glass().length(); let __mbt_aa_132 = 0; let __mbt_aa_133 : String = "embedded progress_node taps must keep 0 glass"; if !(__mbt_aa_131 == __mbt_aa_132) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:410" + ": " + __mbt_aa_133) } }
+  { let __mbt_aa_131 = mbt_compat::arr_iter(t.drawn_glass()).any(fn(g) { g.4 == 6 }); let __mbt_aa_133 : String = "embedded progress_node taps must lift clear glass lens mid-flight"; if !(__mbt_aa_131) { panic("assertion failed at optimistic_choice_wbtest.mbt:410: " + __mbt_aa_133) } }
   t.run_for(ui::move_most_ms)
+  { let __mbt_aa_131b = t.drawn_glass().length(); let __mbt_aa_132b = 0; let __mbt_aa_133b : String = "embedded progress_node tap lenses must settle back to 0 glass"; if !(__mbt_aa_131b == __mbt_aa_132b) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:411" + ": " + __mbt_aa_133b) } }
   let r20_cx = r20.0 + r20.2 / 2.0
   let r30_cx = r30.0 + r30.2 / 2.0
   let cx_at_30 = minute_pill_cx()
@@ -603,7 +604,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   { let __mbt_aa_246 = t.get(.Radio, label="20").check; let __mbt_aa_247 : String = "Interleaving E: topic3(30) must NOT overwrite in-flight 4th click 20"; if !(__mbt_aa_246 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:624" + ": " + __mbt_aa_247) } }
   (calls[before_leg_e + 3].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
   push_unversioned(20.0, "remind")
-  t.run_for(ui::move_most_ms)
+  t.run_for(2.0 * ui::move_most_ms)
   { let __mbt_aa_248 = t.get(.Radio, label="20").check; let __mbt_aa_249 : String = "Interleaving E must settle on 20"; if !(__mbt_aa_248 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:628" + ": " + __mbt_aa_249) } }
   t.assert_idle()
 

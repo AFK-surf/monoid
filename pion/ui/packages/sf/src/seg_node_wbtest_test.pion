@@ -266,13 +266,29 @@ test "a choice of a few as nodes short of room with unequal fitted option widths
     mbt_compat::arr_filter(t.drawn_rects(), fn(d) { (d.4 >> 8) == rgb && d.3 == segmented_h })[0].2
   }
   { let __mbt_aa_74 = (thumb_w() - w0).abs() < 0.5; if !(__mbt_aa_74) { panic("assertion failed at seg_node_wbtest.mbt:266: expected true") } }
+  // Liquid mode tap lifts the clear glass lens mid-flight (smooth center interpolation) and lands on solid w1.
+  let c0x = radios[0].rect.0 + w0 / 2.0
+  let c1x = radios[1].rect.0 + w1 / 2.0
   let (rx, ry, rw, rh) = radios[1].rect
   t.tap(rx + rw / 2.0, ry + rh / 2.0)
+  t.run_for(ui::move_most_ms / 16.0)
+  let lenses = mbt_compat::arr_filter(t.drawn_instances(), fn(i) { i[5] == 6.0 })
+  if !(lenses.length() == 1) { panic("assertion failed: liquid tap mid-move must draw 1 clear glass lens") }
+  let mid_cx = lenses[0][0] + lenses[0][2] / 2.0
+  if !(mid_cx > c0x + 1.0 && mid_cx < c1x - 1.0) { panic("assertion failed: liquid tap lens center must interpolate between options") }
+  t.run_for(ui::move_most_ms)
+  { let __mbt_aa_77 = (thumb_w() - w1).abs() < 0.5; if !(__mbt_aa_77) { panic("assertion failed at seg_node_wbtest.mbt:273: expected true") } }
+  // Solid mode tap keeps the opaque pill at segmented_h and interpolates width smoothly back from w1 to w0.
+  ui::set_glass_solid(Some(true))
+  t.draw()
+  let (r0x, r0y, r0w, r0h) = radios[0].rect
+  t.tap(r0x + r0w / 2.0, r0y + r0h / 2.0)
   t.run_for(ui::move_most_ms / 16.0)
   let mid_w = thumb_w()
   { let __mbt_aa_75 = mid_w > w0 + 1.0 && mid_w < w1 - 1.0; let __mbt_aa_76 : String = "thumb width mid-move \{mbt_compat::double_to_string(mid_w)} between \{mbt_compat::double_to_string(w0)} and \{mbt_compat::double_to_string(w1)}"; if !(__mbt_aa_75) { panic("assertion failed at seg_node_wbtest.mbt:271: " + __mbt_aa_76) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_77 = (thumb_w() - w1).abs() < 0.5; if !(__mbt_aa_77) { panic("assertion failed at seg_node_wbtest.mbt:273: expected true") } }
+  if !((thumb_w() - w0).abs() < 0.5) { panic("assertion failed: solid tap must settle back to w0") }
+  ui::set_glass_solid(Option::None)
 }
 
 ///|

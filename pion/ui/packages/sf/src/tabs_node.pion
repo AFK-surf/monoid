@@ -192,6 +192,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
           |> ignore
           let tap_commit = fn(sel : Int) {
             let dd_host_before = dd.host_node()
+            let prev = place_of(signals::untracked(chosen))
             match mbt_compat::arr_get(tabs, sel) {
               Some((k, _)) => if k != signals::untracked(chosen) { choose(k) }
               Option::None => ()
@@ -204,7 +205,13 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
             if no_lens() && (dd.pressing() || dd.has_pending_release()) {
               dd.drop_lens()
             }
-            dd.slide_to(settled.to_double(), spec=motion::snappy_damped)
+            if settled != prev && !no_lens() && !ui::reduced_motion() {
+              dd.claim_gesture(strip)
+              dd.press()
+              dd.settle_to(settled.to_double(), spec=motion::snappy_damped, within_frac=0.08, relative_trip=true)
+            } else {
+              dd.slide_to(settled.to_double(), spec=motion::snappy_damped)
+            }
           }
           let drag_commit = fn(sel : Int, spec : Option[motion::Spec]) {
             let dd_host_before = dd.host_node()

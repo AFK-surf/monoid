@@ -16,7 +16,9 @@ import "view"
 // Tests for clear liquid glass press/drag lens across all four segmented/pill-tab controls:
 // `seg_node`, `seg_icons_node`, `seg_fill_node`, and `tabs_node(look=Pill)`.
 // Verifies the intentional mouse vs touch contract in both Light and Dark themes:
-// 1. Mouse click on an unselected segment switches cleanly with 0 glass lens at all times (cold/warm, 0 relayout).
+// 1. Mouse click on an unselected segment keeps 0 glass while held down; on release in Liquid mode (!reduced_motion)
+//    it lifts 1 clear `kind == 6` refraction lens mid-flight and settles cleanly back to 0 glass (solid, reduced_motion,
+//    and Underline stay 0 glass throughout).
 // 2. Holding (200ms) or horizontally dragging from the ALREADY-SELECTED segment lifts 1 clear `kind == 6`
 //    liquid glass lens (`blur == 0`, `droplet_role = 3`, `refraction > 0`, `chroma == 0.04 * p`) and settles back to 0.
 // 3. `MBUI_GLASS=solid`: zero glass instances while held/dragged, solid thumb stays opaque, selection still works.
@@ -27,7 +29,7 @@ import "view"
 // moved to 00_init_order_test.pion: seg_hold_wait_ms
 
 ///|
-fn seg_glass_assert_mouse_tap_zero_lens(t : ui::Tester, target : ui::SemNode, verify_selected : () -> Bool, label : String) -> Result[Unit, MbtFailure] {
+fn seg_glass_assert_mouse_tap_zero_lens(t : ui::Tester, target : ui::SemNode, verify_selected : () -> Bool, expect_tap_lens : Bool, label : String) -> Result[Unit, MbtFailure] {
   let has_lifted_thumb = fn() {
     let lifted = ui::tree_theme().lifted
     mbt_compat::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == lifted && r.2 > 10.0 && r.3 > 10.0 })
@@ -47,7 +49,15 @@ fn seg_glass_assert_mouse_tap_zero_lens(t : ui::Tester, target : ui::SemNode, ve
   { let __mbt_aa_11 = t.audit(); let __mbt_aa_12 : String = "\{label}: pressed audit"; if !(__mbt_aa_11 == []) { return Err(Failure("assert_eq failed at seg_glass_lens_wbtest.mbt:37" + ": " + __mbt_aa_12)) } }
   t.release(px, py)
   t.run_for(part_whole_ms / 2.0)
-  { let __mbt_aa_13 = t.drawn_glass().length(); let __mbt_aa_14 = 0; let __mbt_aa_15 : String = "\{label}: mid-slide after mouse tap must stay 0 glass"; if !(__mbt_aa_13 == __mbt_aa_14) { return Err(Failure("assert_eq failed at seg_glass_lens_wbtest.mbt:40" + ": " + __mbt_aa_15)) } }
+  if expect_tap_lens {
+    let lenses = mbt_compat::arr_filter(t.drawn_instances(), fn(i) { i[5] == 6.0 })
+    if !(lenses.length() == 1) { return Err(Failure("assert_eq failed at seg_glass_lens_wbtest.mbt:40: " + "\{label}: mid-flight after liquid tap must lift 1 clear glass lens")) }
+    if !(lenses[0][14] == 0.0) { return Err(Failure("assert_eq failed at seg_glass_lens_wbtest.mbt:40: " + "\{label}: tap lens must have blur == 0")) }
+    if !((lenses[0][7] - -48.0).abs() < 0.01) { return Err(Failure("assertion failed at seg_glass_lens_wbtest.mbt:40: " + "\{label}: tap lens must emit droplet_role=3")) }
+    if !(lenses[0][21] > 0.0) { return Err(Failure("assertion failed at seg_glass_lens_wbtest.mbt:40: " + "\{label}: tap lens must have refraction > 0")) }
+  } else {
+    { let __mbt_aa_13 = t.drawn_glass().length(); let __mbt_aa_14 = 0; let __mbt_aa_15 : String = "\{label}: mid-slide after mouse tap must stay 0 glass"; if !(__mbt_aa_13 == __mbt_aa_14) { return Err(Failure("assert_eq failed at seg_glass_lens_wbtest.mbt:40" + ": " + __mbt_aa_15)) } }
+  }
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_16 = t.drawn_glass().length(); let __mbt_aa_17 = 0; let __mbt_aa_18 : String = "\{label}: settled after mouse tap must have 0 glass"; if !(__mbt_aa_16 == __mbt_aa_17) { return Err(Failure("assert_eq failed at seg_glass_lens_wbtest.mbt:42" + ": " + __mbt_aa_18)) } }
   { let __mbt_aa_19 = verify_selected(); let __mbt_aa_20 : String = "\{label}: release must switch selection"; if !(__mbt_aa_19) { return Err(Failure("assertion failed at seg_glass_lens_wbtest.mbt:43" + ": " + __mbt_aa_20)) } }
@@ -121,7 +131,7 @@ test "seg_node: mouse tap 0-lens and selected hold/drag lens in light/dark, soli
       t.draw()
       let opt0 = t.get(.Radio, label="今天")
       let opt2 = t.get(.Radio, label="30 天")
-      (match seg_glass_assert_mouse_tap_zero_lens(t, opt2, fn() { chosen.get() == 2 }, "seg_node tap dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_38) => __mbt_ok_38, Err(__mbt_err_39) => panic((__mbt_err_39).to_string()) })
+      (match seg_glass_assert_mouse_tap_zero_lens(t, opt2, fn() { chosen.get() == 2 }, mode == 0, "seg_node tap dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_38) => __mbt_ok_38, Err(__mbt_err_39) => panic((__mbt_err_39).to_string()) })
       (match seg_glass_assert_selected_hold_drag_lens(t, opt2, opt0, fn() { chosen.get() == 0 }, solid, "seg_node drag dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_40) => __mbt_ok_40, Err(__mbt_err_41) => panic((__mbt_err_41).to_string()) })
       ui::set_glass_solid(Option::None)
     }
@@ -180,7 +190,7 @@ test "seg_icons_node: mouse tap 0-lens and selected hold/drag lens in light/dark
         t.run_for(ui::move_most_ms)
       }
       let target = t.get(.Radio, label="看板")
-      (match seg_glass_assert_mouse_tap_zero_lens(t, target, fn() { chosen.get() == "grid" }, "seg_icons_node tap dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_42) => __mbt_ok_42, Err(__mbt_err_43) => panic((__mbt_err_43).to_string()) })
+      (match seg_glass_assert_mouse_tap_zero_lens(t, target, fn() { chosen.get() == "grid" }, mode == 0, "seg_icons_node tap dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_42) => __mbt_ok_42, Err(__mbt_err_43) => panic((__mbt_err_43).to_string()) })
       (match seg_glass_assert_selected_hold_drag_lens(t, target, active, fn() { chosen.get() == "list" }, solid, "seg_icons_node drag dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_44) => __mbt_ok_44, Err(__mbt_err_45) => panic((__mbt_err_45).to_string()) })
       ui::set_glass_solid(Option::None)
     }
@@ -212,7 +222,7 @@ test "seg_fill_node: mouse tap 0-lens and selected hold/drag lens in light/dark,
       t.draw()
       let opt0 = t.get(.Radio, label="系统")
       let opt2 = t.get(.Radio, label="深色")
-      (match seg_glass_assert_mouse_tap_zero_lens(t, opt2, fn() { chosen.get() == 2 }, "seg_fill_node tap dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_46) => __mbt_ok_46, Err(__mbt_err_47) => panic((__mbt_err_47).to_string()) })
+      (match seg_glass_assert_mouse_tap_zero_lens(t, opt2, fn() { chosen.get() == 2 }, mode == 0, "seg_fill_node tap dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_46) => __mbt_ok_46, Err(__mbt_err_47) => panic((__mbt_err_47).to_string()) })
       (match seg_glass_assert_selected_hold_drag_lens(t, opt2, opt0, fn() { chosen.get() == 0 }, solid, "seg_fill_node drag dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_48) => __mbt_ok_48, Err(__mbt_err_49) => panic((__mbt_err_49).to_string()) })
       ui::set_glass_solid(Option::None)
     }
@@ -244,7 +254,7 @@ test "tabs_node(Pill): mouse tap 0-lens and selected hold/drag lens; Underline s
       t.draw()
       let opt_a = t.get(view::Role::Tab, label="概览")
       let opt_c = t.get(view::Role::Tab, label="任务")
-      (match seg_glass_assert_mouse_tap_zero_lens(t, opt_c, fn() { chosen.get() == "c" }, "tabs_node(Pill) tap dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_50) => __mbt_ok_50, Err(__mbt_err_51) => panic((__mbt_err_51).to_string()) })
+      (match seg_glass_assert_mouse_tap_zero_lens(t, opt_c, fn() { chosen.get() == "c" }, mode == 0, "tabs_node(Pill) tap dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_50) => __mbt_ok_50, Err(__mbt_err_51) => panic((__mbt_err_51).to_string()) })
       (match seg_glass_assert_selected_hold_drag_lens(t, opt_c, opt_a, fn() { chosen.get() == "a" }, solid, "tabs_node(Pill) drag dark=\{dark} mode=\{mode}") { Ok(__mbt_ok_52) => __mbt_ok_52, Err(__mbt_err_53) => panic((__mbt_err_53).to_string()) })
       ui::set_glass_solid(Option::None)
     }
@@ -263,7 +273,7 @@ test "tabs_node(Pill): mouse tap 0-lens and selected hold/drag lens; Underline s
   }, theme=ui_theme_now)
   t.draw()
   let target = t.get(view::Role::Tab, label="任务")
-  (match seg_glass_assert_mouse_tap_zero_lens(t, target, fn() { chosen.get() == "b" }, "tabs_node(Underline)") { Ok(__mbt_ok_54) => __mbt_ok_54, Err(__mbt_err_55) => panic((__mbt_err_55).to_string()) })
+  (match seg_glass_assert_mouse_tap_zero_lens(t, target, fn() { chosen.get() == "b" }, false, "tabs_node(Underline)") { Ok(__mbt_ok_54) => __mbt_ok_54, Err(__mbt_err_55) => panic((__mbt_err_55).to_string()) })
   set_dark(Option::None)
 }
 
