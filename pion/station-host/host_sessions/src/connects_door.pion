@@ -46,6 +46,7 @@ pub struct ConnectsDone {
   overview : String
   changed : Bool
   reconnect : String
+  clear_binding : String
   // A chat relayed: what is kept of it, its answer made of it (relay.pion `keep_relay`).
   relay : Option[RelayWrite]
 }
@@ -62,13 +63,13 @@ struct MemberConnects {
   token : Int64
 }
 
-fn MemberConnects::told(self : MemberConnects, status : Int, body : base_codec::Json, overview : String, changed : Bool, reconnect : String) -> Unit {
-  let done = ConnectsDone::{token:self.token,status:status,body:base_codec::json_stringify(body),overview:overview,changed:changed,reconnect:reconnect,relay:None}
+fn MemberConnects::told(self : MemberConnects, status : Int, body : base_codec::Json, overview : String, changed : Bool, reconnect : String, clear_binding : String = "") -> Unit {
+  let done = ConnectsDone::{token:self.token,status:status,body:base_codec::json_stringify(body),overview:overview,changed:changed,reconnect:reconnect,clear_binding:clear_binding,relay:None}
   if self.box.send(Request::ConnectsDone(done)) { wake() }
 }
 
 fn MemberConnects::relayed(self : MemberConnects, r : RelayWrite) -> Unit {
-  if self.box.send(Request::ConnectsDone(ConnectsDone::{token:self.token,status:200,body:"{}",overview:"",changed:false,reconnect:"",relay:Some(r)})) { wake() }
+  if self.box.send(Request::ConnectsDone(ConnectsDone::{token:self.token,status:200,body:"{}",overview:"",changed:false,reconnect:"",clear_binding:"",relay:Some(r)})) { wake() }
 }
 
 fn MemberConnects::refused(self : MemberConnects, r : Refusal) -> Unit { self.told(r.status,base_codec::json_obj([("error",base_codec::json_str(r.words))]),"",false,"") }
@@ -156,7 +157,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     } else {
       db.run("DELETE FROM identities WHERE viewer = ?1 AND slack_user = ?2",[base_codec::json_str(viewer.email),base_codec::json_str(user)])
     }
-    return match res { Ok(_) => self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:false,reconnect:"",relay:None}); Err(e) => Some(said_error(500,e.message)) }
+    return match res { Ok(_) => self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:false,reconnect:"",clear_binding:"",relay:None}); Err(e) => Some(said_error(500,e.message)) }
   }
   if call.method == "POST" && n == 3 && parts[0] == "connects" && parts[2] == "session" {
     return match bind_single(w,db,owner,self.data,seg(parts[1]),field(input,"session"),field(input,"title"),viewer.email) {
@@ -165,7 +166,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     }
   }
   if call.method == "POST" && n == 3 && parts[0] == "connects" && parts[2] == "reconnect" {
-    return self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{\"ok\":true}",overview:"",changed:false,reconnect:seg(parts[1]),relay:None})
+    return self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{\"ok\":true}",overview:"",changed:false,reconnect:seg(parts[1]),clear_binding:"",relay:None})
   }
   // (what asks Slack, Feishu or another station: on the pool, its asker kept here by a token; a path none answers is
   // refused there)
@@ -187,6 +188,9 @@ fn ConnectsDoor::later(self : ConnectsDoor, call : ConnectsCall, asker : Connect
 
 // What a route came to, on the actor (whether a chat was relayed, so what waits is delivered at once): the connects run as config.json says, the overview told, its asker answered.
 fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> base_codec::Json, connects_reload : Channel[host_connects::ConnectsCtl], publish : () -> Unit) -> Bool {
+  if done.clear_binding != "" {
+    let _ = db.run("DELETE FROM bindings WHERE connect = ?1", [base_codec::json_str(done.clear_binding)])
+  }
   if done.changed || done.reconnect != "" {
     let _ = connects_reload.send(if done.reconnect != "" { host_connects::ConnectsCtl::Reconnect(done.reconnect) } else { host_connects::ConnectsCtl::Reload })
     if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect) }
@@ -328,6 +332,12 @@ fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> U
   spawn(s,fn() -> Unit { run_registrar(w,job) })
   let wjob = self.registrar_job()
   spawn(s,fn() -> Unit { run_weixin_registrar(w,wjob) })
+  let wx_regs = self.weixin_regs
+  let wx_stop = self.stop
+  spawn(s,fn() -> Unit {
+    while !host_runtime::cancelled(wx_stop) { sleep_watch_ms(w,wx_stop,60000) }
+    wx_regs.cancel_all_polls()
+  })
 }
 
 // Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.

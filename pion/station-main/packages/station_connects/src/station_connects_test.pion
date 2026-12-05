@@ -2068,4 +2068,81 @@ test "weixin: thread parsing, origin pinning, markdown/card/cdn parity, bound-us
     }
     _ => panic("expected Confirmed QR status")
   }
+
+  // Recipient bot check & non-user message_type rejection
+  let wrong_bot_json = match base_codec::json_parse("{\"message_id\":103,\"from_user_id\":\"u1@im.wechat\",\"to_user_id\":\"other-bot@im.bot\",\"message_type\":1,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"wrong bot\"}}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  debug_assert(parse_weixin_inbound(wrong_bot_json, "bot@im.bot", "u1@im.wechat") is None, "message addressed to another bot rejected")
+  let odd_type_json = match base_codec::json_parse("{\"message_id\":104,\"from_user_id\":\"u1@im.wechat\",\"to_user_id\":\"bot@im.bot\",\"message_type\":9,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"sys\"}}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  debug_assert(parse_weixin_inbound(odd_type_json, "bot@im.bot", "u1@im.wechat") is None, "non-user message_type rejected")
+}
+
+test "weixin crypto: AES-128-ECB PKCS#7, key parsing, and MD5 vectors" {
+  // RFC 1321 MD5 vectors
+  assert_eq_str(weixin_md5_hex("".to_bytes()), "d41d8cd98f00b204e9800998ecf8427e", "md5 empty")
+  assert_eq_str(weixin_md5_hex("abc".to_bytes()), "900150983cd24fb0d6963f7d28e17f72", "md5 abc")
+  assert_eq_str(weixin_md5_hex("message digest".to_bytes()), "f96b697d7cb7938d525a2f31aaf161d0", "md5 message digest")
+
+  // AES key parsing: 32-char hex, base64 of 16 raw bytes, base64 of 32-char ASCII hex
+  let hex_key = "000102030405060708090a0b0c0d0e0f"
+  let key = match weixin_parse_aes_key(hex_key) {
+    Ok(k) => k
+    Err(e) => panic("hex key failed: " + e)
+  }
+  assert_eq_str(base_codec::hex_encode(key), hex_key, "parsed 32-char hex key")
+  let b64_raw = base_codec::base64_encode(key)
+  match weixin_parse_aes_key(b64_raw) {
+    Ok(k) => assert_eq_str(base_codec::hex_encode(k), hex_key, "parsed base64 raw key")
+    Err(e) => panic("base64 raw key failed: " + e)
+  }
+  let b64_hex = base_codec::base64_encode(hex_key.to_bytes())
+  match weixin_parse_aes_key(b64_hex) {
+    Ok(k) => assert_eq_str(base_codec::hex_encode(k), hex_key, "parsed base64 ascii-hex key")
+    Err(e) => panic("base64 ascii-hex key failed: " + e)
+  }
+  debug_assert(weixin_parse_aes_key("too-short") is Err(_), "invalid AES key rejected")
+
+  // NIST FIPS-197 Appendix C.1 AES-128 single-block vector + PKCS#7 padding block
+  let nist_plain = match base_codec::hex_decode("00112233445566778899aabbccddeeff") {
+    Some(b) => b
+    None => panic("hex decode failed")
+  }
+  let enc = match weixin_aes_ecb_encrypt(key, nist_plain) {
+    Ok(c) => c
+    Err(e) => panic("encrypt failed: " + e)
+  }
+  assert_eq_str(enc.length().to_string(), "32", "16-byte plaintext pads to 32 bytes")
+  let first_block = Bytes::new(16)
+  for i in 0..<16 {
+    first_block[i] = enc[i]
+  }
+  assert_eq_str(base_codec::hex_encode(first_block), "69c4e0d86a7b0430d8cdb78070b4c55a", "NIST FIPS-197 AES-128 block matches")
+  match weixin_aes_ecb_decrypt(key, enc) {
+    Ok(dec) => assert_eq_str(base_codec::hex_encode(dec), "00112233445566778899aabbccddeeff", "NIST block roundtrip")
+    Err(e) => panic("decrypt failed: " + e)
+  }
+
+  // Multi-block (>64 bytes) & empty roundtrips
+  let long_msg = "0123456789abcdef-multi-block-payload-exceeding-four-aes-blocks-for-bitslice-verify!"
+  let enc_long = match weixin_aes_ecb_encrypt(key, long_msg.to_bytes()) {
+    Ok(c) => c
+    Err(e) => panic("long encrypt failed: " + e)
+  }
+  match weixin_aes_ecb_decrypt(key, enc_long) {
+    Ok(dec) => assert_eq_str(dec.to_string(), long_msg, "multi-block roundtrip")
+    Err(e) => panic("long decrypt failed: " + e)
+  }
+  let enc_empty = match weixin_aes_ecb_encrypt(key, "".to_bytes()) {
+    Ok(c) => c
+    Err(e) => panic("empty encrypt failed: " + e)
+  }
+  match weixin_aes_ecb_decrypt(key, enc_empty) {
+    Ok(dec) => assert_eq_str(dec.length().to_string(), "0", "empty roundtrip")
+    Err(e) => panic("empty decrypt failed: " + e)
+  }
 }

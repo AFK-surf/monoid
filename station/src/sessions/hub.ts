@@ -421,6 +421,9 @@ export class Retiring extends Error {
   }
 }
 
+/// Deterministic configuration error while opening a session (retrying will not succeed until config changes).
+class PermanentSessionError extends Error {}
+
 /// What a station retired from `ws` says its chats there are of once the station they went to took them: no workspace
 /// it is in, so they are out of every device's sight here (replica/retire.ts).
 export const retiredWs = (ws: string) => `retired:${ws}`;
@@ -1816,6 +1819,10 @@ export class Hub {
         }
       } catch (error) {
         log.error("hub", "cannot create session", { session: key, error: (error as Error).message });
+        // Durable-cursor transports like WeChat must not acknowledge or advance their cursor on transient failures.
+        if (connect.kind === "weixin" && !(error instanceof PermanentSessionError)) {
+          throw error;
+        }
         await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []);
         return;
       }
@@ -2986,11 +2993,11 @@ export class Hub {
     const home = this.workspaces()[0] ?? null;
     const chosen = message?.model ?? null;
     const runtime = chosen === null ? connect.bind.runtime : runtimeNamed(chosen.runtime);
-    if (runtime === null) throw new Error(`unknown runtime ${chosen?.runtime}`);
+    if (runtime === null) throw new PermanentSessionError(`unknown runtime ${chosen?.runtime}`);
     const model = chosen === null ? (connect.bind.model ?? null) : chosen.model;
     const fits = chosen === null ? profilesFor(config, connect, home) : config.profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime) && allowedIn(p, connect.workspace ?? null, home) && serves(p, model));
-    if (fits.length === 0 && chosen !== null) throw new Error(tr(stationLang(), "station.session.noProfileForModel", { model: model ?? runtimeTitle(runtime), runtime: runtimeTitle(runtime) }));
-    if (fits.length === 0 && profilesFor(config, connect).length > 0) throw new Error(tr(stationLang(), "station.session.noProfileHere", { runtime: runtimeTitle(connect.bind.runtime) }));
+    if (fits.length === 0 && chosen !== null) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileForModel", { model: model ?? runtimeTitle(runtime), runtime: runtimeTitle(runtime) }));
+    if (fits.length === 0 && profilesFor(config, connect).length > 0) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileHere", { runtime: runtimeTitle(connect.bind.runtime) }));
     const boundIds = chosen === null && connect.bind.profiles && connect.bind.profiles.length > 0
       ? connect.bind.profiles
       : chosen === null && connect.bind.profile !== undefined

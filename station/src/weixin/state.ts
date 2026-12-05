@@ -80,8 +80,8 @@ export class WeixinState {
     this.save();
   }
 
-  threadOf(scope: string, userId: string): string {
-    return this.kept[scope]?.threads?.[userId] ?? userId;
+  threadOf(scope: string, userId: string, fallback = userId): string {
+    return this.kept[scope]?.threads?.[userId] ?? fallback;
   }
 
   setThread(scope: string, userId: string, threadTs: string) {

@@ -495,9 +495,9 @@ test("sessionInstructions Comma memory overlay matches Pion station_drivers byte
   const { createHash } = await import("node:crypto");
   const hostMem = "HOST_RULE\n\n<station-memory station=\"gt1\" path=\"/mem/skills/machines/gt1.md\">\nSTATION_FACT\n</station-memory>";
   const cases: readonly [string, ts.CommaMemory | null, number, string][] = [
-    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 7882, "194c4d310a12a566adc379291e632b5332bf8413620773ba3a88bb44f61cd1b4"],
-    ["comma-empty", { mode: "comma", content: "" }, 7832, "5c28bada47cddfc95fee34da3573e5633108919084077c3339a303042b9331eb"],
-    ["normal", null, 9837, "00e08f5199428d598aefd900618b410266aa949e3da2edbabdb17c58746120cf"],
+    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 7903, "d8807e5dbd3b9c01644f963c4788b20eb26702753a4134f647543b4ca97ddc57"],
+    ["comma-empty", { mode: "comma", content: "" }, 7853, "d4884630b3bc85c9b6e79594ff580af23048abad0e5ba1bfc26bcb9303554c1b"],
+    ["normal", null, 9858, "ea1427b72622892f238ef0d327f0926a3eb3bf4c2d9027987c5df5a554c317dd"],
   ];
   for (const [label, cm, expectedBytes, expectedSha] of cases) {
     const out = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", cm);

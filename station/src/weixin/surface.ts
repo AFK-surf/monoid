@@ -206,6 +206,7 @@ export function parseWeixinMessage(msg: WeixinMessage): { text: string; files: I
 export type WeixinSurfaceOptions = {
   connect: string;
   stateKey?: string;
+  bindingId?: string | null;
   token: string;
   botId: string;
   userId?: string | null;
@@ -227,6 +228,7 @@ export class WeixinSurface implements Connection {
   readonly connect: string;
   readonly stateKey: string;
   readonly client: WeixinClient;
+  private readonly bindingIdValue: string | null;
   private readonly botIdValue: string;
   private readonly boundUserId: string | null;
   private readonly botNameValue: string;
@@ -254,6 +256,7 @@ export class WeixinSurface implements Connection {
     }
     this.connect = options.connect;
     this.stateKey = options.stateKey?.trim() || options.connect;
+    this.bindingIdValue = options.bindingId?.trim() || null;
     this.botIdValue = options.botId.trim();
     this.boundUserId = options.userId?.trim() || null;
     this.botNameValue = options.botName?.trim() || this.botIdValue;
@@ -460,7 +463,8 @@ export class WeixinSurface implements Connection {
         : msg.seq !== undefined
           ? String(msg.seq)
           : String(msg.create_time_ms ?? this.clock.currentTimeMillisUnsafe());
-      const threadTs = this.state.threadOf(this.stateKey, from);
+      const defaultThreadTs = this.bindingIdValue ? `${from}.${this.bindingIdValue}` : from;
+      const threadTs = this.state.threadOf(this.stateKey, from, defaultThreadTs);
 
       const event: ChatEvent = {
         type: "message",

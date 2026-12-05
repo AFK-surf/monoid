@@ -381,6 +381,13 @@ pub fn apply_connect_config_patch(
         let prev_base = if prev_base_raw != "" { prev_base_raw } else { station_connects::WEIXIN_DEFAULT_BASE_URL }
         let prev_cdn_raw = j_str(cur_obj, "cdnBaseUrl").trim()
         let prev_cdn = if prev_cdn_raw != "" { prev_cdn_raw } else { station_connects::WEIXIN_DEFAULT_CDN_BASE_URL }
+        let prev_bot_id = j_str(cur_obj, "botId").trim()
+        let prev_user_id = j_str(cur_obj, "userId").trim()
+        let prev_binding_id = {
+          let b = j_str(cur_obj, "bindingId").trim()
+          if b != "" { b } else { j_str(cur_obj, "registration").trim() }
+        }
+        let prev_reg = j_str(cur_obj, "registration").trim()
         let next_w : Array[(String, base_codec::Json)] = []
         for pair in cur_w { next_w.push(pair) }
         let mut token_replaced = false
@@ -393,7 +400,31 @@ pub fn apply_connect_config_patch(
               }
               _ => ()
             }
-          } else if pair.0 == "botId" || pair.0 == "userId" || pair.0 == "botName" || pair.0 == "routeTag" || pair.0 == "bindingId" || pair.0 == "registration" {
+          } else if pair.0 == "botId" || pair.0 == "userId" || pair.0 == "bindingId" || pair.0 == "registration" {
+            let prev_val = if pair.0 == "botId" {
+              prev_bot_id
+            } else if pair.0 == "userId" {
+              prev_user_id
+            } else if pair.0 == "bindingId" {
+              prev_binding_id
+            } else {
+              prev_reg
+            }
+            match pair.1 {
+              Str(s) => {
+                let sv = s.trim()
+                if sv != "" && sv != prev_val {
+                  return Err("weixin." + pair.0 + " is read-only and can only be changed by rebinding via QR scan")
+                }
+              }
+              Null => {
+                if prev_val != "" {
+                  return Err("weixin." + pair.0 + " is read-only and cannot be cleared via edit")
+                }
+              }
+              _ => return Err("weixin." + pair.0 + " is read-only and can only be changed by rebinding via QR scan")
+            }
+          } else if pair.0 == "botName" || pair.0 == "routeTag" {
             match pair.1 {
               Str(s) if s.trim() != "" => base_codec::json_obj_set(next_w, pair.0, base_codec::json_str(s.trim()))
               _ => ()

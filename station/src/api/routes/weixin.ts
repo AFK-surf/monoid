@@ -26,14 +26,33 @@ type Json = any;
 export type WeixinRoutesDeps = Omit<ConnectEditDeps, "entry"> & { weixin: WeixinParts };
 
 /// A WeChat connect's part of its config entry (`weixin`): keeps stored secret fields when omitted,
-/// pins `baseUrl`/`cdnBaseUrl` to trusted HTTPS origins, and refuses to move a saved bearer token to a new origin.
+/// keeps bound identity fields read-only on edit, pins `baseUrl`/`cdnBaseUrl` to trusted HTTPS origins,
+/// and refuses to move a saved bearer token to a new origin.
 export const weixinEntry: EntryEdit = (given, had) => {
   if (!isObject(given) && had === null) return null;
   const w: Json = { ...(had ?? {}) };
   const [, newToken] = field(given, "token");
-  for (const key of ["token", "botId", "userId", "routeTag", "botName", "registration", "bindingId"]) {
-    const [, value] = field(given, key);
-    if (value !== null) w[key] = value;
+  const identityKeys = ["botId", "userId", "bindingId", "registration"] as const;
+  if (had !== null) {
+    for (const key of identityKeys) {
+      const [present, value] = field(given, key);
+      const prev = typeof had[key] === "string" ? had[key].trim() : "";
+      if (present && value !== null && value !== prev) {
+        throw new Refused(400, `WeChat ${key} cannot be edited directly; rebind the bot instead`);
+      }
+      if (present && value === null && prev !== "") {
+        throw new Refused(400, `WeChat ${key} cannot be cleared directly; rebind the bot instead`);
+      }
+    }
+    for (const key of ["token", "routeTag", "botName"]) {
+      const [, value] = field(given, key);
+      if (value !== null) w[key] = value;
+    }
+  } else {
+    for (const key of ["token", "botId", "userId", "routeTag", "botName", "registration", "bindingId"]) {
+      const [, value] = field(given, key);
+      if (value !== null) w[key] = value;
+    }
   }
   const baseUrl = str(get(given, "baseUrl"));
   if (baseUrl !== undefined && baseUrl.trim() !== "") {
@@ -106,6 +125,7 @@ export const weixinRoutes = (deps: WeixinRoutesDeps): Route[] => {
       if (!sameBot) {
         weixin.weixinState.drop(oldStateKey);
         weixin.weixinState.drop(id);
+        deps.hub()?.store.setBinding(id, null);
       }
       const nextBindingId = sameBot && prevBindingId !== null ? prevBindingId : registration;
       const overview = await save(r, `weixin rebind of ${id}`, (doc) => {

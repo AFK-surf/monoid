@@ -76,8 +76,9 @@ test "weixin_process_poll_batch enforces bound-user admission and fail-closed em
   match r_owner {
     Ok((st, delivered, _)) => {
       debug_assert(delivered == 1 && seen_owner.length() == 1, "only bound user delivered")
+      debug_assert(seen_owner[0].surface == "weixin:wx-1", "surface uses connect_id: " + seen_owner[0].surface)
       debug_assert(seen_owner[0].author == "owner@im.wechat", "author matches bound user")
-      debug_assert(seen_owner[0].thread_ts == "owner@im.wechat", "thread_ts matches peer")
+      debug_assert(seen_owner[0].thread_ts == "owner@im.wechat.bind-2", "thread_ts scoped by binding_id: " + seen_owner[0].thread_ts)
       debug_assert(seen_owner[0].text == "hello", "text matches")
       debug_assert(st.cursor == "cur-1", "cursor advanced after durable ack")
       debug_assert(weixin_context_token_for(data, cfg_owner, "owner@im.wechat") == "ctx-o", "context token saved")

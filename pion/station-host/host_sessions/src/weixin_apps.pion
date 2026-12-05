@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "host_runtime"
 import "host_upkeep"
 import "station_common"
 import "station_connects"
@@ -17,10 +18,48 @@ struct WeixinRegistrations {
   data : String
   lock : Mutex[Int]
   verify_pins : Mutex[Map[String, String]]
+  poll_cancels : Mutex[Map[String, host_runtime::CancelToken]]
 }
 
 fn WeixinRegistrations::new(data : String) -> WeixinRegistrations {
-  WeixinRegistrations::{ data: data, lock: Mutex::new(0), verify_pins: Mutex::new(Map::new()) }
+  WeixinRegistrations::{
+    data: data,
+    lock: Mutex::new(0),
+    verify_pins: Mutex::new(Map::new()),
+    poll_cancels: Mutex::new(Map::new()),
+  }
+}
+
+fn WeixinRegistrations::set_poll_cancel(self : WeixinRegistrations, id : String, tok : host_runtime::CancelToken) -> Unit {
+  let m = self.poll_cancels.lock()
+  m.set(id, tok)
+  self.poll_cancels.unlock()
+}
+
+fn WeixinRegistrations::clear_poll_cancel(self : WeixinRegistrations, id : String) -> Unit {
+  let m = self.poll_cancels.lock()
+  let _ = m.remove(id)
+  self.poll_cancels.unlock()
+}
+
+fn WeixinRegistrations::cancel_poll(self : WeixinRegistrations, id : String) -> Unit {
+  let m = self.poll_cancels.lock()
+  match m.get(id) {
+    Some(tok) => host_runtime::cancel(tok)
+    None => ()
+  }
+  self.poll_cancels.unlock()
+}
+
+fn WeixinRegistrations::cancel_all_polls(self : WeixinRegistrations) -> Unit {
+  let m = self.poll_cancels.lock()
+  for id in m.keys() {
+    match m.get(id) {
+      Some(tok) => host_runtime::cancel(tok)
+      None => ()
+    }
+  }
+  self.poll_cancels.unlock()
 }
 
 fn WeixinRegistrations::path(self : WeixinRegistrations) -> String {
@@ -233,21 +272,49 @@ fn weixin_fetch_qr_http(base_url : String, route_tag : String) -> Result[(String
   Ok((qrcode, qr_url))
 }
 
-// Long-poll QR scan status (`GET /ilink/bot/get_qrcode_status?qrcode=...&verify_code=...`).
-fn weixin_poll_qr_http(
+// Long-poll QR scan status (`GET /ilink/bot/get_qrcode_status?qrcode=...&verify_code=...`),
+// interruptible via `cancel_tok` on PIN submission, cancel, or station shutdown.
+fn weixin_poll_qr_http_cancellable(
+  w : World,
   base_url : String,
   qrcode : String,
   verify_code : Option[String],
   route_tag : String,
+  cancel_tok : host_runtime::CancelToken,
 ) -> Result[base_codec::Json, String] {
   let url = weixin_poll_qr_url(base_url, qrcode, verify_code, route_tag)
-  let (status, body, _) = host_connects::http_request("GET", url, weixin_qr_headers(route_tag, false), "", 38000)?
+  let cancel_fd = host_runtime::subscribe(cancel_tok)
+  let res = host_connects::http_request_fd("GET", url, weixin_qr_headers(route_tag, false), "", 38000, cancel_fd)
+  if cancel_fd >= 0 { host_runtime::unsubscribe(w, cancel_tok, cancel_fd) }
+  let (status, body, _) = res?
   if status < 200 || status >= 300 {
     return Err("weixin get_qrcode_status: HTTP " + status.to_string())
   }
   match base_codec::json_parse(body) {
     Ok(v) => Ok(v)
     Err(_) => Err("weixin get_qrcode_status: invalid JSON (HTTP " + status.to_string() + ")")
+  }
+}
+
+fn prune_expired_weixin_registrations_disk(regs : WeixinRegistrations, now_ms : Int64) -> Bool {
+  let now = now_ms.to_double()
+  match regs.change_disk(fn(all : Array[base_codec::Json]) -> Result[(Bool, Bool), String] {
+    let kept : Array[base_codec::Json] = []
+    let mut dropped = false
+    for r in all {
+      if weixin_reg_expired(r, now) {
+        dropped = true
+      } else {
+        kept.push(r)
+      }
+    }
+    if !dropped { return Ok((false, false)) }
+    all.clear()
+    for item in kept { all.push(item) }
+    Ok((true, true))
+  }) {
+    Ok(b) => b
+    Err(_) => false
   }
 }
 
@@ -287,7 +354,14 @@ fn begin_weixin_registration_with(
     ("rebindConnectId", if rebind_connect_id != "" { base_codec::json_str(rebind_connect_id) } else { base_codec::json_null() }),
   ])
   regs.change_disk(fn(all : Array[base_codec::Json]) -> Result[(Bool, Unit), String] {
-    all.push(r)
+    let now = now_ms.to_double()
+    let kept : Array[base_codec::Json] = []
+    for item in all {
+      if !weixin_reg_expired(item, now) { kept.push(item) }
+    }
+    kept.push(r)
+    all.clear()
+    for item in kept { all.push(item) }
     Ok((true, ()))
   })?
   Ok(r)
@@ -327,7 +401,10 @@ fn submit_weixin_verify_disk(
     all[at] = with_key(r, "error", base_codec::json_null())
     Ok((true, true))
   })?
-  if ok { regs.set_verify_pin(id, trimmed) }
+  if ok {
+    regs.set_verify_pin(id, trimmed)
+    regs.cancel_poll(id)
+  }
   Ok(ok)
 }
 
@@ -353,7 +430,10 @@ fn cancel_weixin_registration_disk(
     for item in kept { all.push(item) }
     Ok((true, true))
   })?
-  if removed { regs.clear_verify_pin(id) }
+  if removed {
+    regs.clear_verify_pin(id)
+    regs.cancel_poll(id)
+  }
   Ok(removed)
 }
 
@@ -393,7 +473,7 @@ fn poll_weixin_registration_with(
     Ok(v) => v
     Err(_) => {
       let expires_at = match prop(r, "expiresAt") { Num(n, _) => n; _ => 0.0 }
-      if expires_at > 0.0 && now_ms.to_double() >= expires_at && refreshes >= WEIXIN_MAX_QR_REFRESHES {
+      if expires_at > 0.0 && now_ms.to_double() >= expires_at {
         regs.clear_verify_pin(id)
         let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
           with_key(with_key(with_key(cur, "state", base_codec::json_str("expired")), "url", base_codec::json_str("")), "qrcode", base_codec::json_str(""))
@@ -406,6 +486,13 @@ fn poll_weixin_registration_with(
   let status = field(resp, "status").trim()
   if status == "wait" || status == "" {
     return false
+  }
+  if status == "binded_redirect" {
+    regs.clear_verify_pin(id)
+    let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
+      with_key(with_key(with_key(with_key(cur, "state", base_codec::json_str("failed")), "error", base_codec::json_str("This WeChat bot is already bound elsewhere")), "url", base_codec::json_str("")), "qrcode", base_codec::json_str(""))
+    })
+    return true
   }
   if status == "scaned" {
     if prev_state == "scanned" { return false }
@@ -504,8 +591,9 @@ fn poll_weixin_registration_with(
         let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
           let c1 = with_key(cur, "confirmed", confirmed)
           let c2 = with_key(c1, "botId", base_codec::json_str(bot_id))
-          let c3 = with_key(c2, "qrcode", base_codec::json_str(""))
-          with_key(with_key(c3, "state", base_codec::json_str("done")), "error", base_codec::json_null())
+          let c3 = with_key(c2, "url", base_codec::json_str(""))
+          let c4 = with_key(c3, "qrcode", base_codec::json_str(""))
+          with_key(with_key(c4, "state", base_codec::json_str("done")), "error", base_codec::json_null())
         })
         return true
       }
@@ -514,6 +602,20 @@ fn poll_weixin_registration_with(
   false
 }
 
-fn poll_weixin_registration(w : World, regs : WeixinRegistrations, r : base_codec::Json) -> Bool {
-  poll_weixin_registration_with(regs, r, clock_now_ms(w), weixin_poll_qr_http, weixin_fetch_qr_http)
+fn poll_weixin_registration(w : World, regs : WeixinRegistrations, r : base_codec::Json, stop : host_runtime::CancelToken) -> Bool {
+  if host_runtime::cancelled(stop) { return false }
+  let id = field(r, "id")
+  let tok = host_runtime::CancelToken::new()
+  regs.set_poll_cancel(id, tok)
+  let changed = poll_weixin_registration_with(
+    regs,
+    r,
+    clock_now_ms(w),
+    fn(base : String, qr : String, pin : Option[String], rt : String) -> Result[base_codec::Json, String] {
+      weixin_poll_qr_http_cancellable(w, base, qr, pin, rt, tok)
+    },
+    weixin_fetch_qr_http,
+  )
+  regs.clear_poll_cancel(id)
+  changed
 }

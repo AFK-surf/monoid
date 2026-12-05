@@ -34,10 +34,15 @@ import {
 } from "../src/weixin/surface.ts";
 import { makeWeixin, weixinStateKey } from "../src/weixin/index.ts";
 import { weixinEntry, weixinRoutes } from "../src/api/routes/weixin.ts";
+import { connectRoutes } from "../src/api/routes/connects.ts";
 import { parseThreadAddress } from "../src/agents/instructions.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { NameBook } from "../src/connects/names.ts";
 import type { ChatEvent } from "../src/sessions/chat.ts";
+import { Hub } from "../src/sessions/hub.ts";
+import { hubConfig } from "../src/sessions/config.ts";
+import { Store } from "../src/store/store.ts";
+import { FakeChat, FakeDriver } from "./hub-fakes.ts";
 import { settle, testClock } from "./hub-fakes.ts";
 
 type FakeState = {
@@ -911,6 +916,186 @@ describe("weixin QR registration, push updates, privacy, autoSave retry & state 
       assert.equal(regs.of("u1", null).find((x) => x.id === rRetry.id)?.connectId, "wx-retried");
     } finally {
       await regs.close();
+    }
+  });
+
+  it("keeps bound WeChat identity fields read-only on PUT edit, propagates transient Hub createSession failure without advancing cursor, and isolates bindings on delete/rebind", async () => {
+    const dir = makeTemp();
+    const had = {
+      token: "tok-1",
+      botId: "wxbot-1@im.bot",
+      userId: "owner@im.wechat",
+      bindingId: "reg-1",
+      registration: "reg-1",
+      baseUrl: DEFAULT_BASE_URL,
+      cdnBaseUrl: DEFAULT_CDN_BASE_URL,
+      botName: "Bot One",
+    };
+
+    // Read-only identity fields reject edits via weixinEntry when had !== null
+    for (const [k, bad] of [
+      ["botId", "wxbot-evil@im.bot"],
+      ["userId", "attacker@im.wechat"],
+      ["bindingId", "reg-evil"],
+      ["registration", "reg-evil"],
+    ] as const) {
+      assert.throws(() => weixinEntry({ [k]: bad }, had), /cannot be edited directly/);
+    }
+    // Echoing identical identity values while changing botName succeeds
+    const okEdit = weixinEntry({ botId: had.botId, userId: had.userId, botName: "Bot One Renamed" }, had);
+    assert.equal(okEdit.botName, "Bot One Renamed");
+    assert.equal(okEdit.botId, had.botId);
+
+    // Transient Hub createSession failure must propagate so WeixinSurface does NOT mark seen or advance cursor
+    const time = testClock();
+    const store = Store.open(":memory:", null, time.clock);
+    const cfg = hubConfig(
+      {
+        profiles: [{ id: "cl", runtime: "claude", home: join(dir, "h") }],
+        connects: [{ id: "wx-1", kind: "weixin", mode: "single-session", requireMention: false, bind: { runtime: "claude" } }],
+      },
+      dir,
+    );
+    const fake = makeFakeIlink();
+    const state = new WeixinState(join(dir, "weixin-state.json"));
+    const surface = new WeixinSurface({
+      connect: "wx-1",
+      stateKey: "ws|bot-1|reg-1",
+      bindingId: "reg-1",
+      token: "tok-1",
+      botId: "bot-1",
+      userId: "owner@im.wechat",
+      baseUrl: fake.baseUrl,
+      cdnBaseUrl: fake.baseUrl,
+      state,
+      fetch: fake.fetch,
+      clock: time.clock,
+      backoffMs: 100,
+    });
+    const driver = new FakeDriver("claude");
+    const hub = new Hub({
+      config: () => cfg,
+      store,
+      chats: (id) => (id === "wx-1" ? surface : undefined),
+      drivers: [driver],
+      mcpUrl: "http://127.0.0.1:1/mcp",
+      internal: null,
+    });
+    hub.actor = (() => ({ kick() {}, stop() {}, compact() {} })) as unknown as typeof hub.actor;
+    const origCreate = hub.createSession.bind(hub);
+    let createCalls = 0;
+    hub.createSession = async (...args) => {
+      createCalls += 1;
+      if (createCalls === 1) throw new Error("transient SQLITE_BUSY");
+      return origCreate(...args);
+    };
+
+    try {
+      const msg = {
+        message_id: 901,
+        from_user_id: "owner@im.wechat",
+        to_user_id: "bot-1",
+        message_type: MESSAGE_TYPE.USER,
+        context_token: "ctx-901",
+        item_list: [{ type: ITEM_TYPE.TEXT, text_item: { text: "first message" } }],
+      };
+      fake.state.updatesQueue.push({ ret: 0, msgs: [msg], get_updates_buf: "buf-901" });
+      fake.state.updatesQueue.push({ ret: 0, msgs: [msg], get_updates_buf: "buf-901" });
+
+      surface.start((ev) => hub.receive("wx-1", ev));
+      await settle();
+
+      // First attempt threw transiently: message must NOT be marked seen and cursor must NOT advance
+      assert.equal(createCalls, 1);
+      assert.equal(state.hasSeen("ws|bot-1|reg-1", "901"), false);
+      assert.equal(state.cursor("ws|bot-1|reg-1"), "");
+
+      // Advance test clock past backoff -> retry succeeds, creates session, marks seen, advances cursor
+      await time.adjust(100);
+      await settle();
+      assert.equal(createCalls, 2);
+      assert.equal(state.hasSeen("ws|bot-1|reg-1", "901"), true);
+      assert.equal(state.cursor("ws|bot-1|reg-1"), "buf-901");
+      const boundBeforeDelete = store.binding("wx-1");
+      assert.ok(boundBeforeDelete, "single-session binding should be set");
+
+      // DELETE /connects/wx-1 must clear the single-session binding so reusing connect id starts fresh
+      const config = new ConfigFile(dir);
+      config.update((doc) => {
+        doc.profiles = [{ id: "cl", runtime: "claude", home: join(dir, "h") }];
+        doc.connects = [{ id: "wx-1", kind: "weixin", mode: "single-session", bind: { runtime: "claude" }, weixin: had }];
+      });
+      const cRoutes = connectRoutes({
+        config,
+        data: dir,
+        hub: () => hub,
+        overview: async () => ({ ok: true }),
+        place: () => null,
+        heldBy: async () => null,
+        entry: (kind) => (kind === "weixin" ? weixinEntry : undefined),
+        reconnect: async () => {},
+      });
+      const delRoute = cRoutes.find((r) => r.method === "DELETE")!;
+      const delRes = await delRoute.handle(
+        {
+          method: "DELETE",
+          path: "/connects/wx-1",
+          query: [],
+          headers: {},
+          body: Buffer.alloc(0),
+          viewer: { sub: "u1", email: "alice@example.com", name: "Alice", role: "owner", workspace: "", device: "d1" },
+          lang: "en",
+        },
+        ["wx-1"],
+      );
+      assert.equal(delRes.status, 200);
+      assert.equal(store.binding("wx-1"), null, "DELETE /connects/:id must clear single-session binding");
+
+      // A new WeixinSurface with a new bindingId produces a distinct threadTs so it never collides with old threads
+      const events2: ChatEvent[] = [];
+      const surface2 = new WeixinSurface({
+        connect: "wx-1",
+        stateKey: "ws|bot-2|reg-2",
+        bindingId: "reg-2",
+        token: "tok-2",
+        botId: "bot-2",
+        userId: "owner@im.wechat",
+        baseUrl: fake.baseUrl,
+        cdnBaseUrl: fake.baseUrl,
+        state,
+        fetch: fake.fetch,
+        clock: time.clock,
+      });
+      try {
+        fake.state.updatesQueue.push({
+          ret: 0,
+          msgs: [
+            {
+              message_id: 902,
+              from_user_id: "owner@im.wechat",
+              to_user_id: "bot-2",
+              message_type: MESSAGE_TYPE.USER,
+              item_list: [{ type: ITEM_TYPE.TEXT, text_item: { text: "after recreate" } }],
+            },
+          ],
+          get_updates_buf: "buf-902",
+        });
+        surface2.start(async (ev) => {
+          if (ev.type === "message") events2.push(ev);
+        });
+        await settle();
+        assert.equal(events2.length, 1);
+        const first2 = events2[0]!;
+        assert.equal(first2.type, "message");
+        assert.equal(first2.message.threadTs, "owner@im.wechat.reg-2");
+        assert.notEqual(first2.message.threadTs, "owner@im.wechat.reg-1");
+      } finally {
+        await surface2.stop();
+      }
+    } finally {
+      await surface.stop();
+      await hub.shutdown();
+      store.close();
     }
   });
 });

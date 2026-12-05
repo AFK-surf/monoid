@@ -91,13 +91,13 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
       Ok(Some(host_connects::ConnectInboundEvent::{
         kind, connect_id: local, workspace, surface, channel: field(m, "channel"),
         thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author: field(m, "user"),
-        text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, ack: None,
+        text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, attachments: None, ack: None,
       }))
     }
     "changed" => Ok(Some(host_connects::ConnectInboundEvent::{
       kind: "slack-edit", connect_id: local, workspace, surface, channel: field(event, "channel"),
       thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: "", text: field(event, "text"),
-      is_mention: false, bind_runtime, bind_profile, ack: None,
+      is_mention: false, bind_runtime, bind_profile, attachments: None, ack: None,
     }))
     // (the connect's own notice, for its station's echo of a proposal: nothing for a chat here)
     "ownNotice" => Ok(None)

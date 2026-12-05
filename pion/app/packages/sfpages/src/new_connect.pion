@@ -102,7 +102,11 @@ pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : se
     "connect.flow.open",
     settings::obj([("station", settings::str(station)), ("form", settings::str(f.form)), // (no `mobile`: one page draws the one flow, the web desktop's, on every screen; told it, the core's phone flow
       // asked for a step of its own (token) this page has not)
-      ("input", settings::obj([("resume", if made_app == "" { mbt_compat::MbtJson::Null } else { settings::str(made_app) }), ("rebindWeixin", if rebind_weixin == "" { mbt_compat::MbtJson::Null } else { settings::str(rebind_weixin) })]))]),
+      ("input", settings::obj(if rebind_weixin == "" {
+        [("resume", if made_app == "" { mbt_compat::MbtJson::Null } else { settings::str(made_app) })]
+      } else {
+        [("resume", if made_app == "" { mbt_compat::MbtJson::Null } else { settings::str(made_app) }), ("rebindWeixin", settings::str(rebind_weixin))]
+    }))]),
     fn(r) {
       match r {
         Ok(_) =>

@@ -17,9 +17,11 @@ struct Answered {
   changed : Bool
   // A connect to connect again ("": none), as routes/connects.ts `reconnect`.
   reconnect : String
+  // A connect whose single-session binding row should be cleared ("": none).
+  clear_binding : String
 }
 
-fn route_answer(body : base_codec::Json, overview : String, changed : Bool) -> Answered { Answered::{body:body,overview:overview,changed:changed,reconnect:""} }
+fn route_answer(body : base_codec::Json, overview : String, changed : Bool) -> Answered { Answered::{body:body,overview:overview,changed:changed,reconnect:"",clear_binding:""} }
 
 fn MemberConnects::run(self : MemberConnects, w : World) -> Unit {
   let call = self.call
@@ -30,7 +32,7 @@ fn MemberConnects::run(self : MemberConnects, w : World) -> Unit {
   for p in call.path.split("/") { if p != "" { parts.push(p) } }
   let n = parts.length()
   let data = self.data
-  let done = fn(res : Result[Answered,Refusal]) { match res { Ok(a) => self.told(200,if a.body is Null { base_codec::json_obj([]) } else { a.body },a.overview,a.changed,a.reconnect); Err(r) => self.refused(r) } }
+  let done = fn(res : Result[Answered,Refusal]) { match res { Ok(a) => self.told(200,if a.body is Null { base_codec::json_obj([]) } else { a.body },a.overview,a.changed,a.reconnect,clear_binding=a.clear_binding); Err(r) => self.refused(r) } }
   let res = match (call.method,n) {
     ("GET",3) if parts[0] == "threads" && parts[2] == "relay" => relay_places(w,self,asker,seg(parts[1]))
     ("GET",4) if parts[0] == "threads" && parts[2] == "relay" && parts[3] == "people" => relay_people(w,self,asker,seg(parts[1]),call.query)
@@ -396,7 +398,7 @@ fn slack_app_route(w : World, data : String, asker : Asker, method : String, id 
       let icon_error = if icon != "" { set_app_icon(w,data,asker.words,by,app_id,icon) } else { None }
       // (its name here is its bot's in Slack: read again by connecting it again, its worker started anew)
       let renamed = prop(e,"name") is Str(_) || prop(e,"displayName") is Str(_)
-      Ok(Answered::{body:base_codec::json_obj([("permissionsUpdated",base_codec::json_bool(updated)),("iconError",match icon_error { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }),("links",slack_app_links(app_id,team))]),overview:"",changed:false,reconnect:if renamed { id } else { "" }})
+      Ok(Answered::{body:base_codec::json_obj([("permissionsUpdated",base_codec::json_bool(updated)),("iconError",match icon_error { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }),("links",slack_app_links(app_id,team))]),overview:"",changed:false,reconnect:if renamed { id } else { "" },clear_binding:""})
     }
     _ => {
       match app { Ok(a) if a != "" => return Err(refusal(400,asker.tr("station.slackApp.already",[]))); Err(e) => return Err(refusal(500,slack_error(asker.words,e))); _ => () }

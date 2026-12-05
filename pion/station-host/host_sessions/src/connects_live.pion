@@ -214,6 +214,49 @@ fn handle_connect_inbound_in_db(
         )?
       }
     }
+    let final_attachments : Option[String] = match ev.attachments {
+      None => None
+      Some(raw_att) => match base_codec::json_parse(raw_att) {
+        Ok(Arr(items)) if items.length() > 0 => {
+          let sess_wd = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(target_key)])? {
+            Some(r) => text_column(r, "workspace")
+            None => ""
+          }
+          let out_items : Array[base_codec::Json] = []
+          let uploads_dir = if sess_wd != "" { sess_wd + "/uploads" } else { "" }
+          if uploads_dir != "" { let _ = station_sys::mkdir_p(uploads_dir) }
+          for item in items {
+            let name = field(item, "name")
+            let src_path = field(item, "path")
+            let ct = field(item, "contentType")
+            let size_j = prop(item, "size")
+            let mut dest_path = src_path
+            if uploads_dir != "" && src_path != "" {
+              match station_sys::read_file_strict(src_path) {
+                Ok(raw_bytes) => {
+                  let uniq = station_sys::random_hex(4).unwrap_or(now.to_string())
+                  let safe_name = sanitize_path_segment(if name != "" { name } else { "file.bin" })
+                  let candidate = uploads_dir + "/" + uniq + "-" + safe_name
+                  if station_sys::write_file_atomic(candidate, raw_bytes, mode=420) {
+                    dest_path = candidate
+                    let _ = station_sys::unlink(src_path)
+                  }
+                }
+                Err(_) => ()
+              }
+            }
+            out_items.push(base_codec::json_obj([
+              ("name", base_codec::json_str(name)),
+              ("path", base_codec::json_str(dest_path)),
+              ("contentType", base_codec::json_str(ct)),
+              ("size", size_j),
+            ]))
+          }
+          Some(base_codec::json_stringify(base_codec::json_arr(out_items)))
+        }
+        _ => None
+      }
+    }
     let msg = station_store::NewMessage::{
       thread: tid,
       ts: optional(ev.message_ts),
@@ -221,7 +264,7 @@ fn handle_connect_inbound_in_db(
       author: ev.author,
       agent_identity: None,
       text: Some(ev.text),
-      attachments: None,
+      attachments: final_attachments,
       quotes: None,
       declared: None,
       client: None,
@@ -497,6 +540,7 @@ fn weixin_post_job_message(
   to_user_id : String,
   text : String,
   card_raw : Option[String],
+  files : Array[String],
 ) -> Result[String, String] {
   let body = match card_raw {
     Some(cr) => match base_codec::json_parse(cr) {
@@ -514,7 +558,7 @@ fn weixin_post_job_message(
     }
   }
   match found {
-    Some(cfg) => host_connects::weixin_post_message(data, cfg, to_user_id, body)
+    Some(cfg) => host_connects::weixin_post_message_with_files(data, cfg, to_user_id, body, files)
     None => Err("unknown weixin connect " + connect_id)
   }
 }
@@ -533,7 +577,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       }
       comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
     } else if job.is_weixin {
-      weixin_post_job_message(job.data, job.connect_id, job.channel, job.text, job.card_raw)
+      weixin_post_job_message(job.data, job.connect_id, job.channel, job.text, job.card_raw, job.files.to_array())
     } else if job.is_slack {
       slack_post_with_card(w, job)
     } else {

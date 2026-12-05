@@ -353,13 +353,14 @@ export const connectRoutes = (deps: ConnectRoutesDeps): Route[] => {
       pattern: /^\/*connects\/+([^/]+)\/*$/,
       handle: answer(async (r, [raw]) => {
         const id = mine(r, segment(raw!));
-        return ok(
-          await save(r, `delete connect ${id}`, (raw) => {
-            const connects = connectsRaw(raw);
-            if (!connects.some((c) => c?.id === id)) throw new Error(`unknown connect ${id}`);
-            raw.connects = connects.filter((c) => c?.id !== id);
-          }),
-        );
+        const out = await save(r, `delete connect ${id}`, (raw) => {
+          const connects = connectsRaw(raw);
+          if (!connects.some((c) => c?.id === id)) throw new Error(`unknown connect ${id}`);
+          raw.connects = connects.filter((c) => c?.id !== id);
+        });
+        // Clear any single-session binding so a future connect reusing this id never inherits the old session.
+        deps.hub()?.store.setBinding(id, null);
+        return ok(out);
       }),
     },
     {

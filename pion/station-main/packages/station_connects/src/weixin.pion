@@ -674,12 +674,16 @@ pub fn parse_weixin_inbound(
   allowed_user_id : String,
 ) -> Option[InboundMessage] {
   let msg_type = wx_json_int64_field(msg, "message_type")
-  if msg_type == WEIXIN_MSG_BOT {
+  if msg_type != 0L && msg_type != WEIXIN_MSG_USER {
     return None
   }
   let from_user = station_common::trim_ascii(json_str_or(msg, "from_user_id"))
+  let to_user = station_common::trim_ascii(json_str_or(msg, "to_user_id"))
   let bound_user = station_common::trim_ascii(allowed_user_id)
   if from_user == "" || bound_user == "" || from_user != bound_user || (bot_id != "" && from_user == bot_id) {
+    return None
+  }
+  if to_user != "" && bot_id != "" && to_user != bot_id {
     return None
   }
   let msg_id_num = wx_json_int64_field(msg, "message_id")

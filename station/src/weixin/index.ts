@@ -86,6 +86,7 @@ export function makeWeixin(options: WeixinOptions) {
       new WeixinSurface({
         connect: c.id,
         stateKey: weixinStateKey(c),
+        bindingId: c.bindingId ?? c.registration,
         token: c.token,
         botId: c.botId,
         userId: c.userId,
