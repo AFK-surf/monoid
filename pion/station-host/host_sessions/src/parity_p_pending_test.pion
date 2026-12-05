@@ -4,7 +4,9 @@
 
 import "base_codec"
 import "builders_legacy"
+import "host_http"
 import "host_runtime"
+import "host_shim"
 import "readops_core"
 import "sql_db"
 import "station_drivers"
@@ -215,11 +217,35 @@ test "parity(pending-legacy-bounded): init_schema installs legacy_edit_meta on >
   debug_assert(cancel_woken.load() == 0, "cancelled prep must not wake")
   debug_assert(p_count_int(db, "SELECT scanned AS c FROM legacy_edit_meta WHERE id=1", []) == 0, "cancelled prep did not scan")
 
-  // 4) Async background prep runs without hard batch cap until scanned=1 and fires wake();
-  //    then pending_batches delivers s1's corrected-old + notes.txt and corrected-tail in order.
-  let woken = AtomicInt::new(0)
-  run_legacy_edits_prep(path, host_runtime::CancelToken::new(), fn(_ : Int) -> Unit { () }, fn() -> Unit { woken.store(1) })
-  debug_assert(woken.load() == 1, "async prep woke sessions actor on convergence")
+  // 4) Drive production deliver_pending_prepare -> run_legacy_edits_prep -> notify_legacy_edits_ready:
+  //    converges scanned=1, sends Request::Notified("") AND pushes Sys(1) via wake().
+  let _ = db.run("UPDATE deliveries SET delivered_at=1 WHERE session IN ('s2','s3')", [])
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin_box = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(base, admin_box) { Ok(en) => en; Err(e) => panic("attach engine: " + e) }
+  while true { match engine.wait(0L) { Some(_) => (); None => break } }
+  let owner = wt_test_owner(base)
+  let _ = match deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
+    run_legacy_edits_prep(db_path, stop, fn(_ : Int) -> Unit { () }, fn() -> Unit { notify_legacy_edits_ready(box) })
+  }) {
+    Ok(bs) => bs
+    Err(err) => panic("deliver_pending_prepare failed: " + err)
+  }
+  let got_notified = match owner.box.try_recv() {
+    Ok(Some(Request::Notified(_))) => true
+    _ => false
+  }
+  debug_assert(got_notified, "deliver_pending_prepare worker must send Request::Notified to owner.box")
+  let mut got_sys_wake = false
+  while true {
+    match engine.wait(0L) {
+      Some(host_shim::HostEvent::Sys(id, _)) if id == 1L => { got_sys_wake = true; break }
+      Some(_) => ()
+      None => break
+    }
+  }
+  debug_assert(got_sys_wake, "notify_legacy_edits_ready must call wake() to push Sys(1)")
+  engine.close()
   debug_assert(p_count_int(db, "SELECT scanned AS c FROM legacy_edit_meta WHERE id=1", []) == 1, "async prep converged to scanned=1")
   debug_assert(match builders_legacy::merged_read_ready(db) { Ok(b) => b; Err(_) => false }, "merged_read_ready now true without manual DDL")
 
@@ -250,6 +276,69 @@ test "parity(pending-legacy-bounded): init_schema installs legacy_edit_meta on >
   let _ = station_sys::unlink(path + "-wal")
   let _ = station_sys::unlink(path + "-shm")
   let _ = station_sys::rmdir(base)
+}
+
+fn p_seed_legacy_100(db : sql_db::Db) -> Unit {
+  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','claude','cc','/w/s1','t1',1,1,'ws1')", [])
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", [])
+  let att = "[{\"name\":\"notes.txt\",\"path\":\"/uploads/notes.txt\",\"size\":90}]"
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','u1','orig-1',1)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,at) VALUES(1,2,'edit',1,NULL,'person','u1','corrected-old',?1,2)", [base_codec::json_str(att)])?
+    for i in 3..<101 {
+      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','u1','noise',?1)", [base_codec::json_int(i), base_codec::json_str(i.to_string() + ".1")])?
+    }
+    Ok(())
+  })
+  let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL)", [])
+}
+
+test "parity(pending-legacy-index-repair): COLLATE NOCASE entries_target and post-init dropped entries_target repair to merged_read_ready and deliver via deliver_pending_prepare" {
+  // Case A: malformed COLLATE NOCASE entries_target must be rejected (old_index=0) and converge cleanly.
+  let base_a = "/tmp/host-sessions-legacy-nocase-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(base_a), "mkdir a")
+  let path_a = base_a + "/stillfail.db"
+  let db_a = match sql_db::Db::create(path_a) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db_a, 1).is_ok(), "init a")
+  debug_assert(db_a.exec("PRAGMA journal_mode=WAL; DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target; CREATE INDEX entries_target ON entries (thread, target COLLATE NOCASE);").is_ok(), "install nocase entries_target")
+  p_seed_legacy_100(db_a)
+  debug_assert(station_store::init_schema(db_a, 1).is_ok(), "re-init a")
+  debug_assert(p_count_int(db_a, "SELECT old_index AS c FROM legacy_edit_meta WHERE id=1", []) == 0, "COLLATE NOCASE entries_target rejected (old_index=0)")
+  let view_a = match db_a.sqlite_master_sql("view", "merged") { Ok(Some(s)) => s; _ => "" }
+  debug_assert(!view_a.contains("INDEXED BY entries_target"), "merged view omits INDEXED BY entries_target for NOCASE index")
+  let own_a = wt_test_owner(base_a)
+  debug_assert(deliver_pending_prepare(db_a, own_a, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
+    run_legacy_edits_prep(db_path, stop, fn(_ : Int) -> Unit { () }, fn() -> Unit { notify_legacy_edits_ready(box) })
+  }).is_ok(), "deliver_pending_prepare a")
+  debug_assert(match builders_legacy::merged_read_ready(db_a) { Ok(true) => true; _ => false }, "Case A converged to merged_read_ready=true")
+  let res_a = match pending_batches(db_a, InboxNotices::new()) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(res_a.length() == 1 && res_a[0].messages[0].contains("corrected-old") && res_a[0].messages[0].contains("/uploads/notes.txt"), "Case A delivered corrected-old + notes.txt")
+  db_a.close()
+  let _ = station_sys::unlink(path_a); let _ = station_sys::unlink(path_a + "-wal"); let _ = station_sys::unlink(path_a + "-shm"); let _ = station_sys::rmdir(base_a)
+
+  // Case B: valid entries_target dropped AFTER init_schema -> worker repairs old_index=0 & merged view before waking.
+  let base_b = "/tmp/host-sessions-legacy-dropidx-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(base_b), "mkdir b")
+  let path_b = base_b + "/stillfail.db"
+  let db_b = match sql_db::Db::create(path_b) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db_b, 1).is_ok(), "init b")
+  debug_assert(db_b.exec("PRAGMA journal_mode=WAL; DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target; CREATE INDEX entries_target ON entries (thread, target);").is_ok(), "install valid entries_target")
+  p_seed_legacy_100(db_b)
+  debug_assert(station_store::init_schema(db_b, 1).is_ok(), "re-init b")
+  debug_assert(p_count_int(db_b, "SELECT old_index AS c FROM legacy_edit_meta WHERE id=1", []) == 1, "valid entries_target detected (old_index=1)")
+  debug_assert(db_b.exec("DROP INDEX entries_target").is_ok(), "drop entries_target post-init")
+  debug_assert(match builders_legacy::merged_read_ready(db_b) { Ok(false) => true; _ => false }, "dropped entries_target makes merged_read_ready=false")
+  let own_b = wt_test_owner(base_b)
+  debug_assert(deliver_pending_prepare(db_b, own_b, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
+    run_legacy_edits_prep(db_path, stop, fn(_ : Int) -> Unit { () }, fn() -> Unit { notify_legacy_edits_ready(box) })
+  }).is_ok(), "deliver_pending_prepare b")
+  debug_assert(p_count_int(db_b, "SELECT old_index AS c FROM legacy_edit_meta WHERE id=1", []) == 0, "Case B repaired old_index=0")
+  debug_assert(match builders_legacy::merged_read_ready(db_b) { Ok(true) => true; _ => false }, "Case B converged to merged_read_ready=true")
+  let res_b = match pending_batches(db_b, InboxNotices::new()) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(res_b.length() == 1 && res_b[0].messages[0].contains("corrected-old") && res_b[0].messages[0].contains("/uploads/notes.txt"), "Case B delivered corrected-old + notes.txt")
+  db_b.close()
+  let _ = station_sys::unlink(path_b); let _ = station_sys::unlink(path_b + "-wal"); let _ = station_sys::unlink(path_b + "-shm"); let _ = station_sys::rmdir(base_b)
 }
 
 test "parity(pending-snapshot): pending_batches reads deliveries, edits, and letters under one WAL read snapshot" {

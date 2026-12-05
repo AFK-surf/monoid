@@ -369,7 +369,24 @@ fn run_legacy_edits_prep(
     let mut converged = false
     while !host_runtime::cancelled(stop) {
       match builders_legacy::edits_maintenance(bg_db) {
-        Ok(true) => { converged = true; break }
+        Ok(true) => match builders_legacy::merged_read_ready(bg_db) {
+          Ok(true) => { converged = true; break }
+          Ok(false) => match station_store::install_legacy_edits(bg_db, prefer_native=true) {
+            Ok(_) => { backoff_ms = 20 }
+            Err(e) if sql_db::is_busy(e) => {
+              // timer: SQLITE_BUSY backoff while repairing legacy edit view
+              sleep(backoff_ms)
+              if backoff_ms < 200 { backoff_ms = backoff_ms * 2 }
+            }
+            Err(_) => break
+          }
+          Err(builders_core::StepError::Sql(e)) if sql_db::is_busy(e) => {
+            // timer: SQLITE_BUSY backoff while checking merged_read_ready
+            sleep(backoff_ms)
+            if backoff_ms < 200 { backoff_ms = backoff_ms * 2 }
+          }
+          Err(_) => break
+        }
         Ok(false) => { backoff_ms = 20 }
         Err(builders_core::StepError::Sql(e)) if sql_db::is_busy(e) => {
           // timer: SQLITE_BUSY backoff during async legacy edit preparation
@@ -383,6 +400,10 @@ fn run_legacy_edits_prep(
     if converged && !host_runtime::cancelled(stop) { wake() }
     break
   }
+}
+
+fn notify_legacy_edits_ready(box : host_runtime::Mailbox[Request]) -> Unit {
+  if box.send(Request::Notified("")) { wake() }
 }
 
 fn start_legacy_edits_prep(
@@ -399,11 +420,32 @@ fn start_legacy_edits_prep(
   LEGACY_EDITS_PREP_RUNNING.unlock()
   if already { return }
   spawn(s, fn() -> Unit {
-    run_legacy_edits_prep(db_path, stop, fn(ms : Int) -> Unit { sleep_ms(w, ms) }, fn() -> Unit { let _ = box.send(Request::Notified("")) })
+    run_legacy_edits_prep(
+      db_path,
+      stop,
+      fn(ms : Int) -> Unit { sleep_ms(w, ms) },
+      fn() -> Unit { notify_legacy_edits_ready(box) },
+    )
     let done = LEGACY_EDITS_PREP_RUNNING.lock()
     let _ = done.remove(db_path)
     LEGACY_EDITS_PREP_RUNNING.unlock()
   })
+}
+
+fn deliver_pending_prepare(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  start_prep : (String, host_runtime::CancelToken, host_runtime::Mailbox[Request]) -> Unit,
+) -> Result[Array[InputBatch], String] {
+  owner.borrow.reconcile_slots(owner)
+  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices) {
+    Ok(v) => v
+    Err(err) => return Err(err.message)
+  }
+  if has_unprepared && owner.data != "" {
+    start_prep(owner.data + "/stillfail.db", owner.stop, owner.box)
+  }
+  Ok(batches)
 }
 
 fn deliver_pending_cmft_prepare(db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64) -> Result[Option[CmftPrepared], String] {
@@ -417,11 +459,9 @@ fn deliver_pending_cmft_prepare(db : sql_db::Db, owner : TurnOwner, key : String
 }
 
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Result[Unit,String] {
-  owner.borrow.reconcile_slots(owner)
-  let (batches, has_unprepared) = match pending_batches_read(db,owner.notices) { Ok(v) => v; Err(err) => return Err(err.message) }
-  if has_unprepared && owner.data != "" {
-    start_legacy_edits_prep(w, s, owner.data + "/stillfail.db", owner.stop, owner.box)
-  }
+  let batches = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
+    start_legacy_edits_prep(w, s, db_path, stop, box)
+  })?
   for batch in batches {
     let row = batch.session
     let key = text_column(row,"key")

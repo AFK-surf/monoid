@@ -5,10 +5,21 @@ import "base_codec"
 import "sql_db"
 
 fn legacy_has_old_edit_index(db : sql_db::Db) -> Bool {
-  match db.has_schema("index", "entries_target") {
-    Ok(false) => return false
+  let columns = match db.all(
+    "SELECT name,coll FROM pragma_index_xinfo('entries_target') WHERE \"key\"=1 ORDER BY seqno",
+    [],
+  ) {
+    Ok(r) => r
     Err(_) => return false
-    Ok(true) => ()
+  }
+  if columns.length() != 2 { return false }
+  let a = columns[0]
+  let b = columns[1]
+  if !base_codec::json_eq(sql_db::row_val(a, "name"), base_codec::json_str("thread")) ||
+  !base_codec::json_eq(sql_db::row_val(a, "coll"), base_codec::json_str("BINARY")) ||
+  !base_codec::json_eq(sql_db::row_val(b, "name"), base_codec::json_str("target")) ||
+  !base_codec::json_eq(sql_db::row_val(b, "coll"), base_codec::json_str("BINARY")) {
+    return false
   }
   match db.all(
     "EXPLAIN QUERY PLAN SELECT MAX(n) FROM entries INDEXED BY entries_target WHERE thread=? AND target=?",
@@ -81,12 +92,18 @@ pub fn install_legacy_edits(db : sql_db::Db, prefer_native : Bool = true) -> Res
       )?
     }
     if t.has_schema("table", "legacy_edit_meta")? && !has_native {
+      let has_valid_old = legacy_has_old_edit_index(t)
+      let meta_old = match t.first("SELECT old_index FROM legacy_edit_meta WHERE id=1", [])? {
+        Some(r) => sql_db::row_int(r, "old_index") == 1
+        None => false
+      }
+      if meta_old && !has_valid_old {
+        let _ = t.run("UPDATE legacy_edit_meta SET old_index=0 WHERE id=1", [])?
+      }
+      let use_old = meta_old && has_valid_old
       let cur_view = match t.sqlite_master_sql("view", "merged")? { Some(s) => s; None => "" }
-      if !cur_view.contains("legacy_edit_meta") {
-        let use_old = match t.first("SELECT old_index FROM legacy_edit_meta WHERE id=1", [])? {
-          Some(r) => sql_db::row_int(r, "old_index") == 1 && legacy_has_old_edit_index(t)
-          None => false
-        }
+      let stale_old_view = cur_view.contains("INDEXED BY entries_target") && !has_valid_old
+      if !cur_view.contains("legacy_edit_meta") || stale_old_view {
         t.exec("DROP VIEW IF EXISTS merged; " + legacy_merged_view_sql(use_old))?
       }
     }
