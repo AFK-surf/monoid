@@ -234,8 +234,10 @@ fn jp_drop_job_ends(db : sql_db::Db) -> Unit {
 }
 
 test "job-ended-time-bounded parity: small immediate populate, large 64-row backfill, every write form, and production EQP" {
-  // 1. Small store (<= 64 jobs) populates immediately at install
-  let small = jp_open_mem()
+  // 1. Small file-backed store (<= 64 jobs) populates immediately at install and persists across reopen
+  let small_dir = scratch("job-ended-small")
+  let small_path = small_dir + "/stillfail.db"
+  let small = jp_open_file(small_path)
   jp_drop_ended_time(small)
   for i in 0..<64 {
     let id = "j" + i.to_string()
@@ -245,17 +247,21 @@ test "job-ended-time-bounded parity: small immediate populate, large 64-row back
       jp_add_job(small, id, "s1", "running", None, 1000L, None)
     }
   }
-  debug_assert(station_store::install_job_ended_time(small).is_ok(), "small install")
-  let m0 = match jp_first(small, "SELECT complete, cursor, end_id FROM job_ended_time_meta WHERE id=1", []) {
+  small.close()
+  let small_re = jp_open_file(small_path)
+  debug_assert(station_store::install_job_ended_time(small_re).is_ok(), "small install")
+  let m0 = match jp_first(small_re, "SELECT complete, cursor, end_id FROM job_ended_time_meta WHERE id=1", []) {
     Some(r) => r
     None => panic("missing meta")
   }
   debug_assert(jp_i64(m0, "complete") == 1L, "small complete=1")
-  let exp_s = jp_rows_sig(jp_all(small, "SELECT ended_at, id FROM jobs WHERE id IS NOT NULL AND ended_at IS NOT NULL ORDER BY ended_at, id", []), ["ended_at", "id"])
-  let bt_s = jp_rows_sig(jp_all(small, "SELECT ended_at, id FROM job_ended_by_time ORDER BY ended_at, id", []), ["ended_at", "id"])
-  let bi_s = jp_rows_sig(jp_all(small, "SELECT ended_at, id FROM job_ended_time_by_id ORDER BY ended_at, id", []), ["ended_at", "id"])
+  debug_assert(base_codec::json_stringify(sql_db::row_val(m0, "cursor")) == "null", "small cursor is null")
+  debug_assert(base_codec::json_stringify(sql_db::row_val(m0, "end_id")) == "null", "small end_id is null")
+  let exp_s = jp_rows_sig(jp_all(small_re, "SELECT ended_at, id FROM jobs WHERE id IS NOT NULL AND ended_at IS NOT NULL ORDER BY ended_at, id", []), ["ended_at", "id"])
+  let bt_s = jp_rows_sig(jp_all(small_re, "SELECT ended_at, id FROM job_ended_by_time ORDER BY ended_at, id", []), ["ended_at", "id"])
+  let bi_s = jp_rows_sig(jp_all(small_re, "SELECT ended_at, id FROM job_ended_time_by_id ORDER BY ended_at, id", []), ["ended_at", "id"])
   debug_assert(bt_s == exp_s && bi_s == exp_s, "small lookup matches jobs")
-  small.close()
+  small_re.close()
 
   // 2. Large store (200 jobs > 64) opens empty, backfills in 64-row steps with concurrent mutations, production EQP
   let big = jp_open_mem()
@@ -268,9 +274,12 @@ test "job-ended-time-bounded parity: small immediate populate, large 64-row back
       jp_add_job(big, id, "s1", "running", None, 1000L, None)
     }
   }
+  let max_rid = match jp_first(big, "SELECT MAX(rowid) AS m FROM jobs", []) { Some(r) => jp_i64(r, "m"); None => -1L }
   debug_assert(station_store::install_job_ended_time(big).is_ok(), "big install")
-  let m1 = match jp_first(big, "SELECT complete FROM job_ended_time_meta WHERE id=1", []) { Some(r) => r; None => panic("meta") }
+  let m1 = match jp_first(big, "SELECT complete, cursor, end_id FROM job_ended_time_meta WHERE id=1", []) { Some(r) => r; None => panic("meta") }
   debug_assert(jp_i64(m1, "complete") == 0L, "big starts complete=0")
+  debug_assert(base_codec::json_stringify(sql_db::row_val(m1, "cursor")) == "null", "big starts cursor=null")
+  debug_assert(jp_i64(m1, "end_id") == max_rid, "big end_id == MAX(rowid)")
   debug_assert(jp_all(big, "SELECT id FROM job_ended_by_time", []).length() == 0, "0 rows copied at open")
   let (d1, v1) = match station_store::backfill_job_ended_time_step(big, 64) { Ok(p) => p; Err(e) => panic(e.message) }
   debug_assert(!d1 && v1 == 64, "first step visits 64")
@@ -293,8 +302,9 @@ test "job-ended-time-bounded parity: small immediate populate, large 64-row back
   // EXPLAIN QUERY PLAN on production SQL constants from readops_local/src/usageworkload.pion
   let prod_sql = "SELECT j.id, j.started_at, j.ended_at" + readops_local::JOB_ENDED_BY_TIME_FROM_SQL + readops_local::JOB_ENDED_BY_TIME_WHERE_SQL
   let eqp = jp_eqp_details(big, prod_sql, [sql_db::int64_to_json(5000L), sql_db::int64_to_json(10000L)])
-  debug_assert(!eqp.contains("SCAN jobs"), "no SCAN jobs: " + eqp)
+  debug_assert(!eqp.contains("SCAN jobs") && !eqp.contains("SCAN j"), "no SCAN on jobs/j: " + eqp)
   debug_assert(eqp.contains("SEARCH e USING PRIMARY KEY"), "PK seek on job_ended_by_time: " + eqp)
+  debug_assert(eqp.contains("SEARCH j USING") && eqp.contains("id=?"), "index seek on j by id: " + eqp)
   big.close()
 
   // 3. Every write form keeps job_ended_by_time and job_ended_time_by_id in sync
@@ -564,13 +574,27 @@ test "job-workspace-up parity: home/joined workspace isolation, dropped sessions
     jp_add_job(db, "job-" + k, k, if i % 2 == 1 { "exited" } else { "running" }, if i % 2 == 1 { Some(4000L + i.to_int64()) } else { None }, 10L, None)
   }
   let joined_ids = jp_open_job_ids(db, jp_viewer("A", false), false)
-  debug_assert(joined_ids.length() == 2, "joined sees only visible-running & visible-service")
+  debug_assert(
+    joined_ids.length() == 2 && joined_ids.contains("visible-running") && joined_ids.contains("visible-service"),
+    "joined sees exact visible-running & visible-service",
+  )
   let home_ids = jp_open_job_ids(db, jp_viewer("A", true), false)
-  debug_assert(home_ids.length() == 4, "home sees visible + home + missing")
+  debug_assert(
+    home_ids.length() == 4 &&
+    home_ids.contains("visible-running") &&
+    home_ids.contains("visible-service") &&
+    home_ids.contains("home-running") &&
+    home_ids.contains("missing-running"),
+    "home sees exact visible + home + missing",
+  )
 
   // Drop sessions_ws index: semantics preserved
   jp_exec(db, "DROP INDEX sessions_ws")
-  debug_assert(jp_open_job_ids(db, jp_viewer("A", false), false).length() == 2, "works without sessions_ws")
+  let after_drop = jp_open_job_ids(db, jp_viewer("A", false), false)
+  debug_assert(
+    after_drop.length() == 2 && after_drop.contains("visible-running") && after_drop.contains("visible-service"),
+    "works without sessions_ws with exact IDs",
+  )
 
   // EXPLAIN QUERY PLAN on production WORKSPACE_UP_JOBS_SQL
   let eqp = jp_eqp_details(db, readops_local::WORKSPACE_UP_JOBS_SQL, [base_codec::json_str("A"), base_codec::json_int(0)])

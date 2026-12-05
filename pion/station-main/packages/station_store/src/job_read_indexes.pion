@@ -14,11 +14,12 @@ fn job_ends_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
   if !db.has_schema("table", "job_ends_meta")? {
     return Ok(false)
   }
-  match db.first("SELECT version, complete FROM job_ends_meta WHERE id = 1", []) {
+  match db.first(
+    "SELECT (typeof(version) = 'integer' AND version = 1) AS v_ok, (typeof(complete) = 'integer' AND complete IN (0, 1)) AS c_ok FROM job_ends_meta WHERE id = 1",
+    [],
+  ) {
     Ok(Some(r)) => {
-      let ver = row_i64(r, "version", -1L).to_int()
-      let comp = row_i64(r, "complete", -1L).to_int()
-      if ver != JOB_INDEX_VERSION || (comp != 0 && comp != 1) {
+      if row_i64(r, "v_ok", 0L) != 1L || row_i64(r, "c_ok", 0L) != 1L {
         Err(sql_db::sql_error(1, "the jobs' end lookup has an unsupported version"))
       } else {
         Ok(true)
@@ -64,10 +65,82 @@ let JOB_ENDS_SCHEMA : String = "CREATE TABLE job_ends_meta(id INTEGER PRIMARY KE
 "CREATE TRIGGER job_ends_change AFTER UPDATE OF id, state, ended_at, token ON jobs WHEN OLD.id IS NOT NEW.id OR OLD.state IS NOT NEW.state OR OLD.ended_at IS NOT NEW.ended_at OR EXISTS (SELECT 1 FROM job_ends_replaced) BEGIN DELETE FROM job_ends WHERE id IN (OLD.id, NEW.id) OR id IN (SELECT id FROM job_ends_replaced); INSERT OR REPLACE INTO job_ends(id, state, ended_at) SELECT id, state, ended_at FROM jobs WHERE (id IN (OLD.id, NEW.id) OR id IN (SELECT id FROM job_ends_replaced)) AND id IS NOT NULL; DELETE FROM job_ends_replaced WHERE id IS NOT NULL; END;" +
 "CREATE TRIGGER job_ends_drop AFTER DELETE ON jobs WHEN OLD.id IS NOT NULL BEGIN DELETE FROM job_ends WHERE id = OLD.id; END;"
 
+/// Bounded backfill step for `job_ends` on larger stores (`job-ends`).
+pub fn backfill_job_ends_step(
+  db : sql_db::Db,
+  limit : Int = 64,
+) -> Result[(Bool, Int), sql_db::SqlError] {
+  if !job_ends_installed(db)? {
+    return Ok((true, 0))
+  }
+  match db.first("SELECT complete FROM job_ends_meta WHERE id = 1", []) {
+    Ok(Some(r)) => if row_i64(r, "complete", 0L) == 1L { return Ok((true, 0)) }
+    Ok(None) => return Ok((true, 0))
+    Err(e) => return Err(e)
+  }
+  with_write_tx(db, "st_backfill_job_ends", fn(t : sql_db::Db) -> Result[(Bool, Int), sql_db::SqlError] {
+    let state = match t.first("SELECT complete, cursor, end_id FROM job_ends_meta WHERE id = 1", []) {
+      Ok(Some(r)) => r
+      Ok(None) => return Ok((true, 0))
+      Err(e) => return Err(e)
+    }
+    if row_i64(state, "complete", 0L) == 1L {
+      return Ok((true, 0))
+    }
+    let end_id = match row_i64_opt(state, "end_id") {
+      Some(v) => v
+      None => {
+        let _ = t.run("UPDATE job_ends_meta SET complete = 1, cursor = NULL, end_id = NULL WHERE id = 1", [])?
+        return Ok((true, 0))
+      }
+    }
+    let cur_opt = row_i64_opt(state, "cursor")
+    let rows = match cur_opt {
+      None => t.all(
+        "SELECT rowid AS rid, id, state, ended_at FROM jobs WHERE rowid <= ?1 ORDER BY rowid LIMIT ?2",
+        [sql_db::int64_to_json(end_id), base_codec::json_int(limit)],
+      )?
+      Some(c) => t.all(
+        "SELECT rowid AS rid, id, state, ended_at FROM jobs WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3",
+        [sql_db::int64_to_json(c), sql_db::int64_to_json(end_id), base_codec::json_int(limit)],
+      )?
+    }
+    for i in 0..<rows.length() {
+      let r = rows[i]
+      match row_str_opt(r, "id") {
+        Some(jid) => {
+          let _ = t.run(
+            "INSERT INTO job_ends(id, state, ended_at) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET state = excluded.state, ended_at = excluded.ended_at",
+            [base_codec::json_str(jid), base_codec::json_str(row_str(r, "state", "")), opt_i64_to_json(row_i64_opt(r, "ended_at"))],
+          )?
+        }
+        None => ()
+      }
+    }
+    let done = rows.length() < limit
+    let next_cur = if done {
+      None
+    } else if rows.length() > 0 {
+      Some(row_i64(rows[rows.length() - 1], "rid", 0L))
+    } else {
+      cur_opt
+    }
+    let next_end = if done { None } else { Some(end_id) }
+    let _ = t.run(
+      "UPDATE job_ends_meta SET complete = ?1, cursor = ?2, end_id = ?3 WHERE id = 1",
+      [base_codec::json_int(if done { 1 } else { 0 }), opt_i64_to_json(next_cur), opt_i64_to_json(next_end)],
+    )?
+    Ok((done, rows.length()))
+  })
+}
+
 fn check_single_version(db : sql_db::Db, table : String, what : String) -> Result[Unit, sql_db::SqlError] {
-  match db.first("SELECT version FROM " + table + " WHERE id = 1", []) {
+  match db.first(
+    "SELECT (typeof(version) = 'integer' AND version = 1) AS v_ok FROM " + table + " WHERE id = 1",
+    [],
+  ) {
     Ok(Some(r)) => {
-      if row_i64(r, "version", -1L).to_int() != JOB_INDEX_VERSION {
+      if row_i64(r, "v_ok", 0L) != 1L {
         Err(sql_db::sql_error(1, what + " version is incompatible with 1"))
       } else {
         Ok(())
@@ -103,12 +176,15 @@ let SESSION_UP_JOBS_SCHEMA : String = "CREATE TABLE session_up_job_meta (id INTE
 "CREATE TRIGGER session_up_job_drop AFTER DELETE ON jobs WHEN (OLD.state = 'running' OR (OLD.state = 'exited' AND OLD.port IS NOT NULL)) BEGIN DELETE FROM session_up_job_rows WHERE session = OLD.session_key AND job_rowid = OLD.rowid; END;"
 
 fn workspace_up_jobs_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-  match db.first("SELECT version, ready FROM workspace_up_meta WHERE id = 1", []) {
+  match db.first(
+    "SELECT (typeof(version) = 'integer' AND version = 1) AS v_ok, (typeof(ready) = 'integer' AND ready = 1) AS is_ready FROM workspace_up_meta WHERE id = 1",
+    [],
+  ) {
     Ok(Some(r)) => {
-      if row_i64(r, "version", -1L).to_int() != JOB_INDEX_VERSION {
+      if row_i64(r, "v_ok", 0L) != 1L {
         Err(sql_db::sql_error(1, "workspace up jobs index version is incompatible with 1"))
       } else {
-        Ok(row_i64(r, "ready", 0L) == 1L)
+        Ok(row_i64(r, "is_ready", 0L) == 1L)
       }
     }
     Ok(None) => Err(sql_db::sql_error(1, "workspace up jobs index version missing is incompatible with 1"))

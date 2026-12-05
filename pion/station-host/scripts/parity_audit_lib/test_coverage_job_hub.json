@@ -38,10 +38,14 @@
       {
         "file": "pion/station-host/host_sessions/src/job_naming_parity_test.pion",
         "test": "job-chat-scope, job-chat-title, job-chat-metadata & job-own-chats-reuse parity"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/job_naming_parity_test.pion",
+        "test": "openjobs put_away 4-cell truth table: (hidden_at, archived_at) preserves thread title and archived flag"
       }
     ],
     "bugs_fixed": [
-      "pion/station/packages/readops_views/src/openjobs.pion: aligned listed() and in_chat() with Node views.ts putAway rule so archived sessions whose own thread has hidden_at=NULL retain their chat title"
+      "pion/station/packages/readops_views/src/openjobs.pion: aligned listed(), in_chat(), and chatted with Node views.ts putAway rule so archived sessions whose own thread has hidden_at=NULL retain their chat title and home-workspace own chats are marked chatted"
     ],
     "missing_assertions": [
       "SQLite prepare-interceptor asserting zero SELECTs from opened_chats, chat_shares, active_watch_jobs, reads, dismissed, kept_chats, hidden_chats, muted_chats, and pins across 4/400 children"
@@ -114,7 +118,7 @@
   },
   {
     "ts_file": "station/test/job-ended-time-bounded.test.ts",
-    "status": "ported_new",
+    "status": "partial",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/job_indexes_parity_test.pion",
@@ -122,8 +126,10 @@
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [],
-    "notes": "All 3 Node test suites ported 1:1 on real SQLite: <=64 immediate populate, >64 empty-open + bounded 64-row backfill with concurrent INSERT/UPDATE/DELETE, every SQLite write form (INSERT/UPDATE/DELETE/INSERT OR REPLACE by token & id/UPDATE OR REPLACE by token/NULL id), and EXPLAIN QUERY PLAN on production readops_local::JOB_ENDED_BY_TIME_FROM_SQL + JOB_ENDED_BY_TIME_WHERE_SQL."
+    "missing_assertions": [
+      "async buildJobEndedTime(store, previous.promise) handover-promise gating"
+    ],
+    "notes": "All 3 Node test suites ported on real SQLite: <=64 immediate populate (with file-backed reopen and cursor=null/end_id=null check), >64 empty-open + bounded 64-row backfill (cursor=null/end_id=MAX(rowid)) with concurrent INSERT/UPDATE/DELETE, every SQLite write form (INSERT/UPDATE/DELETE/INSERT OR REPLACE by token & id/UPDATE OR REPLACE by token/NULL id), and EXPLAIN QUERY PLAN on production readops_local::JOB_ENDED_BY_TIME_FROM_SQL + JOB_ENDED_BY_TIME_WHERE_SQL. Handover-promise async gating remains partial."
   },
   {
     "ts_file": "station/test/job-ends-bounded.test.ts",
@@ -132,10 +138,14 @@
       {
         "file": "pion/station-host/host_sessions/src/job_indexes_parity_test.pion",
         "test": "job-ends-bounded parity: small immediate copy, large fallback to jobs, and every write form + readops_core::jobs_ends"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/job_naming_parity_test.pion",
+        "test": "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals workspace_up_jobs, and rejects non-integer meta versions"
       }
     ],
     "bugs_fixed": [
-      "pion/station-main/packages/station_store/src/job_read_indexes.pion + schema.pion: installed job_ends WITHOUT ROWID table and triggers on Store open matching Node job-ends.ts"
+      "pion/station-main/packages/station_store/src/job_read_indexes.pion + schema.pion + host_sessions/src/member_reads.pion: installed job_ends WITHOUT ROWID table/triggers on fresh open and existing v13 read_indexes(), added bounded backfill_job_ends_step(), and enforced exact SQLite integer meta version/complete checks"
     ],
     "missing_assertions": [
       "multi-step background buildJobEnds backfill gated on previous-station handover promise (builders_legacy::job_ends_step)"
@@ -167,8 +177,8 @@
       }
     ],
     "bugs_fixed": [
-      "pion/station-main/packages/station_store/src/job_read_indexes.pion + schema.pion: installed session_up_job_* and job_name_first_* tables and triggers on Store open",
-      "pion/station/packages/readops_views/src/openjobs.pion: fixed archived-session put_away title retention when threads.hidden_at is NULL"
+      "pion/station-main/packages/station_store/src/job_read_indexes.pion + schema.pion + host_sessions/src/member_reads.pion: installed session_up_job_* and job_name_first_* tables and triggers on fresh open and existing v13 read_indexes()",
+      "pion/station/packages/readops_views/src/openjobs.pion: fixed archived-session put_away title retention (listed, in_chat, chatted) when threads.hidden_at is NULL"
     ],
     "missing_assertions": [
       "SQLite UDF visit-count assertions across 40/400/4000 peers, NUL-byte raw membership decoding test, and live Readers pool auto-wait for first-member builder"
@@ -216,10 +226,14 @@
       {
         "file": "pion/station-host/host_sessions/src/job_indexes_parity_test.pion",
         "test": "job-workspace-up parity: home/joined workspace isolation, dropped sessions_ws, unusual keys, snapshot, legacy schema"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/job_naming_parity_test.pion",
+        "test": "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals workspace_up_jobs, and rejects non-integer meta versions"
       }
     ],
     "bugs_fixed": [
-      "pion/station-main/packages/station_store/src/job_read_indexes.pion + schema.pion: installed workspace_up_meta, workspace_up_sessions, and triggers on Store open"
+      "pion/station-main/packages/station_store/src/job_read_indexes.pion + schema.pion + host_sessions/src/member_reads.pion: installed workspace_up_meta/workspace_up_sessions on fresh open and v13 read_indexes(), and wired ReadSignals advancement to drive builders_index::workspace_up_jobs_step / session_up_jobs_step"
     ],
     "missing_assertions": [
       "unusual stored identities with embedded NUL, U+FFFD, lone surrogate U+D800, and raw invalid UTF-8 CAST(x'80' AS TEXT) across home=false/true",
@@ -272,12 +286,12 @@
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/job_naming_parity_test.pion",
-        "test": "jobs-tools parity: job_* and station_* MCP tools are declared with non-empty descriptions and object inputSchema"
+        "test": "jobs-tools parity: job_* and station_* MCP tools appear in exact order with non-empty descriptions and object inputSchema"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [],
-    "notes": "All 8 tool declarations (job_start, job_list, job_log, job_stop, station_list, station_task, station_file, station_rescue) verified for presence, non-empty description, and inputSchema.type == 'object'."
+    "notes": "All 8 tool declarations (job_start, job_list, job_log, job_stop, station_list, station_task, station_file, station_rescue) verified for exact relative ordering, non-empty description, and inputSchema.type == 'object'."
   },
   {
     "ts_file": "station/test/jobs.test.ts",
@@ -313,11 +327,11 @@
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/hub_codex_parity_test.pion",
-        "test": "hub-codex-bad-request parity: is_bare_bad_request accepts bare detail only and rejects extra keys or other details"
+        "test": "hub-codex-bad-request parity: sessions_actors::bare_bad_request accepts bare detail only and rejects extra keys or other details"
       }
     ],
     "bugs_fixed": [
-      "pion/station-host/host_sessions/src/codex.pion: fixed is_bare_bad_request() to require exact single-key {\"detail\":\"Bad Request\"} object so structured errors like {\"detail\":\"Bad Request\",\"code\":\"invalid_thread\"} are not misclassified as bare Bad Request"
+      "pion/station-host/host_sessions/src/codex.pion: replaced private bare-bad-request check with canonical sessions_actors::bare_bad_request so structured errors like {\"detail\":\"Bad Request\",\"code\":\"invalid_thread\"} are not misclassified as bare Bad Request"
     ],
     "missing_assertions": [
       "in-process retryFailed(key, thread, seq) state-machine test verifying first retry resumes rollout, second retry starts afresh while keeping running jobs and sibling threads untouched (covered at E2E level by pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts)"
@@ -447,18 +461,13 @@
   },
   {
     "ts_file": "station/test/hub-sync-scale.test.ts",
-    "status": "partial",
-    "pion_tests": [
-      {
-        "file": "pion/station-main/packages/station_mesh/src/hub_test.pion",
-        "test": "requests go by the hub, iroh or the mirror as hub-transport.ts sends them"
-      }
-    ],
+    "status": "deferred_gap",
+    "pion_tests": [],
     "bugs_fixed": [],
     "missing_assertions": [
-      "multi-station HubMirror scale fan-out benchmark across many workspaces/peers with bounded frame counts"
+      "100-station HubMirror frame-count upper bound and zero-frame local reads"
     ],
-    "notes": "Mirror routing classification is covered in hub_test.pion; multi-station scale fan-out test requires MockHub harness."
+    "notes": "Multi-station 100-peer HubMirror scale frame-count benchmark and zero-frame local read assertions are not yet ported to Pion."
   },
   {
     "ts_file": "station/test/hub-sync.test.ts",
@@ -475,7 +484,8 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "HubSyncBridge roster-becomes-current re-announcement and concurrent two-station CAS memory.put 3-way merge without retry backoff"
+      "HubSyncBridge roster-becomes-current re-announcement and concurrent two-station CAS memory.put 3-way merge without retry backoff",
+      "missed-event reconnect head repair from state.sync"
     ],
     "notes": "Hub mirror/mailbox primitives are unit-tested; multi-station HubSyncBridge CAS convergence requires MockHub + MemorySync harness."
   },

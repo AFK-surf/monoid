@@ -947,10 +947,11 @@ fn job_name_items(
   for i in 0..<threads.length() {
     let t = threads[i]
     let own = readops_chats::mb_json_eq(readops_core::field(t.0, "surface"), base_codec::json_str("chat"))
+    let home = readops_core::field(t.0, "home")
     for j in 0..<t.1.length() {
       let s = readops_core::js_text(readops_core::field(t.1[j], "session"))
       if own {
-        if listed(t.0) {
+        if listed(t.0) || readops_chats::mb_json_eq(home, base_codec::json_str(s)) {
           chatted.set(s, true)
         }
       } else if !origins.contains(s) {

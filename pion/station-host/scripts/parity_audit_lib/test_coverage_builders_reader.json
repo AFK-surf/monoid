@@ -108,7 +108,7 @@
   },
   {
     "ts_file": "station/test/builders-permit.test.ts",
-    "status": "covered_existing",
+    "status": "partial",
     "pion_tests": [
       {
         "file": "pion/station/packages/builders_core/src/builders_core_test.pion",
@@ -120,8 +120,10 @@
       }
     ],
     "bugs_fixed": [],
-    "missing_assertions": [],
-    "notes": "All 10 Permit interleaving boundaries and turn-counts/said mode-request classification (malformed/empty/foreign immediate reject + mode-keyed deferred) are directly covered in existing Pion unit tests, and builders-permit.test.ts itself also runs the real stillfail-pion binary."
+    "missing_assertions": [
+      "live subprocess cancellation guard DELETE check (builders-permit.test.ts:179)"
+    ],
+    "notes": "All 10 Permit interleaving boundaries and turn-counts/said mode-request classification (malformed/empty/foreign immediate reject + mode-keyed deferred) are directly covered in existing Pion unit tests; the live subprocess cancellation guard DELETE check remains partial."
   },
   {
     "ts_file": "station/test/builders-recent.test.ts",
@@ -283,7 +285,8 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "7 live HTTP/mesh reader cancellation tests aborting in-flight device requests on disconnect/timeout"
+      "7 live HTTP/mesh reader cancellation tests aborting in-flight device requests on disconnect/timeout",
+      "keyed retry, cancelled batch not cached, NDJSON/whole-batch JSON legacy client compatibility, and cancel-then-write-once semantics"
     ],
     "notes": "ShellMux cancel and Hub member-door budget release on cancel are unit-tested; live HTTP/mesh abort propagation requires E2E harness."
   },
@@ -306,7 +309,8 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live stillfail-pion subprocess stdio contract tests (CRLF framing, lone UTF-16 surrogates, lossy UTF-8 raw bytes, >16 MiB lines, empty stdin exit 0)"
+      "live stillfail-pion subprocess stdio contract tests (CRLF framing, lone UTF-16 surrogates, lossy UTF-8 raw bytes, >16 MiB lines, empty stdin exit 0)",
+      "archive-marks per-batch DB parity, SQLITE_BUSY recovery, and static SQLite transaction guard"
     ],
     "notes": "Builder framing, U+2028/U+2029 escaping, and step-response formatting are unit-tested in Pion; live subprocess contract tests run stillfail-pion in reader-contract-builders.test.ts."
   },

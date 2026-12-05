@@ -1,15 +1,18 @@
 // Parity tests for Track Test-Matrix-F (`hub-codex-bad-request.test.ts`).
-// Regression for `codex.pion` `is_bare_bad_request`: only a JSON object whose sole
-// key is `"detail"` with string value `"Bad Request"` triggers thread-refusal recovery.
+// Verifies `codex.pion` delegates to `sessions_actors::bare_bad_request`: only a JSON
+// object whose sole key is `"detail"` with string value `"Bad Request"` triggers
+// thread-refusal recovery.
 
-test "hub-codex-bad-request parity: is_bare_bad_request accepts bare detail only and rejects extra keys or other details" {
-  debug_assert(is_bare_bad_request("{\"detail\":\"Bad Request\"}"), "exact bare Bad Request")
-  debug_assert(is_bare_bad_request("{ \"detail\": \"Bad Request\" }"), "spaced bare Bad Request")
-  debug_assert(!is_bare_bad_request("{\"detail\":\"Bad Request\",\"code\":\"invalid_thread\"}"), "extra code key must not be bare")
-  debug_assert(!is_bare_bad_request("{\"code\":\"invalid_thread\",\"detail\":\"Bad Request\"}"), "extra key before detail must not be bare")
-  debug_assert(!is_bare_bad_request("{\"detail\":\"Unsupported parameter\"}"), "other detail value")
-  debug_assert(!is_bare_bad_request("{\"detail\":400}"), "non-string detail")
-  debug_assert(!is_bare_bad_request("service unavailable"), "plain text")
-  debug_assert(!is_bare_bad_request(""), "empty string")
-  debug_assert(!is_bare_bad_request("[\"Bad Request\"]"), "JSON array")
+import "sessions_actors"
+
+test "hub-codex-bad-request parity: sessions_actors::bare_bad_request accepts bare detail only and rejects extra keys or other details" {
+  debug_assert(sessions_actors::bare_bad_request("{\"detail\":\"Bad Request\"}"), "exact bare Bad Request")
+  debug_assert(sessions_actors::bare_bad_request("{ \"detail\": \"Bad Request\" }"), "spaced bare Bad Request")
+  debug_assert(!sessions_actors::bare_bad_request("{\"detail\":\"Bad Request\",\"code\":\"invalid_thread\"}"), "extra code key must not be bare")
+  debug_assert(!sessions_actors::bare_bad_request("{\"code\":\"invalid_thread\",\"detail\":\"Bad Request\"}"), "extra key before detail must not be bare")
+  debug_assert(!sessions_actors::bare_bad_request("{\"detail\":\"Unsupported parameter\"}"), "other detail value")
+  debug_assert(!sessions_actors::bare_bad_request("{\"detail\":400}"), "non-string detail")
+  debug_assert(!sessions_actors::bare_bad_request("service unavailable"), "plain text")
+  debug_assert(!sessions_actors::bare_bad_request(""), "empty string")
+  debug_assert(!sessions_actors::bare_bad_request("[\"Bad Request\"]"), "JSON array")
 }
