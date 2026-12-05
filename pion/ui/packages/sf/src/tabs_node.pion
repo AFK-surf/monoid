@@ -206,9 +206,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
               dd.drop_lens()
             }
             if settled != prev && !no_lens() && !ui::reduced_motion() {
-              dd.claim_gesture(strip)
-              dd.press()
-              dd.settle_to(settled.to_double(), spec=motion::snappy_damped, within_frac=0.08, relative_trip=true)
+              dd.tap_switch(strip, settled.to_double(), (settled - prev).to_double())
             } else {
               dd.slide_to(settled.to_double(), spec=motion::snappy_damped)
             }

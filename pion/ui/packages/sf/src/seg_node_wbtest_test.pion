@@ -148,11 +148,11 @@ test "a choice of a few as nodes short of room: its track as wide as the room, i
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_37 = mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(s) { s.id == opener.id }), fn(s) { (s.label, s.expanded, s.hidden) }); let __mbt_aa_38 = [("预览", Some(true), true)]; let __mbt_aa_39 : String = "its pick open, over it"; if !(__mbt_aa_37 == __mbt_aa_38) { panic("assert_eq failed at seg_node_wbtest.mbt:137" + ": " + __mbt_aa_39) } }
   let items = mbt_compat::arr_filter(t.semantics(), fn(s) { !s.hidden && (s.role == .MenuItemRadio || s.role == .MenuItem) })
-  { let __mbt_aa_40 = mbt_compat::arr_map(items, fn(s) { (s.label, s.check) }); let __mbt_aa_41 = [("预览", Some(view::Check::On)), ("源码", Some(view::Check::Off))]; let __mbt_aa_42 : String = "its pick: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = items; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at seg_node_wbtest.mbt:143" + ": " + __mbt_aa_42) } }
+  { let __mbt_aa_40 = mbt_compat::arr_map(items, fn(s) { (s.label, s.check) }); let __mbt_aa_41 = [("预览", Some(view::Check::On)), ("源码", Some(view::Check::Off))]; let __mbt_aa_42 : String = "its pick: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = items; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_sem_node(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at seg_node_wbtest.mbt:143" + ": " + __mbt_aa_42) } }
   let (x, y, w, h) = items[1].rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_43 = (said, mbt_compat::arr_map(seg_shown(t, .Button), fn(s) { (s.label, s.expanded) })); let __mbt_aa_44 = ([1], [("源码", Some(false))]); let __mbt_aa_45 : String = "源码 picked, its pick shut: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seg_shown(t, .Button); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Button }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_43 == __mbt_aa_44) { panic("assert_eq failed at seg_node_wbtest.mbt:147" + ": " + __mbt_aa_45) } }
+  { let __mbt_aa_43 = (said, mbt_compat::arr_map(seg_shown(t, .Button), fn(s) { (s.label, s.expanded) })); let __mbt_aa_44 = ([1], [("源码", Some(false))]); let __mbt_aa_45 : String = "源码 picked, its pick shut: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seg_shown(t, .Button); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_sem_node(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Button }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_sem_node(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_43 == __mbt_aa_44) { panic("assert_eq failed at seg_node_wbtest.mbt:147" + ": " + __mbt_aa_45) } }
   // (the room back: side by side, 源码 on, Tab's stop)
   room.set(400.0)
   t.draw()
@@ -258,7 +258,7 @@ test "a choice of a few as nodes short of room with unequal fitted option widths
   t.draw()
   t.run_for(ui::move_most_ms)
   let radios = seg_shown(t, .Radio)
-  { let __mbt_aa_72 = radios.length() == 2 && radios[1].rect.2 > radios[0].rect.2 + 10.0; let __mbt_aa_73 : String = "unequal fitted widths: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = radios; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_72) { panic("assertion failed at seg_node_wbtest.mbt:259: " + __mbt_aa_73) } }
+  { let __mbt_aa_72 = radios.length() == 2 && radios[1].rect.2 > radios[0].rect.2 + 10.0; let __mbt_aa_73 : String = "unequal fitted widths: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = radios; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_sem_node(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_72) { panic("assertion failed at seg_node_wbtest.mbt:259: " + __mbt_aa_73) } }
   let w0 = radios[0].rect.2
   let w1 = radios[1].rect.2
   let thumb_w = fn() {
@@ -275,7 +275,10 @@ test "a choice of a few as nodes short of room with unequal fitted option widths
   let lenses = mbt_compat::arr_filter(t.drawn_instances(), fn(i) { i[5] == 6.0 })
   if !(lenses.length() == 1) { panic("assertion failed: liquid tap mid-move must draw 1 clear glass lens") }
   let mid_cx = lenses[0][0] + lenses[0][2] / 2.0
+  let mid_lw = lenses[0][2]
   if !(mid_cx > c0x + 1.0 && mid_cx < c1x - 1.0) { panic("assertion failed: liquid tap lens center must interpolate between options") }
+  // At 31.25ms, unscaled width is interpolating from w0 toward w1 (even with held_scale=1.15, a first-frame snap to w1 would give >= w1 * 1.14).
+  if !(mid_lw > w0 + 1.0 && mid_lw < w1 * 1.12) { panic("assertion failed: liquid tap lens width must interpolate smoothly instead of snapping to w1: lw=\{mbt_compat::double_to_string(mid_lw)} w0=\{mbt_compat::double_to_string(w0)} w1=\{mbt_compat::double_to_string(w1)}") }
   t.run_for(ui::move_most_ms)
   { let __mbt_aa_77 = (thumb_w() - w1).abs() < 0.5; if !(__mbt_aa_77) { panic("assertion failed at seg_node_wbtest.mbt:273: expected true") } }
   // Solid mode tap keeps the opaque pill at segmented_h and interpolates width smoothly back from w1 to w0.
@@ -301,7 +304,7 @@ test "seg_node: thumb slide animation causes zero relayout (laid == 0)" {
   t.tree_frames_from_now()
   t.run_for(ui::move_most_ms)
   for f in t.tree_frames() {
-    { let __mbt_aa_78 = f.laid; let __mbt_aa_79 = 0; let __mbt_aa_80 : String = "seg_node thumb slide relaid out: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_78 == __mbt_aa_79) { panic("assert_eq failed at seg_node_wbtest.mbt:286" + ": " + __mbt_aa_80) } }
+    { let __mbt_aa_78 = f.laid; let __mbt_aa_79 = 0; let __mbt_aa_80 : String = "seg_node thumb slide relaid out: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_78 == __mbt_aa_79) { panic("assert_eq failed at seg_node_wbtest.mbt:286" + ": " + __mbt_aa_80) } }
   }
 }
 

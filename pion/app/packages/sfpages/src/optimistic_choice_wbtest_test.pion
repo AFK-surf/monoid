@@ -604,7 +604,7 @@ test "Real progress_node: controllable async RPC, zero rollback across rapid cli
   { let __mbt_aa_246 = t.get(.Radio, label="20").check; let __mbt_aa_247 : String = "Interleaving E: topic3(30) must NOT overwrite in-flight 4th click 20"; if !(__mbt_aa_246 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:624" + ": " + __mbt_aa_247) } }
   (calls[before_leg_e + 3].2)(Ok(settings::obj([("ok", mbt_compat::MbtJson::True)])))
   push_unversioned(20.0, "remind")
-  t.run_for(2.0 * ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
   { let __mbt_aa_248 = t.get(.Radio, label="20").check; let __mbt_aa_249 : String = "Interleaving E must settle on 20"; if !(__mbt_aa_248 == Some(view::Check::On)) { panic("assert_eq failed at optimistic_choice_wbtest.mbt:628" + ": " + __mbt_aa_249) } }
   t.assert_idle()
 
