@@ -369,3 +369,97 @@ test "b6c1 event-burst [6]: sustained non-empty 1040-event stream compacts prefi
   ev.stop()
   let _ = rt.run_ready()
 }
+
+test "b6c1 event-burst [7]: invalid/other-workspace overview in same chunk never clobbers valid workspace overview" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let ov_writes : Array[Int] = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.run" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(s)) if s.contains("INTO station ") => ov_writes[0] += 1
+          _ => ()
+        }
+      }
+      sim.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "b6c1-eb-ws-filter") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let stream_on_chunk : Array[Option[(Bytes) -> Unit]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { stream_on_chunk[0] = Some(on_chunk) },
+  }
+  let ev = StationEvents::new("wsA", "wsA/st1", db, ob, tr)
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let on_chunk = match stream_on_chunk[0] {
+    Some(f) => f
+    None => panic("stream did not open")
+  }
+  let chunk = (
+    "id: w.1\nevent: overview\ndata: {\"workspace\":\"wsA\",\"counts\":{\"sessions\":7}}\n\n" +
+    "id: w.2\nevent: overview\ndata: {\"workspace\":\"wsB\",\"counts\":{\"sessions\":99}}\n\n" +
+    "id: w.3\nevent: overview\ndata: {broken json\n\n"
+  ).to_bytes()
+  on_chunk(chunk)
+  let _ = rt.run_ready()
+  b6c1_eb_must(ov_writes[0] == 1, "valid wsA overview must NOT be clobbered by wsB/bad-JSON overview, got writes=" + ov_writes[0].to_string())
+  b6c1_eb_must(ev.last_event_id == Some("w.3"), "cursor still advanced monotonically to w.3")
+  ev.stop()
+  let _ = rt.run_ready()
+}
+
+test "b6c1 event-burst [8]: cross-slice coalesced overview-patch never advances cursor ahead of unapplied middle events" {
+  let rt = effect::Runtime::new()
+  let (db, _sim) = b6c1_eb_make_db(rt, "b6c1-eb-cursor-order")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tracker = AuthGenTracker::new()
+  tracker.ensure_workspace("ws")
+  let stream_on_chunk : Array[Option[(Bytes) -> Unit]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { stream_on_chunk[0] = Some(on_chunk) },
+  }
+  let ev = StationEvents::new("ws", "ws/st-ord", db, ob, tr)
+  ev.set_auth_tracker(tracker)
+  let heard_at_yield1 : Array[Option[String]] = [None]
+  ev.set_burst_slice(16, fn(_told : Int, h : Option[String]) -> Unit {
+    if heard_at_yield1[0].is_none() {
+      heard_at_yield1[0] = h
+      // Abort mid-burst via authGen bump: cursor MUST NOT have jumped to r1.22!
+      let _ = tracker.bump_workspace("ws")
+    }
+  })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let on_chunk = match stream_on_chunk[0] {
+    Some(f) => f
+    None => panic("stream did not open")
+  }
+  // [overview-patch(abcdef.1), 20x thread(abcdef.2..21), overview-patch(abcdef.22)]
+  let sb = StringBuilder::new()
+  sb.write_string("id: abcdef.1\nevent: overview-patch\ndata: {\"set\":{\"counts\":{\"sessions\":1}},\"del\":[]}\n\n")
+  for i in 2..<22 {
+    sb.write_string("id: abcdef." + i.to_string() + "\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":" + i.to_string() + ",\"kind\":\"msg\",\"text\":\"m" + i.to_string() + "\"}]}\n\n")
+  }
+  sb.write_string("id: abcdef.22\nevent: overview-patch\ndata: {\"set\":{\"counts\":{\"sessions\":2}},\"del\":[]}\n\n")
+  on_chunk(sb.to_string().to_bytes())
+  let _ = rt.run_ready()
+  for _ in 0..<5 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
+  b6c1_eb_must(heard_at_yield1[0] == Some("abcdef.16"), "slice 1 yield cursor must be abcdef.16 (NOT abcdef.22!), got " + heard_at_yield1[0].unwrap_or("none"))
+  b6c1_eb_must(store::heard_read(db, "ws", "ws/st-ord") == Some("abcdef.16"), "persisted heard stayed at abcdef.16 without skipping abcdef.17..abcdef.21")
+  ev.stop()
+  let _ = rt.run_ready()
+}

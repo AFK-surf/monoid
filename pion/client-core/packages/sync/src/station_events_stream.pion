@@ -989,44 +989,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       match parser.feed(chunk) {
         wire::FeedResult::Ok(raw_evs) => {
-          // Coalesce the entire incoming chunk BEFORE slicing (`link.ts:1132`), never crossing `event: lock`.
-          let evs : Array[wire::Event] = []
-          let seg : Array[wire::Event] = []
-          let flush_seg = fn() -> Unit {
-            if seg.length() == 0 { return }
-            let coalesced = coalesce_sse_burst(seg)
-            let mut last_kept = -1
-            for ci in 0..<coalesced.length() {
-              match coalesced[ci] {
-                Some(e) => {
-                  evs.push(e)
-                  last_kept = ci
-                }
-                None => ()
-              }
-            }
-            // If trailing dropped events carried a newer cursor id, preserve cursor monotonicity.
-            let mut tail_id : Option[String] = None
-            for ci in (last_kept + 1)..<seg.length() {
-              if seg[ci].id.is_some() {
-                tail_id = seg[ci].id
-              }
-            }
-            match tail_id {
-              Some(tid) => evs.push(wire::Event::{ id: Some(tid), name: "", data: "" })
-              None => ()
-            }
-            seg.clear()
-          }
-          for ri in 0..<raw_evs.length() {
-            if raw_evs[ri].name == "lock" {
-              flush_seg()
-              evs.push(raw_evs[ri])
-            } else {
-              seg.push(raw_evs[ri])
-            }
-          }
-          flush_seg()
+          let evs = self.prepare_sse_chunk(raw_evs)
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
           let abort_stream = fn() -> Unit {
             aborted[0] = true

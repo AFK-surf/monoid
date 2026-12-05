@@ -114,6 +114,64 @@ pub fn StationEvents::burst_max_queue_len(self : StationEvents) -> Int {
   self.woke.burst_max_queue_len
 }
 
+/// Validate JSON & workspace before coalescing each non-`lock` run of an incoming SSE chunk (`link.ts:1132-1155`).
+/// Preserves exact per-index cursor `id` ordering so cross-slice yields never advance `last_event_id` past
+/// events still queued in later slices, and invalid/cross-workspace events never clobber valid events.
+fn StationEvents::prepare_sse_chunk(self : StationEvents, raw_evs : Array[wire::Event]) -> Array[wire::Event] {
+  let evs : Array[wire::Event] = []
+  let seg : Array[wire::Event] = []
+  let is_valid_for_ws = fn(ev : wire::Event) -> Bool {
+    if ev.name == "workload" { return true }
+    if ev.data.length() == 0 { return false }
+    match base_codec::json_parse(ev.data) {
+      base_codec::JsonParseResult::Err(_) => false
+      base_codec::JsonParseResult::Ok(j) => match j_opt_str(j, "workspace") {
+        Some(ws) => ws.length() == 0 || ws == self.workspace
+        None => true
+      }
+    }
+  }
+  let flush_seg = fn() -> Unit {
+    if seg.length() == 0 { return }
+    let valid_seg : Array[wire::Event] = []
+    let valid_idx : Array[Int] = []
+    for ci in 0..<seg.length() {
+      if is_valid_for_ws(seg[ci]) {
+        valid_seg.push(seg[ci])
+        valid_idx.push(ci)
+      }
+    }
+    let coalesced = coalesce_sse_burst(valid_seg)
+    let by_orig : Map[Int, wire::Event] = Map::new()
+    for vi in 0..<coalesced.length() {
+      match coalesced[vi] {
+        Some(e) => by_orig.set(valid_idx[vi], e)
+        None => ()
+      }
+    }
+    for ci in 0..<seg.length() {
+      match by_orig.get(ci) {
+        Some(e) => evs.push(wire::Event::{ id: seg[ci].id, name: e.name, data: e.data })
+        None => match seg[ci].id {
+          Some(tid) => evs.push(wire::Event::{ id: Some(tid), name: "", data: "" })
+          None => ()
+        }
+      }
+    }
+    seg.clear()
+  }
+  for ri in 0..<raw_evs.length() {
+    if raw_evs[ri].name == "lock" {
+      flush_seg()
+      evs.push(raw_evs[ri])
+    } else {
+      seg.push(raw_evs[ri])
+    }
+  }
+  flush_seg()
+  evs
+}
+
 /// Clear all closure fields on `StreamWoke` during teardown (`dispose()`).
 fn StationEvents::clear_woke_callbacks(self : StationEvents) -> Unit {
   self.woke.on_stream_span = None
