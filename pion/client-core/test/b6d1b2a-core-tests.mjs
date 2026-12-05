@@ -1,7 +1,33 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 
 export function registerCoreTests(openDb, getPion, putChat, writes) {
+  test("rewording a message timestamp sends the Markdown tree already prepared for its text", async () => {
+    const sql = openDb("markdown-identity.db");
+    const pion = getPion();
+    const station = "ws/st";
+    const now = Date.UTC(2026, 9, 6, 12);
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({
+        id: "ws", role: "owner", stations: [{ id: "st" }],
+      })]);
+      await pion.call(sql, "budget.open", {
+        workspace: "ws", station, sub: "s1", email: "lin@example.com", openAccount: true, startMs: now,
+      });
+      await pion.call(sql, "budget.entries", {
+        thread: 1, last: 1,
+        entries: [{ thread: 1, n: 1, kind: "message", authorKind: "agent", ts: "1",
+          text: "一段 **粗** 和 `code`\n\n- 一\n- 二", at: now - 120_000 }],
+      });
+      const result = await pion.call(sql, "budget.markdownIdentity", { topic: { topic: "chat", station, thread: 1 } });
+      assert.deepEqual(result, { sameTree: true, changedMessage: true });
+    } finally {
+      sql.close();
+    }
+  });
+
   test("a chat row follows its session even when the stored id differs", async () => {
     const sql = openDb("named-chat.db");
     const pion = getPion();
@@ -291,9 +317,14 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
     try {
       const pion = getPion();
       await pion.open(sql);
-      const station = "ws/st";
-      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [
-        JSON.stringify({ id: "ws", name: "Example", role: "owner", stations: [{ id: "st", name: "Studio" }] }),
+      const workspace = "01J5N8Y2R4N7SZ6EM8KJQRXDC8";
+      const station = workspace + "/st";
+      const roster = (rev, name) => ({ id: workspace, rev, name: "Example", role: "owner", stations: [{ id: "st", name }] });
+      sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+        user: { sub: "s1", email: "lin@example.com" }, workspaces: [{ id: workspace, role: "owner" }],
+      })]);
+      sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [
+        workspace, JSON.stringify(roster(1, "Studio")),
       ]);
       sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [station, JSON.stringify({
         id: "st", name: "Studio", online: true, profiles: [{
@@ -301,8 +332,8 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
           quota: { state: "ok", windows: [{ label: "Weekly", kind: "weekly", minutes: 10080, usedPercent: 40 }] },
         }],
       })]);
-      await pion.call(sql, "budget.open", { workspace: "ws", station, email: "lin@example.com", sub: "s1", openAccount: true });
-      const first = await pion.call(sql, "core.wire", { msg: { id: 1, subscribe: { topic: "profiles", scope: "ws" } } });
+      await pion.call(sql, "budget.open", { workspace, station, email: "lin@example.com", sub: "s1", openAccount: true });
+      const first = await pion.call(sql, "core.wire", { msg: { id: 1, subscribe: { topic: "profiles", scope: workspace } } });
       assert.equal(first.value.items[0].profile.id, "c1");
       assert.equal(first.value.items[0].profile.quota.windows[0].minutes, undefined);
       assert.equal(first.value.items[0].profile.quota.windows[0].kind, undefined);
@@ -318,12 +349,24 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       };
       pion.ran = [];
       const overview = await pion.call(observed, "core.wire", {
-        msg: { id: 2, subscribe: { topic: "profilesOverview", scope: "ws" } },
+        msg: { id: 2, subscribe: { topic: "profilesOverview", scope: workspace } },
       });
       assert.deepEqual(overview.value.pools.map(({ title, nowPct }) => [title, nowPct]), [["Claude", 60]]);
       assert.equal(sourceReads.length, 1);
       assert.match(sourceReads[0], /CASE WHEN r\.rows IS NULL THEN p\.profiled END/);
       assert.equal(writes(pion.ran).length, 0, "the prepared data serves both pages without replacing their source");
+      assert.deepEqual(sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]), kept);
+      assert.equal(first.value.items[0].where, "Studio");
+      await pion.call(sql, "budget.snapshot", { chats: [{ id: "marked", session: "marked", title: "Marked", mine: true, unread: true, agents: [] }] });
+      const marks = async id => (await pion.call(sql, "core.wire", { msg: { id, subscribe: { topic: "workspaceMarks" } } })).value.workspaces[workspace];
+      assert.equal((await marks(4)).items[0].stationName, "Studio");
+      pion.ran = [];
+      await pion.call(sql, "budget.cloudWorkspace", { value: roster(2, "Renamed Studio") });
+      const renamed = await pion.call(sql, "core.wire", { msg: { id: 3, subscribe: { topic: "profiles", scope: workspace } } });
+      assert.equal(renamed.value.items[0].where, "Renamed Studio");
+      assert.equal((await marks(5)).items[0].stationName, "Renamed Studio");
+      assert.ok(pion.ran.every(q => !/tone IS NOT NULL OR .*asks = 1/.test(q)), "renaming a station reads no marked rows");
+      assert.ok(writes(pion.ran).every(q => !/\bprofile_row\b/.test(q)), "renaming a station changes only the merge");
       assert.deepEqual(sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]), kept);
     } finally {
       sql.close();
@@ -497,6 +540,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
     const now = Date.UTC(2026, 9, 6, 10);
     const languages = ["ja", "ko", "zh-TW", "en"];
     const answers = new Map();
+    const manufacturing = createHash("sha256");
     for (const mode of ["kind", "minutes", "neither"]) {
       const sql = openDb(`profile-windows-${mode}.db`);
       const pion = getPion();
@@ -534,6 +578,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
           }
           const [[key, rows]] = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
           assert.equal(key, `pion/1/${language}/accounts`);
+          manufacturing.update(JSON.stringify([key, mode, rows]) + "\n");
           const kept = JSON.parse(rows)[0].row.quota.windows;
           assert.deepEqual(kept.map(w => [w.kind, w.minutes ?? null]), windows.map(w => [w.kind, w.minutes]));
           const { value: overview } = await wire({ id: 13, subscribe: { topic: "profilesOverview", scope: "ws" } });
@@ -551,6 +596,8 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.deepEqual(answers.get(`${language}/kind`), answers.get(`${language}/minutes`), language);
       assert.notDeepEqual(answers.get(`${language}/kind`), answers.get(`${language}/neither`), language);
     }
+    assert.equal(manufacturing.digest("hex"), "2009e05936dc83fe542eba0c6b2eee3a6ce48aaac38c3c94466c2439ba57f82d",
+      "when prepared profile rows change, bump their making version and update this digest");
   });
 
   test("the same stored chat can appear in search with a share action and in the sidebar without it", async () => {

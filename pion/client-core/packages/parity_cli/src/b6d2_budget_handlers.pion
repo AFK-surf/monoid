@@ -120,6 +120,30 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
   }
   if op == "budget.viewWork" { return budget_view_work(args, sess) }
+  if op == "budget.markdownIdentity" {
+    let topic = match protocol::parse_topic(get_json(args, "topic")) { Some(t) => t; None => return err_resp("invalid topic") }
+    let core = sess.core
+    let host = core.own_topic_host()
+    let first = match core.answer_chat_topic(1L, topic, host) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => return err_resp("missing first chat page")
+    }
+    let later = sync::TopicHost::{ ..host, now_ms: host.now_ms + 60000L }
+    let next = match core.answer_chat_topic(1L, topic, later) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => return err_resp("missing second chat page")
+    }
+    let one = get_arr(first, "messages")
+    let two = get_arr(next, "messages")
+    if one.length() != 1 || two.length() != 1 { return err_resp("expected one message on both pages") }
+    match (base_codec::json_get(one[0], "md"), base_codec::json_get(two[0], "md")) {
+      (Some(before), Some(after)) => return ok_resp(base_codec::json_obj([
+        ("sameTree", base_codec::json_bool(physical_equal(before, after))),
+        ("changedMessage", base_codec::json_bool(!protocol::json_equal(one[0], two[0]))),
+      ]))
+      _ => return err_resp("no prepared Markdown")
+    }
+  }
   if op == "budget.advance" {
     sess.rt.advance(j_i(args, "ms"))
     return budget_pending_wire(sess)

@@ -949,7 +949,7 @@ pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overvie
   }
 }
 
-fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::Json], sid : String) -> String {
+fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::Json], sid : String, prefer_roster_name : Bool) -> String {
   let base_fields : Array[(String, base_codec::Json)] = match ws_st {
     base_codec::Json::Obj(fs) => fs
     _ => []
@@ -972,6 +972,10 @@ fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::
   for i in 0..<base_fields.length() {
     let (k, v) = base_fields[i]
     seen.set(k, true)
+    if prefer_roster_name && k == "name" && v is base_codec::Json::Str(_) {
+      out.push((k, v))
+      continue
+    }
     match ov_map.get(k) {
       Some(ov_v) => out.push((k, ov_v))
       None => out.push((k, v))
@@ -1008,6 +1012,7 @@ fn merge_one_workspace_stations(
   ws_row_opt : Option[WorkspaceRow],
   ov_rows : Array[StationDocRow],
   out : Array[StationDocRow],
+  prefer_roster_name : Bool,
 ) -> Unit {
   let prefix = ws_id + "/"
   let ov_by_addr : Map[String, StationDocRow] = Map::new()
@@ -1051,7 +1056,7 @@ fn merge_one_workspace_stations(
                     out.push(StationDocRow::{
                       address: addr,
                       kind: "overview",
-                      json: merge_station_doc_json(ws_st, ov_j, sid),
+                      json: merge_station_doc_json(ws_st, ov_j, sid, prefer_roster_name),
                       confirmed: ov_row.confirmed,
                     })
                   }
@@ -1059,7 +1064,7 @@ fn merge_one_workspace_stations(
                     out.push(StationDocRow::{
                       address: addr,
                       kind: "overview",
-                      json: merge_station_doc_json(ws_st, None, sid),
+                      json: merge_station_doc_json(ws_st, None, sid, prefer_roster_name),
                       confirmed: wr.confirmed,
                     })
                   }
@@ -1105,7 +1110,7 @@ pub fn merge_workspace_stations_rows(
   if ws_id.length() == 0 {
     return out
   }
-  merge_one_workspace_stations(ws_id, ws_row_opt, ov_rows, out)
+  merge_one_workspace_stations(ws_id, ws_row_opt, ov_rows, out, true)
   out
 }
 
@@ -1116,6 +1121,7 @@ pub fn list_workspace_station_documents(
   db : sql::Sql,
   workspace : String,
   overviews : Option[Array[StationDocRow]] = None,
+  prefer_roster_name : Bool = false,
 ) -> sql::SqlResult[Array[StationDocRow]] {
   let source = match overviews { Some(rows) => sql::SqlResult::Ok(rows); None => list_stations(db, kind="overview") }
   let ov_rows = match source {
@@ -1128,7 +1134,7 @@ pub fn list_workspace_station_documents(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(w) => w
     }
-    merge_one_workspace_stations(workspace, ws_opt, ov_rows, out)
+    merge_one_workspace_stations(workspace, ws_opt, ov_rows, out, prefer_roster_name)
     return sql::SqlResult::Ok(out)
   }
   let ws_rows = match list_workspaces(db) {
@@ -1139,7 +1145,7 @@ pub fn list_workspace_station_documents(
   for i in 0..<ws_rows.length() {
     let wr = ws_rows[i]
     let tmp : Array[StationDocRow] = []
-    merge_one_workspace_stations(wr.id, Some(wr), ov_rows, tmp)
+    merge_one_workspace_stations(wr.id, Some(wr), ov_rows, tmp, prefer_roster_name)
     for j in 0..<tmp.length() {
       let row = tmp[j]
       if seen_addr.get(row.address).is_none() {

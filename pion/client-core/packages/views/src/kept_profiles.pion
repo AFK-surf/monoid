@@ -77,7 +77,7 @@ fn kept_stations_for_profiles(
     let (items, _) = keep_prepared_profiles(db,address,profs,lang,key,r[5],served,decorate)
     prepared.set(address, items)
   }
-  store::list_workspace_station_documents(db, ws, overviews=Some(overviews))
+  store::list_workspace_station_documents(db, ws, overviews=Some(overviews), prefer_roster_name=true)
 }
 
 /// The list and its consumers use the same station row, with the internal window fields kept beside the list's.
