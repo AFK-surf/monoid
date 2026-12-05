@@ -918,7 +918,7 @@ pub fn MoveScheduler::move_forward(
             None => ()
           }
         }
-        break
+        return Err(e)
       }
       None => ()
     }

@@ -689,13 +689,11 @@ test "move-scheduler parity: already-stopped job is not re-stopped or resumed on
       abandon: fn() { () },
     },
   ]) { Ok(s) => s; Err(e) => panic(e) }
-  let out5 = match sched5.move_forward("ws1", "B", mk_sel(module_id=Some("chats"))) {
-    Ok(o) => o
-    Err(e) => panic(e)
+  match sched5.move_forward("ws1", "B", mk_sel(module_id=Some("chats"))) {
+    Err(e) => debug_assert(e == "cannot stop j-bad", "stop_item error rejects move_forward with exact error: " + e)
+    Ok(_) => panic("expected Err(\"cannot stop j-bad\") on stop_item failure")
   }
   debug_assert(ev5.join(",") == "stop:j-ok,stop:j-bad,resume:j-ok", "stop_item error aborts whole batch (no move:c-x or move:c-y) and only undoes j-ok: " + ev5.join(","))
-  debug_assert(out5.done.length() == 0 && out5.stopped.length() == 0 && out5.resumed.length() == 0, "no done/stopped/resumed on stop_item error")
-  debug_assert(out5.failures.length() == 1 && out5.failures[0].item.id == "c-x" && out5.failures[0].error == "cannot stop j-bad", "c-x failed with stop error")
   debug_assert(where5.get("chats c-y") == Some("here"), "subsequent batch item c-y stays here (0 moves)")
   debug_assert(match sched5.state_of(mk_item("jobs", "j-ok", "JOK")) { MoveItemStateKind::Here => true; _ => false }, "j-ok cleared from stopped")
   debug_assert(match sched5.state_of(mk_item("jobs", "j-bad", "JBAD")) { MoveItemStateKind::Here => true; _ => false }, "j-bad never added to stopped")
