@@ -1,0 +1,111 @@
+// The local results used in workspace and chat search. Restrict candidates to listed chats before ordering and limiting.
+
+import "base_codec"
+import "sql"
+
+fn search_chat_excluded(alias : String, exclude : String) -> String {
+  "(" + exclude + " = '' OR (" + alias + ".id <> " + exclude +
+  " AND coalesce(json_extract(" + alias + ".json, '$.session'), '') <> " + exclude +
+  " AND NOT EXISTS (SELECT 1 FROM json_each(" + alias + ".json, '$.agents') AS a WHERE a.type = 'object' AND json_extract(a.value, '$.key') = " + exclude + ")))"
+}
+
+pub fn sql_search_listed_chats() -> String {
+  "SELECT station, archived, id, thread, last_active, json FROM chat AS c " +
+  "WHERE c.station = ?1 AND c.archived = 0 AND c.id > ?2 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " +
+  search_chat_excluded("c", "?3") + " ORDER BY c.id LIMIT ?4"
+}
+
+pub fn sql_search_listed_recent() -> String {
+  "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json FROM json_each(?1) AS scope " +
+  "CROSS JOIN chat AS c ON c.station = scope.value AND c.archived = 0 " +
+  "WHERE coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2") +
+  " ORDER BY c.last_active DESC, c.station, c.id LIMIT ?3"
+}
+
+pub fn sql_search_chat_target() -> String {
+  "SELECT station, archived, id, thread, last_active, json FROM chat WHERE station = ? AND archived = 0 AND id = ?"
+}
+
+pub fn search_chat_target(db : sql::Sql, station : String, id : String) -> Option[SearchChatHit] {
+  match search_chat_hits(db.all(sql_search_chat_target(), params=[base_codec::json_str(station), base_codec::json_str(id)])) {
+    sql::SqlResult::Ok(hits) if hits.length() > 0 => Some(hits[0])
+    _ => None
+  }
+}
+
+fn search_words_json(words : Array[String]) -> base_codec::Json {
+  let values : Array[base_codec::Json] = []
+  for word in words {
+    values.push(base_codec::json_str(word))
+  }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(values)))
+}
+
+pub fn search_listed_chat_page(
+  db : sql::Sql, station : String, after : String, exclude : String, limit : Int,
+) -> sql::SqlResult[Array[SearchChatHit]] {
+  search_chat_hits(db.all(sql_search_listed_chats(), params=[
+    base_codec::json_str(station), base_codec::json_str(after), base_codec::json_str(exclude), base_codec::json_int(limit),
+  ]))
+}
+
+pub fn search_listed_recent(db : sql::Sql, stations : Array[String], exclude : String, limit : Int) -> sql::SqlResult[Array[SearchChatHit]] {
+  search_chat_hits(db.all(sql_search_listed_recent(), params=[
+    search_words_json(stations), base_codec::json_str(exclude), base_codec::json_int(limit),
+  ]))
+}
+
+pub fn sql_search_listed_messages() -> String {
+  "WITH words AS (SELECT value AS word FROM json_each(?2)), " +
+  "matches AS (SELECT s.station, s.thread, s.seq, s.at, s.text, c.id, c.last_active, c.json, c.pinned_at, c.unread FROM json_each(?1) AS scope " +
+  "CROSS JOIN said AS s ON s.station = scope.value CROSS JOIN chat AS c ON c.station = s.station AND c.thread = s.thread AND c.archived = 0 " +
+  "WHERE s.thread > 0 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?3") +
+  " AND NOT EXISTS (SELECT 1 FROM words WHERE instr(lower(s.text), word) = 0) " +
+  "ORDER BY s.at DESC, s.seq DESC, s.station, s.thread LIMIT ?4) " +
+  "SELECT m.station, m.thread, m.seq, m.at, m.text, m.id, m.last_active, m.json, e.json, m.pinned_at, m.unread FROM matches AS m " +
+  "LEFT JOIN entry AS e ON e.station = m.station AND e.thread = m.thread AND e.n = m.seq " +
+  "ORDER BY m.at DESC, m.seq DESC, m.station, m.thread"
+}
+
+pub struct ListedMessage {
+  pub station : String
+  pub thread : Int
+  pub seq : Int
+  pub at : Option[Int64]
+  pub text : String
+  pub chat_id : String
+  pub last_active : Int64
+  pub chat_json : String
+  pub entry_json : String
+  pub pinned_at : Option[Int64]
+  pub unread : Option[Int]
+}
+
+pub fn search_listed_messages(
+  db : sql::Sql, stations : Array[String], words : Array[String], exclude : String, limit : Int,
+) -> sql::SqlResult[Array[ListedMessage]] {
+  if stations.length() == 0 || words.length() == 0 || limit <= 0 {
+    return sql::SqlResult::Ok([])
+  }
+  match db.all(sql_search_listed_messages(), params=[
+    search_words_json(stations), search_words_json(words), base_codec::json_str(exclude), base_codec::json_int(limit),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let hits : Array[ListedMessage] = []
+      for r in rows {
+        let unread = match sql::col_opt_int64(r, 10) {
+          Some(n) => Some(n.to_int())
+          None => None
+        }
+        hits.push(ListedMessage::{
+          station: sql::col_text(r, 0), thread: sql::col_int(r, 1), seq: sql::col_int(r, 2),
+          at: sql::col_opt_int64(r, 3), text: sql::col_text(r, 4), chat_id: sql::col_text(r, 5),
+          last_active: sql::col_int64(r, 6), chat_json: sql::col_text(r, 7), entry_json: sql::col_text(r, 8),
+          pinned_at: sql::col_opt_int64(r, 9), unread,
+        })
+      }
+      sql::SqlResult::Ok(hits)
+    }
+  }
+}

@@ -16,11 +16,7 @@ let g_hp_trim : regex::Regex = ts_re(
   "^[\\t\\n\\x0B\\x0C\\r \\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}]+|[\\t\\n\\x0B\\x0C\\r \\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}]+$",
 )
 
-let g_hp_feishu_chat : regex::Regex = ts_re("^oc_[A-Za-z0-9_-]+$")
-
 let g_hp_feishu_ts : regex::Regex = ts_re("^[A-Za-z0-9_-]+$")
-
-let g_hp_weixin_chat : regex::Regex = ts_re("^(?:[A-Za-z0-9._-]+@im\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*|wxid_[A-Za-z0-9_-]+)$")
 
 let g_hp_weixin_ts : regex::Regex = ts_re("^[A-Za-z0-9._-]+$")
 
@@ -43,12 +39,12 @@ pub fn ws_trim(s : String) -> String {
 
 /// `titles.ts` `isFeishuChat`: a Feishu chat's id (`oc_…`).
 pub fn is_feishu_chat(channel : String) -> Bool {
-  g_hp_feishu_chat.is_match(channel)
+  views::is_feishu_chat(channel)
 }
 
 /// `titles.ts` `isWeixinChat`: a WeChat peer id (`...@im.<domain>` or `wxid_...`).
 pub fn is_weixin_chat(channel : String) -> Bool {
-  g_hp_weixin_chat.is_match(channel)
+  views::is_weixin_chat(channel)
 }
 
 /// `titles.ts` `isOwnChannel`: one of the station's own chats' channels.
@@ -216,35 +212,10 @@ pub fn split_thread(address : String) -> Option[(String, String)] {
 }
 
 /// `titles.ts` `placeName`: where a Slack, Feishu, WeChat, Comma or group thread is, in words; none for a still.fail chat.
-fn hp_place_name(surface : String, channel : String, channel_name : String, lang : String) -> Option[String] {
-  if surface.starts_with("feishu:") || is_feishu_chat(channel) {
-    return Some(if channel_name.length() > 0 { channel_name } else { i18n::tr(lang, "core-logic.format.thread.feishu") })
-  }
-  if surface.starts_with("weixin:") || is_weixin_chat(channel) {
-    return Some(if channel_name.length() > 0 { channel_name } else { i18n::tr(lang, "core-logic.format.thread.weixin") })
-  }
-  if surface.starts_with("comma:") {
-    return Some("Comma")
-  }
-  if surface.starts_with("group:") {
-    return if channel_name.length() > 0 { Some(channel_name) } else { None }
-  }
-  if hp_own_surface(Some(surface)) || surface.length() == 0 {
-    return None
-  }
-  Some(
-    if channel.starts_with("D") {
-      i18n::tr(lang, "core-views.direct_message")
-    } else {
-      "#" + (if channel_name.length() > 0 { channel_name } else { channel })
-    },
-  )
-}
-
 /// `format.ts` `placeName`: where a Slack, Feishu, Comma or group thread is, in the viewer's words; none for a
 /// still.fail chat.
 pub fn place_name(surface : String, channel : String, channel_name : String, lang : String) -> Option[String] {
-  hp_place_name(surface, channel, channel_name, lang)
+  views::place_name(surface, channel, channel_name, lang)
 }
 
 /// `format.ts` `placeKind`: the platform of a thread that is not a still.fail chat, the mark it is drawn with.
@@ -291,7 +262,7 @@ fn hp_thread_where(thread : base_codec::Json, channel : String, lang : String) -
     Some(s) => if s.length() > 0 { s } else { "slack" }
     None => "slack"
   }
-  match hp_place_name(surface, channel, hw_str(thread, "channelName").unwrap_or(""), lang) {
+  match views::place_name(surface, channel, hw_str(thread, "channelName").unwrap_or(""), lang) {
     Some(n) => n
     None => "#" + channel
   }

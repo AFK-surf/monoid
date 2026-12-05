@@ -75,6 +75,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)
   self.memory_docs.drop_stations(stations)
+  self.search_drop_workspace(ws)
   for st in stations {
     self.chat_move_reads.remove(st)
     self.profile_pace.remove(st)
@@ -100,6 +101,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.gi_drop_stations(stations)
   self.composer_uploads.drop_stations(stations)
   self.station_host.drop_stations(stations)
+  self.station_observation_fences.remove(ws)
+  self.discard_observations(fn(rec : StationObservation) -> Bool { rec.ws == ws }, true)
   self.chat_page_reads.drop_stations(stations)
   self.station_cards.drop_stations(stations)
   self.transcripts.drop_stations(stations)

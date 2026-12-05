@@ -1080,6 +1080,19 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         ]))
       }
     }
+  } else if stmt == store::sql_search_chat_target() {
+    match self.chats.get(p_str(p, 0) + ":0:" + p_str(p, 1)) {
+      Some(c) => rows.push(sim_search_chat_row(c))
+      None => ()
+    }
+  } else if stmt == store::sql_search_listed_chats() || stmt == store::sql_search_listed_recent() {
+    for r in self.sim_search_listed_chats(p, stmt == store::sql_search_listed_recent()) {
+      rows.push(r)
+    }
+  } else if stmt == store::sql_search_listed_messages() {
+    for r in self.sim_search_listed_messages(p) {
+      rows.push(r)
+    }
   } else if stmt == store::sql_search_chats() {
     let q = p_str(p, 1)
     let limit = p_int(p, 2)

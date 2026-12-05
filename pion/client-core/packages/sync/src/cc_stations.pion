@@ -166,6 +166,7 @@ pub fn ClientCore::attach_station_transport(
     self.local_outbox.flush_station_offline(self.rt, station)
   }
   self.retry_failed_chat_peeks_for_station(station)
+  self.search_station_attached(station)
 }
 
 /// Attach a production `MeshStationTransport`, wiring its exact live serving-link identity
@@ -605,7 +606,9 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.station_admitted_epochs.remove(station)
   self.clear_inflight_confirm_for_station(station)
   // (its link's memory and how it was reached go with it: `link.ts`)
+  self.station_searches.drop_station(station)
   self.station_host.drop_stations([station])
+  self.discard_observations(fn(rec : StationObservation) -> Bool { rec.station == station }, true)
   self.chat_page_reads.drop_stations([station])
   self.station_cards.drop_stations([station])
   self.station_cards.net_readers.remove(station)
@@ -683,6 +686,13 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
   let _ = self.drive_folders.clear()
   self.software_batches_stop()
+  self.font_calls_let_go()
+  self.station_searches.clear()
+  self.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+  self.station_observation_fences.clear()
+  self.station_observation_due.clear()
+  self.station_contact_due.clear()
+  self.station_resources.clear()
   self.pause_station_contacts()
   self.chat_move_reads.clear()
   self.profile_pace_reads.clear()

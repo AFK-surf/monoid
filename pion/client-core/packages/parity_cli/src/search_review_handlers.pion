@@ -1,0 +1,29 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "store"
+import "views"
+
+fn real_search_and_previews(op : String, args : base_codec::Json, world : World) -> String {
+  let db = match sql::Sql::open(make_real_sqlite_shell(effect::Runtime::new(), world), "real") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => return err_resp(e.to_string())
+  }
+  let station = j_s(args, "station")
+  if op == "l5real.pruneLinkPreviews" {
+    return match store::prune_station_link_previews(db, station, 30) {
+      sql::SqlResult::Ok(_) => ok_resp(base_codec::json_null())
+      sql::SqlResult::Err(e) => err_resp(e.to_string())
+    }
+  }
+  let brief = views::StationBrief::{
+    address: station, id: station, name: "Maple", emoji: None, icon: None, online: false,
+    updating: false, offline_text: None, reconnecting_text: None, running: 0,
+  }
+  let query = j_s(args, "query")
+  match views::project_search(db, "ws", [brief], query, limit=2, message_limit=Some(1), terms=Some(present::search_terms(query)), exclude=j_s(args, "exclude")) {
+    sql::SqlResult::Ok(value) => ok_resp(value)
+    sql::SqlResult::Err(e) => err_resp(e.to_string())
+  }
+}

@@ -8,8 +8,7 @@
 // `client/core-ts/src/peek-pictures.ts` (`linkShown`, `peekShown`, `linkPicture`, `peekPicture`): `link.preview.picture`
 // and `file.peek.picture` answer a picture's bytes beside `{type}` out of what the topic's read brought, no request
 // made (`client/core-ts/src/station/calls.ts` `handlers.linkPicture` / `peekPicture`). Held in memory as the station
-// said it last in its workspace's authorization; what the TypeScript core keeps of it on the disk to show as the app
-// opens again is not kept here, nor is a run's `elapsed` told again each minute while it runs (`byMinute`).
+// said it last in its workspace's authorization; a link preview also shows its last observation after restart.
 
 import "base_codec"
 import "i18n"
@@ -19,6 +18,7 @@ import "protocol"
 /// How many of each kind a station's link keeps (`link.ts` `LINK_PREVIEWS_KEPT`, `FILE_PEEKS_KEPT`,
 /// `MESSAGE_PEEKS_KEPT`).
 let LINK_PREVIEWS_KEPT : Int = 30
+let LINK_PREVIEW_PREFIX : String = "linkPreview\n"
 let FILE_PEEKS_KEPT : Int = 30
 let MESSAGE_PEEKS_KEPT : Int = 30
 
@@ -95,7 +95,7 @@ fn LinkCards::drop_stations(self : LinkCards, stations : Array[String]) -> Unit 
 
 /// `link.ts` `linkPreviewKey`.
 fn link_preview_key(url : String) -> String {
-  "linkPreview\n" + url
+  LINK_PREVIEW_PREFIX + url
 }
 
 /// `link.ts` `filePeekKey`.
@@ -121,7 +121,15 @@ fn card_kind(kept : String) -> String {
 
 /// Station `st`'s card `kept` as it said it last, or put there (`memory.set`): the latest of its kind kept, the oldest
 /// let go of past its bound.
-fn LinkCards::put(self : LinkCards, st : String, kept : String, said : base_codec::Json, gen : Int) -> Unit {
+fn LinkCards::put(
+  self : LinkCards,
+  st : String,
+  kept : String,
+  said : base_codec::Json,
+  gen : Int,
+  pending : (String) -> Bool = fn(_ : String) -> Bool { false },
+  evicted : (String) -> Unit = fn(_ : String) -> Unit { () },
+) -> Unit {
   let kind = card_kind(kept)
   let most = if kind == "linkPreview" {
     LINK_PREVIEWS_KEPT
@@ -140,16 +148,35 @@ fn LinkCards::put(self : LinkCards, st : String, kept : String, said : base_code
     }
   }
   now.push(at)
-  let over = now.length() - most
+  self.trim(st + "\n" + kind, now, most, fn(key : String) -> Bool { key == at || pending(key) }, evicted)
+}
+
+fn LinkCards::trim(self : LinkCards, order_key : String, order : Array[String], most : Int, spare : (String) -> Bool, evicted : (String) -> Unit) -> Unit {
+  let mut over = order.length() - most
+  if over <= 0 {
+    self.order.set(order_key, order)
+    return
+  }
   let kept_order : Array[String] = []
-  for i in 0..<now.length() {
-    if i < over {
-      self.held.remove(now[i])
+  for key in order {
+    if over > 0 && !spare(key) {
+      self.held.remove(key)
+      evicted(key)
+      over -= 1
     } else {
-      kept_order.push(now[i])
+      kept_order.push(key)
     }
   }
-  self.order.set(st + "\n" + kind, kept_order)
+  self.order.set(order_key, kept_order)
+}
+
+fn ClientCore::trim_link_previews(self : ClientCore, station : String) -> Unit {
+  let order_key = station + "\nlinkPreview"
+  let observations = self.station_observations
+  let order = self.link_cards.order.get(order_key).unwrap_or([])
+  self.link_cards.trim(order_key, order, LINK_PREVIEWS_KEPT, fn(key : String) -> Bool {
+    match observations.get(key) { Some(rec) => rec.pending; None => false }
+  }, fn(key : String) -> Unit { observations.remove(key) })
 }
 
 /// Station `st`'s card `kept` let go of (`memory.delete`), its place in its kind's order with it.
@@ -171,6 +198,14 @@ fn LinkCards::forget(self : LinkCards, st : String, kept : String) -> Unit {
   }
 }
 
+/// Keep the same preview bound for memory and for observations waiting to be written.
+fn ClientCore::hold_link_preview(self : ClientCore, st : String, name : String, said : base_codec::Json) -> Unit {
+  let observations = self.station_observations
+  self.link_cards.put(st, name, said, self.station_gen(st), pending=fn(key : String) -> Bool {
+    match observations.get(key) { Some(rec) => rec.pending; None => false }
+  }, evicted=fn(key : String) -> Unit { observations.remove(key) })
+}
+
 /// Station `st`'s card `kept` as said in its workspace's current authorization; else none.
 fn ClientCore::card_now(self : ClientCore, st : String, kept : String) -> Option[base_codec::Json] {
   if !self.station_is_accounts(st) {
@@ -178,6 +213,19 @@ fn ClientCore::card_now(self : ClientCore, st : String, kept : String) -> Option
   }
   match self.link_cards.held.get(st + "\n" + kept) {
     Some(c) => if c.gen == self.station_gen(st) { Some(c.said) } else { None }
+    None if kept.starts_with(LINK_PREVIEW_PREFIX) && self.station_read_open(st) => {
+      let key = st + "\n" + kept
+      let had = self.station_observations.get(key).is_some()
+      let value = self.kept_observation(st, kept)
+      if present::cj_none(value) {
+        if !had {
+          self.station_observations.remove(key)
+        }
+        return None
+      }
+      self.hold_link_preview(st, kept, value)
+      Some(value)
+    }
     None => None
   }
 }
@@ -240,7 +288,12 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
       StationGot::Answered(status, said) =>
       if status >= 200 && status < 300 {
         self.link_cards.errors.remove(key)
-        self.link_cards.put(st, kept, said, gen)
+        if topic.name == "linkPreview" {
+          self.keep_observation(st, kept, said)
+          self.hold_link_preview(st, kept, said)
+        } else {
+          self.link_cards.put(st, kept, said, gen)
+        }
       } else if topic.name == "filePeek" || self.card_now(st, kept).is_none() {
         // (a path may no longer be there, or readable: what it said before must not hide what it says now)
         if topic.name == "filePeek" {
