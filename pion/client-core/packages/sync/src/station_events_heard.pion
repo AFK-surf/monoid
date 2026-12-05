@@ -9,7 +9,7 @@ import "store"
 
 /// The lists a reading afresh reads before where the device is may be written down again: the chats, then the
 /// threads and sessions (`snapshot`'s, of those this core reads as a stream opens).
-pub let HEARD_LISTS : Array[String] = ["chats", "threads", "sessions"]
+pub let HEARD_LISTS : Array[String] = ["chats", "marks", "threads", "sessions"]
 
 /// The station's address its cursor is kept by (`<workspace>/<station>`).
 pub fn StationEvents::heard_address(self : StationEvents) -> String {

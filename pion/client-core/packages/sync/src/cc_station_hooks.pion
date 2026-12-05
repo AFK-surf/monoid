@@ -14,6 +14,7 @@ fn ClientCore::wire_station_hooks(
   let rt = self.rt
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
+  events.shared_lang = self.lang
   // (where the device was in its events as a core before this one wrote it down: its next stream goes on from it)
   events.heard_restore()
   self.wire_jobs_kept(events)
@@ -60,6 +61,7 @@ fn ClientCore::wire_station_hooks(
         if self.membership.has_pending_auth_confirm(target_ws) {
           self.ensure_confirmed_station_refresh(station, "chats:" + station)
         } else {
+          self.schedule_marks_read(station, sync, [], [], true, at_once=true)
           let _ = rt.fork_quiet_named("initial-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
             sync.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
               events.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
@@ -69,6 +71,7 @@ fn ClientCore::wire_station_hooks(
         }
       } else {
         events.heard_list_read("chats", heard_epoch, false)
+        events.heard_list_read("marks", heard_epoch, false)
       }
       sync.schedule_lock_refresh(rt)
       local_outbox.flush_station_offline(rt, station)
@@ -531,9 +534,27 @@ fn ClientCore::drain_marks_wanted(
     }
     // (behind what a UI shows of a workspace in view, in the background of one not: raised as it comes into view,
     // `marks_follow_focus`; sync.ts `#marksAsk`)
+    let ev = sync.events
+    let heard_epoch = ev.heard_epoch()
+    let selves_before = ev.shared_selves.unwrap_or([])
     sync.fetch_marks_k(
       self.marks_priority(station),
-      fn(_ex : effect::Exit[Array[String]]) -> Unit {
+      fn(ex : effect::Exit[Array[String]]) -> Unit {
+        if want_whole && !mw.gone {
+          ev.heard_list_read("marks", heard_epoch, ex is effect::Exit::Succeeded(_))
+        }
+        if !mw.gone && ex is effect::Exit::Succeeded(_) &&
+        !str_arrays_equal_cc(selves_before, ev.shared_selves.unwrap_or([])) {
+          // The minimal sidecar cannot rederive mine or answered for a different Slack identity.
+          match ev.db.all("SELECT 1 FROM shared_sidecar WHERE station = ? LIMIT 1", params=[base_codec::json_str(station)]) {
+            sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+              let _ = self.rt.fork_quiet_named("shared-identity:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+                sync.fetch_snapshot_k(effect::priority_shown(), fn(_ : effect::Exit[Int]) -> Unit { done(effect::Exit::Succeeded(())) })
+              })
+            }
+            _ => ()
+          }
+        }
         if !mw.gone && (mw.whole || mw.sessions.length() > 0 || mw.threads.length() > 0) {
           self.drain_marks_wanted(station, sync, mw)
         } else {

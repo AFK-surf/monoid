@@ -682,6 +682,7 @@ fn build_listed_chat(
   let mut state_lead_out = j_opt_str(raw, "stateLead")
   let mut state_lead_text_out = j_opt_str(raw, "stateLeadText")
   let mut state_rest_out = j_opt_str(raw, "stateRest")
+  let kept = j_bool(raw, "archiveReminderDismissed")
   let mut settled_out = j_opt_bool(raw, "settled")
   if state_text_out.is_none() && state_lead_out.is_none() {
     let has_pending_card = decision_for_viewer(raw, me_json).is_some()
@@ -706,7 +707,7 @@ fn build_listed_chat(
       state_text_out = Some(done_word)
       state_lead_out = Some("done")
       state_rest_out = Some("")
-      if settled_out.is_none() && !is_pinned && last_active > 0L {
+      if settled_out.is_none() && !kept && !is_pinned && last_active > 0L {
         if j_bool(raw, "archiveRecommended") || (now_ms > 0L && now_ms - last_active >= 86400000L) {
           settled_out = Some(true)
         }
@@ -732,6 +733,9 @@ fn build_listed_chat(
     push_opt_str(out, "stationIcon", station_brief.icon)
   }
   push_opt_bool(out, "hidden", hidden)
+  if kept {
+    out.push(("kept", base_codec::json_bool(true)))
+  }
   push_opt_bool(out, "settled", settled_out)
   push_opt_str(out, "tone", tone_opt)
   push_opt_str(out, "state", state_opt)

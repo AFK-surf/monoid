@@ -439,6 +439,14 @@ fn StationEvents::apply_one_sse_event(
   if ev_name == "read" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
     let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
+    let key = th.to_string()
+    let prev = base_codec::parse_int64_str(read_shared_mark_in_burst(b, self.station, "read", key).unwrap_or("")).unwrap_or(0L)
+    if n.to_int64() > prev {
+      match upsert_shared_mark_in_burst(b, self.station, "read", key, Some(n.to_string())) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     match set_read_in_burst(b, self.station, th, n) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(pos_opt) => {
@@ -563,7 +571,7 @@ fn StationEvents::apply_one_sse_event(
   }
   if ev_name == "chat-shared" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-    match upsert_chat_shared_in_burst(b, self.station, self.viewer_email, self.viewer_selves, payload) {
+    match self.upsert_chat_shared_in_burst(b, payload) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         if !put.changed {

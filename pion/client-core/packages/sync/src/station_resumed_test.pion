@@ -158,6 +158,7 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   (s0.on_chunk)("id: abcdef.1\nevent: overview\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
   rs_must(rs_count(st, "GET /chats?shared=1") == 1, "initial GET /chats: " + st.seen.join(" | "))
+  rs_must(rs_count(st, "GET /chats?marks=1&own=1") == 1, "initial marks read")
   rs_must(rs_count(st, "GET /threads") == 1, "initial GET /threads: " + st.seen.join(" | "))
   rs_must(rs_count(st, "GET /sessions") == 1, "initial GET /sessions: " + st.seen.join(" | "))
   rs_must(store::heard_read(db, OPS_WS, station) == Some("abcdef.1"), "heard persisted after initial snapshot")

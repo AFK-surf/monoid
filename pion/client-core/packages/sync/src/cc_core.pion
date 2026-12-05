@@ -560,7 +560,7 @@ pub fn ClientCore::new(
   match store::get_device_prefs(db) {
     sql::SqlResult::Ok(p) =>
     match base_codec::json_get(p, "lang") {
-      Some(base_codec::Json::Str(l)) => if l.length() > 0 { core.lang = i18n::normalize_lang(l) }
+      Some(base_codec::Json::Str(l)) => if l.length() > 0 { core.set_row_language(i18n::normalize_lang(l)) }
       _ => ()
     }
     sql::SqlResult::Err(_) => ()

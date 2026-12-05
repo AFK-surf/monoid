@@ -821,6 +821,8 @@ pub struct StationEvents {
   mut last_stream_resumed : Bool
   pub mut viewer_email : String
   pub mut viewer_selves : Array[String]
+  mut shared_lang : String
+  mut shared_selves : Option[Array[String]]
   mut last_event_id : Option[String]
   mut state : ConnectionState
   mut attempts : Int
@@ -928,6 +930,8 @@ pub fn StationEvents::new(
     last_stream_resumed: false,
     viewer_email: "",
     viewer_selves: [],
+    shared_lang: "zh",
+    shared_selves: None,
     last_event_id: None,
     state: ConnectionState::Disconnected("initial"),
     attempts: 0,
@@ -1230,6 +1234,7 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.last_event_id = None
   self.cursor = store::EventCursor::new(None)
   self.heard_readings.clear()
+  self.shared_selves = None
   self.last_stream_resumed = false
   self.attempts = 0
   self.link.forget()

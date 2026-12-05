@@ -294,6 +294,7 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
     self.inflight_confirm_refresh.remove(dedup_key)
   }
   if resource_key == "chats:" + station {
+    self.schedule_marks_read(station, sy, [], [], true, at_once=true)
     let heard_epoch = match self.station_events(station) { Some(ev) => ev.heard_epoch(); None => 0 }
     let _ = self.rt.fork_quiet_named("confirm-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {

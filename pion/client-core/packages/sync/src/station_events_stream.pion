@@ -24,6 +24,17 @@ pub fn StationEvents::apply_marks_to_db(
   scoped_sessions : Array[String] = [],
   scoped_threads : Array[Int] = [],
 ) -> sql::SqlResult[Array[String]] {
+  let incoming_selves : Array[String] = []
+  for value in shared_items(payload, "selves") {
+    match value {
+      base_codec::Json::Str(s) => incoming_selves.push(s)
+      _ => ()
+    }
+  }
+  let has_selves = shared_field(payload, "selves") is base_codec::Json::Arr(_)
+  let selves = if has_selves { incoming_selves } else { self.shared_selves.unwrap_or([]) }
+  let hidden_known = shared_field(payload, "hidden") is base_codec::Json::Arr(_)
+  let muted_known = shared_field(payload, "muted") is base_codec::Json::Arr(_)
   let affected : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   let burst = sql::Burst::new(self.db)
@@ -207,7 +218,7 @@ pub fn StationEvents::apply_marks_to_db(
     if is_whole {
       for i in 0..<old_hidden.length() {
         let th = old_hidden[i]
-        if new_hidden.get(th).is_none() {
+        if hidden_known && new_hidden.get(th).is_none() {
           match patch_chats_for_thread_bool_in_burst(b, self.station, th, "hidden", false) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(ids) => {
@@ -221,7 +232,7 @@ pub fn StationEvents::apply_marks_to_db(
       }
       for i in 0..<old_muted.length() {
         let th = old_muted[i]
-        if new_muted.get(th).is_none() {
+        if muted_known && new_muted.get(th).is_none() {
           match patch_chats_for_thread_bool_in_burst(b, self.station, th, "muted", false) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(ids) => {
@@ -253,11 +264,25 @@ pub fn StationEvents::apply_marks_to_db(
       }
       _ => ()
     }
-    sql::SqlResult::Ok(())
+    let (was_hidden_known, was_muted_known) = self.shared_visibility_in_burst(b)
+    let next_hidden_known = hidden_known || was_hidden_known
+    let next_muted_known = muted_known || was_muted_known
+    if is_whole {
+      match b.run(
+        "INSERT INTO shared_meta (station, me, selves, lang, hidden_known, muted_known) VALUES (?, ?, ?, ?, ?, ?) " +
+        "ON CONFLICT(station) DO UPDATE SET me=excluded.me, selves=excluded.selves, lang=excluded.lang, hidden_known=excluded.hidden_known, muted_known=excluded.muted_known",
+        params=[base_codec::json_str(self.station), base_codec::json_str(self.viewer_email), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(shared_items(payload, "selves")))), base_codec::json_str(self.shared_lang), base_codec::json_int(if next_hidden_known { 1 } else { 0 }), base_codec::json_int(if next_muted_known { 1 } else { 0 })],
+      ) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    self.reproject_shared_marks_in_burst(b, is_whole, scoped_sessions, scoped_threads, selves, next_hidden_known, next_muted_known, affected, seen)
   })
   match res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      if has_selves { self.shared_selves = Some(selves) }
       let cb = self.on_marks_applied
       cb(payload, is_whole, affected, scoped_sessions, scoped_threads)
       if affected.length() > 0 {

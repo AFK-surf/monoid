@@ -55,6 +55,8 @@ struct SimAccountDb {
   station_docs : Map[String, (String, String, String, Option[Int64])]
   station_doc_order : Array[String]
   shared_marks : Map[String, String]
+  shared_sidecars : Map[String, base_codec::Json]
+  shared_visibility : Map[String, (Int, Int)]
   log_use : Map[String, Int64]
   md : Map[String, (Int64, String)]
   transcripts : Array[(String, String, Int, String)]
@@ -111,6 +113,8 @@ fn SimAccountDb::new(rt : effect::Runtime) -> SimAccountDb {
     station_docs: Map::new(),
     station_doc_order: [],
     shared_marks: Map::new(),
+    shared_sidecars: Map::new(),
+    shared_visibility: Map::new(),
     log_use: Map::new(),
     md: Map::new(),
     transcripts: [],
@@ -1663,7 +1667,40 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
     }
     rows.push(base_codec::json_arr([base_codec::json_int(total), base_codec::json_int(mks.length())]))
-  } else if stmt.starts_with("INSERT OR REPLACE INTO shared_sidecar") || stmt.starts_with("DELETE FROM shared_sidecar") || stmt.starts_with("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat") || stmt.starts_with("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?") || stmt.contains("FROM moved") {
+  } else if stmt.starts_with("INSERT INTO shared_sidecar") {
+    self.shared_sidecars.set(p_str(p, 0) + ":0:" + p_str(p, 1), p[3])
+  } else if stmt == "DELETE FROM shared_sidecar WHERE station = ? AND id = ?" {
+    self.shared_sidecars.remove(p_str(p, 0) + ":0:" + p_str(p, 1))
+  } else if stmt.starts_with("INSERT INTO shared_meta") {
+    self.shared_visibility.set(p_str(p, 0), (p_int(p, 4), p_int(p, 5)))
+  } else if stmt == "SELECT hidden_known, muted_known FROM shared_meta WHERE station = ?" {
+    match self.shared_visibility.get(p_str(p, 0)) {
+      Some((hidden, muted)) => rows.push(base_codec::json_arr([base_codec::json_int(hidden), base_codec::json_int(muted)]))
+      None => ()
+    }
+  } else if stmt == "SELECT kind, k, v FROM shared_mark WHERE station = ?" {
+    let prefix = p_str(p, 0) + ":"
+    for key in self.shared_marks.keys() {
+      if key.starts_with(prefix) {
+        let suffix = key.slice(prefix.length(), key.length())
+        let sep = suffix.index_of(":")
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(suffix.slice(0, sep)), base_codec::json_str(suffix.slice(sep + 1, suffix.length())),
+          base_codec::json_str(self.shared_marks.get(key).unwrap_or("")),
+        ]))
+      }
+    }
+  } else if stmt.starts_with("SELECT c.json, s.said FROM shared_sidecar s CROSS JOIN chat c") {
+    let prefix = p_str(p, 0) + ":0:"
+    for key in self.shared_sidecars.keys() {
+      if key.starts_with(prefix) {
+        match self.chats.get(key) {
+          Some(chat) => rows.push(base_codec::json_arr([base_codec::json_str(chat.json), self.shared_sidecars.get(key).unwrap_or(base_codec::json_null())]))
+          None => ()
+        }
+      }
+    }
+  } else if stmt.starts_with("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat") || stmt.starts_with("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?") || stmt.contains("FROM moved") {
     ()
   } else if stmt == store::sql_chat_by_thread() {
     let st = p_str(p, 0)
@@ -1875,6 +1912,8 @@ struct SimStation {
   mut reject_recovery : String
   mut next_entry_n : Int
   mut snapshot_json : base_codec::Json
+  mut shared_reply_ms : Int
+  mut marks_reply_ms : Int
   mut lock_json : Option[base_codec::Json]
   mut marks_json : base_codec::Json
   thread_entries : Map[Int, base_codec::Json]
@@ -1897,6 +1936,8 @@ fn SimStation::new(rt : effect::Runtime) -> SimStation {
     reject_recovery: "Ask a workspace owner to grant permission and retry.",
     next_entry_n: 100,
     snapshot_json: base_codec::json_obj([("chats", base_codec::json_arr([])), ("entries", base_codec::json_arr([]))]),
+    shared_reply_ms: 10,
+    marks_reply_ms: 10,
     lock_json: None,
     marks_json: base_codec::json_obj([
       ("reads", base_codec::json_obj([])),
@@ -1978,12 +2019,12 @@ fn SimStation::transport(self : SimStation) -> StationTransport {
       }
       if method_name == "GET" && path == "/chats?shared=1" {
         let out = base_codec::json_stringify(self.snapshot_json).to_bytes()
-        sleep_reply_k(10, effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: out }), k)
+        sleep_reply_k(self.shared_reply_ms, effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: out }), k)
         return
       }
       if method_name == "GET" && path.starts_with("/chats?marks=1&own=1") {
         let out = base_codec::json_stringify(self.marks_json).to_bytes()
-        sleep_reply_k(10, effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: out }), k)
+        sleep_reply_k(self.marks_reply_ms, effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: out }), k)
         return
       }
       if method_name == "GET" && (path == "/lock" || path.starts_with("/lock?after=")) {
@@ -4292,6 +4333,9 @@ test "E2E 20: W25b GET /chats?marks=1&own=1 re-read, targeted invalidation witho
   // (its one read `EVENTS_COALESCE_MS` after the event: sync.ts `#marksRead`)
   rt.advance(400)
   let _ = rt.run_ready()
+  // The station's scoped reply arrives 10 simulated milliseconds after the gathered request.
+  rt.advance(10)
+  let _ = rt.run_ready()
 
   // RowsMemo must NOT have been wiped!
   sim_station_must(core.rows_memo.cached_count() == 2, "marks_dirty must NOT wipe RowsMemo")
@@ -4624,5 +4668,51 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
       ]))
       None => ()
     }
+  }
+}
+
+fn sim_shared_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(value) => value
+    _ => panic("invalid shared chat fixture")
+  }
+}
+
+test "new device reads the shared list and viewer marks concurrently with either reply order" {
+  for marks_first in [true, false] {
+    let rt = effect::Runtime::new()
+    let sim = SimAccountDb::new(rt)
+    let db = match sql::Sql::open(sim.sh, "shared-cold") {
+      sql::SqlResult::Ok(d) => d
+      _ => panic("sql open")
+    }
+    let station = SimStation::new(rt)
+    station.snapshot_json = sim_shared_json("{\"chats\":[{\"id\":\"row-key\",\"session\":\"other-key\",\"thread\":11,\"title\":\"\",\"named\":{\"thread\":{\"title\":\"Delivery\"}},\"mineOf\":[],\"said\":{\"n\":5},\"need\":{\"seq\":3}}]}")
+    station.marks_json = sim_shared_json("{\"pins\":{\"row-key\":9000},\"reads\":{\"11\":5},\"hidden\":[11],\"muted\":[11],\"kept\":[11],\"dismissed\":[\"11:3\"]}")
+    station.shared_reply_ms = if marks_first { 20 } else { 10 }
+    station.marks_reply_ms = if marks_first { 10 } else { 20 }
+    let core = ClientCore::new("ws-shared", "st1", rt, db, station.transport(), fn() -> Unit {})
+    core.start()
+    let _ = rt.run_ready()
+    station.push_sse(": ok\n\n")
+    let _ = rt.run_ready()
+    sim_station_must(station.requests_seen.contains("GET /chats?shared=1") && station.requests_seen.contains("GET /chats?marks=1&own=1"), "both requests are in flight on first connection")
+    rt.advance(10)
+    let _ = rt.run_ready()
+    sim_station_must(sim.shared_marks.get("st1:pin:row-key").is_some() == marks_first, "marks arrive on their assigned turn")
+    sim_station_must(sim.chats.get("st1:0:row-key").is_none() == marks_first, "shared row arrives on its assigned turn")
+    rt.advance(10)
+    let _ = rt.run_ready()
+    match sim.chats.get("st1:0:row-key") {
+      Some(chat) => {
+        let row = sim_shared_json(chat.json)
+        sim_station_must(j_str(row, "title") == "Delivery", "named title")
+        sim_station_must(chat.pinned_at == Some(9000L) && chat.unread == 0, "pin by id and marks read cursor")
+        sim_station_must(j_bool(row, "hidden") && j_bool(row, "muted") && j_bool(row, "archiveReminderDismissed"), "viewer boolean marks")
+        sim_station_must(j_bool(shared_field(row, "need"), "dismissed"), "dismissed need")
+      }
+      None => panic("shared row missing")
+    }
+    core.stop()
   }
 }

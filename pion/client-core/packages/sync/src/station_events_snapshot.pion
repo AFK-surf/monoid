@@ -460,10 +460,19 @@ pub fn StationEvents::apply_snapshot(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(l) => first[0] = !l
       }
+      let mut held_marks : Option[Map[String, String]] = None
+      let mut visibility : Option[(Bool, Bool)] = None
       for i in 0..<chats_arr.length() {
         let item = chats_arr[i]
-        let put_res = if j_has(item, "digest") || j_has(item, "mineOf") {
-          upsert_chat_shared_in_burst(b, self.station, self.viewer_email, self.viewer_selves, item)
+        let put_res = if is_shared_chat_row(item) {
+          if held_marks.is_none() {
+            match shared_marks_in_burst(b, self.station) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(marks) => held_marks = Some(marks)
+            }
+            visibility = Some(self.shared_visibility_in_burst(b))
+          }
+          self.upsert_chat_shared_in_burst(b, item, held_marks=held_marks, visibility=visibility)
         } else {
           upsert_chat_change_in_burst(b, self.station, item)
         }
