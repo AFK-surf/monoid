@@ -26,6 +26,30 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
   Ok(keys)
 }
 
+fn person_thread_entry_json(thread : Int64, n : Int64, ts : String, author : String, text : String, files : Option[String], at : Int64) -> base_codec::Json {
+  let attachments = match files {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(Arr(items)) => base_codec::json_arr(items)
+      _ => base_codec::json_arr([])
+    }
+    None => base_codec::json_arr([])
+  }
+  base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(thread)),
+    ("n", sql_db::int64_to_json(n)),
+    ("kind", base_codec::json_str("message")),
+    ("target", base_codec::json_null()),
+    ("ts", base_codec::json_str(ts)),
+    ("authorKind", base_codec::json_str("person")),
+    ("author", base_codec::json_str(author)),
+    ("text", base_codec::json_str(text)),
+    ("attachments", attachments),
+    ("quotes", base_codec::json_arr([])),
+    ("declared", base_codec::json_null()),
+    ("at", sql_db::int64_to_json(at)),
+  ])
+}
+
 fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String, events : Option[MemberEvents] = None) -> host_http::Reply {
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
   let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
@@ -53,15 +77,7 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
       match events {
         Some(ev) => {
           let ts = station_store::format_message_ts(at, n)
-          let entry = base_codec::json_obj([
-            ("n", sql_db::int64_to_json(n)),
-            ("ts", base_codec::json_str(ts)),
-            ("kind", base_codec::json_str("message")),
-            ("author", base_codec::json_str(author)),
-            ("authorKind", base_codec::json_str("person")),
-            ("text", base_codec::json_str(text)),
-            ("at", sql_db::int64_to_json(at)),
-          ])
+          let entry = person_thread_entry_json(thread, n, ts, author, text, files, at)
           let payload = base_codec::json_obj([
             ("id", sql_db::int64_to_json(thread)),
             ("entries", base_codec::json_arr([entry])),

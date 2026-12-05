@@ -206,3 +206,27 @@ test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting w
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "R4 P1: attachment-only person_thread_entry_json matches stored GET entries attachments" {
+  let dir = "/tmp/sf-att-entry-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(30,'web','CHAT','30',1000)", []).is_ok(), "thread")
+  let att_raw = "[{\"name\":\"shot.png\",\"path\":\"/tmp/uploads/shot.png\",\"type\":\"image/png\",\"size\":123}]"
+  let (n, _) = match station_store::insert_message_in_tx(db, station_store::NewMessage::{thread:30L,ts:None,author_kind:"person",author:"u1@example.com",agent_identity:None,text:Some(""),attachments:Some(att_raw),quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:2000L}) {
+    Ok(p) => p
+    Err(e) => panic("insert: " + e.message)
+  }
+  let ts = station_store::format_message_ts(2000L, n)
+  let live_entry = person_thread_entry_json(30L, n, ts, "u1@example.com", "", Some(att_raw), 2000L)
+  let stored_att = match db.first("SELECT attachments FROM entries WHERE thread=30 AND n=?1", [sql_db::int64_to_json(n)]) {
+    Ok(Some(r)) => match base_codec::json_parse(text_column(r, "attachments")) { Ok(v) => v; Err(e) => panic(e) }
+    _ => panic("missing stored entry")
+  }
+  debug_assert(base_codec::json_stringify(prop(live_entry, "attachments")) == base_codec::json_stringify(stored_att), "live thread event attachments must match stored entry attachments")
+  debug_assert(base_codec::json_stringify(prop(live_entry, "attachments")).contains("shot.png"), "attachment filename preserved")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
