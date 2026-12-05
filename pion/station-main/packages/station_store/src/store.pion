@@ -410,7 +410,6 @@ fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::Sq
     ("letter_deliveries", "DELETE FROM letter_deliveries WHERE session = ?1"),
     ("turns", "DELETE FROM turns WHERE session_key = ?1"),
     ("runtime_sessions", "DELETE FROM runtime_sessions WHERE session_key = ?1"),
-    ("bindings", "DELETE FROM bindings WHERE session_key = ?1"),
     ("job_notices", "DELETE FROM job_notices WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?1)"),
     ("jobs", "DELETE FROM jobs WHERE session_key = ?1"),
     ("session_up_job_scopes", "DELETE FROM session_up_job_scopes WHERE session = ?1"),
@@ -420,14 +419,9 @@ fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::Sq
     ("pending_proposals", "DELETE FROM pending_proposals WHERE author = ?1"),
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
   ]
-  match delete_session_pins_in_tx(t, key_j) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match delete_tables_for_arg(t, sess_stmts, key_j) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  delete_session_pins_in_tx(t, key_j)?
+  delete_session_bindings_in_tx(t, key_j)?
+  delete_tables_for_arg(t, sess_stmts, key_j)?
   let deleted = match t.run("DELETE FROM sessions WHERE key = ?1", [key_j]) {
     Ok(n) => n > 0
     Err(e) => return Err(e)

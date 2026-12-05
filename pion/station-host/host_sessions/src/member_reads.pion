@@ -17,19 +17,38 @@ import "readops_core"
 import "station_store"
 import "sql_db"
 
+let ACTIVE_READ_CANCEL : Mutex[Array[host_runtime::CancelToken]] = Mutex::new([])
+
+pub fn set_active_read_cancel(tok : Option[host_runtime::CancelToken]) -> Unit {
+  let cur = ACTIVE_READ_CANCEL.lock()
+  cur.clear()
+  match tok {
+    Some(t) => cur.push(t)
+    None => ()
+  }
+  ACTIVE_READ_CANCEL.unlock()
+}
+
+fn active_read_cancel() -> host_runtime::CancelToken {
+  let cur = ACTIVE_READ_CANCEL.lock()
+  let out = if cur.length() > 0 { cur[0] } else { host_runtime::CancelToken::new() }
+  ACTIVE_READ_CANCEL.unlock()
+  out
+}
+
 // A member's reads over the mesh (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs, …), answered as the
 // reader's `--serve` answers them for Node (reader_serve `route_read`, reader_data's readops) on the sessions actor's
 // own connection, in one read snapshot. None: not a read the reader serves.
-fn member_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
+fn member_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk, path : String, query : String, cancel : Option[host_runtime::CancelToken] = None) -> Option[host_http::Reply] {
   // (a list read again as what changed of it, `POST /changed/<list>`: api/routes/changed.ts)
   let changed = ask.method == "POST" && path.starts_with("/changed/")
   if ask.method != "GET" && !changed { return None }
-  member_read_view(w, db, data, names, ask.viewer, ask.headers, path, query, changed=if changed { Some(ask.body) } else { None })
+  member_read_view(w, db, data, names, ask.viewer, ask.headers, path, query, changed=if changed { Some(ask.body) } else { None }, cancel=cancel)
 }
 
 // What `GET path` reads for `viewer` (a write answered with what it changed, as Node's `read(r, ...)` does too), or
 // what of a list changed since what the body says (`changed`).
-fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, changed~ : Option[String] = None) -> Option[host_http::Reply] {
+fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None) -> Option[host_http::Reply] {
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
   let lang = match field(heads, "stillfail-lang") { "" => "en"; l => l }
@@ -44,18 +63,33 @@ fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[Strin
     Not => return None
   }
   let fields = match args { Obj(fs) => fs; _ => return None }
-  Some(answer_read(w, db, data, names, lang, op, fields))
+  Some(answer_read(w, db, data, names, lang, op, fields, cancel=cancel))
 }
 
 // One of the reader's reads answered on the sessions actor's connection, in one read snapshot (`member_read`'s, and a
 // write's answer that is a read: hub.ts `read(r, "summary")`, `threadView`).
-fn answer_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], lang : String, op : String, fields : Array[(String, base_codec::Json)]) -> host_http::Reply {
+fn answer_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], lang : String, op : String, fields : Array[(String, base_codec::Json)], cancel : Option[host_runtime::CancelToken] = None) -> host_http::Reply {
   // (a store another writer held as it opened has its read indexes made by the first read after, once it can be)
   if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
-  answer_read_at(db, data, names, lang, op, fields, clock_now_ms(w))
+  answer_read_at(db, data, names, lang, op, fields, clock_now_ms(w), cancel=cancel)
 }
 
 fn answer_read_at(db : sql_db::Db, data : String, names : Map[String, String], lang : String, op : String, fields : Array[(String, base_codec::Json)], now_ms : Int64, cancel : Option[host_runtime::CancelToken] = None) -> host_http::Reply {
+  let tok = match cancel { Some(c) => c; None => active_read_cancel() }
+  answer_read_at_with_cancel(db, data, names, lang, op, fields, now_ms, tok, bring_cancel=cancel)
+}
+
+pub fn answer_read_at_with_cancel(
+  db : sql_db::Db,
+  data : String,
+  names : Map[String, String],
+  lang : String,
+  op : String,
+  fields : Array[(String, base_codec::Json)],
+  now_ms : Int64,
+  cancel : host_runtime::CancelToken,
+  bring_cancel : Option[host_runtime::CancelToken] = None,
+) -> host_http::Reply {
   // (every read but a timeline's is asked as of now: read/pool.ts)
   if op != "timeline" { base_codec::json_obj_set(fields, "now", base_codec::json_int64(now_ms)) }
   // (people's names as their credentials say them, `[email, name]` pairs: read/pool.ts `names`)
@@ -70,12 +104,36 @@ fn answer_read_at(db : sql_db::Db, data : String, names : Map[String, String], l
   let mut signals = readops_core::ReadSignals::new()
   // (a read refused for what it needs is asked again once that is brought on, as read/pool.ts `saidRead` does)
   for _ in 0..<4 {
+    if host_runtime::cancelled(cancel) {
+      return said(503, "read cancelled")
+    }
     signals = readops_core::ReadSignals::new()
     got = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[reader_data::ReadResult, readops_core::ReadError] {
       reader.answer_in_result(db, op, asked, signals)
     })
     match got {
-      Err(readops_core::ReadError::Refused(503, m)) => match bring_on(db, m, cancel=cancel) { Ok(true) => continue; Ok(false) => break; Err(e) => { got = Err(readops_core::ReadError::Refused(503, e)); break } }
+      Err(readops_core::ReadError::Refused(503, m)) => match bring_on(db, m, cancel=bring_cancel) { Ok(true) => continue; Ok(false) => break; Err(e) => { got = Err(readops_core::ReadError::Refused(503, e)); break } }
+      Err(readops_core::ReadError::App(m)) if m == "session list index is still being prepared" || m == "session binding index is still being prepared" => {
+        match active_read_index_builder() {
+          Some(b) => {
+            let prep = if m == "session list index is still being prepared" {
+              b.prepare_session_list(cancel)
+            } else {
+              b.prepare_session_bindings(cancel)
+            }
+            match prep {
+              Ok(_) => continue
+              Err(e) if e == "read cancelled" => return said(503, "read cancelled")
+              Err(e) => { got = Err(readops_core::ReadError::App(e)); break }
+            }
+          }
+          None => match bring_on(db, m, cancel=bring_cancel) {
+            Ok(true) => continue
+            Ok(false) => break
+            Err(e) => { got = Err(readops_core::ReadError::App(e)); break }
+          }
+        }
+      }
       _ => break
     }
   }
@@ -99,8 +157,8 @@ fn lang_of(headers : String) -> String {
 
 // One of the reader's reads for a member who asked with `headers` (`op` with `fields`), in the language they ask in
 // unless `lang` says it.
-fn reader_op(w : World, db : sql_db::Db, data : String, names : Map[String, String], headers : String, op : String, fields : Array[(String, base_codec::Json)], lang : String = "") -> host_http::Reply {
-  answer_read(w, db, data, names, if lang != "" { lang } else { lang_of(headers) }, op, fields)
+fn reader_op(w : World, db : sql_db::Db, data : String, names : Map[String, String], headers : String, op : String, fields : Array[(String, base_codec::Json)], lang : String = "", cancel : Option[host_runtime::CancelToken] = None) -> host_http::Reply {
+  answer_read(w, db, data, names, if lang != "" { lang } else { lang_of(headers) }, op, fields, cancel=cancel)
 }
 
 // The runtimes a client says it reads (api/runtime-compat.ts `clientRuntimes`): those of before Hermes where it says
@@ -354,6 +412,12 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
     }
     None => ()
   }
+  if refused == "session list index is still being prepared" {
+    return each([base_codec::json_null()], fn(_ : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_index::session_list_step(db, limit=256) })
+  }
+  if refused == "session binding index is still being prepared" {
+    return each([base_codec::json_null()], fn(_ : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::session_bindings_step(db, limit=256) })
+  }
   match listed(readops_local::JOB_NAME_FIRST_PENDING) {
     Some(pair) if pair.length() == 2 => return each([base_codec::json_null()], fn(_ : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_index::job_name_first_step(db, match pair[0] { Str(o) => o; _ => "" }, thread(pair[1]), limit=64) })
     _ => ()
@@ -365,13 +429,13 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
 let READ_INDEXES_MADE : AtomicInt = AtomicInt::new(0)
 
 // The indexes members' reads go by, as store.ts installs them when the store opens; one installed on a store that had
-// chats before is filled here, a batch at a time (a store Node opened has them whole already).
+// chats before is filled lazily/in-background by ReadIndexBuilder without blocking startup or hot handover.
 pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
-  let step_err = fn(e : builders_core::StepError) -> String { match e { Sql(x) => x.message; App(m) => m; _ => "an index step fell back" } }
   match station_store::install_session_list_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_binding_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_card_post_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_cc_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_session_chat_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_archive_mark_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_card_outcomes(db) { Err(e) => return Err(e.message); Ok(_) => () }
@@ -386,9 +450,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_decision_check_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_name_first(db) { Err(e) => return Err(e.message); Ok(_) => () }
   station_store::install_said_state_index(db)?
-  // (a store whose indexes are made is only read here: another process may hold its write lock, mb-station-e2e)
-  if !made(db,"session_list_meta") { while true { match builders_index::session_list_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
-  if !made(db,"session_binding_meta") { while true { match builders_core::session_bindings_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
+  // O(1) DDL-only startup: never block hot handover on unbounded backfill loops; ReadIndexBuilder/bring_on fills on demand.
   if !made(db,"job_ends_meta") { enqueue_job_ends() }
   if !made(db,"workspace_activity_meta") { enqueue_workspace_activity() }
   let _ = READ_INDEXES_MADE.fetch_add(1)

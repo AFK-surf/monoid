@@ -73,11 +73,16 @@ fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,
   fields.push(("leader",if led { base_codec::json_str(if station == "" { parent } else { station + "/" + parent }) } else { base_codec::json_null() }))
   fields.push(("archived",base_codec::json_bool(!matches_null(sql_db::row_val(row,"archived_at")))))
   // (its chat's project and tags, as describeRow says them: the thread it is at home in, else its latest)
-  let thread = db.first("SELECT t.project,t.project_locked,t.tags FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 ORDER BY (t.home=?1) DESC,t.id DESC LIMIT 1",[key])?
-  let project = match thread { Some(t) => sql_db::row_val(t,"project"); None => base_codec::json_null() }
-  let locked = match thread { Some(t) => match sql_db::row_val(t,"project_locked") { Num(n,_) => n != 0.0; _ => false }; None => false }
-  let tags = match thread {
-    Some(t) => match base_codec::json_parse(text_column(t,"tags")) { Ok(Arr(xs)) => base_codec::json_arr(xs); _ => base_codec::json_arr([]) }
+  let key_str = match key { Str(s) => s; _ => "" }
+  let thread_opt = match station_store::session_thread_of(db, key_str) { Ok((t, _)) => Some(t); Err(_) => None }
+  let project = match thread_opt { Some(t) => match t.project { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }; None => base_codec::json_null() }
+  let locked = match thread_opt { Some(t) => t.project_locked; None => false }
+  let tags = match thread_opt {
+    Some(t) => {
+      let arr : Array[base_codec::Json] = []
+      for tg in t.tags { arr.push(base_codec::json_str(tg)) }
+      base_codec::json_arr(arr)
+    }
     None => base_codec::json_arr([])
   }
   fields.push(("project",match project { Str(_) => project; _ => base_codec::json_null() }))

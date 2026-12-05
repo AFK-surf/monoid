@@ -118,7 +118,7 @@ fn chat_of(session : String) -> Whose { Whose::{key:"chat:" + session,kind:"chat
 // the runners, the station (`station`: this process and its launcher), each with all under it; then what is left that
 // names a chat's directory (`places`: each live chat's own directory, `args`: each process's command line), the
 // longest it names, from the top: a script and all it runs.
-pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners : Array[RunnerSeen], station : Array[Int], places : Array[(String, String)], args : Map[Int, String]) -> Map[Int, Whose] {
+pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners : Array[RunnerSeen], station : Array[Int], places : Array[(String, String)], args : Map[Int, String], arg_owners : Option[Map[String, String]] = None) -> Map[Int, Whose] {
   let by_pid : Map[Int, WatchedProc] = Map::new()
   let children : Map[Int, Array[Int]] = Map::new()
   for p in table {
@@ -137,6 +137,17 @@ pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners
     give(out, by_pid, children, [r.runner, r.pid], w)
   }
   give(out, by_pid, children, station, Whose::{key:"station",kind:"station",session:None})
+  match arg_owners {
+    Some(owners) => {
+      for p in table {
+        if out.contains(p.pid) || out.contains(p.ppid) { continue }
+        let line = match args.get(p.pid) { Some(l) => l; None => continue }
+        match owners.get(line) { Some(sess) => give(out, by_pid, children, [p.pid], chat_of(sess)); None => () }
+      }
+      return out
+    }
+    None => ()
+  }
   // (the longest directory first, each ending in a slash: one never taken for another that begins like it)
   let dirs : Array[(String, String)] = []
   for d in places {

@@ -247,11 +247,90 @@ fn dec_candidates(w : World, db : sql_db::Db, data : String, chosen_model : Stri
   out
 }
 
-fn dec_session_title(db : sql_db::Db, session : String) -> String {
+fn dec_session_title_from_thread(db : sql_db::Db, session : String) -> String {
+  match station_store::indexed_session_chat(db, session) {
+    Ok(Some(t)) => {
+      match t.title {
+        Some(s) if s != "" => return s
+        _ => ()
+      }
+      match t.auto_title {
+        Some(s) if s != "" => return s
+        _ => ()
+      }
+    }
+    _ => ()
+  }
   match db.first("SELECT title FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
     Ok(Some(r)) => { let t = text_column(r, "title"); if t != "" { t } else { session } }
     _ => session
   }
+}
+
+fn dec_session_visible(db : sql_db::Db, sight : Option[OverviewScope], session : String) -> Bool {
+  match sight {
+    None => true
+    Some(sc) => {
+      match db.first("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+        Ok(Some(r)) => {
+          let ws = text_column(r, "ws")
+          if sc.home { ws == "" || ws == sc.ws } else { ws == sc.ws }
+        }
+        Ok(None) => sc.home
+        Err(_) => false
+      }
+    }
+  }
+}
+
+pub fn prepare_session_chat_names_on_db(db : sql_db::Db, sessions : Array[String]) -> Unit {
+  if sessions.length() == 0 { return }
+  let cc = builders_requested::Cc::new()
+  for s in sessions {
+    if s == "" { continue }
+    for _ in 0..<256 {
+      match cc.names_step(db, s, existing=true, limit=64) {
+        Ok(true) | Err(_) => break
+        Ok(false) => ()
+      }
+    }
+  }
+}
+
+pub fn dec_prepare_and_resolve_titles(
+  db : sql_db::Db,
+  sight : Option[OverviewScope],
+  sessions : Array[String],
+  prepare_names : (Array[String]) -> Unit,
+) -> (Map[String, Bool], Map[String, String]) {
+  let uniq : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for s in sessions {
+    if s != "" && !seen.contains(s) {
+      seen.set(s, true)
+      uniq.push(s)
+    }
+  }
+  let need_prep : Array[String] = []
+  for s in uniq {
+    if !dec_session_visible(db, sight, s) { continue }
+    match station_store::indexed_session_chat(db, s) {
+      Err(msg) if msg == "session chat is still being prepared" => need_prep.push(s)
+      _ => ()
+    }
+  }
+  if need_prep.length() > 0 {
+    prepare_names(need_prep)
+  }
+  let visible : Map[String, Bool] = Map::new()
+  let titles : Map[String, String] = Map::new()
+  for s in uniq {
+    if dec_session_visible(db, sight, s) {
+      visible.set(s, true)
+      titles.set(s, dec_session_title_from_thread(db, s))
+    }
+  }
+  (visible, titles)
 }
 
 fn dec_scope_sql(sight : Option[OverviewScope], param_start : Int) -> (String, Array[base_codec::Json]) {
@@ -270,34 +349,11 @@ fn dec_scope_sql(sight : Option[OverviewScope], param_start : Int) -> (String, A
 
 fn dec_query_recent_and_summary(db : sql_db::Db, sight : Option[OverviewScope], since : Int64) -> (Array[base_codec::Json], Map[String, Array[base_codec::Json]], Int, Int) {
   let (ws_where, ws_params) = dec_scope_sql(sight, 1)
-  let recent : Array[base_codec::Json] = []
-  match db.all(
+  let raw_recent = match db.all(
     "SELECT d.id, d.session, d.created_at, d.result FROM decision_checks d JOIN sessions s ON s.key = d.session WHERE " +
     ws_where + " ORDER BY d.id DESC LIMIT 30",
     ws_params,
-  ) {
-    Ok(rows) => {
-      for row in rows {
-        let sess = text_column(row, "session")
-        let d = match base_codec::json_parse(text_column(row, "result")) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-        let opt_name = field(prop(d, "option"), "name")
-        let label = if opt_name != "" { opt_name } else if field(d, "error") != "" { field(d, "error") } else { field(prop(d, "result"), "selected") }
-        recent.push(base_codec::json_obj([
-          ("id", sql_db::row_val(row, "id")),
-          ("session", base_codec::json_str(sess)),
-          ("title", base_codec::json_str(dec_session_title(db, sess))),
-          ("at", sql_db::row_val(row, "created_at")),
-          ("label", base_codec::json_str(label)),
-          ("accepted", match base_codec::json_get(d, "accepted") { Some(v) => v; None => base_codec::json_null() }),
-          ("model", match base_codec::json_get(d, "model") { Some(v) => v; None => base_codec::json_null() }),
-          ("profile", match base_codec::json_get(d, "profile") { Some(v) => v; None => base_codec::json_null() }),
-          ("elapsedMs", match base_codec::json_get(d, "elapsedMs") { Some(v) => v; None => base_codec::json_null() }),
-          ("error", match base_codec::json_get(d, "error") { Some(v) => v; None => base_codec::json_null() }),
-        ]))
-      }
-    }
-    Err(_) => ()
-  }
+  ) { Ok(rs) => rs; Err(_) => [] }
   let latest_sess : Map[String, (Int64, base_codec::Json)] = Map::new()
   let latest_order : Array[String] = []
   let (sum_where, sum_ws_params) = dec_scope_sql(sight, 2)
@@ -320,9 +376,38 @@ fn dec_query_recent_and_summary(db : sql_db::Db, sight : Option[OverviewScope], 
     }
     Err(_) => ()
   }
+  let all_sessions : Array[String] = []
+  for row in raw_recent { all_sessions.push(text_column(row, "session")) }
+  for sess in latest_order { all_sessions.push(sess) }
+  let (visible, titles) = dec_prepare_and_resolve_titles(db, sight, all_sessions, fn(ks : Array[String]) -> Unit {
+    prepare_session_chat_names_on_db(db, ks)
+  })
+  let recent : Array[base_codec::Json] = []
+  for row in raw_recent {
+    let sess = text_column(row, "session")
+    if !visible.contains(sess) { continue }
+    let d = match base_codec::json_parse(text_column(row, "result")) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+    let opt_name = field(prop(d, "option"), "name")
+    let label = if opt_name != "" { opt_name } else if field(d, "error") != "" { field(d, "error") } else { field(prop(d, "result"), "selected") }
+    recent.push(base_codec::json_obj([
+      ("id", sql_db::row_val(row, "id")),
+      ("session", base_codec::json_str(sess)),
+      ("title", base_codec::json_str(titles.get(sess).unwrap_or(sess))),
+      ("at", sql_db::row_val(row, "created_at")),
+      ("label", base_codec::json_str(label)),
+      ("accepted", match base_codec::json_get(d, "accepted") { Some(v) => v; None => base_codec::json_null() }),
+      ("model", match base_codec::json_get(d, "model") { Some(v) => v; None => base_codec::json_null() }),
+      ("profile", match base_codec::json_get(d, "profile") { Some(v) => v; None => base_codec::json_null() }),
+      ("elapsedMs", match base_codec::json_get(d, "elapsedMs") { Some(v) => v; None => base_codec::json_null() }),
+      ("error", match base_codec::json_get(d, "error") { Some(v) => v; None => base_codec::json_null() }),
+    ]))
+  }
   let by_opt : Map[String, Array[base_codec::Json]] = Map::new()
   let mut failed = 0
+  let mut checked = 0
   for sess in latest_order {
+    if !visible.contains(sess) { continue }
+    checked += 1
     match latest_sess.get(sess) {
       Some((at, d)) => {
         let picked = field(prop(d, "result"), "selected")
@@ -332,7 +417,7 @@ fn dec_query_recent_and_summary(db : sql_db::Db, sight : Option[OverviewScope], 
           let list = by_opt.get(picked).unwrap_or([])
           list.push(base_codec::json_obj([
             ("session", base_codec::json_str(sess)),
-            ("title", base_codec::json_str(dec_session_title(db, sess))),
+            ("title", base_codec::json_str(titles.get(sess).unwrap_or(sess))),
             ("at", base_codec::json_int64(at)),
             ("recommended", base_codec::json_bool(prop(d, "accepted") is Bool(true))),
           ]))
@@ -342,7 +427,7 @@ fn dec_query_recent_and_summary(db : sql_db::Db, sight : Option[OverviewScope], 
       None => ()
     }
   }
-  (recent, by_opt, latest_order.length(), failed)
+  (recent, by_opt, checked, failed)
 }
 
 fn automatic_decisions_view(w : World, db : sql_db::Db, data : String, viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
