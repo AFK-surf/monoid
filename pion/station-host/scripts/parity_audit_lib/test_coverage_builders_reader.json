@@ -121,9 +121,11 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live subprocess cancellation guard DELETE check (builders-permit.test.ts:179)"
+      "live subprocess cancellation guard DELETE check (builders-permit.test.ts:179)",
+      "DB guard preservation on rejected permit requests and new-scan guard creation",
+      "real subprocess exit code and stdout trailing-frame protocol checks"
     ],
-    "notes": "All 10 Permit interleaving boundaries and turn-counts/said mode-request classification (malformed/empty/foreign immediate reject + mode-keyed deferred) are directly covered in existing Pion unit tests; the live subprocess cancellation guard DELETE check remains partial."
+    "notes": "In-memory Permit state-machine interleaving and turn-counts/said mode-request classification are unit-tested in Pion; live DB guard lifecycle (preserved on reject, created on fresh scan, deleted on cancel) and subprocess exit-code/stdout-tail assertions remain partial."
   },
   {
     "ts_file": "station/test/builders-recent.test.ts",

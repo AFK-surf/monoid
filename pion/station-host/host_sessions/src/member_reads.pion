@@ -74,7 +74,7 @@ fn answer_read(w : World, db : sql_db::Db, data : String, names : Map[String, St
     }
   }
   if got.is_ok() {
-    advance_read_signals(db, signals)
+    enqueue_read_signals(signals)
   }
   match got {
     Ok(reader_data::ReadResult::PreSerialized(text)) => reply(200, text)
@@ -351,30 +351,6 @@ fn bring_on(db : sql_db::Db, refused : String) -> Result[Bool, String] {
   Ok(false)
 }
 
-fn advance_read_signals(db : sql_db::Db, signals : readops_core::ReadSignals) -> Unit {
-  if signals.prepare_workspace_up_jobs {
-    for _ in 0..<4096 {
-      match builders_index::workspace_up_jobs_step(db, limit=64) {
-        Ok(true) => break
-        Ok(false) => ()
-        Err(_) => break
-      }
-    }
-  }
-  match signals.prepare_up_jobs {
-    Some(session) => {
-      for _ in 0..<4096 {
-        match builders_index::session_up_jobs_step(db, session, limit=64) {
-          Ok(true) => break
-          Ok(false) => ()
-          Err(_) => break
-        }
-      }
-    }
-    None => ()
-  }
-}
-
 // Whether `read_indexes` was done in this process.
 let READ_INDEXES_MADE : AtomicInt = AtomicInt::new(0)
 
@@ -396,7 +372,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   // (a store whose indexes are made is only read here: another process may hold its write lock, mb-station-e2e)
   if !made(db,"session_list_meta") { while true { match builders_index::session_list_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
   if !made(db,"session_binding_meta") { while true { match builders_core::session_bindings_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
-  if !made(db,"job_ends_meta") { while true { match station_store::backfill_job_ends_step(db, 64) { Ok((true, _)) => break; Ok((false, _)) => (); Err(e) => return Err(e.message) } } }
+  if !made(db,"job_ends_meta") { enqueue_job_ends() }
   let _ = READ_INDEXES_MADE.fetch_add(1)
   Ok(())
 }

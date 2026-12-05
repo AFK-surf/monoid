@@ -370,26 +370,26 @@ test "job-chat-scope, job-chat-title, job-chat-metadata & job-own-chats-reuse pa
 test "jobs-tools parity: job_* and station_* MCP tools appear in exact order with non-empty descriptions and object inputSchema" {
   let tools = station_tools::station_tools()
   let wanted_jobs = ["job_start", "job_list", "job_log", "job_stop"]
-  let wanted_stations = ["station_list", "station_task", "station_file", "station_rescue"]
+  let wanted_stations = ["station_list", "station_task", "station_file", "station_rescue", "station_retire", "station_version", "station_move", "station_use"]
   let seen_jobs : Array[String] = []
   let seen_stations : Array[String] = []
   for j in 0..<tools.length() {
     let t = tools[j]
-    if wanted_jobs.contains(t.name) {
+    if t.name.starts_with("job_") {
       seen_jobs.push(t.name)
       debug_assert(t.description.length() > 0, "description non-empty for " + t.name)
       debug_assert(readops_core::js_text(readops_core::json_val_or_null(t.input_schema, "type")) == "object", "inputSchema.type == object for " + t.name)
-    } else if wanted_stations.contains(t.name) {
+    } else if t.name.starts_with("station_") {
       seen_stations.push(t.name)
       debug_assert(t.description.length() > 0, "description non-empty for " + t.name)
       debug_assert(readops_core::js_text(readops_core::json_val_or_null(t.input_schema, "type")) == "object", "inputSchema.type == object for " + t.name)
     }
   }
-  debug_assert(seen_jobs.length() == wanted_jobs.length(), "all 4 job tools found")
+  debug_assert(seen_jobs.length() == wanted_jobs.length(), "exact job_* tool count mismatch: got " + seen_jobs.length().to_string())
   for i in 0..<wanted_jobs.length() {
     debug_assert(seen_jobs[i] == wanted_jobs[i], "exact job tool order mismatch at " + i.to_string() + ": got " + seen_jobs[i] + " want " + wanted_jobs[i])
   }
-  debug_assert(seen_stations.length() == wanted_stations.length(), "all 4 station tools found")
+  debug_assert(seen_stations.length() == wanted_stations.length(), "exact station_* tool count mismatch: got " + seen_stations.length().to_string())
   for i in 0..<wanted_stations.length() {
     debug_assert(seen_stations[i] == wanted_stations[i], "exact station tool order mismatch at " + i.to_string() + ": got " + seen_stations[i] + " want " + wanted_stations[i])
   }
@@ -464,7 +464,7 @@ test "openjobs put_away 4-cell truth table: (hidden_at, archived_at) preserves t
 }
 
 test "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals workspace_up_jobs, and rejects non-integer meta versions" {
-  // 1. Existing v13 DB with 65 running jobs missing the 4 job-index groups
+  // 1. Existing v13 DB with 65 running jobs + 2 raw-byte/fractional-ended_at jobs (67 > 64) missing the 4 job-index groups
   let dir = scratch("v13-job-idx")
   let path = dir + "/stillfail.db"
   let db = jp_open_file(path)
@@ -479,6 +479,13 @@ test "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals 
   for i in 0..<65 {
     jp_add_job(db, "j" + i.to_string(), "s1", "running", None, 100L + i.to_int64(), None)
   }
+  // Raw invalid-UTF-8 TEXT IDs (X'80' and X'81') + fractional ended_at=1.5 must survive lossless SQLite backfill
+  jp_exec(
+    db,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,log,token,state,started_at,ended_at) VALUES(CAST(X'80' AS TEXT),'s1','x80','echo','/w','/l','tok-x80','exited',200,1.5);" +
+    "INSERT INTO jobs(id,session_key,name,command,cwd,log,token,state,started_at,ended_at) VALUES(CAST(X'81' AS TEXT),'s1','x81','echo','/w','/l','tok-x81','exited',201,1.5);",
+  )
+  let max_rid = match jp_first(db, "SELECT MAX(rowid) AS m FROM jobs", []) { Some(r) => jp_i64(r, "m"); None => -1L }
   // Hold a write lock from another connection to simulate handover writer contention at open
   let locker = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
   jp_exec(db, "PRAGMA busy_timeout = 1")
@@ -493,23 +500,67 @@ test "v13 read_indexes installs 4 job indexes, backfills job_ends & ReadSignals 
     Ok(_) => ()
     Err(e) => panic(e)
   }
-  locker.close()
   jp_exec(db, "PRAGMA busy_timeout = 5000")
-  // Once lock is released, read_indexes installs all 4 groups and completes job_ends backfill
+  // Once lock is released, read_indexes installs DDL only (NO synchronous backfill blocking startup)
   debug_assert(read_indexes(db).is_ok(), "read_indexes succeeds after lock release")
-  let je_meta = match jp_first(db, "SELECT complete FROM job_ends_meta WHERE id=1", []) { Some(r) => jp_i64(r, "complete"); None => -1L }
-  debug_assert(je_meta == 1L, "job_ends_meta backfilled to complete=1")
-  debug_assert(jp_all(db, "SELECT id FROM job_ends", []).length() == 65, "all 65 job_ends populated")
-  // First open_jobs sets prepare_workspace_up_jobs=true; advance_read_signals fills all 65 rows and stops signaling
-  let sig1 = readops_core::ReadSignals::new()
+  let je_before = match jp_first(db, "SELECT complete FROM job_ends_meta WHERE id=1", []) { Some(r) => jp_i64(r, "complete"); None => -1L }
+  debug_assert(je_before == 0L, "read_indexes does not synchronously backfill >64-row job_ends at startup")
+  // Reads still work via fallback while background worker is paused
+  let ends_fb = match readops_core::jobs_ends(db, base_codec::json_obj([("ids", base_codec::json_arr([base_codec::json_str("j0")]))])) {
+    Ok(v) => v
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  debug_assert(readops_core::js_text(readops_core::json_val_or_null(readops_core::json_val_or_null(ends_fb, "j0"), "state")) == "running", "fallback jobs_ends returns running before backfill")
+
+  // Wire coalescing ReadIndexBuilder; verify read + enqueue_read_signals never blocks under external write lock
+  let bg = ReadIndexBuilder::new(path, host_runtime::CancelToken::new())
+  set_active_read_index_builder(Some(bg))
+  let bg_db = match sql_db::Db::attach(path, wait_ms=1) { Ok(d) => d; Err(e) => panic(e.message) }
   let ask = base_codec::json_obj([("args", base_codec::json_obj([("viewer", jp_viewer("A", false)), ("lang", base_codec::json_str("en")), ("chats", base_codec::json_bool(false))]))])
-  debug_assert(readops_views::open_jobs(db, builders_core::ShellClient::new(), ".", "/", sig1, ask).is_ok(), "first open_jobs ok")
-  debug_assert(sig1.prepare_workspace_up_jobs, "first read signals prepare_workspace_up_jobs")
-  advance_read_signals(db, sig1)
+  match locker.tx_err(
+    fn(_t : sql_db::Db) -> Result[Unit, String] {
+      let _ = jp_run(locker, "UPDATE sessions SET last_active_at=3 WHERE key='s1'", [])
+      let sig1 = readops_core::ReadSignals::new()
+      debug_assert(readops_views::open_jobs(db, builders_core::ShellClient::new(), ".", "/", sig1, ask).is_ok(), "open_jobs succeeds under external write lock")
+      debug_assert(sig1.prepare_workspace_up_jobs, "first read signals prepare_workspace_up_jobs")
+      enqueue_read_signals(sig1)
+      // Background step hitting SQLITE_BUSY keeps work queued rather than dropping it
+      match bg.step_one(bg_db) {
+        Err(e) => debug_assert(is_step_busy(e), "background step sees SQLITE_BUSY under lock")
+        Ok(_) => panic("expected SQLITE_BUSY while locker holds write lock")
+      }
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  locker.close()
+  // After write lock release, background builder converges both workspace_up_jobs and job_ends (via builders_legacy::job_ends_step)
+  let mut steps = 0
+  while steps < 256 {
+    match bg.step_one(bg_db) {
+      Ok(true) => steps = steps + 1
+      Ok(false) => break
+      Err(e) => panic("unexpected bg step error: " + readops_core::read_error_message(readops_core::map_step_err(e)))
+    }
+  }
+  debug_assert(steps > 0 && steps < 256, "background builder converged in bounded steps")
+  bg_db.close()
+  bg.stop()
+
+  let je_meta = match jp_first(db, "SELECT complete, cursor, end_id FROM job_ends_meta WHERE id=1", []) { Some(r) => r; None => panic("missing job_ends_meta") }
+  debug_assert(jp_i64(je_meta, "complete") == 1L, "job_ends_meta backfilled to complete=1")
+  debug_assert(jp_i64(je_meta, "cursor") == max_rid && jp_i64(je_meta, "end_id") == max_rid, "job_ends_meta cursor == end_id == MAX(rowid)")
+  debug_assert(jp_all(db, "SELECT id FROM job_ends", []).length() == 67, "all 67 job_ends rows preserved without merging X'80'/X'81'")
+  let raw_rows = jp_all(db, "SELECT hex(id) AS h, ended_at FROM job_ends WHERE hex(id) IN ('80','81') ORDER BY h", [])
+  debug_assert(raw_rows.length() == 2, "both X'80' and X'81' preserved as distinct TEXT ids")
+  debug_assert(base_codec::json_stringify(sql_db::row_val(raw_rows[0], "ended_at")) == "1.5", "fractional ended_at=1.5 preserved losslessly")
   debug_assert(jp_all(db, "SELECT job_rowid FROM session_up_job_rows", []).length() == 65, "all 65 session_up_job_rows populated")
   let sig2 = readops_core::ReadSignals::new()
   debug_assert(readops_views::open_jobs(db, builders_core::ShellClient::new(), ".", "/", sig2, ask).is_ok(), "second open_jobs ok")
-  debug_assert(!sig2.prepare_workspace_up_jobs, "second read stops signaling after backfill")
+  debug_assert(!sig2.prepare_workspace_up_jobs, "second read stops signaling after background backfill")
 
   // 2. Strict exact-integer version/complete checks reject 1.5 and 4294967297 across all 4 meta tables
   for bad in ["1.5", "4294967297"] {

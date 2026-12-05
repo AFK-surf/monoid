@@ -332,12 +332,7 @@ test "parity(session-up-jobs-index): bounded 64-bit backfill, rollback, and inco
   let db = si_open_store()
   debug_assert(db.exec("INSERT INTO jobs(rowid,id,token,session_key,state,name,command,cwd,started_at,log) VALUES(-9007199254740993,'a','a','one','running','','','',1,''),(9007199254740993,'b','b','one','running','','','',2,'')").is_ok(), "64bit jobs")
   debug_assert(
-    db.exec(
-      "CREATE TABLE session_up_job_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,fresh INTEGER NOT NULL) WITHOUT ROWID;" +
-      "INSERT INTO session_up_job_meta VALUES(1,1,0);" +
-      "CREATE TABLE session_up_job_scopes(session TEXT PRIMARY KEY,last_rowid INTEGER,end_rowid INTEGER,complete INTEGER NOT NULL) WITHOUT ROWID;" +
-      "CREATE TABLE session_up_job_rows(session TEXT NOT NULL,job_rowid INTEGER NOT NULL,PRIMARY KEY(session,job_rowid)) WITHOUT ROWID;",
-    ).is_ok(),
+    db.exec("UPDATE session_up_job_meta SET fresh=0; DELETE FROM session_up_job_scopes; DELETE FROM session_up_job_rows;").is_ok(),
     "up-job schema",
   )
 
