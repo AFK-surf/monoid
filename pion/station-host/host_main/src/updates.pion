@@ -76,6 +76,7 @@ struct Seen {
   uninstall : Option[How]
   unremovable : Option[host_upkeep::Said]
   at : Option[String]
+  repairable : Bool
   note : Option[host_upkeep::Said]
 }
 
@@ -88,6 +89,7 @@ fn item_of(seen : Seen) -> Item {
   i.uninstall = seen.uninstall
   i.unremovable = seen.unremovable
   i.at = seen.at
+  i.repairable = seen.repairable
   i.note = seen.note
   i
 }
@@ -132,6 +134,7 @@ struct Updates {
   data : String
   app : String
   door : host_upkeep::UpdatesDoor
+  stop : host_runtime::CancelToken
   works : Works
   // The keys the station's releases are signed with.
   trusted : Map[String, String]

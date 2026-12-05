@@ -14,8 +14,8 @@ import "station_sys"
 /// Starts the updates in `s` (a release out, as the plane tells it, read at once).
 /// Starts the updates in `s` (a release out, as the plane tells it, read at once); what is given back is closed as the
 /// station stops.
-fn start_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, plane : host_mesh::PlaneInbox) -> host_mesh::PlaneSaidLatch {
-  spawn(s, fn() -> Unit { run_updates(w, s, data, app, door) })
+fn start_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken) -> host_mesh::PlaneSaidLatch {
+  spawn(s, fn() -> Unit { run_updates(w, s, data, app, door, stop) })
   let latch = host_mesh::PlaneSaidLatch::new()
   let _ = plane.watch_said(latch)
   spawn(s, fn() -> Unit {
@@ -26,7 +26,7 @@ fn start_updates(w : World, s : Scope, data : String, app : String, door : host_
   latch
 }
 
-fn Updates::new(w : World, data : String, app : String, door : host_upkeep::UpdatesDoor) -> Updates {
+fn Updates::new(w : World, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken) -> Updates {
   let release = match fs_read(w, app + "/CHANNEL") { Ok(t) if t.trim() == "beta" || t.trim() == "stable" => Some(t.trim()); _ => None }
   let installed = match release { Some(r) => r; None => match station_common_channel(config_now(w, data)) { Some(c) => c; None => "stable" } }
   let items : Map[String, Item] = Map::new()
@@ -34,7 +34,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   for k in station_drivers::runtime_kinds() { kinds.push(station_drivers::runtime_kind_to_str(k)) }
   for k in kinds { items.set(k, empty_item()) }
   let u = Updates::{
-    data: data, app: app, door: door, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
+    data: data, app: app, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
     override_meta: read_override(w, app), items: items, kinds: kinds, checked_at: None, last_check: None, checking: false, again: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, follow_at: -1L, done_until: -1L, last_setting: "", running: 0,
@@ -57,8 +57,8 @@ fn station_common_channel(cfg : base_codec::Json) -> Option[String] {
   match base_codec::json_get(cfg, "updateChannel") { Some(Str(c)) if c == "stable" || c == "beta" => Some(c); _ => None }
 }
 
-fn run_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor) -> Unit {
-  let u = Updates::new(w, data, app, door)
+fn run_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken) -> Unit {
+  let u = Updates::new(w, data, app, door, stop)
   u.last_setting = u.setting(w)
   u.changed(w)
   u.reconcile_override_wait(w)
@@ -361,7 +361,7 @@ fn Updates::resume_auto(self : Updates, w : World) -> Unit {
   if item.channel != Some(self.channel(w)) { return }
   match (build_of(item.latest), build_of(Some(after))) {
     (Some(latest), Some(left)) if latest > left => {
-      self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(true)); drop_field(fs, "autoUpdateAfter") })
+      let _ = self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(true)); drop_field(fs, "autoUpdateAfter") })
       io_eprintln(w, "updates: a release newer than the one gone back from is out: the station updates itself again")
     }
     _ => ()
@@ -396,7 +396,7 @@ fn Updates::reconcile_override_wait(self : Updates, w : World) -> Unit {
   }
   if !satisfied { return }
   let restore = when.restore_auto
-  self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { drop_field(fs, "autoUpdateWhen"); if restore { base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(true)) } })
+  let _ = self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { drop_field(fs, "autoUpdateWhen"); if restore { base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(true)) } })
 }
 
 fn drop_field(fs : Array[(String, base_codec::Json)], key : String) -> Unit {
@@ -406,14 +406,19 @@ fn drop_field(fs : Array[(String, base_codec::Json)], key : String) -> Unit {
   for f in kept { fs.push(f) }
 }
 
-/// Kept in config.json (host_upkeep's one writer), then shown.
-fn Updates::save(self : Updates, w : World, change : (Array[(String, base_codec::Json)]) -> Unit) -> Unit {
+/// Kept in config.json (host_upkeep's one writer), then shown; returns Err when the write fails.
+fn Updates::save(self : Updates, w : World, change : (Array[(String, base_codec::Json)]) -> Unit) -> Result[Unit, String] {
   match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] { change(fs); Ok(true) }) {
-    Ok(_) => ()
-    Err(e) => io_eprintln(w, "updates: config.json not written: " + e)
+    Ok(_) => {
+      self.last_setting = self.setting(w)
+      self.changed(w)
+      Ok(())
+    }
+    Err(e) => {
+      io_eprintln(w, "updates: config.json not written: " + e)
+      Err(e)
+    }
   }
-  self.last_setting = self.setting(w)
-  self.changed(w)
 }
 
 fn config_lang(w : World, data : String) -> host_upkeep::Words { host_upkeep::config_lang(w, data) }

@@ -1,9 +1,12 @@
+import "base64"
 import "base_codec"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
+import "js_json"
 import "proc"
 import "station_cli"
+import "station_common"
 import "station_ops"
 import "station_sys"
 
@@ -116,11 +119,96 @@ fn start_back(w : World, data : String, app : String, channel : String, version 
   }
 }
 
-/// `startPlanned` (unix.ts `startInstaller`): run/update.started written, the installer copied to run/install.sh and
-/// run in the background of a shell that ends at once (nobody's child: it outlives a handover and a restart), its exit
-/// to run/update.exit and what it said to run/update.log.
+fn ps_q(s : String) -> String { "'" + s.replace("'", "''") + "'" }
+
+fn default_win_task(data : String) -> String {
+  let mut end = data.length()
+  while end > 0 && (data.code_unit_at(end - 1) == 47 || data.code_unit_at(end - 1) == 92) { end -= 1 }
+  let trimmed = data.slice(0, end)
+  let mut last_sep = -1
+  for i in 0..<trimmed.length() { let c = trimmed.code_unit_at(i); if c == 47 || c == 92 { last_sep = i } }
+  let leaf = station_common::ascii_lower(trimmed.slice(last_sep + 1, trimmed.length()))
+  if leaf == ".monoid" { "Monoid station" } else { "still.fail station" }
+}
+
+/// PowerShell wrapper run by `<task> update` (station/src/platform/windows.ts `windowsUpdateScript`).
+fn windows_update_script(run_dir : String, given : Array[(String, String)], task : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string("$ErrorActionPreference = 'Continue'\r\n")
+  for kv in given {
+    sb.write_string("$env:" + kv.0 + " = " + ps_q(kv.1) + "\r\n")
+  }
+  sb.write_string("$log = " + ps_q(run_dir + "\\update.log") + "\r\n")
+  sb.write_string("$exitFile = " + ps_q(run_dir + "\\update.exit") + "\r\n")
+  sb.write_string("$code = 1\r\n")
+  sb.write_string("try {\r\n")
+  sb.write_string("  & " + ps_q(run_dir + "\\install.ps1") + " *>&1 | Out-File -FilePath $log -Encoding UTF8\r\n")
+  sb.write_string("  if ($null -ne $LASTEXITCODE) { $code = [int]$LASTEXITCODE } else { $code = 0 }\r\n")
+  sb.write_string("} catch {\r\n")
+  sb.write_string("  $_.Exception.Message | Out-File -FilePath $log -Append -Encoding UTF8\r\n")
+  sb.write_string("  $code = 1\r\n")
+  sb.write_string("}\r\n")
+  sb.write_string("[IO.File]::WriteAllText($exitFile, [string]$code + [char]10)\r\n")
+  sb.write_string("try { Unregister-ScheduledTask -TaskName " + ps_q(task) + " -Confirm:$false -ErrorAction Stop } catch {}\r\n")
+  sb.to_string()
+}
+
+/// Windows scheduled-task station installer (`station/src/platform/windows.ts:547` `startInstaller`).
+fn start_installer_windows(w : World, data : String, app : String, script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
+  let run_dir = data + "\\run"
+  let from = station_version_in(w, app)
+  let started = base_codec::json_obj([("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })])
+  let _ = station_sys::write_file_atomic(run_dir + "\\update.started", base_codec::json_stringify(started).to_bytes())
+  let mut task = default_win_task(data)
+  let mut admin = false
+  match fs_read(w, data + "\\windows.json") {
+    Ok(text) => match base_codec::json_parse(text.trim()) {
+      Ok(j) => {
+        match base_codec::json_get(j, "task") { Some(Str(t)) if t != "" => task = t; _ => () }
+        if base_codec::json_get(j, "admin") is Some(Bool(true)) { admin = true }
+      }
+      Err(_) => ()
+    }
+    Err(_) => ()
+  }
+  task = task + " update"
+  let hidden = run_dir + "\\stillfail-run-w.exe"
+  let ps1 = run_dir + "\\update.ps1"
+  let install_ps1 = run_dir + "\\install.ps1"
+  let _ = fs_remove(w, run_dir + "\\update.err")
+  let exe_bytes = match station_sys::read_file_strict(app + "\\mesh\\target\\release\\stillfail-station-w.exe") { Ok(b) => b; Err(_) => { let _ = fs_remove(w, run_dir + "\\update.started"); return Err(said("station.updates.couldNotStart", [])) } }
+  let script_bytes = match station_sys::read_file_strict(script) { Ok(b) => b; Err(_) => { let _ = fs_remove(w, run_dir + "\\update.started"); return Err(said("station.updates.couldNotStart", [])) } }
+  if !station_sys::write_file_atomic(hidden, exe_bytes) || !station_sys::write_file_atomic(install_ps1, script_bytes) || !station_sys::write_file_atomic(ps1, windows_update_script(run_dir, given, task).to_bytes()) {
+    let _ = fs_remove(w, run_dir + "\\update.started")
+    return Err(said("station.updates.couldNotStart", []))
+  }
+  let level = if admin { "Highest" } else { "Limited" }
+  let register = "$ErrorActionPreference = 'Stop'\r\n" +
+  "$ps = (Get-Process -Id $PID).Path\r\n" +
+  "$action = New-ScheduledTaskAction -Execute " + ps_q(hidden) + " -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + " + ps_q(ps1) + " + '\"') -WorkingDirectory " + ps_q(run_dir) + "\r\n" +
+  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew\r\n" +
+  "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel " + level + "\r\n" +
+  "Register-ScheduledTask -TaskName " + ps_q(task) + " -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n" +
+  "Start-ScheduledTask -TaskName " + ps_q(task)
+  let encoded = base64::encode(js_json::utf16le_bytes(js_json::utf16_units(register)))
+  let opts = proc::spawn_options()
+  for kv in given { opts.env_set.set(kv.0, kv.1) }
+  let ok = match proc::child_spawn(w, ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], opts) {
+    Ok(child) => { let st = proc::child_wait(w, child); proc::child_close(w, child); st is Ok(Exited(0)) }
+    Err(_) => false
+  }
+  if !ok {
+    let _ = fs_remove(w, run_dir + "\\update.started")
+    return Err(said("station.updates.couldNotStart", []))
+  }
+  io_eprintln(w, "updates: updating the station to " + version)
+  Ok(StartedUpdate::{ version: version, from: from, at: at })
+}
+
+/// `startPlanned` (unix.ts / windows.ts `startInstaller`): run/update.started written, the installer copied and
+/// started apart from the station (outliving handover and restart), its exit to run/update.exit and log to run/update.log.
 fn start_installer(w : World, data : String, app : String, script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
-  if station_sys::os_name() == "win32" { return Err(said("station.updates.couldNotStart", [])) }
+  if station_sys::os_name() == "win32" { return start_installer_windows(w, data, app, script, given, version, at) }
   let run_dir = data + "/run"
   let from = station_version_in(w, app)
   let started = base_codec::json_obj([("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })])

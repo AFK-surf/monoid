@@ -12,14 +12,20 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
     PutChannel(channel, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
       match self.station_note_refusal(words) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
-      self.keep_channel(w, channel)
+      match self.keep_channel(w, channel) {
+        Err(e) => { let _ = reply.send(Err((500, e))); return }
+        Ok(_) => ()
+      }
       self.check(w, s, true, Some(reply))
     }
     PutAuto(on, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
       match self.station_note_refusal(words) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
       if self.override_meta is Some(_) && on { let _ = reply.send(Err((400, words.tr("station.updates.overrideAutoRefused", [])))); return }
-      self.set_auto(w, on)
+      match self.set_auto(w, on) {
+        Err(e) => { let _ = reply.send(Err((500, e))); return }
+        Ok(_) => ()
+      }
       if on { self.check(w, s, true, Some(reply)) } else { let _ = reply.send(Ok(())); self.schedule(w) }
     }
     PutWait(specs, lang, reply) => {
@@ -33,12 +39,16 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
         }
       }
       match self.station_note_refusal(words) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
-      if self.keep_wait(w, wait) { self.check(w, s, true, Some(reply)) } else { let _ = reply.send(Ok(())); self.schedule(w) }
+      match self.keep_wait(w, wait) {
+        Err(e) => { let _ = reply.send(Err((500, e))) }
+        Ok(true) => self.check(w, s, true, Some(reply))
+        Ok(false) => { let _ = reply.send(Ok(())); self.schedule(w) }
+      }
     }
     UpdateOne(id, to, repair, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
       if repair {
-        match self.repair_codex(words) { Err(e) => { let _ = reply.send(Err(e)) }; Ok(_) => { let _ = reply.send(Ok(())) } }
+        match self.repair_codex(w, s, words) { Err(e) => { let _ = reply.send(Err(e)) }; Ok(_) => { let _ = reply.send(Ok(())) } }
         return
       }
       self.update(w, s, id, to, words, reply)
@@ -62,14 +72,15 @@ fn Updates::station_note_refusal(self : Updates, words : host_upkeep::Words) -> 
 }
 
 /// `keepChannel`.
-fn Updates::keep_channel(self : Updates, w : World, channel : String) -> Unit {
-  if self.channel(w) == channel { return }
-  self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "updateChannel", base_codec::json_str(channel)) })
+fn Updates::keep_channel(self : Updates, w : World, channel : String) -> Result[Unit, String] {
+  if self.channel(w) == channel { return Ok(()) }
+  self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "updateChannel", base_codec::json_str(channel)) })?
   io_eprintln(w, "updates: the station's update channel set: " + channel)
+  Ok(())
 }
 
 /// `setAuto`'s keeping: on or off, the release gone back from forgotten, a wait cleared as it is turned on.
-fn Updates::set_auto(self : Updates, w : World, on : Bool) -> Unit {
+fn Updates::set_auto(self : Updates, w : World, on : Bool) -> Result[Unit, String] {
   let cfg = config_now(w, self.data)
   let when = self.auto_when(w)
   let clear_restore = !on && self.override_meta is Some(_) && (match when { Some(x) => x.restore_auto; None => false })
@@ -86,20 +97,21 @@ fn Updates::set_auto(self : Updates, w : World, on : Bool) -> Unit {
           _ => ()
         }
       }
-    })
+    })?
     io_eprintln(w, "updates: the station's updating by itself set: " + on.to_string())
   }
+  Ok(())
 }
 
 /// `keepWait`: whether a reading should follow.
-fn Updates::keep_wait(self : Updates, w : World, wait : Option[Array[station_cli::WaitCondition]]) -> Bool {
+fn Updates::keep_wait(self : Updates, w : World, wait : Option[Array[station_cli::WaitCondition]]) -> Result[Bool, String] {
   let existing = self.auto_when(w)
   match wait {
     None => {
-      let x = match existing { Some(x) => x; None => return false }
+      let x = match existing { Some(x) => x; None => return Ok(false) }
       let restore = self.override_meta is None && x.restore_auto
-      self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { drop_field(fs, "autoUpdateWhen"); if restore { base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(true)) } })
-      restore
+      self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { drop_field(fs, "autoUpdateWhen"); if restore { base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(true)) } })?
+      Ok(restore)
     }
     Some(list) => {
       let restore = match existing { Some(x) => x.restore_auto; None => self.auto(w) }
@@ -107,8 +119,8 @@ fn Updates::keep_wait(self : Updates, w : World, wait : Option[Array[station_cli
       self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit {
         base_codec::json_obj_set(fs, "autoUpdate", base_codec::json_bool(false))
         base_codec::json_obj_set(fs, "autoUpdateWhen", station_cli::auto_update_when_to_json(next))
-      })
-      true
+      })?
+      Ok(true)
     }
   }
 }
@@ -161,13 +173,25 @@ fn Updates::uninstall(self : Updates, w : World, s : Scope, id : String, words :
   Ok(())
 }
 
-/// `repairCodex`: only where Codex was found missing its code-mode host and repairable; this host offers no repair
-/// yet, so every repair is refused once the guards before it pass.
-fn Updates::repair_codex(self : Updates, words : host_upkeep::Words) -> Result[Unit, (Int, String)] {
+/// `repairCodex` (station/src/updates/updates.ts:1239): replaces a Codex installation marked `repairable` with a clean
+/// npm installation in `<data>/runtimes/codex/npm-<rand>`, preserving the prior binary as backup and validating first.
+fn Updates::repair_codex(self : Updates, w : World, s : Scope, words : host_upkeep::Words) -> Result[Unit, (Int, String)] {
   let item = self.items.get("codex").unwrap_or(empty_item())
   if item.updating is Some(_) { return Err((400, words.tr("station.updates.alreadyUpdating", [("name", "Codex")]))) }
   if self.items.get("station").unwrap_or(empty_item()).updating is Some(_) { return Err((400, words.tr("station.updates.stationBusyUpdate", [("name", "Codex")]))) }
-  Err((400, words.tr("station.updates.codexRepairUnavailable", [])))
+  if !item.repairable { return Err((400, words.tr("station.updates.codexRepairUnavailable", []))) }
+  let path = host_upkeep::MachineLogins::new().command_path(w, "codex")
+  let found = match find_command(path, "codex") { Some(f) => f; None => return Err((400, words.tr("station.updates.codexRepairUnavailable", []))) }
+  let npm = match npm_of(w, path, found, "Codex") {
+    Ok(p) => p
+    Err(Plan::Unable(k, args)) => return Err((400, words.tr(k, args)))
+    Err(_) => return Err((400, words.tr("station.updates.codexRepairUnavailable", [])))
+  }
+  let prefix = self.data + "/runtimes/codex/npm-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
+  let plan = How::{ program: npm, args: ["install", "-g", "--prefix", prefix, "@openai/codex@latest"].to_imm(), node: None, no_update: None }
+  self.set(w, "codex", fn(i : Item) -> Unit { i.updating = Some(clock_now_ms(w)); i.progress = None; i.percent = None; i.failed = None; i.done = None })
+  self.run_codex_repair(w, s, found, plan, prefix)
+  Ok(())
 }
 
 /// `answerChannelAsk`: `stillfail-station channel` and `replace --wait` asked the running station through run/.
@@ -178,9 +202,10 @@ fn Updates::answer_asks(self : Updates, w : World, s : Scope) -> Unit {
       let _ = fs_remove(w, dir + "/channel-ask")
       let c = asked.trim()
       let answer = if c == "stable" || c == "beta" {
-        self.keep_channel(w, c)
-        self.check(w, s, true, None)
-        "ok " + c
+        match self.keep_channel(w, c) {
+          Ok(_) => { self.check(w, s, true, None); "ok " + c }
+          Err(e) => "error " + e
+        }
       } else { "error " + config_lang(w, self.data).tr("station.cli.unknownChannel", [("channel", c)]) }
       let _ = station_sys::write_file_atomic(dir + "/channel-answer", (answer + "\n").to_bytes())
     }
@@ -191,12 +216,12 @@ fn Updates::answer_asks(self : Updates, w : World, s : Scope) -> Unit {
       let _ = fs_remove(w, dir + "/" + station_cli::WAIT_ASK)
       let answer = match base_codec::json_parse(asked) {
         Ok(j) => match base_codec::json_get(j, "wait") {
-          Some(Null) => { if self.keep_wait(w, None) { self.check(w, s, true, None) }; "ok" }
+          Some(Null) => match self.keep_wait(w, None) { Ok(true) => { self.check(w, s, true, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e }
           Some(Arr(items)) => {
             let parsed : Array[station_cli::WaitCondition] = []
             let mut bad = false
             for it in items { match station_cli::parse_wait_condition(it) { Some(c) => parsed.push(c); None => bad = true } }
-            if bad { "error invalid wait condition in wait-ask" } else { if self.keep_wait(w, Some(parsed)) { self.check(w, s, true, None) }; "ok" }
+            if bad { "error invalid wait condition in wait-ask" } else { match self.keep_wait(w, Some(parsed)) { Ok(true) => { self.check(w, s, true, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e } }
           }
           _ => "error wait-ask expects { wait: [...] | null }"
         }

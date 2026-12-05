@@ -37,3 +37,22 @@ test "a command's tail as the pages show it" {
   debug_assert(tail_said("a\n\u{1b}[31mb\u{1b}[0m\nc\nd\ne\n", words) == "b\nc\nd\ne", "the last four, colours left out")
   debug_assert(tail_said("10%\r50%\r100%\n", words) == "100%", "a bar as it was last")
 }
+
+test "Windows PATH discovery splits on semicolon and probes .exe/.cmd/.bat extensions" {
+  let dir = "/tmp/stillfail-winpath-" + station_sys::random_hex(4).unwrap_or("0000")
+  let d1 = dir + "/a"
+  let d2 = dir + "/b"
+  debug_assert(station_sys::mkdir_p(d1), "d1")
+  debug_assert(station_sys::mkdir_p(d2), "d2")
+  debug_assert(station_sys::write_file_atomic(d2 + "/codex.cmd", "@echo off\r\n".to_bytes()), "codex.cmd")
+  // On Linux, separator in test dir is `/`, so test dir with trailing `/` still resolves `<dir>codex.cmd` via win32 PATH splitting.
+  match find_command_for_os(d1 + "/;" + d2 + "/", "codex", "win32") {
+    Some(f) => debug_assert(f.on_path.ends_with("codex.cmd"), "found codex.cmd: " + f.on_path)
+    None => debug_assert(false, "expected codex.cmd on win32 PATH")
+  }
+  debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "missing", "win32") is None, "missing")
+  let ps = windows_update_script("C:\\d\\run", [("STILLFAIL_DATA", "C:\\d")], "still.fail station update")
+  debug_assert(ps.contains("$env:STILLFAIL_DATA = 'C:\\d'"), "env set")
+  debug_assert(ps.contains("install.ps1"), "runs install.ps1")
+  debug_assert(ps.contains("Unregister-ScheduledTask -TaskName 'still.fail station update'"), "unregisters task")
+}

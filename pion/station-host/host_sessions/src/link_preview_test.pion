@@ -169,3 +169,9 @@ test "a page's head as station/test/link-preview.test.ts reads it" {
   debug_assert(head_of("<title>T</title><meta name=\"twitter:image\" content=\"../t.png\">", base).image == Some("https://ex.am/t.png"), "twitter:image by the page's address")
   debug_assert(head_of("<head><title>T</title></head><meta property=\"og:image\" content=\"/after.png\">", base).image is None, "after the head")
 }
+
+test "remaining_ms returns hard timeout error once deadline expires instead of clamping to 1ms" {
+  debug_assert(remaining_ms(1000L, 900L) == Ok(100), "positive remaining")
+  debug_assert(remaining_ms(1000L, 1000L).is_err(), "exact deadline expired")
+  debug_assert(remaining_ms(1000L, 1500L).is_err(), "past deadline expired")
+}

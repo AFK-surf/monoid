@@ -86,11 +86,18 @@ pub struct BodyLimit {
   until_head : Bool
 }
 
+fn remaining_ms(deadline : Int64, now : Int64) -> Result[Int, String] {
+  let ms = deadline - now
+  if ms <= 0L { Err("link preview timed out") } else { Ok(ms.to_int()) }
+}
+
 /// `fetchPublic`: a GET of a public address only, each redirect checked again; None for any other (or past LINK_HOPS).
-/// Err where a request failed on its way (Node's fetch rejecting).
+/// Err where a request failed on its way or exceeded the shared 6 s deadline (covering DNS, dial, write, and reads).
 pub fn fetch_public(start : String, accept : String, limit : BodyLimit) -> Result[Option[Fetched], String] {
+  let deadline = host_shim::wall_ms() + LINK_TIMEOUT_MS
   let mut at = match url::Url::parse(start) { Ok(u) => u; Err(e) => return Err(e.to_string()) }
   for _ in 0..<LINK_HOPS {
+    let _ = remaining_ms(deadline, host_shim::wall_ms())?
     if at.scheme() != "https" && at.scheme() != "http" { return Ok(None) }
     let addresses : Array[String] = match at.host() {
       Some(url::Host::Ipv4(ip)) => [ip.to_string()]
@@ -98,9 +105,10 @@ pub fn fetch_public(start : String, accept : String, limit : BodyLimit) -> Resul
       Some(url::Host::Domain(name)) => host_native::lookup_all(name).unwrap_or([])
       None => []
     }
+    let _ = remaining_ms(deadline, host_shim::wall_ms())?
     if addresses.length() == 0 { return Ok(None) }
     for a in addresses { if !is_public(a) { return Ok(None) } }
-    let got = match get_at(at, addresses, accept, limit)? { Some(g) => g; None => return Ok(None) }
+    let got = match get_at(at, addresses, accept, limit, deadline)? { Some(g) => g; None => return Ok(None) }
     let next = if got.status >= 300 && got.status < 400 { got.header("location") } else { None }
     match next {
       None => return Ok(Some(got))
@@ -112,26 +120,30 @@ pub fn fetch_public(start : String, accept : String, limit : BodyLimit) -> Resul
 
 // `getAt`: one GET of `u` from `addresses` (what its name was checked to resolve to; each tried in turn), its body as
 // sent. None for an answer in any content coding, or a status outside 200..599.
-fn get_at(u : url::Url, addresses : Array[String], accept : String, limit : BodyLimit) -> Result[Option[Fetched], String] {
-  let deadline = host_shim::wall_ms() + LINK_TIMEOUT_MS
-  let left = fn() -> Int { let ms = deadline - host_shim::wall_ms(); if ms < 1L { 1 } else { ms.to_int() } }
+fn get_at(u : url::Url, addresses : Array[String], accept : String, limit : BodyLimit, deadline : Int64) -> Result[Option[Fetched], String] {
   let https = u.scheme() == "https"
   let port = u.port_or_known_default().unwrap_or(if https { 443 } else { 80 })
   let name = match u.host() { Some(url::Host::Domain(d)) => d; Some(url::Host::Ipv4(ip)) => ip.to_string(); Some(url::Host::Ipv6(ip)) => ip.to_string(); None => "" }
   let mut conn = -1L
   let mut why = "cannot connect to " + name
   for a in addresses {
-    if host_shim::wall_ms() >= deadline { break }
-    let dialed = if https { host_native::sock_tls_dial(a, port, name, "", -1, left()) } else { host_native::sock_dial(a, port, -1, left()) }
+    let left_ms = match remaining_ms(deadline, host_shim::wall_ms()) { Ok(ms) => ms; Err(e) => { why = e; break } }
+    let dialed = if https { host_native::sock_tls_dial(a, port, name, "", -1, left_ms) } else { host_native::sock_dial(a, port, -1, left_ms) }
     match dialed { Ok(h) => { conn = h; break }; Err(e) => why = e }
   }
   if conn < 0L { return Err(why) }
   let target = u.pathname() + u.search()
   let request = "GET " + target + " HTTP/1.1\r\nhost: " + u.host_and_port() + "\r\nuser-agent: " + LINK_UA + "\r\naccept: " + accept +
   "\r\naccept-encoding: identity\r\nconnection: close\r\n\r\n"
-  let result = match host_native::sock_write(conn, request.to_bytes(), -1, left()) {
-    Ok(_) => exchange(fn() -> Result[Bytes, String] { host_native::sock_read(conn, -1, left()) }, u.href(), limit)
+  let result = match remaining_ms(deadline, host_shim::wall_ms()) {
     Err(e) => Err(e)
+    Ok(w_ms) => match host_native::sock_write(conn, request.to_bytes(), -1, w_ms) {
+      Ok(_) => exchange(fn() -> Result[Bytes, String] {
+        let r_ms = remaining_ms(deadline, host_shim::wall_ms())?
+        host_native::sock_read(conn, -1, r_ms)
+      }, u.href(), limit)
+      Err(e) => Err(e)
+    }
   }
   host_native::sock_close(conn)
   result

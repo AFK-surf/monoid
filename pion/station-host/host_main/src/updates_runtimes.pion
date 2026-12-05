@@ -54,7 +54,26 @@ fn last_index(s : String, sub : String) -> Int {
 /// A command as a PATH finds it: where (the entry on PATH) and what it is.
 struct Found { on_path : String; real : String }
 
-fn find_command(path : String, name : String) -> Option[Found] {
+fn find_command_for_os(path : String, name : String, os : String) -> Option[Found] {
+  if os == "win32" {
+    let low = station_common::ascii_lower(name)
+    let has_ext = low.ends_with(".exe") || low.ends_with(".cmd") || low.ends_with(".bat") || low.ends_with(".com")
+    let exts = if has_ext { [""] } else { [".exe", ".cmd", ".bat", ".com"] }
+    for raw_dir in path.split(";") {
+      let mut dir = raw_dir.trim()
+      if dir.length() >= 2 && dir.starts_with("\"") && dir.ends_with("\"") { dir = dir.slice(1, dir.length() - 1) }
+      if dir == "" { continue }
+      let sep = if dir.ends_with("\\") || dir.ends_with("/") { "" } else { "\\" }
+      for ext in exts {
+        let on = dir + sep + name + ext
+        match station_sys::stat_raw_err(on) {
+          Ok(raw) if raw.starts_with("file|") => return Some(Found::{ on_path: on, real: station_sys::realpath(on).unwrap_or(on) })
+          _ => ()
+        }
+      }
+    }
+    return None
+  }
   for dir in path.split(":") {
     let on = (if dir == "" { "." } else { dir }) + "/" + name
     match station_sys::stat_raw_err(on) {
@@ -65,9 +84,23 @@ fn find_command(path : String, name : String) -> Option[Found] {
   None
 }
 
-fn dirname_of(p : String) -> String { match last_index(p, "/") { i if i > 0 => p.slice(0, i); 0 => "/"; _ => "." } }
+fn find_command(path : String, name : String) -> Option[Found] {
+  find_command_for_os(path, name, station_sys::os_name())
+}
 
-fn basename_of(p : String) -> String { match last_index(p, "/") { i if i >= 0 => p.slice(i + 1, p.length()); _ => p } }
+fn dirname_of(p : String) -> String {
+  let a = last_index(p, "/")
+  let b = last_index(p, "\\")
+  let i = if a > b { a } else { b }
+  if i > 0 { p.slice(0, i) } else if i == 0 { "/" } else { "." }
+}
+
+fn basename_of(p : String) -> String {
+  let a = last_index(p, "/")
+  let b = last_index(p, "\\")
+  let i = if a > b { a } else { b }
+  if i >= 0 { p.slice(i + 1, p.length()) } else { p }
+}
 
 fn exists(w : World, p : String) -> Bool { fs_exists(w, p) }
 
@@ -237,6 +270,12 @@ fn plan_how(plan : Plan) -> Option[How] { match plan { Do(h) => Some(h); Unable(
 
 fn plan_why(plan : Plan) -> Option[host_upkeep::Said] { match plan { Do(_) => None; Unable(k, a) => Some(said(k, a)) } }
 
+fn codex_needs_repair(w : World, found : Found) -> Bool {
+  let dir = dirname_of(found.real)
+  let host_name = if station_sys::os_name() == "win32" { "codex-code-mode-host.exe" } else { "codex-code-mode-host" }
+  !exists(w, dir + "/" + host_name) && !exists(w, dir + "\\" + host_name) && !exists(w, dirname_of(found.on_path) + "/" + host_name)
+}
+
 /// `readRuntime` (`readSdk` for Cursor's and Copilot's SDKs).
 fn read_runtime(w : World, data : String, _app : String, kind : String) -> Seen {
   let path = host_upkeep::MachineLogins::new().command_path(w, kind_command(kind))
@@ -248,16 +287,18 @@ fn read_runtime(w : World, data : String, _app : String, kind : String) -> Seen 
     return Seen::{
       installed: version is Some(_), version: version, latest: latest_of(w, kind), how: plan_how(update),
       uninstall: match removal { Some(r) => plan_how(r); None => None }, unremovable: match removal { Some(r) => plan_why(r); None => None },
-      at: None, note: plan_why(update),
+      at: None, repairable: false, note: plan_why(update),
     }
   }
   let found = find_command(path, kind_command(kind))
   let mut version : Option[String] = None
   let mut removal : Option[Plan] = None
+  let mut repairable = false
   match found {
     Some(f) => {
       match host_upkeep::run_output(w, host_runtime::CancelToken::new(), [f.on_path, "--version"], 20000) { Ok(out) => version = host_upkeep::version_in(out); Err(_) => () }
       removal = Some(how_to_uninstall(w, path, kind, f))
+      if kind == "codex" && version is Some(_) { repairable = codex_needs_repair(w, f) }
     }
     None => ()
   }
@@ -265,11 +306,11 @@ fn read_runtime(w : World, data : String, _app : String, kind : String) -> Seen 
   let unremovable = match removal { Some(r) => plan_why(r); None => None }
   let at = match found { Some(f) => Some(f.on_path); None => None }
   if kind == "hermes" {
-    return Seen::{ installed: found is Some(_), version: version, latest: None, how: None, uninstall: uninstall, unremovable: unremovable, at: at, note: Some(said("station.updates.hermesExternal", [])) }
+    return Seen::{ installed: found is Some(_), version: version, latest: None, how: None, uninstall: uninstall, unremovable: unremovable, at: at, repairable: false, note: Some(said("station.updates.hermesExternal", [])) }
   }
   let latest = if kind != "agy" && kind != "kiro" { latest_of(w, kind) } else { None }
   let plan = match found { Some(f) => how_to_update(w, path, kind, f); None => how_to_install(path, kind) }
-  Seen::{ installed: found is Some(_), version: version, latest: latest, how: plan_how(plan), uninstall: uninstall, unremovable: unremovable, at: at, note: plan_why(plan) }
+  Seen::{ installed: found is Some(_), version: version, latest: latest, how: plan_how(plan), uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, note: plan_why(plan) }
 }
 
 /// What `kind` is turned into a line of words for a page, when it cannot be removed (`uninstall`'s refusal).
@@ -302,10 +343,11 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
   let data = self.data
   let app = self.app
   let door = self.door
+  let stop = self.stop
   let works = self.works
   spawn(s, fn() -> Unit {
     let path = host_upkeep::MachineLogins::new().command_path(w, kind_command(kind))
-    let (ok, said_text, code) = run_lines(w, plan, path, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress(kind, step, None)); None => () } })
+    let (ok, said_text, code) = run_lines(w, stop, plan, path, RUNTIME_LIMIT_MS, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress(kind, step, None)); None => () } })
     let words = host_upkeep::config_lang(w, data)
     let failed : Option[host_upkeep::Said] = if code == -2 { Some(said("station.updates.timedOut", [])) } else if !ok {
       match plan.no_update { Some(n) if n == code => Some(said("station.updates.noApplicableUpdate", [("program", basename_of(plan.program)), ("said", tail_said(said_text, words))])); _ => Some(host_upkeep::Said::Text(tail_said(said_text, words))) }
@@ -314,11 +356,48 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
   })
 }
 
-/// `runLines`: a command to its end (RUNTIME_LIMIT_MS at most, its whole group ended after), what it said line by
-/// line (both streams), its exit (-1 a signal or none, -2 not finished in time).
-fn run_lines(w : World, plan : How, path : String, on_line : (String) -> Unit) -> (Bool, String, Int) {
+/// `repairCodexInBackground`: installs `@openai/codex@latest` into `prefix`, verifies `--version`, atomically swaps
+/// the `found.on_path` entry (keeping `.bak`), and reports the refreshed runtime state back to the updates actor.
+fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found, plan : How, prefix : String) -> Unit {
+  let data = self.data
+  let app = self.app
+  let door = self.door
+  let stop = self.stop
+  let works = self.works
+  spawn(s, fn() -> Unit {
+    let path = host_upkeep::MachineLogins::new().command_path(w, "codex")
+    let (ok, said_text, code) = run_lines(w, stop, plan, path, RUNTIME_LIMIT_MS, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress("codex", step, None)); None => () } })
+    let words = host_upkeep::config_lang(w, data)
+    let launcher = prefix + "/bin/codex"
+    let failed : Option[host_upkeep::Said] = if code == -2 {
+      Some(said("station.updates.timedOut", []))
+    } else if !ok {
+      Some(host_upkeep::Said::Text(tail_said(said_text, words)))
+    } else {
+      match host_upkeep::run_output(w, stop, [launcher, "--version"], 20000) {
+        Ok(ver_out) if host_upkeep::version_in(ver_out) is Some(_) => {
+          let backup = found.on_path + ".bak-" + clock_now_ms(w).to_string()
+          let _ = fs_rename(w, found.on_path, backup)
+          if station_sys::symlink(launcher, found.on_path) {
+            None
+          } else {
+            let _ = fs_rename(w, backup, found.on_path)
+            Some(said("station.updates.codexRepairIncomplete", []))
+          }
+        }
+        _ => Some(said("station.updates.codexRepairIncomplete", []))
+      }
+    }
+    works.put(door, Work::RuntimeEnded("codex", failed, Some(read_runtime(w, data, app, "codex")), false))
+  })
+}
+
+/// `runLines`: a command to its end (`limit_ms` at most, cancelled by `stop`, its whole group ended on timeout/stop),
+/// what it said line by line (both streams), its exit (-1 a signal/stop, -2 timed out).
+fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
+  let path_sep = if station_sys::os_name() == "win32" { ";" } else { ":" }
   let opts = proc::SpawnOptions::{ cwd: env_get(w, "TMPDIR").unwrap_or("/tmp"), env_set: Map::new(), env_unset: [], clear_env: false }
-  opts.env_set.set("PATH", match plan.node { Some(bin) => bin + ":" + path; None => path })
+  opts.env_set.set("PATH", match plan.node { Some(bin) => bin + path_sep + path; None => path })
   let argv = [plan.program]
   for a in plan.args { argv.push(a) }
   let child = match proc::child_spawn(w, argv, opts) { Ok(c) => c; Err(e) => return (false, e + "\n", -1) }
@@ -326,7 +405,7 @@ fn run_lines(w : World, plan : How, path : String, on_line : (String) -> Unit) -
   let said_all = StringBuilder()
   let carry = ["", ""]
   let open = [true, true]
-  let deadline = clock_now_ms(w) + RUNTIME_LIMIT_MS
+  let deadline = clock_now_ms(w) + limit_ms
   let take = fn(which : Int, chunk : Bytes) -> Unit {
     let text = carry[which] + host_upkeep_utf8(chunk, 0, chunk.length())
     let parts = text.split("\n")
@@ -334,11 +413,12 @@ fn run_lines(w : World, plan : How, path : String, on_line : (String) -> Unit) -
     carry[which] = parts[parts.length() - 1]
   }
   while open[0] || open[1] {
-    if clock_now_ms(w) >= deadline {
+    if host_runtime::cancelled(stop) || clock_now_ms(w) >= deadline {
+      let timed_out = !host_runtime::cancelled(stop)
       let _ = proc::child_kill_tree(w, child)
       let _ = proc::child_wait(w, child)
       proc::child_close(w, child)
-      return (false, said_all.to_string(), -2)
+      return (false, said_all.to_string(), if timed_out { -2 } else { -1 })
     }
     for which in [0, 1] {
       if !open[which] { continue }
@@ -348,9 +428,24 @@ fn run_lines(w : World, plan : How, path : String, on_line : (String) -> Unit) -
     }
   }
   for which in [0, 1] { if carry[which] != "" { on_line(carry[which]); said_all.write_string(carry[which] + "\n") } }
-  let status = proc::child_wait(w, child)
-  proc::child_close(w, child)
-  match status { Ok(Exited(c)) => (c == 0, said_all.to_string(), c); _ => (false, said_all.to_string(), -1) }
+  // Wait for exit with deadline + stop polling so a child that closed stdout/stderr but stays alive cannot hang shutdown.
+  while true {
+    match proc::child_try_wait(w, child) {
+      Ok(Some(Exited(c))) => { proc::child_close(w, child); return (c == 0, said_all.to_string(), c) }
+      Ok(Some(_)) => { proc::child_close(w, child); return (false, said_all.to_string(), -1) }
+      Err(_) => { proc::child_close(w, child); return (false, said_all.to_string(), -1) }
+      Ok(None) => ()
+    }
+    if host_runtime::cancelled(stop) || clock_now_ms(w) >= deadline {
+      let timed_out = !host_runtime::cancelled(stop)
+      let _ = proc::child_kill_tree(w, child)
+      let _ = proc::child_wait(w, child)
+      proc::child_close(w, child)
+      return (false, said_all.to_string(), if timed_out { -2 } else { -1 })
+    }
+    sleep_ms(w, 50) // timer: poll child exit after stdout/stderr EOF until stop or deadline
+  }
+  (false, said_all.to_string(), -1)
 }
 
 /// How a runtime's install, update or removal ended (`updateRuntime`, `uninstallRuntime`'s ends).

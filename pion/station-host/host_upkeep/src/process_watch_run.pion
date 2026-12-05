@@ -35,7 +35,7 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
   spawn(s, fn() -> Unit {
     let lp = WatchLoop::new()
     let chores = fn() -> Unit {
-      kills_due(w, token, lp, clock_now_ms(w))
+      kills_due(w, data, token, lp, clock_now_ms(w))
       for e in h.take_ends() { let _ = e.2.send(end_now(w, data, token, lp, e.0, e.1)) }
     }
     drive_process_watch(h, lp, fn() -> Int64 { clock_now_ms(w) }, fn() -> Unit { look_once(w, data, token, lp.watch) }, chores=chores)
@@ -100,14 +100,16 @@ pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit {
 }
 
 // The looks' timing (watch.ts `want`): `due` the next look (-1: none going); those waiting are answered after it.
-struct WatchLoop { watch : ProcessWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64; kills : Array[(Int, String, Int64)] }
+struct PendingKill { pid : Int; command : String; start_id : String; session : String; due : Int64 }
+
+struct WatchLoop { watch : ProcessWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64; kills : Array[PendingKill] }
 
 fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),waiting:[],wanted_at:-1L,due:-1L,kills:[]} }
 
 // When the thread is next due by itself: the next look, or an end's SIGKILL (-1: neither).
 fn WatchLoop::next_due(self : WatchLoop) -> Int64 {
   let mut at = self.due
-  for k in self.kills { if at < 0L || k.2 < at { at = k.2 } }
+  for k in self.kills { if at < 0L || k.due < at { at = k.due } }
   at
 }
 
@@ -255,8 +257,58 @@ fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch 
 /// How long after SIGTERM one still there (the same) is sent SIGKILL.
 pub let KILL_AFTER_MS : Int64 = 5000L
 
-// `end`: a chat's process ended (SIGTERM, then SIGKILL KILL_AFTER_MS later where the same is still there): its program's
-// name, or why not (`gone`: not in the table now; `not a chat's`: of another chat, or not a chat's, or an agent's runner).
+/// Parses kernel `starttime` (field 22 of `/proc/<pid>/stat`) as a PID-instance identity token.
+pub fn parse_linux_proc_starttime(stat : String) -> Option[String] {
+  let mut close = -1
+  for i in 0..<stat.length() { if stat.code_unit_at(i) == 41 { close = i } }
+  if close < 0 || close + 2 >= stat.length() { return None }
+  let rest = stat.slice(close + 2, stat.length()).trim()
+  let fields : Array[String] = []
+  for f in rest.split(" ") { if f != "" { fields.push(f) } }
+  // After comm ')', field index 0 is state (#3), so field #22 (starttime) is index 19.
+  if fields.length() > 19 && fields[19] != "" { Some(fields[19]) } else { None }
+}
+
+fn proc_start_id(w : World, token : host_runtime::CancelToken, pid : Int) -> Option[String] {
+  if station_sys::os_name() == "linux" {
+    match fs_read(w, "/proc/" + pid.to_string() + "/stat") {
+      Ok(text) => return parse_linux_proc_starttime(text)
+      Err(_) => return None
+    }
+  }
+  match command(w, token, ["/bin/ps", "-p", pid.to_string(), "-o", "lstart="], 3000) {
+    Ok(t) => { let s = t.trim(); if s != "" { Some(s) } else { None } }
+    Err(_) => None
+  }
+}
+
+/// Guards SIGKILL against PID reuse: requires matching PID, command, non-empty start identity,
+/// unchanged chat session ownership, and non-runner status.
+pub fn should_sigkill_proc(
+  pid : Int,
+  command : String,
+  start_id : String,
+  session : String,
+  now_proc : Option[WatchedProc],
+  now_start_id : Option[String],
+  now_whose : Option[Whose],
+  is_own : Bool,
+) -> Bool {
+  if start_id == "" || is_own { return false }
+  match now_proc {
+    Some(p) if p.pid == pid && p.command == command => ()
+    _ => return false
+  }
+  if now_start_id != Some(start_id) { return false }
+  match now_whose {
+    Some(wh) => wh.kind == "chat" && wh.session == Some(session)
+    None => false
+  }
+}
+
+// `end`: a chat's process ended (SIGTERM, then SIGKILL KILL_AFTER_MS later where the same instance is still there): its
+// program's name, or why not (`gone`: not in the table now; `not a chat's`: of another chat, or not a chat's, or an
+// agent's runner).
 fn end_now(w : World, data : String, token : host_runtime::CancelToken, lp : WatchLoop, pid : Int, session : String) -> Result[String, String] {
   let seen = match seen_now(w, data, token) { Some(s) => s; None => return Err("gone") }
   let mut now : Option[WatchedProc] = None
@@ -264,21 +316,30 @@ fn end_now(w : World, data : String, token : host_runtime::CancelToken, lp : Wat
   let p = match now { Some(p) => p; None => return Err("gone") }
   let chats = match seen.whose.get(pid) { Some(wh) => wh.kind == "chat" && wh.session == Some(session); None => false }
   if !chats || seen.own.contains(pid) { return Err("not a chat's") }
+  let start_id = proc_start_id(w, token, pid).unwrap_or("")
   let _ = station_sys::proc_kill(pid, 15, false)
-  lp.kills.push((pid, p.command, clock_now_ms(w) + KILL_AFTER_MS))
+  if start_id != "" {
+    lp.kills.push(PendingKill::{ pid: pid, command: p.command, start_id: start_id, session: session, due: clock_now_ms(w) + KILL_AFTER_MS })
+  }
   Ok(program_of(p.command))
 }
 
-// The ends whose SIGKILL is due by `now`: sent to each still there with the command it had.
-fn kills_due(w : World, token : host_runtime::CancelToken, lp : WatchLoop, now : Int64) -> Unit {
-  let due : Array[(Int, String)] = []
-  let left : Array[(Int, String, Int64)] = []
-  for k in lp.kills { if k.2 <= now { due.push((k.0, k.1)) } else { left.push(k) } }
+// The ends whose SIGKILL is due by `now`: sent only when the exact same process instance (PID + command + start_id +
+// chat ownership) is still alive, preventing PID-reuse mis-kills.
+fn kills_due(w : World, data : String, token : host_runtime::CancelToken, lp : WatchLoop, now : Int64) -> Unit {
+  let due : Array[PendingKill] = []
+  let left : Array[PendingKill] = []
+  for k in lp.kills { if k.due <= now { due.push(k) } else { left.push(k) } }
   if due.length() == 0 { return }
   lp.kills.clear()
   for k in left { lp.kills.push(k) }
-  let table = ps_table(w, token).unwrap_or([])
+  let seen = match seen_now(w, data, token) { Some(s) => s; None => return }
   for d in due {
-    for p in table { if p.pid == d.0 && p.command == d.1 { let _ = station_sys::proc_kill(d.0, 9, false) } }
+    let mut found : Option[WatchedProc] = None
+    for p in seen.table { if p.pid == d.pid { found = Some(p); break } }
+    let cur_start = if found.is_some() { proc_start_id(w, token, d.pid) } else { None }
+    if should_sigkill_proc(d.pid, d.command, d.start_id, d.session, found, cur_start, seen.whose.get(d.pid), seen.own.contains(d.pid)) {
+      let _ = station_sys::proc_kill(d.pid, 9, false)
+    }
   }
 }

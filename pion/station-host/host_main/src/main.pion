@@ -283,7 +283,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     })
     // (the station's and its runtimes' updates, their changes told to the overview's readers)
     let updates = host_upkeep::UpdatesDoor::new()
-    let release_said = start_updates(w,owners,data,app,updates,plane)
+    let release_said = start_updates(w,owners,data,app,updates,plane,token)
     control.updates = Some(updates)
     spawn(owners, fn() -> Unit { while updates.next_change() { if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() } } })
     let export_cmds = exporter.cmds

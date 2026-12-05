@@ -74,7 +74,7 @@ fn ops_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, pla
   if ask.method == "GET" && path == "/link-preview" {
     return later(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: LinkPreview(find_param(pairs, "url").unwrap_or("")) })
   }
-  if ask.method == "POST" && path == "/mode" { return Some(Some(post_mode(w, plane, ask))) }
+  if ask.method == "POST" && path == "/mode" { return post_mode(w, owner, pool, plane, ask) }
   segment_route(w, db, owner, pool, ops, ask, path, pairs)
 }
 
@@ -290,17 +290,14 @@ fn lower_hex64(s : String) -> Bool {
   true
 }
 
-fn post_mode(w : World, plane : Option[host_mesh::PlaneInbox], ask : host_mesh::MemberAsk) -> host_http::Reply {
-  let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(fs)) => base_codec::json_obj(fs); Ok(_) => base_codec::json_obj([]); Err(_) => return said(400, "invalid JSON") }
-  let person = match base_codec::json_get(body, "person") { Some(Str(p)) if lower_hex64(p) => p; _ => return said(400, "mode tasks, with its person's own lock") }
-  if !(base_codec::json_get(body, "mode") is Some(Str("tasks"))) { return said(400, "mode tasks, with its person's own lock") }
-  let p = match plane { Some(p) => p; None => return said(409, "this station is not a whole station in this workspace") }
+fn post_mode(w : World, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ask : host_mesh::MemberAsk) -> Option[Option[host_http::Reply]] {
+  let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(fs)) => base_codec::json_obj(fs); Ok(_) => base_codec::json_obj([]); Err(_) => return Some(Some(said(400, "invalid JSON"))) }
+  let person = match base_codec::json_get(body, "person") { Some(Str(p)) if lower_hex64(p) => p; _ => return Some(Some(said(400, "mode tasks, with its person's own lock"))) }
+  if !(base_codec::json_get(body, "mode") is Some(Str("tasks"))) { return Some(Some(said(400, "mode tasks, with its person's own lock"))) }
+  let p = match plane { Some(p) => p; None => return Some(Some(said(409, "this station is not a whole station in this workspace"))) }
   let v = ask.viewer
   let rig = station_cloud::RigSelf::{ owner: v.sub, owner_email: v.email, owner_name: v.name, person: person }
-  match p.persist_rig_pending(v.workspace, rig, clock_now_ms(w) / 1000L) {
-    Ok(_) => reply(200, "{\"ok\":true}")
-    Err((status, e)) => said(status, e)
-  }
+  submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: SetMode(p, v.workspace, rig, clock_now_ms(w) / 1000L) })
 }
 
 // ---- what runs on the wait pool ----
@@ -312,6 +309,8 @@ enum OpsWork {
   LinkPreview(String)
   // POST /updates…: the updates and the path asked.
   UpdatesAsked(host_upkeep::UpdatesDoor, String)
+  // POST /mode: persist rig_pending on the plane off the sessions actor.
+  SetMode(host_mesh::PlaneInbox, String, station_cloud::RigSelf, Int64)
 }
 
 struct OpsJob {
@@ -333,6 +332,10 @@ fn OpsJob::run(self : OpsJob, w : World) -> Unit {
     }
     LinkPreview(href) => { let (status, body) = link_preview_answer(w, self.stop, href); reply(status, body) }
     UpdatesAsked(door, path) => updates_asked(w, self.data, door, self.ask, path)
+    SetMode(p, ws, rig, now_s) => match p.persist_rig_pending(ws, rig, now_s) {
+      Ok(_) => reply(200, "{\"ok\":true}")
+      Err((status, e)) => said(status, e)
+    }
   }
   self.ask.answer(r.status, "application/json", r.body)
 }
