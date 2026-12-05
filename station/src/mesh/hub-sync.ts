@@ -14,7 +14,7 @@
 // (lock-sync.ts, person-sync.ts, ways.ts `rigsOnly`).
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Exit, Scope, Stream } from "effect";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Cloud, meshDir } from "../cloud/state.ts";
@@ -28,6 +28,7 @@ import { HubStreamBridge } from "./hub-stream-bridge.ts";
 import { HUB_PEER, type HubSettings, type StateEvent, type StateItem, type StateKind, hubSettingsOf, hubUrl } from "./hub-protocol.ts";
 import type { Admin } from "../api/admin.ts";
 import type { Accepted } from "../cloud/provider.ts";
+import type { ControlPlaneShape } from "../cloud/plane.ts";
 import { HubSleep } from "./hub-sleep.ts";
 import { attachHubInbound, wrapPeerCallWithHub } from "./hub-transport.ts";
 import { answerPeerRequest } from "./peer.ts";
@@ -623,6 +624,67 @@ export type HubStart = {
   tokenProvider?: (pkSha256: string) => Promise<HubTokenResult | null>;
   dial?: HubDial;
 };
+
+/// Follow the effective Hub for as long as the mesh runs.
+export const followHub = Effect.fnUntraced(function* (
+  plane: Pick<ControlPlaneShape, "state" | "changes" | "hubToken">,
+  config: () => unknown,
+  parts: Omit<HubStart, "cloud" | "cloudManaged" | "tokenProvider">,
+  directoryChanged?: (ws: string) => void,
+) {
+  let active: {
+    key: string;
+    scope: Scope.Closeable;
+    hub: Effect.Success<ReturnType<typeof startHub>>;
+    unsubscribe: () => void;
+  } | null = null;
+  const close = Effect.gen(function* () {
+    const cur = active;
+    if (cur === null) return;
+    active = null;
+    log.info("hub", "disconnecting from the workspace's hub", { url: cur.hub.client.url.split("?", 1)[0] });
+    cur.unsubscribe();
+    yield* Scope.close(cur.scope, Exit.void);
+  });
+  const reconcile = Effect.gen(function* () {
+    const eff = effectiveHubSettings(config(), plane.state);
+    const key = eff
+      ? `${eff.cloudManaged ? "cloud" : "local"}:${eff.settings.url}:${eff.settings.mode}:${eff.settings.fallback}:${eff.settings.token ?? ""}`
+      : "";
+    if (active !== null && active.key === key) {
+      const side = parts.side.hub;
+      if (active.hub.client.workspacesChanged() && side?.current) {
+        for (const f of [...side.listeners]) f(side.current);
+      }
+      return;
+    }
+    yield* close;
+    if (eff === null) return;
+    const scope = yield* Scope.make();
+    const hub = yield* startHub(eff.settings, {
+      ...parts,
+      cloud: plane.state,
+      cloudManaged: eff.cloudManaged,
+      ...(eff.cloudManaged ? {
+        tokenProvider: async (pkSha256) => {
+          const r = await Effect.runPromise(plane.hubToken(pkSha256));
+          if (hubUrl(r.hub_url) !== eff.settings.url) throw new Error("station Hub token is for a different Hub");
+          return { token: r.token, expiresAt: r.expires_at, workspaces: r.workspaces };
+        },
+      } : {}),
+    }).pipe(Scope.provide(scope));
+    const unsubscribe = hub.bridge.mirror.listen((ws, kind) => {
+      if (kind === "scope" || kind === "relays") directoryChanged?.(ws);
+    });
+    active = { key, scope, hub, unsubscribe };
+  });
+  yield* Effect.addFinalizer(() => close);
+  yield* reconcile.pipe(Effect.catch((e) => Effect.sync(() => log.warn("hub", "initial hub reconcile failed (continuing on mesh)", { error: String(e) }))));
+  yield* Effect.forkScoped(plane.changes.pipe(
+    Stream.runForEach(() => reconcile.pipe(Effect.catch((e) => Effect.sync(() => log.warn("hub", "hub reconcile failed", { error: String(e) }))))),
+  ));
+  return () => active?.hub;
+});
 
 /// The station connected through its hub for as long as the scope lasts: its requests to the workspace's stations
 /// asked through it (`call`, attached to PeerBus in place of iroh's), theirs answered as they come through it, its

@@ -9,7 +9,7 @@ import { ScopeSync } from "./scope-sync.ts";
 import { RelayEnrollment } from "./enrollment.ts";
 import { EnrollmentDoor, ENROLLMENT_ALPN, workspaceScope } from "./enrollment-door.ts";
 import { closePeerRelays } from "./peer-relays.ts";
-import { Cause, Clock, Effect, Exit, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
+import { Cause, Clock, Effect, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
 import { log } from "../ops/log.ts";
 import { stationLog } from "../ops/log-export.ts";
 import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
@@ -40,8 +40,7 @@ import { lanAddrs, tailnetAddrs } from "./lan.ts";
 import { Superseded } from "./superseded.ts";
 import { Storms } from "./storms.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
-import { hubSettingsOf } from "./hub-protocol.ts";
-import { effectiveHubSettings, startHub } from "./hub-sync.ts";
+import { followHub } from "./hub-sync.ts";
 import { RESCUE_ID_LOOK_MS, RescueRelayToken, RescueTrustSync } from "../rescue/trust.ts";
 import { dialRescueOnce } from "../rescue/client.ts";
 
@@ -142,18 +141,14 @@ export const MeshLive = Layer.effectDiscard(
       let meshDirectory: ScopeSync | undefined;
       const irohCall = peerCall(endpoint, cloud.state, undefined, { reaches: (target, workspace) => side.outside?.reaches(target, workspace) === true }, undefined, {},
         (target, workspace) => meshDirectory?.scopeFor(target, workspace));
-      // Through the workspace's hub where local config (`hub.url`) or still.fail cloud (`cloud.state.hub`, admin console)
-      // enables one: dynamically started/stopped on cloud `state` frames with zero restart.
-      // Single per-workspace predicate: true iff this hub is active and carries `ws` (unlocked, full, allowlisted).
-      let activeHub: {
-        key: string;
-        scope: Scope.Closeable;
-        client: import("./hub-client.ts").HubClient;
-        call: import("./bus.ts").PeerCall & { connected?: (k: string) => boolean; viaHub?: { asked: number; told: number; iroh: number } };
-        carries: (workspace: string) => boolean;
-        unsubDirectory?: () => void;
-      } | null = null;
-      const hubCarries = (ws: string): boolean => activeHub !== null && activeHub.carries(ws);
+      const hub = yield* followHub(plane, () => config.raw(), {
+        station: endpoint.id(), data, iroh: irohCall, peers, side,
+        admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential,
+        answerDirectory: (peer, workspace, request) => meshDirectory === undefined
+          ? Promise.reject(new Error("native mesh directory is not available"))
+          : meshDirectory.answer(peer, workspace, request),
+      }, (ws) => meshDirectory?.hubChanged(ws));
+      const hubCarries = (ws: string): boolean => hub()?.carries(ws) ?? false;
       const watchHub = (f: () => void): () => void => {
         const hub = side.hub;
         if (hub === undefined) return () => {};
@@ -163,59 +158,11 @@ export const MeshLive = Layer.effectDiscard(
           hub.listeners.delete(listener);
         };
       };
-      const closeActiveHub = Effect.gen(function* () {
-        const cur = activeHub;
-        if (!cur) return;
-        activeHub = null;
-        log.info("hub", "disconnecting from the workspace's hub", { url: cur.client.url.split("?", 1)[0] });
-        cur.unsubDirectory?.();
-        yield* Scope.close(cur.scope, Exit.void);
-      });
-      const reconcileHub = Effect.gen(function* () {
-        const eff = effectiveHubSettings(config.raw(), cloud.state);
-        const nextKey = eff
-          ? `${eff.cloudManaged ? "cloud" : "local"}:${eff.settings.url}:${eff.settings.mode}:${eff.settings.fallback}:${eff.settings.token ?? ""}`
-          : "";
-        if (activeHub?.key === nextKey) {
-          if (activeHub?.client.workspacesChanged() && side.hub?.current) {
-            for (const f of [...side.hub.listeners]) f(side.hub.current);
-          }
-          return;
-        }
-        yield* closeActiveHub;
-        if (!eff) return;
-        const hubScope = yield* Scope.make();
-        const started = yield* startHub(eff.settings, {
-          cloud: cloud.state, station: endpoint.id(), data, iroh: irohCall, peers, side,
-          admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential,
-          cloudManaged: eff.cloudManaged,
-          ...(eff.cloudManaged
-            ? {
-                tokenProvider: (pkSha256: string) =>
-                  Effect.runPromise(plane.hubToken(pkSha256)).then((r) => ({
-                    token: r.token,
-                    expiresAt: r.expires_at,
-                    workspaces: r.workspaces,
-                  })),
-              }
-            : {}),
-          answerDirectory: (peer, workspace, request) => meshDirectory === undefined ? Promise.reject(new Error("native mesh directory is not available")) : meshDirectory.answer(peer, workspace, request),
-        }).pipe(Scope.provide(hubScope));
-        const unsubDirectory = started.bridge.mirror.listen((ws, kind) => {
-          if (kind === "scope" || kind === "relays") meshDirectory?.hubChanged(ws);
-        });
-        activeHub = { key: nextKey, scope: hubScope, client: started.client, call: started.call, carries: started.carries, unsubDirectory };
-      });
-      yield* Effect.addFinalizer(() => closeActiveHub);
-      yield* reconcileHub.pipe(Effect.catch((e) => Effect.sync(() => log.warn("hub", "initial hub reconcile failed (continuing on mesh)", { error: String(e) }))));
-      yield* Effect.forkScoped(
-        cloud.changes.pipe(Stream.runForEach(() => reconcileHub.pipe(Effect.catch((e) => Effect.sync(() => log.warn("hub", "hub reconcile failed", { error: String(e) })))))),
-      );
       const call = Object.assign(
-        ((station: string, request: any, opts?: any) => (activeHub ? activeHub.call(station, request, opts) : irohCall(station, request, opts))) as typeof irohCall,
+        ((station: string, request: any, opts?: any) => (hub()?.call ?? irohCall)(station, request, opts)) as typeof irohCall,
         {
           rtts: () => irohCall.rtts?.() ?? [],
-          connected: (k: string) => (activeHub?.call.connected?.(k) ?? false) || (irohCall.connected?.(k) ?? false),
+          connected: (k: string) => (hub()?.call.connected?.(k) ?? false) || (irohCall.connected?.(k) ?? false),
           close: () => irohCall.close?.(),
           arrived: (conn: any) => irohCall.arrived?.(conn),
         },

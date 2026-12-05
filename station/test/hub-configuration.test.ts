@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Queue, Stream } from "effect";
 import { applyState } from "../src/cloud/presence.ts";
 import { Cloud, writeState } from "../src/cloud/state.ts";
 import { PeerBus } from "../src/mesh/bus.ts";
 import { HubClient } from "../src/mesh/hub-client.ts";
-import { effectiveHubSettings, hubCursorPath, hubWorkspaces, startHub } from "../src/mesh/hub-sync.ts";
+import { effectiveHubSettings, followHub, hubCursorPath, hubWorkspaces, startHub } from "../src/mesh/hub-sync.ts";
 import { HUB_PROTOCOL } from "../src/mesh/hub-protocol.ts";
 import { followMarks, StationMarks } from "../src/mesh/station-marks.ts";
 import { MeshSide } from "../src/services.ts";
@@ -184,54 +184,81 @@ test("HubClient: unauthorized error before welcome invalidates cached JWT for im
   client.stop();
 });
 
-test("a cloud-managed Hub survives reload and closes on admin disable without a new epoch or dial", async () => {
+test("cloud Hub rotation keeps the new token off the saved Hub and admin disable closes the new connection", async () => {
   const data = mkdtempSync(join(tmpdir(), "hub-reload-"));
   const station = "a".repeat(64);
   const workspace = "ws-home";
-  const hub = new MockHub();
+  const oldUrl = "ws://127.0.0.1:8001/v1/hub/ws";
+  const newUrl = "ws://127.0.0.1:8002/v1/hub/ws";
+  const oldHub = new MockHub();
+  const newHub = new MockHub();
+  const token = "new-hub-token";
+  const receivedTokens: Array<string | undefined> = [];
+  newHub.drop = (frame) => {
+    if (frame.type === "hello") receivedTokens.push(frame.token);
+    return false;
+  };
   writeState(data, {
     origin: "https://app.still.fail", station, workspace, workspace_name: "Home", name: "s0",
     relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [], revocations: [],
+    hub: { url: oldUrl, workspaces: [workspace] },
   });
   const cloud = new Cloud(data, false);
+  const changes = Stream.callback<void>((queue) => Effect.acquireRelease(
+    Effect.sync(() => cloud.listen(() => void Queue.offerUnsafe(queue, undefined))),
+    (unlisten) => Effect.sync(unlisten),
+  ));
   const roster = { type: "state", workspace, peers: [{ id: station, name: "s0" }] };
+  let tokenRequests = 0;
   try {
-    applyState(cloud, JSON.stringify({
-      ...roster, hub: { url: "ws://127.0.0.1/v1/hub/ws", workspaces: [workspace] },
-    }));
-    await Effect.runPromise(Effect.gen(function* () {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const side = yield* MeshSide;
       const peers = new PeerBus({ sleep: async () => {} });
       peers.on("describe", async () => ({ name: "s0" }));
-      const client = yield* Effect.scoped(Effect.gen(function* () {
-        const effective = effectiveHubSettings({}, cloud, {});
-        assert.ok(effective?.cloudManaged);
-        const { client, carries } = yield* startHub(effective.settings, {
-          cloud, station, data, peers, side, cloudManaged: effective.cloudManaged, dial: hub.dial,
-          iroh: async () => { throw new Error("unexpected iroh request"); },
-          answerDirectory: async () => ({}),
-        });
-        yield* Effect.promise(() => settle(hub));
-        assert.ok(carries(workspace));
-        const { epoch, counts: { dials } } = client;
+      const current = yield* followHub({
+        state: cloud, changes,
+        hubToken: () => Effect.sync(() => {
+          tokenRequests++;
+          return { hub_url: "http://127.0.0.1:8002", token, expires_at: 2_000_000_000, workspaces: [workspace] };
+        }),
+      }, () => ({}), {
+        station, data, peers, side,
+        dial: (url, on) => {
+          assert.ok(url === oldUrl || url === newUrl);
+          return (url === oldUrl ? oldHub : newHub).dial(url, on);
+        },
+        iroh: async () => { throw new Error("unexpected iroh request"); },
+        answerDirectory: async () => ({}),
+      });
 
-        cloud.reload();
-        assert.deepEqual(effectiveHubSettings({}, cloud, {}), effective);
-        assert.ok(carries(workspace));
+      yield* Effect.promise(() => settle(oldHub));
+      assert.ok(oldHub.counts.dials > 0);
+      assert.ok(tokenRequests > 0);
+      assert.equal(oldHub.frames("in", "hello"), 0, "the saved Hub receives no hello with the new token");
+      assert.equal(oldHub.open(), 0);
 
-        // When the admin disables Hub, the presence frame omits hub. Reconciliation then closes this scope.
-        applyState(cloud, JSON.stringify(roster));
-        assert.equal(effectiveHubSettings({}, cloud, {}), null);
-        assert.equal(client.epoch, epoch);
-        assert.equal(client.counts.dials, dials);
-        return client;
-      }));
-      yield* Effect.promise(() => settle(hub));
-      assert.equal(client.connected(), false);
-      assert.equal(hub.workspacesOf(station), undefined);
+      applyState(cloud, JSON.stringify({ ...roster, hub: { url: newUrl, workspaces: [workspace] } }));
+      yield* Effect.promise(() => settle(newHub));
+      assert.deepEqual(receivedTokens, [token]);
+      const active = current();
+      assert.ok(active);
+      assert.ok(active.carries(workspace));
+      const epoch = active.client.epoch;
+
+      cloud.reload();
+      yield* Effect.promise(() => settle(newHub));
+      assert.equal(current(), active);
+      assert.ok(active.carries(workspace));
+
+      applyState(cloud, JSON.stringify(roster));
+      yield* Effect.promise(() => settle(newHub));
+      assert.equal(current(), undefined, "the change stream closes the Hub while the mesh scope is still open");
       assert.equal(side.hub?.current, null);
-      assert.equal(client.counts.dials, 1);
-    }).pipe(Effect.provide(MeshSide.layer)));
+      assert.equal(active.client.connected(), false);
+      assert.equal(newHub.open(), 0);
+      assert.equal(active.client.epoch, epoch);
+      assert.equal(newHub.counts.dials, 1);
+    }).pipe(Effect.provide(MeshSide.layer))));
   } finally {
     await cloud.close();
     rmSync(data, { recursive: true, force: true });
