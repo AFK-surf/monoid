@@ -150,10 +150,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   let _ = stall.arm_stall(clock_monotonic_us()/1000L)
   while true {
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
-      let before = stall.background_count
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
-      stall.background_count = state.tracker.background().length()
-      if before != stall.background_count { let _ = stall.arm_stall(clock_monotonic_us()/1000L) }
     }
     if stall.tick(clock_monotonic_us()/1000L).is_some() { return Err("agent stalled while waiting for model output") }
     match (p.io.read)()? {
@@ -166,17 +163,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           let pid = o.prompt_id
           let sid = o.session
           kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) })
-          let now = clock_monotonic_us()/1000L
-          let _ = stall.arm_stall(now)
+          acp_stall_on_frame(stall,frame,o.session,o.stage,o.waiting.id,clock_monotonic_us()/1000L)
           if method != "" {
             if method == "session/update" {
-              let update = prop(prop(frame,"params"),"update")
-              let call = field(update,"toolCallId")
-              let event = field(update,"sessionUpdate")
-              if event == "tool_call" && call != "" { stall.open_calls.push(call) }
-              if event == "tool_call_update" && (field(update,"status") == "completed" || field(update,"status") == "failed") {
-                for i in 0..<stall.open_calls.length() { if stall.open_calls[i] == call { stall.open_calls[i] = stall.open_calls[stall.open_calls.length()-1]; let _ = stall.open_calls.pop(); break } }
-              }
+              ()
             } else if method == "session/request_permission" && !matches_null(prop(frame,"id")) {
               (p.io.write)(base_codec::json_stringify(acp_permit(prop(frame,"id"),prop(prop(frame,"params"),"options")))+"\n")?
             } else if !matches_null(prop(frame,"id")) {
@@ -220,7 +210,6 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             if run.keeps { kept.named(o.session,spec.cwd,!o.loading,header=run.header) }
             state.tracker.session_id = o.session
             state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
-            stall.background_count = state.tracker.background().length()
             if !input.report(Request::RuntimeId(input.key,input.turn,o.session)) { return Err("station stopped") }
             o.stage = 3
           } else if o.stage == 3 {
@@ -246,6 +235,52 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     }
   }
   Err("agent stopped")
+}
+
+// Whether an ACP content block carries non-empty text (parse_acp `acp_text`).
+fn acp_content_has_text(content : base_codec::Json) -> Bool {
+  if field(content,"text") != "" { return true }
+  if field(content,"type") == "content" { return acp_content_has_text(prop(content,"content")) }
+  false
+}
+
+// Track foreground tool calls for the ACP stall guard and re-arm the deadline after updating them.
+// Mirrors Node `acp.ts` `#watch` + `parse_acp` `Live.background_open`:
+// - ignores `session/update` frames while opening or replaying `session/load` (`stage != 4`);
+// - removes single-frame completed/failed `tool_call`s and deduplicates open calls;
+// - drops backgrounded calls for a session once that session resumes non-empty thinking/text or a superseded
+//   steering prompt answers;
+// - arms `stall` after mutating `open_calls` so finishing the last foreground call re-arms the deadline.
+fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec::Json, session_id : String, stage : Int, waiting_id : String, now : Int64) -> Unit {
+  let method = field(frame,"method")
+  if stage == 4 {
+    if method == "session/update" {
+      let params = prop(frame,"params")
+      let update = prop(params,"update")
+      let event = field(update,"sessionUpdate")
+      let from_sid = field(params,"sessionId")
+      let prefix = if from_sid != "" && session_id != "" && from_sid != session_id { "sub:" + from_sid + ":call:" } else { "call:" }
+      if event == "tool_call" {
+        let call = field(update,"toolCallId")
+        if call != "" {
+          let status = field(update,"status")
+          if status == "completed" || status == "failed" { stall.on_tool_call_end(prefix + call) } else { stall.on_tool_call_start(prefix + call) }
+        }
+      } else if event == "tool_call_update" {
+        let call = field(update,"toolCallId")
+        let status = field(update,"status")
+        if call != "" && (status == "completed" || status == "failed") { stall.on_tool_call_end(prefix + call) }
+      } else if (event == "agent_message_chunk" || event == "agent_thought_chunk") && acp_content_has_text(prop(update,"content")) {
+        stall.background_open_calls(prefix)
+      }
+    } else if method == "" {
+      match prop(frame,"id") {
+        Str(id) if (id.starts_with("prompt:") || id.starts_with("steer:")) && waiting_id != "" && id != waiting_id => stall.background_open_calls("call:")
+        _ => ()
+      }
+    }
+  }
+  let _ = stall.arm_stall(now)
 }
 
 // A permission the runtime asks for a step (acp.ts `permit`): the station's agents run unattended, so the one-time

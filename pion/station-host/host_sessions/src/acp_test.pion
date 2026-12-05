@@ -28,3 +28,67 @@ test "the chat's model goes at its thinking level among what the runtime offers 
   debug_assert(acp_is_model_unsupported("agy session/set_model: Unknown model ID: claude-opus-5-5"), "Unknown model ID recognized as model_unsupported")
   debug_assert(!acp_is_model_unsupported("agy session/set_model: connection reset by peer"), "network error not misclassified as model_unsupported")
 }
+
+fn acp_test_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(e) => panic("acp_test_json: " + e)
+  }
+}
+
+test "acp_stall_on_frame re-arms after tool completion, clears backgrounded calls, and ignores opening replay" {
+  let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Agy, station_drivers::ACP_STALL_MS)
+  stall.stop.busy = true
+  let _ = stall.arm_stall(1000L)
+
+  // During session/load (stage 2), replayed tool_call updates must not disarm the upcoming turn's stall guard.
+  let load_call = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"old1\",\"status\":\"in_progress\"}}}")
+  acp_stall_on_frame(stall, load_call, "s1", 2, "open", 2000L)
+  debug_assert(stall.open_calls.length() == 0, "opening replay tool_call ignored")
+  debug_assert(stall.stall_deadline_at == Some(2000L + station_drivers::ACP_STALL_MS), "deadline stays armed during opening")
+
+  // Active turn: in_progress tool_call disarms stall; duplicate tool_call does not duplicate entry.
+  let fg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"status\":\"in_progress\"}}}")
+  acp_stall_on_frame(stall, fg_start, "s1", 4, "prompt:1", 3000L)
+  acp_stall_on_frame(stall, fg_start, "s1", 4, "prompt:1", 3100L)
+  debug_assert(stall.open_calls.length() == 1, "duplicate tool_call deduplicated")
+  debug_assert(stall.stall_deadline_at is None, "open foreground tool call disarms stall deadline")
+
+  // Completing the last open foreground call must immediately re-arm the stall deadline on that same frame.
+  let fg_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t1\",\"status\":\"completed\"}}}")
+  acp_stall_on_frame(stall, fg_done, "s1", 4, "prompt:1", 4000L)
+  debug_assert(stall.open_calls.length() == 0, "completed tool_call_update removes call")
+  debug_assert(stall.stall_deadline_at == Some(4000L + station_drivers::ACP_STALL_MS), "completing last foreground call re-arms stall immediately")
+
+  // Single-frame completed tool_call never leaves open_calls stuck.
+  let single_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t2\",\"status\":\"completed\"}}}")
+  acp_stall_on_frame(stall, single_done, "s1", 4, "prompt:1", 5000L)
+  debug_assert(stall.open_calls.length() == 0, "single-frame completed tool_call does not linger")
+  debug_assert(stall.stall_deadline_at == Some(5000L + station_drivers::ACP_STALL_MS), "single-frame completed tool_call keeps deadline armed")
+
+  // Backgrounded main call + subagent call: empty text chunk keeps both; main text chunk clears only main call.
+  let bg_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"bg1\",\"status\":\"in_progress\"}}}")
+  let sub_start = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"child1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"sc1\",\"status\":\"in_progress\"}}}")
+  acp_stall_on_frame(stall, bg_start, "s1", 4, "prompt:1", 6000L)
+  acp_stall_on_frame(stall, sub_start, "s1", 4, "prompt:1", 6100L)
+  debug_assert(stall.open_calls.length() == 2, "main and subagent calls both open")
+  let empty_chunk = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\"}}}}")
+  acp_stall_on_frame(stall, empty_chunk, "s1", 4, "prompt:1", 6200L)
+  debug_assert(stall.open_calls.length() == 2, "empty chunk does not clear foreground calls")
+  let main_thought = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"continuing\"}}}}")
+  acp_stall_on_frame(stall, main_thought, "s1", 4, "prompt:1", 6300L)
+  debug_assert(stall.open_calls.length() == 1 && stall.open_calls[0] == "sub:child1:call:sc1", "main thought backgrounds main call without touching subagent call")
+  debug_assert(stall.stall_deadline_at is None, "subagent foreground call still holds off stall")
+  let sub_text = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"child1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"sub done\"}}}}")
+  acp_stall_on_frame(stall, sub_text, "s1", 4, "prompt:1", 6400L)
+  debug_assert(stall.open_calls.length() == 0, "subagent chunk backgrounds subagent call")
+  debug_assert(stall.stall_deadline_at == Some(6400L + station_drivers::ACP_STALL_MS), "deadline re-arms once all foreground calls are backgrounded")
+
+  // Superseded steering prompt answer clears open main calls and re-arms stall.
+  acp_stall_on_frame(stall, bg_start, "s1", 4, "steer:2", 7000L)
+  debug_assert(stall.stall_deadline_at is None, "open call disarms before steering answer")
+  let old_prompt_answer = acp_test_json("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"result\":{\"stopReason\":\"end_turn\"}}")
+  acp_stall_on_frame(stall, old_prompt_answer, "s1", 4, "steer:2", 7500L)
+  debug_assert(stall.open_calls.length() == 0, "superseded steering prompt answer clears backgrounded main calls")
+  debug_assert(stall.stall_deadline_at == Some(7500L + station_drivers::ACP_STALL_MS), "superseded steering answer re-arms stall")
+}
