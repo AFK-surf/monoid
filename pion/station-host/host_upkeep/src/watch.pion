@@ -13,8 +13,10 @@ pub fn memory_pressure(available : Int64, total : Int64, full : Double, some : D
   let known = available >= 0L && total > 0L && available <= total
   let share = if known { available.to_double() / total.to_double() } else { 1.0 }
   let tight = !known || share < 0.25
-  if share < 0.04 || full >= 50.0 || swapless_anon >= 0.88 || (tight && (full >= 20.0 || some >= 60.0)) { return Critical }
-  if share < 0.1 || swapless_anon >= 0.8 || (tight && (full >= 10.0 || some >= 30.0)) { return High }
+  // A severe stall with a quarter or more available is file cache reclaim or writeback, which stopping a job does
+  // not ease: high (new work waits), critical only while memory is tight (station/src/platform/text.ts).
+  if share < 0.04 || swapless_anon >= 0.88 || (tight && (full >= 20.0 || some >= 60.0)) { return Critical }
+  if share < 0.1 || full >= 50.0 || swapless_anon >= 0.8 || (tight && (full >= 10.0 || some >= 30.0)) { return High }
   if known || full >= 0.0 || some >= 0.0 || swapless_anon >= 0.0 { Normal } else { Unknown }
 }
 
