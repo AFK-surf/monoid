@@ -11,6 +11,7 @@ import type { Route } from "../api/admin.ts";
 import { error, input, ok, Refused, segment } from "../api/request.ts";
 import { type Inbox, NoLink, Refused as Declined } from "../mesh/bus.ts";
 import { PeerStopped, mayHaveRun } from "../mesh/peer.ts";
+import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { Agents } from "../sessions/agents.ts";
@@ -47,6 +48,8 @@ export type WorkspaceConnectsDeps = {
   /// The stations of one of this station's workspaces (the cloud's roster: `{id, name}`); none of any other.
   stations: (ws: string) => Json[];
   bus: { ask(station: string, request: Json): Promise<Json>; on(method: string, inbox: Inbox): void; heard?(f: (peer: string) => void): void };
+  /// Told each time the rosters may have changed (a station come, its addresses known): `stations` read again then.
+  rosters?: (f: () => void) => () => void;
   /// Each platform's names book.
   names: (kind: ConnectKind) => NameBook | null;
   /// This station's own `describe` payload (load, mode, sessions) without sending a peer RPC to itself.
@@ -97,6 +100,10 @@ const CONNECTS_READY_TIMEOUT_MS = 15_000;
 const ACCEPT_WAIT_MS = 5_000;
 const FENCE_MS = 2_500;
 const PROBE_MS = 2_000;
+/// A station a directory exchange failed with (its address not known yet, its transport busy, as both start) is asked
+/// again after this, twice as long each time up to RETRY_MOST_MS (share/memory.ts): never at each request.
+const RETRY_MS = 1_000;
+const RETRY_MOST_MS = 5 * 60_000;
 /// How many claims or threads one `connect.directory` or `connect.threadsOwned` page carries (one answer is one line of
 /// the mesh); and the most pages a station asks of one other in a round.
 const PAGE_SIZE = 500;
@@ -126,6 +133,10 @@ export class WorkspaceConnects {
   readonly #exchanging = new Map<string, Promise<boolean>>();
   /// The version of this station's directory each station was last heard and asked at (`heard`).
   readonly #tried = new Map<string, number>();
+  /// Each station whose exchange failed: asked again by the clock with a backoff (`#again`), dropped once told whole.
+  readonly #retries = new Map<string, { wait: number; due: boolean; cancel: () => void }>();
+  /// The station's clock for those retries; none given (tests of before): none tried again.
+  readonly #time: Fibers | null;
   /// The ids of config.json's connects as the directory was last brought in line with it (null: not yet): one not there
   /// then is one added since (`#refresh`).
   #localIds: Set<string> | null = null;
@@ -167,6 +178,7 @@ export class WorkspaceConnects {
 
   constructor(d: WorkspaceConnectsDeps) {
     this.d = d;
+    this.#time = d.clock !== undefined ? new Fibers("connects", d.clock) : null;
     this.uploads = join(d.data, "run", "connect-uploads");
     this.heldFile = join(d.data, "replica", "held-events.jsonl");
     // What a process before left of the files remote chats posted, taken away off the thread; the first upload waits for it.
@@ -219,6 +231,9 @@ export class WorkspaceConnects {
         void this.#exchange(peer).catch(() => false);
       }
     });
+    // (a station come into a roster or its addresses known after this one fenced: asked once it can be, not only when
+    // it is heard from, which two that both started at once may never be)
+    d.rosters?.(() => this.#rostersChanged());
     // Claims another station made or took (connects/directory.ts): merged, and one that takes a connect of this
     // station's from it yielded to.
     // (a full station of the workspace alone: a task-only one or a rig, someone's own machine, claims no connect and
@@ -1415,10 +1430,47 @@ export class WorkspaceConnects {
     const work = started.promise.then(() => this.#exchangeNow(peer));
     this.#exchanging.set(peer, work);
     started.resolve();
+    let whole = false;
     try {
-      return await work;
+      whole = await work;
+      return whole;
     } finally {
+      if (whole) {
+        this.#retries.get(peer)?.cancel();
+        this.#retries.delete(peer);
+      } else this.#again(peer);
       if (this.#exchanging.get(peer) === work) this.#exchanging.delete(peer);
+    }
+  }
+
+  /// `peer`, whose exchange failed, asked again later: twice as long each time a retry fails too, at once never.
+  #again(peer: string): void {
+    const time = this.#time;
+    if (time === null) return;
+    const was = this.#retries.get(peer);
+    if (was !== undefined && !was.due) return;
+    if (!this.#fullAnywhere(peer)) return void this.#retries.delete(peer);
+    const wait = was === undefined ? RETRY_MS : Math.min(was.wait * 2, RETRY_MOST_MS);
+    const next = { wait, due: false, cancel: () => {} };
+    next.cancel = time.after(wait, () => { // timer: a retry after a failure, with a backoff
+      next.due = true;
+      if (this.#told.get(peer) === this.directory.version) return void this.#retries.delete(peer);
+      void this.#exchange(peer).catch(() => false);
+    });
+    this.#retries.set(peer, next);
+  }
+
+  /// The rosters changed: each full station never told this one's directory, and not waiting for a retry, asked now
+  /// (only once this station fenced).
+  #rostersChanged(): void {
+    if (this.#localIds === null) return;
+    const here = this.d.here();
+    for (const ws of this.#workspaces()) {
+      for (const p of this.d.stations(ws)) {
+        const id = p?.id;
+        if (typeof id !== "string" || id === here || !this.#full(ws, id) || this.#told.has(id) || this.#exchanging.has(id) || this.#retries.has(id)) continue;
+        void this.#exchange(id).catch(() => false);
+      }
     }
   }
 
@@ -1735,6 +1787,7 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
       here: () => cloud.state?.station ?? "",
       home: () => cloud.home(),
       stations: (ws) => cloud.membership(ws)?.peers ?? [],
+      rosters: (f) => cloud.listen(() => f()),
       names: (kind) => agents.nameBooks.get(kind) ?? null,
       selfLoad: () => agents.remote.selfDescribe(),
       sleep: (ms) => Effect.runPromise(Effect.sleep(Duration.millis(ms)).pipe(Effect.provideService(Clock.Clock, clock))),

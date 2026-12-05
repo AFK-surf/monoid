@@ -3,7 +3,7 @@ import "host_mesh"
 import "host_upkeep"
 
 fn idle_mover() -> MoveHandle {
-  MoveHandle::{asks:Channel::new(4),peers:host_mesh::PeerQueue::new(),turns:Channel::new(4),state:Mutex::new(Map::new()),share:None,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::new()}
+  MoveHandle::{asks:Channel::new(4),peers:host_mesh::PeerQueue::new(),turns:Channel::new(4),state:Mutex::new(Map::new()),share:None,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::new(),rosters:host_mesh::RosterLatch::new()}
 }
 
 test "a turn stops only while one is under way in the same workspace, by whom first asked it; a turn after it is not stopped" {

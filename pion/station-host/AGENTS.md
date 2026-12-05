@@ -376,7 +376,8 @@ and the cloud neither issues nor arbitrates one; task-only stations and rigs are
 whose claim lost to the directory's is let go at each merge (`directory_yields`), so one cut short is done with the same
 claim next time; a merge or let-go that fails fails the exchange (`exchange_directory` false) and keeps the move, and
 `settle_connect_moves` lets go, never resumes, one the directory says another holds; a station heard from is asked once a
-directory version (`tried:`), never at each request. Only an
+directory version (`tried:`), never at each request; one whose exchange failed is asked again on the turns' thread
+with a backoff (`retry:`, `retries_due`), and one never told as the rosters change (`rosters_changed`). Only an
 owner's or admin's `POST /connects/takeover` (its holder asked `connect.holds` first, 2 s; another bot's credentials
 only with `confirmRotate`; refused where the directory changed meanwhile; its entry written before its claim) takes a
 down station's connect here under its own id, then routes the threads the stations
