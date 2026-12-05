@@ -185,7 +185,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       for k in keys { h.note("home:" + k,"") }
     }
     let hooks = hooks_for(data,box)
-    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:hooks.release,machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) }}
+    let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,hold:hold_stopped_for(box),release:release_stopped_for(box),machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) }}
     ins.settle(w)
     gate.reset(host_upkeep::hand_ins_taking(w,data))
     while true {
@@ -408,6 +408,10 @@ fn hold_stopped_for(box : host_runtime::Mailbox[Request]) -> (String) -> Bool {
   }
 }
 
+fn release_stopped_for(box : host_runtime::Mailbox[Request]) -> (String) -> Unit {
+  fn(key : String) -> Unit { if box.send(Request::ReleaseStopped(key)) { wake() } }
+}
+
 fn hooks_for(data : String, box : host_runtime::Mailbox[Request]) -> host_upkeep::HandoverHooks {
   host_upkeep::HandoverHooks::{
     hold:fn(key : String) -> Bool {
@@ -417,6 +421,7 @@ fn hooks_for(data : String, box : host_runtime::Mailbox[Request]) -> host_upkeep
       ch.recv() == Some(true)
     },
     release:fn(key : String) -> Unit { if box.send(Request::Release(key)) { wake() } },
+    release_stopped:release_stopped_for(box),
     changed:fn(keys : Array[String]) -> Unit { if box.send(Request::Moved(keys.join("\n"))) { wake() } },
   }
 }
@@ -443,10 +448,8 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     Ok(db) => { let needs = host_upkeep::chat_needs(db,ws,key); db.close(); let wanted = needs?; if wanted.length() > 0 { return Err(host_upkeep::needs_refusal(lang,wanted)) } }
     Err(e) => return Err(e.message)
   }
-  // (one that arrived here stopped keeps its hold continuously through handover: zero Release window on failure, forgotten & released only after `gone`)
-  let was_stopped = { let mut on = false; for kv in host_upkeep::arrived_stopped(data) { if kv.0 == key { on = true } }; on }
-  if was_stopped && !(hold_stopped_for(box))(key) { return Err(host_upkeep::why_in(lang,"inTurn",[("chat",key)])) }
-  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:[key],lang:lang,stopped_for:stopped_for,already_held:was_stopped}
+  // (HandOut always acquires the orthogonal move lock via `hooks.hold`; stopped-state is forgotten & released only after peer `handover.show` succeeds)
+  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:[key],lang:lang,stopped_for:stopped_for}
   host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { ask_station_file(lang,plane,ws,to,req,file) })
 }
 

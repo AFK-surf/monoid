@@ -20,7 +20,7 @@ fn wt_test_owner(d : String) -> TurnOwner {
     opener: None,
     cmft: CmftState::new(),
     site_instructions: "",
-    rooms: RoomUses::{ counts: Mutex::new(Map::new()) },
+    rooms: RoomUses::new(),
     inbox_changed: false,
     assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(),

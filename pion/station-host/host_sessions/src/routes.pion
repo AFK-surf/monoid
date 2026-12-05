@@ -95,8 +95,10 @@ pub enum Request {
   Renewed(String,String)
   // A chat held for a hand-over: its warm runner ended, no turn starts (false: it is in one).
   Hold(String,Channel[Bool])
-  // A chat held because it arrived stopped (idempotent if already held as stopped).
+  // A chat held because it arrived stopped (orthogonal to Hold/Release; idempotent).
   HoldStopped(String,Channel[Bool])
+  // Release only the arrived-stopped hold (never clears an active Hold/maintenance lease).
+  ReleaseStopped(String)
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
   Moved(String)
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.

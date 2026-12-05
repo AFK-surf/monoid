@@ -29,17 +29,34 @@ test "P1-1: restore_arrived_holds holds all stopped chats before Serving and rel
   restore_arrived_holds(db, jobs, owner, dir, fn(_ : String) -> Unit { () })
   debug_assert(owner.rooms.held("chat:a"), "chat:a held before Serving")
   debug_assert(owner.rooms.held("chat:b"), "chat:b held before Serving")
-  // Re-entering hold_for_stopped (e.g. turn_loop hold_arrived) is idempotent and never fails or drops holds.
+  // Re-entering hold_for_stopped (e.g. turn_loop hold_arrived) is idempotent.
   debug_assert(hold_for_stopped(db, jobs, owner, "chat:b"), "hold_for_stopped idempotent on chat:b")
-  debug_assert(!owner.rooms.start("chat:b", true), "exclusive maintenance cannot steal stopped hold")
-  debug_assert(!owner.rooms.start("chat:b", false), "shared reader cannot enter stopped hold")
 
-  // Step 2: settle_arrived releases only ready chat A; still-waiting chat B stays held throughout.
+  // Step 2: settle_arrived releases only ready chat A via end_stopped; still-waiting chat B stays held throughout.
   let ready = match host_upkeep::take_arrived_ready(dir, "w1") { Ok(xs) => xs; Err(e) => panic(e) }
   debug_assert(ready == ["chat:a"], "only chat:a is ready")
-  for k in ready { owner.rooms.end(k) }
+  for k in ready { owner.rooms.end_stopped(k) }
   debug_assert(!owner.rooms.held("chat:a"), "chat:a released")
   debug_assert(owner.rooms.held("chat:b"), "chat:b STILL held after chat:a release")
+
+  // Step 3 (R5 P1-1): concurrent move.arrived during re-migration NEVER clears the orthogonal move hold.
+  // chat:b currently holds stopped; acquire orthogonal move hold (`counts = -1`) for hand_over.
+  debug_assert(hold_for_move(db, jobs, owner, "chat:b"), "orthogonal move hold succeeds while stopped")
+  debug_assert(owner.rooms.held("chat:b"), "chat:b held by both stopped and move")
+  // Account arrives mid-migration -> ReleaseStopped clears only `stopped`, NOT `counts = -1`.
+  owner.rooms.end_stopped("chat:b")
+  debug_assert(owner.rooms.held("chat:b"), "chat:b STILL held by move lock after ReleaseStopped")
+  // Only after migration finishes and calls Release (`counts` end) is chat:b schedulable.
+  owner.rooms.end("chat:b")
+  debug_assert(!owner.rooms.held("chat:b"), "chat:b released only once both locks are cleared")
+
+  // Verify the symmetric case: move fails while stopped -> Release clears only move lock, stopped stays held.
+  debug_assert(hold_for_stopped(db, jobs, owner, "chat:b"), "re-mark chat:b stopped")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:b"), "acquire move hold on stopped chat:b")
+  owner.rooms.end("chat:b")
+  debug_assert(owner.rooms.held("chat:b"), "chat:b STILL held by stopped after move Release")
+  owner.rooms.end_stopped("chat:b")
+  debug_assert(!owner.rooms.held("chat:b"), "chat:b finally free after ReleaseStopped")
 
   db.close()
   let _ = host_upkeep::remove_tree_under_root("/tmp", dir)

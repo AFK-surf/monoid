@@ -35,9 +35,9 @@ fn arrived_here(data : String, box : host_runtime::Mailbox[Request], req : host_
   if field(item,"module") == "" || field(item,"id") == "" { return Err("no item named") }
   let going = host_upkeep::take_arrived(data,req.workspace,field(item,"module"),field(item,"id"))?
   let resumed : Array[base_codec::Json] = []
-  let release = hooks_for(data,box).release
+  let release_stopped = release_stopped_for(box)
   for k in going {
-    release(k)
+    release_stopped(k)
     resumed.push(base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(k))]))
   }
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true)),("resumed",base_codec::json_arr(resumed))]))
@@ -57,8 +57,8 @@ fn settle_arrived(data : String, home : String, box : host_runtime::Mailbox[Requ
   match host_upkeep::take_arrived_ready(data,home) {
     Ok(going) => {
       if going.length() == 0 { return }
-      let release = hooks_for(data,box).release
-      for k in going { release(k) }
+      let release_stopped = release_stopped_for(box)
+      for k in going { release_stopped(k) }
     }
     Err(_) => ()
   }

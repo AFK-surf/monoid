@@ -24,9 +24,6 @@ pub struct HandOut {
   pub lang : Words
   // What the chats wait for where they go, as JSON (`{module, id, label}`; "": nothing), handover.ts `stoppedFor`.
   pub stopped_for : String
-  // True when the caller already owns a stopped hold on `keys`: hand_over never releases on pre-`gone` failure,
-  // and forgets arrived-stopped + releases only after `gone` durably commits.
-  pub already_held : Bool
 }
 
 pub fn why_in(lang : Words, key : String, args : Array[(String,String)]) -> String {
@@ -34,10 +31,11 @@ pub fn why_in(lang : Words, key : String, args : Array[(String,String)]) -> Stri
 }
 
 // What a hand-over asks of the chat's station, given by its owner: hold a chat (no turn starts; false: it is in one),
-// let it go, and say it changed (gone, back or out of sight).
+// let go of the move hold, let go of any orthogonal arrived-stopped hold (only once shown on peer), and say it changed.
 pub struct HandoverHooks {
   pub hold : (String) -> Bool
   pub release : (String) -> Unit
+  pub release_stopped : (String) -> Unit
   pub changed : (Array[String]) -> Unit
 }
 
@@ -297,13 +295,9 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     let first = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,false,ask,ask_file) { Ok(c) => c; Err(e) => return undo(e,true) }
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.place")),("carry",base_codec::json_str(first)),("held",base_codec::json_bool(false))]),None) { Err(e) => return undo(e,true); Ok(_) => () }
     // Held: not in a turn, none starting; its files again, what changed since the first pass.
-    // When `already_held` is true (arrived-stopped chat), the caller already owns a stopped hold:
-    // never re-acquire or release on pre-`gone` failure; only forget & release after `gone` commits.
-    if !o.already_held {
-      for k in o.keys {
-        if !(hooks.hold)(k) { return undo(why_in(o.lang,"inTurn",[("chat",k)]),true) }
-        held.push(k)
-      }
+    for k in o.keys {
+      if !(hooks.hold)(k) { return undo(why_in(o.lang,"inTurn",[("chat",k)]),true) }
+      held.push(k)
     }
     match note_out(w,o,"held",[]) { Err(e) => return undo(e,true); Ok(_) => () }
     match note_out(w,o,"files",[("held",base_codec::json_bool(true))]) { Err(e) => return undo(e,true); Ok(_) => () }
@@ -356,10 +350,8 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     })
     match gone { Err(e) => return undo(e.message,true); Ok(_) => () }
     let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters))
-    if o.already_held { forget_arrived(o.data,o.keys) }
     let shown = after_gone(w,o,hooks,db,usage,letters,sent,ask)
     for k in held { (hooks.release)(k) }
-    if o.already_held { for k in o.keys { (hooks.release)(k) } }
     drop_scratch(o.data,o.id)
     // (it went: what is left of showing it is asked again until that station answers, never undone)
     match shown { Ok(_) => Ok(()); Err(e) => Err(o.lang.tr("station.move.why.atStage",[("stage",o.lang.tr("station.move.stage.show",[])),("why",e)])) }
@@ -380,6 +372,10 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
     for k in o.keys { let _ = t.run("UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",[base_codec::json_str("handed:" + o.ws),base_codec::json_str(k)])? }
     Ok(())
   }) { Err(e) => return Err(e.message); Ok(_) => () }
+  // Only after peer `handover.show` succeeded and local rows are marked `handed:` do we clear stopped.log & ReleaseStopped.
+  // If `handover.show` fails and settles to rollback (`not held there`), stopped.log and HoldStopped remain intact.
+  forget_arrived(o.data,o.keys)
+  for k in o.keys { (hooks.release_stopped)(k) }
   (hooks.changed)(o.keys)
   // (what was taken here since its rows went, after it, and shown again: its input given here only once it is there)
   send_rows(db,o.keys,usage,letters,sent,true,ask)?
@@ -425,7 +421,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
     let step = jstr(meta,"step")
     let owed = station_common::json_bool_field(meta,"dropOwed").unwrap_or(false)
     if (!owed && step != "gone" && step != "deciding" && step != "held" && step != "files") || (only != "" && jstr(meta,"to") != only) { continue }
-    let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:jstr(meta,"to"),ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data),stopped_for:"",already_held:false}
+    let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:jstr(meta,"to"),ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data),stopped_for:""}
     let ask0 = ask_for(o.to,o.ws)
     let ask = fn(req : base_codec::Json) -> Result[base_codec::Json,String] {
       let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }
@@ -456,7 +452,14 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       Ok(a) if station_common::json_bool_field(a,"done").unwrap_or(false) => {
         let r = given_there(w,o,db,sent_of(meta))
         db.close()
-        match r { Ok(_) => { let _ = note_out(w,o,"done",[]) }; Err(e) => io_eprintln(w,"handover: " + id + " not marked given: " + e) }
+        match r {
+          Ok(_) => {
+            forget_arrived(o.data,o.keys)
+            for k in o.keys { (hooks.release_stopped)(k) }
+            let _ = note_out(w,o,"done",[])
+          }
+          Err(e) => io_eprintln(w,"handover: " + id + " not marked given: " + e)
+        }
         continue
       }
       _ => ()

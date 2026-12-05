@@ -5,10 +5,18 @@ import "base_codec"
 import "station_jobs"
 import "station_sys"
 
-// Positive counts protect commands which outlive their HTTP request handler.
-// -1 belongs exclusively to maintenance / in-flight handover.
-// -2 belongs to a chat held because it arrived stopped (idempotent on re-entry).
-struct RoomUses { counts : Mutex[Map[String,Int]] }
+// Orthogonal lock state per room/chat:
+// - `counts`: positive = shared commands outliving HTTP handler; -1 = exclusive maintenance / in-flight handover.
+// - `stopped`: true = chat arrived stopped waiting for its account (cleared ONLY by ReleaseStopped).
+// A chat is held (never scheduled by deliver_pending / waiting timers) while EITHER lock is active.
+struct RoomUses {
+  counts : Mutex[Map[String,Int]]
+  stopped : Mutex[Map[String,Bool]]
+}
+
+fn RoomUses::new() -> RoomUses {
+  RoomUses::{counts:Mutex::new(Map::new()),stopped:Mutex::new(Map::new())}
+}
 
 fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
   let counts = self.counts.lock()
@@ -20,12 +28,10 @@ fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
 }
 
 fn RoomUses::start_stopped(self : RoomUses,key : String) -> Bool {
-  let counts = self.counts.lock()
-  let n = counts.get(key).unwrap_or(0)
-  let ok = n == 0 || n == -2
-  if n == 0 { counts.set(key,-2) }
-  self.counts.unlock()
-  ok
+  let stopped = self.stopped.lock()
+  stopped.set(key,true)
+  self.stopped.unlock()
+  true
 }
 
 fn RoomUses::end(self : RoomUses,key : String) -> Unit {
@@ -35,11 +41,21 @@ fn RoomUses::end(self : RoomUses,key : String) -> Unit {
   self.counts.unlock()
 }
 
+fn RoomUses::end_stopped(self : RoomUses,key : String) -> Unit {
+  let stopped = self.stopped.lock()
+  let _ = stopped.remove(key)
+  self.stopped.unlock()
+}
+
 fn RoomUses::held(self : RoomUses,key : String) -> Bool {
   let counts = self.counts.lock()
-  let held = counts.get(key).unwrap_or(0) < 0
+  let excl = counts.get(key) == Some(-1)
   self.counts.unlock()
-  held
+  if excl { return true }
+  let stopped = self.stopped.lock()
+  let is_stopped = stopped.contains(key)
+  self.stopped.unlock()
+  is_stopped
 }
 
 fn RoomUses::held_path(self : RoomUses, path : String) -> Bool {
@@ -47,7 +63,7 @@ fn RoomUses::held_path(self : RoomUses, path : String) -> Bool {
   let counts = self.counts.lock()
   let mut hit = false
   for k in counts.keys() {
-    if counts.get(k).unwrap_or(0) < 0 && k.starts_with("/") && same_room(path, k) {
+    if counts.get(k) == Some(-1) && k.starts_with("/") && same_room(path, k) {
       hit = true
       break
     }
@@ -113,9 +129,13 @@ fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwn
   lease_room(db,jobs,owner,key,at,false)
 }
 
-// A chat held because it arrived stopped: idempotent when already held as stopped (-2), never steals a maintenance/handover hold (-1).
+// A chat held because it arrived stopped: orthogonal to maintenance/handover (`counts = -1`) and idempotent.
 fn hold_for_stopped(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> Bool {
-  if owner.rooms.held(key) { return owner.rooms.start_stopped(key) }
+  if owner.rooms.held(key) {
+    // Already stopped: idempotent. Already held for maintenance/handover: still mark stopped orthogonally.
+    if owner.active.contains(key) { return false }
+    return owner.rooms.start_stopped(key)
+  }
   if owner.active.contains(key) { return false }
   detach_warm_for_retry(owner,key)
   let row = match db.first("SELECT workspace FROM sessions WHERE key=?1 AND COALESCE(running,0)=0 AND archived_at IS NULL",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return false }
@@ -131,6 +151,22 @@ fn handle_hold_stopped(db : sql_db::Db,jobs : station_jobs::JobManager,owner : T
   let held = hold_for_stopped(db,jobs,owner,key)
   if held { cancel_waiting(owner,key) }
   let _ = ch.send(held)
+}
+
+fn handle_release(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,owner : TurnOwner,key : String,serving : Bool) -> Unit {
+  owner.rooms.end(key)
+  if !owner.rooms.held(key) {
+    match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+    if serving { fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L) }
+  }
+}
+
+fn handle_release_stopped(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,owner : TurnOwner,key : String,serving : Bool) -> Unit {
+  owner.rooms.end_stopped(key)
+  if !owner.rooms.held(key) {
+    match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+    if serving { fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L) }
+  }
 }
 
 // Install stopped holds synchronously at actor startup BEFORE Serving / deliver_pending can schedule any waiting chat.
