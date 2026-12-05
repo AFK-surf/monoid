@@ -228,7 +228,7 @@ fn choice_merged(disk : base_codec::Json, mem : base_codec::Json) -> base_codec:
             v
           }
           (Some(base_codec::Json::Arr(a)), base_codec::Json::Arr(b)) =>
-          if k == "pendingCredentialDeletes" || k.starts_with("credWorkspaces/") {
+          if k == "pendingCredentialDeletes" || k == "pendingAccountPurges" || k.starts_with("credWorkspaces/") {
             let seen : Array[String] = []
             let all : Array[base_codec::Json] = []
             for x in a {

@@ -345,10 +345,10 @@ fn new_runtime_session(
   device_writes : Option[DeviceWrites] = None,
 ) -> RuntimeSession {
   let refresh_coord = sync::AccountRefreshCoordinator::new()
-  let pool = AccountDbPool::new(dir=dir)
+  let pool = AccountDbPool::new(dir=dir,purged=fn(sub : String) -> Result[Unit,String] { core.account_purged(sub) })
   pool.adopt(core.db_account_sub, db, checked=checked_db)
   RuntimeSession::{
-    device_writes: match device_writes { Some(w) => w; None => DeviceWrites::new(sh) },
+    device_writes: match device_writes { Some(w) => w; None => DeviceWrites::new(sh,dir) },
     dir: dir,
     owner_lock_handle: owner_lock,
     sh: sh,

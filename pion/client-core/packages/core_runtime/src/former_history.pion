@@ -16,6 +16,7 @@ enum FormerStep {
   Save(FormerChunk, Int)
   Waiting
   Finish
+  Checkpoint
   Done
 }
 
@@ -56,7 +57,7 @@ fn FormerHistory::fail(self : FormerHistory,e : String) -> Unit {
 }
 
 // One page, host read or log per wake. Even an immediate shell answer cannot start the next chunk here.
-fn former_history_turn(pool : AccountDbPool) -> Bool {
+fn former_history_turn(pool : AccountDbPool, changed : (String,String,Map[String,Bool]) -> Unit = fn(_sub,_table,_owners) { () }) -> Bool {
   let mut advanced = false
   for sub in pool.histories.keys() {
     let job = match pool.histories.get(sub) { Some(h) => h; None => continue }
@@ -64,7 +65,10 @@ fn former_history_turn(pool : AccountDbPool) -> Bool {
     match job.next {
       FormerStep::Done => { pool.histories.remove(sub); continue }
       FormerStep::Waiting => ()
-      _ => if !advanced { job.turn(); advanced = true }
+      _ => if !advanced {
+        job.turn(pool.publishing_import,fn(table : String, owners : Map[String,Bool]) -> Unit { changed(sub,table,owners) })
+        advanced = true
+      }
     }
   }
   advanced
@@ -91,9 +95,9 @@ fn FormerHistory::read(self : FormerHistory,key : String,k : (Option[base_codec:
   })
 }
 
-fn FormerHistory::turn(self : FormerHistory) -> Unit {
+fn FormerHistory::turn(self : FormerHistory, publishing : Map[String,Bool], changed : (String,Map[String,Bool]) -> Unit) -> Unit {
   match self.next {
-    FormerStep::Page(table,after) => match self.page(table,after) {
+    FormerStep::Page(table,after) => match self.page(table,after,changed) {
       Err(e) => self.fail(e)
       Ok(Some(last)) => self.next = FormerStep::Page(table,last)
       Ok(None) if table == "entry" => self.next = FormerStep::Page("transcript","")
@@ -107,12 +111,19 @@ fn FormerHistory::turn(self : FormerHistory) -> Unit {
     })
     FormerStep::NextLog => self.next_log()
     FormerStep::Chunk(chunk) => self.read_chunk(chunk)
-    FormerStep::Save(chunk, offset) => self.save_page(chunk, offset)
+    FormerStep::Save(chunk, offset) => self.save_page(chunk, offset,changed)
     FormerStep::Finish => match store::put_meta(self.target,"imported","former records") {
       sql::SqlResult::Err(e) => self.fail(e.message)
-      sql::SqlResult::Ok(_) => {
+      sql::SqlResult::Ok(_) => self.next = FormerStep::Checkpoint
+    }
+    FormerStep::Checkpoint => match account_checkpoint(self.target) {
+      Err(e) => self.fail(e)
+      Ok(false) => ()
+      Ok(true) => {
         self.next = FormerStep::Waiting
-        write_storage_json_k(self.sh,self.key,base_codec::json_int(1),fn(r : Result[Unit,String]) -> Unit {
+        publishing.set(self.key,true)
+        write_storage_json_k(self.sh,self.key,former_mark("imported"),fn(r : Result[Unit,String]) -> Unit {
+          publishing.remove(self.key)
           match r { Err(e) => self.fail(e); Ok(_) => self.stop() }
         })
       }
@@ -126,8 +137,9 @@ fn former_log_insert(table : String) -> String {
   else { "INSERT OR IGNORE INTO transcript(station,session,i,json) VALUES (?,?,?,?)" }
 }
 
-fn FormerHistory::page(self : FormerHistory, table : String, after : String) -> Result[Option[String], String] {
+fn FormerHistory::page(self : FormerHistory, table : String, after : String, changed : (String,Map[String,Bool]) -> Unit) -> Result[Option[String], String] {
   let rows = match self.source.all("SELECT key, CAST(value AS TEXT) FROM records WHERE tbl=? AND key>? ORDER BY key LIMIT 128", params=[base_codec::json_str(table),base_codec::json_str(after)]) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => return Err(e.message) }
+  let owners : Map[String,Bool] = Map::new()
   let batch = sql::Burst::new(self.target)
   match batch.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for row in rows {
@@ -136,10 +148,14 @@ fn FormerHistory::page(self : FormerHistory, table : String, after : String) -> 
       let n = match base_codec::parse_int64_str(parts[2]) { Some(v) => v; None => continue }
       let raw = sql::col_text(row,1)
       match base_codec::json_parse(raw) { base_codec::JsonParseResult::Err(_) => continue; _ => () }
-      match b.run(former_log_insert(table), params=[base_codec::json_str(parts[0]), base_codec::json_str(parts[1]), base_codec::json_int64(n),base_codec::json_str(raw)]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      match b.run(former_log_insert(table), params=[base_codec::json_str(parts[0]), base_codec::json_str(parts[1]), base_codec::json_int64(n),base_codec::json_str(raw)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(count) => if count > 0 { owners.set(parts[0] + "\u{01}" + parts[1],true) }
+      }
     }
     sql::SqlResult::Ok(())
   }) { sql::SqlResult::Err(e) => return Err(e.message); _ => () }
+  if owners.length() > 0 { changed(table,owners) }
   if rows.length() < 128 { Ok(None) } else { Ok(Some(sql::col_text(rows[rows.length()-1],0))) }
 }
 
@@ -181,17 +197,28 @@ fn FormerHistory::read_chunk(self : FormerHistory, log : FormerChunk) -> Unit {
   })
 }
 
-fn FormerHistory::save_page(self : FormerHistory, log : FormerChunk, offset : Int) -> Unit {
+fn FormerHistory::save_page(self : FormerHistory, log : FormerChunk, offset : Int, changed : (String,Map[String,Bool]) -> Unit) -> Unit {
   let end = if log.items.length()-offset > 128 { offset+128 } else { log.items.length() }
   let table = if log.thread { "entry" } else { "transcript" }
+  let wrote = [false]
   match sql::Burst::new(self.target).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for i in offset..<end {
-      match b.run(former_log_insert(table),params=[base_codec::json_str(log.station),base_codec::json_str(log.id),base_codec::json_int(log.first+i),base_codec::json_str(base_codec::json_stringify(log.items[i]))]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      match b.run(former_log_insert(table),params=[base_codec::json_str(log.station),base_codec::json_str(log.id),base_codec::json_int(log.first+i),base_codec::json_str(base_codec::json_stringify(log.items[i]))]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(count) => if count > 0 { wrote[0] = true }
+      }
     }
     sql::SqlResult::Ok(())
   }) {
     sql::SqlResult::Err(e) => self.fail(e.message)
-    _ => self.next = if end < log.items.length() { FormerStep::Save(log,end) } else { FormerStep::NextLog }
+    _ => {
+      self.next = if end < log.items.length() { FormerStep::Save(log,end) } else { FormerStep::NextLog }
+      if wrote[0] {
+        let owners : Map[String,Bool] = Map::new()
+        owners.set(log.station + "\u{01}" + log.id,true)
+        changed(table,owners)
+      }
+    }
   }
 }
 

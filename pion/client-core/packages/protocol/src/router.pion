@@ -869,13 +869,13 @@ pub fn Slice1Router::refresh_topic_name(self : Slice1Router, topic_name : String
 
 /// Refresh all active subscriptions matching `topic_name`, returning `(Topic, CoreEvent)` pairs
 /// so callers can stamp exact `WireOutGen` envelopes on every outbound frame.
-pub fn Slice1Router::refresh_topic_with_topics(self : Slice1Router, topic_name : String) -> Array[(Topic, CoreEvent)] {
+pub fn Slice1Router::refresh_topic_with_topics(self : Slice1Router, topic_name : String, include : (Topic) -> Bool = fn(_topic) { true }) -> Array[(Topic, CoreEvent)] {
   let out : Array[(Topic, CoreEvent)] = []
   for i in 0..<self.sub_ids.length() {
     let sid = self.sub_ids[i]
     match self.subs.get(sid) {
       Some(sub) => {
-        if sub.topic.name == topic_name {
+        if sub.topic.name == topic_name && include(sub.topic) {
           match self.refresh_sub(sid) {
             Some(ev) => out.push((sub.topic, ev))
             None => ()

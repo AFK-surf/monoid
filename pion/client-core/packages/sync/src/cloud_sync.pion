@@ -462,6 +462,10 @@ pub fn CloudSync::fetch_member_credential_k(
   }, said=said)
 }
 
+pub fn CloudSync::bearer_matches(self : CloudSync, gen : Int64, token : String) -> Bool {
+  token != "" && self.token == token && self.current_bearer_gen() == gen
+}
+
 /// Reconcile `/v1/me` through the single atomic commit hook, capturing `(orig_sub, orig_session, orig_gen, req_seq)`
 /// BEFORE async I/O and routing HTTP 401 to `on_unauthorized_err` (never silently dropped).
 pub fn CloudSync::trigger_me_reconcile(self : CloudSync) -> Unit {
@@ -471,6 +475,7 @@ pub fn CloudSync::trigger_me_reconcile(self : CloudSync) -> Unit {
   let orig_gen = self.session_gen
   let cur_origin = self.origin
   let cur_token = self.token
+  let bearer_gen = self.current_bearer_gen()
   let _ = self.sh.rt.fork_quiet_named("cloud-refresh-me", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     fetch_me_structured_k(
       self.sh,
@@ -487,7 +492,7 @@ pub fn CloudSync::trigger_me_reconcile(self : CloudSync) -> Unit {
             None => ()
           }
           effect::Exit::Succeeded(Err(herr)) => {
-            if herr.status == 403 && herr.code == "not_beta" {
+            if herr.status == 403 && herr.code == "not_beta" && self.bearer_matches(bearer_gen,cur_token) {
               match self.on_me_not_beta { Some(cb) => cb(orig_sub, req_seq); None => () }
             } else if herr.status == 401 {
               match self.on_unauthorized_err {

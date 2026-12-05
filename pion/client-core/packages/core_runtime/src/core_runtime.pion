@@ -91,7 +91,7 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
       // (matching TS `laterSleep(0)`) while backlog remains — `core_pion.c` alternates
       // `last_ran_wake` with `g_head` so any queued UI message runs before the next batch,
       // `pion_core_runtime_send` never blocks on background Markdown, and `stop()` leaves 0 timers.
-      let history_ready = !sess.stopped && former_history_turn(sess.pool)
+      let history_ready = !sess.stopped && runtime_former_history_turn(sess)
       if !sess.stopped && sess.core.md_ahead_has_work() {
         let more = sess.core.md_ahead_step()
         if more || sess.core.outbox.waiting() > 0 { return 0L }

@@ -106,11 +106,36 @@ pub fn ClientCore::queued_credential_keys(self : ClientCore) -> Array[String] {
   keys
 }
 
-fn pending_deletes_in(doc : base_codec::Json, keys : Array[String]) -> base_codec::Json {
-  if keys.length() == 0 { return present::cj_without(doc, "pendingCredentialDeletes") }
+fn pending_deletes_in(doc : base_codec::Json, keys : Array[String], field : String = "pendingCredentialDeletes") -> base_codec::Json {
+  if keys.length() == 0 { return present::cj_without(doc, field) }
   let items : Array[base_codec::Json] = []
   for k in keys { items.push(base_codec::json_str(k)) }
-  present::cj_with(doc, "pendingCredentialDeletes", base_codec::json_arr(items))
+  present::cj_with(doc, field, base_codec::json_arr(items))
+}
+
+pub fn pending_account_purges(doc : base_codec::Json) -> Array[String] {
+  let subs : Array[String] = []
+  match base_codec::json_get(doc,"pendingAccountPurges") {
+    Some(base_codec::Json::Arr(items)) => { for item in items {
+      match item { base_codec::Json::Str(sub) if sub != "" => push_unique_str_cc(subs,sub); _ => () }
+    } }
+    _ => ()
+  }
+  subs
+}
+
+pub fn without_account_purge(doc : base_codec::Json, sub : String) -> base_codec::Json {
+  let remaining : Array[String] = []
+  for owed in pending_account_purges(doc) { if owed != sub { remaining.push(owed) } }
+  pending_deletes_in(doc,remaining,field="pendingAccountPurges")
+}
+
+pub fn ClientCore::queued_account_purges(self : ClientCore) -> Array[String] {
+  pending_account_purges(self.choose.device)
+}
+
+pub fn ClientCore::account_purged(self : ClientCore, sub : String) -> Result[Unit,String] {
+  self.save_recovery_choice(without_account_purge(self.choose.device,sub))
 }
 
 pub fn ClientCore::credentials_deleted(self : ClientCore, keys : Array[String], enqueue : (base_codec::Json) -> Unit) -> Result[Unit, String] {
@@ -162,5 +187,8 @@ pub fn ClientCore::forget_account_credentials(self : ClientCore, sub : String, f
     push_unique_str_cc(keys, k + "/others")
   }
   for name in ["pendingMe", "pendingMeSessions", "accountSessions"] { doc = choice_map_entry(doc, name, sub, None) }
+  let owed = pending_account_purges(doc)
+  push_unique_str_cc(owed,sub)
+  doc = pending_deletes_in(doc,owed,field="pendingAccountPurges")
   self.save_recovery_choice(pending_deletes_in(present::cj_without(doc, index), keys), enqueue=enqueue)
 }

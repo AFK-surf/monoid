@@ -1337,6 +1337,27 @@ test("runtime SQLite corruption rebuilds the account with its six local tables, 
     assert.deepEqual(db.prepare("SELECT json FROM draft").all().map(r=>r.json),["new"]);
     assert.deepEqual(db.prepare("SELECT thread,json FROM outbox").all().map(r=>[r.thread,r.json]),[[2,"saved"]]);
   } finally { db.close(); }
+  const rescue = path.join(dir, "db-rescue%2Faccount-u-live");
+  const saved = {draft:[["st","kept","stale"],["st","former","saved"]]};
+  db = new DatabaseSync(file);
+  const id = db.prepare("SELECT value FROM meta WHERE key='recovery_id'").get().value;
+  db.prepare("UPDATE draft SET json='after recovery' WHERE chat='kept'").run();
+  db.close();
+  fs.writeFileSync(marker,JSON.stringify({error:"SQLITE_CORRUPT"}));
+  fs.writeFileSync(rescue,JSON.stringify({id,rescued:saved}));
+  await close(await boot());
+  assert.ok(!fs.existsSync(marker) && !fs.existsSync(rescue));
+  db = new DatabaseSync(file);
+  assert.deepEqual(db.prepare("SELECT json FROM draft").all().map(r=>r.json),["after recovery"]);
+  db.prepare("INSERT INTO draft VALUES ('st','ts','from TS')").run();
+  db.close();
+  fs.writeFileSync(rescue,JSON.stringify({id:"another-batch",rescued:saved}));
+  await close(await boot());
+  db = new DatabaseSync(file);
+  assert.deepEqual(db.prepare("SELECT json FROM draft ORDER BY chat").all().map(r=>r.json),["saved","after recovery","from TS"]);
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key='recovery_id'").get().value,"another-batch");
+  db.close();
+  assert.equal(fs.existsSync(rescue),false);
   fs.writeFileSync(file, Buffer.alloc(4096, 0x7f));
   await close(await boot());
   db = new DatabaseSync(file);

@@ -132,7 +132,7 @@ fn rlh_transcripts(h : Harness) -> Unit {
       details.set(param_text(p, 1) + "\n" + param_text(p, 2), param_text(p, 0))
       return Some([base_codec::Json::Null])
     }
-    if stmt == "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)" {
+    if stmt == "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)" || stmt == former_log_insert("transcript") {
       held.set(key_of(p, int_of(2)), param_text(p, 3))
       return Some([base_codec::Json::Null])
     }
@@ -282,4 +282,40 @@ test "runtime: a history said again as its station's link comes up and as its ov
   sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(station, "overview", "overview"))
   let _ = drain_and_emit(sess)
   rlh_must(emitted("\"id\":90,\"delta\"") >= 1 && emitted("@Maple Bot look at this") >= 1, "told as its overview is written: " + emitted_text())
+}
+
+test "offline chat and history subscribers see a former page commit without resubscribing" {
+  let h = Harness::new()
+  let (sess,station) = rsl_session(h)
+  sess.station_online.set(station,false)
+  rlh_transcripts(h)
+  rsl_canned_chat(h,station)
+  let entries : Array[base_codec::Json] = []
+  h.extra_sql.push(fn(stmt : String,p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == former_log_insert("entry") {
+      entries.push(base_codec::json_arr([p[2],p[3]]))
+      return Some([base_codec::json_null()])
+    }
+    if stmt.starts_with("SELECT n, json FROM entry WHERE") { return Some(entries) }
+    if stmt.starts_with("SELECT n FROM entry WHERE") && entries.length() > 0 {
+      return Some([base_codec::json_arr([base_codec::json_int(1)])])
+    }
+    None
+  })
+  send(h,sess,"{\"id\":70,\"subscribe\":{\"topic\":\"chat\",\"station\":\""+station+"\",\"thread\":42}}")
+  send(h,sess,"{\"id\":71,\"subscribe\":{\"topic\":\"history\",\"station\":\""+station+"\",\"key\":\"k1\"}}")
+  send(h,sess,"{\"id\":72,\"subscribe\":{\"topic\":\"history\",\"station\":\""+station+"\",\"key\":\"unrelated\"}}")
+  let source = match sql::Sql::open(h.sh,":memory:") { sql::SqlResult::Ok(db) => db; sql::SqlResult::Err(e) => panic(e.message) }
+  let job = FormerHistory::{source,target:sess.db,sh:h.sh,owned:[IT_WS1],key:"former-imported/account-u-a",reading:None,next:FormerStep::Check,logs:[],position:0}
+  sess.pool.histories.set("u-a",job)
+  for thread in [true,false] {
+    let id = if thread { "42" } else { "k1" }
+    let first = if thread { 1 } else { 0 }
+    let item = base_codec::json_obj([("kind",base_codec::json_str(if thread { "message" } else { "assistant" })),("text",base_codec::json_str("from former history")),("authorKind",base_codec::json_str("person")),("n",base_codec::json_int(first))])
+    job.next = FormerStep::Save(FormerChunk::{key:id,station,id,thread,first,last:first,items:[item]},0)
+    pion_rt_test_emitted_clear()
+    rlh_must(runtime_former_history_turn(sess),"committed page")
+    rlh_must(emitted(if thread { "\"id\":70," } else { "\"id\":71," }) == 1 && emitted_text().contains("from former history") && emitted("\"id\":72,") == 0,"subscribed page: " + emitted_text())
+  }
+  job.stop()
 }

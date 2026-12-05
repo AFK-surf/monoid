@@ -8,7 +8,7 @@ import test from "node:test";
 export function formerAccountCases(Core, Loopback, signedIn, untilFile) {
   const imported = (dir, sub, core) => untilFile(
     path.join(dir, encodeURIComponent("former-imported/account-" + sub)),
-    text => JSON.parse(text) === 1, core,
+    text => JSON.parse(text).kind === "imported", core,
   );
   test("former account records and Rust history chunks survive an offline migration only once", { timeout: 40_000 }, async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "former-accounts-"));
@@ -132,13 +132,25 @@ export function formerAccountCases(Core, Loopback, signedIn, untilFile) {
     await imported(dir,files[0].slice("account-".length,-3),old);
     await close(old);
     assert.deepEqual(counts(),[1,1,1,1]);
+    // Keep live membership reconciliation from removing the fixture workspace during sign-out.
+    cloud.cloudDown = true;
     const signingOut = await boot(cloud.origin);
+    const guard = path.join(dir,encodeURIComponent("former-imported/" + files[0].slice(0,-3)));
+    fs.unlinkSync(guard);
+    fs.mkdirSync(guard);
     assert.ok(!(await signingOut.call(2,"auth.signOut",{account:sub})).error);
     await close(signingOut);
+    const choice = () => JSON.parse(fs.readFileSync(path.join(dir,encodeURIComponent("device/choice"))));
+    assert.ok(choice().pendingAccountPurges.includes(sub));
+    assert.deepEqual(counts(),[1,1,1,1]);
+    fs.rmdirSync(guard);
+    cloud.cloudDown = false;
     const again = await boot(cloud.origin);
     assert.equal((await login(again)).ok?.account?.sub,sub);
     await close(again);
     await close(await boot(""));
+    assert.equal(JSON.parse(fs.readFileSync(guard)).kind,"signed_out");
+    assert.ok(!(choice().pendingAccountPurges ?? []).includes(sub));
     assert.ok(fs.existsSync(path.join(dir,"core.db")));
     assert.deepEqual(counts(),[0,0,0,0]);
     const db = new DatabaseSync(file,{readOnly:true});

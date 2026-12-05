@@ -406,8 +406,8 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
           effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
           effect::Exit::Succeeded(Err(herr)) => {
             let mounted = mounted_sid.is_some() && session_now(sess, mounted_sub) == mounted_sid &&
-            sess.core.membership.effective_sub() == mounted_sub && sess.bearer_gen == captured_bearer_gen &&
-            match sess.cloud { Some(cs) => eff_token != "" && cs.token() == eff_token; None => false }
+            sess.core.membership.effective_sub() == mounted_sub &&
+            match sess.cloud { Some(cs) => cs.bearer_matches(captured_bearer_gen,eff_token); None => false }
             if mounted && herr.status == 403 && herr.code == "not_beta" {
               runtime_not_beta(sess, mounted_sub, me_seq)
             } else if mounted && herr.status == 401 {

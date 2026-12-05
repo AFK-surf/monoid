@@ -36,6 +36,8 @@ struct AccountDbPool {
   mut first_chats : Option[effect::Deferred[Unit]]
   dir : String
   histories : Map[String, FormerHistory]
+  publishing_import : Map[String, Bool]
+  purged : (String) -> Result[Unit,String]
   opening : Map[String, Bool]
   slots : Map[String, AccountDbSlot]
   /// The accounts whose databases are to be deleted once nothing holds them (`pool_forget_db`).
@@ -48,8 +50,8 @@ struct AccountDbPool {
   mut next_gen : Int
 }
 
-fn AccountDbPool::new(dir : String = "") -> AccountDbPool {
-  AccountDbPool::{ dir, histories: Map::new(), opening: Map::new(), first_chats: None, slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1 }
+fn AccountDbPool::new(dir : String = "", purged : (String) -> Result[Unit,String] = fn(_ : String) -> Result[Unit,String] { Ok(()) }) -> AccountDbPool {
+  AccountDbPool::{ dir, purged, publishing_import: Map::new(), histories: Map::new(), opening: Map::new(), first_chats: None, slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1 }
 }
 
 fn AccountDbPool::gen_next(self : AccountDbPool) -> Int {
@@ -155,19 +157,23 @@ fn AccountDbPool::purge(self : AccountDbPool, sh : shell::Shell, sub : String) -
 }
 
 fn AccountDbPool::purge_once(self : AccountDbPool, sh : shell::Shell, sub : String) -> Result[Unit, String] {
-  self.close(sub)
   let name = encode_account_db_name(sub)
-  if former_file_exists(self.dir) {
-    match write_storage_json(sh,"former-imported/" + name,base_codec::json_int(1)) { Err(e) => return Err(e); Ok(_) => () }
-    if sync_accounts_dir(self.dir) != 0 { return Err("could not sync former account marker") }
-  }
+  if self.publishing_import.contains("former-imported/" + name) { return Err("former import marker write pending") }
+  self.close(sub)
+  write_storage_json(sh,"former-imported/" + name,former_mark("signed_out"))?
+  if sync_accounts_dir(self.dir) != 0 { return Err("could not sync former account marker") }
   match delete_storage_key(sh, "db-damaged/" + name) { Err(e) => return Err(e); Ok(_) => () }
+  match delete_storage_key(sh, "db-rescue/" + name) { Err(e) => return Err(e); Ok(_) => () }
   match sql::delete_db(sh, name) {
     sql::SqlResult::Err(e) => {
       log_runtime_warn("account database not deleted (" + sub + "): " + e.to_string())
       Err(e.to_string())
     }
     sql::SqlResult::Ok(_) => {
+      if self.dir != "" && sync_accounts_dir(self.dir + "/databases") != 0 { return Err("could not sync deleted database") }
+      if sync_accounts_dir(self.dir) != 0 { return Err("could not sync account directory") }
+      self.purged(sub)?
+      if sync_accounts_dir(self.dir) != 0 { return Err("could not sync account deletion receipt") }
       self.pending_delete.remove(sub)
       Ok(())
     }
@@ -359,6 +365,8 @@ fn pool_chats_sent(sess : RuntimeSession, topic : protocol::Topic) -> Unit {
 }
 
 fn open_runtime_account(sess : RuntimeSession, sub : String) -> Result[AccountDbSlot, String] {
+  if !sess.core.device_choice_read() { return Err("account deletion record not read") }
+  if sess.core.queued_account_purges().contains(sub) { sess.pool.pending_delete.set(sub,true) }
   let held = sess.pool.slots.get(sub)
   match sess.pool.open(sess.sh, sub) {
     Ok(slot) => {

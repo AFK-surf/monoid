@@ -92,6 +92,7 @@ struct HeldCall {
 
 /// The stood-in shell: its account database and the calls it holds.
 struct Harness {
+  device : Map[String, Bytes]
   rt : effect::Runtime
   sh : shell::Shell
   docs : Map[String, String]
@@ -413,7 +414,7 @@ fn Harness::new(hub_key : Bool = false, hold_damage : Bool = false) -> Harness {
     rt,
     fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit {
       match base_codec::json_get(args, "key") {
-        Some(base_codec::Json::Str(key)) if key.starts_with("db-damaged/") && !(hold_damage && op == "storage.set") => {
+        Some(base_codec::Json::Str(key)) if (key.starts_with("db-damaged/") || key.starts_with("db-rescue/") || key.starts_with("former-imported/")) && !(hold_damage && op == "storage.set") => {
           if op == "storage.get" {
             match marks.get(key) {
               Some(raw) => holder[0].sh.answer(id, base_codec::json_obj([]), bytes=Some(raw))
@@ -442,7 +443,7 @@ fn Harness::new(hub_key : Bool = false, hold_damage : Bool = false) -> Harness {
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
+  let h = Harness::{ device: marks, rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
   holder.push(h)
   h
 }
@@ -568,6 +569,10 @@ fn signed_in_session(h : Harness, adb_first : Bool = false, db_name : String = "
   }
   let cs = sync::CloudSync::new(h.sh, db, IT_ORIGIN, token="acc-a", bound_sub="u-a", bound_session="s-a")
   let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  core.set_on_device_choice_saved(fn(doc : base_codec::Json) -> Result[Unit,String] {
+    h.device.set("device/choice",base_codec::json_stringify(doc).to_bytes())
+    Ok(())
+  })
   let a = AccountInfo::{
     sub: "u-a",
     email: "alice@example.com",

@@ -115,23 +115,29 @@ fn import_former_account(sh : shell::Shell, dir : String, db : sql::Sql, account
   if !signed_in { return None }
   let key = "former-imported/" + encode_account_db_name(sub)
   match read_storage_json_state(sh,key) {
-    StorageRead::Found(_) => return None
+    StorageRead::Found(doc) => {
+      // Older cores used 1 for both outcomes. It also permanently closes import for this account.
+      match (opt_str_param(doc,"kind"),doc) {
+        (Some("signed_out"),_) | (Some("imported"),_) => ()
+        (_,base_codec::Json::Num(n,_)) if n == 1.0 => ()
+        _ => log_runtime_warn("unreadable former account import marker")
+      }
+      return None
+    }
     StorageRead::ReadError(e) => { log_runtime_warn(e); return None }
     StorageRead::Absent => ()
   }
   let src = match sql::Sql::attach(sh, dir + "/core.db", create=false, wait_ms=0) { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(_) => return None }
-  match read_former_account(sh,src,db,accounts,sub) {
-    Err(e) => { log_runtime_warn("former account import: " + e); src.close(); None }
-    Ok(None) => {
-      src.close()
-      // An earlier version only recorded completion in the account database.
-      write_storage_json_k(sh, key, base_codec::json_int(1), fn(r : Result[Unit, String]) -> Unit {
-        match r { Err(e) => log_runtime_warn(e); Ok(_) => () }
-      })
-      None
-    }
-    Ok(Some(ws)) => Some(FormerHistory::{source: src, target: db, sh, owned: ws, key, reading: None, next: FormerStep::Page("entry", ""), logs: [], position: 0})
+  let (ws,next) = match read_former_account(sh,src,db,accounts,sub) {
+    Err(e) => { log_runtime_warn("former account import: " + e); src.close(); return None }
+    Ok(None) => { src.close(); ([],FormerStep::Checkpoint) }
+    Ok(Some(ws)) => (ws,FormerStep::Page("entry", ""))
   }
+  Some(FormerHistory::{source: src, target: db, sh, owned: ws, key, reading: None, next, logs: [], position: 0})
+}
+
+fn former_mark(kind : String) -> base_codec::Json {
+  base_codec::json_obj([("kind",base_codec::json_str(kind))])
 }
 
 fn read_former_account(sh : shell::Shell, src : sql::Sql, db : sql::Sql, accounts : Array[AccountInfo], sub : String) -> Result[Option[Array[String]], String] {

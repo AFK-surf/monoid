@@ -19,8 +19,9 @@ pub fn ClientCore::refresh_topic(self : ClientCore, topic_name : String) -> Arra
 pub fn ClientCore::refresh_topic_with_topics(
   self : ClientCore,
   topic_name : String,
+  include : (protocol::Topic) -> Bool = fn(_topic) { true },
 ) -> Array[(protocol::Topic, protocol::CoreEvent)] {
-  self.router.refresh_topic_with_topics(topic_name)
+  self.router.refresh_topic_with_topics(topic_name,include=include)
 }
 
 /// Refresh all active subscriptions matching `topic_name` and encode each with unified `WireOutGen`.

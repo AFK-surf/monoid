@@ -848,8 +848,8 @@ test "account rebuild keeps the rescue record through failed commit and failed c
     h.extra_sql.clear()
     rap_must(h.ran.contains(failure),"injected at " + failure)
     if failure == "COMMIT" { rap_must(h.ran.contains("ROLLBACK"),"failed restore commit rolled back") }
-    match read_storage_json_state(h.sh,key) {
-      StorageRead::Found(doc) => rap_must(base_codec::json_stringify(doc) == base_codec::json_stringify(marker),"rescue retained")
+    match read_storage_json_state(h.sh,"db-rescue/account-u-a") {
+      StorageRead::Found(doc) => rap_must(base_codec::json_stringify(base_codec::json_get(doc,"rescued").unwrap_or(base_codec::json_null())) == base_codec::json_stringify(base_codec::json_get(marker,"rescued").unwrap_or(base_codec::json_null())),"rescue retained")
       _ => panic("rescue lost")
     }
     h.fail_sql.clear()
@@ -885,15 +885,67 @@ test "history waits for another host turn after each storage read and drops the 
 test "a refused rescue write leaves the original database on disk" {
   let h = Harness::new(hold_damage=true)
   h.sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
-    if op == "storage.set" && (base_codec::json_get(args, "key") is Some(base_codec::Json::Str("db-damaged/account-u-a"))) {
+    if op == "storage.set" && (base_codec::json_get(args, "key") is Some(base_codec::Json::Str("db-rescue/account-u-a"))) {
       h.sh.refuse(id, "device storage full")
     }
     None
   })
   match rebuild_account(h.sh, "account-u-a", "", base_codec::json_obj([])) {
-    Err(e) => rap_must(e == "storage.set failed for key: db-damaged/account-u-a", e)
+    Err(e) => rap_must(e == "storage.set failed for key: db-rescue/account-u-a", e)
     Ok(_) => panic("rebuild without rescue")
   }
   h.sh.stop_observing_calls()
   rap_must(h.deleted.length() == 0, "original database retained")
+}
+
+test "the former import mark follows a successful checkpoint, including a busy retry" {
+  for fails in [false,true] {
+    let h = Harness::new()
+    let pool = AccountDbPool::new()
+    let target = match pool.open(h.sh,"u-a") { Ok(s) => s.db; Err(e) => panic(e) }
+    let source = match sql::Sql::open(h.sh,":memory:") { sql::SqlResult::Ok(db) => db; sql::SqlResult::Err(e) => panic(e.message) }
+    let key = "former-imported/account-u-a"
+    let job = FormerHistory::{source,target,sh:h.sh,owned:[],key,reading:None,next:FormerStep::Finish,logs:[],position:0}
+    pool.histories.set("u-a",job)
+    let pragma = "PRAGMA wal_checkpoint(TRUNCATE)"
+    let checkpoint = fn(busy : Int) -> Unit {
+      h.canned.set(pragma,[base_codec::json_arr([base_codec::json_int(busy),base_codec::json_int(0),base_codec::json_int(0)])])
+    }
+    checkpoint(1)
+    let _ = former_history_turn(pool)
+    let _ = former_history_turn(pool)
+    rap_must(job.next is FormerStep::Checkpoint,"busy checkpoint waits")
+    match read_storage_json_state(h.sh,key) { StorageRead::Absent => (); _ => panic("marked before checkpoint") }
+    checkpoint(0)
+    if fails { h.fail_sql.push(pragma) }
+    let _ = former_history_turn(pool)
+    if !fails {
+      match pool.purge(h.sh,"u-a") { Err(e) => rap_must(e == "former import marker write pending",e); Ok(_) => panic("purge raced the import marker") }
+    }
+    let _ = h.rt.run_ready()
+    match read_storage_json_state(h.sh,key) {
+      StorageRead::Found(v) => rap_must(!fails && opt_str_param(v,"kind") == Some("imported"),"checkpoint publishes import")
+      StorageRead::Absent => rap_must(fails,"successful import not marked")
+      _ => panic("unreadable mark")
+    }
+    pool.close("u-a")
+  }
+}
+
+test "a background not_beta answer belongs only to its bearer within a login" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h,sess)
+  answer_me(h,[IT_WS1])
+  let denied = "{\"error\":\"not_beta\"}"
+  let cs = match sess.cloud { Some(c) => c; None => panic("cloud missing") }
+  let membership = fn() -> Bool { sess.core.linked_workspaces().contains(IT_WS1) }
+  rap_must(membership(),"initial membership")
+  for rotate in [true,false] {
+    read_me(h,sess)
+    let request = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(c) => c; None => panic("me not requested") }
+    if rotate { cs.set_origin_and_token(IT_ORIGIN,"new-access"); sess.bearer_gen += 1L }
+    h.reply(request,403,denied)
+    rap_must(membership() == rotate,"only the current bearer may clear membership")
+  }
 }
