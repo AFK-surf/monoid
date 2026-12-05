@@ -87,7 +87,8 @@ fn cmft_validate_session_mcp(servers : base_codec::Json, server_url : String) ->
     if !(entry is Obj(_)) { return Err("session_mcp." + name + ": must be an object") }
     if prop(entry, "enabled") is Bool(false) { continue }
     let kind = station_common::ascii_lower(field(entry, "type").trim())
-    if kind != "http" && kind != "sse" { return Err("session_mcp." + name + ": type must be \"http\" or \"sse\"") }
+    if kind == "sse" { return Err("the SSE transport of MCP server " + name + " is not supported by this station: declare it as type \"http\"") }
+    if kind != "http" { return Err("session_mcp." + name + ": type must be \"http\"") }
     let auth = station_common::ascii_lower(field(entry, "auth").trim())
     if auth == "station_ed25519" { return Err("session_mcp '" + name + "' over /v1/connect cannot use auth 'station_ed25519'") }
     if auth != "" && auth != "bearer" && auth != "none" { return Err("session_mcp." + name + ": unsupported auth '" + auth + "'") }
@@ -135,14 +136,17 @@ struct CmftMcpConn {
   session_id : Mutex[String]
   next : AtomicInt
   stop : host_runtime::CancelToken
+  station_stop : host_runtime::CancelToken
   // What the handshake came to (the tools' JSON, or why not), until the sessions actor takes it.
   outcome : Mutex[Option[Result[String, String]]]
   // The server said its tools changed (`notifications/tools/list_changed`): listed again.
   changed : AtomicInt
 }
 
-fn CmftMcpConn::new(spec : CmftMcpSpec) -> CmftMcpConn {
-  CmftMcpConn::{ name: spec.name, kind: spec.kind, url: spec.url, headers: Mutex::new(spec.headers), session_id: Mutex::new(""), next: AtomicInt::new(1), stop: host_runtime::CancelToken::new(), outcome: Mutex::new(None), changed: AtomicInt::new(0) }
+fn CmftMcpConn::new(spec : CmftMcpSpec, station_stop : host_runtime::CancelToken) -> CmftMcpConn {
+  let stop = host_runtime::CancelToken::new()
+  if host_runtime::cancelled(station_stop) { host_runtime::cancel(stop) }
+  CmftMcpConn::{ name: spec.name, kind: spec.kind, url: spec.url, headers: Mutex::new(spec.headers), session_id: Mutex::new(""), next: AtomicInt::new(1), stop, station_stop, outcome: Mutex::new(None), changed: AtomicInt::new(0) }
 }
 
 fn head_value(head : String, name : String) -> String {
@@ -172,22 +176,27 @@ fn sse_datas(body : String) -> Array[String] {
 
 fn rpc_error_text(e : base_codec::Json) -> String { match prop(e, "message") { Str(m) => m; _ => base_codec::json_stringify(e) } }
 
-fn CmftMcpConn::send(self : CmftMcpConn, w : World, body : String, timeout_ms : Int) -> Result[(Int, String, String), String] {
+fn CmftMcpConn::send(self : CmftMcpConn, w : World, body : String, timeout_ms : Int, want_id : Option[Int64] = None) -> Result[(Int, String, String), String] {
+  if host_runtime::cancelled(self.station_stop) { host_runtime::cancel(self.stop) }
+  if host_runtime::cancelled(self.stop) { return Err("cancelled") }
   let headers : Array[(String, String)] = [("accept", "application/json, text/event-stream"), ("content-type", "application/json")]
   for h in self.headers.lock() { headers.push(h) }
   self.headers.unlock()
   let sid = self.session_id.lock()
   self.session_id.unlock()
   if sid != "" { headers.push(("mcp-session-id", sid)) }
-  host_connects::http_request_head_cancel(w, self.stop, "POST", self.url, headers, body, timeout_ms)
+  match want_id {
+    Some(id) => host_connects::http_request_mcp_sse_cancel(w, self.stop, "POST", self.url, headers, body, timeout_ms, id)
+    None => host_connects::http_request_head_cancel(w, self.stop, "POST", self.url, headers, body, timeout_ms)
+  }
 }
 
 /// One request (`RemoteMcpClient.request`, Streamable HTTP): its result, or why not.
 fn CmftMcpConn::request(self : CmftMcpConn, w : World, method : String, params : base_codec::Json, timeout_ms : Int) -> Result[base_codec::Json, String] {
-  if self.kind != "http" { return Err("the SSE transport of MCP server " + self.name + " is not spoken by this station: declare it as type \"http\"") }
+  if self.kind != "http" { return Err("the SSE transport of MCP server " + self.name + " is not supported by this station: declare it as type \"http\"") }
   let id = self.next.fetch_add(1)
   let body = base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", base_codec::json_int(id)), ("method", base_codec::json_str(method)), ("params", params)]))
-  let (status, text, head) = self.send(w, body, timeout_ms)?
+  let (status, text, head) = self.send(w, body, timeout_ms, want_id=Some(id.to_int64()))?
   let sid = head_value(head, "mcp-session-id")
   if sid != "" { let _ = self.session_id.lock(); self.session_id.set(sid); self.session_id.unlock() }
   if status < 200 || status >= 300 {
@@ -271,12 +280,12 @@ fn CmftMcpConn::close(self : CmftMcpConn, w : World) -> Unit {
   let sid = self.session_id.lock()
   self.session_id.unlock()
   host_runtime::cancel(self.stop)
-  if self.kind != "http" || sid == "" { return }
+  if self.kind != "http" || sid == "" || host_runtime::cancelled(self.station_stop) { return }
   let headers : Array[(String, String)] = []
   for h in self.headers.lock() { headers.push(h) }
   self.headers.unlock()
   headers.push(("mcp-session-id", sid))
-  let _ = host_connects::http_request_cancel(w, host_runtime::CancelToken::new(), "DELETE", self.url, headers, "", 2000)
+  let _ = host_connects::http_request_cancel(w, self.station_stop, "DELETE", self.url, headers, "", 2000)
 }
 
 fn cmft_answer(rid : String, result : base_codec::Json, done : host_http::Pending) -> Unit {

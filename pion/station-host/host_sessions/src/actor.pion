@@ -67,7 +67,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let grants = WaitPool::new(8,8)
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
     let connect_pool = WaitPool::new(8,32)
-    owner.cmft.pool = Some(connect_pool)
+    owner.cmft.pool = Some(connect_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
     let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
     let awake = AwakeHolder::new()
@@ -713,10 +713,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 continue
               }
               match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key,p.newest); _ => () }
-              counter.changed(key)
+              let usage_gen = counter.changed_seq(key)
               comma_bridge.nudge_index(false)
               if error.is_some() { let _ = owner.nudging.remove(key) } else if nudge_undeclared(w,s,engine,db,owner,key,run) { continue }
               match finish(w,engine,db,key,turn,error,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener) { Err(e) => io_eprintln(w,e); _ => () }
+              cmft_turn_ended(w,db,owner,key,turn,usage_gen)
               if error.is_none() { arm_waiting_after_turn(db,owner,key,turn,clock_monotonic_us()/1000L) }
               // (followers told the turn is over once the store says so: one that reads it on `clear` finds it ended)
               remoting.events.end_live(key)
@@ -736,6 +737,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)
       watch.at(STEP_STOPPING)
+      owner.cmft.stop_all()
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box)
       hand_over(w,data,db,owner,left_turns,told)
       profile_logins.close()

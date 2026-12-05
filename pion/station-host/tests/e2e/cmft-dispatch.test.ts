@@ -76,9 +76,9 @@ class FakeComma {
           : body.method === "tools/list" ? { tools: [{ name: "reply_to_user", description: "Reply via CFT", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] }
           : body.method === "tools/call" ? { content: [{ type: "text", text: `replied: ${body.params?.arguments?.text}` }] }
           : {};
-        // (Streamable HTTP: a session id given, and the answer as an event stream)
+        // (Streamable HTTP: keep-alive text/event-stream held open after the JSON-RPC reply to prove incremental SSE parsing never waits for EOF)
         res.writeHead(200, { "content-type": "text/event-stream", "mcp-session-id": "mcp-sess-1" });
-        res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`);
+        res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result })}\n\n`);
       });
     });
     this.server.on("upgrade", (req, socket, head) => {
@@ -115,32 +115,70 @@ class FakeComma {
   }
 }
 
-// An agent that lists its tools, answers through the session's own one, and ends its turn.
-const AGENT = (said: string) => `#!/usr/bin/env node
+// An agent that lists its tools, answers through the session's own one, writes a real Claude transcript with exact
+// token usage, checks indirect `station_tool` isolation, and supports back-to-back turns on the same warm runner.
+const AGENT = (said: string, turnFile: string) => `#!/usr/bin/env node
 const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
 if (!process.argv.includes("-p")) process.exit(0);
 let cfg = "";
 for (let i = 0; i < process.argv.length - 1; i++) if (process.argv[i] === "--mcp-config") cfg = process.argv[i + 1];
-// (its instructions as given: in argv, or in a file argv names)
 const prompt = process.argv.slice(2).map((a) => { try { return a + "\\n" + fs.readFileSync(a, "utf8"); } catch { return a; } }).join("\\n");
-async function rpc(srv, auth, method, params) {
+async function rpcRaw(srv, auth, method, params) {
   const r = await fetch(srv.url, { method: "POST", headers: { "content-type": "application/json", authorization: auth }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-  return (await r.json()).result;
+  return await r.json();
+}
+function appendUsage(turnNum) {
+  const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || "", ".claude");
+  const slug = process.cwd().replace(/[^a-zA-Z0-9]/g, "-");
+  const dir = path.join(claudeDir, "projects", slug);
+  fs.mkdirSync(dir, { recursive: true });
+  const usage = turnNum === 1
+    ? { input_tokens: 120, output_tokens: 45, cache_read_input_tokens: 10, cache_creation_input_tokens: 5 }
+    : { input_tokens: 80, output_tokens: 30, cache_read_input_tokens: 4, cache_creation_input_tokens: 2 };
+  const rec = {
+    type: "assistant",
+    uuid: "u-" + turnNum,
+    timestamp: new Date().toISOString(),
+    message: { id: "msg-" + turnNum, model: "claude-sonnet-4-5", role: "assistant", usage },
+  };
+  fs.appendFileSync(path.join(dir, "rs_1.jsonl"), JSON.stringify(rec) + "\\n");
+}
+async function runTurn(srv, auth, turnNum) {
+  const listed = (await rpcRaw(srv, auth, "tools/list", {})).result;
+  const names = listed.tools.map((t) => t.name);
+  const called = (await rpcRaw(srv, auth, "tools/call", { name: "cft__reply_to_user", arguments: { text: turnNum === 1 ? "hi Ada" : "hi again" } })).result;
+  const indirectChatPost = await rpcRaw(srv, auth, "tools/call", { name: "station_tool", arguments: { name: "chat_post" } });
+  const indirectChatState = await rpcRaw(srv, auth, "tools/call", { name: "station_tool", arguments: { name: "chat_state" } });
+  appendUsage(turnNum);
+  if (turnNum === 1) {
+    fs.writeFileSync(${JSON.stringify(said)}, JSON.stringify({ names, called, indirectChatPost, indirectChatState, owner: prompt.includes("OWNER_CONTRACT"), memory: prompt.includes("HOST_MEMORY_RULE") }));
+  }
+  await rpcRaw(srv, auth, "tools/call", { name: "chat_state", arguments: { kind: "all_done", done: "answered " + turnNum } });
+  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "rs_1" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok " + turnNum }) + "\\n");
 }
 async function main() {
   const c = cfg.trim().startsWith("{") ? JSON.parse(cfg) : JSON.parse(fs.readFileSync(cfg, "utf8"));
   const srv = c.mcpServers.stillfail;
   const auth = String(srv.headers.Authorization || srv.headers.authorization).replace(/\\$\\{([^}]+)\\}/g, (_, k) => process.env[k] || "");
-  const listed = await rpc(srv, auth, "tools/list", {});
-  const names = listed.tools.map((t) => t.name);
-  const called = await rpc(srv, auth, "tools/call", { name: "cft__reply_to_user", arguments: { text: "hi Ada" } });
-  const posted = await rpc(srv, auth, "tools/call", { name: "chat_post", arguments: { to: "x", text: "no" } }).catch(() => null);
-  fs.writeFileSync(${JSON.stringify(said)}, JSON.stringify({ names, called, owner: prompt.includes("OWNER_CONTRACT"), memory: prompt.includes("HOST_MEMORY_RULE") }));
-  await rpc(srv, auth, "tools/call", { name: "chat_state", arguments: { kind: "all_done", done: "answered" } });
-  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "rs_1" }) + "\\n");
-  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok" }) + "\\n");
+  let turnNum = 0;
+  try { turnNum = Number(fs.readFileSync(${JSON.stringify(turnFile)}, "utf8").trim()) || 0; } catch {}
+  turnNum += 1;
+  fs.writeFileSync(${JSON.stringify(turnFile)}, String(turnNum));
+  await runTurn(srv, auth, turnNum);
+  if (!process.argv.includes("--input-format")) process.exit(0);
+  const rl = readline.createInterface({ input: process.stdin });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    turnNum += 1;
+    fs.writeFileSync(${JSON.stringify(turnFile)}, String(turnNum));
+    await runTurn(srv, auth, turnNum);
+  }
+  process.exit(0);
 }
-setTimeout(() => main().then(() => process.exit(0)), 50);
+setTimeout(() => main().catch((e) => { console.error(e); process.exit(1); }), 30);
 `;
 
 test("Cue's cmft.dispatch runs a host-isolated session on the connect's bind with its own MCP server, told back as drafts and usage", { timeout: 120_000 }, async () => {
@@ -150,9 +188,10 @@ test("Cue's cmft.dispatch runs a host-isolated session on the connect's bind wit
   const data = join(dir, "data");
   const fakeBin = join(dir, "bin");
   const said = join(dir, "said.json");
+  const turnFile = join(dir, "turn.txt");
   for (const d of [join(data, "mesh"), join(data, "agent"), fakeBin, join(dir, "claude-home")]) mkdirSync(d, { recursive: true });
   writeFileSync(join(data, "agent", "MEMORY.md"), "# host\n- HOST_MEMORY_RULE\n");
-  writeFileSync(join(fakeBin, "claude"), AGENT(said));
+  writeFileSync(join(fakeBin, "claude"), AGENT(said, turnFile));
   chmodSync(join(fakeBin, "claude"), 0o755);
   const comma = new FakeComma();
   await comma.start();
@@ -180,28 +219,51 @@ test("Cue's cmft.dispatch runs a host-isolated session on the connect's bind wit
     const first = await comma.request("cmft.dispatch", frame);
     assert.deepEqual(first, { id: "cue-1", type: "response", result: { ok: true, chat_key: key } }, err);
     const turn = await waitFor("the agent's turn", () => (existsSync(said) ? JSON.parse(readFileSync(said, "utf8")) : null), 30_000);
-    // Told the session's own tool and none of the host's chat tools; its owner's contract and no host memory.
+    // Told the session's own tool and none of the host's chat tools; indirect station_tool lookup also enforces isolation.
     assert.ok(turn.names.includes("cft__reply_to_user"), JSON.stringify(turn.names));
     assert.ok(!turn.names.includes("chat_post") && turn.names.includes("chat_state"), JSON.stringify(turn.names));
+    assert.ok(turn.indirectChatPost.error, `station_tool lookup of chat_post must be refused: ${JSON.stringify(turn.indirectChatPost)}`);
+    assert.ok(!turn.indirectChatState.error && turn.indirectChatState.result?.content?.[0]?.text?.includes("chat_state"), JSON.stringify(turn.indirectChatState));
     assert.deepEqual([turn.owner, turn.memory], [true, false]);
     assert.equal(turn.called.content[0].text, "replied: hi Ada");
-    // Comma's server: bearer token, its session id kept, the call's provenance.
+    // Wait for turn 1's `idle` draft (emitted at `finish` before UsageCounter finishes flushing) and immediately dispatch turn 2 back-to-back.
+    await waitFor("turn 1 idle draft", () => comma.notices("cmft.draft").find((d) => d.status === "idle"), 15_000);
+    const frame2 = {
+      ...frame,
+      id: "m_turn2",
+      text: "second turn message",
+      metadata: { ...frame.metadata, source_message_id: "sm2" },
+    };
+    const second = await comma.request("cmft.dispatch", frame2);
+    assert.deepEqual(second.result, { ok: true, chat_key: key }, err);
+    // Wait for BOTH turns' usage reports (proving back-to-back turns are never merged and wait for UsageCounter flush).
+    const usages = await waitFor("two cmft.usage reports", () => {
+      const u = comma.notices("cmft.usage");
+      return u.length >= 2 ? u : null;
+    }, 30_000);
+    assert.equal(usages[0].chat_key, key);
+    assert.deepEqual([usages[0].thread_key, usages[0].project_id, usages[0].agent_id, usages[0].cft_session_id, usages[0].role, usages[0].runtime, usages[0].tool_calls], ["cmft:router:t1", "p1", "a1", "s1", "router", "claude", 1]);
+    assert.equal(usages[0].model, "claude-sonnet-4-5", JSON.stringify(usages[0]));
+    assert.deepEqual([usages[0].input_tokens, usages[0].output_tokens, usages[0].cache_read_tokens, usages[0].cache_write_tokens], [120, 45, 10, 5], JSON.stringify(usages[0]));
+    assert.match(usages[0].id, /^channel:c:cm:cmft:router:t1:1:\d+$/);
+    assert.notEqual(usages[1].id, usages[0].id, "distinct usage IDs per turn");
+    assert.deepEqual([usages[1].input_tokens, usages[1].output_tokens, usages[1].cache_read_tokens, usages[1].cache_write_tokens], [80, 30, 4, 2], JSON.stringify(usages[1]));
+    // Comma's server: bearer token, its session id kept, and separate `_meta.source_message_ids` watermarks per turn.
     const init = comma.mcp.find((m) => m.body.method === "initialize")!;
     assert.equal(init.headers.authorization, "Bearer tok-1", JSON.stringify(comma.mcp.map((m) => m.headers)));
-    const call = comma.mcp.find((m) => m.body.method === "tools/call")!;
-    assert.equal(call.headers["mcp-session-id"], "mcp-sess-1");
-    assert.deepEqual(call.body.params.name, "reply_to_user");
-    assert.deepEqual(call.body.params._meta, { thread_key: "cmft:router:t1", source_message_ids: ["sm1"], metadata: frame.metadata });
-    // Drafts and the turn's usage on the connect's socket.
-    const usage = await waitFor("cmft.usage", () => comma.notices("cmft.usage")[0]);
-    assert.equal(usage.chat_key, key);
-    assert.deepEqual([usage.thread_key, usage.project_id, usage.agent_id, usage.cft_session_id, usage.role, usage.runtime, usage.tool_calls], ["cmft:router:t1", "p1", "a1", "s1", "router", "claude", 1]);
-    assert.match(usage.id, /^channel:c:cm:cmft:router:t1:1:\d+$/);
+    const calls = comma.mcp.filter((m) => m.body.method === "tools/call");
+    assert.equal(calls.length, 2, JSON.stringify(calls));
+    assert.equal(calls[0].headers["mcp-session-id"], "mcp-sess-1");
+    assert.deepEqual(calls[0].body.params.name, "reply_to_user");
+    assert.deepEqual(calls[0].body.params._meta, { thread_key: "cmft:router:t1", source_message_ids: ["sm1"], metadata: frame.metadata });
+    assert.deepEqual(calls[1].body.params._meta.source_message_ids, ["sm2"], JSON.stringify(calls[1].body.params._meta));
+    // Two separate draft cycles (two idle drafts).
     const drafts = comma.notices("cmft.draft");
     assert.equal(drafts[0].status, "working");
     assert.equal(drafts.at(-1).status, "idle");
+    assert.ok(drafts.filter((d) => d.status === "idle").length >= 2, JSON.stringify(drafts));
     assert.equal(drafts[0].conversation_id, "cv1");
-    // The store: Cue's session row, the message as people read it, Cue's frame once.
+    // The store: Cue's session row, the message as people read it, Cue's frames once each.
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     const cc = db.prepare("SELECT outbound_mode, context_rev, system_instructions, transport, connect_id, meta_json FROM cloud_channel_sessions WHERE chat_key=?").get(key) as Json;
     assert.deepEqual([cc.outbound_mode, cc.context_rev, cc.transport, cc.connect_id], ["mcp_only", 7, "connect", "cm"]);
@@ -213,11 +275,18 @@ test("Cue's cmft.dispatch runs a host-isolated session on the connect's bind wit
     const again = await comma.request("cmft.dispatch", frame);
     assert.deepEqual(again.result, { ok: true, chat_key: key });
     const db2 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
-    assert.equal((db2.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound").get() as Json).n, 1);
+    assert.equal((db2.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound").get() as Json).n, 2);
     db2.close();
     // A server off the connect's origin is refused before anything is kept.
     const evil = await comma.request("cmft.dispatch", { ...frame, id: "m2", session_mcp: { cft: { type: "http", url: "https://evil.example/mcp", auth: "bearer", token: "t" } } });
     assert.deepEqual([evil.type, evil.error], ["error", "session_mcp 'cft' URL origin must strictly match the connect server origin"]);
+    // Legacy `sse` transport is rejected before persistence/ACK.
+    const sseLegacy = await comma.request("cmft.dispatch", { ...frame, id: "m_sse", session_mcp: { cft: { type: "sse", url: `${comma.base}/sse`, auth: "bearer", token: "t" } } });
+    assert.equal(sseLegacy.type, "error", JSON.stringify(sseLegacy));
+    assert.match(String(sseLegacy.error), /SSE/i);
+    const db3 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    assert.equal((db3.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound WHERE id='m_sse'").get() as Json).n, 0);
+    db3.close();
   } finally {
     host.kill("SIGTERM");
     await new Promise((r) => host.once("exit", r));

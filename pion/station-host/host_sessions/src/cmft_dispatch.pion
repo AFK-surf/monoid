@@ -187,10 +187,11 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let prompt_text = station_connects::format_cloud_channel_text(msg)
   let display_text = station_connects::format_cloud_channel_display_text(msg)
   let ok = base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("chat_key", base_codec::json_str(key))]))
+  owner.cmft.flush_pending_usage(owner, cid)
   match db.first("SELECT chat_key FROM cloud_channel_inbound WHERE id=?1 LIMIT 1", [base_codec::json_str(msg.id)]) {
     Ok(Some(r)) => {
       if text_column(r, "chat_key") != key { return Err("channel_inbound: duplicate id belongs to another session") }
-      cmft_wake_replayed(w, s, engine, db, owner, key, mcp)
+      cmft_wake_replayed(w, s, engine, db, owner, key, msg.id, mcp)
       return Ok(ok)
     }
     Ok(None) => ()
@@ -268,7 +269,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   })
   let inserted = match tx { Ok(v) => v; Err(e) => return Err(e.message) }
   if !inserted {
-    cmft_wake_replayed(w, s, engine, db, owner, key, mcp)
+    cmft_wake_replayed(w, s, engine, db, owner, key, msg.id, mcp)
     return Ok(ok)
   }
   // (its instructions, runs or host isolation changed: its process opened again before the turn)
@@ -281,9 +282,21 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
 
 fn row_int(r : Map[String, base_codec::Json], name : String) -> Int64 { match sql_db::row_val(r, name) { Num(d, _) => d.to_int64(); _ => 0L } }
 
-/// `wakePendingOnReplay`: a frame sent again wakes its delivery where a stop left it pending (its servers mounted
-/// first where none are).
-fn cmft_wake_replayed(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, mcp : Option[Array[CmftMcpSpec]]) -> Unit {
+/// Whether an already-recorded `cloud_channel_inbound` message still has an undelivered pending delivery (cmft.ts:1562-1567).
+fn cmft_inbound_delivery_pending(db : sql_db::Db, key : String, msg_id : String) -> Bool {
+  match db.first(
+    "SELECT 1 FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND (e.ts=?2 OR e.client=?2) AND (t.home=?1 OR (t.surface='chat' AND t.channel='CHAT' AND t.thread_ts=?1)) LIMIT 1",
+    [base_codec::json_str(key), base_codec::json_str(msg_id)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+/// `wakePendingOnReplay`: a frame sent again wakes its delivery only when that inbound message still has a pending
+/// delivery; an already-completed duplicate dispatch is a pure no-op so it never overwrites newer committed MCP config.
+fn cmft_wake_replayed(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, msg_id : String, mcp : Option[Array[CmftMcpSpec]]) -> Unit {
+  if !cmft_inbound_delivery_pending(db, key, msg_id) { return }
   match mcp { Some(specs) if !owner.cmft.mounted(key) => owner.cmft.mount(key, specs, clock_monotonic_us() / 1000L); _ => () }
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
 }

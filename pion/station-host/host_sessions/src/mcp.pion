@@ -27,6 +27,18 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
+fn mcp_tool_hidden_for_session(isolated : Bool, name : String) -> Bool {
+  isolated && station_tools::host_chat_tools().contains(name)
+}
+
+fn mcp_indirect_decl(isolated : Bool, target : String) -> Result[station_tools::ToolDecl, String] {
+  if mcp_tool_hidden_for_session(isolated, target) { return Err("unknown tool " + target) }
+  match find_tool_decl(target) {
+    Some(d) => Ok(d)
+    None => Err("unknown tool: " + target)
+  }
+}
+
 fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService] = None, feedback : Bool = false, managed : Bool = false) -> Array[station_tools::ToolDecl] {
   let decls : Array[station_tools::ToolDecl] = []
   for decl in station_tools::station_tools() {
@@ -90,7 +102,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
     "tools/list" => {
       let visible : Array[station_tools::ToolDecl] = []
       for d in mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback, managed=owner.mcp.is_some()) {
-        if !(isolated && station_tools::host_chat_tools().contains(d.name)) { visible.push(d) }
+        if !mcp_tool_hidden_for_session(isolated, d.name) { visible.push(d) }
       }
       let cmft_tools = owner.cmft.tools(session)
       match owner.mcp {
@@ -124,9 +136,9 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
             _ => ()
           }
-          let decl = match find_tool_decl(target) {
-            Some(d) => d
-            None => return Some(failure(id, -32602, "unknown tool: " + target))
+          let decl = match mcp_indirect_decl(isolated, target) {
+            Ok(d) => d
+            Err(why) => return Some(failure(id, -32602, why))
           }
           match base_codec::json_get(call_args, "arguments") {
             None | Some(Null) => {
@@ -138,7 +150,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
           }
         }
-        if isolated && station_tools::host_chat_tools().contains(call_name) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
+        if mcp_tool_hidden_for_session(isolated, call_name) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
         if owner.cmft.has_tool(session,call_name) && !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
         match cmft_call(db, owner, session, base_codec::json_stringify(id), call_name, call_args, done) { Some(Some(r)) => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:r}.to_json())); Some(None) => return None; None => () }
         let decl = match find_tool_decl(call_name) {

@@ -16,21 +16,48 @@ let usage_shell_id : Int64 = -9223372036854775807L
 struct UsageCompletion { error : String; json : String; bytes : Option[String] }
 
 struct UsageCounter {
-  pending : Mutex[Map[String,Bool]]
+  pending : Mutex[Map[String,Int64]]
+  flushed : Mutex[Map[String,Int64]]
+  seq : AtomicInt
   wake : Channel[Bool]
   done : Channel[UsageCompletion]
 }
 
 fn UsageCounter::new() -> UsageCounter {
-  UsageCounter::{pending:Mutex::new(Map::new()),wake:Channel::new(1),done:Channel::new(1)}
+  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),seq:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1)}
+}
+
+fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
+  let gen = (self.seq.fetch_add(1) + 1).to_int64()
+  let pending = self.pending.lock()
+  let notify = pending.length() == 0
+  pending.set(key,gen)
+  self.pending.unlock()
+  if notify { let _ = self.wake.send(true) }
+  gen
 }
 
 fn UsageCounter::changed(self : UsageCounter,key : String) -> Unit {
-  let pending = self.pending.lock()
-  let notify = pending.length() == 0
-  pending.set(key,true)
-  self.pending.unlock()
-  if notify { let _ = self.wake.send(true) }
+  let _ = self.changed_seq(key)
+}
+
+fn UsageCounter::flushed_at(self : UsageCounter,key : String) -> Int64 {
+  let m = self.flushed.lock()
+  let v = m.get(key).unwrap_or(0L)
+  self.flushed.unlock()
+  v
+}
+
+fn UsageCounter::mark_flushed(self : UsageCounter,batch : Array[(String,Int64)]) -> Unit {
+  if batch.length() == 0 { return }
+  let m = self.flushed.lock()
+  for it in batch {
+    let (k, gen) = it
+    let cur = m.get(k).unwrap_or(0L)
+    if gen > cur { m.set(k, gen) }
+  }
+  self.flushed.unlock()
+  wake()
 }
 
 fn counter_schema(db : sql_db::Db,now : Int64) -> Result[Unit,sql_db::SqlError] {
@@ -88,9 +115,13 @@ fn UsageCounter::serve(self : UsageCounter,w : World,data : String,started : Int
   while self.wake.recv().is_some() && !host_runtime::cancelled(stop) {
     let pending = self.pending.lock()
     let keys = pending.keys()
-    for k in keys { let _ = pending.remove(k) }
+    let batch : Array[(String,Int64)] = []
+    for k in keys {
+      batch.push((k, pending[k]))
+      let _ = pending.remove(k)
+    }
     self.pending.unlock()
-    match counter_schema(db,started) { Err(e) => { io_eprintln(w,e.message); continue }; Ok(_) => () }
+    match counter_schema(db,started) { Err(e) => { io_eprintln(w,e.message); self.mark_flushed(batch); continue }; Ok(_) => () }
     let homes : Array[base_codec::Json] = []
     match disk_json(w,data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") {
       Arr(ps) => { for p in ps { let h = field(p,"home"); if h != "" { homes.push(base_codec::json_str(if h.starts_with("/") { h } else { data + "/" + h })) } } }
@@ -109,6 +140,7 @@ fn UsageCounter::serve(self : UsageCounter,w : World,data : String,started : Int
         }
       }
     }
+    self.mark_flushed(batch)
   }
   db.close()
 }

@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_http"
+import "host_runtime"
 import "sql_db"
 import "station_connects"
 import "station_tools"
@@ -15,6 +16,7 @@ struct CmftServer {
   conn : CmftMcpConn
   mut tools : Array[base_codec::Json]
   mut settled : Bool
+  mut failed : Bool
 }
 
 struct CmftState {
@@ -22,14 +24,22 @@ struct CmftState {
   // Sessions whose turn waits for their servers: until when (monotonic ms).
   waking : Map[String, Int64]
   turns : Map[String, CmftTurn]
+  // Finished turns waiting for UsageCounter to flush before emitting `cmft.usage`.
+  settling : Array[CmftSettling]
+  // `cmft.usage` payloads buffered per connect_id when CommaBridge worker is unregistered or closed.
+  pending_usage : Map[String, Array[String]]
   // What each session's turns told Comma they spent so far (`lastReportedUsage`).
   reported : Map[String, CmftUsage]
+  // High-water (delivered_at, rowid) of deliveries already consumed by finished turns, for back-to-back turn watermarks.
+  last_delivered : Map[String, (Int64, Int64)]
   // (the wait pool the servers are spoken to on: the actor's connect pool, set as it starts)
   mut pool : Option[WaitPool]
+  mut counter : Option[UsageCounter]
+  mut station_stop : host_runtime::CancelToken
   mut seq : Int64
 }
 
-fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), waking: Map::new(), turns: Map::new(), reported: Map::new(), pool: None, seq: 0L } }
+fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), waking: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), reported: Map::new(), last_delivered: Map::new(), pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), seq: 0L } }
 
 fn CmftState::submit(self : CmftState, conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_http::Pending]) -> Bool {
   let job = CmftMcpJob::{ conn, work, done }
@@ -38,15 +48,16 @@ fn CmftState::submit(self : CmftState, conn : CmftMcpConn, work : CmftMcpWork, d
 
 fn CmftState::mounted(self : CmftState, key : String) -> Bool { self.servers.contains(key) }
 
-/// `syncSessionServers`: those no longer declared let go; one of the same type and URL kept with its new headers (a
-/// refreshed token); any other mounted anew; the session's turn held until each new one answered or five seconds.
+/// `syncSessionServers`: those no longer declared let go; one of the same type and URL whose handshake did not fail
+/// kept with its new headers (a refreshed token); any other (or previously failed) mounted anew after cancelling the
+/// old connection; the session's turn held until each new one answered or five seconds.
 fn CmftState::mount(self : CmftState, key : String, specs : Array[CmftMcpSpec], now_mono : Int64) -> Unit {
   let had = match self.servers.get(key) { Some(m) => m; None => Map::new() }
   let next : Map[String, CmftServer] = Map::new()
   let mut waits = false
   for spec in specs {
     match had.get(spec.name) {
-      Some(old) if old.conn.kind == spec.kind && old.conn.url == spec.url => {
+      Some(old) if old.conn.kind == spec.kind && old.conn.url == spec.url && !old.failed => {
         let _ = old.conn.headers.lock()
         old.conn.headers.set(spec.headers)
         old.conn.headers.unlock()
@@ -54,25 +65,50 @@ fn CmftState::mount(self : CmftState, key : String, specs : Array[CmftMcpSpec], 
         next.set(spec.name, old)
         continue
       }
-      _ => ()
+      Some(old) => {
+        host_runtime::cancel(old.conn.stop)
+        let _ = self.submit(old.conn, CmftMcpWork::Close, None)
+      }
+      None => ()
     }
-    let conn = CmftMcpConn::new(spec)
-    next.set(spec.name, CmftServer::{ conn, tools: [], settled: false })
-    if self.submit(conn, CmftMcpWork::Handshake, None) { waits = true } else { next[spec.name].settled = true }
+    let conn = CmftMcpConn::new(spec, self.station_stop)
+    next.set(spec.name, CmftServer::{ conn, tools: [], settled: false, failed: false })
+    if self.submit(conn, CmftMcpWork::Handshake, None) { waits = true } else { next[spec.name].settled = true; next[spec.name].failed = true }
   }
   for name in had.keys() {
-    if !next.contains(name) { let _ = self.submit(had[name].conn, CmftMcpWork::Close, None) }
+    if !next.contains(name) {
+      host_runtime::cancel(had[name].conn.stop)
+      let _ = self.submit(had[name].conn, CmftMcpWork::Close, None)
+    }
   }
   if next.length() == 0 { let _ = self.servers.remove(key) } else { self.servers.set(key, next) }
   if waits { self.waking.set(key, now_mono + CMFT_MCP_WAKE_MS) } else { let _ = self.waking.remove(key) }
 }
 
-/// `removeSessionServers`: a session closed lets its servers go.
+/// `removeSessionServers`: a session closed/archived synchronously cancels all live MCP connections before bounded cleanup.
 fn CmftState::drop(self : CmftState, key : String) -> Unit {
-  match self.servers.get(key) { Some(m) => { for name in m.keys() { let _ = self.submit(m[name].conn, CmftMcpWork::Close, None) } }; None => () }
+  match self.servers.get(key) {
+    Some(m) => {
+      for name in m.keys() {
+        host_runtime::cancel(m[name].conn.stop)
+        let _ = self.submit(m[name].conn, CmftMcpWork::Close, None)
+      }
+    }
+    None => ()
+  }
   let _ = self.servers.remove(key)
   let _ = self.waking.remove(key)
   let _ = self.turns.remove(key)
+}
+
+/// Station shutdown: synchronously cancel every live MCP connection across all sessions so in-flight 900s calls abort at once.
+fn CmftState::stop_all(self : CmftState) -> Unit {
+  for key in self.servers.keys() {
+    let m = self.servers[key]
+    for name in m.keys() { host_runtime::cancel(m[name].conn.stop) }
+  }
+  self.servers.clear()
+  self.waking.clear()
 }
 
 /// Whether session `key`'s next turn waits for its servers.
@@ -96,8 +132,8 @@ fn CmftState::settle(self : CmftState, w : World, now_mono : Int64) -> Bool {
       srv.conn.outcome.set(None)
       srv.conn.outcome.unlock()
       match got {
-        Some(Ok(tools)) => { srv.tools = match base_codec::json_parse(tools) { Ok(Arr(xs)) => xs; _ => [] }; srv.settled = true }
-        Some(Err(e)) => { srv.settled = true; io_eprintln(w, "comma: a session's MCP server " + name + " did not answer (" + key + "): " + e) }
+        Some(Ok(tools)) => { srv.tools = match base_codec::json_parse(tools) { Ok(Arr(xs)) => xs; _ => [] }; srv.settled = true; srv.failed = false }
+        Some(Err(e)) => { srv.settled = true; srv.failed = true; io_eprintln(w, "comma: a session's MCP server " + name + " did not answer (" + key + "): " + e) }
         None => ()
       }
     }
