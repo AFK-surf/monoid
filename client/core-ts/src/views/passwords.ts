@@ -19,7 +19,7 @@
 //   one-time code (passwords/totp.ts) and URI rules sent to the station's `/browser/sign-ins/<id>/fill-for` from here,
 //   after the person's presence, so none of it passes through the app's UI; the station decides by the rules which page
 //   takes it.
-import { Effect } from "effect";
+import { Effect, Semaphore } from "effect";
 import type { Inner } from "../core.ts";
 import { handlers, hooks } from "../core/execute.ts";
 import type { Call } from "../core/calls.ts";
@@ -146,6 +146,12 @@ type MemState = {
   unlockUntil: number;
   lockGen: number;
   unlockEpoch: number;
+  /// Bumped only by explicit lock/disable/disconnect/sign-out (not by a preceding connect committing), so a queued
+  /// `connect` still supersedes an earlier `connect` while being cancelled by any lock/sign-out.
+  cancelEpoch: number;
+  /// Serializes state-mutating Bitwarden transitions (`connect`, `unlock`, `sync`, `setSettings`, `setEnabled`,
+  /// `disconnect`) so overlapping calls cannot interleave config, credentials, token, and user key (matches Pion `pw_in_turn`).
+  stateTurn: ReturnType<typeof Semaphore.makeUnsafe>;
   /// Pending requests per workspace: `ws -> { id -> { request, station } }`.
   requests: Map<string, Map<string, { request: PasswordRequest; station: string }>>;
   /// Recent use history per workspace: `ws -> { id -> PasswordHistoryEntry }`.
@@ -183,6 +189,8 @@ function mem(inner: Inner): MemState {
       unlockUntil: 0,
       lockGen: 0,
       unlockEpoch: 0,
+      cancelEpoch: 0,
+      stateTurn: Semaphore.makeUnsafe(1),
       requests: new Map(),
       history: new Map(),
       settled: new Map(),
@@ -326,10 +334,13 @@ function armLockTimer(inner: Inner): void {
   );
 }
 
-function clearUnlockedMemory(inner: Inner): void {
+function clearUnlockedMemory(inner: Inner, opts?: { cancelQueued?: boolean }): void {
   const m = mem(inner);
   m.lockGen += 1;
   m.unlockEpoch += 1;
+  if (opts?.cancelQueued !== false) {
+    m.cancelEpoch += 1;
+  }
   m.unlocked = false;
   m.unlockUntil = 0;
   m.userKey = null;
@@ -460,17 +471,41 @@ function randomHex(inner: Inner, bytes: number): string {
   return hex(b);
 }
 
-function ensureAccessToken(
+function inStateTurn<A>(
+  inner: Inner,
+  effect: Effect.Effect<A, CoreError>,
+  opts?: { fence?: "unlock" | "cancel" },
+): Effect.Effect<A, CoreError> {
+  return Effect.suspend(() => {
+    const m = mem(inner);
+    const entryUnlock = m.unlockEpoch;
+    const entryCancel = m.cancelEpoch;
+    return m.stateTurn.withPermits(1)(
+      Effect.gen(function* () {
+        if (opts?.fence === "unlock" && mem(inner).unlockEpoch !== entryUnlock) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
+        if (opts?.fence === "cancel" && mem(inner).cancelEpoch !== entryCancel) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
+        yield* loadConfig(inner);
+        return yield* effect;
+      }),
+    );
+  });
+}
+
+function fetchAccessToken(
   inner: Inner,
   config: BitwardenConfig,
   urls: BitwardenUrls,
   checkFence?: () => Effect.Effect<void, CoreError>,
-): Effect.Effect<string, CoreError> {
+): Effect.Effect<{ accessToken: string; expiresAt: number }, CoreError> {
   return Effect.gen(function* () {
     if (checkFence) yield* checkFence();
     const m = mem(inner);
     if (hasValidCachedToken(m, config, inner.host.nowMs())) {
-      return m.accessToken!;
+      return { accessToken: m.accessToken!, expiresAt: m.tokenExpiresAt };
     }
     const creds = yield* loadCredentials(inner);
     if (checkFence) yield* checkFence();
@@ -486,10 +521,7 @@ function ensureAccessToken(
     if (creds.refreshToken) {
       const refreshed = yield* refreshAccessToken(inner.host, urls, creds.refreshToken);
       if (checkFence) yield* checkFence();
-      m.accessToken = refreshed.accessToken;
-      m.tokenServerUrl = config.serverUrl;
-      m.tokenEmail = config.email;
-      m.tokenExpiresAt = inner.host.nowMs() + refreshed.expiresIn * 1000;
+      const expiresAt = inner.host.nowMs() + refreshed.expiresIn * 1000;
       if (refreshed.refreshToken && refreshed.refreshToken !== creds.refreshToken) {
         yield* saveCredentials(inner, {
           ...creds,
@@ -499,7 +531,7 @@ function ensureAccessToken(
         });
         if (checkFence) yield* checkFence();
       }
-      return refreshed.accessToken;
+      return { accessToken: refreshed.accessToken, expiresAt };
     }
     if (creds.clientId && creds.clientSecret) {
       const tokenOut = yield* loginApiKey(inner.host, urls, {
@@ -512,66 +544,50 @@ function ensureAccessToken(
       if (tokenOut.kind !== "ok") {
         return yield* fail("password_auth_expired", t("core-views.passwords.apiKeyFailed"));
       }
-      m.accessToken = tokenOut.accessToken;
-      m.tokenServerUrl = config.serverUrl;
-      m.tokenEmail = config.email;
-      m.tokenExpiresAt = inner.host.nowMs() + tokenOut.expiresIn * 1000;
-      return tokenOut.accessToken;
+      return {
+        accessToken: tokenOut.accessToken,
+        expiresAt: inner.host.nowMs() + tokenOut.expiresIn * 1000,
+      };
     }
     return yield* fail("password_auth_expired", t("core-views.passwords.sessionExpired"));
   });
 }
 
-function syncUnlockedItems(
+function ensureAccessToken(
   inner: Inner,
   config: BitwardenConfig,
-  userKey: SymmetricKey,
-  expectedEpoch: number,
-): Effect.Effect<BitwardenItem[], CoreError> {
+  urls: BitwardenUrls,
+  checkFence?: () => Effect.Effect<void, CoreError>,
+): Effect.Effect<string, CoreError> {
   return Effect.gen(function* () {
-    const checkSyncFence = (): Effect.Effect<void, CoreError> =>
-      Effect.suspend(() => {
-        const cur = mem(inner);
-        if (
-          cur.unlockEpoch !== expectedEpoch ||
-          !cur.enabled ||
-          cur.config === null ||
-          cur.config.serverUrl !== config.serverUrl ||
-          cur.config.email !== config.email
-        ) {
-          return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
-        return Effect.void;
-      });
-    const urls = normalizeBitwardenUrls(config.serverUrl);
-    const token = yield* ensureAccessToken(inner, config, urls, checkSyncFence);
-    const synced = yield* syncVault(inner.host, urls, token, userKey);
-    yield* checkSyncFence();
+    const tok = yield* fetchAccessToken(inner, config, urls, checkFence);
+    if (checkFence) yield* checkFence();
     const m = mem(inner);
-    m.items = synced.items;
-    m.folders = synced.folders;
-    m.policyDefaultMatch = synced.policyDefaultMatch;
-    m.lastSyncAt = inner.host.nowMs();
-    if (synced.protectedKey && synced.protectedKey !== config.protectedKey) {
-      yield* saveConfig(inner, { ...m.config!, protectedKey: synced.protectedKey });
-    }
-    return visibleItems(m);
+    m.accessToken = tok.accessToken;
+    m.tokenServerUrl = config.serverUrl;
+    m.tokenEmail = config.email;
+    m.tokenExpiresAt = tok.expiresAt;
+    return tok.accessToken;
   });
 }
 
-function storeUserKeyForMethod(
+function storeUserKeyOnly(
   inner: Inner,
   userKey: SymmetricKey,
   method: UnlockMethod,
   pin?: string,
 ): Effect.Effect<void, CoreError> {
   return Effect.gen(function* () {
-    if (!inner.host.secureSet || !inner.host.secureDelete) {
+    if (!inner.host.secureSet) {
       return yield* fail("password_unavailable", t("core-views.passwords.unavailable"));
     }
     if (method === "biometric") {
-      yield* Effect.mapError(inner.host.secureSet(BIO_USER_KEY, joinSymmetricKey(userKey), { user: true }), asCoreError);
-      yield* Effect.ignore(inner.host.secureDelete(PIN_USER_KEY));
+      const raw = joinSymmetricKey(userKey);
+      try {
+        yield* Effect.mapError(inner.host.secureSet(BIO_USER_KEY, raw, { user: true }), asCoreError);
+      } finally {
+        raw.fill(0);
+      }
     } else if (method === "pin") {
       if (!pin || pin.length < 4) {
         return yield* fail("password_pin_invalid", t("core-views.passwords.pinTooShort"));
@@ -582,11 +598,117 @@ function storeUserKeyForMethod(
       inner.host.randomBytes(iv);
       const wrapped = wrapUserKeyWithPin(userKey, pin, salt, iv, inner.host.pbkdf2Sha256?.bind(inner.host));
       yield* savePinBlob(inner, { v: 1, salt: base64(salt), wrapped, failures: 0 });
-      yield* Effect.ignore(inner.host.secureDelete(BIO_USER_KEY));
-    } else {
-      yield* Effect.ignore(inner.host.secureDelete(BIO_USER_KEY));
+    }
+  });
+}
+
+function forgetOtherUnlockKeys(inner: Inner, method: UnlockMethod): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    if (!inner.host.secureDelete) return;
+    if (method !== "pin") {
       yield* Effect.ignore(inner.host.secureDelete(PIN_USER_KEY));
     }
+    if (method !== "biometric") {
+      yield* Effect.ignore(inner.host.secureDelete(BIO_USER_KEY));
+    }
+  });
+}
+
+/// Persists a new Bitwarden connection in commit order (`CREDS_KEY` -> `CONFIG_KEY` -> `ENABLED_KEY` -> chosen unlock
+/// key slot, then removes unused unlock slots) and rolls back `CONFIG_KEY`, `CREDS_KEY`, and `ENABLED_KEY` to the
+/// previous connection if any write fails or the fence trips before commit (matches Pion `pw_connect_keep_k`).
+function persistConnectWithRollback(
+  inner: Inner,
+  config: BitwardenConfig,
+  creds: StoredCredentials,
+  userKey: SymmetricKey,
+  unlockMethod: UnlockMethod,
+  pin: string | undefined,
+  checkFence: () => Effect.Effect<void, CoreError>,
+): Effect.Effect<void, CoreError> {
+  return Effect.gen(function* () {
+    if (!inner.host.secureGet || !inner.host.secureSet || !inner.host.secureDelete) {
+      return yield* fail("password_unavailable", t("core-views.passwords.unavailable"));
+    }
+    const m = mem(inner);
+    const prevConfig = m.config;
+    const prevEnabled = m.enabled;
+    const prevCredsRaw = yield* Effect.mapError(inner.host.secureGet(CREDS_KEY, { user: false }), asCoreError);
+
+    const zeroPrevCreds = () => {
+      if (prevCredsRaw) prevCredsRaw.fill(0);
+    };
+
+    let wroteCreds = false;
+    let wroteConfig = false;
+    let wroteEnabled = false;
+
+    const restoreAndFail = (err: CoreError): Effect.Effect<never, CoreError> =>
+      Effect.gen(function* () {
+        let allRestored = true;
+        let configMatchesPrev = !wroteConfig;
+        if (wroteConfig) {
+          const cfgRestore = yield* Effect.result(
+            prevConfig
+              ? Effect.mapError(inner.host.storageSet(CONFIG_KEY, utf8(JSON.stringify(prevConfig))), asCoreError)
+              : Effect.mapError(inner.host.storageDelete(CONFIG_KEY), asCoreError),
+          );
+          if (cfgRestore._tag === "Failure") {
+            allRestored = false;
+          } else {
+            configMatchesPrev = true;
+          }
+        }
+        // Restore credentials whenever config still/again matches prevConfig, so disk never pairs old config with new
+        // creds or vice versa (including when CONFIG_KEY failed to write and stayed at prevConfig).
+        if (wroteCreds && configMatchesPrev) {
+          const credsRestore = yield* Effect.result(
+            prevCredsRaw
+              ? Effect.mapError(inner.host.secureSet!(CREDS_KEY, prevCredsRaw, { user: false }), asCoreError)
+              : Effect.mapError(inner.host.secureDelete!(CREDS_KEY), asCoreError),
+          );
+          if (credsRestore._tag === "Failure") allRestored = false;
+        }
+        if (wroteEnabled) {
+          const enRestore = yield* Effect.result(
+            Effect.mapError(inner.host.storageSet(ENABLED_KEY, utf8(prevEnabled ? "1" : "0")), asCoreError),
+          );
+          if (enRestore._tag === "Failure") allRestored = false;
+        }
+        zeroPrevCreds();
+        if (allRestored) {
+          m.config = prevConfig;
+          m.enabled = prevEnabled;
+          m.loaded = true;
+        } else {
+          m.config = null;
+          m.loaded = false;
+        }
+        notifyChanged(inner, null);
+        return yield* Effect.fail(err);
+      });
+
+    const step = (eff: Effect.Effect<void, CoreError>, onWritten?: () => void): Effect.Effect<void, CoreError> =>
+      Effect.gen(function* () {
+        const fenced = yield* Effect.result(checkFence());
+        if (fenced._tag === "Failure") return yield* restoreAndFail(fenced.failure);
+        const res = yield* Effect.result(eff);
+        if (res._tag === "Failure") return yield* restoreAndFail(res.failure);
+        if (onWritten) onWritten();
+      });
+
+    yield* step(saveCredentials(inner, creds), () => {
+      wroteCreds = true;
+    });
+    yield* step(Effect.mapError(inner.host.storageSet(CONFIG_KEY, utf8(JSON.stringify(config))), asCoreError), () => {
+      wroteConfig = true;
+    });
+    yield* step(Effect.mapError(inner.host.storageSet(ENABLED_KEY, utf8("1")), asCoreError), () => {
+      wroteEnabled = true;
+    });
+    yield* step(storeUserKeyOnly(inner, userKey, unlockMethod, pin));
+    zeroPrevCreds();
+    yield* forgetOtherUnlockKeys(inner, unlockMethod);
   });
 }
 
@@ -950,14 +1072,24 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
     switch (call.name) {
       case "setEnabled": {
         const enabled = p.enabled === true;
-        yield* Effect.mapError(inner.host.storageSet(ENABLED_KEY, utf8(enabled ? "1" : "0")), asCoreError);
-        const m = mem(inner);
-        m.enabled = enabled;
         if (!enabled) {
+          // Lock immediately outside the turn so any in-flight connect/unlock trips its epoch fence.
           clearUnlockedMemory(inner);
+          notifyChanged(inner, null);
         }
-        notifyChanged(inner, null);
-        return passwordsView(inner, ws);
+        return yield* inStateTurn(
+          inner,
+          Effect.gen(function* () {
+            yield* Effect.mapError(inner.host.storageSet(ENABLED_KEY, utf8(enabled ? "1" : "0")), asCoreError);
+            const m = mem(inner);
+            m.enabled = enabled;
+            if (!enabled) {
+              clearUnlockedMemory(inner);
+            }
+            notifyChanged(inner, null);
+            return passwordsView(inner, ws);
+          }),
+        );
       }
 
       case "connect": {
@@ -986,288 +1118,320 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           return yield* fail("password_pin_invalid", t("core-views.passwords.pinTooShort"));
         }
 
-        const deviceId = mem(inner).config?.deviceId ?? randomHex(inner, 16);
-        // Lock and advance unlockEpoch before starting replacement I/O so any overlapping save/sync/approve
-        // or earlier connect cannot mix tokens/keys/config across Bitwarden accounts or servers.
-        clearUnlockedMemory(inner);
-        notifyChanged(inner, null);
-        const connectEpoch = mem(inner).unlockEpoch;
-        const checkConnectFence = (): Effect.Effect<void, CoreError> =>
-          Effect.suspend(() => {
-            if (mem(inner).unlockEpoch !== connectEpoch) {
-              return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-            }
-            return Effect.void;
-          });
-
-        const argon2 = inner.host.argon2id?.bind(inner.host);
-        const pbkdf2Native = inner.host.pbkdf2Sha256?.bind(inner.host);
-
-        let tokenOut;
-        let kdf: KdfConfig;
-        let creds: StoredCredentials;
-
-        if (authMode === "apiKey") {
-          kdf = yield* prelogin(inner.host, urls, email);
-          yield* checkConnectFence();
-          tokenOut = yield* loginApiKey(inner.host, urls, { clientId, clientSecret, deviceId, deviceName: "still.fail" });
-          yield* checkConnectFence();
-          if (tokenOut.kind !== "ok") {
-            return yield* fail("password_auth", tokenOut.message);
-          }
-          if (tokenOut.kdf) kdf = tokenOut.kdf;
-          creds = {
-            clientId,
-            clientSecret,
-            serverUrl: urls.base,
-            email,
-            ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}),
-          };
-        } else {
-          kdf = yield* prelogin(inner.host, urls, email);
-          yield* checkConnectFence();
-          const masterKeyForHash = deriveMasterKey(masterPassword, email, kdf, argon2, pbkdf2Native);
-          const masterPasswordHash = deriveMasterPasswordHash(masterKeyForHash, masterPassword);
-          tokenOut = yield* loginPassword(inner.host, urls, {
-            email,
-            masterPasswordHash,
-            deviceId,
-            deviceName: "still.fail",
-            ...(typeof p.twoFactorProvider === "string" ? { twoFactorProvider: p.twoFactorProvider } : {}),
-            ...(typeof p.twoFactorToken === "string" && p.twoFactorToken.trim() !== "" ? { twoFactorToken: p.twoFactorToken.trim() } : {}),
-            ...(typeof p.newDeviceOtp === "string" && p.newDeviceOtp.trim() !== "" ? { newDeviceOtp: p.newDeviceOtp.trim() } : {}),
-          });
-          yield* checkConnectFence();
-          if (tokenOut.kind === "twoFactor") {
-            return { status: "twoFactor", providers: tokenOut.providers, message: tokenOut.message };
-          }
-          if (tokenOut.kind === "newDevice") {
-            return { status: "newDevice", message: tokenOut.message };
-          }
-          if (tokenOut.kdf) kdf = tokenOut.kdf;
-          creds = {
-            serverUrl: urls.base,
-            email,
-            ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}),
-          };
-        }
-
-        // Derive master key (with final KDF params) and decrypt user symmetric key.
-        // Never store `masterPassword` anywhere!
-        const masterKey = deriveMasterKey(masterPassword, email, kdf, argon2, pbkdf2Native);
-        let protectedKey = tokenOut.protectedKey ?? "";
-        if (protectedKey === "") {
-          // API key flow may omit `Key` from token response; fetch `/api/sync` profile.key.
-          const syncEndpoint = `${urls.api}/sync`;
-          const preSyncRes = yield* Effect.mapError(
-            inner.host.fetch({
-              method: "GET",
-              url: `${syncEndpoint}?excludeDomains=true`,
-              headers: [
-                ["authorization", `Bearer ${tokenOut.accessToken}`],
-                ["accept", "application/json"],
-              ],
-              body: null,
-            }),
-            (e) => new CoreError("password_network", t("core-views.passwords.profileFetchFailed", { error: e.message })),
-          );
-          yield* checkConnectFence();
-          if (preSyncRes.status === 404) {
-            return yield* fail(
-              "password_endpoint",
-              `Bitwarden endpoint not found: GET ${syncEndpoint} (HTTP 404). Check the server URL or whether your server supports this endpoint.`,
-            );
-          }
-          if (preSyncRes.status < 200 || preSyncRes.status >= 300) {
-            return yield* fail(
-              "password_sync",
-              `Bitwarden sync failed (GET ${syncEndpoint}, HTTP ${preSyncRes.status}).`,
-            );
-          }
-          try {
-            const parsed = JSON.parse(fromUtf8(preSyncRes.body)) as unknown;
-            if (isObject(parsed) && isObject(parsed.profile) && typeof parsed.profile.key === "string") {
-              protectedKey = parsed.profile.key;
-            }
-          } catch {
-            // handled below
-          }
-        }
-        if (protectedKey === "") {
-          return yield* fail("password_decrypt", t("core-views.passwords.missingProtectedKey"));
-        }
-
-        const userKey = yield* Effect.try({
-          try: () => decryptUserKey(protectedKey, masterKey),
-          catch: () => new CoreError("password_decrypt", t("core-views.passwords.wrongMasterPassword")),
-        });
-
-        // Store credentials and protected user key according to chosen unlock method.
-        yield* checkConnectFence();
-        yield* saveCredentials(inner, creds);
-        yield* checkConnectFence();
-        yield* storeUserKeyForMethod(inner, userKey, unlockMethod, pin);
-        yield* checkConnectFence();
-
-        const config: BitwardenConfig = {
-          v: 1,
-          provider: "bitwarden",
-          serverUrl: urls.base,
-          email,
-          authMode,
-          deviceId,
-          kdf,
-          protectedKey,
-          unlockMethod,
-          timeoutMinutes,
-          ...(folderName ? { folderName } : {}),
-        };
-        yield* Effect.mapError(inner.host.storageSet(CONFIG_KEY, utf8(JSON.stringify(config))), asCoreError);
-        yield* Effect.mapError(inner.host.storageSet(ENABLED_KEY, utf8("1")), asCoreError);
-
-        const m = mem(inner);
-        if (m.unlockEpoch !== connectEpoch) {
-          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
-        // Publish new config and matching access token together after persistence, before syncing items.
-        m.config = config;
-        m.loaded = true;
-        m.enabled = true;
-        m.accessToken = tokenOut.accessToken;
-        m.tokenServerUrl = config.serverUrl;
-        m.tokenEmail = config.email;
-        m.tokenExpiresAt = inner.host.nowMs() + tokenOut.expiresIn * 1000;
-        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey, connectEpoch));
-        if (syncRes._tag === "Failure") {
-          if (m.unlockEpoch === connectEpoch) {
-            clearUnlockedMemory(inner);
+        return yield* inStateTurn(
+          inner,
+          Effect.gen(function* () {
+            const deviceId = mem(inner).config?.deviceId ?? randomHex(inner, 16);
+            // Lock and advance unlockEpoch before starting replacement I/O so any overlapping save/approve
+            // cannot mix tokens/keys/config across Bitwarden accounts or servers.
+            clearUnlockedMemory(inner, { cancelQueued: false });
             notifyChanged(inner, null);
-          }
-          return yield* Effect.fail(syncRes.failure);
-        }
-        if (
-          m.unlockEpoch !== connectEpoch ||
-          !m.enabled ||
-          m.config === null ||
-          m.config.serverUrl !== config.serverUrl ||
-          m.config.email !== config.email
-        ) {
-          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
-        m.userKey = userKey;
-        m.unlocked = true;
-        m.pinLockedOut = false;
-        armLockTimer(inner);
-        notifyChanged(inner, null);
-        return { status: "connected", itemCount: visibleItems(m).length };
+            const connectEpoch = mem(inner).unlockEpoch;
+            const checkConnectFence = (): Effect.Effect<void, CoreError> =>
+              Effect.suspend(() => {
+                if (mem(inner).unlockEpoch !== connectEpoch) {
+                  return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+                }
+                return Effect.void;
+              });
+
+            const argon2 = inner.host.argon2id?.bind(inner.host);
+            const pbkdf2Native = inner.host.pbkdf2Sha256?.bind(inner.host);
+
+            let tokenOut;
+            let kdf: KdfConfig;
+            let creds: StoredCredentials;
+
+            if (authMode === "apiKey") {
+              kdf = yield* prelogin(inner.host, urls, email);
+              yield* checkConnectFence();
+              tokenOut = yield* loginApiKey(inner.host, urls, { clientId, clientSecret, deviceId, deviceName: "still.fail" });
+              yield* checkConnectFence();
+              if (tokenOut.kind !== "ok") {
+                return yield* fail("password_auth", tokenOut.message);
+              }
+              if (tokenOut.kdf) kdf = tokenOut.kdf;
+              creds = {
+                clientId,
+                clientSecret,
+                serverUrl: urls.base,
+                email,
+                ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}),
+              };
+            } else {
+              kdf = yield* prelogin(inner.host, urls, email);
+              yield* checkConnectFence();
+              const masterKeyForHash = deriveMasterKey(masterPassword, email, kdf, argon2, pbkdf2Native);
+              const masterPasswordHash = deriveMasterPasswordHash(masterKeyForHash, masterPassword);
+              tokenOut = yield* loginPassword(inner.host, urls, {
+                email,
+                masterPasswordHash,
+                deviceId,
+                deviceName: "still.fail",
+                ...(typeof p.twoFactorProvider === "string" ? { twoFactorProvider: p.twoFactorProvider } : {}),
+                ...(typeof p.twoFactorToken === "string" && p.twoFactorToken.trim() !== "" ? { twoFactorToken: p.twoFactorToken.trim() } : {}),
+                ...(typeof p.newDeviceOtp === "string" && p.newDeviceOtp.trim() !== "" ? { newDeviceOtp: p.newDeviceOtp.trim() } : {}),
+              });
+              yield* checkConnectFence();
+              if (tokenOut.kind === "twoFactor") {
+                return { status: "twoFactor", providers: tokenOut.providers, message: tokenOut.message };
+              }
+              if (tokenOut.kind === "newDevice") {
+                return { status: "newDevice", message: tokenOut.message };
+              }
+              if (tokenOut.kdf) kdf = tokenOut.kdf;
+              creds = {
+                serverUrl: urls.base,
+                email,
+                ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}),
+              };
+            }
+
+            // Derive master key (with final KDF params) and decrypt user symmetric key.
+            // Never store `masterPassword` anywhere!
+            const masterKey = deriveMasterKey(masterPassword, email, kdf, argon2, pbkdf2Native);
+            let protectedKey = tokenOut.protectedKey ?? "";
+            if (protectedKey === "") {
+              // API key flow may omit `Key` from token response; fetch `/api/sync` profile.key.
+              const syncEndpoint = `${urls.api}/sync`;
+              const preSyncRes = yield* Effect.mapError(
+                inner.host.fetch({
+                  method: "GET",
+                  url: `${syncEndpoint}?excludeDomains=true`,
+                  headers: [
+                    ["authorization", `Bearer ${tokenOut.accessToken}`],
+                    ["accept", "application/json"],
+                  ],
+                  body: null,
+                }),
+                (e) => new CoreError("password_network", t("core-views.passwords.profileFetchFailed", { error: e.message })),
+              );
+              yield* checkConnectFence();
+              if (preSyncRes.status === 404) {
+                return yield* fail(
+                  "password_endpoint",
+                  `Bitwarden endpoint not found: GET ${syncEndpoint} (HTTP 404). Check the server URL or whether your server supports this endpoint.`,
+                );
+              }
+              if (preSyncRes.status < 200 || preSyncRes.status >= 300) {
+                return yield* fail(
+                  "password_sync",
+                  `Bitwarden sync failed (GET ${syncEndpoint}, HTTP ${preSyncRes.status}).`,
+                );
+              }
+              try {
+                const parsed = JSON.parse(fromUtf8(preSyncRes.body)) as unknown;
+                if (isObject(parsed) && isObject(parsed.profile) && typeof parsed.profile.key === "string") {
+                  protectedKey = parsed.profile.key;
+                }
+              } catch {
+                // handled below
+              }
+            }
+            if (protectedKey === "") {
+              return yield* fail("password_decrypt", t("core-views.passwords.missingProtectedKey"));
+            }
+
+            const userKey = yield* Effect.try({
+              try: () => decryptUserKey(protectedKey, masterKey),
+              catch: () => new CoreError("password_decrypt", t("core-views.passwords.wrongMasterPassword")),
+            });
+
+            // Sync items using local token/key before touching disk or publishing any in-memory connection state,
+            // so a failed initial sync leaves the previous connection untouched and never exposes half-published state.
+            yield* checkConnectFence();
+            const synced = yield* syncVault(inner.host, urls, tokenOut.accessToken, userKey);
+            yield* checkConnectFence();
+
+            const finalProtectedKey = synced.protectedKey && synced.protectedKey !== "" ? synced.protectedKey : protectedKey;
+            const config: BitwardenConfig = {
+              v: 1,
+              provider: "bitwarden",
+              serverUrl: urls.base,
+              email,
+              authMode,
+              deviceId,
+              kdf,
+              protectedKey: finalProtectedKey,
+              unlockMethod,
+              timeoutMinutes,
+              ...(folderName ? { folderName } : {}),
+            };
+
+            yield* persistConnectWithRollback(inner, config, creds, userKey, unlockMethod, pin, checkConnectFence);
+
+            const m = mem(inner);
+            if (m.unlockEpoch !== connectEpoch) {
+              // Disk committed the new connection just as lock/sign-out fired: keep memory synced to disk, locked.
+              m.config = config;
+              m.loaded = true;
+              m.enabled = true;
+              m.pinLockedOut = false;
+              notifyChanged(inner, null);
+              return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+            }
+
+            // Atomically publish account, token, key, items, and unlocked state together after sync + persistence.
+            // Advance unlockEpoch so any queued unlock from before/during this connect is fenced out.
+            m.unlockEpoch += 1;
+            m.config = config;
+            m.loaded = true;
+            m.enabled = true;
+            m.accessToken = tokenOut.accessToken;
+            m.tokenServerUrl = config.serverUrl;
+            m.tokenEmail = config.email;
+            m.tokenExpiresAt = inner.host.nowMs() + tokenOut.expiresIn * 1000;
+            m.items = synced.items;
+            m.folders = synced.folders;
+            m.policyDefaultMatch = synced.policyDefaultMatch;
+            m.lastSyncAt = inner.host.nowMs();
+            m.userKey = userKey;
+            m.unlocked = true;
+            m.pinLockedOut = false;
+            armLockTimer(inner);
+            notifyChanged(inner, null);
+            return { status: "connected", itemCount: visibleItems(m).length };
+          }),
+          { fence: "cancel" },
+        );
       }
 
       case "unlock": {
-        const m0 = mem(inner);
-        if (!m0.enabled) {
-          return yield* fail("password_disabled", t("core-views.passwords.disabled"));
-        }
-        const config = m0.config;
-        if (!config) {
-          return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
-        }
-        const epoch = m0.unlockEpoch;
-        const masterPassword = typeof p.masterPassword === "string" && p.masterPassword !== "" ? p.masterPassword : null;
-        const pin = typeof p.pin === "string" && p.pin !== "" ? p.pin : null;
-        let userKey: SymmetricKey | null = null;
-
-        if (masterPassword !== null) {
-          const argon2 = inner.host.argon2id?.bind(inner.host);
-          const masterKey = deriveMasterKey(masterPassword, config.email, config.kdf, argon2, inner.host.pbkdf2Sha256?.bind(inner.host));
-          userKey = yield* Effect.try({
-            try: () => decryptUserKey(config.protectedKey, masterKey),
-            catch: () => new CoreError("password_decrypt", t("core-views.passwords.wrongMasterPassword")),
-          });
-        } else if (config.unlockMethod === "biometric") {
-          const raw = yield* Effect.mapError(
-            inner.host.secureGet!(BIO_USER_KEY, { user: true, reason: t("core-views.passwords.biometricReason") }),
-            asCoreError,
-          );
-          if (!raw) {
-            return yield* fail("password_unlock_password", t("core-views.passwords.biometricUnavailable"));
-          }
-          userKey = yield* Effect.try({
-            try: () => splitSymmetricKey(raw),
-            catch: () => new CoreError("password_unlock_password", t("core-views.passwords.storedKeyInvalid")),
-          });
-        } else if (config.unlockMethod === "pin") {
-          if (pin === null) {
-            return yield* fail("password_pin_required", t("core-views.passwords.pinRequired"));
-          }
-          const blob = yield* loadPinBlob(inner);
-          if (!blob) {
-            mem(inner).pinLockedOut = true;
-            notifyChanged(inner, null);
-            return yield* fail("password_unlock_password", t("core-views.passwords.pinUnavailable"));
-          }
-          const salt = fromBase64(blob.salt);
-          if (!salt) {
-            yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
-            mem(inner).pinLockedOut = true;
-            notifyChanged(inner, null);
-            return yield* fail("password_unlock_password", t("core-views.passwords.pinReset"));
-          }
-          const unwrapped = yield* Effect.result(Effect.try({
-            try: () => unwrapUserKeyWithPin(blob.wrapped, pin, salt, inner.host.pbkdf2Sha256?.bind(inner.host)),
-            catch: () => new CoreError("password_pin_wrong", t("core-views.passwords.pinWrong", { n: 0 })),
-          }));
-          if (unwrapped._tag === "Failure") {
-            const failures = blob.failures + 1;
-            if (failures >= MAX_PIN_FAILURES) {
-              yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
-              mem(inner).pinLockedOut = true;
-              notifyChanged(inner, null);
-              return yield* fail("password_pin_lockout", t("core-views.passwords.pinLockout"));
+        return yield* inStateTurn(
+          inner,
+          Effect.gen(function* () {
+            const m0 = mem(inner);
+            if (!m0.enabled) {
+              return yield* fail("password_disabled", t("core-views.passwords.disabled"));
             }
-            yield* savePinBlob(inner, { ...blob, failures });
-            return yield* fail("password_pin_wrong", t("core-views.passwords.pinWrong", { n: MAX_PIN_FAILURES - failures }));
-          }
-          if (blob.failures > 0) {
-            yield* savePinBlob(inner, { ...blob, failures: 0 });
-          }
-          userKey = unwrapped.success;
-        } else {
-          return yield* fail("password_unlock_password", t("core-views.passwords.enterMasterPassword"));
-        }
+            const config = m0.config;
+            if (!config) {
+              return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
+            }
+            const epoch = m0.unlockEpoch;
+            const checkUnlockFence = (): Effect.Effect<void, CoreError> =>
+              Effect.suspend(() => {
+                const cur = mem(inner);
+                if (
+                  cur.unlockEpoch !== epoch ||
+                  !cur.enabled ||
+                  cur.config === null ||
+                  cur.config.serverUrl !== config.serverUrl ||
+                  cur.config.email !== config.email
+                ) {
+                  return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+                }
+                return Effect.void;
+              });
 
-        const m = mem(inner);
-        if (
-          m.unlockEpoch !== epoch ||
-          !m.enabled ||
-          m.config === null ||
-          m.config.serverUrl !== config.serverUrl ||
-          m.config.email !== config.email
-        ) {
-          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
-        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey, epoch));
-        if (syncRes._tag === "Failure") {
-          if (m.unlockEpoch === epoch) {
-            clearUnlockedMemory(inner);
+            const masterPassword = typeof p.masterPassword === "string" && p.masterPassword !== "" ? p.masterPassword : null;
+            const pin = typeof p.pin === "string" && p.pin !== "" ? p.pin : null;
+            let userKey: SymmetricKey | null = null;
+
+            if (masterPassword !== null) {
+              const argon2 = inner.host.argon2id?.bind(inner.host);
+              const masterKey = deriveMasterKey(masterPassword, config.email, config.kdf, argon2, inner.host.pbkdf2Sha256?.bind(inner.host));
+              userKey = yield* Effect.try({
+                try: () => decryptUserKey(config.protectedKey, masterKey),
+                catch: () => new CoreError("password_decrypt", t("core-views.passwords.wrongMasterPassword")),
+              });
+            } else if (config.unlockMethod === "biometric") {
+              const raw = yield* Effect.mapError(
+                inner.host.secureGet!(BIO_USER_KEY, { user: true, reason: t("core-views.passwords.biometricReason") }),
+                asCoreError,
+              );
+              if (!raw) {
+                return yield* fail("password_unlock_password", t("core-views.passwords.biometricUnavailable"));
+              }
+              userKey = yield* Effect.try({
+                try: () => splitSymmetricKey(raw),
+                catch: () => new CoreError("password_unlock_password", t("core-views.passwords.storedKeyInvalid")),
+              });
+            } else if (config.unlockMethod === "pin") {
+              if (pin === null) {
+                return yield* fail("password_pin_required", t("core-views.passwords.pinRequired"));
+              }
+              const blob = yield* loadPinBlob(inner);
+              if (!blob) {
+                mem(inner).pinLockedOut = true;
+                notifyChanged(inner, null);
+                return yield* fail("password_unlock_password", t("core-views.passwords.pinUnavailable"));
+              }
+              const salt = fromBase64(blob.salt);
+              if (!salt) {
+                yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
+                mem(inner).pinLockedOut = true;
+                notifyChanged(inner, null);
+                return yield* fail("password_unlock_password", t("core-views.passwords.pinReset"));
+              }
+              const unwrapped = yield* Effect.result(Effect.try({
+                try: () => unwrapUserKeyWithPin(blob.wrapped, pin, salt, inner.host.pbkdf2Sha256?.bind(inner.host)),
+                catch: () => new CoreError("password_pin_wrong", t("core-views.passwords.pinWrong", { n: 0 })),
+              }));
+              if (unwrapped._tag === "Failure") {
+                const failures = blob.failures + 1;
+                if (failures >= MAX_PIN_FAILURES) {
+                  yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
+                  mem(inner).pinLockedOut = true;
+                  notifyChanged(inner, null);
+                  return yield* fail("password_pin_lockout", t("core-views.passwords.pinLockout"));
+                }
+                yield* savePinBlob(inner, { ...blob, failures });
+                return yield* fail("password_pin_wrong", t("core-views.passwords.pinWrong", { n: MAX_PIN_FAILURES - failures }));
+              }
+              if (blob.failures > 0) {
+                yield* savePinBlob(inner, { ...blob, failures: 0 });
+              }
+              userKey = unwrapped.success;
+            } else {
+              return yield* fail("password_unlock_password", t("core-views.passwords.enterMasterPassword"));
+            }
+
+            yield* checkUnlockFence();
+            const urls = normalizeBitwardenUrls(config.serverUrl);
+            const syncRes = yield* Effect.result(
+              Effect.gen(function* () {
+                const tok = yield* fetchAccessToken(inner, config, urls, checkUnlockFence);
+                const synced = yield* syncVault(inner.host, urls, tok.accessToken, userKey);
+                yield* checkUnlockFence();
+                let nextConfig = config;
+                if (synced.protectedKey && synced.protectedKey !== config.protectedKey) {
+                  nextConfig = { ...config, protectedKey: synced.protectedKey };
+                  yield* Effect.mapError(inner.host.storageSet(CONFIG_KEY, utf8(JSON.stringify(nextConfig))), asCoreError);
+                  yield* checkUnlockFence();
+                }
+                return { tok, synced, nextConfig };
+              }),
+            );
+            const m = mem(inner);
+            if (syncRes._tag === "Failure") {
+              if (m.unlockEpoch === epoch) {
+                clearUnlockedMemory(inner, { cancelQueued: false });
+                notifyChanged(inner, null);
+              }
+              return yield* Effect.fail(syncRes.failure);
+            }
+            yield* checkUnlockFence();
+            // Atomically publish token, items, key, and unlocked state together after sync completes.
+            const { tok, synced, nextConfig } = syncRes.success;
+            m.config = nextConfig;
+            m.accessToken = tok.accessToken;
+            m.tokenServerUrl = nextConfig.serverUrl;
+            m.tokenEmail = nextConfig.email;
+            m.tokenExpiresAt = tok.expiresAt;
+            m.items = synced.items;
+            m.folders = synced.folders;
+            m.policyDefaultMatch = synced.policyDefaultMatch;
+            m.lastSyncAt = inner.host.nowMs();
+            m.userKey = userKey;
+            m.unlocked = true;
+            m.pinLockedOut = false;
+            armLockTimer(inner);
             notifyChanged(inner, null);
-          }
-          return yield* Effect.fail(syncRes.failure);
-        }
-        if (
-          m.unlockEpoch !== epoch ||
-          !m.enabled ||
-          m.config === null ||
-          m.config.serverUrl !== config.serverUrl ||
-          m.config.email !== config.email
-        ) {
-          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
-        m.userKey = userKey;
-        m.unlocked = true;
-        m.pinLockedOut = false;
-        armLockTimer(inner);
-        notifyChanged(inner, null);
-        return { unlocked: true, itemCount: visibleItems(m).length };
+            return { unlocked: true, itemCount: visibleItems(m).length };
+          }),
+          { fence: "unlock" },
+        );
       }
 
       case "lock": {
@@ -1277,81 +1441,134 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
       }
 
       case "sync": {
-        const m = mem(inner);
-        if (!m.enabled) {
-          return yield* fail("password_disabled", t("core-views.passwords.disabled"));
-        }
-        const config = m.config;
-        if (!config) {
-          return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
-        }
-        if (!m.unlocked || !m.userKey) {
-          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
-        const epoch = m.unlockEpoch;
-        yield* syncUnlockedItems(inner, config, m.userKey, epoch);
-        if (m.unlockEpoch !== epoch || !m.enabled || m.config === null) {
-          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
-        }
-        armLockTimer(inner);
-        notifyChanged(inner, null);
-        return { itemCount: visibleItems(m).length };
+        return yield* inStateTurn(
+          inner,
+          Effect.gen(function* () {
+            const m = mem(inner);
+            if (!m.enabled) {
+              return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+            }
+            const config = m.config;
+            if (!config) {
+              return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
+            }
+            const userKey = m.userKey;
+            if (!m.unlocked || !userKey) {
+              return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+            }
+            const epoch = m.unlockEpoch;
+            const checkSyncFence = (): Effect.Effect<void, CoreError> =>
+              Effect.suspend(() => {
+                const cur = mem(inner);
+                if (
+                  cur.unlockEpoch !== epoch ||
+                  !cur.enabled ||
+                  cur.config === null ||
+                  cur.config.serverUrl !== config.serverUrl ||
+                  cur.config.email !== config.email
+                ) {
+                  return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+                }
+                return Effect.void;
+              });
+            const urls = normalizeBitwardenUrls(config.serverUrl);
+            const tok = yield* fetchAccessToken(inner, config, urls, checkSyncFence);
+            const synced = yield* syncVault(inner.host, urls, tok.accessToken, userKey);
+            yield* checkSyncFence();
+            let nextConfig = config;
+            if (synced.protectedKey && synced.protectedKey !== config.protectedKey) {
+              nextConfig = { ...config, protectedKey: synced.protectedKey };
+              yield* Effect.mapError(inner.host.storageSet(CONFIG_KEY, utf8(JSON.stringify(nextConfig))), asCoreError);
+              yield* checkSyncFence();
+            }
+            m.config = nextConfig;
+            m.accessToken = tok.accessToken;
+            m.tokenServerUrl = nextConfig.serverUrl;
+            m.tokenEmail = nextConfig.email;
+            m.tokenExpiresAt = tok.expiresAt;
+            m.items = synced.items;
+            m.folders = synced.folders;
+            m.policyDefaultMatch = synced.policyDefaultMatch;
+            m.lastSyncAt = inner.host.nowMs();
+            armLockTimer(inner);
+            notifyChanged(inner, null);
+            return { itemCount: visibleItems(m).length };
+          }),
+          { fence: "unlock" },
+        );
       }
 
       case "setSettings": {
-        const m = mem(inner);
-        if (!m.enabled) {
-          return yield* fail("password_disabled", t("core-views.passwords.disabled"));
-        }
-        const config = m.config;
-        if (!config) {
-          return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
-        }
-        const nextTimeout = typeof p.timeoutMinutes === "number" && Number.isFinite(p.timeoutMinutes)
-          ? Math.max(1, Math.min(1440, Math.round(p.timeoutMinutes)))
-          : config.timeoutMinutes;
-        const nextMethod: UnlockMethod = p.unlockMethod === "biometric" || p.unlockMethod === "pin" || p.unlockMethod === "password"
-          ? p.unlockMethod
-          : config.unlockMethod;
-        const nextFolderName = typeof p.folderName === "string"
-          ? p.folderName.trim()
-          : (config.folderName ?? "");
-        if (nextMethod !== config.unlockMethod) {
-          const userKey = mem(inner).userKey;
-          if (!userKey) {
-            return yield* fail("password_locked", t("core-views.passwords.unlockBeforeChange"));
-          }
-          yield* storeUserKeyForMethod(inner, userKey, nextMethod, typeof p.pin === "string" ? p.pin : undefined);
-          mem(inner).pinLockedOut = false;
-        }
-        const nextMatch = p.defaultMatch === undefined ? config.defaultMatch : uriMatchOf(p.defaultMatch);
-        const nextConfig: BitwardenConfig = {
-          ...config,
-          timeoutMinutes: nextTimeout,
-          unlockMethod: nextMethod,
-        };
-        if (nextMatch !== null && nextMatch !== undefined && nextMatch !== DEFAULT_MATCH) nextConfig.defaultMatch = nextMatch;
-        else delete nextConfig.defaultMatch;
-        if (nextFolderName !== "") nextConfig.folderName = nextFolderName;
-        else delete nextConfig.folderName;
-        yield* saveConfig(inner, nextConfig);
-        if (mem(inner).unlocked) armLockTimer(inner);
-        notifyChanged(inner, null);
-        return passwordsView(inner, ws);
+        return yield* inStateTurn(
+          inner,
+          Effect.gen(function* () {
+            const m = mem(inner);
+            if (!m.enabled) {
+              return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+            }
+            const config = m.config;
+            if (!config) {
+              return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
+            }
+            const nextTimeout = typeof p.timeoutMinutes === "number" && Number.isFinite(p.timeoutMinutes)
+              ? Math.max(1, Math.min(1440, Math.round(p.timeoutMinutes)))
+              : config.timeoutMinutes;
+            const nextMethod: UnlockMethod = p.unlockMethod === "biometric" || p.unlockMethod === "pin" || p.unlockMethod === "password"
+              ? p.unlockMethod
+              : config.unlockMethod;
+            const nextFolderName = typeof p.folderName === "string"
+              ? p.folderName.trim()
+              : (config.folderName ?? "");
+            const methodChanged = nextMethod !== config.unlockMethod;
+            if (methodChanged) {
+              const userKey = m.userKey;
+              if (!userKey) {
+                return yield* fail("password_locked", t("core-views.passwords.unlockBeforeChange"));
+              }
+              yield* storeUserKeyOnly(inner, userKey, nextMethod, typeof p.pin === "string" ? p.pin : undefined);
+            }
+            const nextMatch = p.defaultMatch === undefined ? config.defaultMatch : uriMatchOf(p.defaultMatch);
+            const nextConfig: BitwardenConfig = {
+              ...config,
+              timeoutMinutes: nextTimeout,
+              unlockMethod: nextMethod,
+            };
+            if (nextMatch !== null && nextMatch !== undefined && nextMatch !== DEFAULT_MATCH) nextConfig.defaultMatch = nextMatch;
+            else delete nextConfig.defaultMatch;
+            if (nextFolderName !== "") nextConfig.folderName = nextFolderName;
+            else delete nextConfig.folderName;
+            yield* saveConfig(inner, nextConfig);
+            if (methodChanged) {
+              m.pinLockedOut = false;
+              yield* forgetOtherUnlockKeys(inner, nextMethod);
+            }
+            if (m.unlocked) armLockTimer(inner);
+            notifyChanged(inner, null);
+            return passwordsView(inner, ws);
+          }),
+        );
       }
 
       case "disconnect": {
+        // Lock immediately outside the turn so any in-flight connect/unlock trips its epoch fence.
         clearUnlockedMemory(inner);
-        yield* Effect.ignore(inner.host.storageDelete(CONFIG_KEY));
-        yield* Effect.ignore(inner.host.secureDelete!(CREDS_KEY));
-        yield* Effect.ignore(inner.host.secureDelete!(BIO_USER_KEY));
-        yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
-        const m = mem(inner);
-        m.config = null;
-        m.pinLockedOut = false;
-        m.loaded = true;
         notifyChanged(inner, null);
-        return { connected: false };
+        return yield* inStateTurn(
+          inner,
+          Effect.gen(function* () {
+            clearUnlockedMemory(inner);
+            yield* Effect.ignore(inner.host.storageDelete(CONFIG_KEY));
+            yield* Effect.ignore(inner.host.secureDelete!(CREDS_KEY));
+            yield* Effect.ignore(inner.host.secureDelete!(BIO_USER_KEY));
+            yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
+            const m = mem(inner);
+            m.config = null;
+            m.pinLockedOut = false;
+            m.loaded = true;
+            notifyChanged(inner, null);
+            return { connected: false };
+          }),
+        );
       }
 
       case "approve": {

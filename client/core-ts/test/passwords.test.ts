@@ -70,6 +70,7 @@ import {
 import { canonical, entryHash, next, Signer, type Entry } from "../src/lock.ts";
 import { base32Bytes, totpCode } from "../src/passwords/totp.ts";
 import { matchSiteUri, ruleMayFill } from "../src/passwords/site-match.ts";
+import { HostError } from "../src/error.ts";
 import { base64, fromBase64, fromUtf8, hex, utf8 } from "../src/util.ts";
 import { Effect } from "effect";
 import { jsonResponse } from "../src/testing.ts";
@@ -1157,11 +1158,13 @@ test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent
   assert.equal(r503Ref.error?.code, "password_network");
   fail503OnRefresh = false;
 
-  // Concurrent setSettings (re-arming lock timer) while password.sync is in-flight must NOT fail sync with password_locked
+  // Concurrent setSettings (re-arming lock timer) while password.sync is in-flight queues behind sync
+  // on the serialized state turn and must NOT fail sync with password_locked
   delaySync = true;
   call(core, ui, 81, "password.sync", { workspace: "ws" });
   await host.settle();
-  await askCall(host, core, ui, 82, "password.setSettings", { workspace: "ws", timeoutMinutes: 10 });
+  call(core, ui, 82, "password.setSettings", { workspace: "ws", timeoutMinutes: 10 });
+  await host.settle();
   delayed.resolve?.();
   await host.settle();
   const syncIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 81 && ("ok" in (m as object) || "error" in (m as object)));
@@ -1169,6 +1172,11 @@ test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent
   const syncReply = host.emitted.splice(syncIdx, 1)[0]![1] as { ok?: { itemCount?: number }; error?: unknown };
   assert.equal(syncReply.error, undefined);
   assert.equal(syncReply.ok?.itemCount, 1);
+  const setIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 82 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(setIdx >= 0, "queued password.setSettings should have replied");
+  const setReply = host.emitted.splice(setIdx, 1)[0]![1] as { ok?: { timeoutMinutes?: number }; error?: unknown };
+  assert.equal(setReply.error, undefined);
+  assert.equal(setReply.ok?.timeoutMinutes, 10);
   delaySync = false;
 
   // Concurrent lock while unlock sync is in-flight must discard stale unlock result (Opus P2)
@@ -3629,8 +3637,8 @@ test("password.connect replacing an unlocked connection locks immediately, fence
   });
   await waitStaleStartA;
 
-  // Newer connect B completes while stale connect A is still waiting on prelogin
-  const connB2 = await askCall(host, core, ui, 8, "password.connect", {
+  // Newer connect B queues behind in-flight connect A on the serialized state turn and wins after A finishes
+  call(core, ui, 8, "password.connect", {
     workspace: "ws",
     serverUrl: "https://bw-b.test",
     authMode: "password",
@@ -3638,15 +3646,19 @@ test("password.connect replacing an unlocked connection locks immediately, fence
     masterPassword: passB,
     unlockMethod: "password",
   });
-  assert.equal(connB2.error, undefined, JSON.stringify(connB2.error));
+  await host.settle();
 
-  // Release stale connect A -> must fail password_locked and leave B unlocked & untouched
+  // Release connect A -> A completes its turn, then queued connect B runs and leaves B unlocked & active
   releaseStaleA();
   await host.settle();
   const staleIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 7 && ("ok" in (m as object) || "error" in (m as object)));
   assert.ok(staleIdx >= 0);
-  const staleReply = host.emitted.splice(staleIdx, 1)[0]![1] as { error?: { code: string } };
-  assert.equal(staleReply.error?.code, "password_locked");
+  const staleReply = host.emitted.splice(staleIdx, 1)[0]![1] as { ok?: { status?: string }; error?: unknown };
+  assert.equal(staleReply.error, undefined, JSON.stringify(staleReply.error));
+  const connB2Idx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 8 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(connB2Idx >= 0);
+  const connB2 = host.emitted.splice(connB2Idx, 1)[0]![1] as { ok?: { status?: string }; error?: unknown };
+  assert.equal(connB2.error, undefined, JSON.stringify(connB2.error));
 
   const stFinal = await askCall(host, core, ui, 9, "password.state", { workspace: "ws" });
   assert.equal(stFinal.ok?.unlocked, true);
@@ -3777,5 +3789,379 @@ test("still.fail signOut and account list change clear Bitwarden unlocked state 
 
   core.close();
 });
+
+test("password.connect and password.unlock serialize on one turn and publish account/token/key atomically after sync", async () => {
+  const emailA = "alice@example.com";
+  const passA = "alice-master-pw";
+  const kdfA = { kdf: 0 as const, kdfIterations: 5000 };
+  const mkA = deriveMasterKey(passA, emailA, kdfA);
+  const hashA = deriveMasterPasswordHash(mkA, passA);
+  const rawKeyA = new Uint8Array(64).fill(0x51);
+  const userKeyA = splitSymmetricKey(rawKeyA);
+  const protKeyA = encryptEncString(rawKeyA, stretchMasterKey(mkA), new Uint8Array(16).fill(0x61));
+
+  const emailB = "bob@example.com";
+  const passB = "bob-master-pw";
+  const kdfB = { kdf: 0 as const, kdfIterations: 5000 };
+  const mkB = deriveMasterKey(passB, emailB, kdfB);
+  const hashB = deriveMasterPasswordHash(mkB, passB);
+  const rawKeyB = new Uint8Array(64).fill(0x52);
+  const userKeyB = splitSymmetricKey(rawKeyB);
+  const protKeyB = encryptEncString(rawKeyB, stretchMasterKey(mkB), new Uint8Array(16).fill(0x62));
+
+  const ciphersB: { auth: string; body: Record<string, unknown> }[] = [];
+  let onSyncB: (() => Promise<void>) | null = null;
+  let syncACount = 0;
+
+  const secureStore = new Map<string, Uint8Array>();
+  const { host, core } = await started(
+    {
+      "GET /passwords/requests": { requests: [] },
+    },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.void;
+    },
+  );
+  const signer = await Effect.runPromise(Signer.make(host));
+  const deviceId = "ce".repeat(32);
+  const genesisRaw = next("ws", null, 1000, "genesis", {
+    owner: "me",
+    origins: ["https://stillfail.test"],
+    rp_id: "stillfail.test",
+    cloud_keys: {},
+    members: [{ sub: "me", email: emailA, role: "owner" }],
+    devices: [{ id: deviceId, sub: "me", kind: "app", label: "this", sign_key: signer.id }],
+    passkeys: [],
+    stations: [],
+    gateways: [],
+  });
+  const genesis: Entry = {
+    ...genesisRaw,
+    sig: {
+      key: signer.id,
+      alg: "Ed25519",
+      sig: signer.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...fromHex(entryHash(genesisRaw))])),
+    },
+  };
+  core.inner.data.put("lock", "ws", {
+    head: { seq: 0, hash: entryHash(genesis), genesis: entryHash(genesis) },
+    entries: [genesis],
+    requests: [],
+  });
+  core.inner.syncWorkspaceAuth?.("ws");
+
+  const plainItem = {
+    id: "it-atomic",
+    ws: "ws",
+    name: "Atomic Save Token",
+    kind: "token",
+    about: "notes",
+    hosts: ["api.example.com"],
+    modes: ["proxy"],
+    env: "ATOMIC_TOKEN",
+    fields: { value: "atomic_tok_secret" },
+    at: 1000,
+  };
+  stationReplies(host, (req) => {
+    const path = req.url.replace("https://stillfail.test/admin/api", "");
+    const [route] = path.split("?");
+    if (req.method === "GET" && route === "/vault/plain") return { items: [{ ...plainItem, fields: undefined }], locked: false };
+    if (req.method === "GET" && route === "/vault/plain/item") return { item: plainItem };
+    if (req.method === "GET" && route === "/vault/vaults") return { vaults: [] };
+    if (req.method === "GET" && route === "/vault/items") return { items: [] };
+    if (req.method === "GET" && route === "/vault/boxes") return { boxes: [] };
+    if (req.method === "GET" && route === "/vault/requests") return { requests: [] };
+    if (req.method === "GET" && route === "/vault/uses") return { uses: [] };
+    if (req.method === "GET" && route === "/vault/asks") return { asks: [] };
+    return undefined;
+  });
+
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw-a.test/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdfA));
+    if (req.url.startsWith("https://bw-a.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (form.includes("grant_type=refresh_token")) {
+        return Promise.resolve(jsonResponse(200, { access_token: "tok-a-ref", refresh_token: "rt-a", expires_in: 3600 }));
+      }
+      if (!form.includes(encodeURIComponent(hashA))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-a", refresh_token: "rt-a", expires_in: 3600, Key: protKeyA, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-a.test/api/sync")) {
+      syncACount += 1;
+      return Promise.resolve(jsonResponse(200, { profile: { email: emailA, key: protKeyA }, folders: [], ciphers: [] }));
+    }
+    if (req.url.startsWith("https://bw-b.test/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdfB));
+    if (req.url.startsWith("https://bw-b.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes(encodeURIComponent(hashB))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-b", refresh_token: "rt-b", expires_in: 3600, Key: protKeyB, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-b.test/api/sync")) {
+      return (async () => {
+        if (onSyncB) await onSyncB();
+        return jsonResponse(200, { profile: { email: emailB, key: protKeyB }, folders: [], ciphers: [] });
+      })();
+    }
+    if (req.method === "POST" && req.url === "https://bw-b.test/api/ciphers") {
+      const auth = req.headers?.find(([k]) => k.toLowerCase() === "authorization")?.[1] ?? "";
+      ciphersB.push({ auth, body: JSON.parse(fromUtf8(req.body ?? new Uint8Array())) });
+      return Promise.resolve(jsonResponse(200, { id: "cb-atomic" }));
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  subscribe(core, ui, 200, { topic: "vaults", workspace: "ws" });
+  await host.time.pass(100);
+  await host.settle();
+
+  await askCall(host, core, ui, 1, "password.setEnabled", { workspace: "ws", enabled: true });
+  const connA = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-a.test",
+    authMode: "password",
+    email: emailA,
+    masterPassword: passA,
+    unlockMethod: "password",
+  });
+  assert.equal(connA.error, undefined, JSON.stringify(connA.error));
+  assert.equal(syncACount, 1);
+
+  // Hold connect(B) during its initial /api/sync
+  let releaseSyncB!: () => void;
+  const syncBHeld = new Promise<void>((r) => {
+    releaseSyncB = r;
+  });
+  let syncBStarted!: () => void;
+  const waitSyncBStart = new Promise<void>((r) => {
+    syncBStarted = r;
+  });
+  onSyncB = async () => {
+    onSyncB = null;
+    syncBStarted();
+    await syncBHeld;
+  };
+
+  call(core, ui, 3, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-b.test",
+    authMode: "password",
+    email: emailB,
+    masterPassword: passB,
+    unlockMethod: "password",
+  });
+  await waitSyncBStart;
+
+  // Mid-sync of connect(B): state must stay locked and must NOT publish B before sync + persistence complete
+  const stMidSync = await askCall(host, core, ui, 4, "password.state", { workspace: "ws" });
+  assert.equal(stMidSync.ok?.unlocked, false);
+  assert.equal(stMidSync.ok?.serverUrl, "https://bw-a.test");
+  assert.equal(stMidSync.ok?.email, emailA);
+
+  // Attempt concurrent unlock(A) while connect(B) is mid-sync: must queue behind connect(B), not run concurrently
+  call(core, ui, 5, "password.unlock", {
+    workspace: "ws",
+    masterPassword: passA,
+  });
+  await host.settle();
+  const earlyUnlock = host.emitted.find(([, m]) => (m as { id?: number }).id === 5 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.equal(earlyUnlock, undefined, "unlock(A) must wait for connect(B)'s state turn");
+  assert.equal(syncACount, 1, "unlock(A) must not sync A concurrently with connect(B)");
+
+  // Attempting saveFromVault mid-sync must fail locked (never pair B's config/token with A's key)
+  const midSave = await askCall(host, core, ui, 6, "password.saveFromVault", {
+    workspace: "ws",
+    item: "it-atomic",
+    vault: "plain",
+  });
+  assert.equal(midSave.error?.code, "password_locked");
+  assert.equal(ciphersB.length, 0);
+
+  // Release connect(B)'s sync: connect(B) succeeds and atomically publishes B; queued unlock(A) fails password_locked
+  releaseSyncB();
+  await host.settle();
+  const connBIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 3 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(connBIdx >= 0);
+  const connB = host.emitted.splice(connBIdx, 1)[0]![1] as { ok?: { status?: string }; error?: unknown };
+  assert.equal(connB.error, undefined, JSON.stringify(connB.error));
+  assert.equal(connB.ok?.status, "connected");
+
+  const unlockAIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 5 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(unlockAIdx >= 0);
+  const unlockA = host.emitted.splice(unlockAIdx, 1)[0]![1] as { error?: { code: string } };
+  assert.equal(unlockA.error?.code, "password_locked");
+  assert.equal(syncACount, 1, "queued unlock(A) must be fenced out after connect(B) commits");
+
+  // Save after connect(B) must encrypt with userKeyB and authenticate with tok-b
+  const saveB = await askCall(host, core, ui, 7, "password.saveFromVault", {
+    workspace: "ws",
+    item: "it-atomic",
+    vault: "plain",
+  });
+  assert.equal(saveB.error, undefined, JSON.stringify(saveB.error));
+  assert.equal(ciphersB.length, 1);
+  assert.equal(ciphersB[0]!.auth, "Bearer tok-b");
+  const cKeyB = decryptCipherKey(ciphersB[0]!.body.key as string, userKeyB);
+  assert.equal(decryptEncString((ciphersB[0]!.body.login as { password: string }).password, cKeyB), "atomic_tok_secret");
+  assert.throws(() => decryptCipherKey(ciphersB[0]!.body.key as string, userKeyA), "must not be encrypted with A's key");
+
+  core.close();
+});
+
+test("password.connect rolls back previous config and credentials when persistence fails partway through replacement", async () => {
+  const emailA = "alice@example.com";
+  const passA = "alice-master-pw";
+  const kdfA = { kdf: 0 as const, kdfIterations: 5000 };
+  const mkA = deriveMasterKey(passA, emailA, kdfA);
+  const hashA = deriveMasterPasswordHash(mkA, passA);
+  const rawKeyA = new Uint8Array(64).fill(0x71);
+  const protKeyA = encryptEncString(rawKeyA, stretchMasterKey(mkA), new Uint8Array(16).fill(0x81));
+
+  const emailB = "bob@example.com";
+  const passB = "bob-master-pw";
+  const kdfB = { kdf: 0 as const, kdfIterations: 5000 };
+  const mkB = deriveMasterKey(passB, emailB, kdfB);
+  const hashB = deriveMasterPasswordHash(mkB, passB);
+  const rawKeyB = new Uint8Array(64).fill(0x72);
+  const protKeyB = encryptEncString(rawKeyB, stretchMasterKey(mkB), new Uint8Array(16).fill(0x82));
+
+  let refreshTokensSeenA: string[] = [];
+
+  const secureStore = new Map<string, Uint8Array>();
+  const { host, core } = await started(
+    {
+      "GET /passwords/requests": { requests: [] },
+    },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.void;
+    },
+  );
+
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw-a.test/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdfA));
+    if (req.url.startsWith("https://bw-a.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (form.includes("grant_type=refresh_token")) {
+        const m = /refresh_token=([^&]+)/.exec(form);
+        refreshTokensSeenA.push(decodeURIComponent(m?.[1] ?? ""));
+        return Promise.resolve(jsonResponse(200, { access_token: "tok-a-refreshed", refresh_token: "rt-a", expires_in: 3600 }));
+      }
+      if (!form.includes(encodeURIComponent(hashA))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-a", refresh_token: "rt-a", expires_in: 60, Key: protKeyA, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-a.test/api/sync")) {
+      return Promise.resolve(jsonResponse(200, { profile: { email: emailA, key: protKeyA }, folders: [], ciphers: [] }));
+    }
+    if (req.url.startsWith("https://bw-b.test/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdfB));
+    if (req.url.startsWith("https://bw-b.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes(encodeURIComponent(hashB))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-b", refresh_token: "rt-b", expires_in: 3600, Key: protKeyB, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-b.test/api/sync")) {
+      return Promise.resolve(jsonResponse(200, { profile: { email: emailB, key: protKeyB }, folders: [], ciphers: [] }));
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  await host.settle();
+
+  await askCall(host, core, ui, 1, "password.setEnabled", { workspace: "ws", enabled: true });
+  const connA = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-a.test",
+    authMode: "password",
+    email: emailA,
+    masterPassword: passA,
+    unlockMethod: "password",
+  });
+  assert.equal(connA.error, undefined, JSON.stringify(connA.error));
+
+  // Case 1: storageSet("pw-bw-config") fails after secureSet("pw-bw-creds") already wrote B's credentials.
+  let failConfigWrite = true;
+  const origStorageSet = host.storageSet.bind(host);
+  host.storageSet = (key: string, value: Uint8Array) => {
+    if (failConfigWrite && key === "pw-bw-config") {
+      return Effect.fail(new HostError("simulated config write failure"));
+    }
+    return origStorageSet(key, value);
+  };
+
+  const failedB1 = await askCall(host, core, ui, 3, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-b.test",
+    authMode: "password",
+    email: emailB,
+    masterPassword: passB,
+    unlockMethod: "password",
+  });
+  assert.ok(failedB1.error, "connect(B) should fail when config write fails");
+  failConfigWrite = false;
+
+  // Memory & disk must still point cleanly to A (locked), and A's credentials must be restored so refresh succeeds.
+  const stAfterFail1 = await askCall(host, core, ui, 4, "password.state", { workspace: "ws" });
+  assert.equal(stAfterFail1.ok?.connected, true);
+  assert.equal(stAfterFail1.ok?.unlocked, false);
+  assert.equal(stAfterFail1.ok?.serverUrl, "https://bw-a.test");
+  assert.equal(stAfterFail1.ok?.email, emailA);
+
+  await host.time.pass(70_000);
+  const unlockA1 = await askCall(host, core, ui, 5, "password.unlock", {
+    workspace: "ws",
+    masterPassword: passA,
+  });
+  assert.equal(unlockA1.error, undefined, JSON.stringify(unlockA1.error));
+  assert.deepEqual(refreshTokensSeenA, ["rt-a"]);
+
+  // Case 2: secureSet("pw-bw-user-key") fails after both creds and config already wrote B's data.
+  let failBioWrite = true;
+  const origSecureSet = host.secureSet!.bind(host);
+  host.secureSet = (key: string, value: Uint8Array, opts: { user: boolean }) => {
+    if (failBioWrite && key === "pw-bw-user-key") {
+      return Effect.fail(new HostError("simulated biometric keychain refusal"));
+    }
+    return origSecureSet(key, value, opts);
+  };
+
+  const failedB2 = await askCall(host, core, ui, 6, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-b.test",
+    authMode: "password",
+    email: emailB,
+    masterPassword: passB,
+    unlockMethod: "biometric",
+  });
+  assert.ok(failedB2.error, "connect(B) should fail when biometric key write fails");
+  failBioWrite = false;
+
+  const stAfterFail2 = await askCall(host, core, ui, 7, "password.state", { workspace: "ws" });
+  assert.equal(stAfterFail2.ok?.connected, true);
+  assert.equal(stAfterFail2.ok?.unlocked, false);
+  assert.equal(stAfterFail2.ok?.serverUrl, "https://bw-a.test");
+  assert.equal(stAfterFail2.ok?.email, emailA);
+
+  const unlockA2 = await askCall(host, core, ui, 8, "password.unlock", {
+    workspace: "ws",
+    masterPassword: passA,
+  });
+  assert.equal(unlockA2.error, undefined, JSON.stringify(unlockA2.error));
+  assert.deepEqual(refreshTokensSeenA, ["rt-a", "rt-a"]);
+
+  core.close();
+});
+
 
 
