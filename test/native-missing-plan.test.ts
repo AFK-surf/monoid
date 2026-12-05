@@ -635,6 +635,31 @@ exit 1
   });
   assert.equal(latePartialPublish.res.status, 0, latePartialPublish.res.stdout + latePartialPublish.res.stderr);
   assert.match(latePartialPublish.res.stdout, /handing off cleanly to downstream jobs/);
+
+  // 11. PR branch where main publishes the same content key while waiting, causing PR pipeline
+  // to skip natives (`completed skipped`) -> re-check confirms published and exits 0.
+  const prPublishedWhileWaiting = runWait({
+    ref: "refs/heads/feat/test",
+    specs: ["shell-station:linux-x64"],
+    missingTicks: [["shell-station:linux-x64"], []],
+    pipeRun: "100 in_progress ",
+    pipeJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"natives","status":"completed","conclusion":"skipped"}]}',
+    sleepEpochs: [1000, 1001],
+  });
+  assert.equal(prPublishedWhileWaiting.res.status, 0, prPublishedWhileWaiting.res.stdout + prPublishedWhileWaiting.res.stderr);
+  assert.match(prPublishedWhileWaiting.res.stdout, /settled after/);
+
+  // 12. PR branch where pipeline skips natives AND the target is still missing -> fails fast (exit 1).
+  const prSkippedStillMissing = runWait({
+    ref: "refs/heads/feat/test",
+    specs: ["shell-station:linux-x64"],
+    missingTicks: [["shell-station:linux-x64"]],
+    pipeRun: "100 in_progress ",
+    pipeJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"natives","status":"completed","conclusion":"skipped"}]}',
+    sleepEpochs: [1000, 1001],
+  });
+  assert.equal(prSkippedStillMissing.res.status, 1, prSkippedStillMissing.res.stdout + prSkippedStillMissing.res.stderr);
+  assert.match(prSkippedStillMissing.res.stdout, /shell-station:linux-x64/);
 });
 
 test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when an ordinary missing probe hangs past deadline", { skip: process.platform === "win32" }, (t) => {

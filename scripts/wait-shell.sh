@@ -143,7 +143,6 @@ mn_run=""
 mn_status=""
 mn_conclusion=""
 all_remaining_building=0
-settled_bad=0
 has_complete_obs=0
 last_pipe_jobs_json=""
 last_mn_jobs_json=""
@@ -334,6 +333,7 @@ while :; do
         [ "$rc" -eq 124 ] && break
       fi
       next_remaining=()
+      bad_specs=()
       tick_all_building=1
       for spec in "${remaining[@]}"; do
         part="${spec%%:*}"
@@ -358,19 +358,16 @@ while :; do
         fi
         case "$pst" in
           completed*)
-            echo "::error::same-SHA pipeline $spec ended '$pst' (run $pipe_run); failing fast instead of fanning out doomed downstream jobs"
-            settled_bad=$((settled_bad + 1)) ;;
+            bad_specs+=("$spec") ;;
           "in_progress "*)
             next_remaining+=("$spec") ;;
           *)
             if [ "$pipe_status" = completed ]; then
-              echo "::error::same-SHA pipeline run $pipe_run ended '$pipe_status $pipe_conclusion' without building $spec; failing fast"
-              settled_bad=$((settled_bad + 1))
+              bad_specs+=("$spec")
             else
               case "$natives_state" in
                 completed*)
-                  echo "::error::pipeline natives ended '$natives_state' with $spec unplanned (run $pipe_run); failing fast"
-                  settled_bad=$((settled_bad + 1)) ;;
+                  bad_specs+=("$spec") ;;
                 *)
                   tick_all_building=0
                   next_remaining+=("$spec") ;;
@@ -378,8 +375,19 @@ while :; do
             fi ;;
         esac
       done
-      if [ "$settled_bad" -gt 0 ]; then
-        exit 1
+      if [ "${#bad_specs[@]}" -gt 0 ]; then
+        # Confirm each failed/unplanned target is still genuinely missing before failing fast:
+        # main may have published the same content key while this PR waited, causing pipeline.yml
+        # to rightly skip natives (`completed skipped`).
+        rc=0
+        missing_bad="$(run_bounded node scripts/native.ts missing "${bad_specs[@]}")" || rc=$?
+        [ "$rc" -eq 124 ] && break
+        if [ "$rc" -ne 0 ] || [ -n "$missing_bad" ]; then
+          still_bad="${missing_bad:-${bad_specs[*]}}"
+          still_bad="$(printf '%s' "$still_bad" | tr '\n' ' ' | sed 's/ *$//')"
+          echo "::error::same-SHA pipeline did not build still-missing $still_bad (run $pipe_run, natives=${natives_state:-none}); failing fast instead of fanning out doomed downstream jobs"
+          exit 1
+        fi
       fi
       if [ "${#next_remaining[@]}" -eq 0 ]; then
         echo "(all watched native targets settled after $((SECONDS - t0)) s: run $pipe_run)"
@@ -387,6 +395,9 @@ while :; do
       fi
       remaining=("${next_remaining[@]}")
       all_remaining_building="$tick_all_building"
+      has_complete_obs=1
+      last_pipe_jobs_json="$pipe_jobs_json"
+      last_mn_jobs_json=""
     elif [ $((SECONDS - t0)) -ge "$no_run_grace" ]; then
       echo "no same-SHA pipeline run found after $((SECONDS - t0)) s (e.g. workflow_dispatch); continuing"
       exit 0
@@ -402,33 +413,32 @@ while :; do
   sleep "$rem"
 done
 
-# Bounded final publication check on main under the same shared probe_cap (JOB_END - 11).
-if [ "$GITHUB_REF" = refs/heads/main ]; then
-  rc=0
-  missing_final="$(run_bounded node scripts/native.ts missing "${remaining[@]}" 2>/dev/null)" || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    if [ -z "$missing_final" ]; then
-      echo "(all watched native targets published after $((SECONDS - t0)) s)"
-      exit 0
+# Bounded final publication check (both main and PR branches) under shared probe_cap (JOB_END - 11):
+# confirm what downstream still lacks and recompute handoff readiness against that narrowed set.
+rc=0
+missing_final="$(run_bounded node scripts/native.ts missing "${remaining[@]}" 2>/dev/null)" || rc=$?
+if [ "$rc" -eq 0 ]; then
+  if [ -z "$missing_final" ]; then
+    echo "(all watched native targets published after $((SECONDS - t0)) s)"
+    exit 0
+  fi
+  filtered=()
+  for spec in "${remaining[@]}"; do
+    if printf '%s\n' "$missing_final" | grep -qx "$spec"; then
+      filtered+=("$spec")
     fi
-    filtered=()
-    for spec in "${remaining[@]}"; do
-      if printf '%s\n' "$missing_final" | grep -qx "$spec"; then
-        filtered+=("$spec")
-      fi
-    done
-    if [ "${#filtered[@]}" -eq 0 ]; then
-      echo "(all watched native targets published after $((SECONDS - t0)) s)"
-      exit 0
-    fi
-    remaining=("${filtered[@]}")
-    if [ "$has_complete_obs" -eq 1 ]; then
-      all_remaining_building="$(all_specs_building "$last_pipe_jobs_json" "$last_mn_jobs_json" "${remaining[@]}")"
-    fi
+  done
+  if [ "${#filtered[@]}" -eq 0 ]; then
+    echo "(all watched native targets published after $((SECONDS - t0)) s)"
+    exit 0
+  fi
+  remaining=("${filtered[@]}")
+  if [ "$has_complete_obs" -eq 1 ]; then
+    all_remaining_building="$(all_specs_building "$last_pipe_jobs_json" "$last_mn_jobs_json" "${remaining[@]}")"
   fi
 fi
 
-if [ "$all_remaining_building" -eq 1 ] && [ "$settled_bad" -eq 0 ]; then
+if [ "$all_remaining_building" -eq 1 ]; then
   echo "wait-shell reached job budget while upstream build is in_progress; handing off cleanly to downstream jobs"
   exit 0
 fi
