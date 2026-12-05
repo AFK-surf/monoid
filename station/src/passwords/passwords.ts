@@ -85,6 +85,7 @@ export type PasswordsDeps = {
       withdrawCard(agent: string, thread: number, ts: string): boolean;
       restateCard(agent: string, thread: number, ts: string, card: (was: any) => any): boolean;
       subscribe(f: (c: { type: string; key?: string }) => void): void;
+      notePasswordRequestsTable?(): void;
     };
     prepareLatestThreads?: ((sessions: readonly string[], signal?: AbortSignal) => Promise<void>) | null;
     prepareCardPosts?: ((threads: readonly number[], signal?: AbortSignal) => Promise<void>) | null;
@@ -147,6 +148,7 @@ export class Passwords {
   constructor(deps: PasswordsDeps) {
     this.#d = deps;
     deps.db.exec(SCHEMA);
+    deps.hub.store.notePasswordRequestsTable?.();
     this.#keeper = new PasswordKeeper(() => Math.floor(deps.now() / 1000), {
       ended: (session) => {
         const s = deps.hub.store.getSession(session);
@@ -161,8 +163,37 @@ export class Passwords {
       this.#ownsProxy = true;
     }
     deps.hub.store.subscribe((change) => {
-      if ((change.type === "archived" || change.type === "deleted") && change.key) {
-        this.#keeper.archive(change.key);
+      if (!change.key) return;
+      const ended =
+        change.type === "archived" ||
+        change.type === "deleted" ||
+        (change.type === "session" && (() => {
+          const s = deps.hub.store.getSession(change.key!);
+          return s === null || (s.archivedAt !== null && s.archivedAt !== undefined);
+        })());
+      if (!ended) return;
+      this.#keeper.archive(change.key);
+      const rows = this.#d.db
+        .prepare(
+          "SELECT id, status, body FROM password_requests WHERE session = ? AND (status = 'pending' OR (status = 'withdrawn' AND json_extract(body, '$.archivePendingNotify') = 1))",
+        )
+        .all(change.key) as { id: string; status: string; body: string }[];
+      for (const row of rows) {
+        this.#keeper.dropBox(row.id);
+        if (row.status === "withdrawn") {
+          const upd = this.#d.db
+            .prepare("UPDATE password_requests SET body = json_remove(body, '$.archivePendingNotify') WHERE id = ? AND json_extract(body, '$.archivePendingNotify') = 1")
+            .run(row.id);
+          if (Number(upd.changes) !== 1) continue;
+          try {
+            const parsed = JSON.parse(row.body) as PasswordRequest & { archivePendingNotify?: unknown };
+            delete parsed.archivePendingNotify;
+            this.#closeCard(parsed, true);
+            this.#emit(parsed);
+          } catch {
+            // ignore corrupt body
+          }
+        }
       }
     });
   }
@@ -472,6 +503,9 @@ export class Passwords {
     if (!p.grant || !p.command.trim()) throw new Error("grant and command are required");
     if (p.env !== undefined && p.env !== "" && !validEnvName(p.env)) throw new Error(`invalid env variable name "${p.env}"`);
     const cwd = resolveCwd(p.workspace, p.cwd);
+    if (!this.#isDbGrantActive(p.grant, session)) {
+      throw new Error(`no active password grant ${p.grant} for this chat (expired, already used, or station restarted); call password_use again`);
+    }
     const held = this.#keeper.spend(session, p.grant);
     if (held === null) {
       throw new Error(`no active password grant ${p.grant} for this chat (expired, already used, or station restarted); call password_use again`);
@@ -494,11 +528,31 @@ export class Passwords {
       this.proxy,
       baseEnv(),
       (host) => this.#recordUse(held.request.id, p.command, host),
-      () => this.#keeper.active(session, held.request.id, isOnce),
+      () => this.#keeper.active(session, held.request.id, isOnce) && this.#isDbGrantActive(held.request.id, session),
     );
     const status = ran.timedOut ? "timed out" : ran.signal ? `signal ${ran.signal}` : `exit ${ran.code ?? "error"}`;
     const body = ran.output.trimEnd();
     return body ? `[${status}]\n${body}` : `[${status}]`;
+  }
+
+  #isDbBoxPending(id: string): boolean {
+    const row = this.#d.db
+      .prepare("SELECT status, session FROM password_requests WHERE id = ?")
+      .get(id) as { status: string; session: string } | undefined;
+    if (row === undefined || row.status !== "pending") return false;
+    const s = this.#d.hub.store.getSession(row.session);
+    return s !== null && (s.archivedAt === null || s.archivedAt === undefined);
+  }
+
+  #isDbGrantActive(id: string, session: string): boolean {
+    const row = this.#d.db
+      .prepare("SELECT status, session, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?")
+      .get(id) as { status: string; session: string; revoked_at: unknown } | undefined;
+    if (row === undefined) return false;
+    if (row.session !== session || row.status !== "granted") return false;
+    if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
+    const s = this.#d.hub.store.getSession(session);
+    return s !== null && (s.archivedAt === null || s.archivedAt === undefined);
   }
 
   #closeCard(req: PasswordRequest, close: boolean): void {
@@ -519,7 +573,13 @@ export class Passwords {
   }
 
   carry(c: CarriedPasswords): void {
-    this.#keeper.carry(c);
+    const boxes = (c.boxes ?? []).filter(([id]) => typeof id === "string" && id !== "" && this.#isDbBoxPending(id));
+    const held = (c.held ?? []).filter((item) => {
+      const id = item?.request?.id;
+      const sess = item?.request?.session;
+      return typeof id === "string" && id !== "" && typeof sess === "string" && sess !== "" && this.#isDbGrantActive(id, sess);
+    });
+    this.#keeper.carry({ boxes, held });
   }
 
   async close(): Promise<void> {

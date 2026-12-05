@@ -317,6 +317,33 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
     assert.equal(h3.uses[0].host, "environment");
     assert.equal(histJson.history.find((h: any) => h.id === a1.request)?.status, "denied");
     assert.equal(histJson.history.find((h: any) => h.id === a2.request)?.status, "withdrawn");
+
+    // R5 P1: Node carry() and run() enforce SQLite revokedAt & row existence (fail-closed)
+    const carried3 = pw2.carried();
+    db.prepare("UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE id = ?").run(at + 20, req3.id);
+    // Even while pw2 holds req3 in memory and session is unarchived, run() MUST refuse once revokedAt is set in SQLite
+    await assert.rejects(
+      pw2.run("chat:c-3", { grant: req3.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+    // And a successor Passwords.carry() MUST drop req3 (even though session is unarchived)
+    const pw3 = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, proxy, hub });
+    pw3.carry(carried3);
+    await assert.rejects(
+      pw3.run("chat:c-3", { grant: req3.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+    await pw3.close();
+    // Missing DB row is also fail-closed on carry()
+    db.prepare("DELETE FROM password_requests WHERE id = ?").run(req3.id);
+    const pw4 = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, proxy, hub });
+    pw4.carry(carried3);
+    await assert.rejects(
+      pw4.run("chat:c-3", { grant: req3.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+    await pw4.close();
+
     await pw2.close();
   } finally {
     await pw.close();
@@ -620,6 +647,88 @@ test("security boundaries: external person refused, file mode writes exact plain
     await pw.close();
     proxy.close();
     db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("R6 P1: Node Store.setArchived atomically withdraws pending & revokes granted; unarchive cannot resurrect via run() or carry()", async () => {
+  const { Store } = await import("../src/store/store.ts");
+  const dir = mkdtempFs(join(tmpdir(), "pw-store-arch-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const nowMs = 1_700_000_000_000;
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const ws = "ws_arch";
+  const owner = fakeDevice("u_arch", "arch@example.com", "d_arch");
+  const lock = lockWith([owner], ws);
+  const sessionKey = "chat:c-arch";
+  store.db
+    .prepare(
+      `INSERT INTO sessions (key, connect, scope, title, ws, workspace, runtime, profile, token, created_by, created_at, last_active_at)
+       VALUES (?, 'chat', 'chat', 'Archive Test', ?, ?, 'claude', 'default', 'tok-arch', ?, ?, ?)`,
+    )
+    .run(sessionKey, ws, dir, owner.email, nowMs, nowMs);
+  const hub: any = {
+    store,
+    chat: () => ({ post: async () => "t1" }),
+    shared: () => {},
+    notify: () => {},
+  };
+  const pw = new Passwords({ db: store.db, data: dir, home: () => ws, now: () => nowMs, proxy, hub });
+  try {
+    // 1. Grant an hour credential and leave a second request pending
+    const a1 = JSON.parse(await pw.ask(sessionKey, { name: "Granted Key", reason: "test", mode: "env" }));
+    const req1 = pw.pending(ws, owner.email).find((r) => r.id === a1.request)!;
+    const at = Math.floor(nowMs / 1000);
+    const sec1: PasswordSecret = { kind: "token", name: "Granted Key", provider: "bitwarden", fields: { value: "tok_arch_1" } };
+    const grant1 = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: req1.id,
+        mode: "env" as const,
+        hosts: [] as string[],
+        scope: "hour" as const,
+        exp: at + 3600,
+        provider: "bitwarden",
+        matchedName: "Granted Key",
+        secret: seal(req1.box, Buffer.from(JSON.stringify(sec1), "utf8"), passwordGrantContext(ws, req1.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, grant1), null);
+    const a2 = JSON.parse(await pw.ask(sessionKey, { name: "Pending Key", reason: "test", mode: "env" }));
+    const preArchiveCarried = pw.carried();
+    assert.equal(preArchiveCarried.held.length, 1);
+    assert.equal(preArchiveCarried.boxes.length, 1);
+
+    // 2. Archive via real Store.setArchived -> atomically updates SQLite AND triggers Passwords subscribe hook
+    store.setArchived(sessionKey, true, "manual");
+    const row1 = store.db.prepare("SELECT status, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?").get(req1.id) as any;
+    const row2 = store.db.prepare("SELECT status FROM password_requests WHERE id = ?").get(a2.request) as any;
+    assert.equal(row1.status, "granted");
+    assert.ok(row1.revoked_at !== null && row1.revoked_at !== undefined, "revokedAt set in archive tx");
+    assert.equal(row2.status, "withdrawn", "pending withdrawn in archive tx");
+
+    // 3. Unarchive session -> neither run() nor carry() on a successor may resurrect the pre-archive grant or box
+    store.setArchived(sessionKey, false, "manual");
+    await assert.rejects(
+      pw.run(sessionKey, { grant: req1.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+    const pw2 = new Passwords({ db: store.db, data: dir, home: () => ws, now: () => nowMs, proxy, hub });
+    pw2.carry(preArchiveCarried);
+    assert.equal(pw2.carried().held.length, 0);
+    assert.equal(pw2.carried().boxes.length, 0);
+    await assert.rejects(
+      pw2.run(sessionKey, { grant: req1.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+    await pw2.close();
+  } finally {
+    await pw.close();
+    proxy.close();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
