@@ -11,7 +11,7 @@ import "sql"
 pub let SLACK_HEARD : String = "out = 0 AND user IS NOT NULL AND who IS NOT NULL AND who != ''"
 
 /// `ensureSlackSaid`'s table, as written.
-pub let SLACK_SAID_DDL : String = "CREATE TABLE IF NOT EXISTS slack_said (\n    station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,\n    user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,\n    refused INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k)\n  )"
+pub let SLACK_SAID_DDL : String = "CREATE TABLE IF NOT EXISTS slack_said (\n    station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,\n    user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,\n    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, PRIMARY KEY (station, session, i, k)\n  )"
 
 /// `ensureSlackWho`'s table and the index finding a person's rows in `slack_said`, as written.
 pub let SLACK_WHO_DDL : String = "CREATE TABLE IF NOT EXISTS slack_who (\n    station TEXT NOT NULL, user TEXT NOT NULL, first INTEGER NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL,\n    PRIMARY KEY (station, user)\n  ) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS slack_said_user ON slack_said (station, user)"
@@ -29,6 +29,7 @@ pub struct SlackSaid {
   pub text : String
   pub failed : Bool
   pub refused : Bool
+  pub agent_identity : Option[base_codec::Json]
 }
 
 /// What a transcript item says of Slack (`readItem`): nothing, what was said, or a call's result (its call's id, failed,
@@ -107,18 +108,28 @@ fn ss_has_index(db : sql::Sql, name : String) -> Bool {
   }
 }
 
-fn ss_has_refused(db : sql::Sql) -> Bool {
+fn ss_slack_said_cols(db : sql::Sql) -> (Bool, Bool) {
   match db.all("PRAGMA table_info(slack_said)") {
     sql::SqlResult::Ok(rows) => {
+      let mut has_refused = false
+      let mut has_identity = false
       for r in rows {
-        if sql::col_text(r, 1) == "refused" {
-          return true
+        let name = sql::col_text(r, 1)
+        if name == "refused" {
+          has_refused = true
+        } else if name == "agent_identity" {
+          has_identity = true
         }
       }
-      false
+      (has_refused, has_identity)
     }
-    sql::SqlResult::Err(_) => false
+    sql::SqlResult::Err(_) => (false, false)
   }
+}
+
+fn ss_slack_said_current(db : sql::Sql) -> Bool {
+  let (has_refused, has_identity) = ss_slack_said_cols(db)
+  has_refused && has_identity
 }
 
 /// `hasSlackSaid`: whether `slack_said` is there.
@@ -131,25 +142,33 @@ pub fn has_slack_who(db : sql::Sql) -> Bool {
   ss_has_table(db, "slack_who")
 }
 
-/// `ensureSlackSaid`: made where missing, its `refused` added where it lacks it; whether it was made (or given
-/// `refused`) now, to be filled from the transcripts held.
+/// `ensureSlackSaid`: made where missing, its `refused` and `agent_identity` added where lacking; whether it was made
+/// (or upgraded) now, to be filled from the transcripts held.
 pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
   let had = has_slack_said(db)
-  if had && ss_has_refused(db) {
+  let (has_refused, has_identity) = if had { ss_slack_said_cols(db) } else { (false, false) }
+  if had && has_refused && has_identity {
     return sql::SqlResult::Ok(false)
   }
   match db.exec(SLACK_SAID_DDL) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  let added = had && !ss_has_refused(db)
-  if added {
+  let added_refused = had && !has_refused
+  if added_refused {
     match db.exec("ALTER TABLE slack_said ADD COLUMN refused INTEGER NOT NULL DEFAULT 0") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
   }
-  sql::SqlResult::Ok(!had || added)
+  let added_identity = had && !has_identity
+  if added_identity {
+    match db.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(!had || added_refused || added_identity)
 }
 
 /// `ensureSlackWho`: made where missing (with `slack_said_user`); whether it was made now, to be filled of `slack_said`.
@@ -274,7 +293,11 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             }
           }
-          match b.run("INSERT OR REPLACE INTO slack_said (station, session, i, k, out, call, user, who, at, dest, text, failed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", params=[
+          let ident_col = match s.agent_identity {
+            Some(v) => ss_str(base_codec::json_stringify(v))
+            None => base_codec::Json::Null
+          }
+          match b.run("INSERT OR REPLACE INTO slack_said (station, session, i, k, out, call, user, who, at, dest, text, failed, agent_identity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)", params=[
             ss_str(st),
             ss_str(session),
             base_codec::json_int(n),
@@ -286,6 +309,7 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
             ss_at(s.at),
             ss_str(s.to),
             ss_str(s.text),
+            ident_col,
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
@@ -550,11 +574,19 @@ pub fn fill_slack_who(db : sql::Sql) -> sql::SqlResult[Unit] {
 /// `slackSaid`: what a session said in Slack and heard from it, in the order of its transcript.
 pub fn slack_said_of(db : sql::Sql, st : String, session : String) -> Array[SlackSaid] {
   let out : Array[SlackSaid] = []
-  let rows = match db.all("SELECT i, k, out, call, user, who, at, dest, text, failed, refused FROM slack_said WHERE station = ? AND session = ? ORDER BY i, k", params=[ss_str(st), ss_str(session)]) {
+  let rows = match db.all("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ? ORDER BY i, k", params=[ss_str(st), ss_str(session)]) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(_) => return out
   }
   for r in rows {
+    let agent_identity = match sql::col_opt_text(r, 11) {
+      Some(raw) =>
+      match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+        _ => None
+      }
+      None => None
+    }
     out.push(SlackSaid::{
       i: sql::col_int(r, 0),
       k: sql::col_int(r, 1),
@@ -567,6 +599,7 @@ pub fn slack_said_of(db : sql::Sql, st : String, session : String) -> Array[Slac
       text: sql::col_text(r, 8),
       failed: ss_is_one(r, 9),
       refused: ss_is_one(r, 10),
+      agent_identity,
     })
   }
   out

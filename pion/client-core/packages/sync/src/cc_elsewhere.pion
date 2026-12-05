@@ -13,11 +13,11 @@ import "store"
 import "views"
 
 fn el_to_store(s : present::Said) -> store::SlackSaid {
-  store::SlackSaid::{ i: s.i, k: s.k, out: s.out, call: s.call, user: s.user, who: s.who, at: s.at, to: s.to, text: s.text, failed: s.failed, refused: s.refused }
+  store::SlackSaid::{ i: s.i, k: s.k, out: s.out, call: s.call, user: s.user, who: s.who, at: s.at, to: s.to, text: s.text, failed: s.failed, refused: s.refused, agent_identity: s.agent_identity }
 }
 
 fn el_to_present(s : store::SlackSaid) -> present::Said {
-  present::Said::{ i: s.i, k: s.k, out: s.out, call: s.call, user: s.user, who: s.who, at: s.at, to: s.to, text: s.text, failed: s.failed, refused: s.refused }
+  present::Said::{ i: s.i, k: s.k, out: s.out, call: s.call, user: s.user, who: s.who, at: s.at, to: s.to, text: s.text, failed: s.failed, refused: s.refused, agent_identity: s.agent_identity }
 }
 
 /// `readItem` as the store keeps it: what a transcript item says of Slack.
