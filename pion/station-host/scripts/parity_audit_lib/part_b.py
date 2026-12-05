@@ -294,7 +294,7 @@ def validate_ledgers(
                     got = {
                         node.name
                         for node in ast.walk(tree)
-                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
                     }
             else:
                 is_ts = p.suffix in (".ts", ".mjs", ".js")
@@ -336,6 +336,8 @@ def validate_ledgers(
             if not isinstance(refs, list):
                 errors.append(f"{fname}: {ts_path} pion_tests/pion_refs must be a list")
                 refs = []
+            if status in ("ported_new", "covered_existing") and not refs:
+                errors.append(f"{fname}: {ts_path} has status {status!r} with no pion_tests/pion_refs evidence")
             for ref in refs:
                 pf, tn = _parse_pion_ref(ref)
                 if not pf:
@@ -347,6 +349,9 @@ def validate_ledgers(
                     continue
                 if target.suffix not in TEST_SOURCE_EXTS:
                     errors.append(f"{fname}: {ts_path} cites non-test source file {pf} (expected one of {sorted(TEST_SOURCE_EXTS)})")
+                    continue
+                if target.suffix == ".py" and not (target.name.startswith("test_") or target.name.endswith("_test.py")):
+                    errors.append(f"{fname}: {ts_path} cites non-test Python file {pf}")
                     continue
                 pf_rel = rel(repo, target)
                 if pf_rel == ts_path:

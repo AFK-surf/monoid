@@ -268,7 +268,9 @@ fn dispatch(w : W) -> Unit { if self.peer_session(w) { return } }
         _check(bool(u503) and all(x["tier"] != "runtime_guard" for x in u503), f"unguarded 503 is not runtime_guard: {u503}", failures)
     log_sep = stubs.scan_stubs_of([("x.pion", 'fn handle(w : World) -> Reply {\n  let result = reply(200,"ok")\n  io_eprintln(w,"example not implemented")\n  result\n}')])["findings"]
     _check(not log_sep, f"log call in separate statement after reply(200) is not a stub: {log_sep}", failures)
-    n += 8
+    log_503 = stubs.scan_stubs_of([("x.pion", 'fn trace(w : World) -> Unit {\n  log_status(w, 503, "feature unavailable")\n}\n')])["findings"]
+    _check(not log_503, f"log_status(w, 503, ...) is not an HTTP 503 response: {log_503}", failures)
+    n += 9
 
     # Part B: ledger validation catches duplicates, missing node_test, ghost/docstring/regex/markdown pion_ref, bad rows, nested dirs, and >800 lines.
     with tempfile.TemporaryDirectory() as td:
@@ -339,7 +341,17 @@ fn dispatch(w : W) -> Unit { if self.peer_session(w) { return } }
         led_self.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "station/test/a.test.ts", "test": "self"}]}]), encoding="utf-8")
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_self], pion_covered_node_tests=set())["errors"]),
                "ledger rejects Node-only test self-citation", failures)
-        n += 12
+        led_empty = tmp / "test_coverage_empty.json"
+        led_empty.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": []}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_empty])["errors"]),
+               "ledger rejects ported_new with empty pion_tests", failures)
+        py_helper = tmp / "common.py"
+        py_helper.write_text("def read_text():\n    return ''\n", encoding="utf-8")
+        led_py_helper = tmp / "test_coverage_py_helper.json"
+        led_py_helper.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "common.py", "test": "read_text"}]}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_py_helper])["errors"]),
+               "ledger rejects non-test Python production helper", failures)
+        n += 14
     return n
 
 

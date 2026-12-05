@@ -45,7 +45,10 @@ MSG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("headless_unavailable", re.compile(r"unavailable on headless", re.I)),
 ]
 
-_HTTP_503_CODE = re.compile(r"\b503\b")
+_HTTP_503_CTOR = re.compile(
+    r"(?:\b(?:Err|refusal|said|said_json|reply|err_reply|parts_err|presets_error|finish_plain|reply_error|"
+    r"member_reply)\s*\(\s*\(?|Reply::\{[^}]*status\s*:\s*)$"
+)
 _HTTP_503_MSG = re.compile(
     r'"[^"]*(?:unavailable|not available|not supported|unsupported|not implemented|headless|not yet)[^"]*"',
     re.I,
@@ -186,9 +189,9 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
                     hits.add((idx, kind))
 
         if "503" in code_only:
-            for m in _HTTP_503_CODE.finditer(code_only):
+            for m in re.finditer(r"\b503\b", code_only):
                 pos = m.start()
-                # Bound the message search to the enclosing call `(...)` containing `503`, or the current line if bare.
+                # Bound the message search to an enclosing HTTP error/reply call `(...)` or `Reply::{status:503,...}`.
                 open_p = -1
                 depth = 0
                 for k in range(pos - 1, -1, -1):
@@ -200,11 +203,17 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
                             open_p = k
                             break
                         depth -= 1
-                    elif ch in "{};\n" and depth == 0 and ch != "\n":
+                    elif ch in "{};" and depth == 0:
                         break
                 if open_p >= 0:
+                    prefix = code_only[max(0, open_p - 40):open_p + 1]
+                    if not _HTTP_503_CTOR.search(prefix):
+                        continue
                     end_pos = match_close(code_only, open_p)
                 else:
+                    prefix = code_only[max(0, pos - 40):pos]
+                    if not _HTTP_503_CTOR.search(prefix):
+                        continue
                     nl = code_only.find("\n", pos)
                     end_pos = nl if nl >= 0 else len(code_only)
                 if _HTTP_503_MSG.search(clean[pos:end_pos]):

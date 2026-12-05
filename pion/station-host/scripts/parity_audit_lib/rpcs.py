@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from .common import blank_comments, pion_prod_files, read_text, rel, ts_prod_files
+from .common import blank_comments, match_close, pion_prod_files, read_text, rel, ts_prod_files
 
 _NAME = r"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*[A-Za-z0-9_]"
 _RPC_LITERAL = r"[a-z][A-Za-z0-9_.-]*[A-Za-z0-9_]"
@@ -335,7 +335,11 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
             continue
         handlers = sorted(set(pion["exact"].get(name, []) + pion["listed"].get(name, [])))
         via = sorted({f for p, f in pion["prefixes"] if name.startswith(p)})
-        rows.append({**r, "status": "covered" if handlers else "missing", "pion_handlers": handlers, "prefix_served_by": via,
+        if handlers == [_REMOTE_TARGET] and not via:
+            covered = False
+        else:
+            covered = bool(handlers)
+        rows.append({**r, "status": "covered" if covered else "missing", "pion_handlers": handlers, "prefix_served_by": via,
                      "parsed_not_consumed": pion.get("unconsumed", {}).get(name, [])})
     for name in frames:
         inbound = name in hub_inbound
@@ -372,14 +376,31 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
 _REMOTE_TARGET = "pion/station/packages/sessions_remote/src/remote_target.pion"
 
 
+def _forwards_otherwise_to_handle(raw: str) -> bool:
+    """Whether `raw` registers `bus.otherwise(...)` whose callback calls `this.answer(...)`, and `answer(...)` calls
+    `call("handle", ...)`."""
+    text = blank_comments(raw, ts=True)
+    ow = re.search(r"\bbus\.otherwise\s*\(", text)
+    if not ow:
+        return False
+    ow_body = text[ow.end() - 1:match_close(text, ow.end() - 1, ts=True)]
+    if not re.search(r"\bthis\.answer\s*\(", ow_body):
+        return False
+    ans = re.search(r"(?:^|\n)[ \t]*(?:(?:private|public|protected)\s+)?(?:async\s+)?answer\s*\(", text)
+    if not ans:
+        return False
+    brace = text.find("{", match_close(text, ans.end() - 1, ts=True))
+    if brace < 0:
+        return False
+    ans_body = text[brace:match_close(text, brace, ts=True)]
+    return 'call("handle"' in ans_body
+
+
 def _add_node_fallback_rpcs(repo: Path, node_files: list[tuple[str, str]], node: dict[str, dict[str, Any]]) -> None:
     """Node's `station/src/jobs/remote.ts` installs `this.bus.otherwise(...)` and forwards unhandled peer RPCs via
-    `call("handle", ...)` to the `#remote` program (`sessions_remote/src/remote_target.pion`). Extract the dispatched
-    dotted RPC methods from that target program into the Node universe instead of hardcoding a list."""
-    fallback_sources = [
-        src for src, raw in node_files
-        if "bus.otherwise(" in blank_comments(raw, ts=True) and 'call("handle"' in blank_comments(raw, ts=True)
-    ]
+    `this.answer(...)` -> `call("handle", ...)` to `#remote` (`sessions_remote/src/remote_target.pion`). Extract the
+    dispatched dotted RPC methods from that target program into the Node universe instead of hardcoding a list."""
+    fallback_sources = [src for src, raw in node_files if "bus.otherwise(" in raw and _forwards_otherwise_to_handle(raw)]
     if not fallback_sources:
         return
     target = repo / _REMOTE_TARGET
