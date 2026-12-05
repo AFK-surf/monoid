@@ -345,7 +345,7 @@ fn ClientCore::notice_bring_entries(self : ClientCore, id : Int64, st : String, 
     Some(n) => store::history_raise_last(self.db, st, th, n)
     None => ()
   }
-  let held = store::history_entry_numbers(self.db, st, th)
+  let held = self.entry_numbers(st, th)
   let last = store::history_thread_last(self.db, st, th)
   let (read, more) = match notice_pushed_read(held, last, seq, ENTRIES_PAGE) {
     Some(r) => r
@@ -364,7 +364,7 @@ fn ClientCore::notice_bring_entries(self : ClientCore, id : Int64, st : String, 
     }
     self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     let came = match r {
-      Ok(_) => store::history_entry_numbers(self.db, st, th).length() > had
+      Ok(_) => self.entry_numbers(st, th).length() > had
       Err(_) => false
     }
     // (more to bring: asked again behind it, not after a read that brought nothing new)
@@ -381,7 +381,7 @@ fn ClientCore::notice_bring_rest(self : ClientCore, st : String, th : Int, last 
   if !self.notice_stands(st, fence) {
     return
   }
-  let held = store::history_entry_numbers(self.db, st, th)
+  let held = self.entry_numbers(st, th)
   let top = if store::history_thread_last(self.db, st, th) > last { store::history_thread_last(self.db, st, th) } else { last }
   if !fill_behind(held, top) {
     return
@@ -393,7 +393,7 @@ fn ClientCore::notice_bring_rest(self : ClientCore, st : String, th : Int, last 
   let had = held.length()
   self.read_entries_page_k(st, th, path, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     let came = match r {
-      Ok(_) => store::history_entry_numbers(self.db, st, th).length() > had
+      Ok(_) => self.entry_numbers(st, th).length() > had
       Err(_) => false
     }
     if came {

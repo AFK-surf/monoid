@@ -177,6 +177,16 @@ fn ClientCore::lock_carry_bodies(self : ClientCore, rf : LockReadFence, may : ()
 /// (reset on its machine: protected again only by an owner's press, `stationMoved`), brought the chain as it moved
 /// with the logs and bodies its state is made of (`POST /lock`, `pinBrought` there). An owner's device only.
 fn ClientCore::lock_bring_moved(self : ClientCore, rf : LockReadFence, may : () -> Bool, served : Array[LockServed]) -> Unit {
+  let mut station_without_lock = false
+  for answer in served {
+    if answer.head.is_none() {
+      station_without_lock = true
+      break
+    }
+  }
+  if !station_without_lock {
+    return
+  }
   let ws = rf.ws
   let was = self.lock_was(ws)
   let held = match was.head {
@@ -184,8 +194,8 @@ fn ClientCore::lock_bring_moved(self : ClientCore, rf : LockReadFence, may : () 
     None => return
   }
   let sub = self.membership.effective_sub()
-  let now_secs = self.rt.now().to_double() / 1000.0
-  let f = match self.moved_effective_of(ws, was.entries, now_secs) {
+  self.moved_effective_check(ws)
+  let f = match self.held_effective_lock(ws) {
     Some(e) => if e.moved && e.on != "waiting" { e } else { return }
     None => return
   }

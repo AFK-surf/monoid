@@ -308,12 +308,17 @@ fn favorite_row_node(parent : view::View, src : sfbase::Source, ws : String, at 
         sf::words_node(r, fn() { st().name }, fn() { sf::nav_meta().then(meta_cut) }, loc="src/sfpages/files_places_node.mbt:343:11-343:88@stillfail") |> ignore
         // (its ✕ takes it out, a press elsewhere on it goes there: there with a pointer while it is pointed at, as small
         // as a row's key, its row as high as ever)
-        r.show(fn() { !sf::more_held() && sf::lit_within_node(r) }, at_once=true, fn(key) {
-          sf::style_node(key, fn() { favorite_remove_key(at) }, in_row=true, loc="src/sfpages/files_places_node.mbt:347:13-347:79@stillfail")
-          sf::icon_button_node(key, "close", fn() { label }, remove, tips?=tips, size=favorite_key_side, icon_size=nav_icon, ink=fn() {
-            sf::theme().p.subtle
-          }, loc="src/sfpages/files_places_node.mbt:348:13-350:15@stillfail")
-          |> ignore
+        let remove_shown = fn() { !sf::more_held() && sf::lit_within_node(r) }
+        let remove_on = signals::signal(signals::untracked(remove_shown))
+        r.reacts(remove_shown, fn(on) { view::transition(within=r, fn() { remove_on.set(on) }) }, at_start=false)
+        r.show(fn() { remove_on.get() }, along_row=true, fn(key) {
+          key.box(fn(box) {
+            sf::style_node(box, fn() { favorite_remove_key(at) }, in_row=true, loc="src/sfpages/files_places_node.mbt:347:13-347:79@stillfail")
+            sf::icon_button_node(box, "close", fn() { label }, remove, tips?=tips, size=favorite_key_side, icon_size=nav_icon, ink=fn() {
+              sf::theme().p.subtle
+            }, loc="src/sfpages/files_places_node.mbt:348:13-350:15@stillfail")
+            |> ignore
+          }) |> ignore
         }, loc="src/sfpages/files_places_node.mbt:346:11-352:13@stillfail")
       }, menu=fn(x, y, _held) {
         sf::menu([Some(sf::menu_item_of(label, icon="star", remove))], from=sf::at_point(x, y), title=f.name)

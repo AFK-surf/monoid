@@ -53,6 +53,7 @@ struct ChooseState {
   mut device : base_codec::Json
   /// Whether `device/choice` is there but could not be read (`data.device.isUnloaded("choice")`): nothing is written
   /// over it until it is read again.
+  mut me_seq : Int64
   mut device_unread : Bool
   /// What this run changed of it while it was unread (`#dirty`): written, over what the disk holds, once it is read.
   mut device_dirty : Bool
@@ -93,6 +94,7 @@ fn ChooseState::new() -> ChooseState {
     models_runs: 0,
     touched: false,
     device: base_codec::json_obj([]),
+    me_seq: 0L,
     device_unread: false,
     device_dirty: false,
     on_device_saved: None,
@@ -104,6 +106,7 @@ fn ChooseState::new() -> ChooseState {
 /// Everything the account held let go of (a switch, a sign-out, a session the cloud ended): what was drafted, borrowed,
 /// set by hand, asked of the stations or checked, and the pending chats' keys. The device's own records stay.
 fn ChooseState::clear(self : ChooseState) -> Unit {
+  self.me_seq = 0L
   self.drafts.clear()
   self.other_stations.clear()
   self.lent.clear()

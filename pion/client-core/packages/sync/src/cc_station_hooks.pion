@@ -24,6 +24,7 @@ fn ClientCore::wire_station_hooks(
   let rt = self.rt
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
+  events.log_indices = Some(self.log_indices)
   events.shared_lang = self.lang
   // Wire acyclic bounded `/events` stream open span collection on every station (never captures `ClientCore`).
   let collector = self.events.woke.span_collector
@@ -229,10 +230,10 @@ fn ClientCore::wire_station_hooks(
   events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
     self.notices_rows_changed(st, rows, first)
   })
-  events.set_on_overview_written(fn(st : String) -> Unit {
+  events.set_on_overview_written(fn(st : String, origin_changed : Bool) -> Unit {
     self.choose_overview_came(st)
     self.forms_station_changed(st)
-    self.station_origin_noted(st)
+    if origin_changed { self.station_origin_noted(st) }
   })
 }
 

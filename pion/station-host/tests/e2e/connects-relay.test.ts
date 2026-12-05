@@ -338,7 +338,7 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     assert.equal(recBotInfoCalls, 2, "bot_open_id cached after recovery");
 
     // Relaying FROM an existing Feishu topic (`omt_`): resolves root message and replies with reply_in_thread: true (never `/messages/omt_.../reply`).
-    const topicDb = new DatabaseSync(join(a.data, "stillfail.db"));
+    const topicDb = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     topicDb.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(9001,'feishu:tk1','oc_topic','omt_topic1','Topic Chat',1)").run();
     topicDb.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9001,?,'fei-bot',1)").run(key);
     topicDb.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(9002,'feishu:tk1','oc_topic','omt_fail','Fail Topic',1)").run();

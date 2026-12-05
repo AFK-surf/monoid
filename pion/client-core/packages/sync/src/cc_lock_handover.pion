@@ -73,7 +73,11 @@ fn hand_over_may(entries : Array[form::Json], sub : String, from : Double, now :
     Ok(s) => s
     Err(_) => return false
   }
-  if f.moved.is_some() {
+  hand_over_may_checked(entries, f, sub, from, now)
+}
+
+fn hand_over_may_checked(entries : Array[form::Json], f : lock::LockState, sub : String, from : Double, now : Double) -> Bool {
+  if entries.length() == 0 || f.moved.is_some() || f.disabled {
     return false
   }
   let role = fn(s : String) -> String { match f.members.get(s) { Some(m) => m.role; None => "" } }
@@ -151,7 +155,7 @@ fn ClientCore::hand_over_stations_waited(self : ClientCore, ws : String, entries
   if entries.length() == 0 {
     return []
   }
-  let st = match lock::fold(entries, None, native_lock_crypto()) {
+  let st = match lock::fold(entries, None, self.verified_lock_crypto()) {
     Ok(s) => s
     Err(_) => return []
   }
@@ -176,7 +180,7 @@ fn ClientCore::hand_over_held_back(self : ClientCore, entries : Array[form::Json
   if entries.length() == 0 {
     return []
   }
-  let st = match lock::fold(entries, Some(now), native_lock_crypto()) {
+  let st = match lock::fold(entries, Some(now), self.verified_lock_crypto()) {
     Ok(s) => s
     Err(_) => return ["chain"]
   }
@@ -204,8 +208,8 @@ fn ClientCore::hand_over_who(self : ClientCore) -> Option[HandOverWho] {
 
 /// The handover's plan (`handOverPlan`): Ok where `moved` alone hands it over; else why not and whether only because
 /// the state as if moved is not the chain's list now (`differs`).
-fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[form::Json], who : HandOverWho, now : Double) -> Result[Unit, (String, Bool)] {
-  let c = native_lock_crypto()
+fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[form::Json], who : HandOverWho, now : Double, view_span : Option[Array[(Double, Double)]] = None) -> Result[Unit, (String, Bool)] {
+  let c = self.verified_lock_crypto()
   if entries.length() == 0 {
     return Err(("the workspace has no lock", false))
   }
@@ -234,8 +238,11 @@ fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[fo
   if checked.persons.get(who.sub) != Some(who.genesis) {
     return Err(("the chain does not bind this person to the log pinned here", false))
   }
-  let log = self.personal_pinned()
-  match personal_check(log, who.sub) {
+  let pin = self.personal_pin_view()
+  if pin.sub != who.sub {
+    return Err(("this device is not on its person's own log", false))
+  }
+  match pin.devices {
     Some(devs) => if !devs.contains(who.key) {
       return Err(("this device is not on its person's own log", false))
     }
@@ -252,7 +259,7 @@ fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[fo
       chains.push(logs[i].1)
     }
   }
-  chains.push(log)
+  chains.push(pin.entries)
   let bodies = match self.moved_bodies_held(ws) {
     Ok(b) => b
     Err(e) => return Err((e, true))
@@ -283,7 +290,7 @@ fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[fo
   }
   let signer = who.signer
   // (the state as if moved is the rules' of the person crypto, as `lock-handover.ts` `asIfOf` makes it)
-  let pc = native_person_crypto()
+  let pc = self.verified_person_crypto()
   let base_valid = pc.sig_valid
   let c2 = lock::Crypto::{
     sha256_hex: pc.sha256_hex,
@@ -297,6 +304,10 @@ fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[fo
   let with_moved = entries.copy()
   with_moved.push(moved)
   let s4 = lock::state4_moved(ws, with_moved, chains, bodies, now, c2)
+  match view_span {
+    Some(span) => span[0] = mv_good_for(chains, now, checked.devices.values(), entries)
+    None => ()
+  }
   match hand_over_differs(checked, s4, who.sub, now) {
     Some(off) => Err(("moved, the list would not be the chain's: " + off, true))
     None => Ok(())
@@ -488,8 +499,8 @@ fn ClientCore::hand_over_handing(self : ClientCore, ws : String) -> Bool {
   if now < HAND_OVER_FROM {
     return false
   }
-  match self.held_lock_of(ws) {
-    Some((_, head, entries, _)) => head.length() > 0 && hand_over_may(entries, self.membership.effective_sub(), HAND_OVER_FROM, now)
+  match self.held_lock_state(ws) {
+    Some(st) => hand_over_may_checked(self.lock_kept_entries_for(ws), st, self.membership.effective_sub(), HAND_OVER_FROM, now)
     None => false
   }
 }
@@ -651,13 +662,16 @@ pub fn ClientCore::hand_over_state(self : ClientCore, ws : String) -> Option[bas
   if !self.hand_over_handing(ws) {
     return None
   }
+  self.hand_over_topic_view(ws)
+}
+
+fn ClientCore::make_hand_over_topic_view(self : ClientCore, ws : String, now : Double, span : Array[(Double, Double)]) -> Option[base_codec::Json] {
   let who = match self.hand_over_who() {
     Some(w) => w
     None => return None
   }
   let entries = self.lock_kept_entries_for(ws)
-  let now = self.pair_now_secs()
-  let plan = self.hand_over_plan(ws, entries, who, now)
+  let plan = self.hand_over_plan(ws, entries, who, now, view_span=Some(span))
   match plan {
     Err((_, false)) => return None
     _ => ()

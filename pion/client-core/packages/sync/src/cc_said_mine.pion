@@ -55,7 +55,7 @@ fn ClientCore::call_chat_said_mine(self : ClientCore, id : Int64, params : base_
 fn ClientCore::said_mine_held(self : ClientCore, st : String, th : Int, before : Option[Int], ceiling : Option[Int]) -> base_codec::Json {
   let (_, of, whole) = self.chat_held(st, th)
   let top = match ceiling { Some(c) => c; None => of }
-  let numbers = store::history_entry_numbers(self.db, st, th)
+  let numbers = self.entry_numbers(st, th)
   let low = present::said_low(numbers, top, whole)
   let people = if top > 0 {
     match store::people_entries(self.db, st, th, if of > 0 { of } else { top }) {
@@ -118,7 +118,7 @@ fn ClientCore::said_mine_step(self : ClientCore, id : Int64, st : String, th : I
     return Some(answer(false))
   }
   // (what is older than the log holds whole read onto the device, a page at a time, while its station answers)
-  let numbers = store::history_entry_numbers(self.db, st, th)
+  let numbers = self.entry_numbers(st, th)
   let page = match present::said_next_page(numbers, store::history_thread_last(self.db, st, th), SAID_PAGE) {
     Some(q) => q
     None => return Some(answer(true))
@@ -129,7 +129,7 @@ fn ClientCore::said_mine_step(self : ClientCore, id : Int64, st : String, th : I
   let had = numbers.length()
   self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries" + page, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     let came = match r {
-      Ok(_) => store::history_entry_numbers(self.db, st, th).length() > had
+      Ok(_) => self.entry_numbers(st, th).length() > had
       Err(_) => false
     }
     let ev = if came {

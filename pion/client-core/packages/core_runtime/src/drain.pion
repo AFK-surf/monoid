@@ -41,6 +41,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut refresh_chat_all = false
     let touched_chat_threads : Map[String, Bool] = Map::new()
     let seen_entry_threads : Map[String, Bool] = Map::new()
+    let mut chat_commit = false
     let mut refresh_chats = false
     let mut refresh_stations = false
     let mut refresh_marks = false
@@ -100,7 +101,19 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
             }
           }
         }
+        sync::CoreEvent::OverviewChanged(_, changed) => {
+          refresh_stations = true
+          for col in changed {
+            if col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
+              refresh_chat = true
+              refresh_chat_all = true
+            }
+            if col == "row" || col == "part" || col == "fit" { refresh_chats_head = true }
+            if col == "connects" || col == "part" || col == "profiled" { refresh_live = true }
+          }
+        }
         sync::CoreEvent::ChatsChanged(st, ids) => {
+          chat_commit = true
           // (what was classified from here and is done: shown as the station says it from now on)
           sess.core.classify_rows_changed(st)
           refresh_chats = true
@@ -209,6 +222,16 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "projects")
       emit_topic_refresh(sess, "project")
       emit_topic_refresh(sess, "tags")
+    }
+    if chat_commit {
+      let covered = ["chats", "chat", "chatSubchats", "shareIn", "projects", "project", "tags",
+        "agentCard", "pick", "workspaceMarks"]
+      if refresh_jobs { covered.push("fleet") }
+      for sent in sess.core.router.refresh_chat_reads(covered) {
+        let (topic, ev) = sent
+        let (json, bytes) = sess.core.encode_sub_event(topic, ev)
+        emit_wire(json, payload=bytes)
+      }
     }
     // (an agent's card reads its chat's row and its station's overview: `views.ts` `agentCard`)
     if refresh_chats || refresh_stations {
@@ -378,5 +401,6 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if sess.core.take_lock_brands_touched() {
     emit_topic_refresh(sess, "lock")
   }
+  if sess.db.take_full_changed() { emit_topic_refresh(sess, "status") }
   next_due
 }

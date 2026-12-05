@@ -7,6 +7,7 @@ import "base_codec"
 import "crypto"
 import "effect"
 import "i18n"
+import "protocol"
 import "sql"
 
 /// A host that keeps what it was asked and answers by `answer` (none: held until `reply`).
@@ -763,4 +764,37 @@ test "changelog: what waits to be written is written as the core closes" {
   let next = ak_core(h)
   next.changelog_start()
   ak_must(ak_s(ak_changelog(next, 2, ""), "build") == "42", "read again")
+}
+
+test "picture byte budget retains hot URLs and in-flight fetches" {
+  let h = AkHost::new()
+  let payload = Bytes::new(5 * 1024 * 1024)
+  let held = "https://p.test/pending"
+  let reply = Ok(AskReply::{ status: 200, headers: [("content-type", "image/png")], body: payload })
+  h.answer = fn(url : String, _headers : Array[(String, String)]) -> Option[Result[AskReply, String]] {
+    if url == held { None } else { Some(reply) }
+  }
+  h.storage_fails = true
+  h.set_fails = true
+  let core = ak_core(h)
+  let urls = ["https://p.test/a", "https://p.test/b", "https://p.test/c", "https://p.test/d"]
+  let answers = [0]
+  let receive = fn(r : Result[(String, Bytes), protocol::CoreError]) -> Unit {
+    match r {
+      Ok((kind, bytes)) => ak_must(kind == "image/png" && bytes.length() == payload.length(), "whole picture")
+      Err(e) => panic(e.message)
+    }
+    answers[0] += 1
+  }
+  core.picture_k(held, receive)
+  for i in [0, 1, 2, 0, 3, 0, 2, 3] {
+    core.picture_k(urls[i], receive)
+  }
+  ak_must(answers[0] == 8 && h.asked.length() == 5, "three hot pictures were retained")
+  core.picture_k(urls[1], receive)
+  ak_must(h.count(urls[1]) == 2, "oldest settled picture fetched again")
+  core.picture_k(held, receive)
+  ak_must(h.count(held) == 1 && answers[0] == 9, "both callers await the original fetch")
+  h.reply(held, reply)
+  ak_must(answers[0] == 11, "both waiting callers receive the picture")
 }

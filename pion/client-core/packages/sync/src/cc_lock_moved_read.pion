@@ -328,6 +328,7 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
   })
   match wrote {
     sql::SqlResult::Ok(_) => {
+      self.hand_over_topic_changed(ws)
       self.refresh_moved_effective(ws)
       Ok(true)
     }

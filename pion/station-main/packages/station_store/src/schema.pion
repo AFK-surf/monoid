@@ -688,6 +688,7 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
       }
     }
   }
+  let _ = install_legacy_edits(db, prefer_native=true)?
   let has_login = match db.has_schema("index", "entries_login_cards") {
     Ok(v) => v
     Err(e) => return Err(e)
@@ -866,7 +867,8 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL;" +
     "CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);" +
     "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);",
-  )
+  )?;
+  install_decision_check_indexes(db)
 }
 
 fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
