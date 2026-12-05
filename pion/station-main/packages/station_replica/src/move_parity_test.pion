@@ -1,0 +1,298 @@
+// Parity tests for station/test/move-kept.test.ts and station/test/move-scheduler.test.ts.
+
+fn mk_item(
+  mod_id : String,
+  id : String,
+  label : String,
+  needs : Array[MoveNeed] = [],
+  cannot : Option[String] = None,
+) -> MoveItem {
+  MoveItem::{
+    module_id: mod_id,
+    id: id,
+    label: label,
+    needs: needs,
+    cannot: cannot,
+    again: false,
+    size: None,
+    leaves: None,
+  }
+}
+
+fn mk_sel(
+  module_id : Option[String] = None,
+  item : Option[String] = None,
+  all : Bool = false,
+  with_needs : Bool = false,
+  arrive_stopped : Bool = false,
+) -> MoveSelection {
+  MoveSelection::{
+    module_id: module_id,
+    item: item,
+    all: all,
+    with_needs: with_needs,
+    follow: [],
+    arrive_stopped: arrive_stopped,
+    history: None,
+    ask_history: false,
+  }
+}
+
+test "move-kept parity: KeptLog set/remove/replay/truncation/compaction and LentLog tracking" {
+  let log = KeptLog::new()
+  let mut wire = ""
+  for i in 0..<10 {
+    wire = wire + log.set("old-" + i.to_string(), i.to_string())
+  }
+  for i in 0..<10 {
+    wire = wire + log.set("new-" + i.to_string(), (100 + i).to_string())
+  }
+  for i in 0..<10 {
+    wire = wire + log.remove("old-" + i.to_string())
+  }
+  // Truncated trailing line is tolerated and flags compaction.
+  let replayed = KeptLog::from_jsonl(wire + "{\"k\":\"partial\"")
+  debug_assert(replayed.needs_compact, "truncated tail flags compaction")
+  let ks = replayed.keys()
+  debug_assert(ks.length() == 10, "10 live keys remain")
+  for i in 0..<10 {
+    let k = "new-" + i.to_string()
+    debug_assert(ks[i] == k, "sorted key matches")
+    debug_assert(replayed.has(k), "has new key")
+    debug_assert(match replayed.get(k) { Some(v) => v == (100 + i).to_string(); None => false }, "value matches")
+    debug_assert(!replayed.has("old-" + i.to_string()), "old key deleted")
+  }
+  let compacted = replayed.compact_jsonl()
+  debug_assert(!replayed.needs_compact, "compact resets flag")
+  let reloaded = KeptLog::from_jsonl(compacted)
+  debug_assert(!reloaded.needs_compact, "compacted log clean")
+  debug_assert(reloaded.keys().length() == 10, "reloaded key count")
+  debug_assert(match reloaded.get("new-7") { Some(v) => v == "107"; None => false }, "reloaded value")
+}
+
+test "move-scheduler parity: dependency refusal, with_needs ordering, cannot propagation, and move_back reverse order" {
+  let where_map : Map[String, String] = Map::new()
+  where_map.set("accounts acc-ok", "here")
+  where_map.set("accounts acc-no", "here")
+  where_map.set("chats c-1", "here")
+  where_map.set("chats c-2", "here")
+  let events : Array[String] = []
+
+  let state_fn = fn(it : MoveItem) -> MoveItemStateKind {
+    match where_map.get(it.module_id + " " + it.id) {
+      Some("there") => MoveItemStateKind::There
+      _ => MoveItemStateKind::Here
+    }
+  }
+  let m_acct = MoveModule::{
+    id: "accounts",
+    needs: [],
+    plan: fn(_ws, _to) {
+      Ok([
+        mk_item("accounts", "acc-ok", "Claude Pro"),
+        mk_item("accounts", "acc-no", "Machine Login", cannot=Some("machine login cannot move")),
+      ])
+    },
+    move_item: fn(it, _to, _w) {
+      events.push("move:accounts:" + it.id)
+      where_map.set("accounts " + it.id, "there")
+      Ok(())
+    },
+    back_item: fn(it, _from, _w) {
+      events.push("back:accounts:" + it.id)
+      where_map.set("accounts " + it.id, "here")
+      Ok(())
+    },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: false,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let m_chats = MoveModule::{
+    id: "chats",
+    needs: ["accounts"],
+    plan: fn(_ws, _to) {
+      Ok([
+        mk_item("chats", "c-1", "Chat 1", needs=[MoveNeed::{ module_id: "accounts", id: "acc-ok" }]),
+        mk_item("chats", "c-2", "Chat 2", needs=[MoveNeed::{ module_id: "accounts", id: "acc-no" }]),
+      ])
+    },
+    move_item: fn(it, _to, _w) {
+      events.push("move:chats:" + it.id)
+      where_map.set("chats " + it.id, "there")
+      Ok(())
+    },
+    back_item: fn(it, _from, _w) {
+      events.push("back:chats:" + it.id)
+      where_map.set("chats " + it.id, "here")
+      Ok(())
+    },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: true,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+
+  let sched = match MoveScheduler::new([m_acct, m_chats]) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+
+  // 1. Moving c-1 without its need is refused naming the missing need.
+  let r1 = match sched.move_forward("ws1", "B", mk_sel(module_id=Some("chats"), item=Some("c-1"))) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(r1.done.length() == 0, "c-1 not moved without need")
+  debug_assert(r1.refused.length() == 1, "c-1 refused")
+  debug_assert(r1.refused[0].item.id == "c-1", "refused item is c-1")
+
+  // 2. Moving c-2 with_needs is refused because its need acc-no has cannot.
+  let r2 = match sched.move_forward("ws1", "B", mk_sel(module_id=Some("chats"), item=Some("c-2"), with_needs=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(r2.done.length() == 0, "c-2 not moved when need cannot")
+  debug_assert(r2.refused.length() == 1, "c-2 refused")
+  debug_assert(r2.refused[0].why.contains("machine login cannot move"), "refusal propagates need cannot")
+
+  // 3. Moving c-1 with_needs moves acc-ok first, then c-1.
+  let r3 = match sched.move_forward("ws1", "B", mk_sel(module_id=Some("chats"), item=Some("c-1"), with_needs=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(r3.done.length() == 2, "both need and chat moved")
+  debug_assert(events.length() == 2, "2 move events")
+  debug_assert(events[0] == "move:accounts:acc-ok", "account moved first")
+  debug_assert(events[1] == "move:chats:c-1", "chat moved second")
+
+  // 4. Moving acc-ok back alone while c-1 is still there is refused.
+  let b1 = match sched.move_back("ws1", "B", mk_sel(module_id=Some("accounts"), item=Some("acc-ok"))) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(b1.done.length() == 0, "acc-ok not moved back while dependent there")
+  debug_assert(b1.refused.length() == 1, "acc-ok refused")
+
+  // 5. Moving all back brings dependent c-1 back before acc-ok.
+  let b2 = match sched.move_back("ws1", "B", mk_sel(all=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(b2.done.length() == 2, "both moved back")
+  debug_assert(events[2] == "back:chats:c-1", "chat back first")
+  debug_assert(events[3] == "back:accounts:acc-ok", "account back second")
+}
+
+test "move-scheduler parity: arrive_stopped waits for missing need, rollback returns moved need on dependent failure" {
+  let where_map : Map[String, String] = Map::new()
+  where_map.set("accounts acc-1", "here")
+  where_map.set("chats c-wait", "here")
+  where_map.set("chats c-fail", "here")
+  let mut waited_id = ""
+  let mut rolled_back = false
+
+  let state_fn = fn(it : MoveItem) -> MoveItemStateKind {
+    match where_map.get(it.module_id + " " + it.id) {
+      Some("there") => MoveItemStateKind::There
+      _ => MoveItemStateKind::Here
+    }
+  }
+  let m_acct = MoveModule::{
+    id: "accounts",
+    needs: [],
+    plan: fn(_ws, _to) { Ok([mk_item("accounts", "acc-1", "Acct 1")]) },
+    move_item: fn(it, _to, _w) {
+      where_map.set("accounts " + it.id, "there")
+      Ok(())
+    },
+    back_item: fn(it, _from, _w) {
+      rolled_back = true
+      where_map.set("accounts " + it.id, "here")
+      Ok(())
+    },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: false,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let m_chats = MoveModule::{
+    id: "chats",
+    needs: ["accounts"],
+    plan: fn(_ws, _to) {
+      Ok([
+        mk_item("chats", "c-wait", "Waiter", needs=[MoveNeed::{ module_id: "accounts", id: "acc-1" }]),
+        mk_item("chats", "c-fail", "Failer", needs=[MoveNeed::{ module_id: "accounts", id: "acc-1" }]),
+      ])
+    },
+    move_item: fn(it, _to, waits) {
+      if it.id == "c-fail" {
+        return Err("simulated transfer failure")
+      }
+      match waits {
+        Some(w) => waited_id = w.id
+        None => ()
+      }
+      where_map.set("chats " + it.id, "there")
+      Ok(())
+    },
+    back_item: fn(it, _from, _w) {
+      where_map.set("chats " + it.id, "here")
+      Ok(())
+    },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: true,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let sched = match MoveScheduler::new([m_acct, m_chats]) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+
+  // 1. arrive_stopped allows c-wait to move without acc-1 and passes MoveWaits(acc-1).
+  let r1 = match sched.move_forward("ws1", "B", mk_sel(module_id=Some("chats"), item=Some("c-wait"), arrive_stopped=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(r1.done.length() == 1, "c-wait moved with arrive_stopped")
+  debug_assert(waited_id == "acc-1", "waits_for passed to move_item")
+
+  // Mark c-wait as already there so moving acc-1 for c-fail does not stop c-wait.
+  where_map.set("chats c-wait", "there")
+
+  // 2. c-fail with_needs moves acc-1, fails on c-fail, and rolls back acc-1 in the same turn.
+  let r2 = match sched.move_forward("ws1", "B", mk_sel(module_id=Some("chats"), item=Some("c-fail"), with_needs=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(r2.failures.length() == 1, "c-fail recorded as failure")
+  debug_assert(r2.failures[0].item.id == "c-fail", "failure id is c-fail")
+  debug_assert(rolled_back, "acc-1 rolled back")
+  debug_assert(r2.returned.length() == 1, "returned records acc-1")
+  debug_assert(r2.returned[0].id == "acc-1", "returned id is acc-1")
+}

@@ -555,6 +555,32 @@ fn enqueue_move_item(
     }
     None => ()
   }
+  // A need that cannot go (and is not there or usable there): refuse `p` in the need's own words
+  // without trying the need (matches `station/src/move/scheduler.ts` `cannotGo`).
+  for i in 0..<p.item.needs.length() {
+    let dep_k = need_name(p.item.needs[i])
+    match by_name.get(dep_k) {
+      Some(dep_p) => {
+        let already_there = dep_p.state is MoveItemStateKind::There
+        let usable_t = match sched.modules.get(dep_p.item.module_id) {
+          Some(m) => (m.usable_there)(dep_p.item)
+          None => false
+        }
+        if !already_there && !usable_t {
+          match dep_p.item.cannot {
+            Some(why) => {
+              if dep_p.item.again || !sel.arrive_stopped {
+                refused_why.set(k, "needs " + dep_k + ": " + why)
+                return
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
   if sel.with_needs || sel.all {
     for i in 0..<p.item.needs.length() {
       let dep_k = need_name(p.item.needs[i])
@@ -839,6 +865,61 @@ pub fn MoveScheduler::move_forward(
       }
       None => ()
     }
+  }
+  // Roll back items moved only as needs for dependents that then did not go
+  // (matches `station/src/move/scheduler.ts:737-764`).
+  let mut idx = done.length() - 1
+  while idx >= 0 {
+    let d = done[idx]
+    let dk = need_name(d)
+    let is_chosen = chosen_names.get(dk) is Some(true)
+    if !is_chosen {
+      let mut has_wanted_dep = false
+      let mut any_dep_done = false
+      for oi in 0..<order.length() {
+        let cand = order[oi]
+        let ck = cand.item.module_id + " " + cand.item.id
+        let mut needs_d = false
+        for ni in 0..<cand.item.needs.length() {
+          if need_name(cand.item.needs[ni]) == dk {
+            needs_d = true
+            break
+          }
+        }
+        if needs_d {
+          has_wanted_dep = true
+          if moved_set.get(ck) is Some(true) {
+            any_dep_done = true
+            break
+          }
+        }
+      }
+      if has_wanted_dep && !any_dep_done {
+        match (by_name.get(dk), self.modules.get(d.module_id)) {
+          (Some(dp), Some(dm)) => {
+            match (dm.back_item)(dp.item, to, None) {
+              Ok(()) => {
+                moved_set.remove(dk)
+                returned.push(d)
+                // Remove `d` from `done` in-place.
+                let next_done : Array[MoveNeed] = []
+                for di in 0..<done.length() {
+                  if di != idx { next_done.push(done[di]) }
+                }
+                done.clear()
+                for di in 0..<next_done.length() { done.push(next_done[di]) }
+              }
+              Err(e) => {
+                failed_set.set(dk, true)
+                failures.push(MoveFailure::{ item: d, error: "not brought back: " + e })
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    idx = idx - 1
   }
   Ok(
     MoveOutcome::{

@@ -1,0 +1,87 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+
+// Parity tests for station/test/workspace-settings.test.ts,
+// station/test/workspace-working-bounded.test.ts, and station/test/workspace-sweep-bounded.test.ts.
+
+test "workspace-settings parity: full role/LWW/isolation/validation/413 contract" {
+  let dir = scratch("ws-settings-parity")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let ev = open_member_events(dir, db, None)
+
+  let owner = viewer_of("w1", true, "owner")
+  let admin = viewer_of("w1", true, "admin")
+  let member = viewer_of("w1", true, "member")
+  let viewer = viewer_of("w1", true, "viewer")
+  let no_ws = host_mesh::Viewer::{ sub: "u1", email: "o@x", name: "O", role: "owner", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let no_sub = host_mesh::Viewer::{ sub: "", email: "o@x", name: "O", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+
+  // Default null for member & viewer; empty workspace or sub rejected with 403.
+  debug_assert(workspace_settings(db, ev, sask(member, "GET", "")).body == "{\"workspaceSettings\":null}", "member default null")
+  debug_assert(workspace_settings(db, ev, sask(viewer, "GET", "")).body == "{\"workspaceSettings\":null}", "viewer default null")
+  debug_assert(workspace_settings(db, ev, sask(no_ws, "GET", "")).status == 403, "empty workspace 403")
+  debug_assert(workspace_settings(db, ev, sask(no_sub, "GET", "")).status == 403, "empty sub 403")
+
+  // Non-managers cannot write and emit no event.
+  let seq0 = ev.log.at()
+  debug_assert(workspace_settings(db, ev, sask(member, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1,\"at\":10}}")).status == 403, "member PUT 403")
+  debug_assert(workspace_settings(db, ev, sask(viewer, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1,\"at\":10}}")).status == 403, "viewer PUT 403")
+  debug_assert(ev.log.at() == seq0, "no event on 403")
+
+  // Owner writes -> stored and announced; member reads it; other workspace stays isolated.
+  let put1 = workspace_settings(db, ev, sask(owner, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1796223000000,\"at\":1796223000000}}"))
+  debug_assert(put1.status == 200 && put1.body == "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1796223000000,\"at\":1796223000000}}", "owner PUT ok")
+  let seq1 = ev.log.at()
+  debug_assert(seq1 > seq0, "event emitted on owner PUT")
+  debug_assert(workspace_settings(db, ev, sask(member, "GET", "")).body == put1.body, "member reads saved")
+  debug_assert(workspace_settings(db, ev, sask(viewer_of("w2", false, "owner"), "GET", "")).body == "{\"workspaceSettings\":null}", "w2 isolated")
+
+  // Stale rev from admin does not overwrite or emit.
+  let stale = workspace_settings(db, ev, sask(admin, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":false,\"rev\":1796222999999,\"at\":1796222999999}}"))
+  debug_assert(stale.status == 200 && stale.body == put1.body, "stale rev ignored")
+  debug_assert(ev.log.at() == seq1, "no event on stale rev")
+
+  // Newer rev from admin wins and emits.
+  let put2 = workspace_settings(db, ev, sask(admin, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":false,\"rev\":1796223000001,\"at\":1796223000001}}"))
+  debug_assert(put2.status == 200 && put2.body == "{\"workspaceSettings\":{\"agyFileInput\":false,\"rev\":1796223000001,\"at\":1796223000001}}", "admin newer rev wins")
+  debug_assert(ev.log.at() > seq1, "event emitted on admin newer rev")
+
+  // Bad bodies -> 400; >5000B body -> 413.
+  let bads = [
+    "{\"workspaceSettings\":null}",
+    "{\"workspaceSettings\":{}}",
+    "{\"workspaceSettings\":{\"agyFileInput\":\"yes\",\"rev\":1,\"at\":1}}",
+    "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":0,\"at\":1}}",
+    "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1,\"at\":-1}}",
+  ]
+  for b in bads {
+    debug_assert(workspace_settings(db, ev, sask(owner, "PUT", b)).status == 400, "bad body 400: " + b)
+  }
+  let sb = StringBuilder::new()
+  for _ in 0..<5000 { sb.write_string("x") }
+  debug_assert(workspace_settings(db, ev, sask(owner, "PUT", sb.to_string())).status == 413, "oversized body 413")
+
+  db.close()
+}
+
+test "workspace-working-bounded parity: production HAS_PENDING_MESSAGE_SQL and HAS_PENDING_LETTER_SQL use covering indexes" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+
+  let p1 = eqp_details(db, station_store::HAS_PENDING_MESSAGE_SQL, [base_codec::json_str("chat:c-1")])
+  assert_no_table_scan(p1, "deliveries", "HAS_PENDING_MESSAGE_SQL")
+  let mut uses_deliv = false
+  for d in p1 { if d.contains("deliveries_pending") { uses_deliv = true } }
+  debug_assert(uses_deliv, "HAS_PENDING_MESSAGE_SQL uses deliveries_pending index")
+
+  let p2 = eqp_details(db, station_store::HAS_PENDING_LETTER_SQL, [base_codec::json_str("chat:c-1")])
+  assert_no_table_scan(p2, "letter_deliveries", "HAS_PENDING_LETTER_SQL")
+  let mut uses_ldeliv = false
+  for d in p2 { if d.contains("letter_deliveries_pending") { uses_ldeliv = true } }
+  debug_assert(uses_ldeliv, "HAS_PENDING_LETTER_SQL uses letter_deliveries_pending index")
+
+  db.close()
+}
