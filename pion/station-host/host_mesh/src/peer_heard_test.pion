@@ -1,0 +1,27 @@
+test "PeerHeardQueue coalesces bursts per peer without blocking and closes cleanly" {
+  let q = PeerHeardQueue::new()
+  // Empty peer id is ignored and never wakes the queue.
+  q.notify("", "w1")
+  // 100 burst notifications for two peers coalesce into one wakeup with 2 unique peers.
+  for _ in 0..<50 {
+    q.notify("peer-a", "w1")
+    q.notify("peer-b", "w2")
+  }
+  match q.wait() {
+    Some(batch) => {
+      debug_assert(batch.length() == 2, "expected 2 coalesced peers")
+      let mut saw_a = false
+      let mut saw_b = false
+      for kv in batch {
+        let (p, ws) = kv
+        if p == "peer-a" && ws == "w1" { saw_a = true }
+        if p == "peer-b" && ws == "w2" { saw_b = true }
+      }
+      debug_assert(saw_a && saw_b, "both peers delivered with workspace")
+    }
+    None => panic("expected batch before close")
+  }
+  q.close()
+  q.notify("peer-c", "w1")
+  debug_assert(q.wait() is None, "closed queue returns None")
+}

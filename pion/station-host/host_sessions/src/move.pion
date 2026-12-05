@@ -67,6 +67,13 @@ pub struct MoveHandle {
   pending : Mutex[Map[String,String]]
   // This machine's own logins as their CLIs say (read at start, kept, read again behind: never a peer's question's wait).
   logins : host_upkeep::MachineLogins
+  // Non-blocking peer-heard and roster-change watchers from `Plane` (closed on `stop()`).
+  heard : host_mesh::PeerHeardQueue
+  rosters : host_mesh::RosterLatch
+  // Per-peer in-flight connect.directory exchange completion channels (closed when the exchange ends; `fence` waits on them).
+  dir_inflight : Mutex[Map[String,Channel[Bool]]]
+  // Per-peer transient connect.directory exchange backoff (`connect_claims.pion`): (attempts, next_ms, last_fail_ms, version).
+  dir_retries : Mutex[Map[String,(Int,Int64,Int64,Int64)]]
 }
 
 fn move_reply(status : Int, body : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(body)} }
@@ -164,6 +171,8 @@ pub fn MoveHandle::moved_later(self : MoveHandle, ws : String, q : String, done 
 
 pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
   self.logins.stop()
+  self.heard.close()
+  self.rosters.close()
   self.asks.close()
   self.peers.close()
   self.turns.close()
@@ -173,10 +182,25 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
 let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list", "connect.claim", "connect.directory", "connect.threadsOwned"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
-  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}
+  let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),heard:host_mesh::PeerHeardQueue::new(),rosters:host_mesh::RosterLatch::new(),dir_inflight:Mutex::new(Map::new()),dir_retries:Mutex::new(Map::new())}
+  let _ = plane.watch_peer_heard(h.heard)
+  let _ = plane.watch_rosters_latch(h.rosters)
   for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; let m = h.state.lock(); m.set("last:" + ws,base_codec::json_stringify(l)); h.state.unlock() }
   spawn(s,fn() -> Unit { h.front(w,s,data,plane,box) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
+  // (global peer-heard watcher: any admitted workspace RPC from a peer triggers connect.directory sync if not yet told)
+  spawn(s,fn() -> Unit {
+    while true {
+      match h.heard.wait() {
+        None => break
+        Some(peers) => { for pw in peers { let (peer,ws) = pw; h.on_peer_heard(peer,ws) } }
+      }
+    }
+  })
+  // (roster/endpoint-bind watcher: retries untold full peers once the mesh binds or workspace roster arrives)
+  spawn(s,fn() -> Unit {
+    while h.rosters.wait() { h.note("roster","") }
+  })
   // (which hand-overs' files the mesh writes as they come: only those begun here and still taking them, so a request of
   // any other has nothing of it written, as handover.ts reads none of its bytes)
   let gate = host_mesh::SpoolGate::new()
@@ -197,12 +221,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       if req.is_cancelled() { req.discard_spool(); continue }
       let method = req.method()
       // (a station heard from that was not told this one's connect directory as it stands: told on the turns' thread)
-      // (once a version: one that failed is asked again as the directory changes or a move is settled, never at each
-      // request, which would have the two ask each other on and on)
-      if req.peer != "" && (h.get("dirLocal") is Arr(_)) && !h.told_whole(req.peer) && method != "connect.directory" && base_codec::json_stringify(h.get("tried:" + req.peer)) != h.dir_version().to_string() {
-        h.set("tried:" + req.peer,base_codec::json_int64(h.dir_version()))
-        h.note("heard:" + req.peer,req.workspace)
-      }
+      if req.peer != "" && method != "connect.directory" { h.on_peer_heard(req.peer,req.workspace) }
       let lang = host_upkeep::config_lang(w,data)
       if method == "handover.still" || method == "handover.usage" {
         // (beside the hand-over a chat takes: handover_asked.pion)
@@ -484,7 +503,7 @@ fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : h
   // (the connect directory in line with config.json, and with the station settled with: before a move of its kept is
   // taken for one that never went (move/connects.ts: H→S lost, S→T, H must not run it again))
   self.refresh_directory(w,data,plane,box)
-  if only != "" { let _ = self.exchange_directory(w,data,plane,box,only,PROBE_MS) }
+  if only != "" { let _ = self.exchange_directory(w,data,plane,box,only,PROBE_MS) } else { self.sync_untold_peers(w,data,plane,box) }
   settle_connects(w,data,plane,box,only,fn(p : String) -> Bool { self.exchange_directory(w,data,plane,box,p,PROBE_MS) })
   // (what a stop left of lending put right, the hand-overs settled first: no turn under way)
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
@@ -506,12 +525,28 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
   self.settle_all(w,data,plane,box,"")
   // timer: what a hand-over still owes a station that did not answer is asked again with a backoff, as it comes back
   let mut wait = 60000L
+  let mut settle_at = clock_monotonic_us() / 1000L + wait
   while true {
-    let next = match self.turns.recv_timeout(wait) {
+    let now = clock_monotonic_us() / 1000L
+    let due_settle = if settle_at > now { settle_at - now } else { 0L }
+    let poll_ms = match self.next_dir_retry_ms(now) { Some(d) if d < due_settle => d; _ => due_settle }
+    let next = match self.turns.recv_timeout(poll_ms) {
       Ok(n) => n
-      Err(_) => { self.settle_all(w,data,plane,box,""); wait = if wait < 900000L { wait * 2L } else { 900000L }; continue }
+      Err(_) => {
+        let now_after = clock_monotonic_us() / 1000L
+        self.retry_due_directories(w,data,plane,box,now_after)
+        if now_after >= settle_at {
+          self.settle_all(w,data,plane,box,"")
+          wait = if wait < 900000L { wait * 2L } else { 900000L }
+          settle_at = now_after + wait
+        }
+        continue
+      }
     }
-    wait = 60000L
+    match next {
+      Some(Pending) => ()
+      _ => { wait = 60000L; settle_at = clock_monotonic_us() / 1000L + wait }
+    }
     let lang = host_upkeep::config_lang(w,data)
     match next {
       Some(Go(to,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_)) => self.settle_all(w,data,plane,box,to)

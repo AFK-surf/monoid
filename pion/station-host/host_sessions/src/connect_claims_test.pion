@@ -1,0 +1,141 @@
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+
+fn test_move_handle() -> MoveHandle {
+  MoveHandle::{
+    asks: Channel::new(4),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(16),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    heard: host_mesh::PeerHeardQueue::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    dir_inflight: Mutex::new(Map::new()),
+    dir_retries: Mutex::new(Map::new()),
+  }
+}
+
+test "connect directory backoff progression is bounded and monotonic" {
+  debug_assert(dir_retry_delay_ms(1) == 1000L, "attempt 1 = 1s")
+  debug_assert(dir_retry_delay_ms(2) == 2000L, "attempt 2 = 2s")
+  debug_assert(dir_retry_delay_ms(3) == 4000L, "attempt 3 = 4s")
+  debug_assert(dir_retry_delay_ms(4) == 8000L, "attempt 4 = 8s")
+  debug_assert(dir_retry_delay_ms(5) == 15000L, "attempt 5 = 15s")
+  debug_assert(dir_retry_delay_ms(6) == 30000L, "attempt 6 = 30s")
+  debug_assert(dir_retry_delay_ms(99) == 30000L, "capped at 30s")
+}
+
+test "connect directory transient failures obey backoff on heard while roster updates wake and refusals suppress storms" {
+  let h = test_move_handle()
+  let peer = "peer-alpha"
+  // Before dirLocal is reconciled by fence/refresh, heard must never trigger an exchange.
+  debug_assert(!h.should_trigger_heard(peer, 1000L), "blocked before dirLocal")
+  h.set("dirLocal", base_codec::json_arr([]))
+  debug_assert(h.should_trigger_heard(peer, 1000L), "allowed after dirLocal")
+
+  // Transient transport failure (e.g. peer transport busy / No addressing information available):
+  // does NOT set told_whole or permanent tried:, schedules 1s backoff, and ordinary heard obeys next_ms (2000ms)
+  // while bypass_backoff (roster/bind update) wakes after HEARD_COOLDOWN_MS (500ms).
+  h.record_exchange_outcome(peer, ExchangeOutcome::Transient, 1000L)
+  debug_assert(!h.told_whole(peer), "transient failure does not mark told_whole")
+  debug_assert(h.next_dir_retry_ms(1000L) == Some(1000L), "first backoff due in 1000ms")
+  debug_assert(!h.should_trigger_heard(peer, 1600L), "ordinary heard respects armed 1000ms backoff deadline")
+  debug_assert(h.should_trigger_heard_for(peer, [], 1600L, bypass_backoff=true), "roster/bind update wakes past 500ms cooldown")
+  debug_assert(h.should_trigger_heard(peer, 2000L), "ordinary heard allowed once backoff deadline arrives")
+
+  // Second transient failure doubles backoff to 2000ms (next_ms = 4000ms).
+  h.record_exchange_outcome(peer, ExchangeOutcome::Transient, 2000L)
+  debug_assert(h.next_dir_retry_ms(2000L) == Some(2000L), "second backoff due in 2000ms")
+  debug_assert(!h.should_trigger_heard(peer, 3500L), "ordinary heard still suppressed before 4000ms")
+  debug_assert(h.should_trigger_heard(peer, 4000L), "ordinary heard allowed at 4000ms")
+
+  // After DIR_RETRY_MAX_ATTEMPTS consecutive transient failures, timer retries stop (heard still recovers when peer returns).
+  for i in 3..<(DIR_RETRY_MAX_ATTEMPTS + 1) {
+    h.record_exchange_outcome(peer, ExchangeOutcome::Transient, 2000L + i.to_int64() * 1000L)
+  }
+  h.record_exchange_outcome(peer, ExchangeOutcome::Transient, 20000L)
+  debug_assert(h.next_dir_retry_ms(20000L) is None, "timer retries stop after max attempts")
+  debug_assert(h.should_trigger_heard(peer, 21000L), "heard still recovers when peer comes back later")
+
+  // Permanent/local failure (e.g. refusal or yield failure): does NOT mark told_whole,
+  // sets tried: at current dir_version to prevent ping-pong storms, and clears timer retries.
+  h.record_exchange_outcome(peer, ExchangeOutcome::Failed, 22000L)
+  debug_assert(!h.told_whole(peer), "failed exchange does not mark told_whole")
+  debug_assert(h.next_dir_retry_ms(22000L) is None, "failed exchange clears backoff timer")
+  debug_assert(!h.should_trigger_heard(peer, 50000L), "same-version heard suppressed after Failed")
+
+  // Once directory version advances, heard is allowed again.
+  h.dir_changed()
+  debug_assert(h.should_trigger_heard(peer, 50000L), "new dir_version re-enables heard")
+
+  // Skipped (peer not yet in full roster): sets neither told_whole nor tried: nor timer.
+  h.record_exchange_outcome(peer, ExchangeOutcome::Skipped, 51000L)
+  debug_assert(!h.told_whole(peer), "skipped does not mark told_whole")
+  debug_assert(h.next_dir_retry_ms(51000L) is None, "skipped schedules no timer")
+  debug_assert(h.should_trigger_heard(peer, 51000L), "skipped does not suppress future heard")
+
+  // Whole success marks cleared retry state; with told:<peer> set, heard is a no-op.
+  h.mark_directory_told(peer, h.dir_version(), ["w1"], false)
+  h.record_exchange_outcome(peer, ExchangeOutcome::Whole, 52000L)
+  debug_assert(h.told_whole(peer), "told_whole true after Whole")
+  debug_assert(!h.should_trigger_heard(peer, 60000L), "told_whole peer does not re-trigger")
+}
+
+test "P1-1: wait_dir_inflight blocks up to deadline while exchange is in flight and wakes immediately on close" {
+  let h = test_move_handle()
+  let peer = "peer-alpha"
+  debug_assert(h.wait_dir_inflight(peer, 50L) is None, "no in-flight exchange returns None")
+  let ch : Channel[Bool] = Channel::new(1)
+  let m = h.dir_inflight.lock()
+  m.set(peer, ch)
+  h.dir_inflight.unlock()
+  debug_assert(h.is_dir_inflight(peer), "peer marked in-flight")
+  let start = clock_monotonic_us()
+  let res_open = h.wait_dir_inflight(peer, 60L)
+  let elapsed_ms = (clock_monotonic_us() - start) / 1000L
+  debug_assert(res_open == Some(false), "timed-out in-flight wait reports not yet told")
+  debug_assert(elapsed_ms >= 45L, "in-flight wait did not return early while channel stayed open")
+  // Closing the completion channel wakes waiter immediately and reports told_whole state.
+  h.mark_directory_told(peer, h.dir_version(), ["w1"], false)
+  ch.close()
+  let start2 = clock_monotonic_us()
+  let res_closed = h.wait_dir_inflight(peer, 2000L)
+  let elapsed2_ms = (clock_monotonic_us() - start2) / 1000L
+  debug_assert(res_closed == Some(true), "closed channel reports told_whole=true")
+  debug_assert(elapsed2_ms < 500L, "closed channel woke immediately")
+}
+
+test "P1-2: remote queue-full and overload errors classify as transient while policy refusals stay permanent" {
+  debug_assert(is_transient_peer_error("the station is busy; try again shortly"), "remote PeerQueue full is transient")
+  debug_assert(is_transient_peer_error("station busy"), "remote Hub busy is transient")
+  debug_assert(is_transient_peer_error("station is starting"), "peer starting is transient")
+  debug_assert(is_transient_peer_error("peer request timed out"), "peer timeout is transient")
+  debug_assert(is_transient_peer_error("peer transport busy"), "local transport busy is transient")
+  debug_assert(!is_transient_peer_error("not a full station of this workspace"), "policy refusal is permanent")
+  debug_assert(!is_transient_peer_error("peer membership changed"), "membership refusal is permanent")
+}
+
+test "P1-3: incomplete multi-workspace roster or newly shared workspace keeps peer eligible" {
+  let h = test_move_handle()
+  let peer = "peer-multi"
+  h.set("dirLocal", base_codec::json_arr([]))
+  // Case A: w1 exchanged whole while w2 roster was still empty (roster_incomplete=true).
+  h.mark_directory_told(peer, h.dir_version(), ["w1"], true)
+  debug_assert(!h.told_whole(peer), "incomplete roster must not stamp global told_whole")
+  debug_assert(h.should_trigger_heard(peer, 1000L), "peer stays eligible once w2 roster arrives")
+  // Case B: all rosters loaded with peer only in w1 -> global told_whole is true for [w1], false for [w1, w2].
+  h.mark_directory_told(peer, h.dir_version(), ["w1"], false)
+  debug_assert(h.told_whole(peer), "global told_whole true once all rosters loaded")
+  debug_assert(h.told_whole_for(peer, ["w1"]), "w1 is covered")
+  debug_assert(!h.told_whole_for(peer, ["w1", "w2"]), "late-shared w2 is not covered")
+  debug_assert(h.should_trigger_heard_for(peer, ["w1", "w2"], 1000L, bypass_backoff=true), "roster adding peer to w2 triggers re-exchange")
+  debug_assert(h.should_trigger_heard_for(peer, ["w2"], 1000L), "heard RPC in w2 triggers re-exchange")
+  // After w2 is exchanged too, both w1 and w2 are covered.
+  h.mark_directory_told(peer, h.dir_version(), ["w1", "w2"], false)
+  debug_assert(h.told_whole_for(peer, ["w1", "w2"]), "both w1 and w2 covered")
+  debug_assert(!h.should_trigger_heard_for(peer, ["w1", "w2"], 1000L, bypass_backoff=true), "no redundant re-exchange once covered")
+}

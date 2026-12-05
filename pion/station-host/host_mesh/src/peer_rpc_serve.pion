@@ -302,6 +302,11 @@ fn Plane::answer_head(self : Plane,q : Exchange,head : base_codec::Json,secs : I
   }
 }
 
+fn Plane::notify_peer_heard(self : Plane, peer : String, ws : String, method : String) -> Unit {
+  if peer == "" || method == "connect.directory" { return }
+  for q in self.net.heard_watchers { q.notify(peer, ws) }
+}
+
 fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : Int64,secs : Int64) -> Unit {
   let env=match station_mesh::decode_peer_request(head) { Ok(v) => v; Err(_) => { self.reply(q,station_mesh::encode_peer_answer_err("invalid request",true),None); return } }
   let method=station_common::json_str_field(env.request,"method").unwrap_or("")
@@ -325,6 +330,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   }
   q.workspace=env.workspace
   q.allow_lock_off=allow_off
+  if !req_is_rig { self.notify_peer_heard(q.peer,env.workspace,method) }
   if method=="describe" && !env.has_bytes {
     self.reply(q,station_mesh::encode_peer_answer_ok(self.described(env.workspace),false,true),None)
     return

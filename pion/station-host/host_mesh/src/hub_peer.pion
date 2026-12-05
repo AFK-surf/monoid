@@ -437,6 +437,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
     self.hub_peer_reply(work, Err("peer not admitted on this Hub"), secs)
     return
   }
+  self.notify_peer_heard(from, ws, method)
   if method == "describe" {
     self.hub_peer_reply(work, Ok(PeerAnswer::of(self.described(ws), None)), secs)
     return

@@ -66,3 +66,113 @@ fn PeerQueue::try_put(self : PeerQueue, req : PeerRequest) -> Option[Bool] {
     Some(false)
   }
 }
+
+// Coalescing, strictly non-blocking roster-change wakeup latch (never backpressures `Plane`).
+// Invariant under `state` mutex: bit 0 = pending, bit 1 = token currently queued in `wake` (cap 1).
+// `notify` ONLY sends to `wake` inside the lock when bit 1 == 0, so `send` is mathematically guaranteed never to block.
+pub struct RosterLatch {
+  state : Mutex[Int]
+  wake : Channel[Bool]
+  closed : AtomicInt
+}
+
+pub fn RosterLatch::new() -> RosterLatch {
+  RosterLatch::{ state: Mutex::new(0), wake: Channel::new(1), closed: AtomicInt::new(0) }
+}
+
+pub fn RosterLatch::close(self : RosterLatch) -> Unit {
+  if self.closed.fetch_add(1) == 0 {
+    self.wake.close()
+  }
+}
+
+pub fn RosterLatch::notify(self : RosterLatch) -> Unit {
+  if self.closed.load() != 0 { return }
+  let st = self.state.lock()
+  if (st & 2) == 0 {
+    let _ = self.wake.send(true)
+    self.state.set(3)
+  } else {
+    self.state.set(st | 1)
+  }
+  self.state.unlock()
+}
+
+/// Waits for a notify, however long (one already given returns at once). Returns false once closed.
+pub fn RosterLatch::wait(self : RosterLatch) -> Bool {
+  match self.wake.recv() {
+    None => false
+    Some(_) => {
+      let st = self.state.lock()
+      let _ = st
+      self.state.set(0)
+      self.state.unlock()
+      self.closed.load() == 0
+    }
+  }
+}
+
+pub fn RosterLatch::wait_timeout(self : RosterLatch, timeout_ms : Int64) -> Bool {
+  let got = match self.wake.recv_timeout(timeout_ms) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  let st = self.state.lock()
+  let next_in_chan = if got { 0 } else { st & 2 }
+  let was_pending = (st & 1) != 0
+  self.state.set(next_in_chan)
+  self.state.unlock()
+  was_pending || got
+}
+
+// Coalescing, strictly non-blocking peer-heard notification queue (never backpressures `Plane`).
+// Mirrors Node `PeerBus.heard`: fires on every admitted inbound workspace peer RPC so subsystems
+// such as `MoveHandle` learn a peer is reachable even when the RPC belongs to another subsystem.
+// Sentinel key `""` in `peers` tracks whether a token is currently queued in `wake` (cap 1).
+pub struct PeerHeardQueue {
+  peers : Mutex[Map[String, String]]
+  wake : Channel[Bool]
+  closed : AtomicInt
+}
+
+pub fn PeerHeardQueue::new() -> PeerHeardQueue {
+  PeerHeardQueue::{ peers: Mutex::new(Map::new()), wake: Channel::new(1), closed: AtomicInt::new(0) }
+}
+
+pub fn PeerHeardQueue::close(self : PeerHeardQueue) -> Unit {
+  if self.closed.fetch_add(1) == 0 {
+    self.wake.close()
+  }
+}
+
+pub fn PeerHeardQueue::notify(self : PeerHeardQueue, peer : String, workspace : String) -> Unit {
+  if self.closed.load() != 0 || peer == "" { return }
+  let m = self.peers.lock()
+  m.set(peer, workspace)
+  if !m.contains("") {
+    m.set("", "1")
+    let _ = self.wake.send(true)
+  }
+  self.peers.unlock()
+}
+
+pub fn PeerHeardQueue::wait(self : PeerHeardQueue) -> Option[Array[(String, String)]] {
+  match self.wake.recv() {
+    None => None
+    Some(_) => {
+      let m = self.peers.lock()
+      let out : Array[(String, String)] = []
+      for p in m.keys() { if p != "" { out.push((p, m[p])) } }
+      m.clear()
+      self.peers.unlock()
+      if self.closed.load() != 0 { None } else { Some(out) }
+    }
+  }
+}
+
+// `to` is woken non-blockingly with coalesced `(peer, workspace)` pairs whenever an admitted
+// workspace peer RPC arrives (direct iroh or Hub), never backpressuring `Plane`.
+pub fn PlaneInbox::watch_peer_heard(self : PlaneInbox, to : PeerHeardQueue) -> Bool {
+  let message = PlaneMessage::WatchPeerHeard(to)
+  self.input.send(move message)
+}
