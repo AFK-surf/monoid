@@ -1694,6 +1694,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // (the Profile overview's pools, as the core makes them of the made-up accounts: the settings' fixture_overview)
     // (the Profile overview's pools, as the core makes them of the made-up accounts: the settings' fixture_overview)
     "profilesOverview" => Some(settings::fixture_overview())
+    // (the overview's 模型缓存, as the core makes it of a made-up workspace's stations: settings' fixture_model_cache)
+    "modelCache" => Some(settings::fixture_model_cache(match params.get("span") { Some(mbt_compat::MbtJson::String(s)) => s, _ => "h24" }))
     "search" => fixture_search(f, params)
     // the archive's chats (the settings' made-up ones): the wide frame's sidebar lists them
     // the archive's chats (the settings' made-up ones): the wide frame's sidebar lists them

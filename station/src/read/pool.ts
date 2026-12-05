@@ -667,7 +667,8 @@ export class Readers {
   /// (`store/profile-hours.ts` `readProfileHours`), read off the station's main thread so fragmented cold pages
   /// never stall interactive traffic after a restart or periodic refresh.
   async profileHours(req: ProfileHoursReadRequest, signal?: AbortSignal): Promise<ProfileHoursReadResult> {
-    if (req.quotaFromHour === undefined && req.spendFromHour === undefined && req.speedFromQuarter === undefined) return {};
+    if (req.quotaFromHour === undefined && req.spendFromHour === undefined && req.speedFromQuarter === undefined
+      && req.cacheFromHour === undefined && req.cacheFromQuarter === undefined) return {};
     return JSON.parse(await this.read("internalProfileHours", req, "zh", { signal })) as ProfileHoursReadResult;
   }
 

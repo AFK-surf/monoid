@@ -9,9 +9,12 @@ import { key as modelKey, splitAgyTier } from "../../../client/core-ts/src/shape
 
 // ── prices (usage.rs) ──
 
-/// A model's API prices, in dollars per million tokens. Writing to the cache costs 1.25× input for five minutes, 2× for
-/// an hour; fast mode doubles all of it.
-type Price = { input: number; output: number; cacheRead: number };
+/// A model's API prices, in dollars per million tokens. Writing to the cache costs what the catalog says (`cacheWrite`),
+/// else 1.25× input for five minutes; 2× input for an hour; fast mode doubles all of it.
+export type Price = { input: number; output: number; cacheRead: number; cacheWrite?: number };
+
+/// What a token written to the cache for five minutes costs (dollars per million).
+export const cacheWritePrice = (p: Price): number => p.cacheWrite ?? p.input * 1.25;
 
 /// Standard short-context API list prices, for a model the model catalog (accounts/catalog.ts) has no price for, or
 /// before it has said anything. Longer names first.
@@ -47,7 +50,10 @@ export { modelKey, splitAgyTier };
 /// in either.
 export function price(model: string): Price | null {
   const told = facts(model)?.cost;
-  if (told !== undefined) return { input: told.input, output: told.output, cacheRead: told.cacheRead ?? told.input };
+  if (told !== undefined) {
+    return { input: told.input, output: told.output, cacheRead: told.cacheRead ?? told.input,
+      ...(told.cacheWrite !== undefined && told.cacheWrite >= 0 ? { cacheWrite: told.cacheWrite } : {}) };
+  }
   const name = modelKey(model);
   const listed = (candidate: string) =>
     PRICES.find(([prefix]) => candidate === prefix || (candidate.startsWith(prefix) && candidate.slice(prefix.length).startsWith("[")))?.[1] ?? null;
@@ -64,7 +70,7 @@ export function cost(g: UsageGroup): number | null {
   if (g.model === null) return null;
   const p = price(g.model);
   if (p === null) return null;
-  const tokens = g.input * p.input + g.cacheWrite * p.input * 1.25 + g.cacheWriteLong * p.input * 2.0 + g.cacheRead * p.cacheRead + g.output * p.output;
+  const tokens = g.input * p.input + g.cacheWrite * cacheWritePrice(p) + g.cacheWriteLong * p.input * 2.0 + g.cacheRead * p.cacheRead + g.output * p.output;
   return (tokens / 1e6) * (g.fast ? 2.0 : 1.0);
 }
 

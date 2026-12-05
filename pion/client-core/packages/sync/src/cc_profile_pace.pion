@@ -7,7 +7,7 @@ import "sql"
 import "store"
 
 let PROFILE_PACE_MEMORY : String = "profilePace"
-let PACE_FIELDS : Array[String] = ["fromHour", "speedHours", "speedQuarters"]
+let PACE_FIELDS : Array[String] = ["fromHour", "speedHours", "speedQuarters", "cacheHours", "cacheQuarters"]
 
 struct PaceHeld {
   value : base_codec::Json
@@ -188,7 +188,7 @@ fn ClientCore::pace_topic_matches(self : ClientCore, topic : protocol::Topic, st
   }
   let ws = topic_scope(self, topic)
   let station_ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  topic.name == "profilesOverview" && (if ws.length() == 0 {
+  (topic.name == "profilesOverview" || topic.name == "modelCache") && (if ws.length() == 0 {
     self.membership.role_of(station_ws).is_some()
   } else {
     ws == station_ws

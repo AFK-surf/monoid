@@ -1467,6 +1467,11 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
     out
   }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_overview.mbt:1541:19-1567:31@stillfail")
   let pools = fn() { pools_now.get() }
+  // (the models' caching over the span shown, and over the week, which says whether there is any to show)
+  let cache_rows = ov_cache_rows(core, fn() { here().workspace }, ov_cache_span)
+  let cache_hidden = ov_cache_hidden(core, fn() { here().workspace }, ov_cache_span)
+  let cache_week = ov_cache_rows(core, fn() { here().workspace }, fn() { "d7" })
+  let cache_any = signals::computed(fn(_) { !cache_week().is_empty() }, same=fn(a, b) { a == b })
   // (what it lists, each worked out once of the accounts for all that reads it, told only as it comes out otherwise: an
   // account's change that leaves a list as it was runs none of what shows it)
   let balance_now = signals::computed(fn(_) { ov_balance_keys(list()) }, loc="src/sfpages/profiles_overview.mbt:1571:21-1571:73@stillfail")
@@ -1517,6 +1522,19 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
     if pools().length() > 0 || balance_keys().length() > 0 {
       out.push("pools")
     }
+    if cache_any.get() {
+      out.push("cache_head")
+      out.push("cache_span")
+      let rows = cache_rows()
+      for r in rows {
+        out.push("cr/" + r.key)
+      }
+      if rows.is_empty() {
+        out.push("cache_none")
+      } else if cache_hidden() > 0 {
+        out.push("cache_more")
+      }
+    }
     let alert_keys = alerts.keys()
     if !alert_keys.is_empty() {
       out.push("alerts_head")
@@ -1541,7 +1559,17 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
     }, fn(_) { sf::button_height() })
     Option::None => ()
   }
-  sf::page_node(v, page_title, actions=add_actions, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, reused=fn(k) { if k.starts_with("ab/") { Some(0) } else if k.starts_with("aw/") { Some(1) } else { Option::None } }, make_reused=fn(b, kind, key) { ov_alert_block(b, core, open_profile, alerts, kind, key) }, fn() { blocks_now.get() }, fn(b, key) {
+  sf::page_node(v, page_title, actions=add_actions, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, reused=fn(k) { if k.starts_with("ab/") { Some(0) } else if k.starts_with("aw/") { Some(1) } else if k.starts_with("cr/") { Some(2) } else if k == "cache_head" { Some(3) } else if k == "cache_span" { Some(4) } else if k == "cache_none" { Some(5) } else if k == "cache_more" { Some(6) } else { Option::None } }, make_reused=fn(b, kind, key) {
+    // (`模型缓存`'s blocks made as they come into view, as the alerts' are: the page opens on the pools above them)
+    match kind {
+      2 => ov_cache_piece_node(b, cache_rows, key)
+      3 => ov_cache_heading_node(b)
+      4 => ov_cache_span_node(b)
+      5 => ov_cache_none_node(b)
+      6 => ov_cache_more_node(b, cache_hidden)
+      _ => ov_alert_block(b, core, open_profile, alerts, kind, key)
+    }
+  }, fn() { blocks_now.get() }, fn(b, key) {
     if key == "pools" {
       b.box(fn(sec) {
         sec.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfpages/profiles_overview.mbt:1665:11-1665:49@stillfail") |> ignore

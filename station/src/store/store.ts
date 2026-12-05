@@ -43,10 +43,11 @@ import * as usage from "./usage.ts";
 import { timed } from "./timed.ts";
 import * as handover from "./handover.ts";
 import { installIncrementalUsageTotals, usageTotalsComplete } from "./usage-totals-source.ts";
-import { HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, quotaHourOf, sortQuotaHoursIfNeeded, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, speedQuarterOf, SPEND_HOURS_READ, spendHourOf, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
+import { type CacheBucket, inSnapshot, readCacheBuckets, HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, quotaHourOf, sortQuotaHoursIfNeeded, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, speedQuarterOf, SPEND_HOURS_READ, spendHourOf, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
 import { installUsageSpan } from "./usage-span.ts";
 import { installUsageChatStats } from "./usage-chat-stats.ts";
 import { installUsage15m, installUsage15mGen, moveUsage15m } from "./usage-15m.ts";
+import { installUsageCache, moveUsageCache } from "./usage-cache.ts";
 import { compactRecentlyCompacted, hasCompactUsage, savedCompactContext } from "./usage-compact.ts";
 import { DELETE_EXPIRED_REMOTE_RUNS, installRemoteRuns } from "./remote-runs.ts";
 import { HAS_ACTIVE_WATCH, HAS_SESSION_ACTIVE_WATCH, HAS_ACTIVE_WATCH_BEFORE_UPGRADE, HAS_SESSION_ACTIVE_WATCH_BEFORE_UPGRADE, installActiveWatches } from "./watch-jobs.ts";
@@ -939,6 +940,7 @@ export class Store {
       installUsageCompactions(db);
       installUsage15m(db, clock.currentTimeMillisUnsafe());
       installUsage15mGen(db);
+      installUsageCache(db, clock.currentTimeMillisUnsafe());
       installProfileHours(db);
       installIncrementalUsageTotals(db);
       usage.installUsageCounter(db, clock.currentTimeMillisUnsafe());
@@ -1353,6 +1355,7 @@ export class Store {
       this.#wsOf.clear();
       // The calls of the sessions gone before them were `from`'s as well: the whole workspace's go.
       moveUsage15m(this.db, from ?? "", to ?? "");
+      moveUsageCache(this.db, from ?? "", to ?? "");
       for (const key of keys) changes.push({ type: "session", key });
       if (keys.length > 0 && from !== to) this.#sessionWorkspaceChanged();
     });
@@ -5651,9 +5654,23 @@ export class Store {
   /// /profiles/pace): the allowances' each profile's range of profile_quota_hours' key (profile, hour) from `from` on,
   /// the calls' each workspace's range of usage_15m's key (scope, quarter, ...) from `from * 4` (the hour's first
   /// quarter) on, by usage_scope_totals (profile-hours.ts), so a read takes those hours' rows alone.
-  profileHours(nowHour: number): { quotas: QuotaHour[]; spend: SpendHour[]; speed: SpeedQuarter[] } {
+  profileHours(nowHour: number): { quotas: QuotaHour[]; spend: SpendHour[]; speed: SpeedQuarter[]; cacheHours: CacheBucket[]; cacheQuarters: CacheBucket[] } {
     const from = nowHour - PACE_HOURS;
-    return { quotas: this.profileQuotaHours(from), spend: this.profileSpendHours(from), speed: this.profileSpeedQuarters((nowHour - SPEED_QUARTER_HOURS) * 4) };
+    const quarters = (nowHour - SPEED_QUARTER_HOURS) * 4;
+    // (one snapshot: a step the reader's builder commits meanwhile is seen whole or not at all)
+    return inSnapshot(this.db, () => ({ quotas: this.profileQuotaHours(from), spend: this.profileSpendHours(from), speed: this.profileSpeedQuarters(quarters),
+      cacheHours: this.profileCacheHours(from), cacheQuarters: this.profileCacheQuarters(quarters) }));
+  }
+
+  /// The cache statistic from the hour `fromHour` on, by hour, profile, runtime, model and speed (CACHE_HOURS_READ, the
+  /// sessions noted made in memory: profile-hours.ts readCacheBuckets).
+  profileCacheHours(fromHour: number): CacheBucket[] {
+    return readCacheBuckets(this.db, true, fromHour * 4);
+  }
+
+  /// The cache statistic from the quarter `fromQuarter` on, by quarter (CACHE_QUARTERS_READ).
+  profileCacheQuarters(fromQuarter: number): CacheBucket[] {
+    return readCacheBuckets(this.db, false, fromQuarter);
   }
 
   /// Every profile's allowances' hours from `fromHour` on, by profile and hour.
