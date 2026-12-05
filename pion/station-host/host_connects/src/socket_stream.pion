@@ -31,10 +31,15 @@ fn SocketStream::wait_input(self : SocketStream, w : World, ms : Int) -> Result[
     match event {
       Source(_,_) => {
         let chunk = StringBuilder()
-        let n = tcp_read_nb(w,self.fd,chunk,8192)
-        if n == 0 { self.eof = true }
-        else if n > 0 { self.received = self.received+chunk.to_string() }
-        else if n != net::IO_AGAIN { return Err("cannot read from the connected socket") }
+        let mut left = 262144
+        while left > 0 {
+          let n = tcp_read_nb(w,self.fd,chunk,if left < 32768 { left } else { 32768 })
+          if n == net::IO_AGAIN { break }
+          if n < 0 { return Err("cannot read from the connected socket") }
+          if n == 0 { self.eof = true; break }
+          left -= n
+        }
+        self.received = self.received+chunk.to_string()
       }
       Cancelled => return Err("station stopping")
       Timeout => ()

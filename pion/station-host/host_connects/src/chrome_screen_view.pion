@@ -27,7 +27,7 @@ fn ChromeHost::browser_view(self : ChromeHost, w : World, s : Scope, id : String
 
 fn ConnectsHandle::open_browser_view(self : ConnectsHandle, id : String, read_only : Bool, peek : Bool) -> Result[BrowserViewOpen,(Int,String)] {
   let reply : Channel[Result[BrowserViewOpen,(Int,String)]] = Channel::new(1)
-  if self.box.try_send(ConnectsCmd::OpenBrowserView(id,read_only,peek,reply)) {
+  if self.browser.try_send(BrowserCmd::OpenBrowserView(id,read_only,peek,reply)) {
     match reply.recv_timeout(20000L) {
       Ok(Some(answer)) => return answer
       _ => ()

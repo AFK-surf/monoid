@@ -280,7 +280,7 @@ else:
     const { id: loginId } = JSON.parse(newLogin.body);
     const pendingJob = overview => overview.logins.find(login => login.id === loginId)?.job;
     assert.equal((await awaitLogin(pendingJob)).state, "needs_code");
-    const newCode = await account("/logins/" + loginId + "/code", { code: "https://example.test/callback?code=fake-code&state=local-fixture" });
+    const newCode = await account("/logins/" + loginId + "/code", { code: "https://example.test/callback?code=fake-code&state=local-fixture#finished" });
     assert.equal(newCode.status, 200, newCode.body);
     assert.equal(JSON.parse(newCode.body).job.state, "verifying");
     const notFound = await account("/logins/does-not-exist/code", {});

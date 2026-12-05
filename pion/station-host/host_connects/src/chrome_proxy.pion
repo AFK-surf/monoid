@@ -84,6 +84,7 @@ fn chrome_pass(w : World, link : SocketStream, upstream : ChromeProxyInfo, conn 
         Err(e) => return Err(websocket::ws_error_string(e))
       }
     }
+    if link.eof { break }
     let (op,data) = ws_read_once(conn,wake,12)
     match op {
       1 => chrome_wire(w,link,conn,gate.from_chrome(data.to_string()))?
@@ -93,7 +94,6 @@ fn chrome_pass(w : World, link : SocketStream, upstream : ChromeProxyInfo, conn 
     }
     // timer: the shell's WebSocket already waits for inbound DevTools traffic.
     link.wait_input(w,0)?
-    if link.eof { break }
     input.feed(link.received.to_bytes())
     link.received = ""
   }

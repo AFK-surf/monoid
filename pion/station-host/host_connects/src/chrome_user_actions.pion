@@ -63,7 +63,7 @@ fn ChromeHost::apply_user(self : ChromeHost, w : World, s : Scope, tab : UserBro
   if action == "sleep" || action == "close" {
     if tab.target != "" {
       if let Some(p) = self.running() {
-        let _ = chrome_cdp_call(w,p,"Target.closeTarget",base_codec::json_obj([input_word("targetId",tab.target)]))?
+        let _ = chrome_cdp_call(w,p,"Target.closeTarget",base_codec::json_obj([input_word("targetId",tab.target)]))
       }
     }
     if action == "close" {

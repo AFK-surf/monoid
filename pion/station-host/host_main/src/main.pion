@@ -207,13 +207,14 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   open_schema(w,data + "/stillfail.db")?
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let id = public_id(seed(w,data + "/mesh")?)?
-  with_actors(w,data,id,fn(actors : Actors) -> Unit {
-    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors))
+  let token = host_runtime::CancelToken::new()
+  with_actors(w,data,id,token,fn(actors : Actors) -> Unit {
+    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token))
   })?
   result.recv().unwrap_or(Err("station actors stopped"))
 }
 
-fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, app : String, actors : Actors) -> Result[Unit, String] {
+fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken) -> Result[Unit, String] {
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
   let plane = host_mesh::PlaneInbox::new()
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
@@ -225,7 +226,6 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let opened : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
     match opened { Ok(b) => boxes.push(b); Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) } }
   }
-  let token = host_runtime::CancelToken::new()
   let failed = AtomicInt::new(0)
   let ready : Channel[Bool] = Channel::new(3)
   let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::new(128)

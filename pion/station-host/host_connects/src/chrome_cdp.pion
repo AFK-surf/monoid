@@ -112,7 +112,7 @@ fn ChromeHost::close_tabs(self : ChromeHost, w : World, session : String) -> Res
 
 pub fn ConnectsHandle::chrome_open(self : ConnectsHandle, session : String) -> Result[ChromeProxyInfo,String] {
   let returned : Channel[Result[ChromeProxyInfo,String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::OpenChrome(session,returned)) { return Err("the station's browser is stopping") }
+  if !self.browser.try_send(BrowserCmd::OpenChrome(session,returned)) { return Err("the station's browser is stopping") }
   match returned.recv_timeout(20000L) {
     Ok(Some(answer)) => answer
     _ => Err("the station's browser did not answer")

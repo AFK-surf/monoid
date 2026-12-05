@@ -153,6 +153,8 @@ try {
   const { sessionId } = await answer(first, "Target.attachToTarget", { targetId: t1, flatten: true });
   const evaluated = await answer(first, "Runtime.evaluate", { expression: "6 * 7", returnByValue: true }, sessionId);
   assert.equal(evaluated.result.value, 42);
+  const script = JSON.stringify("x".repeat(1024 * 1024)) + ".length";
+  assert.equal((await answer(first, "Runtime.evaluate", { expression: script, returnByValue: true }, sessionId)).result.value, 1024 * 1024);
   assert.match((await browser(a, { action: "tabs" })).content[0].text, new RegExp(t1));
   assert.doesNotMatch((await browser(a, { action: "tabs" })).content[0].text, new RegExp(t2));
   assert.match((await browser(a, { action: "stop" })).content[0].text, /browser is closed/);
@@ -190,6 +192,15 @@ try {
   assert.equal((await listing()).address, page("/one"));
   assert.deepEqual(await whenShown("/two", () => screens(path + "/forward", {})), { status: 200, body: {} });
   assert.equal((await listing()).address, page("/two"));
+  // Close the member's target directly in the test's own Chrome process.
+  const [debugPort, debugPath] = (await readFile(join(data, "browser", "profile", "DevToolsActivePort"), "utf8")).split("\n");
+  const native = new WebSocket("ws://127.0.0.1:" + debugPort + debugPath);
+  sockets.push(native);
+  await once(native, "open");
+  const { targetInfos } = await answer(native, "Target.getTargets");
+  const memberTarget = targetInfos.find(target => target.url === page("/two"));
+  assert.ok(memberTarget);
+  await answer(native, "Target.closeTarget", { targetId: memberTarget.targetId });
   assert.equal((await screens(path + "/sleep", {})).status, 200);
   assert.equal((await listing()).sleeping, true);
   const stored = JSON.parse(await readFile(join(data, "browser/user-tabs.json"), "utf8"));

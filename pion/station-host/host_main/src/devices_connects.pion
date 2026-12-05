@@ -5,6 +5,7 @@ import "host_http"
 import "host_mesh"
 import "host_sessions"
 import "host_runtime"
+import "host_upkeep"
 import "json"
 import "sql_db"
 import "station_sys"
@@ -166,24 +167,14 @@ test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table
   let _ = rmdir(dir.as_cstr())
 }
 
-fn open_serial_device_fd(w : World, path : String, baud : Int) -> Result[Int, String] {
+fn open_serial_device_fd(w : World, stop : host_runtime::CancelToken, path : String, baud : Int) -> Result[Int, String] {
   // (Node's own refusal, connect.ts `reachSerial`: no stty and no POSIX device there)
   if station_sys::os_name() == "win32" { return Err("serial ports are not reached on Windows stations yet") }
   // Match Node `station/src/devices/connect.ts:52`: set raw -echo <baud> via `stty` (-f on macOS, -F on Linux).
   let stty_flag = if station_sys::os_name() == "darwin" { "-f" } else { "-F" }
   let speed = if baud > 0 { baud } else { 115200 }
-  let child = match proc::child_spawn(w, ["stty", stty_flag, path, "raw", "-echo", speed.to_string()], proc::spawn_options()) {
-    Ok(c) => c
-    Err(e) => return Err("stty spawn failed: " + e)
-  }
-  let wait_res = proc::child_wait(w, child)
-  proc::child_close(w, child)
-  match wait_res {
-    Ok(proc::ExitStatus::Exited(0)) => ()
-    Ok(proc::ExitStatus::Exited(code)) => return Err("stty " + path + " exited with code " + code.to_string())
-    Ok(_) => return Err("stty " + path + " terminated by signal")
-    Err(e) => return Err("stty " + path + " wait failed: " + e)
-  }
+  let _ = host_upkeep::command(w,stop,["stty",stty_flag,path,"raw","-echo",speed.to_string()],5000)?
+  if host_runtime::cancelled(stop) { return Err("serial connection was cancelled") }
   let fd = host_serial_open(path.as_cstr())
   let _ = path.length()
   if fd < 0 {
@@ -342,7 +333,7 @@ fn handle_peer_rig_duplex_open(
   let mut serial_raw_fd = -1
   let mut serial_bridge_fd = -1
   let target_fd = if is_serial {
-    match open_serial_device_fd(w, target_host, serial_baud) {
+    match open_serial_device_fd(w, open.cancel, target_host, serial_baud) {
       Err(e) => {
         open.reply_peer_text(w, 502, "the serial device could not be reached there: " + e)
         return
@@ -679,7 +670,7 @@ fn run_member_duplex_dispatcher(
 }
 
 fn serve_whole_serial(w : World, devices : host_devices::DevicesService, open : host_mesh::MemberDuplexOpen, station : String, device : String, path : String, baud : Int) -> Unit {
-  let sfd = match open_serial_device_fd(w, path, baud) {
+  let sfd = match open_serial_device_fd(w, open.cancel, path, baud) {
     Ok(fd) => fd
     Err(e) => { open.reply_peer_text(w, 502, "the serial device could not be reached there: " + e); return }
   }

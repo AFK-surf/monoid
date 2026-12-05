@@ -207,18 +207,19 @@ fn claude_code_of(raw : String, auth_url : Option[String]) -> Result[String, Str
   let clean = raw.trim()
   if clean == "" { return Err("code is required") }
   let expected = match auth_url {
-    Some(u) => query_param(u, "state").unwrap_or("").trim()
+    Some(u) => query_param(u.split("#")[0], "state").unwrap_or("").trim()
     None => ""
   }
   let lower = station_common::ascii_lower(clean)
   let mut code = ""
   let mut state = ""
   if lower.starts_with("http://") || lower.starts_with("https://") {
-    let q_at = clean.index_of("?")
-    let path_part = if q_at >= 0 { clean.slice(0, q_at) } else { clean }
+    let callback = clean.split("#")[0]
+    let q_at = callback.index_of("?")
+    let path_part = if q_at >= 0 { callback.slice(0, q_at) } else { callback }
     let is_authorize = path_part.ends_with("/authorize") || path_part.ends_with("/authorize/")
-    code = if is_authorize { "" } else { query_param(clean, "code").unwrap_or("").trim() }
-    state = query_param(clean, "state").unwrap_or("").trim()
+    code = if is_authorize { "" } else { query_param(callback, "code").unwrap_or("").trim() }
+    state = query_param(callback, "state").unwrap_or("").trim()
   } else {
     let parts = clean.split("#")
     if parts.length() != 2 { return Err("paste the full code#state value shown after signing in") }
@@ -639,4 +640,11 @@ fn ProfileLogins::close(self : ProfileLogins) -> Unit {
   }
   self.pending.clear()
   self.events.clear()
+}
+
+test "Claude OAuth code checks ignore URL fragments" {
+  let auth = Some("https://login.example.com/authorize?state=nonce#top")
+  debug_assert(claude_code_of("https://station.example.com/callback?code=token%23part&state=nonce#finished",auth) == Ok("token#part#nonce"), "strip only the literal URL fragment")
+  debug_assert(claude_code_of("token#nonce",auth) == Ok("token#nonce"), "preserve pasted code/state syntax")
+  debug_assert(claude_code_of("https://station.example.com/callback?code=token#?state=nonce",auth).is_err(), "never read state from a fragment")
 }

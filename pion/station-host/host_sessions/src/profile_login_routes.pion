@@ -37,11 +37,11 @@ fn ProfileDoor::pending_login_route(self : ProfileDoor, w : World, ask : host_me
   None
 }
 
-fn ProfileDoor::login_profile(self : ProfileDoor, w : World, viewer : host_mesh::Viewer, id : String, words : host_upkeep::Words) -> host_http::Reply {
+fn ProfileDoor::login_profile(self : ProfileDoor, w : World, id : String, words : host_upkeep::Words) -> host_http::Reply {
   let p = match config_profile(w,self.data,id) { Some(p) => p; None => return said(404,"unknown profile "+id) }
   if prop(p,"machine") is Bool(true) { return said(400,words.tr("station.admin.loginOnMachine",[])) }
   if is_borrowed(p) { return said(409,words.tr("station.share.borrowedEdit",[])) }
-  if field(prop(p,"access"),"kind") != "subscription" || !viewer.home {
+  if field(prop(p,"access"),"kind") != "subscription" {
     return said(400,words.tr("station.admin.loginSubscriptionOnly",[]))
   }
   let started = self.logins.launch_login(id,field(p,"runtime"),home_of_profile(self.data,p),false)

@@ -18,10 +18,11 @@ struct ChromeHost {
   mut process : Option[ChromeProcess]
   contexts : Map[String,String]
   users : UserBrowserScreens
+  stopping : host_runtime::CancelToken
 }
 
-fn ChromeHost::new(data : String, users : UserBrowserScreens) -> ChromeHost {
-  ChromeHost::{data,process:None,contexts:Map::new(),users}
+fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken) -> ChromeHost {
+  ChromeHost::{data,process:None,contexts:Map::new(),users,stopping}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
@@ -104,10 +105,10 @@ fn chrome_arguments(binary : String, profile : String, headless : Bool) -> Array
   args
 }
 
-fn run_chrome(w : World, args : Array[String], stop : host_runtime::CancelToken, exited : AtomicInt) -> Unit {
+fn run_chrome(w : World, args : Array[String], stop : host_runtime::CancelToken, stopping : host_runtime::CancelToken, exited : AtomicInt) -> Unit {
   let _ = host_runtime::with_child(w,args,proc::spawn_options(),fn(child : proc::Child) -> Result[Unit,String] {
     proc::child_close_stdin(w,child)
-    while !host_runtime::cancelled(stop) {
+    while !host_runtime::cancelled(stop) && !host_runtime::cancelled(stopping) {
       if proc::child_try_wait(w,child)? is Some(_) { break }
       // timer: drain the external Chrome process while watching its exit and cancellation.
       let _ = proc::child_read_stdout_timeout(w,child,8192,100)
@@ -115,10 +116,13 @@ fn run_chrome(w : World, args : Array[String], stop : host_runtime::CancelToken,
     }
     Ok(())
   })
+  host_runtime::cancel(stop)
   exited.store(1)
 }
 
 fn ChromeHost::ensure(self : ChromeHost, w : World, s : Scope) -> Result[ChromeProcess,String] {
+  let stopping = self.stopping
+  if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
   if let Some(p) = self.running() { return Ok(p) }
   self.stop()
   let config = chrome_browser_setting(self.data)
@@ -131,9 +135,10 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, s : Scope) -> Result[ChromeP
   let args = chrome_arguments(binary,self.data+"/"+relative,headless)
   let stop = host_runtime::CancelToken::new()
   let exited = AtomicInt::new(0)
-  spawn(s,fn() -> Unit { run_chrome(w,move args,stop,exited) })
+  if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
+  spawn(s,fn() -> Unit { run_chrome(w,move args,stop,stopping,exited) })
   let until = clock_monotonic_us()+10000000L
-  while exited.load() == 0 && clock_monotonic_us() < until {
+  while exited.load() == 0 && clock_monotonic_us() < until && !host_runtime::cancelled(stopping) {
     if let Ok(raw) = station_sys::read_file_under_nofollow_capped(self.data,active_file,4096L) {
       if raw.to_string() != before && (chrome_port_file(raw.to_string()) is Some((port,path))) {
         let host = "127.0.0.1:"+port.to_string()
@@ -146,5 +151,6 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, s : Scope) -> Result[ChromeP
     let _ = sleep_ms(w,25)
   }
   host_runtime::cancel(stop)
+  if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
   Err(if exited.load() != 0 { "Chrome exited before publishing DevToolsActivePort" } else { "Chrome did not publish DevToolsActivePort in time" })
 }

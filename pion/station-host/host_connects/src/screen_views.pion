@@ -60,8 +60,8 @@ pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenRea
   if control {
     for old in views.keys() {
       let active = views[old]
-      if active.screen == screen && active.view.ended.load() == 0 && active.view.control.load() == 1 && active.viewer.device != viewer.device {
-        if taken && !agent && !active.agent { let _ = yield_screen_view(views,held,active,viewer.name) }
+      if active.screen == screen && active.view.ended.load() == 0 && active.view.control.load() == 1 && active.viewer.device != viewer.device && (agent || !active.agent) {
+        if taken && !agent { let _ = yield_screen_view(views,held,active,viewer.name) }
         else { control = false }
       }
     }
@@ -165,4 +165,15 @@ pub fn ScreenViews::screen(self : ScreenViews, id : String, kind : String, title
   let fields = [("id",base_codec::json_str(id)),("kind",base_codec::json_str(kind)),("title",base_codec::json_str(title))]
   for pair in self.people(id) { fields.push(pair) }
   base_codec::json_obj(fields)
+}
+
+test "an agent's desktop view does not block a member taking control" {
+  let views = ScreenViews::new()
+  let agent = ScreenReader::{name:"agent: chat",device:"chat",client:"",app:"",self_id:""}
+  let member = ScreenReader::{name:"member",device:"phone",client:"",app:"",self_id:""}
+  let run = views.join("desktop",agent,true,false,0L,agent=true)
+  debug_assert(run.control.load() == 1, "agent is driving")
+  let taken = views.join("desktop",member,true,true,1L)
+  debug_assert(taken.control.load() == 1, "the member can take control")
+  debug_assert(views.acting("desktop",true) == Some("member"), "the computer tool can observe the human claim")
 }

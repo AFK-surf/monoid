@@ -236,7 +236,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   }
   if action == "login" {
     if ask.method == "POST" {
-      let r = self.login_profile(w,ask.viewer,id,profile_login_words(words,ask))
+      let r = self.login_profile(w,id,profile_login_words(words,ask))
       if r.status == 200 { publish() }
       return Some(Some(r))
     }

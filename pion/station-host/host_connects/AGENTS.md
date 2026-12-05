@@ -25,6 +25,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   every path as the member asking reads it (`resolve_drive_target`: a pinned root, links not leading out, the station's
   data never) at each step, a transfer's too, and keep Node's formats on disk (`drive-grant.key`, `drive-transfers/`),
   which a handover between the engines takes up as it is.
+- The browser actor owns browser startup and CDP operations independently of the connects registry. On cancellation it refuses queued requests before joining its processes.
 - Chrome opens at most one station-owned process. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
 - Farview launches use `proc::SpawnOptions.env_set` + `host_runtime::with_child`
   with `FV_STATE_DIR` / `FV_PROFILE_DIR` / `FV_TAB_ID` env vars, waiting for

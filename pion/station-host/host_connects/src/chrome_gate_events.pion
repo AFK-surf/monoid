@@ -12,16 +12,11 @@ pub fn Gate::from_chrome(self : Gate, text : String) -> GatePassed {
     Some(id_val) => {
       match parse_valid_id(id_val) {
         Some((id_str, id_num)) => {
-          match id_num {
-            Some(n) => {
-              if self.own.contains(n) {
-                self.own.remove(n)
-                return GatePassed::empty()
-              }
-            }
-            None => ()
-          }
           let key = asked_key(sid, id_str)
+          if id_num.is_some() && self.own.contains(key) {
+            let _ = self.own.remove(key)
+            return GatePassed::empty()
+          }
           match self.asked.get(key) {
             None => {
               match sid {
@@ -90,9 +85,12 @@ pub fn Gate::from_chrome(self : Gate, text : String) -> GatePassed {
       Some(s) => self.foreign.set(s, true)
       None => ()
     }
-    let detach_id = self.own_id
-    self.own_id = self.own_id + 1L
-    self.own.set(detach_id, true)
+    let mut detach_id = self.own_id
+    while self.asked.contains(asked_key(sid,detach_id.to_string())) {
+      detach_id += 1L
+    }
+    self.own_id = detach_id + 1L
+    self.own.set(asked_key(sid,detach_id.to_string()), true)
     let d_params : Array[(String, base_codec::Json)] = match psid {
       Some(s) => [("sessionId", base_codec::json_str(s))]
       None => []
@@ -264,4 +262,22 @@ fn Gate::handle_asked_answer(self : Gate, kind : AskedKind, m : base_codec::Json
       }
     }
   }
+}
+
+test "an internal CDP detach response is suppressed only for its own session" {
+  let gate = Gate::new("ours", GateHooks::{
+    context_of:fn(_ : String) -> Option[String] { None },
+    on_opened:fn(_ : String) -> Unit { () },
+    on_used:fn(_ : String,_ : Option[String]) -> Unit { () },
+    on_act:fn(_ : String,_ : String) -> Option[String] { None },
+  })
+  let _ = gate.from_chrome("{\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"owned\",\"targetInfo\":{\"targetId\":\"tab\",\"browserContextId\":\"ours\"}}}")
+  let detached = gate.from_chrome("{\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"other\",\"targetInfo\":{\"targetId\":\"foreign\",\"browserContextId\":\"elsewhere\"}}}")
+  debug_assert(detached.up.length() == 1 && detached.up[0].contains("900000000"), "gate issued a detach on the root session")
+  let command = gate.from_client("{\"id\":900000000,\"sessionId\":\"owned\",\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"42\"}}")
+  debug_assert(command.up.length() == 1, "target session can reuse the number")
+  let owned = "{\"id\":900000000,\"sessionId\":\"owned\",\"result\":{}}"
+  debug_assert(gate.from_chrome(owned).down.length() == 1, "forward the client's response")
+  let root = "{\"id\":900000000,\"result\":{}}"
+  debug_assert(gate.from_chrome(root).down.length() == 0, "suppress the gate's response")
 }

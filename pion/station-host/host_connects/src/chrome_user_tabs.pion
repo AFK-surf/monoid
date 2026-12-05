@@ -144,7 +144,7 @@ fn browser_user_open(w : World, s : Scope, host : ChromeHost, args : base_codec:
 }
 
 pub fn ConnectsHandle::submit_browser_screen(self : ConnectsHandle, path : String, raw : String, done : host_http::Pending) -> Bool {
-  self.box.try_send(ConnectsCmd::BrowserScreenRequest(path,raw,done))
+  self.browser.try_send(BrowserCmd::BrowserScreenRequest(path,raw,done))
 }
 
 pub fn ConnectsHandle::open_browser_screen(self : ConnectsHandle, path : String, raw : String) -> host_http::Reply {
