@@ -1029,10 +1029,12 @@ fn roster_of(
   let (newest, settings, off_statement) = match best.get(root_sub) {
     Some((_, lock, Some(_))) => {
       if lock != root {
-        match open_off(lock) {
-          (None, _, _) => (newest0, settings0, off0)
-          (n, None, off) => (n, settings0, off)
-          (n, s, off) => (n, s, off)
+        let (next, next_settings, next_off) = open_off(lock)
+        if next.is_none() {
+          (newest0, settings0, off0)
+        } else {
+          let settings = if next_settings.is_some() { next_settings } else { settings0 }
+          (next, settings, next_off)
         }
       } else {
         (newest0, settings0, off0)
