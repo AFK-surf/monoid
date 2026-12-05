@@ -13,7 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { sessionTmpDir } from "./footprint.ts";
 import { Clock } from "effect";
 import type { MbActor } from "./mb-actor.ts";
-import { contextOfRun } from "./context-cap.ts";
+import { contextDefaultOf, contextOfRun } from "./context-cap.ts";
 import type { AgentDriver, AgentSession, BackgroundTask, FailureReason, LiveEvent, OpenOptions, Profile, RuntimeEvent, TurnOutcome } from "../agents/runtime.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
 import { type CommaMemory, afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, isolatedSessionInstructions, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
@@ -214,8 +214,6 @@ export type SessionDeps = {
   commaMemory?(key: string): CommaMemory | null;
   /// What the deployment adds to every session's instructions (instructions.ts `readSiteInstructions`); none by default.
   siteInstructions?(): string;
-  /// The station's default most context for a chat that chose none (context-cap.ts `contextDefaultOf`); none by default.
-  contextDefault?(): number | null;
   /// Per-session extra instructions (e.g. CMFT v2 `cloud_channel_sessions.system_instructions`); empty by default.
   extraInstructions?(key: string): string;
   /// Whether session `key` is host-isolated (a CMFT `mcp_only` session, comma/cmft.ts `hostIsolated`): told only
@@ -855,7 +853,7 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
 }
 
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "contextDefault" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
@@ -873,7 +871,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     cwd: row.cwd ?? row.workspace,
     model,
     effort: row.effort ?? undefined,
-    ...((context) => (context === undefined ? {} : { context }))(contextOfRun(row.runtime, row.context, deps.contextDefault?.() ?? null)),
+    ...((context) => (context === undefined ? {} : { context }))(contextOfRun(row.runtime, row.context, contextDefaultOf(profile.contextDefault))),
     ...(row.tui ? { tui: true } : {}),
     ...(typeof row.fast === "boolean" ? { fast: row.fast } : {}),
     // A session continued from a terminal keeps the system prompt it began with (its cache holds).

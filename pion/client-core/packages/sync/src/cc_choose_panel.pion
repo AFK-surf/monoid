@@ -1303,7 +1303,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   // The most context it can be kept to, each said ("" its whole window, first), and the one picked.
   let ctx_levels : Array[base_codec::Json] = []
   if contexts.length() > 0 {
-    ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str("")), ("text", base_codec::json_str(present::whole_window(option, lang)))]))
+    ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str("")), ("text", base_codec::json_str(present::whole_window(option, on_name, lang)))]))
     for i in 0..<contexts.length() {
       ctx_levels.push(base_codec::json_obj([("id", base_codec::json_str(present::ch_num_text(contexts[i]))), ("text", base_codec::json_str(present::compact_number(contexts[i])))]))
     }

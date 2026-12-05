@@ -23,7 +23,7 @@ import { agentEnvView } from "./routes/agent-env.ts";
 import { type ManagedMcpServerView, managedMcpConfigView } from "../tools/managed-mcp-config.ts";
 import { networkView } from "../mesh/settings.ts";
 import { contextView } from "./routes/context.ts";
-import { CONTEXT_LEAST, CONTEXT_RUNTIMES, contextDefaultOf } from "../sessions/context-cap.ts";
+import { CONTEXT_LEAST, CONTEXT_RUNTIMES } from "../sessions/context-cap.ts";
 import { diagnosticsView } from "./routes/diagnostics.ts";
 import type { ConnectKind } from "../connects/connections.ts";
 
@@ -223,9 +223,8 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
       // clients group and mark models by them, and by the names alone where it says none.
       modelMakers: modelMakers(profiles),
       // What a chat can be kept to less context on (sessions/context-cap.ts): the runtimes that take it, and each model's
-      // whole window as the model catalog says it, the most it can be, and the station's default for a chat that chose
-      // none (`default`, absent: the whole window). A station from before says none: none offered.
-      contextCaps: { runtimes: CONTEXT_RUNTIMES, least: CONTEXT_LEAST, windows: modelWindows(profiles), ...((v) => (v === null ? {} : { default: v }))(contextDefaultOf(raw)) },
+      // whole window as the model catalog says it, the most it can be. A station from before says none: none offered.
+      contextCaps: { runtimes: CONTEXT_RUNTIMES, least: CONTEXT_LEAST, windows: modelWindows(profiles) },
     };
   });
   const built = roundCached(round, "st:built", () => d.builtAt?.());

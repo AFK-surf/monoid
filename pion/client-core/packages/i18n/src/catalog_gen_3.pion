@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.slackApi.appNotFound" => Some(LangEntries::{ zh: CatalogEntry::Plain("Slack 找不到此 app；配置 token 可能属于其他工作区"), zh_tw: CatalogEntry::Plain("Slack 找不到此 app；設定 token 可能屬於其他工作區"), en: CatalogEntry::Plain("Slack can't find this app; the config token may be from another workspace"), ja: CatalogEntry::Plain("Slack でこのアプリが見つかりません。設定トークンが別のワークスペースのものである可能性があります"), ko: CatalogEntry::Plain("Slack에서 이 앱을 찾을 수 없습니다. 설정 토큰이 다른 워크스페이스의 것일 수 있습니다") })
     "station.slackApi.invalidAuth" => Some(LangEntries::{ zh: CatalogEntry::Plain("配置 token 无效，请重新填写"), zh_tw: CatalogEntry::Plain("設定 token 無效，請重新填寫"), en: CatalogEntry::Plain("Config token invalid; enter it again"), ja: CatalogEntry::Plain("設定トークンが無効です。再入力してください"), ko: CatalogEntry::Plain("설정 토큰이 유효하지 않습니다. 다시 입력하세요") })
     "station.slackApi.invalidManifest" => Some(LangEntries::{ zh: CatalogEntry::Plain("manifest 无效"), zh_tw: CatalogEntry::Plain("manifest 無效"), en: CatalogEntry::Plain("Invalid manifest"), ja: CatalogEntry::Plain("無効なマニフェスト"), ko: CatalogEntry::Plain("유효하지 않은 매니페스트") })
     "station.slackApi.invalidRefreshToken" => Some(LangEntries::{ zh: CatalogEntry::Plain("refresh token 已失效，请重新生成配置 token"), zh_tw: CatalogEntry::Plain("refresh token 已失效，請重新產生設定 token"), en: CatalogEntry::Plain("Refresh token invalid; generate a new config token"), ja: CatalogEntry::Plain("リフレッシュトークンが無効です。設定トークンを再生成してください"), ko: CatalogEntry::Plain("리프레시 토큰이 만료되었습니다. 새 설정 토큰을 생성하세요") })

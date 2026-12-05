@@ -2,8 +2,9 @@
 // once its context holds that much, so a model with a long window (Opus 5.5's 1M) is kept to less of it. Claude Code
 // takes it as its autoCompactWindow setting, Codex as model_auto_compact_token_limit, the Antigravity CLI as its
 // AGY_CLI_AUTO_COMPACT_OVERRIDE; the other runtimes have no such setting and are not offered it.
-// A chat that chose none runs with its station's default (config.json `contextDefault`, routes/context.ts), none: the
-// model's whole window. A chat keeps its whole window under a default by choosing that window itself.
+// A chat that chose none runs with the default of the profile it runs on (config.json profiles' `contextDefault`, set
+// by PUT /profiles/:id), none: the model's whole window. A chat keeps its whole window under a default by choosing that
+// window itself.
 import { tr, type Lang } from "../ops/i18n.ts";
 
 /// The runtimes that take a cap.
@@ -27,14 +28,14 @@ export function checkContext(runtime: string, context: number | null | undefined
   if (context !== undefined && context !== null && !CONTEXT_RUNTIMES.includes(runtime)) throw new Error(tr(lang, "station.session.contextRuntimes"));
 }
 
-/// The station's default most context (config.json `contextDefault`): whole tokens from CONTEXT_LEAST up, else none.
-export function contextDefaultOf(raw: unknown): number | null {
-  const v = (raw as { contextDefault?: unknown } | null)?.contextDefault;
+/// A profile's default most context as config.json keeps it (`contextDefault`): whole tokens from CONTEXT_LEAST up,
+/// else none.
+export function contextDefaultOf(v: unknown): number | null {
   return typeof v === "number" && Number.isInteger(v) && v >= CONTEXT_LEAST && v <= CONTEXT_MOST ? v : null;
 }
 
-/// The most context session `row` runs with on `runtime`: its chat's, else its station's default (`fallback`), on a
-/// runtime that takes one; undefined, the model's whole window.
+/// The most context a session runs with on `runtime`: its chat's own (`own`), else its profile's default
+/// (`fallback`), on a runtime that takes one; undefined, the model's whole window.
 export function contextOfRun(runtime: string, own: number | null | undefined, fallback: number | null): number | undefined {
   if (!CONTEXT_RUNTIMES.includes(runtime)) return undefined;
   return typeof own === "number" ? own : (fallback ?? undefined);

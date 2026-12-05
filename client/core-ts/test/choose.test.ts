@@ -376,19 +376,27 @@ test("a_model_can_be_kept_to_the_steps_under_its_window_on_a_runtime_that_takes_
   assert.deepEqual([before.contexts.claude, before.contextWindow], [[], undefined]);
 });
 
-test("a_station_default_most_context_offers_the_whole_window_as_a_step_and_says_the_default_for_none", () => {
+test("a_profile_default_most_context_offers_the_whole_window_as_a_step_and_says_the_default_for_none", () => {
   const overview = {
-    profiles: [{ id: "ag", runtimes: ["agy"], models: ["gemini-4-neon", "gemini-small"] }],
-    contextCaps: { runtimes: ["claude", "codex", "agy"], least: 100_000, default: 400_000, windows: { "gemini-4-neon": 1_000_000, "gemini-small": 300_000 } },
+    profiles: [
+      { id: "g1", runtimes: ["agy"], models: ["gemini-4-neon", "gemini-small"], contextDefault: 400_000 },
+      { id: "g2", runtimes: ["agy"], models: ["gemini-4-neon"], contextDefault: 400_000 },
+      { id: "cc", runtimes: ["claude"], models: ["claude-opus-5-5"] },
+      { id: "cc2", runtimes: ["claude"], models: ["claude-opus-5-5"], contextDefault: 300_000 },
+    ],
+    contextCaps: { runtimes: ["claude", "codex", "agy"], least: 100_000, windows: { "gemini-4-neon": 1_000_000, "gemini-small": 300_000, "claude-opus-5-5": 1_000_000 } },
   };
   const list = models(overview, 0);
   const neon = list.find((m: J) => m.model === "gemini-4-neon");
-  assert.deepEqual([neon.contexts.agy, neon.contextWindow, neon.contextDefault], [[1_000_000, 500_000, 300_000, 200_000], 1_000_000, 400_000]);
+  assert.deepEqual([neon.contexts.agy, neon.contextWindow, neon.contextDefaults], [[1_000_000, 500_000, 300_000, 200_000], 1_000_000, { agy: 400_000 }]);
   // the whole window chosen is kept as a chat's own: the default does not keep it to less
   assert.equal(resolve(list, { model: "gemini-4-neon", runtime: "agy", context: 1_000_000 }).context, 1_000_000);
   // a window the default does not cut: as without one
   const small = list.find((m: J) => m.model === "gemini-small");
-  assert.deepEqual([small.contexts.agy, small.contextDefault], [[200_000], undefined]);
+  assert.deepEqual([small.contexts.agy, small.contextDefaults], [[200_000], undefined]);
+  // its profiles differing: said as a default of no one size
+  const opus = list.find((m: J) => m.model === "claude-opus-5-5");
+  assert.deepEqual([opus.contexts.claude[0], opus.contextDefaults], [1_000_000, { claude: 0 }]);
 });
 
 

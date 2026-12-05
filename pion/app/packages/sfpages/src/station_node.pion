@@ -516,7 +516,7 @@ fn station_settings_keys(s : Option[mbt_compat::MbtJson], manager : Bool) -> Arr
   if has_env || has_search || settings::field(o, "diagnostics") is Some(mbt_compat::MbtJson::Object(_)) || settings::field(o, "elevation") is Some(mbt_compat::MbtJson::Object(_)) || settings::field(o, "screenService") is Some(mbt_compat::MbtJson::Object(_)) || settings::field(o, "autoChats") is Some(mbt_compat::MbtJson::Object(_)) {
     out.push("system")
   }
-  // How its chats' context is kept (station_context's: a cold cache gone on afresh, the default most context)
+  // How its chats go on once their prompt cache is over (station_context's)
   if settings::field(o, "context") is Some(mbt_compat::MbtJson::Object(_)) {
     out.push("context")
   }
@@ -1943,27 +1943,7 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
         }
       }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.mbt:2325:9-2346:10@stillfail")
     }, loc="src/sfpages/station_node.mbt:2324:7-2347:9@stillfail")
-    // The most context a chat that chose none runs with (`contextDefault`); a station from before says none: not shown.
-    sec.show(fn() { settings::has(context(), "contextDefault") }, fn(d) {
-      sf::group_node(d, fn(g) {
-        sf::setting_node(g, fn() { sf::t("web-pages.stations.context.most") }, note=fn() { sf::t("web-pages.stations.context.mostNote") }, in_card=true, fn(c) {
-          sf::select_node(c, fn() { station_context_most(context()) }, fn() { mbt_compat::arr_map(["", "500000", "400000", "300000", "200000"], fn(v) { (v, if v == "" { sf::t("web-pages.stations.context.mostWhole") } else { mbt_compat::utf16_slice(v, 0, mbt_compat::utf16_len(v) - 3) + "K" }) }) }, fn(v) {
-            let most = match mbt_compat::str_try_parse_int(v) { Ok(n) if n > 0 => mbt_compat::MbtJson::Number(n.to_double(), Option::None); _ => mbt_compat::MbtJson::Null }
-            settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("contextDefault", most)]))
-          }, label=fn() { sf::t("web-pages.stations.context.most") }, disabled=fn() { !manager || busy() }, whole=true, loc="src/sfpages/station_node.pion:station_context_most")
-        }, loc="src/sfpages/station_node.pion:station_context_most")
-      }, loc="src/sfpages/station_node.pion:station_context_most")
-    }, loc="src/sfpages/station_node.pion:station_context_most")
   })
-}
-
-///|
-/// The station's default most context as its select says it: its tokens' digits, "" for the model's whole window.
-fn station_context_most(context : Option[mbt_compat::MbtJson]) -> String {
-  match settings::field(context, "contextDefault") {
-    Some(mbt_compat::MbtJson::Number(n, _)) if n > 0.0 => mbt_compat::double_to_string(n)
-    _ => ""
-  }
 }
 
 ///|

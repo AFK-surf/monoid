@@ -47,6 +47,8 @@ export type Profile = RuntimeProfile & {
   newAccountProtection?: boolean;
   /// User-configured priority rank for API key profiles (non-negative integer, smaller = higher priority).
   priority?: number;
+  /// The most context a chat on it that chose none runs with, in tokens (context-cap.ts); absent: the model's whole window.
+  contextDefault?: number;
 };
 
 export type ConnectMode = "multi-session" | "single-session";
@@ -114,8 +116,6 @@ export type HubConfig = {
   afreshWhenCold: boolean;
   /// Estimated USD to reread a cold cache at which the station defaults to starting afresh.
   afreshAbove: number;
-  /// The most context a chat that chose none runs with, in tokens (context-cap.ts); null: the model's whole window.
-  contextDefault: number | null;
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -166,6 +166,8 @@ export function hubConfig(
     delete (base as any).maxConcurrentSessions;
     delete (base as any).priority;
     delete (base as any).disabledModels;
+    delete (base as any).contextDefault;
+    const contextDefault = contextDefaultOf(p.contextDefault);
     const maxConcurrentSessions =
       typeof p.maxConcurrentSessions === "number" && Number.isInteger(p.maxConcurrentSessions) && p.maxConcurrentSessions > 0
         ? p.maxConcurrentSessions
@@ -288,6 +290,7 @@ export function hubConfig(
       ...(maxConcurrentSessions !== undefined ? { maxConcurrentSessions } : {}),
       ...(p.newAccountProtection === true && maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
       ...(priority !== undefined ? { priority } : {}),
+      ...(contextDefault !== null ? { contextDefault } : {}),
     };
   });
   const connects: Connect[] = (Array.isArray(raw?.connects) ? raw.connects : []).map((c: any): Connect => {
@@ -325,7 +328,6 @@ export function hubConfig(
     archivedWorkspaceMs: Math.trunc(Math.max(0, typeof raw?.archivedWorkspaceDays === "number" ? raw.archivedWorkspaceDays : 7) * 86_400_000),
     afreshWhenCold: raw?.afreshWhenCold === true,
     afreshAbove: afreshThreshold(raw?.afreshAbove),
-    contextDefault: contextDefaultOf(raw),
   };
 }
 

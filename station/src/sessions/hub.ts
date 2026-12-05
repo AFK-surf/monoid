@@ -3483,7 +3483,6 @@ export class Hub {
       ...(this.options.toolsHeard ? { toolsHeard: this.options.toolsHeard } : {}),
       reposDir: () => this.reposDir(),
       siteInstructions: () => this.options.siteInstructions ?? "",
-      contextDefault: () => this.config().contextDefault,
       extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
       hostIsolated: (key) => this.hostIsolatedReader?.(key) ?? false,
       channelPromptText: (key, msgId) => {

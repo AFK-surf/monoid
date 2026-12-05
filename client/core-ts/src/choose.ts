@@ -258,11 +258,14 @@ function boundChoice(pm: J, base: J): J {
   };
 }
 
-/// What a chat that chose no most context runs with, as a model control offers it: its station's default where it has
-/// one (默认 · 400K), else the model's whole window (完整 · 1M; just 完整 where its window is not known).
-const wholeWindow = (option: J): string =>
-  typeof get(option, "contextDefault") === "number" ? t("core-logic.choose.context.default_of", { window: format.compactNumber(option.contextDefault) })
-    : typeof get(option, "contextWindow") === "number" ? t("core-logic.choose.context.whole_of", { window: format.compactNumber(option.contextWindow) }) : t("core-logic.choose.context.whole");
+/// What a chat that chose no most context runs with on `runtime`, as a model control offers it: its profiles' default
+/// where they keep one (默认 · 400K; just 默认 where they differ), else the model's whole window (完整 · 1M; just 完整
+/// where its window is not known).
+const wholeWindow = (option: J, runtime: string): string => {
+  const d = get(get(option, "contextDefaults"), runtime);
+  if (typeof d === "number") return d > 0 ? t("core-logic.choose.context.default_of", { window: format.compactNumber(d) }) : t("core-logic.choose.context.default");
+  return typeof get(option, "contextWindow") === "number" ? t("core-logic.choose.context.whole_of", { window: format.compactNumber(option.contextWindow) }) : t("core-logic.choose.context.whole");
+};
 
 /// Whether `runtime` is installed on a station according to its overview's `updates` list.
 /// Older stations or unloaded overviews that omit the entry are treated as installed.
@@ -2177,7 +2180,7 @@ export class Choose implements Owner {
         ...(sidekicks.length > 0 ? { sidekicks, sidekickNow } : {}),
         efforts,
         // The most context it can be kept to, each said ("" its whole window, first), and the one picked.
-        contexts: contexts.length === 0 ? [] : [{ id: "", text: wholeWindow(option) }, ...contexts.map((n) => ({ id: String(n), text: format.compactNumber(n) }))],
+        contexts: contexts.length === 0 ? [] : [{ id: "", text: wholeWindow(option, onName) }, ...contexts.map((n) => ({ id: String(n), text: format.compactNumber(n) }))],
         contextNow: context === null ? "" : String(context),
         accounts,
         dropped: dropped ? t("core-logic.choose.dropped", { model: optionName ?? (typeof next.model === "string" ? next.model : "") }) : null,
