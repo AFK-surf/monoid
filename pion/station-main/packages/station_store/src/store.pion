@@ -1604,6 +1604,10 @@ pub fn BorrowedProfileTracker::witness_of(self : BorrowedProfileTracker, pid : S
   }
 }
 
+pub fn BorrowedProfileTracker::dirty_keys(self : BorrowedProfileTracker) -> Array[String] {
+  self.dirty_keys
+}
+
 // ── Pending Handed tokens for stop-before-turn-start (`#8915`) ──
 
 pub struct HandedToken {
