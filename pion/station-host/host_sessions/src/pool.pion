@@ -102,7 +102,14 @@ enum Job {
   Tool(StationTool)
   Grant(GrantJob)
   BrowserCall(BrowserCall)
+  SiteSigninLookup(SiteSigninLookup)
+  SiteSigninFill(SiteSigninFill)
+  SiteSigninKeep(SiteSigninKeep)
   BrowserScreenAsked(BrowserScreenAsked)
+  MemberScreens(MemberScreens)
+  ScreenSnapshot(ScreenSnapshot)
+  ChangeScreenService(host_connects::ScreenService, host_mesh::MemberAsk, String)
+  ScreenTool(ScreenToolJob)
   ConnectApi(ConnectApiJob)
   ConnectPost(ConnectPostJob)
   ConnectFetch(ConnectFetchJob)
@@ -282,6 +289,7 @@ struct ConnectPostJob {
   identity : String
   is_progress : Bool
   args_str : String
+  signin : Option[(String,String)]
   rid : String
   done : host_http::Pending
 }
@@ -360,6 +368,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Permission(job)) => job.run(w)
           Some(ComputerTree(job)) => job.run(w)
           Some(ComputerPixels(job)) => job.run(w)
+          Some(SiteSigninFill(job)) => job.run(w)
+          Some(SiteSigninKeep(job)) => job.run(w)
+          Some(SiteSigninLookup(job)) => job.run(w)
           Some(BrowserCall(job)) => job.run()
           Some(BrowserScreenAsked(job)) => job.run()
           Some(ConnectsAsked(job)) => job.run(w)
@@ -377,6 +388,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(CmftMcp(job)) => job.run(w)
           Some(CopiesAsked(job)) => job.run(w)
           Some(MachineAsked(job)) => job.run(w)
+          Some(MemberScreens(job)) => job.run(w)
+          Some(ScreenSnapshot(job)) => job.run(w)
+          Some(ChangeScreenService(service,ask,data)) => change_screen_service(w,service,ask,data)
+          Some(ScreenTool(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -432,6 +447,9 @@ fn refuse_wait_job(job : Job) -> Unit {
     Permission(j) => j.stopping()
     ComputerTree(j) => answer(j.rid,Err("station stopping"),j.done)
     ComputerPixels(j) => answer(j.rid,Err("station stopping"),j.done)
+    SiteSigninFill(j) => host_runtime::cancel(j.held.stop)
+    SiteSigninKeep(j) => answer(j.rid,Err("station stopping"),j.done)
+    SiteSigninLookup(j) => answer(j.rid,Err("station stopping"),j.done)
     BrowserCall(j) => answer(j.rid,Err("station stopping"),j.done)
     BrowserScreenAsked(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     ConnectsAsked(j) => j.told(503,base_codec::json_obj([("error",base_codec::json_str("station is stopping"))]),"",false,"")
@@ -456,6 +474,10 @@ fn refuse_wait_job(job : Job) -> Unit {
       Shown(ask, _, _, _) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
       _ => ()
     }
+    ScreenSnapshot(_) => ()
+    MemberScreens(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
+    ChangeScreenService(_,ask,_) => ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
+    ScreenTool(j) => answer(j.rid,Err("station stopping"),j.done)
   }
 }
 

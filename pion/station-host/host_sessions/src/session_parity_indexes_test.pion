@@ -215,7 +215,8 @@ test "parity(session-page): page_origin resolves product origin, safe-mode lock 
   debug_assert(comma_pages_of(data_comma, Some("w1"), now_secs).is_none(), "comma provider comma_pages_of is None")
 
   // 7. screen_tool desktop link always uses home page base (home lock origin + home workspace), even from a joined-workspace session.
-  let scr_res = handle_live_screen_tool(db, "chat:j2", host_connects::ScreenViews::new(), data, base_codec::json_obj([("action", base_codec::json_str("list"))]))
+  let screen = host_connects::ScreenViews::new().screen("desktop", "desktop", "Station")
+  let scr_res = screen_tool_list([screen], ["desktop"], data, "")
   let scr_text = match prop(scr_res, "content") {
     Arr(items) if items.length() > 0 => field(items[0], "text")
     _ => panic("screen_tool content")

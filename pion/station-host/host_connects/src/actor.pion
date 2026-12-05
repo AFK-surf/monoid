@@ -34,6 +34,7 @@ enum ConnectsCmd {
 pub struct ConnectsHandle {
   box : host_runtime::Mailbox[ConnectsCmd]
   browser : host_runtime::Mailbox[BrowserCmd]
+  browser_archives : Mutex[Map[String,Bool]]
   running_browsers : Mutex[ImmArray[(String,Int)]]
   pub data_dir : String
   next_term_id : AtomicInt
@@ -46,10 +47,11 @@ pub struct ConnectsHandle {
   pub open_terminals : AtomicInt
   // The folders members' devices watch (drive_watches.pion), none where its thread could not start.
   pub watches : Option[DriveWatches]
+  pub screen_service : Option[ScreenService]
 }
 
 pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
-  ConnectsHandle::{ box: self.box, browser:self.browser, running_browsers:self.running_browsers, data_dir: self.data_dir, next_term_id: self.next_term_id, hub_cmds: self.hub_cmds, drive: self.drive, screen_views:self.screen_views, user_screens:self.user_screens, open_terminals: self.open_terminals, watches: self.watches }
+  ConnectsHandle::{ ..self }
 }
 
 pub struct ConnectsRoutes {
@@ -630,19 +632,23 @@ pub fn with_connects_with_sink(
   card_sink_factory : () -> Option[SignInCardSink],
   run : (ConnectsHandle) -> Unit,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+  app : String = "",
 ) -> Result[Unit, String] {
   let opened : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(64)
   let box = opened?
   let browser_open : Result[host_runtime::Mailbox[BrowserCmd],String] = host_runtime::Mailbox::new(64)
   let browser = match browser_open { Ok(b) => b; Err(e) => { box.release(w); return Err(e) } }
+  let browser_archives : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
   let running_browsers : Mutex[ImmArray[(String,Int)]] = Mutex::new([])
   let browser_ready : Channel[Bool] = Channel::new(1)
   let ready : Channel[Bool] = Channel::new(1)
   let hub_ready : Channel[Unit] = Channel::new(1)
   let hub_cmds : Channel[HubCmd] = Channel::new(256)
   let started = AtomicInt::new(0)
+  let views = ScreenViews::new()
   let users = UserBrowserScreens::load(data_dir,chrome_binary(w,chrome_browser_setting(data_dir)).is_some())
   let open_terminals = AtomicInt::new(0)
+  let screen_service = if hc_is_windows() == 1 && app != "" { Some(ScreenService::new()) } else { None }
   scope(w, fn(s : Scope) -> Unit {
     let factory = card_sink_factory
     let pump_cmds = hub_cmds
@@ -652,16 +658,18 @@ pub fn with_connects_with_sink(
     })
     spawn(s, fn() -> Unit {
       let sink = (move factory)()
-      run_browser_actor(w,data_dir,farview_bin,sink,browser,stop,browser_ready,users,running_browsers)
+      run_browser_actor(w,data_dir,farview_bin,sink,browser,browser_archives,stop,browser_ready,users,running_browsers,views)
     })
     spawn(s, fn() -> Unit { connects_actor_loop(w,box,stop,ready) })
+    if let Some(service) = screen_service { spawn(s,fn() -> Unit { service.run(w,stop,app) }) }
     if ready.recv() == Some(true) && browser_ready.recv() == Some(true) {
       let _ = hub_ready.recv()
       started.store(1)
       let watches = match DriveWatches::start(w, s, stop) { Ok(x) => Some(x); Err(e) => { io_eprintln(w, "drive: folders not watched: " + e); None } }
-      run(ConnectsHandle::{ box: box, browser, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:ScreenViews::new(), user_screens:users, open_terminals: open_terminals, watches: watches })
+      run(ConnectsHandle::{ box: box, browser, browser_archives, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:views, user_screens:users, open_terminals, screen_service, watches })
     }
     host_runtime::cancel(stop)
+    if let Some(service) = screen_service { service.commands.close() }
     hub_cmds.close()
   })
   box.release(w)
@@ -675,6 +683,7 @@ pub fn with_connects(
   farview_bin : String,
   run : (ConnectsHandle) -> Unit,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+  app : String = "",
 ) -> Result[Unit, String] {
-  with_connects_with_sink(w, data_dir, farview_bin, fn() -> Option[SignInCardSink] { None }, run,stop=stop)
+  with_connects_with_sink(w, data_dir, farview_bin, fn() -> Option[SignInCardSink] { None }, run,stop=stop,app=app)
 }

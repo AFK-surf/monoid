@@ -115,6 +115,7 @@ fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String) 
       let helper = base_codec::json_obj([input_word("op","text"),input_word("text",text)])
       pipe.send(helper,helper,base_codec::json_obj([input_word("t","text"),input_word("text",text)]))
     }
+    "pose" | "button" | "device" if pipe.screen.starts_with("simulator:") => pipe.send(base_codec::json_null(),base_codec::json_null(),doc)
     _ => Ok(())
   }
 }

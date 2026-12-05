@@ -195,24 +195,25 @@ fn test_farview_env_fv_state_dir(w : World, base : String) -> Result[Unit, Strin
   // Reads $FV_STATE_DIR directly from environment (matching Farview release 29078d90)!
   let script = "#!/bin/sh\n" +
   "URL=\"$3\"\n" +
-  "printf '%s' \"$URL\" > \"" + url_record + "\"\n" +
+  "if [ \"$URL\" != 'about:blank' ]; then printf '%s' \"$URL\" > \"" + url_record + "\"; fi\n" +
   "if [ -z \"$FV_STATE_DIR\" ]; then exit 2; fi\n" +
   "printf '{\"pid\":%d,\"port\":24566,\"agent\":24567,\"frame\":24568}' \"$$\" > \"$FV_STATE_DIR/host.json\"\n" +
   "exec sleep 60\n"
   if fs_write(w, script_path, script).is_err() { return Err("write fake_farview.sh failed") }
+  if fs_write(w, base + "/agent.exe", "fixture").is_err() { return Err("write Farview agent fixture failed") }
   let _ = chmod(script_path.as_cstr(), 493)
   let mgr = host_connects::BrowserManager::new(base + "/fv", script_path, None)
   let mut err_msg : Option[String] = None
   scope(w, fn(s : Scope) -> Unit {
     match mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
       session: "chat:c-alpha",
-      action: "endpoint",
+      action: "open",
       tab: None,
       url: Some("https://example.org/login"),
       engine: Some(browser_proto::BrowserEngine::Farview),
     }) {
       Ok(opened) => {
-        if !opened.ok || !opened.running || opened.tabs.length() != 1 || opened.tabs[0].agent_port != 24567 {
+        if !opened.ok || !opened.running || opened.tabs.length() != 2 || opened.tabs[1].agent_port != 24567 {
           err_msg = Some("expected published agent_port 24567")
         }
       }

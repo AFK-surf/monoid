@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_mesh"
+import "host_sessions"
 import "station_common"
 
 fn member_screen_word(options : base_codec::Json, key : String, limit : Int) -> String {
@@ -35,7 +36,11 @@ fn serve_member_screen(w : World, data : String, assets : String, connects : hos
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
       if id == "desktop" { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only) }
-      else { host_connects::serve_browser_screen(w,stop,app,data,move connects,reader,id,args,read_only) }
+      else if host_connects::simulator_screen_id(id).is_some() { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,simulator=id) }
+      else {
+        let visible = fn(session : String) -> Bool { host_sessions::browser_screen_session_visible(data,viewer,session) }
+        host_connects::serve_browser_screen(w,stop,app,data,move connects,reader,id,args,read_only,viewer.workspace,visible)
+      }
     })
     let _ = open.pump_socket(w,mesh,prefix_to_app=open.carry,close_on_app_eof=true)
   })

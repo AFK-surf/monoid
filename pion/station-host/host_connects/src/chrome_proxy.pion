@@ -1,3 +1,4 @@
+import "base_codec"
 import "host_runtime"
 import "net"
 import "websocket"
@@ -40,7 +41,7 @@ fn chrome_proxy(w : World, link : SocketStream, connects : ConnectsHandle, sessi
     return Err("station stopping")
   }
   let result = match link.write(w,head) {
-    Ok(_) => chrome_pass(w,link,opened,con,wake,initial)
+    Ok(_) => chrome_pass(w,link,opened,con,wake,initial,connects.screen_views)
     Err(e) => Err(e)
   }
   host_runtime::unsubscribe(w,link.stop,wake)
@@ -59,15 +60,17 @@ fn chrome_wire(w : World, link : SocketStream, conn : Int64, frames : GatePassed
   Ok(())
 }
 
-fn chrome_pass(w : World, link : SocketStream, upstream : ChromeProxyInfo, conn : Int64, wake : Int, initial : Bytes) -> Result[Unit,String] {
+fn chrome_pass(w : World, link : SocketStream, upstream : ChromeProxyInfo, conn : Int64, wake : Int, initial : Bytes, views : ScreenViews) -> Result[Unit,String] {
   let gate = Gate::new(upstream.context,GateHooks::{
     context_of:fn(id : String) -> Option[String] {
       for known in upstream.tabs { if known == id { return Some(upstream.context) } }
       None
     },
-    on_opened:fn(_ : String) -> Unit { () },
+    on_opened:fn(_ : String) -> Unit { views.changed() },
     on_used:fn(_ : String,_ : Option[String]) -> Unit { () },
-    on_act:fn(_ : String,_ : String) -> Option[String] { None },
+    on_act:fn(target : String,_ : String) -> Option[String] {
+      match views.acting("browser:"+target,true) { Some(who) => Some(who+" took the tab back; wait until they say it is done"); None => None }
+    },
   })
   let input = websocket::Decoder::new(websocket::Role::Server,CHROME_MAX_MESSAGE)
   input.feed(initial)
@@ -87,7 +90,15 @@ fn chrome_pass(w : World, link : SocketStream, upstream : ChromeProxyInfo, conn 
     if link.eof { break }
     let (op,data) = ws_read_once(conn,wake,12)
     match op {
-      1 => chrome_wire(w,link,conn,gate.from_chrome(data.to_string()))?
+      1 => {
+        let checked = gate.from_chrome(data.to_string())
+        for text in checked.down {
+          if let Ok(doc) = base_codec::json_parse(text) {
+            if ["Target.targetCreated","Target.targetInfoChanged","Target.targetDestroyed","Page.frameNavigated"].contains(tab_string(doc,"method")) { views.changed() }
+          }
+        }
+        chrome_wire(w,link,conn,checked)?
+      }
       2 => link.write(w,websocket::encode_message(websocket::Message::Binary(data),None).to_string())?
       8 | -2 => break
       _ => ()

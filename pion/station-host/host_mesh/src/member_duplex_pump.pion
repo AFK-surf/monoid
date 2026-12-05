@@ -216,6 +216,18 @@ pub fn MemberDuplexOpen::exchange_ndjson_line(
   out_line : String,
   timeout_ms : Int64,
 ) -> Result[(String, String, Bool), String] {
+  let (buf,saw_fin) = self.exchange_opening(w,out_line,timeout_ms,fn(raw : String) -> Bool { raw.index_of("\n") >= 0 },false,65536)?
+  let nl = buf.index_of("\n")
+  Ok((buf.slice(0,nl).trim(),buf.slice(nl+1,buf.length()),saw_fin))
+}
+
+// Send the admission reply before reading a protocol prefix. Some clients wait for it before sending the body.
+// The returned bytes include the prefix and any bytes that arrived with it.
+pub fn MemberDuplexOpen::read_opening_bytes(self : MemberDuplexOpen, w : World, reply_head : String, count : Int, timeout_ms : Int64) -> Result[(String,Bool),String] {
+  self.exchange_opening(w,reply_head,timeout_ms,fn(raw : String) -> Bool { raw.length() >= count },true,1048576)
+}
+
+fn MemberDuplexOpen::exchange_opening(self : MemberDuplexOpen, w : World, out_line : String, timeout_ms : Int64, has_prefix : (String) -> Bool, allow_fin : Bool, limit : Int) -> Result[(String,Bool),String] {
   if host_runtime::cancelled(self.cancel) {
     return Err("cancelled")
   }
@@ -234,16 +246,13 @@ pub fn MemberDuplexOpen::exchange_ndjson_line(
   let mut saw_fin = self.client_fin
   let mut err_msg = ""
   while !host_runtime::cancelled(self.cancel) {
-    let nl = buf.index_of("\n")
-    if nl >= 0 && wrote_ok {
+    if wrote_ok && (has_prefix(buf) || (allow_fin && saw_fin)) {
       reactor.close(w)
-      let line = buf.slice(0, nl).trim()
-      let carry = buf.slice(nl + 1, buf.length())
-      return Ok((line, carry, saw_fin))
+      return Ok((buf,saw_fin))
     }
     let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
     if rem_ms <= 0L {
-      err_msg = "the phone did not answer"
+      err_msg = "the duplex peer did not answer"
       break
     }
     let batch = match reactor.wait(w, rem_ms.to_int()) {
@@ -261,7 +270,7 @@ pub fn MemberDuplexOpen::exchange_ndjson_line(
           stop = true
         }
         host_runtime::Ready::Timeout => {
-          err_msg = "the phone did not answer"
+          err_msg = "the duplex peer did not answer"
           stop = true
         }
         host_runtime::Ready::Source(1, _) => {
@@ -272,7 +281,7 @@ pub fn MemberDuplexOpen::exchange_ndjson_line(
                 if ok {
                   wrote_ok = true
                 } else {
-                  err_msg = "reverse tunnel write failed"
+                  err_msg = "duplex opening write failed"
                   stop = true
                   break
                 }
@@ -280,26 +289,27 @@ pub fn MemberDuplexOpen::exchange_ndjson_line(
               Some(DuplexIn::Data(chunk)) => {
                 let _ = self.inbox.input.send(PlaneMessage::DuplexReadAck(self.token))
                 buf = buf + chunk
-                if buf.length() > 65536 {
-                  err_msg = "reverse tunnel answer exceeded 64 KiB"
+                if buf.length() > limit {
+                  err_msg = "duplex opening exceeded its byte limit"
                   stop = true
                   break
                 }
               }
               Some(DuplexIn::Fin) => {
                 saw_fin = true
-                if buf.index_of("\n") < 0 {
-                  err_msg = "the phone closed the tunnel"
+                if !allow_fin && !has_prefix(buf) {
+                  err_msg = "the duplex peer closed the tunnel"
                   stop = true
                   break
                 }
               }
               Some(DuplexIn::Reset(why)) => {
-                err_msg = "the phone reset the tunnel: " + why
+                err_msg = "the duplex peer reset the tunnel: " + why
                 stop = true
                 break
               }
             }
+            if wrote_ok && (has_prefix(buf) || (allow_fin && saw_fin)) { break }
           }
         }
         host_runtime::Ready::Source(_, _) => ()
