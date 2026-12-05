@@ -548,3 +548,56 @@ test "move-scheduler parity: 3-layer rollback returns chat->account in reverse, 
   debug_assert(resumed2.length() == 1 && resumed2[0] == "c-fail", "resume_item callback invoked")
   debug_assert(match sched2.state_of(mk_item("chats", "c-fail", "CF")) { MoveItemStateKind::Here => true; _ => false }, "c-fail no longer stopped in scheduler")
 }
+
+test "move-scheduler parity: failed chat resumes newly stopped job before returning account and resuming chat" {
+  let where3 : Map[String, String] = Map::new()
+  where3.set("accounts acc-1", "here")
+  where3.set("chats c-fail", "here")
+  where3.set("jobs j-dep", "here")
+  let events : Array[String] = []
+  let state3 = fn(it : MoveItem) -> MoveItemStateKind {
+    match where3.get(it.module_id + " " + it.id) { Some("there") => MoveItemStateKind::There; _ => MoveItemStateKind::Here }
+  }
+  let sched3 = match MoveScheduler::new([
+    MoveModule::{
+      id: "accounts", needs: [], plan: fn(_w, _t) { Ok([mk_item("accounts", "acc-1", "A1")]) },
+      move_item: fn(it, _t, _w) { events.push("move:" + it.id); where3.set("accounts " + it.id, "there"); Ok(()) },
+      back_item: fn(it, _f, _w) { events.push("back:" + it.id); where3.set("accounts " + it.id, "here"); Ok(()) },
+      state: state3, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: false, stop_item: fn(_, _) { Ok(()) }, resume_item: fn(_) { Ok(()) }, abandon: fn() { () },
+    },
+    MoveModule::{
+      id: "chats", needs: ["accounts"], plan: fn(_w, _t) { Ok([mk_item("chats", "c-fail", "CF", needs=[MoveNeed::{ module_id: "accounts", id: "acc-1" }])]) },
+      move_item: fn(it, _, _) { events.push("move:" + it.id); Err("chat boom") },
+      back_item: fn(_, _, _) { Ok(()) },
+      state: state3, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: true,
+      stop_item: fn(it, _) { events.push("stop:" + it.id); Ok(()) },
+      resume_item: fn(it) { events.push("resume:" + it.id); Ok(()) },
+      abandon: fn() { () },
+    },
+    MoveModule::{
+      id: "jobs", needs: ["chats"], plan: fn(_w, _t) { Ok([mk_item("jobs", "j-dep", "JD", needs=[MoveNeed::{ module_id: "chats", id: "c-fail" }])]) },
+      move_item: fn(_, _, _) { Ok(()) }, back_item: fn(_, _, _) { Ok(()) },
+      state: state3, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: true,
+      stop_item: fn(it, _) { events.push("stop:" + it.id); Ok(()) },
+      resume_item: fn(it) { events.push("resume:" + it.id); Ok(()) },
+      abandon: fn() { () },
+    },
+  ]) { Ok(s) => s; Err(e) => panic(e) }
+  let out3 = match sched3.move_forward("ws1", "B", mk_sel(module_id=Some("chats"), item=Some("c-fail"), with_needs=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(out3.done.length() == 0, "done empty after rollback")
+  debug_assert(out3.returned.length() == 1 && out3.returned[0].id == "acc-1", "acc-1 returned")
+  debug_assert(out3.stopped.length() == 0, "stopped must be 0 after job and chat resumed")
+  debug_assert(out3.resumed.length() == 2 && out3.resumed[0].id == "j-dep" && out3.resumed[1].id == "c-fail", "resumed order: j-dep then c-fail")
+  debug_assert(
+    events.join(",") == "stop:c-fail,move:acc-1,stop:j-dep,move:c-fail,resume:j-dep,back:acc-1,resume:c-fail",
+    "exact Node callback order: " + events.join(","),
+  )
+  debug_assert(match sched3.state_of(mk_item("jobs", "j-dep", "JD")) { MoveItemStateKind::Here => true; _ => false }, "j-dep no longer stopped")
+  debug_assert(match sched3.state_of(mk_item("chats", "c-fail", "CF")) { MoveItemStateKind::Here => true; _ => false }, "c-fail no longer stopped")
+}

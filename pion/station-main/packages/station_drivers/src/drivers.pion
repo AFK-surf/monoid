@@ -959,7 +959,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
         Some(mv) => mv
         None => return Err("the profile names no model for Pi")
       }
-      let input_arr = if model_sees_images(m) {
+      let input_arr = if model_sees_images(m) || (opts.model_sees_images is Some(true)) {
         station_common::json_str_arr(["text", "image"])
       } else {
         station_common::json_str_arr(["text"])
@@ -1173,7 +1173,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
         None => return Err("the profile names no model for DeepSeek Harness")
       }
       let model_entry : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(m))]
-      if model_sees_images(m) {
+      if model_sees_images(m) || (opts.model_sees_images is Some(true)) {
         model_entry.push(("input", station_common::json_str_arr(["text", "image"])))
       }
       match opts.model_context {

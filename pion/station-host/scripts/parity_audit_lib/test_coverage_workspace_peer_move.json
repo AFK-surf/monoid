@@ -82,13 +82,8 @@
     },
     {
       "ts_file": "station/test/workspace-up-jobs-reader.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station/packages/builders_index/src/builders_index_test.pion",
-          "test": "workspace_old_rowids builds exact first and next queries"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
         "Job list answering during handover while preparing workspace_up_jobs lookup once via ReadSignals.prepare_workspace_up_jobs"
@@ -145,18 +140,13 @@
     },
     {
       "ts_file": "station/test/peer-file-names.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_mesh/src/file_transfer_test.pion",
-          "test": "safe_rel_path: the staging directory by any name a file system takes for it"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
         "Simultaneous same-named local/remote uploads keeping distinct copies without overwrite, sanitizing colliding names inside uploads/, and binding staged files to destination session & workspace"
       ],
-      "notes": "safe_rel_path staging directory validation covered in host_mesh; same-name collision & session/workspace binding tests remain partial."
+      "notes": "Same-name upload collision, sanitization inside uploads/, and destination session/workspace binding tests are not yet ported."
     },
     {
       "ts_file": "station/test/peer-forward.test.ts",
@@ -369,7 +359,7 @@
       "missing_assertions": [
         "sessionsOfWs home (NULL + home + handed:home) merged-key pagination across page boundaries, sessionsOfConnect/handedChats EXPLAIN QUERY PLAN, and per-query SQLite proxy watch"
       ],
-      "notes": "Verified chat_page limit<=2 across 14 tables (including seeded deferred_files, entry_proposals, proposal_outcomes), BorrowedProfileTracker::dirty_keys observable behavior, and strict EXPLAIN QUERY PLAN on production LIVE_ON_PROFILE_SQL (used by move_lend.pion), LIVE_WITNESSES_ON_PROFILES_SQL, LIVE_PROFILE_OF_SESSION_SQL, and IN_USE_SESSION_PATHS_SQL."
+      "notes": "Verified chat_page limit<=2 across 14 tables (including seeded deferred_files, entry_proposals, proposal_outcomes), BorrowedProfileTracker::dirty_keys observable behavior, and per-line exact EXPLAIN QUERY PLAN on 4 station_store SQL constants (2 of 4 — LIVE_ON_PROFILE_SQL in host_upkeep/src/move_lend.pion and LIVE_WITNESSES_ON_PROFILES_SQL — have production call sites; LIVE_PROFILE_OF_SESSION_SQL and IN_USE_SESSION_PATHS_SQL are verified on the constants pending host wiring)."
     },
     {
       "ts_file": "station/test/move-scheduler.test.ts",
@@ -390,6 +380,10 @@
         {
           "file": "pion/station-main/packages/station_replica/src/move_parity_test.pion",
           "test": "move-scheduler parity: 3-layer rollback returns chat->account in reverse, clears moved_set, and resumes stopped chats"
+        },
+        {
+          "file": "pion/station-main/packages/station_replica/src/move_parity_test.pion",
+          "test": "move-scheduler parity: failed chat resumes newly stopped job before returning account and resuming chat"
         },
         {
           "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",

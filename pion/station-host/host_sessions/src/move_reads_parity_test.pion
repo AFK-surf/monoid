@@ -44,7 +44,7 @@ fn assert_eqp_exact(
     if d.starts_with("SCAN ") {
       let mut ok = false
       for allow in allowed_scans {
-        if d.contains(allow) { ok = true }
+        if d == allow { ok = true }
       }
       if !ok {
         panic(label + ": forbidden SCAN in EQP: " + joined)
@@ -52,8 +52,12 @@ fn assert_eqp_exact(
     }
   }
   for req in required {
-    if !joined.contains(req) {
-      panic(label + ": missing required EQP clause `" + req + "` in: " + joined)
+    let mut found = false
+    for d in details {
+      if d == req { found = true }
+    }
+    if !found {
+      panic(label + ": missing exact EQP line `" + req + "` in: " + joined)
     }
   }
 }
@@ -166,7 +170,7 @@ test "move-reads-bounded parity: chat_page limit<=2 across seeded tables and str
       "SEARCH s USING INDEX sessions_live_profile (profile=?)",
       "SEARCH h USING COVERING INDEX sqlite_autoindex_handed_over_1 (session=?)",
     ],
-    ["SCAN p VIRTUAL TABLE INDEX"],
+    ["SCAN p VIRTUAL TABLE INDEX 1:"],
     "LIVE_WITNESSES_ON_PROFILES_SQL",
   )
   let wrows = match db.all(station_store::LIVE_WITNESSES_ON_PROFILES_SQL, [base_codec::json_str(prof_json)]) { Ok(rs) => rs; Err(e) => panic(e.message) }

@@ -232,7 +232,15 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     ("grok", Some(sid)) => if grok_session_dir(profile.home, sid).is_some() { Some(sid) } else { None }
     (_, r) => r
   }
-  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,instructions:instructions,skills:skills,os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),agent_env:agent_env_of(disk_json(w,data + "/config.json").unwrap_or(base_codec::json_null())),node_exec:node_exec,sdk_dir:sdk_dir,cursor_key:ckey,copilot_token:ctok,model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:resume_opt,hermes_header_line:hermes_header(profile.home, runtime, resume_opt),external_token:external,git_identity:session_git_identity(data,db,row,home)})?
+  let launch_model = match optional(text_column(row, "model")) {
+    Some(m) => Some(m)
+    None => profile.model
+  }
+  let launch_sees_images = match launch_model {
+    Some(m) => catalog_sees_images_for(data, m)
+    None => None
+  }
+  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,instructions:instructions,skills:skills,os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),agent_env:agent_env_of(disk_json(w,data + "/config.json").unwrap_or(base_codec::json_null())),node_exec:node_exec,sdk_dir:sdk_dir,cursor_key:ckey,copilot_token:ctok,model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:resume_opt,hermes_header_line:hermes_header(profile.home, runtime, resume_opt),external_token:external,model_sees_images:launch_sees_images,git_identity:session_git_identity(data,db,row,home)})?
   if !program_on_path(w, spec.program) { return Err(missing_runtime_error(runtime, spec.program)) }
   match kind {
     station_drivers::RuntimeKind::Dsh => dsh_prepare_launch(profile.home, skey, spec)?

@@ -506,18 +506,26 @@
           "test": "accounts-models parity: model_sees_images and base_model_key match Node VISION table"
         },
         {
+          "file": "pion/station-main/packages/station_drivers/src/accounts_parity_test.pion",
+          "test": "accounts-models parity: Pi and DSH Pi-route launches honor catalog model_sees_images"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_parity_test.pion",
+          "test": "accounts-models host catalog parity: catalog_sees_images_for feeds Pi and DSH Pi-route launches"
+        },
+        {
           "file": "pion/station-main/packages/station_sessions/src/station_sessions_test.pion",
           "test": "tier models: a Free subscription drops Pro models it names and its default, keeping context variants"
         }
       ],
       "bugs_fixed": [
-        "pion/station-main/packages/station_drivers/src/bridge.pion: model_sees_images now matches Node VISION set (deepseek-v4.1-flash, glm-5.3-flash, kimi-k3, omen-alpha, qwen3.8-flash) + claude- family via base_model_key, eliminating false-positive broad substring matches such as custom/gpt-5-unknown-text"
+        "pion/station-main/packages/station_drivers/src/bridge.pion: model_sees_images now matches Node VISION set (deepseek-v4.1-flash, glm-5.3-flash, kimi-k3, omen-alpha, qwen3.8-flash) + claude- family via base_model_key, eliminating false-positive broad substring matches such as custom/gpt-5-unknown-text",
+        "pion/station-host/host_sessions/src/launch.pion & pion/station-main/packages/station_drivers/src/drivers.pion: host model-catalog.json input vision capability (catalog_sees_images_for) is now plumbed via OpenOptions.model_sees_images into both Pi and DSH Pi-route launch configs"
       ],
       "missing_assertions": [
-        "Catalog-driven facts(model)?.input?.includes('image') lookup inside model_sees_images",
         "lineOf(model) version-tuple extraction, newerOf(model, offered) replacement, and uncheckOutdated(raw, found, done) config migration"
       ],
-      "notes": "Fixed model_sees_images to match Node VISION set + claude- family without broad substring false positives; catalog-backed image lookup and lineOf/newerOf/uncheckOutdated remain partial."
+      "notes": "Fixed model_sees_images and plumbed host model-catalog.json input vision capability into Pi and DSH Pi-route launches; lineOf/newerOf/uncheckOutdated remain partial."
     },
     {
       "ts_file": "station/test/accounts-quota.test.ts",

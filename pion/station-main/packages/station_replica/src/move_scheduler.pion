@@ -856,6 +856,9 @@ pub fn MoveScheduler::move_forward(
       None => ()
     }
     // Stop items here that depend on `p` before moving it away.
+    // Record them in `stops_this_item` first; only commit to `stopped` on `move_item` success,
+    // and immediately resume them on `move_item` failure (matches `station/src/move/scheduler.ts:683-707`).
+    let stops_this_item : Array[MoveNeed] = []
     for j in 0..<p.would_stop.length() {
       let dep_need = p.would_stop[j]
       let dk = need_name(dep_need)
@@ -875,7 +878,7 @@ pub fn MoveScheduler::move_forward(
               }
               let _ = (dm.stop_item)(dp.item, waits)
               self.stopped.set(dk, StoppedRecord::{ item: dep_need, waits_for: waits, ws: ws })
-              stopped.push(MoveStoppedEntry::{ item: dep_need, waits_for: need_ref })
+              stops_this_item.push(dep_need)
             }
             None => ()
           }
@@ -891,10 +894,28 @@ pub fn MoveScheduler::move_forward(
             moved_set.set(k, true)
             self.stopped.remove(k)
             done.push(need_ref)
+            for si in 0..<stops_this_item.length() {
+              stopped.push(MoveStoppedEntry::{ item: stops_this_item[si], waits_for: need_ref })
+            }
           }
           Err(e) => {
             failed_set.set(k, true)
             failures.push(MoveFailure::{ item: need_ref, error: e })
+            for si in 0..<stops_this_item.length() {
+              let dep_need = stops_this_item[si]
+              let dk = need_name(dep_need)
+              self.stopped.remove(dk)
+              match by_name.get(dk) {
+                Some(dp) => {
+                  match self.modules.get(dp.item.module_id) {
+                    Some(dm) => { let _ = (dm.resume_item)(dp.item) }
+                    None => ()
+                  }
+                }
+                None => ()
+              }
+              resumed.push(dep_need)
+            }
           }
         }
       }

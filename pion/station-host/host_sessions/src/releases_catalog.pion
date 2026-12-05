@@ -418,6 +418,63 @@ fn catalog_price_for(w : World, data : String, model : String) -> Option[(Double
   None
 }
 
+fn strip_agy_tier(bare : String) -> Option[String] {
+  let tiers = ["-minimal", "-low", "-medium", "-high", "-xhigh", "-max"]
+  for t in tiers {
+    if bare.ends_with(t) && bare.length() > t.length() {
+      return Some(bare.slice(0, bare.length() - t.length()))
+    }
+  }
+  None
+}
+
+fn catalog_entry_sees_images(entry : base_codec::Json) -> Bool {
+  match base_codec::json_get(entry, "input") {
+    Some(Arr(items)) => {
+      for item in items {
+        match item {
+          Str(v) if v == "image" => return true
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn catalog_sees_images_for(data : String, model : String) -> Option[Bool] {
+  let bare = station_sessions::base_model_key(model)
+  if bare == "" { return None }
+  match station_sys::read_file_strict(data + "/model-catalog.json") {
+    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
+      Ok(doc) => match base_codec::json_get(doc, "models") {
+        Some(models) => {
+          match base_codec::json_get(models, model) {
+            Some(entry) => return Some(catalog_entry_sees_images(entry))
+            None => ()
+          }
+          match base_codec::json_get(models, bare) {
+            Some(entry) => return Some(catalog_entry_sees_images(entry))
+            None => ()
+          }
+          match strip_agy_tier(bare) {
+            Some(base_tier) => match base_codec::json_get(models, base_tier) {
+              Some(entry) => return Some(catalog_entry_sees_images(entry))
+              None => ()
+            }
+            None => ()
+          }
+          None
+        }
+        None => None
+      }
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
 fn compute_row_cost(w : World, data : String, model : String, inp : Double, cr : Double, cw : Double, cwl : Double, outp : Double) -> Option[Double] {
   match catalog_price_for(w, data, model) {
     None => None
