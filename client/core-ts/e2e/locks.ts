@@ -433,7 +433,7 @@ try {
     await check("with the cloud frozen, F's face-to-face approval fails and F cannot open the vault", async () => {
       const error = await typePersonalCode(b, f).then(() => null, (e) => String(e));
       if (error === null) await f.personal((p) => p.pair?.state === "failed", 90_000);
-      else if (!error.includes('"code":"pair_wrong"')) throw new Error(error);
+      else if (!error.includes('"code":"pair_wrong"') && !error.includes('"code":"pair_ended"')) throw new Error(error);
       if ((await f.personal(() => true)).standing === "member") throw new Error("F joined without a Cloud commit");
       await refusedVault(f);
     });

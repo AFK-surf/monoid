@@ -891,8 +891,8 @@ fn ClientCore::lock_bring_and_confirm_k(
     )
     return
   }
-  self.bring_lock_k(fence, latest, others, fn(_ : Array[(String, base_codec::Json)]) -> Unit { () })
   self.bring_lock_k(fence, latest, waited, fn(said : Array[(String, base_codec::Json)]) -> Unit {
+    self.bring_lock_k(fence, latest, others, fn(_ : Array[(String, base_codec::Json)]) -> Unit { () })
     let pinned : Array[(String, base_codec::Json)] = []
     for i in 0..<said.length() {
       pinned.push((said[i].0, match base_codec::json_get(said[i].1, "head") { Some(h) => h; None => said[i].1 }))

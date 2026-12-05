@@ -579,7 +579,8 @@ test "lock calls: disable asks the person first; addStation checks the code and 
 
   // the station it names reachable and taking it: answered with what it pinned
   let st3 = LwStation::new(rt)
-  let core3 = lw_core(rt, "lw-addstation-ok", k, Some(k.a1_sign), LwStation::new(rt))
+  let first = LwStation::new(rt)
+  let core3 = lw_core(rt, "lw-addstation-ok", k, Some(k.a1_sign), first)
   core3.attach_station_transport(LW_WS + "/" + LW_ST2, st3.transport(), workspace=LW_WS)
   let cloud3 = LwCloud::new(rt)
   cloud3.wire(core3)
@@ -587,7 +588,9 @@ test "lock calls: disable asks the person first; addStation checks the code and 
   let added = lw_posted_entries(cloud3.asked[0].3)[0]
   cloud3.reply(200, base_codec::json_obj([]))
   lw_must(st3.posts() == 1, "brought to the new station")
+  lw_must(first.posts() == 0, "the named station answers before the chain is delivered to the others")
   st3.reply(200, "{\"head\":{\"seq\":1,\"hash\":\"" + lw_hash(added) + "\"}}")
+  lw_must(first.posts() == 1, "the existing station receives the committed entry afterwards")
   let fr = lw_frames(core3)
   lw_must(lw_ok(lw_frame(fr, 23)), "taken by the station it is for")
 }

@@ -3089,6 +3089,7 @@ try {
       let k8 = "";
       let away = false;
       let aDown = false;
+      let bDown = false;
       /// The device's rows of chat `key` once `ok` holds of them (or an error saying what they were).
       const listedOnD = async (key: string, ok: (rows: J[]) => boolean, what: string, ms = 90_000): Promise<J[]> => {
         log(`  waiting for ${d.name}'s list to show ${key.slice(-8)} ${what}`);
@@ -3105,6 +3106,11 @@ try {
       const how = round.told ? "told by B before it went away, its place in B's log gone" : "never told anything by B";
       try {
         await check(`${round.id}: setup: alice's device ${d.name} (${how}) lists a chat on A, then is closed`, async () => {
+          // A fresh device can reach B before the first list from A. Keep B down until the device closes.
+          if (!round.told) {
+            stationDo("second-stop");
+            bDown = true;
+          }
           await d.signIn();
           k8 = await newChat(`away-${round.id}-${tag}`);
           await listedOnD(k8, (r) => r.length === 1 && r[0].station === A, "once, on A");
@@ -3116,6 +3122,10 @@ try {
             await home(kw);
           }
           await d.close();
+          if (bDown) {
+            await up("B");
+            bDown = false;
+          }
           away = true;
         });
         if (!away) continue;
@@ -3141,6 +3151,7 @@ try {
         });
       } finally {
         await within(d.close(), 5000).catch(() => {});
+        if (bDown) await up("B").catch((e) => log(`  B not up again: ${e.message}`));
         if (aDown) await up("A").catch((e) => log(`  A not up again: ${e.message}`));
         if (k8 !== "") await home(k8).catch((e) => log(`  ${k8.slice(-8)} not brought home: ${e.message}`));
       }

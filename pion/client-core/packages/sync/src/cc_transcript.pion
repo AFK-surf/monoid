@@ -1241,6 +1241,11 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
           _ => present::hw_arr(body, "sessions")
         }
         store::sessions_put(self.db, st, list)
+        for summary in list {
+          if j_opt_str(summary, "from").is_some() {
+            self.chat_move_summary(st, summary)
+          }
+        }
         self.transcripts.sessions_listed.set(st, true)
         self.transcripts.stations_touched = true
         said(true)
