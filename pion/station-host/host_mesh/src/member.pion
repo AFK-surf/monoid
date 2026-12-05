@@ -182,6 +182,14 @@ pub fn PlaneInbox::members(self : PlaneInbox, queue : MemberQueue, wake : Int64)
   self.input.send(move message)
 }
 
+// Installs the sessions actor's member queue on the Plane thread and announces readiness once, after `self.members.sink`
+// is set, so callers and tests synchronize on the real handoff instead of retrying `503`.
+fn Plane::install_members(self : Plane, queue : MemberQueue, wake : Int64) -> Unit {
+  let was_none = self.members.sink is None
+  self.members.sink = Some((queue, wake))
+  if was_none { self.said.push("mesh member door serving") }
+}
+
 // One member's connection.
 struct Door {
   conn : Int64

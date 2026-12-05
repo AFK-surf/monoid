@@ -13,12 +13,14 @@ async function hop(twins: Twins, s: Station, to: "node" | "pion", name: string, 
   const before = s.takenOver().at(-1)!;
   const seen = s.takenOver().length;
   const seenMesh = s.meshPorts().length;
+  const seenServing = s.memberDoorServing();
   Twins.layOut(s.app, to);
   s.child.kill("SIGUSR2");
   setAt(`${name}: handover`);
   const next = await until(`${name}: next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
   await until(`${name}: previous process gone`, () => !alive(before), s.tail, 30_000, s.exited);
   await until(`${name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+  if (to === "pion") await until(`${name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
   const cmd = commandOf(next);
   assert.ok(
     to === "node" ? cmd.includes("main.js") : cmd.includes("stillfail-station-pion") && !cmd.includes("main.js"),
