@@ -461,12 +461,18 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
 
 // `POST /admin-api/logins/:id/code` (matching `station/src/accounts/login.ts:807` `submitCode`).
 // Returns `(reply, changed)`.
-fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, from_profile : Bool = false, words : Option[host_upkeep::Words] = None) -> (host_http::Reply, Bool) {
+fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, from_profile : Bool = false, words : Option[host_upkeep::Words] = None, workspace : Option[String] = None) -> (host_http::Reply, Bool) {
   let lang = fn(key : String,fallback : String) -> String { match words { Some(w) => w.tr(key,[]); None => fallback } }
   let not_waiting = lang("station.login.notWaitingForCode","sign-in is not waiting for a code")
   let p = match self.pending.get(id) {
     Some(x) => x
     None => return (if from_profile { said(400,not_waiting) } else { said(404,"no route POST /logins/"+id+"/code") },false)
+  }
+  match workspace {
+    Some(ws) if p.workspace == "" || p.workspace != ws => {
+      return (reply(403, "{\"error\":\"cannot submit a code for a login started by another workspace\"}"), false)
+    }
+    _ => ()
   }
   let parsed = match base_codec::json_parse(body) {
     Ok(v) => v

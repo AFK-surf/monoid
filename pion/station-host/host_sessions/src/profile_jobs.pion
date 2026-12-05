@@ -31,6 +31,8 @@ enum ProfileWork {
   Share(String,String,String)
   // A skill of the agents' shared or not: its name, the request's body.
   ShareSkill(String,String)
+  // Profile `id` moved to station `to` in workspace `ws`.
+  MoveProfile(String,String,String)
 }
 
 struct ProfileJob {
@@ -159,6 +161,16 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
         None => reply_text(503,"station starting")
       }
       if r.status != 200 { self.told(Refused(self.ask,r.status,field(match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => base_codec::json_null() },"error"))) } else { self.told(SkillShared(self.ask)) }
+    }
+    MoveProfile(id,to,ws) => {
+      let res = match self.share {
+        Some(sh) => {
+          let reply : Channel[Result[(String,String),String]] = Channel::new(1)
+          if sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply)) { reply.recv().unwrap_or(Err("station is stopping")) } else { Err("station is stopping") }
+        }
+        None => Err("profiles are not shared on this station")
+      }
+      match res { Ok(_) => self.told(Shared(self.ask,id)); Err(e) => self.told(Refused(self.ask,409,e)) }
     }
   }
 }

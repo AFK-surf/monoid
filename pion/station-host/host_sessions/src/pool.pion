@@ -141,6 +141,11 @@ enum Job {
   LoginCallback(LoginCallbackJob)
   OpsAsked(OpsJob)
   OpsSweep(OpsSweepJob)
+  MemberSearch(MemberSearchJob)
+  MemberPace(MemberPaceJob)
+  MemberHost(MemberHostJob)
+  ProfileCreate(ProfileCreateJob)
+  MemberMachineProfile(MemberMachineProfileJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -340,6 +345,11 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(LoginCallback(job)) => job.run(w)
           Some(OpsAsked(job)) => job.run(w)
           Some(OpsSweep(job)) => job.run(w)
+          Some(MemberSearch(job)) => job.run(w)
+          Some(MemberPace(job)) => job.run(w)
+          Some(MemberHost(job)) => job.run(w)
+          Some(ProfileCreate(job)) => job.run(w)
+          Some(MemberMachineProfile(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -407,6 +417,11 @@ fn refuse_wait_job(job : Job) -> Unit {
       _ => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     }
     OpsSweep(j) => { let _ = j.sweep.finish() }
+    MemberSearch(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    MemberPace(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    MemberHost(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    ProfileCreate(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    MemberMachineProfile(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
   }
 }
 
