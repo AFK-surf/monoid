@@ -217,8 +217,10 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "models": {
         "counterparts": [
+            "pion/station-host/host_sessions/src/releases_catalog.pion",
+            "pion/station-host/host_sessions/src/model_servers.pion",
         ],
-        "reason": "Local model server discovery (Ollama/llama.cpp/LM Studio/Portato) not implemented in pion/station-host.",
+        "reason": "ModelCatalog ETag persistence/revalidation (releases_catalog.pion) and local model server discovery (model_servers.pion: Ollama/llama.cpp/LM Studio/Portato) implemented in host_sessions.",
     },
     "move": {
         "counterparts": [
