@@ -10,6 +10,7 @@ export class ClientAuthTracker {
   #vaultGlobal = 1;
   readonly #scopes = new Map<string, number>();
   readonly #vaults = new Map<string, number>();
+  readonly #vaultsAll = new Map<string, number>();
   readonly #waiters: (() => void)[] = [];
 
   get conn(): number {
@@ -73,6 +74,7 @@ export class ClientAuthTracker {
           if (typeof v === "number") this.#scopes.set(k, v);
         }
         this.#vaults.clear();
+        this.#vaultsAll.clear();
         for (const [k, v] of Object.entries(auth.vaults!)) {
           if (typeof v === "number") this.#vaults.set(k, v);
         }
@@ -94,8 +96,9 @@ export class ClientAuthTracker {
       }
       if (typeof auth.dependentVaultGens === "object" && auth.dependentVaultGens !== null) {
         for (const [dep, vg] of Object.entries(auth.dependentVaultGens)) {
-          if (typeof vg === "number" && vg > (this.#vaults.get(dep) ?? 0)) {
-            this.#vaults.set(dep, vg);
+          if (typeof vg === "number") {
+            if (vg > (this.#vaults.get(dep) ?? 0)) this.#vaults.set(dep, vg);
+            if (vg > (this.#vaultsAll.get(dep) ?? 0)) this.#vaultsAll.set(dep, vg);
           }
         }
       }
@@ -112,8 +115,9 @@ export class ClientAuthTracker {
       if (auth.vaultGen > (this.#vaults.get(auth.workspace) ?? 0)) this.#vaults.set(auth.workspace, auth.vaultGen);
       if (Array.isArray(auth.dependentWorkspaces)) {
         for (const dep of auth.dependentWorkspaces) {
-          if (typeof dep === "string" && auth.vaultGen > (this.#vaults.get(dep) ?? 0)) {
-            this.#vaults.set(dep, auth.vaultGen);
+          if (typeof dep === "string") {
+            if (auth.vaultGen > (this.#vaults.get(dep) ?? 0)) this.#vaults.set(dep, auth.vaultGen);
+            if (auth.vaultGen > (this.#vaultsAll.get(dep) ?? 0)) this.#vaultsAll.set(dep, auth.vaultGen);
           }
         }
       }
@@ -152,7 +156,7 @@ export class ClientAuthTracker {
       const vKey = ws !== undefined && vault !== undefined ? `${ws}/${vault}` : ws;
       auth.vaultGen = Math.max(
         this.#vaultGlobal,
-        ws !== undefined ? (this.#vaults.get(ws) ?? 0) : 0,
+        ws !== undefined ? (this.#vaultsAll.get(ws) ?? 0) : 0,
         vKey !== undefined ? (this.#vaults.get(vKey) ?? 0) : 0,
       );
     }

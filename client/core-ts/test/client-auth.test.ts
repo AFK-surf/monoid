@@ -74,6 +74,14 @@ describe("ClientAuthTracker", () => {
       authGen: 1,
       vaultGen: 6,
     });
+    // Whole-workspace dependentVaultGens also applies to newly addressed vaults in ws2.
+    assert.deepEqual(tracker.callAuth("vault.putItem", { workspace: "ws2", vault: "vNew" }), {
+      conn: 2,
+      workspace: "ws2",
+      authGen: 1,
+      vault: "vNew",
+      vaultGen: 6,
+    });
 
     tracker.take({ conn: 2, global: 1, workspace: "ws1", vault: "v2", vaultGen: 7, dependentWorkspaces: ["ws3"] });
     assert.deepEqual(tracker.callAuth("vault.putItem", { workspace: "ws1", vault: "v2" }), {
