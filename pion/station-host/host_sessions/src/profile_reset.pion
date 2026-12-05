@@ -252,19 +252,15 @@ fn run_codex_quota_reset(
       Err(e) => return Err(e)
     }
   }
-  let is_machine = prop(profile, "machine") is Bool(true)
-  let codex_home = if is_machine {
-    match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => env_get(w, "HOME").unwrap_or("") + "/.codex" }
-  } else {
-    home_of_profile(data, profile)
-  }
-  let env_set : Map[String, String] = Map::new()
-  env_set.set("CODEX_HOME", codex_home)
+  // (the app-server Node leases for it, codex.ts `Host.start`: in the profile's home, a machine profile's sharing the
+  // machine's login there, on the station's environment less `codex_scrubbed` and the profile's own over it)
+  let launch = match codex_reset_launch(w, data, profile, station_environment()) { Ok(l) => l; Err(_) => return Err((503, words.tr("station.quota.resetUnsupported", []))) }
+  let (argv, env_set, codex_home) = launch
   let mut outcome_str = ""
   let run_res : Result[Unit, String] = host_runtime::with_child(
     w,
-    ["codex", "app-server"],
-    proc::SpawnOptions::{ ..proc::spawn_options(), cwd: codex_home, env_set: env_set, clear_env: false },
+    argv,
+    proc::SpawnOptions::{ ..proc::spawn_options(), cwd: codex_home, env_set: env_set, clear_env: true },
     fn(child : proc::Child) -> Result[Unit, String] {
       let init_req = base_codec::json_obj([
         ("jsonrpc", base_codec::json_str("2.0")),
@@ -372,8 +368,9 @@ fn run_quota_reset(w : World, stop : host_runtime::CancelToken, data : String, s
       let id = field(profile, "id")
       let is_machine = prop(profile, "machine") is Bool(true)
       let borrowed = is_borrowed(profile)
-      let cred_dir = if is_machine { env_get(w, "HOME").unwrap_or("") + "/.claude" } else { home }
-      let cred_path = cred_dir + "/.credentials.json"
+      // (the machine's login renewed where it is kept, the Keychain first on macOS, as accounts/index.ts `machineToken`
+      // renews it; a profile's in its home: both under Claude Code's locks, claude_oauth.pion)
+      let cred_dir = if is_machine { claude_machine_dir(w) } else { home }
       let get_token = fn(rejected : String) -> Result[String, (Int, String)] {
         if borrowed {
           let got = match lend_profile_sync(share, id, rejected, words.tr("station.quota.resetUnsupported", []), words.tr("station.quota.signInExpired", [])) {
@@ -383,21 +380,9 @@ fn run_quota_reset(w : World, stop : host_runtime::CancelToken, data : String, s
           let tok = field(got, "token")
           if tok != "" { Ok(tok) } else { Err((502, words.tr("station.quota.signInExpired", []))) }
         } else {
-          let creds = match disk_json(w, cred_path) { Ok(c) => c; Err(_) => return Err((409, words.tr("station.quota.signInExpired", []))) }
-          let oauth = prop(creds, "claudeAiOauth")
-          if rejected != "" {
-            let refresh_tok = field(oauth, "refreshToken")
-            if refresh_tok != "" {
-              match refresh_claude_oauth_token(w, stop, cred_path, creds, refresh_tok, clock_now_ms(w)) {
-                Some(new_tok) if new_tok != rejected => return Ok(new_tok)
-                _ => ()
-              }
-            }
-            let reread = match disk_json(w, cred_path) { Ok(c) => field(prop(c, "claudeAiOauth"), "accessToken"); Err(_) => "" }
-            if reread != "" && reread != rejected { Ok(reread) } else { Err((502, words.tr("station.quota.signInExpired", []))) }
-          } else {
-            let tok = field(oauth, "accessToken")
-            if tok != "" { Ok(tok) } else { Err((409, words.tr("station.quota.signInExpired", []))) }
+          match claude_oauth_token(w, stop, cred_dir, is_machine, rejected, ver) {
+            Ok(tok) => Ok(tok)
+            Err(_) => Err((if rejected != "" { 502 } else { 409 }, words.tr("station.quota.signInExpired", [])))
           }
         }
       }
@@ -435,4 +420,31 @@ fn run_quota_reset(w : World, stop : host_runtime::CancelToken, data : String, s
   let fresh_str = if matches_null(fresh) { "" } else { base_codec::json_stringify(fresh) }
   let (st, resp_j, notify) = map_reset_outcome(outcome, fresh, words)
   (st, resp_j, fresh_str, notify)
+}
+
+// The Codex app-server an allowance's reset runs in, as Node starts a profile's (codex.ts `Host.start`): its argv, its
+// whole environment (`station_env`, the station's, less `codex_scrubbed`, the profile's over it, `CODEX_HOME` its home, this machine
+// kept out of a proxy) and its home, where a machine profile's login is the machine's own, linked again when replaced
+// (machine-logins.ts `linkCodexAuthSoon`).
+pub fn codex_reset_launch(w : World, data : String, raw : base_codec::Json, station_env : Array[(String, String)]) -> Result[(Array[String], Map[String, String], String), String] {
+  let profile = profile_config(w, data, field(raw, "id"), "codex")?
+  let _ = station_sys::mkdir_p(profile.home)
+  if profile.machine {
+    let codex = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => env_get(w, "HOME").unwrap_or("") + "/.codex" }
+    let src = codex + "/auth.json"
+    let dst = profile.home + "/auth.json"
+    if station_sys::readlink(dst) != Some(src) {
+      let _ = station_sys::unlink(dst)
+      if !station_sys::symlink(src, dst) { return Err("cannot link the machine's Codex login") }
+    }
+  }
+  let env = station_drivers::keep_local(station_drivers::env_merge(
+    station_drivers::clean_env(station_env, [], station_drivers::codex_scrubbed()),
+    station_drivers::expand_route(station_drivers::profile_env(profile, station_drivers::RuntimeKind::Codex, "/"), profile.id),
+  ))
+  let set : Map[String, String] = Map::new()
+  for pair in station_drivers::env_set(env, "CODEX_HOME", profile.home) { set.set(pair.0, pair.1) }
+  let argv = ["codex"]
+  for a in station_drivers::codex_host_args(profile) { argv.push(a) }
+  Ok((argv, set, profile.home))
 }

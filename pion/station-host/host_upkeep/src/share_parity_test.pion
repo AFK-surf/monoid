@@ -1,10 +1,13 @@
 import "base_codec"
+import "crypto"
+import "memory"
+import "station_sys"
 import "host_mesh"
 import "host_runtime"
 
 // 1:1 ported unit tests from station/test/share.test.ts covering Kiro refusal,
 // Copilot lease & invalidation, cross-station concurrency slots, quotaReset,
-// remote skill edits (share.put), and Antigravity CLI (agy) lending/renewal.
+// a shared skill's files, and Antigravity CLI (agy) lending/renewal.
 
 test "share parity: kiro subscription cannot be shared yet while agy/codex/claude/copilot can" {
   debug_assert(
@@ -109,8 +112,8 @@ test "share parity: dual-station host local active + slotRenew account-key consi
   let slot_freed = AtomicInt::new(0)
   let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
   let seen : Mutex[Map[String, String]] = Mutex::new(Map::new())
-  let h = ShareHandle::{ input: Channel::new(8), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(8), roster_latch: host_mesh::RosterLatch::new(), roster_pending: AtomicInt::new(0), seen: seen, agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, copilot_exchanger: c_ex, local_active: local_active, slots_view: slots_view, slot_freed: slot_freed }
-  let sharing = Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: h.answers, state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-a\",\"st-b\"]}]}")), asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: h.agy, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), seen: seen, statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: local_active, slots_view: slots_view, slot_freed: slot_freed }
+  let h = ShareHandle::{ input: Channel::new(8), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(8), roster_latch: host_mesh::RosterLatch::new(), roster_pending: AtomicInt::new(0), seen: seen, agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, copilot_exchanger: c_ex, local_active: local_active, slots_view: slots_view, slot_freed: slot_freed, skill_watch: None }
+  let sharing = Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: h.answers, state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-a\",\"st-b\"]}]}")), asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: h.agy, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), seen: seen, statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: local_active, slots_view: slots_view, slot_freed: slot_freed, skill_watch: None, watched: Map::new() }
   let p = match profile_by_id_disk(root, "sub-1") { Some(v) => v; None => panic("profile missing") }
   debug_assert(resolve_account_key(root, p) == "account:lin@example.com", "account key from .claude.json")
   // Host has 1 local active session on sub-1 -> total cap is 2 (1 local + 1 remote allowed)
@@ -141,7 +144,7 @@ test "share parity: dual-station host local active + slotRenew account-key consi
   let _ = remove_tree_under_root("/tmp", root)
 }
 
-test "share parity: quotaReset deduplication, host local refresh trigger, and unified share.put/get symlink-safe E2E" {
+test "share parity: quotaReset deduplication and host local refresh trigger" {
   let root = "/tmp/stillfail-share-put-e2e-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/agent/skills"), "mkdir root")
   let st = empty_state()
@@ -153,76 +156,71 @@ test "share parity: quotaReset deduplication, host local refresh trigger, and un
     ("allow", base_codec::json_null()),
     ("told", base_codec::json_obj([])),
   ])
-  let hosted_skill : Array[(String, base_codec::Json)] = [
-    ("version", base_codec::json_int(0)),
-    ("hash", base_codec::json_str("")),
-    ("kind", base_codec::json_str("skill")),
-    ("name", base_codec::json_str("demo-skill")),
-    ("allow", base_codec::json_null()),
-    ("told", base_codec::json_obj([])),
-  ]
-  st.hosted.set("sk-0123456789", hosted_skill)
   let statuses : Channel[String] = Channel::new(4)
   let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
-  let sharing = Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(4), state: st, rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-peer\"]}]}")), asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), seen: Mutex::new(Map::new()), statuses: Some(statuses), copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0) }
+  let sharing = Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(4), state: st, rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-peer\"]}]}")), asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), seen: Mutex::new(Map::new()), statuses: Some(statuses), copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0), skill_watch: None, watched: Map::new() }
   // 1. quotaReset: first key triggers host quota refresh via statuses channel; duplicate key is ignored
   debug_assert(sharing.apply_hosted_quota_reset("sh-0123456789", "sub-1", "rk-1"), "first quotaReset accepted")
   debug_assert(statuses.try_recv() == Ok(Some("sub-1")), "host quota refresh triggered on first key")
   debug_assert(!sharing.apply_hosted_quota_reset("sh-0123456789", "sub-1", "rk-1"), "duplicate quotaReset deduplicated")
   debug_assert(statuses.try_recv().is_err(), "duplicate key did not re-trigger refresh")
-  // 2. Unified handle_skill_put + handle_skill_get symmetry + deleted file removal + conflict file
-  let b64_skill = base_codec::base64_encode("# v1".to_bytes())
-  let b64_extra = base_codec::base64_encode("extra".to_bytes())
-  match sharing.handle_skill_put("st-peer", "sk-0123456789", share_json("{\"base\":0,\"files\":{\"SKILL.md\":\"" + b64_skill + "\",\"extra.txt\":\"" + b64_extra + "\"}}")) {
-    Ok(v) => debug_assert((jget(v, "version") is Num(n, _) && n == 1.0) && !jtrue(v, "conflict"), "put1 clean v1")
-    Err(e) => panic("put1 failed: " + e)
-  }
-  match sharing.handle_skill_get("st-peer", "sk-0123456789") {
-    Ok(v) => debug_assert(jstr(jget(v, "files"), "SKILL.md") == b64_skill && jstr(jget(v, "files"), "extra.txt") == b64_extra, "handle_skill_get returns written files")
-    Err(e) => panic("handle_skill_get failed: " + e)
-  }
-  // Clean edit v2 omits extra.txt -> extra.txt must be deleted (without leaving .old backup behind)
-  let b64_v2 = base_codec::base64_encode("# v2".to_bytes())
-  debug_assert(sharing.handle_skill_put("st-peer", "sk-0123456789", share_json("{\"base\":1,\"files\":{\"SKILL.md\":\"" + b64_v2 + "\"}}")).is_ok(), "put2 deletes extra.txt")
-  debug_assert(stat(root + "/agent/skills/demo-skill/extra.txt").kind == 0, "omitted file deleted on clean edit")
-  // Stale base=0 creates conflict file without overwriting SKILL.md
-  let b64_conf = base_codec::base64_encode("# conflict".to_bytes())
-  match sharing.handle_skill_put("st-peer", "sk-0123456789", share_json("{\"base\":0,\"files\":{\"SKILL.md\":\"" + b64_conf + "\"}}")) {
-    Ok(v) => debug_assert(jtrue(v, "conflict"), "stale base marked conflict")
-    Err(e) => panic("conflict put failed: " + e)
-  }
-  match station_sys::read_file_strict(root + "/agent/skills/demo-skill/SKILL.md") {
-    Ok(b) => debug_assert(b.to_string() == "# v2", "conflict preserves SKILL.md")
-    Err(_) => panic("missing SKILL.md")
-  }
-  match station_sys::read_file_strict(root + "/agent/skills/demo-skill/SKILL.conflict-st-peer.md") {
-    Ok(b) => debug_assert(b.to_string() == "# conflict", "conflict file written")
-    Err(_) => panic("missing conflict file")
-  }
-  // Symlinked skill directory is rejected
-  let _ = remove_tree_under_root(root + "/agent/skills", root + "/agent/skills/demo-skill")
-  debug_assert(station_sys::mkdir_p(root + "/outside"), "mkdir outside")
-  debug_assert(station_sys::symlink(root + "/outside", root + "/agent/skills/demo-skill"), "symlink skill dir")
-  debug_assert(sharing.handle_skill_put("st-peer", "sk-0123456789", share_json("{\"base\":3,\"files\":{\"SKILL.md\":\"" + b64_v2 + "\"}}")).is_err(), "symlinked skill dir rejected")
   let _ = remove_tree_under_root("/tmp", root)
 }
 
-test "share parity: share.put skill path guard, size cap and deterministic hashing" {
-  debug_assert(skill_rel_path_ok("SKILL.md") && skill_rel_path_ok("refs/guide.md"), "valid skill paths")
-  debug_assert(!skill_rel_path_ok("../escape.md") && !skill_rel_path_ok("/abs.md") && !skill_rel_path_ok("a\\b.md") && !skill_rel_path_ok(""), "invalid skill paths rejected")
-  let b1 = base_codec::base64_encode("# Hello".to_bytes())
-  let b2 = base_codec::base64_encode("two".to_bytes())
-  let f1 = share_json("{\"b.md\":\"" + b2 + "\",\"SKILL.md\":\"" + b1 + "\"}")
-  let f2 = share_json("{\"SKILL.md\":\"" + b1 + "\",\"b.md\":\"" + b2 + "\"}")
-  match (validate_skill_files(f1), validate_skill_files(f2)) {
-    (Ok(a), Ok(b)) => {
-      debug_assert(a.length() == 2 && a[0].0 == "SKILL.md" && a[1].0 == "b.md", "sorted by path")
-      debug_assert(skill_files_hash(a) == skill_files_hash(b), "deterministic hash regardless of key order")
+test "a shared skill's files: read, hashed and written as the memory's program does, never leaving the skill" {
+  let root = "/tmp/stillfail-share-skill-files-" + clock_monotonic_us().to_string()
+  let dir = root + "/skills/demo"
+  debug_assert(station_sys::mkdir_p(dir + "/refs"), "mkdir")
+  debug_assert(station_sys::write_file_atomic(dir + "/SKILL.md", "# Hello".to_bytes()) && station_sys::write_file_atomic(dir + "/refs/b.md", "two".to_bytes()), "write")
+  debug_assert(station_sys::write_file_atomic(dir + "/SKILL.conflict-abcdef012345.md", "kept beside".to_bytes()), "a copy kept beside")
+  let hashes : Map[String, String] = Map::new()
+  hashes.set("SKILL.md", crypto::sha256_hex("# Hello".to_bytes()))
+  hashes.set("refs/b.md", crypto::sha256_hex("two".to_bytes()))
+  match skill_read(dir, true) {
+    Read(hash, md, files) => {
+      debug_assert(md && files.length() == 2, "its files, not what is kept beside")
+      debug_assert(hash == memory::skill_hash(["refs/b.md", "SKILL.md"], hashes), "hashed as the memory's program hashes")
+      // Written whole elsewhere: what was there and is not given goes, the same hash.
+      let copy = root + "/share/sh-1/skill"
+      debug_assert(station_sys::mkdir_p(copy) && station_sys::write_file_atomic(copy + "/stale.md", "old".to_bytes()), "a copy from before")
+      debug_assert(skill_write(copy, skill_files_json(files), false).is_ok(), "written")
+      debug_assert(entry_kind(copy + "/stale.md") == "", "what is not given goes")
+      match skill_read(copy, false) { Read(h2, _, _) => debug_assert(h2 == hash, "the same skill"); _ => panic("copy unreadable") }
     }
-    _ => panic("expected valid skill files")
+    _ => panic("skill unreadable")
   }
-  debug_assert(validate_skill_files(share_json("{\"../bad\":\"x\"}")).is_err(), "traversal rejected")
-  debug_assert(validate_skill_files(share_json("{\"SKILL.md\":123}")).is_err(), "non-string rejected")
+  // A path leaving the skill, or past what may be shared: refused, nothing written.
+  debug_assert(skill_write(dir, share_json("{\"../out.md\":\"eA==\"}"), false).is_err(), "traversal refused")
+  debug_assert(entry_kind(root + "/skills/out.md") == "", "nothing written outside")
+  debug_assert(skill_write(dir, share_json("{\"a\":\"eA==\",\"a/b\":\"eA==\"}"), false).is_err(), "a file and a directory of one name refused")
+  let sb = StringBuilder::new()
+  for _ in 0..<(MAX_SKILL_BYTES + 1) { sb.write_char('x') }
+  let big = base_codec::base64_encode(sb.to_string().to_bytes())
+  debug_assert(skill_write(dir, share_json("{\"SKILL.md\":\"" + big + "\"}"), true).is_err(), "past what may be shared refused, checked alone")
+  // An edit on an older copy kept beside it, never through a link.
+  debug_assert(skill_conflict(dir, "0123456789abcdef", base_codec::base64_encode("stale".to_bytes())).is_ok(), "kept beside")
+  debug_assert(station_sys::read_file_strict(dir + "/SKILL.conflict-0123456789ab.md").is_ok(), "named for the station's first 12")
+  debug_assert(station_sys::symlink(root + "/elsewhere.md", dir + "/SKILL.conflict-linkedlinked.md"), "a link where it goes")
+  debug_assert(skill_conflict(dir, "linkedlinked", "eA==").is_err() && entry_kind(root + "/elsewhere.md") == "", "not written through a link")
+  // Past MAX_SKILL_FILES: too large to share.
+  let many = root + "/skills/many"
+  debug_assert(station_sys::mkdir_p(many), "mkdir many")
+  for i in 0..<(MAX_SKILL_FILES + 1) { let _ = station_sys::write_file_atomic(many + "/f" + i.to_string(), "x".to_bytes()) }
+  debug_assert(skill_read(many, false) is TooLarge, "too many files")
+  // The directories a watch follows: not a skipped name's, not a link.
+  debug_assert(station_sys::mkdir_p(dir + "/node_modules/x"), "mkdir skipped")
+  debug_assert(station_sys::symlink(root + "/skills/many", dir + "/linked"), "link")
+  let dirs = skill_watch_dirs(dir)
+  debug_assert(dirs.length() == 2 && dirs[0] == dir && dirs[1] == dir + "/refs", "watched: " + dirs.join(","))
+  let _ = remove_tree_under_root("/tmp", root)
+}
+
+test "a borrowed login is asked in the session's workspace, else the first both are in, the home one first" {
+  let r = parse_rosters(share_json("{\"current\":true,\"station\":\"me\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"me\"]},{\"workspace\":\"w2\",\"stations\":[\"me\",\"h\"]}]}"))
+  debug_assert(lend_workspace("", r, ["w2"], ["w2"]) == "w2", "a joined workspace the copy serves")
+  debug_assert(lend_workspace("", r, ["w1", "w2"], ["w1", "w2"]) == "w1", "the home one first")
+  debug_assert(lend_workspace("w1", r, ["w2"], ["w2"]) == "", "a session's workspace the copy does not serve")
+  debug_assert(lend_workspace("", r, ["w3"], ["w2"]) == "", "none both are in")
 }
 
 test "share parity (PR #10298 & adopt): slow host slotClaim falls back after 3s, releases late orphan lease, and adopt_borrowed_slot re-registers lease" {
@@ -233,7 +231,7 @@ test "share parity (PR #10298 & adopt): slow host slotClaim falls back after 3s,
   debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
   let plane = host_mesh::PlaneInbox::new()
   let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
-  let sharing = Sharing::{ data: root, plane: plane, answers: host_mesh::ReplyQueue::new(8), state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-b\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-b\"]}]}")), asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), seen: Mutex::new(Map::new()), statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0) }
+  let sharing = Sharing::{ data: root, plane: plane, answers: host_mesh::ReplyQueue::new(8), state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-b\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-b\"]}]}")), asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), seen: Mutex::new(Map::new()), statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0), skill_watch: None, watched: Map::new() }
   let reply : Channel[Result[String, String]] = Channel::new(1)
   sharing.claim_borrowed_slot(t0, "sub-b", "s-slow", false, reply)
   let tok = sharing.next

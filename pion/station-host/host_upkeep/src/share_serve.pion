@@ -42,25 +42,6 @@ fn Sharing::serve(self : Sharing, w : World, req : host_mesh::PeerRequest) -> Un
     answer_json(req,self.handle_slot_renew(clock_now_ms(w),req.peer,request))
     return
   }
-  if method == "share.put" {
-    match self.handle_skill_put(req.peer,id,request) {
-      Ok(v) => { let _ = self.state.save(w,self.data); self.pass(w); answer_json(req,v) }
-      Err(e) => req.answer(Err(e))
-    }
-    return
-  }
-  if method == "share.get" {
-    match self.state.hosted.get(id) {
-      Some(h) if jstr(base_codec::json_obj(h),"kind") == "skill" => {
-        match self.handle_skill_get(req.peer,id) {
-          Ok(v) => { let _ = self.state.save(w,self.data); answer_json(req,v) }
-          Err(e) => req.answer(Err(e))
-        }
-        return
-      }
-      _ => ()
-    }
-  }
   if method == "share.take" {
     match self.take(w,req.peer,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     return
@@ -77,6 +58,8 @@ fn Sharing::serve(self : Sharing, w : World, req : host_mesh::PeerRequest) -> Un
     }
     _ => ()
   }
+  // (a skill of this station's agents: share_skills.pion)
+  match skill_of(shared_skills(w,self.data),id) { Some(sk) => { self.serve_skill(w,req,method,sk,request); return }; None => () }
   let p = match self.lendable(w,id,req.peer,req.workspace) { Ok(p) => p; Err(e) => { req.answer(Err(e)); return } }
   let version = match self.state.hosted.get(id) { Some(h) => version_of(h); None => base_codec::json_int(0) }
   match method {
@@ -177,7 +160,7 @@ fn Sharing::tell_auto(self : Sharing, w : World) -> Unit {
 // another station. A copy changes host only on its host's word.
 fn Sharing::heard(self : Sharing, w : World, peer : String, ws : String, id : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
   if !share_id_ok(id) { return Err("bad share id") }
-  if self.shares(w).contains(id) { return Err("that share is this station's own") }
+  if self.shares(w).contains(id) || skill_of(shared_skills(w,self.data),id).is_some() { return Err("that share is this station's own") }
   let gone = jtrue(request,"gone")
   let new_host = jstr(request,"host")
   let heard = base_codec::json_obj([("heard",base_codec::json_bool(true))])
@@ -209,8 +192,9 @@ fn Sharing::heard(self : Sharing, w : World, peer : String, ws : String, id : St
       }
       None => ()
     }
+  } else if jstr(request,"kind") == "skill" {
+    self.skill_heard(w,peer,ws,id,request)?
   } else {
-    if jstr(request,"kind") == "skill" { return Err("this station takes no shared skills yet") }
     let same = match had { Some(h) => base_codec::json_eq(jget(base_codec::json_obj(h),"version"),jget(request,"version")); None => false }
     if !same {
       let made : Array[(String,base_codec::Json)] = match had { Some(h) => h; None => [("version",base_codec::json_int(-1)),("hash",base_codec::json_str(""))] }
@@ -226,6 +210,8 @@ fn Sharing::heard(self : Sharing, w : World, peer : String, ws : String, id : St
   }
   self.state.save(w,self.data)?
   self.pass(w)
+  // (not shown here, as something of this station's has its name: said to its host)
+  if self.skill_hidden(w,id) { return Ok(base_codec::json_obj([("heard",base_codec::json_bool(true)),("hidden",base_codec::json_bool(true))])) }
   Ok(heard)
 }
 
