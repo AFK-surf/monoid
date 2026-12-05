@@ -92,6 +92,7 @@ pub fn drop_workspace_sql_plan(
   plan.push(("DELETE FROM workspace_pref WHERE workspace = ?", [base_codec::json_str(ws)]))
   plan.push(("DELETE FROM account_doc WHERE name = ?", [base_codec::json_str("usage:" + ws)]))
   plan.push(("DELETE FROM account_doc WHERE name = ?", [base_codec::json_str("vaults:" + ws)]))
+  plan.push(("DELETE FROM account_doc WHERE name = ?", [base_codec::json_str("cred:" + ws)]))
   plan.push(("DELETE FROM draft WHERE station = ? AND chat = 'new'", [base_codec::json_str(ws)]))
 
   plan.push((

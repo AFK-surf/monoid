@@ -16,6 +16,7 @@
 //   shortly after start and every few hours (console.ts).
 // - a Kimi Code profile signed in to Kimi: its token (minutes) renewed with half its life left, looked at every minute
 //   (kimi.ts).
+import { CONTEXT_RUNTIMES, contextAsked, contextDefaultOf } from "../sessions/context-cap.ts";
 import { noModelsKey } from "../agents/model-servers.ts";
 import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
@@ -845,7 +846,7 @@ export class Accounts {
       const existing: Json | undefined = list.find((p) => p?.id === id);
       const machine = existing?.machine === true;
       // One on the machine's login is the machine's: only which of its models are used, and how it runs, are chosen.
-      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota"].includes(key) ? undefined : given[key]);
+      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "contextDefault"].includes(key) ? undefined : given[key]);
       // env: a string sets the value; null removes the key; an omitted key keeps it (so masked secrets survive edits).
       const env: Record<string, string> = isObject(existing?.env) ? { ...existing.env } : {};
       const givenEnv = get("env");
@@ -945,6 +946,17 @@ export class Accounts {
       } else {
         throw new Refusal(400, "maxConcurrentSessions must be a positive integer or null");
       }
+      // The most context its chats that chose none run with (sessions/context-cap.ts): null clears it.
+      const givenMost = get("contextDefault");
+      let contextDefault: number | undefined;
+      if (givenMost === undefined) contextDefault = contextDefaultOf(existing?.contextDefault) ?? undefined;
+      else if (givenMost !== null) {
+        try {
+          contextDefault = contextAsked(givenMost, lang) ?? undefined;
+        } catch (e) {
+          throw new Refusal(400, e instanceof Error ? e.message : String(e));
+        }
+      }
       const givenProtection = get("newAccountProtection");
       let newAccountProtection: boolean | undefined;
       if (givenMaxSessions !== undefined || givenProtection === false) {
@@ -1033,6 +1045,7 @@ export class Accounts {
       if (maxConcurrentSessions !== undefined) next.maxConcurrentSessions = maxConcurrentSessions;
       if (newAccountProtection === true && maxConcurrentSessions !== undefined) next.newAccountProtection = true;
       if (priority !== undefined) next.priority = priority;
+      if (contextDefault !== undefined) next.contextDefault = contextDefault;
       if (fast === true) next.fast = true;
       if (!enabled) next.enabled = false;
       if (withheld.length > 0) next.withheld = withheld;
@@ -3130,6 +3143,9 @@ export class Accounts {
         ...(p.maxConcurrentSessions !== undefined ? { maxConcurrentSessions: p.maxConcurrentSessions } : {}),
         ...(p.newAccountProtection === true && p.maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
         ...(p.priority !== undefined ? { priority: p.priority } : {}),
+        // The most context its chats that chose none run with, where its runtimes take one (sessions/context-cap.ts):
+        // 0 for the model's whole window, so a client knows this station takes it.
+        ...(p.runtimes.some((r) => CONTEXT_RUNTIMES.includes(r)) ? { contextDefault: contextDefaultOf(p.contextDefault) ?? 0 } : {}),
         fast: takesFast(p) && (!fastNeedsCredits(p) || this.quotas.get(p.id)?.extraUsage === true) ? p.fast === true : null,
         check: checkView,
         // One on a model server the station starts itself: the server's state (absent for every other profile).

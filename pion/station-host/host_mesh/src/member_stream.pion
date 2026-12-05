@@ -312,6 +312,7 @@ fn Plane::member_ready(self : Plane, token : Int64) -> Unit {
 
 // A streamed answer gone: the part that serves it told, so it tells it no more.
 fn Plane::stream_gone(self : Plane, token : Int64) -> Unit {
+  self.leaf_stream_gone(token)
   match self.members.streams.get(token) { Some(st) => self.stream_close_zstd(st); None => () }
   let _ = self.members.streams.remove(token)
   match self.members.sink {

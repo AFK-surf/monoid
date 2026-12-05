@@ -1,6 +1,7 @@
 // What the agents spent (usage.rs `price`, `cost`): a model's key and prices, and a session's spending now, as its live
 // view and the context it is told show it. The usage page's reads (GET /usage, admin/views.rs `usage`) are the reader's
 // reader's; the TypeScript that answered them is the tests' (test/reference/usage.ts).
+import { AGY_CACHE_MS } from "../../../client/core-ts/src/cache-policy.ts";
 import { type UsageGroup } from "./store.ts";
 import { facts } from "../accounts/catalog.ts";
 import type { ContextCall } from "../store/usage.ts";
@@ -107,6 +108,8 @@ type SessionCalls = {
   conversationSince(session: string): number | null;
   savedCompactContext?(session: string): { model: string | null; contextWindow: number | null; lastCallAt: number;
     contextTokens?: number; cacheMs?: number; rereadCost?: number } | null;
+  /// The session's row, for the runtime it runs on now (store.ts `getSession`).
+  getSession?(session: string): { runtime: string } | null | undefined;
 };
 
 /// How long a prompt cache keeps what was written to it: five minutes, or an hour where it was asked to.
@@ -137,6 +140,13 @@ export function usageNow(s: SessionCalls, key: string): SessionUsage | null {
       out.cacheMs = long ? CACHE_LONG_MS : CACHE_SHORT_MS;
       const p = last.model === null ? null : price(last.model);
       if (p !== null && last.context !== null) out.rereadCost = ((last.context * p.input * (long ? 2.0 : 1.25)) / 1e6) * (last.fast ? 2.0 : 1.0);
+    }
+    if (wrote === undefined && s.getSession?.(key)?.runtime === "agy") {
+      // Read again at the input's own price: Gemini writes no cache of its own to pay for.
+      out.cacheMs = AGY_CACHE_MS;
+      const p = last.model === null ? null : price(last.model);
+      if (p !== null && last.context !== null) out.rereadCost = (last.context * p.input) / 1e6;
+      else delete out.rereadCost;
     }
   }
   const saved = s.savedCompactContext?.(key) ?? null;

@@ -19,6 +19,8 @@ pub struct StationLinkSeen {
   cause : Option[String]
   /// Why, in words (`link.ts` `Link.state`'s `message`: a refusal's, a failure's, the stream gone silent or ended).
   message : Option[String]
+  /// Which side is too old (`link.ts` `TooOld`: `"app"` or `"station"`), when answered 426.
+  old : Option[String]
   /// Down and tried again now (`#retrying`).
   retrying : Bool
   /// Said by its stream (`StationEvents::link_said`), not made of its state alone.
@@ -31,7 +33,7 @@ pub struct StationLinkSeen {
 
 /// A link of `state` with nothing more said of it.
 fn link_seen(state : String, last : Option[String], cause : Option[String], misses : Int, retry_at : Option[Int64], down_at : Option[Int64]) -> StationLinkSeen {
-  StationLinkSeen::{ state, last, cause, message: None, retrying: false, told: false, misses, retry_at, down_at }
+  StationLinkSeen::{ state, last, cause, message: None, old: None, retrying: false, told: false, misses, retry_at, down_at }
 }
 
 /// The state of `st`'s stream as the runtime drains it (`CoreEvent::ConnectionChanged`), kept for its diagnostics;
@@ -92,6 +94,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
         last: link.last,
         cause,
         message: link.message(self.lang),
+        old: link.too_old(),
         retrying: link.retrying,
         told: true,
         misses: missed,
@@ -170,6 +173,10 @@ pub fn ClientCore::station_link_json(self : ClientCore, st : String) -> Option[b
   }
   match seen.cause {
     Some(c) => fs.push(("cause", base_codec::json_str(c)))
+    None => ()
+  }
+  match seen.old {
+    Some(o) => fs.push(("old", base_codec::json_str(o)))
     None => ()
   }
   Some(base_codec::json_obj(fs))

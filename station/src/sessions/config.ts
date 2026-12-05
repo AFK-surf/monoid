@@ -4,6 +4,7 @@
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
 import { afreshThreshold } from "../../../client/core-ts/src/cache-policy.ts";
+import { contextDefaultOf } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
 import { runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
@@ -46,6 +47,8 @@ export type Profile = RuntimeProfile & {
   newAccountProtection?: boolean;
   /// User-configured priority rank for API key profiles (non-negative integer, smaller = higher priority).
   priority?: number;
+  /// The most context a chat on it that chose none runs with, in tokens (context-cap.ts); absent: the model's whole window.
+  contextDefault?: number;
 };
 
 export type ConnectMode = "multi-session" | "single-session";
@@ -163,6 +166,8 @@ export function hubConfig(
     delete (base as any).maxConcurrentSessions;
     delete (base as any).priority;
     delete (base as any).disabledModels;
+    delete (base as any).contextDefault;
+    const contextDefault = contextDefaultOf(p.contextDefault);
     const maxConcurrentSessions =
       typeof p.maxConcurrentSessions === "number" && Number.isInteger(p.maxConcurrentSessions) && p.maxConcurrentSessions > 0
         ? p.maxConcurrentSessions
@@ -285,6 +290,7 @@ export function hubConfig(
       ...(maxConcurrentSessions !== undefined ? { maxConcurrentSessions } : {}),
       ...(p.newAccountProtection === true && maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
       ...(priority !== undefined ? { priority } : {}),
+      ...(contextDefault !== null ? { contextDefault } : {}),
     };
   });
   const connects: Connect[] = (Array.isArray(raw?.connects) ? raw.connects : []).map((c: any): Connect => {

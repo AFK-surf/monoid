@@ -633,9 +633,11 @@ export const agyArgs = (home: string, textOnly = false) =>
 /// Environment of an Antigravity CLI process: the station's scrubbed environment, the profile's own variables (which
 /// win), its `--gemini-dir` (`ANTIGRAVITY_GEMINI_DIR`, for sandbox sync too), its sign-in in that file alone
 /// (`AGY_FILE_TOKENS`), updates off, the peer HTTP endpoint, and (for non-probe sessions) the per-process directory
-/// where its `Stop` hook records whether background work is still running.
+/// where its `Stop` hook records whether background work is still running; and the most context it runs with
+/// (sessions/context-cap.ts), which it compacts at (`AGY_CLI_AUTO_COMPACT_OVERRIDE`: tokens, 1.5.25), over the profile's.
 export function agyEnv(options: OpenOptions, stateDir?: string): Record<string, string> {
   const env: Record<string, string> = keepLocal({ ...cleanEnv(SCRUBBED), ...expandRoute(profileEnv(options.profile, "agy"), options.route) });
+  if (options.context !== undefined) env.AGY_CLI_AUTO_COMPACT_OVERRIDE = String(options.context);
   env.ANTIGRAVITY_GEMINI_DIR = geminiDir(options.profile.home);
   Object.assign(env, AGY_FILE_TOKENS);
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";

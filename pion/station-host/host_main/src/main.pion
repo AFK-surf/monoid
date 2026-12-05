@@ -343,11 +343,17 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         Ok(true) => true
         _ => false
       }
-      if !counts_ready {
-        spawn(owners, fn() -> Unit { host_sessions::run_session_counts_worker(w, data + "/stillfail.db", token) })
-      }
+      spawn(owners, fn() -> Unit {
+        if !counts_ready {
+          host_sessions::run_session_counts_worker(w, data + "/stillfail.db", token)
+        }
+        host_sessions::run_usage_maintenance(w, data + "/stillfail.db", token, fn() -> Unit {
+          if sessions.try_send(host_sessions::Request::Told("usage", "{}", "{}", "")) { host_sessions::wake() }
+          if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() }
+        })
+      })
       read_indexes_bg = Some(host_sessions::ReadIndexBuilder::start(w, owners, data + "/stillfail.db", token))
-      spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w,data + "/stillfail.db",token) })
+      spawn(owners, fn() -> Unit { host_sessions::run_remote_runs_backfill(w, data + "/stillfail.db", token) })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
       spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp)) })
@@ -445,6 +451,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     move_items.stop()
     admin_pool.stop()
     if let Some(bg) = read_indexes_bg { bg.stop() }
+    host_sessions::stop_usage_maintenance()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
   })

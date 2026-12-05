@@ -32,6 +32,8 @@ pub struct MeshStationConfig {
   pub get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit]
   // what keeps the station active by the wire (`StationMesh::activity`): each foreground request and open stream noted
   pub activity : Option[StationActivity]
+  // optional E2E request observer: (peer_id, method, path, status, elapsed_ms, body)
+  pub on_request_done : Option[(String, String, String, Int, Int64, Bytes) -> Unit]
 }
 
 pub fn MeshStationConfig::new(
@@ -53,6 +55,7 @@ pub fn MeshStationConfig::new(
   store : Option[mesh::Store] = None,
   get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit] = None,
   activity : Option[StationActivity] = None,
+  on_request_done : Option[(String, String, String, Int, Int64, Bytes) -> Unit] = None,
 ) -> MeshStationConfig {
   MeshStationConfig::{
     workspace: workspace,
@@ -73,6 +76,7 @@ pub fn MeshStationConfig::new(
     store: store,
     get_mesh_k: get_mesh_k,
     activity: activity,
+    on_request_done: on_request_done,
   }
 }
 
@@ -1028,7 +1032,23 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport) -> StationTr
                 t
               }
             }
-            (tr.request_k)(method_name, path, wire_only_stripped(headers), body, k)
+            match self.config.on_request_done {
+              Some(obs) => {
+                let began = self.sh.rt.now()
+                let peer = self.config.peer_id
+                (tr.request_k)(method_name, path, wire_only_stripped(headers), body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+                  match ex {
+                    effect::Exit::Succeeded(rep) => {
+                      let elapsed = self.sh.rt.now() - began
+                      obs(peer, method_name, path, rep.status, if elapsed < 0L { 0L } else { elapsed }, rep.body)
+                    }
+                    _ => ()
+                  }
+                  k(ex)
+                })
+              }
+              None => (tr.request_k)(method_name, path, wire_only_stripped(headers), body, k)
+            }
           }
         }
       })

@@ -945,6 +945,12 @@ export interface Profile {
 	claudeArtifacts?: boolean;
 	/** Optional active-session concurrency cap for this profile; None when unlimited or from an older station. */
 	maxConcurrentSessions?: number;
+	/**
+	 * The most context, in tokens, its chats that chose none run with on a runtime that takes one (`profile.put`
+	 * `contextDefault`, null to clear); 0 the model's whole window; absent where its runtimes take none, or from a
+	 * station older than the setting.
+	 */
+	contextDefault?: number;
 	/** True while the default new-account protection cap is active; absent otherwise. */
 	newAccountProtection?: boolean;
 	/** Explicit priority for pay-as-you-go API key profiles (smaller integer = higher priority); absent when unset or from an older station. */

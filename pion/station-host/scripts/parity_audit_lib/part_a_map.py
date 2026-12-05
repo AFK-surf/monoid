@@ -109,8 +109,10 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "device": {
         "counterparts": [
+            "pion/station-host/host_mesh/src/presence_tools.pion",
         ],
-        "reason": "station/src/device/tools.ts (local device fs/runtime.probe/session.start bridge) has no direct counterpart in pion/station-host.",
+        "cap": "partial_or_stub",
+        "reason": "Presence-socket device process tools live in host_mesh/src/presence_tools.pion; fs.*/runtime.probe/session.start local bridge tools remain partial.",
     },
     "devices": {
         "counterparts": [
@@ -142,8 +144,10 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "feedback": {
         "counterparts": [
+            "pion/station-host/host_sessions/src/feedback.pion",
+            "pion/station-host/host_sessions/src/member_report.pion",
         ],
-        "reason": "feedback_send / feedback_reply tools and feedback module are not wired in pion/station-host (schemas only in station_tools).",
+        "reason": "feedback_send / feedback_reply MCP tools and POST /threads/:id/report implemented in host_sessions.",
     },
     "feishu": {
         "counterparts": [
@@ -156,8 +160,9 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "git-identity": {
         "counterparts": [
+            "pion/station-host/host_sessions/src/git_identities.pion",
         ],
-        "reason": "No /git-identities route or git_identity MCP handler in pion/station-host.",
+        "reason": "Per-member git commit identity routes and GIT_CONFIG_* env injection implemented in host_sessions.",
     },
     "group": {
         "counterparts": [
@@ -189,8 +194,11 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "links": {
         "counterparts": [
+            "pion/station-host/host_sessions/src/link_preview.pion",
+            "pion/station-host/host_sessions/src/link_page.pion",
+            "pion/station-host/host_sessions/src/link_fetch.pion",
         ],
-        "reason": "actions-run / link preview modules not implemented in pion/station-host.",
+        "reason": "GET /link-preview web page fetch, oEmbed, and GitHub Actions run preview implemented in host_sessions.",
     },
     "logins": {
         "counterparts": [
@@ -247,8 +255,14 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "projects": {
         "counterparts": [
+            "pion/station-host/host_sessions/src/projects_info.pion",
+            "pion/station-host/host_sessions/src/projects_jsonl.pion",
+            "pion/station-host/host_sessions/src/projects_routes.pion",
+            "pion/station-host/host_sessions/src/projects_rename.pion",
+            "pion/station-host/host_sessions/src/projects_rename_store.pion",
+            "pion/station-host/host_sessions/src/project_manage.pion",
         ],
-        "reason": "project_manage MCP tool & /projects* routes not implemented in pion/station-host.",
+        "reason": "PROJECTS.jsonl info/watermarks, /projects/* and classification/proposal routes, rename/merge fan-out, and project_manage MCP tool implemented in host_sessions.",
     },
     "read": {
         "counterparts": [
@@ -414,6 +428,17 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-main/packages/station_vault/src/",
         ],
         "reason": "Vault store, locked/plain, grants, member routes, restore, and secret_* tools implemented in host_vault & station_vault.",
+    },
+    "weixin": {
+        "counterparts": [
+            "pion/station-main/packages/station_connects/src/weixin.pion",
+            "pion/station-main/packages/station_connects/src/weixin_crypto.pion",
+            "pion/station-host/host_connects/src/weixin_live.pion",
+            "pion/station-host/host_connects/src/weixin_media.pion",
+            "pion/station-host/host_sessions/src/connects_weixin.pion",
+            "pion/station-host/host_sessions/src/weixin_apps.pion",
+        ],
+        "reason": "Personal Weixin iLink protocol, AES-128-ECB media crypto, QR registration, and live connector implemented in station_connects, host_connects, and host_sessions.",
     },
     "xshare": {
         "counterparts": [

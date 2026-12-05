@@ -21,6 +21,8 @@ pub struct StationPageIn {
   link_message : Option[String]
   /// Found down and tried again now (`link.ts` `#retrying`): the page's 重试 turning.
   link_retrying : Bool
+  /// Which side is too old (`link.ts` `TooOld`: `"app"` or `"station"`), when answered 426.
+  link_old : Option[String]
   /// The safe-mode block of it (`views/lock.ts` `safeModeBlockFor`), null where safe mode is off or protects it.
   safe_mode_block : base_codec::Json
   mine : Bool
@@ -54,6 +56,10 @@ fn sp_link(input : StationPageIn) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(input.link_state)), ("message", message)]
   if input.link_retrying {
     fs.push(("retrying", base_codec::json_bool(true)))
+  }
+  match input.link_old {
+    Some(o) => fs.push(("old", base_codec::json_str(o)))
+    None => ()
   }
   base_codec::json_obj(fs)
 }
@@ -106,8 +112,15 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
   } else {
     i18n::tr(lang, "core-views.station.connecting")
   }
-  // (down for a security mode: why, as the station's refusal said it, the link's `message`)
-  let blocked : Option[String] = if lock_blocked { input.link_message } else { None }
+  // (down for a security mode: why, as the station's refusal said it, the link's `message`, or the lock summary)
+  let blocked : Option[String] = if lock_blocked {
+    match input.link_message {
+      Some(m) => if m.length() > 0 { Some(m) } else { Some(summary) }
+      None => Some(summary)
+    }
+  } else {
+    None
+  }
   let running = match overview {
     Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
     None => 0.0

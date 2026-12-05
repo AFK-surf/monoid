@@ -1397,9 +1397,9 @@ test("the_configurations_used_most_keep_their_context_each_on_its_own", async ()
   core.inner.choose.used("ws/st", { ...opus, context: 300_000 });
   core.inner.choose.used("ws/st", { ...opus, context: null });
   // (one no longer offered: none of it)
-  core.inner.choose.used("ws/st", { ...opus, context: 400_000 });
-  core.inner.choose.used("ws/st", { ...opus, context: 400_000 });
-  core.inner.choose.used("ws/st", { ...opus, context: 400_000 });
+  core.inner.choose.used("ws/st", { ...opus, context: 450_000 });
+  core.inner.choose.used("ws/st", { ...opus, context: 450_000 });
+  core.inner.choose.used("ws/st", { ...opus, context: 450_000 });
   await host.settle();
   apply(host, values);
   assert.deepEqual(v(values, 1).combos.map((c: J) => [c.model, c.context ?? null, c.text]), [["claude-opus-5-5", 300_000, "CC · High · 300K"], ["claude-opus-5-5", null, "CC · High"]]);

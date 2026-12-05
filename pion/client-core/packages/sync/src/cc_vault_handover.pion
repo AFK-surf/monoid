@@ -245,9 +245,18 @@ fn ClientCore::vault_handover_stands(self : ClientCore, h : VaultHandover) -> Bo
   self.account_epoch == h.epoch && (h.alive)()
 }
 
+/// Wipe an optional secret byte buffer in place.
+fn vault_zero_opt(b : Option[Bytes]) -> Unit {
+  match b {
+    Some(x) => vault_core::zero_bytes(x)
+    None => ()
+  }
+}
+
 /// After `device` was approved (`handoverForApproved`): each vault this device manages sealed to its certificate (its
 /// signer the device's key said in its hello), held here and handed; the box key read once for those not unsealed
-/// here (`read_box`, said by the caller as `needsBoxForHandover` says), wiped as it is done, on every way out. After
+/// here (`read_box`, said by the caller as `needsBoxForHandover` says, or `pre_box` when already read in the same
+/// biometric prompt as the personal signer), wiped as it is done, on every way out. After
 /// the person is asked and before each vault, the account, the pairing (`alive`) and the lock as it is now are looked
 /// at again: who manages each vault, and whose the certificate is, of the live lock alone.
 fn ClientCore::vault_handover_for_approved_k(
@@ -260,10 +269,12 @@ fn ClientCore::vault_handover_for_approved_k(
   read_box : Option[String],
   alive : () -> Bool,
   k : (Array[base_codec::Json]) -> Unit,
+  pre_box : Option[Bytes] = None,
 ) -> Unit {
   let key = match sign_key {
     Some(x) => x
     None => {
+      vault_zero_opt(pre_box)
       k([])
       return
     }
@@ -278,6 +289,7 @@ fn ClientCore::vault_handover_for_approved_k(
     }
   }
   if places.length() == 0 {
+    vault_zero_opt(pre_box)
     k([])
     return
   }
@@ -289,15 +301,19 @@ fn ClientCore::vault_handover_for_approved_k(
     }
     self.vault_handover_place(h, 0, fn() -> Unit { self.vault_handover_end(h, k) })
   }
-  match read_box {
-    Some(reason) =>
-    self.vault_box_key_k(reason, fn(b : Result[Bytes, protocol::CoreError]) -> Unit {
-      match b {
-        Ok(p) => go(Some(p))
-        Err(_) => go(None)
-      }
-    })
-    None => go(None)
+  match pre_box {
+    Some(p) => go(Some(p))
+    None =>
+    match read_box {
+      Some(reason) =>
+      self.vault_box_key_k(reason, fn(b : Result[Bytes, protocol::CoreError]) -> Unit {
+        match b {
+          Ok(p) => go(Some(p))
+          Err(_) => go(None)
+        }
+      })
+      None => go(None)
+    }
   }
 }
 

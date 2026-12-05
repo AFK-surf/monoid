@@ -400,5 +400,32 @@
       "quoted parent message fetch (blockquote text, deferred image attachment, recalled-message fallback, and once-per-conversation dedupe)"
     ],
     "notes": "Feishu inbound thread_ts routing is covered; quoted parent message fetch and deferred attachment download remain partial."
+  },
+  {
+    "ts_file": "station/test/weixin.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-main/packages/station_connects/src/station_connects_test.pion",
+        "test": "weixin: thread parsing, origin pinning, markdown/card/cdn parity, bound-user admission and QR status"
+      },
+      {
+        "file": "pion/station-main/packages/station_connects/src/station_connects_test.pion",
+        "test": "weixin crypto: AES-128-ECB PKCS#7, key parsing, and MD5 vectors"
+      },
+      {
+        "file": "pion/station-host/host_connects/src/weixin_live_test.pion",
+        "test": "weixin_process_poll_batch enforces bound-user admission and fail-closed empty userId"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/weixin_routes_test.pion",
+        "test": "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refresh, bind scrub, cancel"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "full mock-HTTP WeixinClient getUpdates/sendMessage/uploadMedia retry and session-expired matrix against a live Pion station binary"
+    ],
+    "notes": "Core Weixin protocol, AES-128-ECB crypto, bound-user admission, media URL pinning, and QR registration flows are unit-tested in Pion; full HTTP mock client retry E2E remains partial."
   }
 ]
