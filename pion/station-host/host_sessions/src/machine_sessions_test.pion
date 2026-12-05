@@ -260,6 +260,23 @@ test "P1-1: interrupted/unregistered agy import recovers partial and full publis
     Err(c) => panic("case 3 unexpected err: " + c)
   }
   debug_assert(machine_read(foreign_db) == "FOREIGN-DATA-KEEP-ME", "case 3 foreign collision file preserved untouched")
+
+  // P1-2: if target file cannot be unlinked (e.g. read-only parent dir), discard MUST return clean=false and
+  // preserve the staging dir intact so subsequent recovery still recognizes inode ownership and succeeds.
+  let home4 = dir + "/homes/case4"
+  let st4 = match agy_import_files_unlocked(id, source, home4, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic(c) }
+  // Make conversations dir read+exec only (0500) so unlinking db_final fails with EACCES
+  debug_assert(station_sys::chmod(st4.conversations, 320), "chmod 0500 conversations")
+  let (clean4, coll4) = agy_import_discard_verified(st4)
+  debug_assert(!clean4 && !coll4, "discard must report incomplete when target cannot be unlinked")
+  debug_assert(station_sys::lstat_raw(st4.db_final).is_some(), "db_final still exists under 0500 dir")
+  debug_assert(station_sys::lstat_raw(st4.db_stage + "/native.db").is_some(), "staging proof MUST be preserved when target unlink fails")
+  // Restore write permission (0700): recovery still sees inode match, unlinks db_final, cleans staging, and retry succeeds
+  debug_assert(station_sys::chmod(st4.conversations, 448), "chmod 0700 conversations")
+  let st4_retry = match agy_import_files_unlocked(id, source, home4, stop, registered=false) { Ok((_, s)) => s; Err(c) => panic("case 4 recovery failed: " + c) }
+  debug_assert(station_sys::lstat_raw(st4_retry.db_final).is_some() && station_sys::lstat_raw(st4_retry.transcript_final).is_some(), "case 4 retry published both")
+  debug_assert(station_sys::lstat_raw(st4.db_stage).is_none(), "case 4 old staging removed after recovery")
+  agy_cleanup_staging(st4_retry)
 }
 
 test "P1-1: agy ownership stays held across deferred rollback until AgyReleased wakes concurrent waiter" {

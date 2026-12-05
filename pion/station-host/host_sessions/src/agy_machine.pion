@@ -79,18 +79,22 @@ fn agy_stamps(source : String, log : String) -> Result[Array[Option[String]], St
   Ok([s0, s1, s2, s3])
 }
 
-// Remove any published hard links that match our staging inodes and delete both staging directories.
-// Returns true if either target already existed with a different inode (collision).
-fn agy_import_discard(staged : AgyStaged) -> Bool {
+// Remove any published hard links that match our staging inodes and delete each staging directory ONLY after
+// confirming its target file is gone. Returns (all_clean, collision):
+// - all_clean is false if any matching published file could not be unlinked (its staging dir is preserved intact so
+//   inode ownership proof is never lost).
+// - collision is true if either target already existed with a different inode.
+fn agy_import_discard_verified(staged : AgyStaged) -> (Bool, Bool) {
+  let mut all_clean = true
   let mut collision = false
-  let pairs = [
-    (staged.db_stage + "/native.db", staged.db_final),
-    (staged.log_stage + "/history.jsonl", staged.transcript_final),
+  let items = [
+    (staged.db_stage + "/native.db", staged.db_final, staged.conversations, staged.db_stage),
+    (staged.log_stage + "/history.jsonl", staged.transcript_final, staged.history, staged.log_stage),
   ]
-  for pair in pairs {
-    let (stage, dst) = pair
+  for item in items {
+    let (stage, dst, parent, stage_dir) = item
     match station_sys::lstat_raw(dst) {
-      None => ()
+      None => { let _ = host_upkeep::remove_tree_under_root(parent, stage_dir) }
       Some(pub_raw) => {
         let same = match (agy_file_dev_ino(pub_raw), station_sys::lstat_raw(stage)) {
           (Some((d1, i1)), Some(st_raw)) => match agy_file_dev_ino(st_raw) {
@@ -99,12 +103,25 @@ fn agy_import_discard(staged : AgyStaged) -> Bool {
           }
           _ => false
         }
-        if same { let _ = station_sys::unlink(dst) } else { collision = true }
+        if same {
+          let _ = station_sys::unlink(dst)
+          if station_sys::lstat_raw(dst).is_none() {
+            let _ = host_upkeep::remove_tree_under_root(parent, stage_dir)
+          } else {
+            all_clean = false
+          }
+        } else {
+          collision = true
+          let _ = host_upkeep::remove_tree_under_root(parent, stage_dir)
+        }
       }
     }
   }
-  agy_cleanup_staging(staged)
-  collision
+  (all_clean, collision)
+}
+
+fn agy_import_discard(staged : AgyStaged) -> Bool {
+  agy_import_discard_verified(staged).1
 }
 
 fn agy_cleanup_staging(staged : AgyStaged) -> Unit {
@@ -113,12 +130,17 @@ fn agy_cleanup_staging(staged : AgyStaged) -> Unit {
 }
 
 // Run staging cleanup or full discard on the dedicated cleanup worker under `.machine-import.lock`.
-// Returns true ONLY when mkdir_p and with_file_lock both succeeded; never falls back to unlocked cleanup.
+// Returns true ONLY when mkdir_p, with_file_lock, and target removal all succeeded; never falls back to unlocked cleanup.
 fn agy_cleanup_locked(w : World, data : String, staged : AgyStaged, discard : Bool, stop : host_runtime::CancelToken) -> Bool {
   let lock_dir = data + "/transcripts/agy"
   if !station_sys::mkdir_p(lock_dir) { return false }
   match host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, fn() -> Result[Unit, String] {
-    if discard { let _ = agy_import_discard(staged) } else { agy_cleanup_staging(staged) }
+    if discard {
+      let (clean, _) = agy_import_discard_verified(staged)
+      if !clean { return Err("discard_incomplete") }
+    } else {
+      agy_cleanup_staging(staged)
+    }
     Ok(())
   }) {
     Ok(_) => true
@@ -143,23 +165,31 @@ fn agy_same_file_inode(a : String, b : String) -> Bool {
 
 // Recover any incomplete/unregistered previous import of `id` under the global import lock (aligns with Node
 // agy-machine.ts:69,83): only unlinks `db_final` / `transcript_final` when their (dev, ino) matches a staging file in
-// `.machine-import-<id>*`, leaving unrelated collision files completely untouched.
+// `.machine-import-<id>*`, and removes a staging dir ONLY after confirming the matching target is gone.
 fn agy_recover_unregistered_staging(id : String, conversations : String, history : String, db_final : String, transcript_final : String) -> Unit {
   for name in station_sys::read_dir(conversations).unwrap_or([]) {
     if !agy_is_stage_dir(name, id) { continue }
     let dir = conversations + "/" + name
     if agy_same_file_inode(db_final, dir + "/native.db") {
       let _ = station_sys::unlink(db_final)
+      if station_sys::lstat_raw(db_final).is_none() {
+        let _ = host_upkeep::remove_tree_under_root(conversations, dir)
+      }
+    } else {
+      let _ = host_upkeep::remove_tree_under_root(conversations, dir)
     }
-    let _ = host_upkeep::remove_tree_under_root(conversations, dir)
   }
   for name in station_sys::read_dir(history).unwrap_or([]) {
     if !agy_is_stage_dir(name, id) { continue }
     let dir = history + "/" + name
     if agy_same_file_inode(transcript_final, dir + "/history.jsonl") {
       let _ = station_sys::unlink(transcript_final)
+      if station_sys::lstat_raw(transcript_final).is_none() {
+        let _ = host_upkeep::remove_tree_under_root(history, dir)
+      }
+    } else {
+      let _ = host_upkeep::remove_tree_under_root(history, dir)
     }
-    let _ = host_upkeep::remove_tree_under_root(history, dir)
   }
 }
 
@@ -404,4 +434,151 @@ fn agy_import_prepare(w : World, db : sql_db::Db, data : String, id : String, so
     Ok(res) => Ok(res)
     Err(code) => Err(agy_error_reply(w, data, lang, code))
   }
+}
+
+val struct AgyCleanupTask {
+  release_ticket : Option[Int64]
+  staged : AgyStaged
+  discard : Bool
+}
+
+fn encode_agy_cleanup_task(task : AgyCleanupTask) -> String {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("discard", base_codec::json_bool(task.discard)),
+    ("c", base_codec::json_str(task.staged.conversations)),
+    ("h", base_codec::json_str(task.staged.history)),
+    ("ds", base_codec::json_str(task.staged.db_stage)),
+    ("ls", base_codec::json_str(task.staged.log_stage)),
+    ("df", base_codec::json_str(task.staged.db_final)),
+    ("tf", base_codec::json_str(task.staged.transcript_final)),
+  ]
+  match task.release_ticket { Some(t) => fs.push(("t", sql_db::int64_to_json(t))); None => () }
+  base_codec::json_stringify(base_codec::json_obj(fs))
+}
+
+fn decode_agy_cleanup_task(line : String) -> Option[AgyCleanupTask] {
+  let j = match base_codec::json_parse(line) { Ok(v) => v; Err(_) => return None }
+  let ticket = match base_codec::json_get(j, "t") { Some(Num(n, _)) => Some(n.to_int64()); _ => None }
+  let discard = match base_codec::json_get(j, "discard") { Some(Bool(b)) => b; _ => true }
+  Some(AgyCleanupTask::{
+    release_ticket: ticket,
+    discard: discard,
+    staged: AgyStaged::{
+      conversations: field(j, "c"),
+      history: field(j, "h"),
+      db_stage: field(j, "ds"),
+      log_stage: field(j, "ls"),
+      db_final: field(j, "df"),
+      transcript_final: field(j, "tf"),
+    },
+  })
+}
+
+fn agy_cleanup_enqueue(q_mu : Mutex[(String, Bool)], wake_ch : Channel[Int], task : AgyCleanupTask) -> Unit {
+  let line = encode_agy_cleanup_task(task)
+  let (q, notified) = q_mu.lock()
+  let next_q = if q == "" { line } else { q + "\n" + line }
+  let should_signal = !notified
+  q_mu.set((next_q, true))
+  q_mu.unlock()
+  if should_signal { let _ = wake_ch.send(1) }
+}
+
+// Acyclic dedicated serial background cleanup worker: acquires `.machine-import.lock` off the sessions actor,
+// retries on transient lock/unlink failures, sends `AgyReleased` ONLY after locked cleanup verifies targets are gone,
+// and NEVER runs unlocked cleanup on shutdown (disk staging is safely recovered on next import).
+fn run_agy_cleanup_worker(w : World, data : String, box : host_runtime::Mailbox[Request], stop : host_runtime::CancelToken, q_mu : Mutex[(String, Bool)], wake_ch : Channel[Int], stop_ch : Channel[Int]) -> Unit {
+  while !host_runtime::cancelled(stop) {
+    let (q, notified) = q_mu.lock()
+    let line_opt : Option[String] = if q == "" {
+      None
+    } else {
+      let nl = q.index_of("\n")
+      if nl < 0 {
+        q_mu.set(("", notified))
+        Some(q)
+      } else {
+        q_mu.set((q.slice(nl + 1, q.length()), notified))
+        Some(q.slice(0, nl))
+      }
+    }
+    q_mu.unlock()
+    match line_opt {
+      None => match wake_ch.recv() {
+        Some(_) => {
+          let (q2, _) = q_mu.lock()
+          q_mu.set((q2, false))
+          q_mu.unlock()
+        }
+        None => return
+      }
+      Some(line) => match decode_agy_cleanup_task(line) {
+        None => ()
+        Some(task) => {
+          while !host_runtime::cancelled(stop) {
+            if agy_cleanup_locked(w, data, task.staged, task.discard, stop) {
+              match task.release_ticket { Some(t) => machine_hand_on(box, stop, t, AgyReleased); None => () }
+              break
+            }
+            if host_runtime::cancelled(stop) { return }
+            // timer: brief cancellable retry backoff when acquiring the agy import lock or unlinking fails
+            match stop_ch.recv_timeout(200L) {
+              Ok(None) => return
+              _ => ()
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn verify_agy_cleanup_backlog_acyclic(w : World, data : String, staged : AgyStaged, count : Int) -> Result[Unit, String] {
+  let mbox : host_runtime::Mailbox[Request] = host_runtime::Mailbox::new(count + 4)?
+  let stop = host_runtime::CancelToken::new()
+  let q_mu : Mutex[(String, Bool)] = Mutex::new(("", false))
+  let wake_ch : Channel[Int] = Channel::new(1)
+  let stop_ch : Channel[Int] = Channel::new(1)
+  let lock_held : Channel[Int] = Channel::new(1)
+  let release_lock : Channel[Int] = Channel::new(1)
+  let lock_dir = data + "/transcripts/agy"
+  if !station_sys::mkdir_p(lock_dir) { return Err("mkdir lock_dir failed") }
+  let mut err_msg : Option[String] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, fn() -> Result[Unit, String] {
+        let _ = lock_held.send(1)
+        let _ = release_lock.recv()
+        Ok(())
+      })
+    })
+    match lock_held.recv() { Some(_) => (); None => err_msg = Some("lock holder did not start") }
+    spawn(s, fn() -> Unit { run_agy_cleanup_worker(w, data, mbox, stop, q_mu, wake_ch, stop_ch) })
+    // While the global lock is held, enqueueing `count` cleanup tasks MUST return immediately without blocking.
+    for i in 0..<count {
+      agy_cleanup_enqueue(q_mu, wake_ch, AgyCleanupTask::{ release_ticket: Some(i.to_int64()), staged: staged, discard: false })
+    }
+    // No task can have completed while the lock is held.
+    match mbox.try_recv() {
+      Ok(Some(_)) => err_msg = Some("cleanup completed before lock was released")
+      _ => ()
+    }
+    let _ = release_lock.send(1)
+    let seen : Map[Int64, Bool] = Map::new()
+    for _ in 0..<count {
+      match mbox.recv_timeout(5000L) {
+        Ok(Some(Request::GoingOn(t, AgyReleased))) => {
+          if seen.contains(t) { err_msg = Some("duplicate AgyReleased for ticket " + t.to_string()) }
+          seen.set(t, true)
+        }
+        _ => err_msg = Some("missing AgyReleased after lock release")
+      }
+    }
+    if seen.length() != count { err_msg = Some("expected " + count.to_string() + " releases, got " + seen.length().to_string()) }
+    host_runtime::cancel(stop)
+    stop_ch.close()
+    wake_ch.close()
+  })
+  mbox.release(w)
+  match err_msg { Some(e) => Err(e); None => Ok(()) }
 }

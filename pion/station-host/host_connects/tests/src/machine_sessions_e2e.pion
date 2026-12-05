@@ -93,5 +93,18 @@ fn test_machine_sessions_concurrency(w : World, base : String) -> Result[Unit, S
       if name.contains(".part-") { return Err("leftover temp file: " + name) }
     }
   }
+
+  // (3) Acyclic non-blocking agy cleanup queue: 100 backlogged tasks enqueue without blocking while the global
+  // import lock is held, and once released every single task runs and delivers AgyReleased exactly once.
+  let agy_data = base + "/agy-cleanup-backlog"
+  let dummy_staged = host_sessions::AgyStaged::{
+    conversations: agy_data + "/c",
+    history: agy_data + "/h",
+    db_stage: agy_data + "/c/.machine-import-none",
+    log_stage: agy_data + "/h/.machine-import-none",
+    db_final: agy_data + "/c/none.db",
+    transcript_final: agy_data + "/h/none.jsonl",
+  }
+  host_sessions::verify_agy_cleanup_backlog_acyclic(w, agy_data, dummy_staged, 100)?
   Ok(())
 }

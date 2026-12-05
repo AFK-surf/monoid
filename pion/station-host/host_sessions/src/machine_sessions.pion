@@ -66,12 +66,6 @@ struct MemberMachine {
   stop : host_runtime::CancelToken
 }
 
-val struct AgyCleanupTask {
-  release_ticket : Option[Int64]
-  staged : AgyStaged
-  discard : Bool
-}
-
 // The asks going on with a machine session (each with its language and roots), kept by the sessions actor while the
 // pool works for them, plus exclusive per-id in-flight ownership for `agy` imports through commit/rollback and a
 // dedicated serial cleanup worker that never blocks the sessions actor.
@@ -81,7 +75,8 @@ struct MachineDoor {
   agy_inflight : Map[String, (Int64, Array[(Int64, MachineFound)])]
   // ticket -> agy id owned by this ticket (for release on NotGoneOn / commit / error)
   agy_owner : Map[Int64, String]
-  cleanup_ch : Channel[AgyCleanupTask]
+  cleanup_q : Mutex[(String, Bool)]
+  cleanup_wake : Channel[Int]
   cleanup_stop : Channel[Int]
   mut cleanup_started : Bool
   mut next : Int64
@@ -92,7 +87,8 @@ fn MachineDoor::new() -> MachineDoor {
     asks: Map::new(),
     agy_inflight: Map::new(),
     agy_owner: Map::new(),
-    cleanup_ch: Channel::new(64),
+    cleanup_q: Mutex::new(("", false)),
+    cleanup_wake: Channel::new(1),
     cleanup_stop: Channel::new(1),
     cleanup_started: false,
     next: 0L,
@@ -544,51 +540,22 @@ fn MachineDoor::agy_take_waiters(self : MachineDoor, ticket : Int64) -> Array[(I
   waiters
 }
 
-// Dedicated serial background cleanup worker: acquires `.machine-import.lock` off the sessions actor, retries on
-// transient lock/mkdir failures, and sends `AgyReleased` ONLY after locked cleanup actually succeeds.
-fn run_agy_cleanup_worker(w : World, data : String, box : host_runtime::Mailbox[Request], stop : host_runtime::CancelToken, ch : Channel[AgyCleanupTask], stop_ch : Channel[Int]) -> Unit {
-  while true {
-    match ch.recv() {
-      None => break
-      Some(task) => {
-        while true {
-          if agy_cleanup_locked(w, data, task.staged, task.discard, stop) {
-            match task.release_ticket { Some(t) => machine_hand_on(box, stop, t, AgyReleased); None => () }
-            break
-          }
-          if host_runtime::cancelled(stop) {
-            if task.discard { let _ = agy_import_discard(task.staged) } else { agy_cleanup_staging(task.staged) }
-            break
-          }
-          // timer: brief cancellable retry backoff when acquiring the agy import lock transiently fails
-          match stop_ch.recv_timeout(200L) {
-            Ok(None) => {
-              if task.discard { let _ = agy_import_discard(task.staged) } else { agy_cleanup_staging(task.staged) }
-              break
-            }
-            _ => ()
-          }
-        }
-      }
-    }
-  }
-}
-
-// Enqueue locked agy cleanup/discard onto the dedicated background worker (never blocks the sessions actor even when
-// WaitPool is full). Returns true if ownership release is deferred until `AgyReleased` arrives.
+// Non-blocking enqueue of locked agy cleanup/discard onto the dedicated background worker (acyclic: actor never waits
+// on the cleanup worker, even with an arbitrary backlog). Returns true if ownership release is deferred to `AgyReleased`.
 fn MachineDoor::schedule_agy_cleanup(self : MachineDoor, w : World, s : Scope, owner : TurnOwner, ticket : Int64, staged : AgyStaged, discard : Bool, hold_owner : Bool) -> Bool {
   if !self.cleanup_started {
     self.cleanup_started = true
     let data = owner.data
     let box = owner.box
     let stop = owner.stop
-    let ch = self.cleanup_ch
+    let q_mu = self.cleanup_q
+    let wake_ch = self.cleanup_wake
     let stop_ch = self.cleanup_stop
-    spawn(s, fn() -> Unit { run_agy_cleanup_worker(w, data, box, stop, ch, stop_ch) })
+    spawn(s, fn() -> Unit { run_agy_cleanup_worker(w, data, box, stop, q_mu, wake_ch, stop_ch) })
   }
   let release_ticket : Option[Int64] = if hold_owner && self.agy_owner.contains(ticket) { Some(ticket) } else { None }
-  let sent = self.cleanup_ch.send(AgyCleanupTask::{ release_ticket: release_ticket, staged: staged, discard: discard })
-  sent && release_ticket.is_some()
+  agy_cleanup_enqueue(self.cleanup_q, self.cleanup_wake, AgyCleanupTask::{ release_ticket: release_ticket, staged: staged, discard: discard })
+  release_ticket.is_some()
 }
 
 // Release exclusive agy ownership held by `ticket` and resume any queued concurrent requests for the same agy id.
@@ -739,7 +706,7 @@ fn MachineDoor::stop(self : MachineDoor) -> Unit {
   self.agy_inflight.clear()
   self.agy_owner.clear()
   self.cleanup_stop.close()
-  self.cleanup_ch.close()
+  self.cleanup_wake.close()
 }
 
 // Its chat made (lifecycle.ts `imported`): a session of the runtime's own conversation in its own folder, on the
