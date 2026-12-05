@@ -248,3 +248,16 @@ test "a tier's session keeps its whole pool of accounts, pinned only where it ke
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "a dispatch's tier is kept only where its session runs that tier's model now: one no account serves is not said high" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  mt_check(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  mt_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,workspace,token,created_at,last_active_at) VALUES('ck','channel','ck','t','claude','cc','claude-sonnet-5-5','/w','tok',1,1)", []).is_ok(), "session")
+  let high = match cmft_target_of(match base_codec::json_parse("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"\",\"profiles\":[]}") { Ok(j) => j; Err(_) => panic("json") }) { Some(t) => t; None => panic("target") }
+  // (the same runtime, its model served by no account: converging kept sonnet, and said landed all the same)
+  mt_check(!cmft_tier_landed(db, "ck", high), "still on medium's model: not high")
+  mt_check(db.run("UPDATE sessions SET model='claude-opus-5-5' WHERE key='ck'", []).is_ok(), "moved")
+  mt_check(cmft_tier_landed(db, "ck", high), "on high's model: high")
+  mt_check(!cmft_tier_landed(db, "gone", high), "no session: nothing")
+  db.close()
+}

@@ -294,9 +294,10 @@ fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) 
   if d.kind == "cmft" {
     let target = match cmft_target_of(prop(match base_codec::json_parse(d.targets) { Ok(j) => j; Err(_) => base_codec::json_null() }, d.tier)) { Some(t) => t; None => return }
     let accounts = cmft_accounts(w, owner.data, cfg, ws, home_workspace(w, owner.data))
-    // (its tier kept only where its run landed on it: else the next dispatch puts it right, not a tier never run)
-    let (_, landed) = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, target, clock_now_ms(w))
-    if !landed { return }
+    // (its tier kept only where its run is now that tier's, read back as a dispatch reads it: a model no account serves
+    // leaves it where it was, and the next dispatch puts it right, never a tier it does not run)
+    let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, target, clock_now_ms(w))
+    if !cmft_tier_landed(db, d.key, target) { return }
     let _ = db.run("UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1) WHERE chat_key=?2", [base_codec::json_str(d.tier), k])
     return
   }
@@ -304,6 +305,14 @@ fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) 
   let bind = match auto.tiers.get(d.tier) { Some(b) => b; None => return }
   let run = match tier_pick(w, db, owner, cfg, ws, bind) { Some(r) => r; None => tier_run(owner.data, bind) }
   let _ = tier_apply_connect(db, row, run)
+}
+
+/// Whether session `key` runs on `target` now (cmft_dispatch.pion's read back after converging).
+fn cmft_tier_landed(db : sql_db::Db, key : String, target : CmftTarget) -> Bool {
+  match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => cmft_matches_target(r, target)
+    _ => false
+  }
 }
 
 /// A platform thread's session put on its tier's run: its runtime, account and the accounts it keeps to (pinned where
