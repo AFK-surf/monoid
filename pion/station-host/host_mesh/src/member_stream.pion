@@ -20,6 +20,7 @@ struct MemberStream {
   mut queued : Int
   mut writing : Bool
   mut ending : Bool
+  mut want : Bool
   // Optional streaming zstd compression (`zstd.stream` -> `zstd.push` -> `zstd.close`).
   mut zstd_opening : Bool
   mut zstd_id : Int64
@@ -49,6 +50,13 @@ pub fn MemberAsk::more(self : MemberAsk, text : String, end : Bool) -> Bool {
   self.inbox.input.send(move message)
 }
 
+pub fn MemberAsk::more_many(self : MemberAsk, tokens : Array[Int64], text : String) -> Bool {
+  let names : Array[String] = []
+  for token in tokens { names.push(token.to_string()) }
+  let message = PlaneMessage::MoreMany(names.join(","), text)
+  self.inbox.input.send(move message)
+}
+
 fn Plane::stream_close_zstd(self : Plane, st : MemberStream) -> Unit {
   if st.zstd_id >= 0L {
     let zid = st.zstd_id
@@ -58,6 +66,10 @@ fn Plane::stream_close_zstd(self : Plane, st : MemberStream) -> Unit {
 }
 
 fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : String, first : String) -> Unit {
+  match self.hub.members.get(token) {
+    Some(id) => { self.hub_result(self.hub.streams[id],status,headers,first,false,true); return }
+    None => ()
+  }
   let asked = match self.members.asked.get(token) {
     Some(a) => a
     None => { self.stream_gone(token); return }
@@ -80,7 +92,7 @@ fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : Strin
     let raw_q : Array[Bytes] = if first_bytes.length() > 0 { [first_bytes] } else { [] }
     let st = MemberStream::{
       conn: asked.conn, sid: asked.stream, key: asked.key,
-      queue: [], queued: 0, writing: false, ending: false,
+      queue: [], queued: 0, writing: false, ending: false, want: false,
       zstd_opening: true, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
       zstd_head: Some(head), raw_queue: raw_q, raw_queued: first_bytes.length(),
     }
@@ -98,7 +110,7 @@ fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : Strin
   ]))
   self.members.streams.set(token, MemberStream::{
     conn: asked.conn, sid: asked.stream, key: asked.key,
-    queue: [], queued: 0, writing: false, ending: false,
+    queue: [], queued: 0, writing: false, ending: false, want: false,
     zstd_opening: false, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
     zstd_head: None, raw_queue: [], raw_queued: 0,
   })
@@ -179,6 +191,10 @@ fn Plane::stream_zstd_pushed(self : Plane, token : Int64, finishing : Bool, d : 
 }
 
 fn Plane::stream_more(self : Plane, token : Int64, text : String, end : Bool) -> Unit {
+  match self.hub.members.get(token) {
+    Some(id) => { self.hub_result(self.hub.streams[id],0,"",text,end,false); return }
+    None => ()
+  }
   let st = match self.members.streams.get(token) { Some(s) => s; None => return }
   if st.zstd_opening || st.zstd_id >= 0L {
     let raw = text.to_bytes()
@@ -225,7 +241,9 @@ fn Plane::stream_next(self : Plane, token : Int64) -> Unit {
   if st.ending && !st.zstd_opening && !st.zstd_pushing && st.zstd_id < 0L {
     st.writing = true
     self.member_issue(st.conn, StreamEnd(token), mesh_door::direct_istream_finish(st.sid))
+    return
   }
+  if st.want { st.want = false; self.member_ready(token) }
 }
 
 fn Plane::stream_written(self : Plane, door : Door, token : Int64, ok : Bool) -> Unit {
@@ -259,6 +277,36 @@ fn Plane::streams_held(self : Plane, door : Door) -> Unit {
   for token in self.members.duplex.keys() {
     let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
     if !d.is_peer && d.conn == door.conn && d.key != key { self.duplex_cut(token, d) }
+  }
+}
+
+fn Plane::member_ready_when_drained(self : Plane, token : Int64) -> Unit {
+  match self.hub.members.get(token) {
+    Some(id) => {
+      let st = self.hub.streams[id]
+      if st.sent_fin { return }
+      if st.pending_bytes == 0 { self.member_ready(token) }
+      else { st.want = true }
+      return
+    }
+    None => ()
+  }
+  match self.members.streams.get(token) {
+    Some(st) if !st.ending => {
+      if st.writing || st.queued > 0 { st.want = true }
+      else { self.member_ready(token) }
+    }
+    _ => ()
+  }
+}
+
+fn Plane::member_ready(self : Plane, token : Int64) -> Unit {
+  match self.members.sink {
+    Some((queue, wake)) => {
+      let note = MemberNote::Ready(token)
+      if queue.put(note) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+    }
+    None => ()
   }
 }
 

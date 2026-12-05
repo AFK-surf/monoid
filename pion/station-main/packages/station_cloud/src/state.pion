@@ -97,6 +97,7 @@ pub struct CloudState {
   pub mut relay_entries : Array[String]
   pub mut relay_entry_targets : Map[String, String]
   pub mut mesh_relays : Option[base_codec::Json]
+  pub mut hub : Option[base_codec::Json]
   pub mut grant_keys : base_codec::Json
   pub mut peers : Array[base_codec::Json]
   pub mut revocations : Array[Revocation]
@@ -620,6 +621,13 @@ pub fn move_former_host_text(text : String) -> Option[String] {
 }
 
 /// Parse `cloud.json` text into `CloudState` (1:1 with `readState` in `station/src/cloud/state.ts`).
+fn cloud_hub_field(raw : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  match raw {
+    Some(Obj(fields)) => Some(base_codec::json_obj(fields))
+    _ => None
+  }
+}
+
 pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
   let raw = match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -772,6 +780,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     relay_entry_targets: relay_entry_targets,
     mesh_relays: base_codec::json_obj_get(fields, "mesh_relays"),
     grant_keys: grant_keys,
+    hub: cloud_hub_field(base_codec::json_obj_get(fields, "hub")),
     peers: peers,
     revocations: parse_revocations(base_codec::json_obj_get(fields, "revocations")),
     gateway_keys: gateway_keys,
@@ -910,6 +919,7 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   fields.push(("relay_url", base_codec::json_str(s.relay_url)))
   fields.push(("relay_urls", str_arr_to_json(s.relay_urls)))
   fields.push(("grant_keys", s.grant_keys))
+  match s.hub { Some(hub) => fields.push(("hub", hub)); None => () }
   fields.push(("peers", base_codec::json_arr(s.peers)))
   fields.push(("revocations", revocations_to_json(s.revocations)))
   match s.stillfail_relays {

@@ -261,6 +261,7 @@ fn Plane::ways_changed(self : Plane, ws : String, now : Int64, secs : Int64) -> 
   self.sync_ways_look(now, secs)
   self.tell_ways_cloud(secs)
   self.tell_ways_members(ws)
+  self.hub_publish_ways(ws)
   self.sync_bound_relays(secs)
 }
 

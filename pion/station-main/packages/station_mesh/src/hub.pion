@@ -20,8 +20,6 @@ pub let HUB_TOKEN_REFRESH_MARGIN_SECS : Int64 = 600L
 pub let HUB_STATE_MAX_BYTES : Int = 786432
 /// Any other frame at most.
 pub let HUB_MSG_MAX_BYTES : Int = 262144
-/// Maximum raw response body size carried through a `client.res.out` frame (base64 + JSON envelope stays under HUB_MSG_MAX_BYTES).
-pub let HUB_CLIENT_RES_MAX_BYTES : Int = 184320
 /// The messages of the mailbox remembered as taken (by msgId), most recent.
 pub let HUB_SEEN_MOST : Int = 1024
 /// Backoff between reconnects: 1 s doubling to 30 s; a ping every 25 s.
@@ -481,7 +479,7 @@ pub fn hub_client_hello_sign_message(
   hub_hello_sign_message(nonce, client_id, 0L, workspaces)
 }
 
-/// Paths that must stay on direct iroh (event streams, lock proofs, bulk drive transfers, previews).
+/// Paths that must stay on direct iroh (lock proofs, bulk drive transfers, previews).
 pub fn hub_client_iroh_only_path(path : String) -> Bool {
   let pb = path.to_bytes()
   let stripped = if path.starts_with("/admin/api/") {
@@ -499,29 +497,8 @@ pub fn hub_client_iroh_only_path(path : String) -> Bool {
   } else {
     stripped
   }
-  route == "/events" || route == "/lock" || route.starts_with("/lock/") ||
+  route.starts_with("/mesh/leaf") || route == "/lock" || route.starts_with("/lock/") ||
   route == "/drive/read" || route == "/drive/upload" || route.starts_with("/preview/")
-}
-
-/// Events carrying viewer-private or stream-control state that must never be fanned out workspace-wide.
-pub fn hub_is_private_or_control_event(event : String) -> Bool {
-  event == "made" || event == "missed" || event == "stars" || event == "progress" || event == "login-screen"
-}
-
-/// Classifies an SSE event into a focus-gated channel (`host`, `job:<id>`) or None (workspace-wide). A session's `live`
-/// deltas go to every client of the workspace, as a direct `/events` stream gives them: a focus names one station per
-/// client and moves with what the client shows, so gating them lost deltas between moves.
-pub fn hub_live_channel(event : String, data : base_codec::Json) -> Option[String] {
-  if event == "host" {
-    Some("host")
-  } else if event == "job-log" {
-    match station_common::json_str_field(data, "id") {
-      Some(id) if id != "" => Some("job:" + id)
-      _ => None
-    }
-  } else {
-    None
-  }
 }
 
 /// A frame the hub sent, checked for the fields the station reads; None when it is none (dropped, never thrown).
@@ -584,20 +561,6 @@ pub fn hub_decode_from_hub(text : String) -> Option[base_codec::Json] {
       Some(base_codec::Json::Arr(_)) => true
       _ => false
     })
-  } else if t == "client.req.in" {
-    str_field(f, "id") && str_field(f, "workspace") && any_str_field(f, "account") &&
-    str_field(f, "method") && str_field(f, "path")
-  } else if t == "client.res" {
-    str_field(f, "id") && nat_field(f, "status")
-  } else if t == "client.res.err" {
-    str_field(f, "id") && any_str_field(f, "code")
-  } else if t == "client.watch" {
-    str_field(f, "workspace")
-  } else if t == "client.event" {
-    str_field(f, "workspace") && str_field(f, "station") && str_field(f, "event") && has_field(f, "data")
-  } else if t == "client.live" {
-    str_field(f, "workspace") && str_field(f, "station") && str_field(f, "channel") &&
-    str_field(f, "event") && has_field(f, "data")
   } else if t == "client.life" {
     str_field(f, "workspace") && str_field(f, "station") && str_field(f, "status")
   } else if t == "error" {
@@ -630,6 +593,7 @@ pub fn hub_hello(
     ("type", s("hello")),
     ("protocol", base_codec::json_int(HUB_PROTOCOL)),
     ("role", s("station")),
+    ("caps", station_common::json_str_arr([HUB_STREAMS_V1])),
     ("station", s(station)),
     ("workspaces", station_common::json_str_arr(workspaces)),
     ("mode", s(mode)),
@@ -737,52 +701,6 @@ pub fn hub_ping(id : String) -> base_codec::Json {
 
 pub fn hub_pong(id : String) -> base_codec::Json {
   obj([("type", s("pong")), ("id", s(id))])
-}
-
-pub fn hub_client_res_out(
-  id : String,
-  status : Int,
-  body_b64 : Option[String],
-  code : Option[String],
-  error : Option[String],
-) -> base_codec::Json {
-  let f = [("type", s("client.res.out")), ("id", s(id)), ("status", base_codec::json_int(status))]
-  match body_b64 {
-    Some(b) => f.push(("bodyB64", s(b)))
-    None => ()
-  }
-  match code {
-    Some(c) => f.push(("code", s(c)))
-    None => ()
-  }
-  match error {
-    Some(e) => f.push(("error", s(e)))
-    None => ()
-  }
-  obj(f)
-}
-
-pub fn hub_station_event(
-  ws : String,
-  event : String,
-  data : base_codec::Json,
-  event_id : Option[String],
-) -> base_codec::Json {
-  let f = [("type", s("station.event")), ("workspace", s(ws)), ("event", s(event)), ("data", data)]
-  match event_id {
-    Some(i) => f.push(("eventId", s(i)))
-    None => ()
-  }
-  obj(f)
-}
-
-pub fn hub_station_live(
-  ws : String,
-  channel : String,
-  event : String,
-  data : base_codec::Json,
-) -> base_codec::Json {
-  obj([("type", s("station.live")), ("workspace", s(ws)), ("channel", s(channel)), ("event", s(event)), ("data", data)])
 }
 
 // ── the cursor (`<data>/mesh/hub-cursor.json`) ──

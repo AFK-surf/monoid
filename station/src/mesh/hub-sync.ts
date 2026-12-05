@@ -24,10 +24,9 @@ import { hashOf } from "../../../shared/log-keep.ts";
 import type { Json } from "../store/store.ts";
 import { type PeerBus, Refused, type PeerCall, type Rtt } from "./bus.ts";
 import { HubClient, type HubDial, HubError, type HubTokenResult, loadHubPqKey } from "./hub-client.ts";
-import { HubClientBridge } from "./hub-client-bridge.ts";
+import { HubStreamBridge } from "./hub-stream-bridge.ts";
 import { HUB_PEER, type HubSettings, type StateEvent, type StateItem, type StateKind, hubSettingsOf, hubUrl } from "./hub-protocol.ts";
 import type { Admin } from "../api/admin.ts";
-import type { Events } from "../api/events.ts";
 import type { Accepted } from "../cloud/provider.ts";
 import { HubSleep } from "./hub-sleep.ts";
 import { attachHubInbound, wrapPeerCallWithHub } from "./hub-transport.ts";
@@ -612,9 +611,8 @@ export type HubStart = {
   side: MeshSideShape;
   /// What answers a station's mesh directory exchange (scope-sync.ts `answer`).
   answerDirectory: (peer: string, workspace: string, request: any) => Promise<unknown>;
-  /// Optional admin API + events stream: when provided, bridges user clients on the hub (`role: "client"`).
+  /// Optional admin API: when provided, bridges user clients on the hub (`role: "client"`).
   admin?: Admin;
-  events?: Events;
   up?: () => boolean;
   accepted?: () => Accepted;
   /// When true, Hub URL and allowed workspaces come from `cloud.state.hub` and JWTs come from `tokenProvider`.
@@ -662,8 +660,8 @@ export function startHub(settings: HubSettings, s: HubStart) {
       if (!carries(ws)) return Promise.reject(new Refused("workspace is not enabled on this hub"));
       return answerPeerRequest(cloud, peers, s.answerDirectory, peer, ws, request);
     });
-    const clientBridge = s.admin !== undefined && s.events !== undefined
-      ? new HubClientBridge(client, { cloud, admin: s.admin, events: s.events, workspaces, ...(s.up ? { up: s.up } : {}), ...(s.accepted ? { accepted: s.accepted } : {}) })
+    const clientBridge = s.admin !== undefined
+      ? new HubStreamBridge(client, { cloud, admin: s.admin, workspaces, ...(s.up ? { up: s.up } : {}), ...(s.accepted ? { accepted: s.accepted } : {}) })
       : null;
     let offConn: (() => void) | null = null;
     let offDisc: (() => void) | null = null;
@@ -682,8 +680,8 @@ export function startHub(settings: HubSettings, s: HubStart) {
         }
         offConn = client.onConnected(notifyHub);
         offDisc = client.onDisconnected(notifyHub);
-        bridge.start();
         clientBridge?.start();
+        bridge.start();
         client.start();
         log.info("hub", "connecting through the workspace's hub", { url: settings.url, mode: settings.mode });
       }),

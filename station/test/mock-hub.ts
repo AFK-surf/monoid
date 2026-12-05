@@ -8,6 +8,7 @@
 // mailbox's seq: a station is let sleep only when nothing came to it after what it says it took and no ask to it is
 // under way. A station asleep told something is woken (`waker`), and as it says hello again (a later epoch) it is given
 // what it missed, the connection of its earlier epoch let go (`kicked`).
+import { decodeHubStream, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, HUB_RESET, STREAMS_V1, type HubStreamFrame } from "../../shared/hub-stream-frame.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { HUB_PROTOCOL, decodeToHub, encode, hubHelloSignMessage, type FromHub, type StateItem, type StateKind, type ToHub } from "../src/mesh/hub-protocol.ts";
 import { verifyHubPqSignature, type HubDial, type HubSocket, type HubSocketEvents } from "../src/mesh/hub-client.ts";
@@ -29,8 +30,12 @@ type Conn = {
   epoch: number;
   workspaces: string[];
   mode: "resident" | "serverless";
-  focus: { workspace: string; station: string; open: string[]; host: boolean; job: string[] } | null;
+  streams: boolean;
+  lastStream: number;
+  byClientId: Map<number, StreamRoute>;
 };
+
+type StreamRoute = { client: Conn; station: Conn; clientId: number; stationId: number; priority: number; requestFin: boolean; responseFin: boolean };
 
 type Station = {
   conn: Conn | null;
@@ -61,7 +66,9 @@ export class MockHub {
   readonly #stations = new Map<string, Station>();
   readonly #state = new Map<string, { seq: number; kept: Map<string, Kept> }>();
   readonly #asks = new Map<string, { caller: Conn; callerId: string; to: string; fanout?: FanoutWait }>();
-  readonly #clientReqs = new Map<string, { caller: Conn; callerId: string; to: string }>();
+  readonly #streams = new Map<number, StreamRoute>();
+  #streamId = 0;
+  observeBinary: ((frame: HubStreamFrame, role: Conn["role"]) => void) | null = null;
   #ids = 0;
   #pending = 0;
   readonly counts: MockHubCounts = { dials: 0, in: new Map(), out: new Map() };
@@ -78,7 +85,7 @@ export class MockHub {
     const conn: Conn = {
       id: ++this.#ids, nonce: randomBytes(16).toString("hex"), on, open: true,
       role: "station", station: null, account: "", readOnly: false,
-      epoch: 0, workspaces: [], mode: "resident", focus: null,
+      epoch: 0, workspaces: [], mode: "resident", streams: false, lastStream: 0, byClientId: new Map(),
     };
     this.counts.dials++;
     this.#conns.add(conn);
@@ -164,25 +171,23 @@ export class MockHub {
       if (st.state !== "asleep") st.state = "away";
       // (an ask to it answered no more)
       for (const id of [...st.asking]) this.#answer(id, { error: "the station went away", code: "no_link" });
-      for (const [id, cr] of [...this.#clientReqs]) {
-        if (cr.to === conn.station) {
-          this.#clientReqs.delete(id);
-          this.#send(cr.caller, { type: "client.res.err", id: cr.callerId, code: "no_link", error: "the station went away" });
-        }
-      }
       for (const ws of conn.workspaces) this.#broadcastLife(ws, conn.station!, st.state, st.mode, st.epoch);
     }
-    if (conn.role === "client" && conn.focus !== null) {
-      const prev = conn.focus;
-      conn.focus = null;
-      this.#notifyWatch(prev.workspace, prev.station);
-    }
     for (const [id, a] of this.#asks) if (a.caller === conn && a.fanout === undefined) this.#asks.delete(id);
-    for (const [id, cr] of this.#clientReqs) if (cr.caller === conn) this.#clientReqs.delete(id);
+    for (const route of this.#streams.values()) {
+      if (route.client === conn) {
+        this.#binaryTo(route.station, { kind: "RST", id: route.stationId, flags: route.priority, code: HUB_RESET.CLIENT_GONE, reason: "" });
+        this.#forgetStream(route);
+      } else if (route.station === conn) {
+        this.#binaryTo(route.client, { kind: "RST", id: route.clientId, flags: route.priority, code: HUB_RESET.STATION_OFFLINE, reason: "" });
+        this.#forgetStream(route);
+      }
+    }
     this.#later(() => conn.on.close(code, reason));
   }
 
-  #heard(conn: Conn, text: string): void {
+  #heard(conn: Conn, text: string | Uint8Array): void {
+    if (typeof text !== "string") return this.#binary(conn, text);
     const f = decodeToHub(text);
     if (f === null) return this.#send(conn, { type: "error", code: "bad_frame", error: "not a v1 frame" });
     this.counts.in.set(f.type, (this.counts.in.get(f.type) ?? 0) + 1);
@@ -210,11 +215,6 @@ export class MockHub {
       case "sleep.req": return this.#sleep(conn, f);
       case "wake.pending": case "wake.fail": return;
       case "client.stations": return this.#clientStations(conn, f);
-      case "client.req": return this.#clientReq(conn, f);
-      case "client.res.out": return this.#clientResOut(f);
-      case "client.focus": return this.#clientFocus(conn, f);
-      case "station.event": return this.#stationEvent(conn, f);
-      case "station.live": return this.#stationLive(conn, f);
     }
   }
 
@@ -237,6 +237,7 @@ export class MockHub {
       this.#send(conn, { type: "error", code: "unauthorized", error: "invalid ML-DSA-87 signature" });
       return this.#later(() => this.#close(conn, 4003, "unauthorized"));
     }
+    conn.streams = f.caps?.includes(STREAMS_V1) === true;
     if (f.role === "client") {
       conn.role = "client";
       conn.station = f.station;
@@ -246,7 +247,7 @@ export class MockHub {
       conn.workspaces = [...f.workspaces];
       this.#send(conn, {
         type: "welcome", protocol: HUB_PROTOCOL, hubId: this.hubId, station: f.station, epoch: 0,
-        role: "client", account: conn.account, readOnly: conn.readOnly,
+        role: "client", account: conn.account, readOnly: conn.readOnly, caps: [STREAMS_V1],
       });
       return;
     }
@@ -283,7 +284,7 @@ export class MockHub {
     st.state = "online";
     // (what it says it took of its mailbox is taken: never given again)
     if ((f.lastInboxSeq ?? 0) > st.acked) st.acked = f.lastInboxSeq!;
-    this.#send(conn, { type: "welcome", protocol: HUB_PROTOCOL, hubId: this.hubId, station: f.station, epoch: f.epoch });
+    this.#send(conn, { type: "welcome", protocol: HUB_PROTOCOL, hubId: this.hubId, station: f.station, epoch: f.epoch, caps: [STREAMS_V1] });
     for (const ws of conn.workspaces) this.#broadcastLife(ws, f.station, st.state, st.mode, st.epoch);
     for (const m of st.inbox) if (m.seq > st.acked) this.#deliver(conn, m);
   }
@@ -427,100 +428,60 @@ export class MockHub {
     this.#send(conn, { type: "client.stations.ok", id: f.id, workspace: f.workspace, stations });
   }
 
-  #clientReq(conn: Conn, f: Extract<ToHub, { type: "client.req" }>): void {
-    if (!conn.workspaces.includes(f.workspace)) {
-      return this.#send(conn, { type: "client.res.err", id: f.id, code: "refused", error: "workspace not permitted" });
-    }
-    const st = this.#stations.get(f.to);
-    if (st === undefined || st.conn === null || !st.conn.workspaces.includes(f.workspace)) {
-      return this.#send(conn, { type: "client.res.err", id: f.id, code: "no_link", error: "station not connected" });
-    }
-    const id = `c${++this.#ids}`;
-    this.#clientReqs.set(id, { caller: conn, callerId: f.id, to: f.to });
-    this.#send(st.conn, {
-      type: "client.req.in", id, workspace: f.workspace, account: conn.account, readOnly: conn.readOnly,
-      method: f.method, path: f.path,
-      ...(f.headers !== undefined ? { headers: f.headers } : {}),
-      ...(f.bodyB64 !== undefined ? { bodyB64: f.bodyB64 } : {}),
-      ...(f.credential !== undefined ? { credential: f.credential } : {}),
-    });
+  #binaryTo(conn: Conn, frame: HubStreamFrame): void {
+    if (!conn.open) return;
+    const bytes = encodeHubStream(frame);
+    this.counts.out.set(frame.kind, (this.counts.out.get(frame.kind) ?? 0) + 1);
+    this.#later(() => conn.open && conn.on.message(bytes));
   }
 
-  #clientResOut(f: Extract<ToHub, { type: "client.res.out" }>): void {
-    const req = this.#clientReqs.get(f.id);
-    if (req === undefined) return;
-    this.#clientReqs.delete(f.id);
-    if (f.code !== undefined) {
-      this.#send(req.caller, { type: "client.res.err", id: req.callerId, code: f.code, ...(f.error ? { error: f.error } : {}) });
-    } else {
-      this.#send(req.caller, {
-        type: "client.res", id: req.callerId, status: f.status,
-        ...(f.headers !== undefined ? { headers: f.headers } : {}),
-        ...(f.bodyB64 !== undefined ? { bodyB64: f.bodyB64 } : {}),
-      });
-    }
+  #forgetStream(route: StreamRoute): void {
+    this.#streams.delete(route.stationId);
+    route.client.byClientId.delete(route.clientId);
   }
 
-  #clientFocus(conn: Conn, f: Extract<ToHub, { type: "client.focus" }>): void {
-    if (!conn.workspaces.includes(f.workspace)) return;
-    const prev = conn.focus;
-    conn.focus = f.station === "" ? null : {
-      workspace: f.workspace, station: f.station,
-      open: [...(f.open ?? [])], host: f.host === true,
-      job: (f.logs ?? []).map((l) => l.job),
-    };
-    if (prev !== null && (prev.workspace !== f.workspace || prev.station !== f.station)) {
-      this.#notifyWatch(prev.workspace, prev.station);
-    }
-    if (f.station !== "") this.#notifyWatch(f.workspace, f.station);
-  }
-
-  #notifyWatch(ws: string, station: string): void {
-    const st = this.#stations.get(station);
-    if (st === undefined || st.conn === null || !st.conn.workspaces.includes(ws)) return;
-    const open = new Set<string>();
-    const job = new Set<string>();
-    let host = false;
-    for (const c of this.#conns) {
-      if (!c.open || c.role !== "client" || c.focus === null) continue;
-      if (c.focus.workspace !== ws || c.focus.station !== station) continue;
-      for (const k of c.focus.open) open.add(k);
-      for (const j of c.focus.job) job.add(j);
-      if (c.focus.host) host = true;
-    }
-    this.#send(st.conn, {
-      type: "client.watch", workspace: ws, open: [...open].sort(), host,
-      logs: [...job].sort().map((j): [string, number] => [j, 200]),
-    });
-  }
-
-  #stationEvent(conn: Conn, f: Extract<ToHub, { type: "station.event" }>): void {
-    if (conn.role !== "station" || !conn.workspaces.includes(f.workspace)) return;
-    for (const c of this.#conns) {
-      if (!c.open || c.role !== "client" || !c.workspaces.includes(f.workspace)) continue;
-      this.#send(c, {
-        type: "client.event", workspace: f.workspace, station: conn.station!, event: f.event,
-        ...(f.eventId !== undefined ? { eventId: f.eventId } : {}),
-        ...(f.key !== undefined ? { key: f.key } : {}),
-        data: f.data,
-      });
-    }
-  }
-
-  #stationLive(conn: Conn, f: Extract<ToHub, { type: "station.live" }>): void {
-    if (conn.role !== "station" || !conn.workspaces.includes(f.workspace)) return;
-    for (const c of this.#conns) {
-      if (!c.open || c.role !== "client" || c.focus === null) continue;
-      if (c.focus.workspace !== f.workspace || c.focus.station !== conn.station) continue;
-      const watches =
-        (f.channel === "host" && c.focus.host) ||
-        (f.channel.startsWith("open:") && c.focus.open.includes(f.channel.slice(5))) ||
-        (f.channel.startsWith("job:") && c.focus.job.includes(f.channel.slice(4)));
-      if (watches) {
-        this.#send(c, { type: "client.live", workspace: f.workspace, station: conn.station!, channel: f.channel, event: f.event, data: f.data });
+  #binary(conn: Conn, bytes: Uint8Array): void {
+    const frame = decodeHubStream(bytes);
+    if (!conn.streams || frame === null) return;
+    this.counts.in.set(frame.kind, (this.counts.in.get(frame.kind) ?? 0) + 1);
+    this.observeBinary?.(frame, conn.role);
+    const priority = frame.flags & FLAG_SSE_PRIO;
+    if (conn.role === "client") {
+      if (frame.kind === "OPEN") {
+        const station = this.#stations.get(frame.station)?.conn;
+        const reset = (code: 1 | 5 | 6 | 7) => this.#binaryTo(conn, { kind: "RST", id: frame.id, flags: priority, code, reason: "" });
+        if (frame.id <= conn.lastStream) return reset(HUB_RESET.PROTOCOL_ERROR);
+        conn.lastStream = frame.id;
+        if (!conn.workspaces.includes(frame.workspace)) return reset(HUB_RESET.FORBIDDEN);
+        if (!station || !station.workspaces.includes(frame.workspace)) return reset(HUB_RESET.STATION_OFFLINE);
+        if (!station.streams) return reset(HUB_RESET.UNSUPPORTED);
+        const route = { client: conn, station, clientId: frame.id, stationId: ++this.#streamId, priority, requestFin: Boolean(frame.flags & FLAG_FIN), responseFin: false };
+        this.#streams.set(route.stationId, route);
+        conn.byClientId.set(route.clientId, route);
+        this.#binaryTo(station, { ...frame, id: route.stationId });
+        return;
       }
+      const route = conn.byClientId.get(frame.id);
+      if (!route || priority !== route.priority || !["DATA", "RST", "WIN"].includes(frame.kind)) return;
+      this.#binaryTo(route.station, { ...frame, id: route.stationId });
+      if (frame.kind === "DATA" && (frame.flags & FLAG_FIN)) route.requestFin = true;
+      if (frame.kind === "RST" || (route.requestFin && route.responseFin)) this.#forgetStream(route);
+      return;
+    }
+    if (conn.role !== "station") return;
+    const deliver = (route: StreamRoute | undefined, f: HubStreamFrame) => {
+      if (!route || route.station !== conn || priority !== route.priority) return;
+      this.#binaryTo(route.client, { ...f, id: route.clientId });
+      if ((f.kind === "RES" || f.kind === "DATA") && (f.flags & FLAG_FIN)) route.responseFin = true;
+      if (f.kind === "RST" || (route.requestFin && route.responseFin)) this.#forgetStream(route);
+    };
+    if (frame.kind === "MDATA") {
+      for (const id of frame.targets) deliver(this.#streams.get(id), { kind: "DATA", id, flags: frame.flags, body: frame.body });
+    } else if (frame.kind !== "OPEN") {
+      deliver(this.#streams.get(frame.id), frame);
     }
   }
+
 }
 
 class FanoutWait {

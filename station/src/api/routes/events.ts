@@ -3,6 +3,7 @@ import { type Request, error, param } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { jobSeen, sessionSeen } from "../seen.ts";
 import { readOnly } from "../../mesh/credential.ts";
+import { langOf } from "../../ops/i18n.ts";
 
 /// A query's values for `name`, in order (`asked.params`).
 const all = (r: Request, name: string) => r.query.filter(([k]) => k === name).map(([, v]) => v);
@@ -52,7 +53,7 @@ export const routes = ({ events, sessionExists, store }: Tools): Route[] => [
       // projects `overview-patch` frames with the same `Overview` rules as full `overview`, so clients behind the
       // station's newest runtime list stay on incremental patches instead of falling back to full broadcasts.
       const overviewPatch = param(r, "overviewPatch") === "1";
-      return events.open(r.viewer, r.lang, param(r, "host") === "1", live, logs, param(r, "since") ?? null, param(r, "brief") === "1", logins, running, spare, overviewPatch);
+      return events.open(r.viewer, langOf(param(r, "lang") ?? r.lang), param(r, "host") === "1", live, logs, param(r, "since") ?? null, param(r, "brief") === "1", logins, running, spare, overviewPatch, { noping: param(r, "noping") === "1", signal: r.signal, hub: r.hubEvents });
     },
   },
 ];

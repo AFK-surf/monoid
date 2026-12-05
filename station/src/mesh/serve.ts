@@ -1,3 +1,4 @@
+import type { HubEventStream } from "../api/events.ts";
 // Members' connections over the mesh (the Rust station's main.rs `serve`, `relay_request`). Wire format, on ALPN
 // `stillfail/admin/1`: the first bidirectional stream
 // carries credentials, one JSON line each, answered with one JSON line (a later line renews); every other stream is
@@ -1187,7 +1188,7 @@ export function tagged(handled: Answer, headers: Record<string, string>): Answer
 }
 
 /// Whether a request only reads (what is let go when its device stops reading).
-const readsOf = (method: string, path: string) => {
+export const readsOf = (method: string, path: string) => {
   const rest = path.slice("/admin/api".length);
   const at = rest.indexOf("?");
   return method === "GET" || (method === "POST" && /^\/*(batch|changed\/(chats|threads|sessions|shared))$/.test(at < 0 ? rest : rest.slice(0, at)));
@@ -1196,7 +1197,7 @@ const readsOf = (method: string, path: string) => {
 /// A request's answer once its body is in, as the admin API and the station's own routes give it (not compressed), with
 /// the headers it went on with and its path after /admin/api.
 /// `plain`: the station's own word that it is not started, said as it is (not compressed, no length said).
-async function handledOf(m: Members, method: string, path: string, head: any, body: Buffer, viewer: Admitted["viewer"], signal?: AbortSignal): Promise<{ handled: Answer; headers: Record<string, string>; rest: string; plain?: true }> {
+async function handledOf(m: Pick<Members, "cloud" | "admin" | "up">, method: string, path: string, head: any, body: Buffer, viewer: Admitted["viewer"], signal?: AbortSignal, hubEvents?: HubEventStream): Promise<{ handled: Answer; headers: Record<string, string>; rest: string; plain?: true }> {
   const json = (status: number, said: unknown): Answer => ({ status, headers: { "content-type": "application/json" }, body: Buffer.from(typeof said === "string" ? said : JSON.stringify(said)) });
   // A lock route's answer, a POST's once the person's chains it took are on disk (person-chains.ts `written`): one that
   // could not be written is not said kept.
@@ -1256,16 +1257,17 @@ async function handledOf(m: Members, method: string, path: string, head: any, bo
     viewer,
     lang: langOfCore(headers),
     ...(signal ? { signal } : {}),
+    ...(hubEvents ? { hubEvents } : {}),
   });
   return { handled, headers, rest };
 }
 
 /// A request the reader gave back (served.ts `fallback`), answered as one on a stream is once its body is in:
 /// its body as it comes where it comes so (GET /events), not compressed.
-export async function answerGiven(m: Members, viewer: Admitted["viewer"], head: any, body: Buffer, signal?: AbortSignal): Promise<Answer> {
+export async function answerGiven(m: Pick<Members, "cloud" | "admin" | "up">, viewer: Admitted["viewer"], head: any, body: Buffer, signal?: AbortSignal, hubEvents?: HubEventStream): Promise<Answer> {
   const method: string = typeof head?.method === "string" ? head.method.toUpperCase() : "GET";
   const path: string = typeof head?.path === "string" ? head.path : "";
-  return (await handledOf(m, method, path, head, body, viewer, signal)).handled;
+  return (await handledOf(m, method, path, head, body, viewer, signal, hubEvents)).handled;
 }
 
 /// A request the reader gave back (served.ts `fallback`), answered as one on a stream is once its body is in.

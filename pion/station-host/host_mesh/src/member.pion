@@ -98,6 +98,7 @@ pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
 pub enum MemberNote {
   Asked(MemberAsk)
   Gone(Int64)
+  Ready(Int64)
   // An event for the members' streams of a workspace the plane keeps (its name, data JSON, workspace, key).
   Told(String, String, String, String)
 }
@@ -767,6 +768,11 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     match self.workspaces_route(door,sid,viewer,method,api,frame.body().to_string(),secs) { Some((status,answer)) => self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd); None => () }
     return
   }
+  if api == "/station-marks" || api == "/station-mark" {
+    let (status,answer) = self.hub_marks_route(viewer,method,api,frame.body().to_string())
+    self.member_reply(door,sid,status,"application/json",answer)
+    return
+  }
   if api == "/ways" {
     let (status,answer) = self.ways_route(viewer,method,frame.body().to_string(),now,secs,clock_now_ms_host())
     self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd)
@@ -852,6 +858,10 @@ fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, kin
 
 // An answer of the part that serves members' requests: its type, or the JSON text of its headers (`told_headers`).
 fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, body : String) -> Unit {
+  match self.hub.members.get(token) {
+    Some(id) => { self.hub_result(self.hub.streams[id],status,kind,body,true,true); return }
+    None => ()
+  }
   let asked = match self.members.asked.get(token) { Some(a) => a; None => return }
   let _ = self.members.asked.remove(token)
   match self.members.doors.get(asked.conn) { Some(door) => self.member_reply(door,asked.stream,status,kind,body,zstd=asked.zstd); None => () }
@@ -874,6 +884,7 @@ fn clock_now_ms_host() -> Int64 { host_shim::wall_ms() }
 
 // The cloud's state or a lock changed: each door's member as they are now, the gone ones closed (serve.ts `gone`).
 fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
+  self.hub_recheck(secs)
   for conn in self.members.doors.keys() {
     let door = match self.members.doors.get(conn) { Some(d) => d; None => continue }
     if door.viewer.is_none() { continue }
@@ -881,4 +892,13 @@ fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
   }
   self.peer_duplex_check(secs)
   self.peer_exchanges_check(secs)
+}
+
+pub fn MemberAsk::read_more(self : MemberAsk) -> Bool {
+  self.inbox.input.send(PlaneMessage::ReadyForMore(self.token))
+}
+
+// A batch page reads with the original member and headers, through the same scope checks as a single GET.
+pub fn member_batch_read(ask : MemberAsk, path : String) -> MemberAsk {
+  MemberAsk::{ ..ask, method: "GET", path, body: "", once: None }
 }

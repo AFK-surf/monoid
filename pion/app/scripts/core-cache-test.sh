@@ -6,6 +6,8 @@
 # there that directory as A and HERMES_HOST, each case's checkout SF_SRC).
 #   pion/app/scripts/core-cache-test.sh [all | checkout | keyed]
 set -euo pipefail
+# From a Git hook, the fixture's Git commands must address its own repository and index.
+while IFS= read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars)
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$root/out"
 fixture=$(mktemp -d "$root/out/core-cache-test.XXXXXX")

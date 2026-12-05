@@ -212,6 +212,7 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
 // What the logins have to tell agents, told: here as a station notice (an ended one's cards closed), there by
 // `login.told`.
 fn Remoting::logins_said(self : Remoting) -> Unit {
+  self.event_logins_changed()
   for t in self.logins.take_tells() {
     match t {
       Here(chat,id,ended,text,ws) => {
