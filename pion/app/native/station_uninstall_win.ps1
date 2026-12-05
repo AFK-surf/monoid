@@ -16,11 +16,11 @@ if ($base.Contains(' ')) { Fail "a space in $base" }
 
 # a station in <base>\<name>: its release (the repository's command in it), its Node, Helper, run, an app.old, its
 # data (mesh\cloud.json), its command, and a launcher's stand-in running from its release (its pid in run\station.json)
-function Station([string]$name) {
+function Station([string]$name, [string]$crossCwd = '') {
   $root = Join-Path $base $name
   $d = Join-Path $root '.stillfail'
   $bin = Join-Path $root 'bin'
-  foreach ($dir in 'app\bin', 'app\mesh\target\release', 'run', 'node\v24', 'helper', 'mesh', 'app.old-1') { New-Item -ItemType Directory -Force (Join-Path $d $dir) | Out-Null }
+  foreach ($dir in 'app\bin', 'app\mesh\target\release', 'run\bin', 'run\runners', 'node\v24', 'helper', 'mesh', 'app.old-1') { New-Item -ItemType Directory -Force (Join-Path $d $dir) | Out-Null }
   New-Item -ItemType Directory -Force $bin | Out-Null
   Copy-Item (Join-Path $repo 'bin\stillfail.ps1'), (Join-Path $repo 'bin\stillfail.cmd') (Join-Path $d 'app\bin')
   Set-Content (Join-Path $d 'mesh\cloud.json') '{"workspace":"ws1"}'
@@ -30,7 +30,16 @@ function Station([string]$name) {
   Copy-Item (Join-Path $env:SystemRoot 'System32\PING.EXE') $launcher
   $p = Start-Process -FilePath $launcher -ArgumentList '-n', '600', '127.0.0.1' -WindowStyle Hidden -PassThru
   Set-Content (Join-Path $d 'run\station.json') ('{"pid":' + $p.Id + '}')
-  return @{ data = $d; bin = $bin; process = $p }
+  $runner = Join-Path $d 'run\bin\stillfail-runner-0123456789abcdef.exe'
+  Copy-Item (Join-Path $env:SystemRoot 'System32\PING.EXE') $runner
+  $rp = Start-Process -FilePath $runner -ArgumentList '-n', '600', '127.0.0.1' -WindowStyle Hidden -PassThru
+  $sharedDir = Join-Path $base 'shared-runner'
+  New-Item -ItemType Directory -Force $sharedDir | Out-Null
+  $sharedRunner = Join-Path $sharedDir 'stillfail-runner-shared.exe'
+  if (-not (Test-Path $sharedRunner)) { Copy-Item $exe $sharedRunner }
+  $cwdArg = if ($crossCwd) { $crossCwd } else { $d }
+  $dp = Start-Process -FilePath $sharedRunner -ArgumentList '--dir', (Join-Path $d 'run\runners'), '--id', "sess-$name", '--cwd', $cwdArg, '--', 'cmd.exe' -WindowStyle Hidden -PassThru
+  return @{ data = $d; bin = $bin; process = $p; runner = $rp; dirRunner = $dp }
 }
 # its tasks as install.ps1 and the station register them (run at sign-in, its update's), running what is in `data`
 function Tasks([string]$data) {
@@ -46,6 +55,8 @@ function Gone($s, [string]$how) {
   if (Has $task) { Fail "${how}: its task is still there" }
   if (Has "$task update") { Fail "${how}: its update's task is still there" }
   if (Get-Process -Id $s.process.Id -ErrorAction SilentlyContinue) { Fail "${how}: its launcher still runs" }
+  if ($s.runner -and (Get-Process -Id $s.runner.Id -ErrorAction SilentlyContinue)) { Fail "${how}: its runner still runs" }
+  if ($s.dirRunner -and (Get-Process -Id $s.dirRunner.Id -ErrorAction SilentlyContinue)) { Fail "${how}: its --dir runner still runs" }
   foreach ($part in 'app', 'app.old-1', 'node', 'helper', 'run', 'windows.json') { if (Test-Path (Join-Path $d $part)) { Fail "${how}: $part is still there" } }
   if (-not (Test-Path (Join-Path $d 'mesh\cloud.json'))) { Fail "${how}: its data went with it" }
   if (-not (Test-Path (Join-Path $d 'uninstalled'))) { Fail "${how}: not said taken away" }
@@ -62,12 +73,16 @@ function ByApp([string]$data) {
 }
 
 try {
-  # The app's way: another station's tasks (they run another directory) are left as they are; its own go.
-  $one = Station 'one'
-  $other = Station 'other'
+  # The app's way: another station's tasks and runners (even one whose --cwd points inside the uninstalled station's
+  # run\runners) are left as they are; its own go.
+  $one = Station 'one' (Join-Path $base 'other\.stillfail\run\runners')
+  $other = Station 'other' (Join-Path $base 'one\.stillfail\run\runners')
   Tasks $one.data
   ByApp $other.data
   if (-not (Has $task)) { Fail "a station apart took away another's task" }
+  if (-not (Get-Process -Id $one.runner.Id -ErrorAction SilentlyContinue)) { Fail "a station apart stopped another station's runner" }
+  if (-not (Get-Process -Id $one.dirRunner.Id -ErrorAction SilentlyContinue)) { Fail "a station apart stopped another station's --dir runner whose --cwd pointed into it" }
+  if (Get-Process -Id $other.dirRunner.Id -ErrorAction SilentlyContinue) { Fail "uninstalling other did not stop its own --dir runner" }
   ByApp $one.data
   Gone $one 'the app'
   Write-Host "station uninstall (windows): the app's, its tasks, launcher, release and command gone, its data kept"

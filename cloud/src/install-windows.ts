@@ -102,6 +102,15 @@ function Download([string]$url, [string]$file) {
 }
 
 $data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { Join-Path $env:USERPROFILE ('.' + $product) }
+# Each product's own home (~\\.stillfail, ~\\.monoid) keeps its own task, rescue task and CLI command
+# even when updated from another product's cloud (matching cloud/src/install.ts's svc_owner rule).
+$fullData = try { [IO.Path]::GetFullPath($data).TrimEnd('\\', '/') } catch { '' }
+$fullHome = try { [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\\', '/') } catch { '' }
+if ($fullData -and $fullHome -and (Split-Path -Parent $fullData) -eq $fullHome) {
+  $leafData = Split-Path -Leaf $fullData
+  if ($leafData -eq '.stillfail') { $product = 'stillfail'; $productName = 'still.fail' }
+  elseif ($leafData -eq '.monoid') { $product = 'monoid'; $productName = 'monoid' }
+}
 $run = Join-Path $data 'run'
 # Where the update is, for the station to show on its pages: download, restart.
 function Step([string]$what) { if (Test-Path $run) { Set-Content -Path (Join-Path $run 'update.step') -Value $what -ErrorAction SilentlyContinue } }

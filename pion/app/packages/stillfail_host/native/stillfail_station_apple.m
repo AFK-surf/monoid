@@ -13,7 +13,8 @@
 #include "post_api.h"
 #include "mini_json.h"
 #include "station_calls_utf8.h"  // the UTF-8 calls handed to the host
-#include "station_install.h"  // what the installer is handed
+#include "station_home.h"        // monoid fallback to legacy ~/.stillfail
+#include "station_install.h"     // what the installer is handed
 
 // What it says changed (a step of the installer, an act done): a message posted on the app's channel for it, which
 // builds the next frame whole (@ui.on_message's), as a frame asked for did when this was the host's.
@@ -30,22 +31,45 @@ static NSString *local_failed = nil;
 static int local_percent = -1;   // how far the installer's download is (local_heard, below), -1 not said
 static NSString *local_said = nil; // the last step the installer said
 // (another product's app, its station's own: MBUI_STATION_ID's directory, MBUI_STATION_LABEL's service; cloud/src/
-// install.ts names them so, monoid's ~/.monoid and build.monoid.station beside still.fail's)
-static NSString *local_env(const char *name, NSString *otherwise) {
-  const char *v = getenv(name);
-  return v && *v ? @(v) : otherwise;
-}
-static NSString *local_data(void) {
-  return [NSHomeDirectory() stringByAppendingPathComponent:[@"." stringByAppendingString:local_env("MBUI_STATION_ID", @"stillfail")]];
-}
-static NSString *local_service(void) {
-  NSString *own = local_env("MBUI_STATION_LABEL", @"fail.still.station");
-  NSArray *labels = [own isEqualToString:@"fail.still.station"] ? @[ own, @"org.3720.ember.station" ] : @[ own ];
+// install.ts names them so, monoid's ~/.monoid and build.monoid.station beside still.fail's; when a monoid app has no
+// ~/.monoid station yet but legacy ~/.stillfail is present, fall back to managing ~/.stillfail together with its
+// fail.still.station service and stillfail CLI link.)
+static NSString *local_moved_to(NSString *data);
+static NSString *local_service_in(NSArray<NSString *> *labels) {
   for (NSString *label in labels) {
     NSString *plist = [NSString stringWithFormat:@"%@/Library/LaunchAgents/%@.plist", NSHomeDirectory(), label];
     if ([NSFileManager.defaultManager fileExistsAtPath:plist]) return label;
   }
   return nil;
+}
+static BOOL local_dir_has_station(NSString *data, NSArray<NSString *> *labels) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  if (local_moved_to(data) != nil) return YES;
+  if ([fm fileExistsAtPath:[data stringByAppendingPathComponent:@"mesh/cloud.json"]]) return YES;
+  if ([fm fileExistsAtPath:[data stringByAppendingPathComponent:@"app"]]) return YES;
+  if ([fm fileExistsAtPath:[data stringByAppendingPathComponent:@"uninstalled"]]) return YES;
+  return local_service_in(labels) != nil;
+}
+static station_target local_target(void) {
+  const char *cid = getenv("MBUI_STATION_ID");
+  const char *clabel = getenv("MBUI_STATION_LABEL");
+  if (cid && strcmp(cid, "monoid") == 0) {
+    NSString *own_dir = [NSHomeDirectory() stringByAppendingPathComponent:@".monoid"];
+    NSString *own_label = (clabel && *clabel) ? @(clabel) : @"build.monoid.station";
+    NSString *legacy_dir = [NSHomeDirectory() stringByAppendingPathComponent:@".stillfail"];
+    int own_present = local_dir_has_station(own_dir, @[ own_label ]) ? 1 : 0;
+    int legacy_present = own_present ? 0 : (local_dir_has_station(legacy_dir, @[ @"fail.still.station", @"org.3720.ember.station" ]) ? 1 : 0);
+    return station_home_resolve(cid, NULL, clabel, own_present, legacy_present);
+  }
+  return station_home_resolve(cid, NULL, clabel, 0, 0);
+}
+static NSString *local_data_for(station_target t) {
+  return [NSHomeDirectory() stringByAppendingPathComponent:[@"." stringByAppendingString:@(t.id)]];
+}
+static NSString *local_service_for(station_target t) {
+  NSString *own = @(t.mac_label);
+  NSArray *labels = [own isEqualToString:@"fail.still.station"] ? @[ own, @"org.3720.ember.station" ] : @[ own ];
+  return local_service_in(labels);
 }
 static NSDictionary *local_json(NSString *path) {
   NSData *d = [NSData dataWithContentsOfFile:path];
@@ -73,8 +97,9 @@ static BOOL local_moves(NSString *data) {
 static NSString *sf_station_said(void) {
   // An isolated end-to-end run must not inspect the person's installed station.
   if (getenv("MBUI_ISOLATED_STATION")) return @"";
-  NSString *data = local_data();
-  NSString *service = local_service();
+  station_target t = local_target();
+  NSString *data = local_data_for(t);
+  NSString *service = local_service_for(t);
   NSString *moved = local_moved_to(data);
   // (moved to a disk not connected: its link is there, what it names not)
   BOOL there = [NSFileManager.defaultManager fileExistsAtPath:data] || moved != nil;
@@ -221,7 +246,7 @@ static void local_heard(NSData *piece) {
   });
 }
 
-static NSString *local_install(NSString *json) {
+static NSString *local_install(NSString *json, NSString *data) {
   // (what it is handed: station_install.h, held by its test)
   station_ask ask;
   if (!station_ask_read(json.UTF8String, &ask)) return @"origin";
@@ -235,8 +260,8 @@ static NSString *local_install(NSString *json) {
   NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
   [env addEntriesFromDictionary:login_env()];
   if (beta) env[@"STILLFAIL_CHANNEL"] = @"beta";
-  // (this app's own station, never one a STILLFAIL_DATA the app was started with names)
-  env[@"STILLFAIL_DATA"] = local_data();
+  // (this app's resolved station target, never one a STILLFAIL_DATA the app was started with names)
+  env[@"STILLFAIL_DATA"] = data;
   NSTask *t = [NSTask new];
   t.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
   t.arguments = args;
@@ -360,13 +385,11 @@ static void local_helper_quit(NSString *data) {
 // cleared, its plist removed), what still runs of it stopped, its Helper quit, ~/.local/bin's link to its release and
 // the release removed, its data kept and said taken away (`uninstalled`). Done with no release there too (a service
 // left of one removed by hand). nil when it did, else why not.
-static NSString *local_uninstall(NSString *data) {
+static NSString *local_uninstall(NSString *data, station_target t) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSString *domain = [NSString stringWithFormat:@"gui/%d", getuid()];
-  NSString *own = local_env("MBUI_STATION_LABEL", @"fail.still.station");
-  NSString *rescue = [own hasSuffix:@".station"]
-      ? [[own substringToIndex:own.length - 8] stringByAppendingString:@".rescue"]
-      : [own stringByAppendingString:@".rescue"];
+  NSString *own = @(t.mac_label);
+  NSString *rescue = @(t.mac_rescue);
   NSArray *labels = [own isEqualToString:@"fail.still.station"]
       ? @[ own, @"org.3720.ember.station", rescue ]
       : @[ own, rescue ];
@@ -390,7 +413,7 @@ static NSString *local_uninstall(NSString *data) {
     for (int i = 0; i < 50 && kill(pid, 0) == 0; i++) usleep(100000);
   }
   local_helper_quit(data);
-  NSString *link = [NSHomeDirectory() stringByAppendingPathComponent:[@".local/bin" stringByAppendingPathComponent:local_env("MBUI_STATION_ID", @"stillfail")]];
+  NSString *link = [NSHomeDirectory() stringByAppendingPathComponent:[@".local/bin" stringByAppendingPathComponent:@(t.id)]];
   NSString *to = [fm destinationOfSymbolicLinkAtPath:link error:nil];
   // (the release's own path and a slash: stringByAppendingPathComponent takes a trailing one off, and app.old/… is not it)
   if ([to hasPrefix:[[data stringByAppendingPathComponent:@"app"] stringByAppendingString:@"/"]]) [fm removeItemAtPath:link error:nil];
@@ -405,7 +428,8 @@ static NSString *local_uninstall(NSString *data) {
 
 static void sf_station_act(NSString *a) {
   if (getenv("MBUI_ISOLATED_STATION")) return;
-  NSString *data = local_data();
+  station_target target = local_target();
+  NSString *data = local_data_for(target);
   // `install {…}`, `update {…}`: the installer (local_install), off the main thread, as the others
   NSRange space = [a rangeOfString:@" "];
   if (space.location != NSNotFound && ([a hasPrefix:@"install "] || [a hasPrefix:@"update "])) {
@@ -422,7 +446,7 @@ static void sf_station_act(NSString *a) {
     local_said = nil;
     station_changed();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-      NSString *failed = local_install(ask);
+      NSString *failed = local_install(ask, data);
       dispatch_async(dispatch_get_main_queue(), ^{
         local_doing = nil;
         local_failed = failed;
@@ -494,25 +518,25 @@ static void sf_station_act(NSString *a) {
   station_changed();
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSString *failed = nil;
-    NSString *service = local_service();
+    NSString *service = local_service_for(target);
     NSString *version = nil;
     pid_t pid = local_pid(data, &version);
     if ([a isEqualToString:@"uninstall"]) {
-      failed = local_uninstall(data);
+      failed = local_uninstall(data, target);
     } else if (service) {
       NSString *domain = [NSString stringWithFormat:@"gui/%d", getuid()];
-      NSString *target = [NSString stringWithFormat:@"%@/%@", domain, service];
+      NSString *service_target = [NSString stringWithFormat:@"%@/%@", domain, service];
       if ([a isEqualToString:@"stop"]) {
         // for good: disabled, launchd starts it at no next login (RunAtLoad) until it is started from here again
-        local_launchctl(@[ @"disable", target ]);
-        failed = local_launchctl(@[ @"bootout", target ]);
+        local_launchctl(@[ @"disable", service_target ]);
+        failed = local_launchctl(@[ @"bootout", service_target ]);
         // (not loaded, nothing running: stopped already)
         if (failed && pid == 0) failed = nil;
       } else {
         // started again: no longer taken away, and enabled (stopped here, it was disabled)
         [NSFileManager.defaultManager removeItemAtPath:[data stringByAppendingPathComponent:@"uninstalled"] error:nil];
-        local_launchctl(@[ @"enable", target ]);
-        if (local_launchctl([a isEqualToString:@"restart"] ? @[ @"kickstart", @"-k", target ] : @[ @"kickstart", target ])) {
+        local_launchctl(@[ @"enable", service_target ]);
+        if (local_launchctl([a isEqualToString:@"restart"] ? @[ @"kickstart", @"-k", service_target ] : @[ @"kickstart", service_target ])) {
           // not loaded (stopped here, or never since login): loaded, which starts it (RunAtLoad)
           NSString *plist = [NSString stringWithFormat:@"%@/Library/LaunchAgents/%@.plist", NSHomeDirectory(), service];
           failed = local_launchctl(@[ @"bootstrap", domain, plist ]);
