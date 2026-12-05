@@ -376,7 +376,12 @@ fn decode_chunked_bytes(raw : Bytes, limit : Int) -> Result[Bytes, String] {
     let chunk_len = match parse_hex_int(hex) { Some(v) if v >= 0 => v; _ => return Err("invalid chunked response size") }
     pos = pos + crlf + 2
     if chunk_len == 0 {
-      return Ok(out.to_string().to_bytes())
+      // P2 R6: RFC 9112 §7.1 requires terminating empty line after `0\r\n` (`\r\n` directly, or trailer section ending `\r\n\r\n`).
+      let rem = s.slice(pos, n)
+      if rem.starts_with("\r\n") || rem.index_of("\r\n\r\n") >= 0 {
+        return Ok(out.to_string().to_bytes())
+      }
+      return Err("truncated chunked response: missing trailer terminator")
     }
     if pos + chunk_len + 2 > n {
       return Err("truncated chunked response body")

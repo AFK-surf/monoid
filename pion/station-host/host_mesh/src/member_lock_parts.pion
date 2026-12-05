@@ -311,14 +311,12 @@ fn DeviceKeysHolder::ensure_loaded(self : DeviceKeysHolder, data : String) -> Re
   }
   match station_sys::read_file_strict(path) {
     Ok(raw) => {
-      let text = raw.to_string()
-      match base_codec::json_parse(text) {
-        Ok(Arr(_)) | Ok(Obj(_)) => {
-          self.store.load_json_text(text)
+      match self.store.load_json_text_strict(raw.to_string()) {
+        Ok(_) => {
           self.loaded_data = Some(data)
           Ok(())
         }
-        _ => Err("device keys store is corrupt; refusing to overwrite")
+        Err(e) => Err(e + "; refusing to overwrite")
       }
     }
     Err(station_sys::StrictReadErr::NotFound) => {

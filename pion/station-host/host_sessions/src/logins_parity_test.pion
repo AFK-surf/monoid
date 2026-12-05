@@ -229,12 +229,18 @@ test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use
   debug_assert(text_column(row, "card").contains("\"reask\":true"), "card persisted with reask:true")
   db.close()
 
-  // P2-3 R5: Truncated / unterminated chunked responses MUST return Err (never Ok).
+  // P2-3 R5 & P2 R6: Truncated / unterminated chunked responses (including missing final CRLF after `0\r\n`) MUST return Err.
   debug_assert(decode_chunked_bytes("5\r\nabc".to_bytes(), 1024).is_err(), "truncated chunk body must Err")
   debug_assert(decode_chunked_bytes("2\r\nok\r\n".to_bytes(), 1024).is_err(), "missing zero terminator must Err")
+  debug_assert(decode_chunked_bytes("2\r\nok\r\n0\r\n".to_bytes(), 1024).is_err(), "missing final CRLF after 0\\r\\n must Err")
+  debug_assert(decode_chunked_bytes("2\r\nok\r\n0\r\nX-Trailer: 1\r\n".to_bytes(), 1024).is_err(), "unterminated trailer must Err")
   match decode_chunked_bytes("2\r\nok\r\n0\r\n\r\n".to_bytes(), 1024) {
     Ok(b) => debug_assert(b.to_string() == "ok", "valid chunked body decodes cleanly")
     Err(e) => panic("valid chunked failed: " + e)
+  }
+  match decode_chunked_bytes("2\r\nok\r\n0\r\nX-Trailer: 1\r\n\r\n".to_bytes(), 1024) {
+    Ok(b) => debug_assert(b.to_string() == "ok", "valid chunked body with trailer decodes cleanly")
+    Err(e) => panic("valid chunked with trailer failed: " + e)
   }
 
   // P2-1 R5: Logins::mark_relayed updates persisted history.json doneBy/relayed even after login exited.
