@@ -123,6 +123,14 @@ test("the Windows installer checks for Git Bash and warns when missing (FB-54)",
   }
 });
 
+test("the monoid Windows installer preserves still.fail task and command identity for ~/.stillfail", () => {
+  const script = windowsInstallScript("https://app.monoid.build", "beta", "zh");
+  assert.match(script, /\$leafData -eq '\.stillfail'.*\$product = 'stillfail'; \$productName = 'still\.fail'/);
+  assert.match(script, /\$leafData -eq '\.monoid'.*\$product = 'monoid'; \$productName = 'monoid'/);
+  // Both pre-lock and in-lock task derivation use $productName after home-based ownership resolution.
+  assert.ok(script.indexOf("$leafData -eq '.stillfail'") < script.indexOf('else { $task = "$productName station" }'));
+});
+
 test("the stillfail command the installer writes runs the release under a home with other than ASCII in its path", { skip: (!hasWinPowershell || !hasCmd) && "no PowerShell and cmd" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-cmd-"));
   try {

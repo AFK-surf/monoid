@@ -92,8 +92,29 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
         // (while it is found: gone, the page is CdGone's and this one let go with its pick)
         let item = found
         let cv = fn() { settings::field(item(), "connect") }
+        if station == "hub" {
+          sf::page_node(p, back, fn() { ["hub"] }, fn(b, _) {
+            hub_connect_node(b, core, here, item, on_back)
+          }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, head=fn(h) {
+            hub_connect_head(h, core, cv, stint)
+          })
+          return
+        }
         // (named by what it is of where a frame's bar names it, 连接: its head of its own says its name)
-        sf::page_node(p, fn() { sf::t("android-misc.bar.place.connects") }, fn() { cd_keys(cv()) }, fn(b, key) { cd_block(b, src, core, here, station, item, key, tips, page_w) }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) { cd_menu_node(a, core, here, station, cv) }, head=fn(h) { cd_identity_node(h, core, here, station, item, tips, stint) })
+        sf::page_node(p, back, fn() {
+          if settings::flag(cv(), "hubTransferPending") {
+            return ["hub"]
+          }
+          let keys = cd_keys(cv())
+          let kind = settings::text(cv(), "kind")
+          if settings::flag(item(), "hubCanManage") && (kind == "slack" || kind == "feishu") {
+            return mbt_compat::arr_concat(["hub"], keys)
+          }
+          keys
+        }, fn(b, key) {
+          if key == "hub" { station_hub_move_node(b, core, here, station, item, on_back) }
+          else { cd_block(b, src, core, here, station, item, key, tips, page_w) }
+        }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) { cd_menu_node(a, core, here, station, cv) }, head=fn(h) { cd_identity_node(h, core, here, station, item, tips, stint) })
       }
     }
   }, loc="src/sfpages/connect.mbt:64:3-116:5@stillfail")
@@ -238,6 +259,7 @@ fn cd_menu_node(a : view::View, core : settings::Core, here : () -> settings::He
 ///|
 /// The connect's menu's items, as it is now (cd_menu_node's).
 fn cd_menu_items(core : settings::Core, here : settings::Here, station : String, cv : Option[mbt_compat::MbtJson]) -> Array[Option[sf::MenuItem]] {
+  if settings::flag(cv, "hubTransferPending") { return [] }
   let id = settings::text(cv, "id")
   let me = station + "/" + id
   let on = [("station", station), ("id", id)]

@@ -25,6 +25,10 @@ const ended = (door: number, to: string) => async () => {
   return p?.moving === null && p?.last?.station === to && p.last;
 };
 
+// Placeholder colliding connect in a separate workspace: `connect.take` refuses on local id `f1@<a>`, while
+// `w1`'s connect-directory fence/exchange keys claims by `(workspace, origin, id)` and never competes with it.
+const collidingConnect = (connect: object, originId: string) => ({ ...connect, id: "f1@" + originId, workspace: "w-collision", enabled: false });
+
 test("a whole move with a chat of a Feishu thread is refused before anything goes, the thread still heard here", { skip, timeout: 120_000 }, async () => {
   const feishu = await FakeFeishu.start();
   closers.push(() => void feishu.close());
@@ -136,7 +140,7 @@ test("a whole move asked again after a refused connect binds it to the login mov
   await given("Feishu connected here", () => feishu.sockets.some((s) => s.readyState === 1), log);
   const targetPath = b.data + "/config.json";
   const initial = readJson(targetPath);
-  writeFileSync(targetPath, JSON.stringify({...initial, connects:[{...connect,id:"f1@"+a.id, enabled:false}]}));
+  writeFileSync(targetPath, JSON.stringify({ ...initial, connects: [collidingConnect(connect, a.id)] }));
   const first = await http(source.door, "/admin-api/move", {body:{to:b.id,all:true}});
   assert.equal(first.status, 202);
   const partial = await given("first refusal",ended(source.door,b.id),log);
@@ -212,7 +216,7 @@ test("a station that lost the login a connect is bound to there since does not t
   const { a, b, stations: [source] } = await r5Stations();
   const path = join(b.data, "config.json");
   const initial = readJson(path);
-  writeFileSync(path, JSON.stringify({ ...initial, connects: [{ ...r5Connect, id: "f1@" + a.id }] }));
+  writeFileSync(path, JSON.stringify({ ...initial, connects: [collidingConnect(r5Connect, a.id)] }));
   const first = await wholeMove(source.door, b.id);
   assert.match(first.failed?.error ?? "", /already/);
   const partial = readJson(path);
@@ -314,7 +318,7 @@ const retriedAfter = async (change: (login: any) => void) => {
     assert.equal((await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } })).status, 202);
     return given("the whole move ended", async () => { const p = await ended(source.door, b.id)(); return p && p.at !== previous && p; }, source.err, 90_000);
   };
-  writeFileSync(targetFile, JSON.stringify({ ...readJson(targetFile), connects: [{ ...connect, id: "f1@" + a.id }] }));
+  writeFileSync(targetFile, JSON.stringify({ ...readJson(targetFile), connects: [collidingConnect(connect, a.id)] }));
   const first = await run();
   assert.match(first.failed?.error ?? "", /already/);
   const target = readJson(targetFile);

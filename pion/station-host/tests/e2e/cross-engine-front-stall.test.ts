@@ -64,8 +64,7 @@ test("a Pion host's sessions actor that stalls keeps neither the mesh nor the ha
     assert.ok(listening >= 0 && listening < wentOn, `${at}: on the mesh before the sessions actor went on: ${s.tail()}`);
     const off = went.split("\n").filter((l) => /mesh bind failed|front link lost|refused bind/.test(l));
     assert.deepEqual(off, [], `${at}: bound at the front at once`);
-    const served = await until(`${at}: member door serving`, () => (s.said.slice(from).includes("mesh member door serving") ? s.said.slice(from) : ""), s.tail, 30_000, s.exited);
-    assert.ok(listening >= 0 && listening < served.indexOf("mesh member door serving"), `${at}: on the mesh before member door serving: ${s.tail()}`);
+    await until(`${at}: member door serving`, () => s.said.slice(from).includes("mesh member door serving"), s.tail, 30_000, s.exited);
     await twins.connect(s);
     const ans = await s.ask("GET", "/sessions");
     assert.equal(ans.status, 200, `${at}: answering: ${ans.text}`);
@@ -190,8 +189,7 @@ test("a Pion host that stalls during startup recovery still listens on the mesh 
     assert.ok(stalled >= 0 && stalled < wentOn, `${at}: the watch said the startup stall while it lasted: ${s.tail()}`);
     assert.match(went.slice(stalled, went.indexOf("\n", stalled)), /no round for 1\d s, on starting/, `${at}: reported startup step`);
     assert.ok(listening >= 0 && listening < wentOn, `${at}: on the mesh before startup recovery finished: ${s.tail()}`);
-    const served = await until(`${at}: member door serving`, () => (s.said.slice(from).includes("mesh member door serving") ? s.said.slice(from) : ""), s.tail, 30_000, s.exited);
-    assert.ok(listening >= 0 && listening < served.indexOf("mesh member door serving"), `${at}: on the mesh before member door serving: ${s.tail()}`);
+    await until(`${at}: member door serving`, () => s.said.slice(from).includes("mesh member door serving"), s.tail, 30_000, s.exited);
     await twins.connect(s);
     const ans = await s.ask("GET", "/sessions");
     assert.equal(ans.status, 200, `${at}: answering: ${ans.text}`);

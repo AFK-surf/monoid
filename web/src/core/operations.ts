@@ -80,6 +80,14 @@ export interface OperationParams {
   "connect.delete": { id: string };
   "connect.reconnect": { id: string };
   "connect.move": { id: string; to: string };
+  "connect.hubUpsert": { workspace: string; id?: string | null | undefined; revision?: number | null | undefined; config: unknown };
+  "connect.hubDelete": { workspace: string; id: string; revision: number };
+  "connect.hubVerify": { workspace: string; id: string };
+  "connect.hubReconnect": { workspace: string; id: string };
+  "connect.hubAdmin": { workspace: string; kind: string; action: string; id?: string | null | undefined; params?: unknown };
+  "connect.hubMoveIn": { workspace: string; station: string; id: string };
+  "connect.hubMoveOut": { workspace: string; station: string; id: string; revision: number };
+  "connect.hubResume": { workspace: string; station: string; id: string; resume: string };
   "connect.bindSession": { connect: string; session?: string | null | undefined; title?: string | null | undefined };
   "connect.putSlackApp": { connect: string; input?: unknown; from?: unknown };
   "feishu.register": { domain?: string | null | undefined; name?: string | null | undefined; bind?: unknown; mode?: string | null | undefined; requireMention?: boolean | null | undefined; threads?: boolean | null | undefined };
@@ -92,7 +100,7 @@ export interface OperationParams {
   "slack.verify": { connect?: string | null | undefined; install?: string | null | undefined; appToken?: string | null | undefined; botToken?: string | null | undefined };
   "slack.makeApp": { team?: string | null | undefined; settings?: unknown; icon?: string | null | undefined };
   "slack.dropApp": { appId: string };
-  "slack.installed": { code?: string | null | undefined; state?: string | null | undefined };
+  "slack.installed": { code?: string | null | undefined; state?: string | null | undefined; workspace?: string | null | undefined };
   "slack.addConfigToken": { refreshToken?: string | null | undefined };
   "slack.removeConfigToken": { team: string };
   "slack.people": {  };
@@ -315,6 +323,14 @@ export function bindStationOperations(call: Call) {
     connectDelete: <T = unknown>(params: OperationParams["connect.delete"]) => call("connect.delete", params) as Promise<T>,
     connectReconnect: <T = unknown>(params: OperationParams["connect.reconnect"]) => call("connect.reconnect", params) as Promise<T>,
     connectMove: <T = unknown>(params: OperationParams["connect.move"]) => call("connect.move", params) as Promise<T>,
+    connectHubUpsert: <T = unknown>(params: OperationParams["connect.hubUpsert"]) => call("connect.hubUpsert", params) as Promise<T>,
+    connectHubDelete: <T = unknown>(params: OperationParams["connect.hubDelete"]) => call("connect.hubDelete", params) as Promise<T>,
+    connectHubVerify: <T = unknown>(params: OperationParams["connect.hubVerify"]) => call("connect.hubVerify", params) as Promise<T>,
+    connectHubReconnect: <T = unknown>(params: OperationParams["connect.hubReconnect"]) => call("connect.hubReconnect", params) as Promise<T>,
+    connectHubAdmin: <T = unknown>(params: OperationParams["connect.hubAdmin"]) => call("connect.hubAdmin", params) as Promise<T>,
+    connectHubMoveIn: <T = unknown>(params: OperationParams["connect.hubMoveIn"]) => call("connect.hubMoveIn", params) as Promise<T>,
+    connectHubMoveOut: <T = unknown>(params: OperationParams["connect.hubMoveOut"]) => call("connect.hubMoveOut", params) as Promise<T>,
+    connectHubResume: <T = unknown>(params: OperationParams["connect.hubResume"]) => call("connect.hubResume", params) as Promise<T>,
     connectBindSession: <T = unknown>(params: OperationParams["connect.bindSession"]) => call("connect.bindSession", params) as Promise<T>,
     connectPutSlackApp: <T = unknown>(params: OperationParams["connect.putSlackApp"]) => call("connect.putSlackApp", params) as Promise<T>,
     feishuRegister: <T = unknown>(params: OperationParams["feishu.register"] = {}) => call("feishu.register", params) as Promise<T>,

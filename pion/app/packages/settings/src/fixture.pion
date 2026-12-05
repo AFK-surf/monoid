@@ -1463,7 +1463,7 @@ pub fn fixture_page(mode : String) -> String {
     // the fonts page at code's faces
     // the fonts page at code's faces
     "settings-fonts-code" => fixture_open.desk = "fonts-code"
-    "settings-new-connect-platform" => fx_connect_step.v = "platform"
+    "settings-new-connect-platform" | "settings-new-connect-platform-hub" => fx_connect_step.v = "platform"
     "settings-new-connect-scan" => fx_connect_step.v = "feishuScan"
     // a new Comma connect's model, its first step after the platform
     // a new Comma connect's model, its first step after the platform
@@ -1475,7 +1475,7 @@ pub fn fixture_page(mode : String) -> String {
     // a new Slack app's step: its name, its look
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.v = "app"
-    "settings-connects" => fx_connects_waiting.v = true
+    "settings-connects" | "settings-connects-hub" => fx_connects_waiting.v = true
     "settings-workspace-git-outdated" => fx_git_outdated.v = ["Maple"]
     "settings-workspace-git-unset" => fx_git_identities.set("ws1", ("", ""))
     _ => fx_connect_step.v = "team"
@@ -1510,7 +1510,7 @@ pub fn fixture_page(mode : String) -> String {
     // the page of a connect of another kind, none of its sessions yet
     // the page of a connect of another kind, none of its sessions yet
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" => "connect:ws1/st1#k1"
-    "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
+    "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-item" | "settings-vault-item-cross" => "vault-item:v1#it1"
@@ -1568,6 +1568,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
+    "settings-connect-hub-source" => "connect:ws1/st1#k1"
+    "settings-connect-hub-hosted" => "connect:hub#k1"
+    "settings-connects-hub" => "connects"
     _ =>
     if m.starts_with("settings-") {
       mbt_compat::str_unsafe_substring(m, start=9, end=mbt_compat::utf16_len(m))
@@ -3161,6 +3164,10 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
     }
     "agentEnvForm" =>
     Some(obj([("text", str("HTTPS_PROXY=http://127.0.0.1:7890\nNO_PROXY=localhost,.internal\nBAD LINE")), ("lines", mbt_compat::MbtJson::Array([obj([("parts", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::False)]), obj([("parts", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::False)]), obj([("parts", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::True), ("problem", str("缺少「=」"))])])), ("errors", mbt_compat::MbtJson::Number(1.0, Option::None)), ("dirty", mbt_compat::MbtJson::True), ("pending", mbt_compat::MbtJson::False)]),)
+    "connects" if mode == "settings-connect-hub-pending-admin" || mode == "settings-connect-hub-pending-member" =>
+    fixture_hub_pending(fixture_topic("settings-connects", name, params), mode == "settings-connect-hub-pending-admin")
+    "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" =>
+    fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
     "connects" =>
     Some(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", mbt_compat::MbtJson::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
       "settings-connect-comma" => fx_connect_as("comma")
@@ -3179,7 +3186,7 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
       let d4_app = if mixed_mode { "monoid 桌面版" } else { "still.fail 桌面版" }
       let hint_fields : Array[(String, mbt_compat::MbtJson)] = if mixed_mode {
         [("mixedBrands", mbt_compat::MbtJson::True), ("monoidHint", str("mixed"))]
-      } else if mode == "home-monoid-hint" || mode == "home-monoid-dialog" {
+      } else if mode == "home-monoid-hint" || mode == "home-monoid-hint-stable" || mode == "home-monoid-dialog" {
         [("monoidHint", str("workspace"))]
       } else {
         []
