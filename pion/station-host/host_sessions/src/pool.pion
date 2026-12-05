@@ -224,6 +224,8 @@ struct ConnectApiJob {
 
 struct ConnectPostJob {
   stop : host_runtime::CancelToken
+  // The mesh, for a post in a thread of a connect another station runs (remote_connects.pion).
+  plane : Option[host_mesh::PlaneInbox]
   data : String
   box : host_runtime::Mailbox[Request]
   comma_bridge : host_connects::CommaBridge

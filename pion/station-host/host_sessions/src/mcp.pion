@@ -309,7 +309,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               if waits.submit(ProjectManage(job)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }
-            "chat_post" => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done) {
+            "chat_post" => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done,plane=plane) {
               Some(Some(res)) => res
               Some(None) => return None
               None => guarded_post(w,db,owner,session,coerced)
