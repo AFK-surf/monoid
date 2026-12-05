@@ -526,6 +526,7 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   }
   let asked=match f.asks.get(n) { Some(a) => a; None => return }
   let _=f.asks.remove(n)
+  if asked.serial==0L { return }
   match station_common::json_str_field(said,"error") {
     Some(e) => { self.deliver(asked.serial,e,base_codec::json_obj([]),None); return }
     None => ()

@@ -544,6 +544,20 @@ test "completed front RPC replies release 100 sockets without a final read" {
   debug_assert(f.control == 10L,"the front connection remains open")
 }
 
+test "a front dial cancellation leaves the bound mesh endpoint up" {
+  let plane = stream_test_plane("/tmp","peer",true)
+  let f = plane.front.unwrap_or(FrontLink::new("/tmp/front-test",1))
+  plane.net.endpoint = 0L
+  plane.front_ask(-11L,"connect",[])
+  plane.front_give_up_dial(-11L)
+  debug_assert(f.held[f.held.length()-1].contains("\"op\":\"giveUp\""),"the dial was cancelled")
+  plane.front_line("{\"id\":"+f.next.to_string()+",\"ok\":{}}")
+  debug_assert(f.ready.length() == 0,"front's cancellation acknowledgement has no caller")
+  let taken = plane.peer_completed(host_shim::ShellDone::{id:0L,error:"",json:"{}",bytes:None},1000L,1L)
+  debug_assert(!taken && plane.net.endpoint == 0L,"an unused serial cannot complete a bind or accept")
+  debug_assert(plane.said.length() == 0,"cancelling a dial must not log a bind or accept failure")
+}
+
 test "one unreachable peer does not take capacity for new peers or notifications" {
   let net = PeerTransport::new()
   for i in 0..<40 {

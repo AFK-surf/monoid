@@ -794,7 +794,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       LateClosed => { let _=self.issue(mesh_door::direct_iroh_close(handle)); return true }
     }
   }
-  if d.id==n.binding {
+  if n.binding!=0L && d.id==n.binding {
     n.binding=0L
     n.endpoint=handle
     if handle<0L { self.bind_failed(if d.error!="" { d.error } else { "no endpoint: "+d.json },now); return true }
@@ -814,7 +814,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     n.retry=now+30000L
     return true
   }
-  if d.id==n.accepting {
+  if n.accepting!=0L && d.id==n.accepting {
     n.accepting=0L
     if handle<0L {
       if n.endpoint>=0L { self.said.push("mesh endpoint ended ("+(if d.error!="" { d.error } else { "no connection" })+"); binding again") }
