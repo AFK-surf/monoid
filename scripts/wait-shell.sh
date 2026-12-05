@@ -68,11 +68,17 @@ pipe_job_state() {
   printf '%s' "$json" | jq -r \
     --arg a "natives-build ($target · $slot)" \
     --arg b "natives-build ($target)" \
-    '[.jobs[]? | select(.name == $a or .name == $b) | "\(.status) \(.conclusion // "")"]
-     | (map(select(. == "completed success"))[0]
-        // map(select(startswith("completed ") and . != "completed skipped"))[0]
-        // map(select(startswith("in_progress ")))[0]
-        // .[0] // empty)' 2>/dev/null || true
+    --arg part "$part" \
+    'def pick(xs):
+       xs | map("\(.status) \(.conclusion // "")")
+          | (map(select(. == "completed success"))[0]
+             // map(select(startswith("completed ") and . != "completed skipped"))[0]
+             // map(select(startswith("in_progress ")))[0]
+             // .[0] // empty);
+     ([.jobs[]? | select(.name == $a)] as $dedicated
+      | if ($dedicated | length) > 0 then pick($dedicated)
+        elif $part == "shell-station" then empty
+        else pick([.jobs[]? | select(.name == $b)]) end)' 2>/dev/null || true
 }
 
 main_pub_job_state() {
@@ -92,6 +98,25 @@ spec_is_building() {
   case "$pst" in "in_progress "*|"completed success") return 0 ;; esac
   case "$mst" in "in_progress "*|"completed success") return 0 ;; esac
   return 1
+}
+
+all_specs_building() {
+  local pjson="$1" mjson="$2"
+  shift 2
+  local spec part target pst mst
+  for spec in "$@"; do
+    part="${spec%%:*}"
+    target="${spec#*:}"
+    pst=""
+    mst=""
+    [ -n "$pjson" ] && pst="$(pipe_job_state "$pjson" "$part" "$target")"
+    [ -n "$mjson" ] && mst="$(main_pub_job_state "$mjson" "$part" "$target")"
+    if ! spec_is_building "$pst" "$mst"; then
+      echo 0
+      return 0
+    fi
+  done
+  echo 1
 }
 
 if ! missing="$(run_bounded node scripts/native.ts missing "$@")"; then
@@ -119,6 +144,9 @@ mn_status=""
 mn_conclusion=""
 all_remaining_building=0
 settled_bad=0
+has_complete_obs=0
+last_pipe_jobs_json=""
+last_mn_jobs_json=""
 
 while :; do
   now=$(date +%s)
@@ -280,21 +308,13 @@ while :; do
           exit 0
         fi
         remaining=("${kept[@]}")
-        tick_all_building=1
-        for spec in "${remaining[@]}"; do
-          part="${spec%%:*}"
-          target="${spec#*:}"
-          pst=""
-          mst=""
-          [ -n "$pipe_jobs_json" ] && pst="$(pipe_job_state "$pipe_jobs_json" "$part" "$target")"
-          [ -n "$mn_jobs_json" ] && mst="$(main_pub_job_state "$mn_jobs_json" "$part" "$target")"
-          if ! spec_is_building "$pst" "$mst"; then
-            tick_all_building=0
-          fi
-        done
+        tick_all_building="$(all_specs_building "$pipe_jobs_json" "$mn_jobs_json" "${remaining[@]}")"
       fi
     fi
     all_remaining_building="$tick_all_building"
+    has_complete_obs=1
+    last_pipe_jobs_json="$pipe_jobs_json"
+    last_mn_jobs_json="$mn_jobs_json"
   else
     # PR branch: wait for same-SHA pipeline.yml natives-build receipt artifacts.
     if [ -n "$pipe_run" ]; then
@@ -386,9 +406,25 @@ done
 if [ "$GITHUB_REF" = refs/heads/main ]; then
   rc=0
   missing_final="$(run_bounded node scripts/native.ts missing "${remaining[@]}" 2>/dev/null)" || rc=$?
-  if [ "$rc" -eq 0 ] && [ -z "$missing_final" ]; then
-    echo "(all watched native targets published after $((SECONDS - t0)) s)"
-    exit 0
+  if [ "$rc" -eq 0 ]; then
+    if [ -z "$missing_final" ]; then
+      echo "(all watched native targets published after $((SECONDS - t0)) s)"
+      exit 0
+    fi
+    filtered=()
+    for spec in "${remaining[@]}"; do
+      if printf '%s\n' "$missing_final" | grep -qx "$spec"; then
+        filtered+=("$spec")
+      fi
+    done
+    if [ "${#filtered[@]}" -eq 0 ]; then
+      echo "(all watched native targets published after $((SECONDS - t0)) s)"
+      exit 0
+    fi
+    remaining=("${filtered[@]}")
+    if [ "$has_complete_obs" -eq 1 ]; then
+      all_remaining_building="$(all_specs_building "$last_pipe_jobs_json" "$last_mn_jobs_json" "${remaining[@]}")"
+    fi
   fi
 fi
 

@@ -606,6 +606,35 @@ exit 1
   });
   assert.equal(mixedRunningPr.res.status, 1, mixedRunningPr.res.stdout + mixedRunningPr.res.stderr);
   assert.match(mixedRunningPr.res.stdout, /shell-station:linux-x64/);
+
+  // 9. Main where dedicated mesh slot failed while generic natives-build (linux-x64) succeeded -> dedicated slot wins (exit 1).
+  const dedicatedSlotWins = runWait({
+    ref: "refs/heads/main",
+    specs: ["mesh:linux-x64"],
+    missingTicks: [["mesh:linux-x64"]],
+    pipeRun: "100 in_progress ",
+    pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · mesh)","status":"completed","conclusion":"failure"},{"name":"natives-build (linux-x64)","status":"completed","conclusion":"success"}]}',
+    mnRun: "200 completed success",
+    mnJobs: '{"jobs":[]}',
+    sleepEpochs: [1000, 1015],
+  });
+  assert.equal(dedicatedSlotWins.res.status, 1, dedicatedSlotWins.res.stdout + dedicatedSlotWins.res.stderr);
+  assert.match(dedicatedSlotWins.res.stdout, /mesh:linux-x64/);
+
+  // 10. Main where mesh was queued and arm64 in_progress on tick 1, then final check at deadline confirms
+  // mesh published and only arm64 remains missing -> recomputes against remaining [arm64] and hands off (exit 0).
+  const latePartialPublish = runWait({
+    ref: "refs/heads/main",
+    specs: ["mesh:linux-x64", "shell-station:linux-arm64"],
+    missingTicks: [["mesh:linux-x64", "shell-station:linux-arm64"], ["shell-station:linux-arm64"]],
+    pipeRun: "100 in_progress ",
+    pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · mesh)","status":"queued","conclusion":null},{"name":"natives-build (linux-arm64 · shell)","status":"in_progress","conclusion":null}]}',
+    mnRun: "200 completed success",
+    mnJobs: '{"jobs":[]}',
+    sleepEpochs: [1000, 1010],
+  });
+  assert.equal(latePartialPublish.res.status, 0, latePartialPublish.res.stdout + latePartialPublish.res.stderr);
+  assert.match(latePartialPublish.res.stdout, /handing off cleanly to downstream jobs/);
 });
 
 test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when an ordinary missing probe hangs past deadline", { skip: process.platform === "win32" }, (t) => {
