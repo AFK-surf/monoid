@@ -386,7 +386,9 @@ fn pages_left(src : sfbase::Source) -> Unit {
           }
         }
       }
-      .DriveRead(at) => if !kept { sfbase::reader_left(at) }
+      // (none of what a window of its own shows now: that window's, let go of as it closes, sfbase's
+      // window_page_released)
+      .DriveRead(at) => if !kept && !signals::untracked(fn() { sfbase::window_shows(.DriveRead(at)) }) { sfbase::reader_left(at) }
       // (a drive's film played: where it was kept and its player closed as its page's nodes are let go, sfpages'
       // play_page_node)
       // (a drive's film played: where it was kept and its player closed as its page's nodes are let go, sfpages'
@@ -394,10 +396,10 @@ fn pages_left(src : sfbase::Source) -> Unit {
       .DrivePlay(_) => ()
       // (one put beside its chat as a tab, drawn there or over the whole window: the tab's, let go as it closes)
       // (one put beside its chat as a tab, drawn there or over the whole window: the tab's, let go as it closes)
-      .Service(station, job) => if !kept && !sfdesk::service_tab_held(station, job) { sfbase::service_left(src, station, job) }
-      .PreviewFile(station, key, path, _) => {
+      .Service(station, job) => if !kept && !sfdesk::service_tab_held(station, job) && !signals::untracked(fn() { sfbase::window_shows(.Service(station, job)) }) { sfbase::service_left(src, station, job) }
+      .PreviewFile(station, key, path, name) => {
         let job = "file:" + key + "\n" + path
-        if !kept && !sfdesk::service_tab_held(station, job) {
+        if !kept && !sfdesk::service_tab_held(station, job) && !signals::untracked(fn() { sfbase::window_shows(.PreviewFile(station, key, path, name)) }) {
           sfbase::service_left(src, station, job)
         }
       }
@@ -1114,7 +1116,7 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
   let wid = ui::current_window_id()
   v.reacts(fn() { shown.get() }, fn(p) {
     match p {
-      Some(p) if (match p { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) => (wid > 0), _ => false }) => ui::set_window_title_of(wid, sfbase::window_title(p))
+      Some(p) if (match p { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) | .PreviewFile(_, _, _, _) => (wid > 0), _ => false }) => ui::set_window_title_of(wid, sfbase::window_title(p))
       _ => ()
     }
   })
@@ -1130,6 +1132,7 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       }
       Some(sfbase::Page::Terminal(at)) => Some((sfbase::Page::Terminal(at), 0))
       Some(.SideTab(f)) => Some((sfbase::Page::SideTab(f), 0))
+      Some(p) if (match p { .DriveRead(_) | .DrivePlay(_) | .Service(_, _) | .PreviewFile(_, _, _, _) => true, _ => false }) => Some((p, 0))
       _ => None
     }
   }, fn(q, shown) {
@@ -1158,6 +1161,10 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       // that bar keeps itself (sf's viewer_bar_node), its 移到侧边 putting it back beside the chat and closing the
       // window: sfdesk's tab_window_node)
       Some((.SideTab(f), _)) => sfdesk::tab_window_node(q, src, f, top=fn() { 0.0 }, on_close=fn() { lone_closed(q) })
+      // (a drive's text read or its film played: the reader's or the player's own bar the window's, its back 移回主窗口,
+      // sfpages' drive_window_node; a web service's page or a visualization's, its bar under the window's top)
+      Some((p, _)) if (match p { .DriveRead(_) | .DrivePlay(_) => true, _ => false }) => sfpages::drive_window_node(q, src, p)
+      Some((p, _)) if (match p { .Service(_, _) | .PreviewFile(_, _, _, _) => true, _ => false }) => sfpages::service_window_node(q, src, p, fn() { ui::system_bars().top })
       Some(_) => ()
       None => ()
     }

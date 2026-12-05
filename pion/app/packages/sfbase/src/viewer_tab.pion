@@ -1527,3 +1527,132 @@ pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : 
   })
   |> ignore
 }
+
+// The whole window's viewer in a window of its own (在新窗口打开 in its bar; sfbase's window.pion: a window of this run
+// beside the first): a picture, a film or a song of a chat's, drawn there as a chat's tab in a window of its own is
+// (sfdesk's tab_window_node), what the viewer held handed over to that tab's viewer as it is (its bytes, its picture, its
+// player playing on, its page, its PDF: Viewer::hand_to), never read or opened again; the whole window's viewer closed.
+// 移回主窗口 there hands it back to a whole window's viewer the same way, the window closed. Never in the chat's panel: a
+// tab of no panel, let go of as its window closes (window_here_gone).
+
+///|
+/// The chat's tab viewer `self` would be in a window of its own (its chat the one its file was sent in).
+fn Viewer::window_tab(self : Viewer) -> TabFull {
+  TabFull::{ chat: ChatRef::{ station: self.station, session: self.key, title: "", station_name: "" }, tab: self.view_tab() }
+}
+
+///|
+/// Whether the whole window's viewer `self` can go to a window of its own (在新窗口打开): a chat's file that opens as a tab
+/// (no draft's, nothing kept only while the app runs), not one a tab of the chat holds already, where the host opens
+/// windows of this run. Followed.
+pub fn Viewer::window_offered(self : Viewer) -> Bool {
+  let f = self.window_tab()
+  !self.closing &&
+  self.station != "" &&
+  self.key != "" &&
+  opens_beside(self.file.path, self.file.name) &&
+  window_opens_from_first(.SideTab(f)) &&
+  !tab_viewer_held(f.chat.station + ":" + f.chat.session, f.tab)
+}
+
+///|
+/// What viewer `self` holds handed to viewer `to` (of the same file), taken from `self` (its letting go closes none of
+/// it): its bytes and what they were read to, its picture, its player as it plays, its page's view, its PDF.
+fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
+  to.bytes.set(self.bytes.untracked())
+  to.sniffed.set(self.sniffed.untracked())
+  to.previewed.set(self.previewed.untracked())
+  to.got.set(self.got.untracked())
+  to.error.set(self.error.untracked())
+  to.asked = self.asked
+  to.media = self.media
+  self.media = Option::None
+  to.page = self.page
+  self.page = Option::None
+  to.pdf = self.pdf
+  self.pdf = Option::None
+  to.image = self.image
+  to.preview_image = self.preview_image
+  self.image = ""
+  self.preview_image = ""
+  to.text = self.text
+  to.colored = self.colored
+  to.colored_dark = self.colored_dark
+  to.flow = self.flow
+  self.flow = Option::None
+  to.reads_told()
+}
+
+///|
+/// What reads a viewer's handles told they changed (its picture, its page, its flow).
+fn Viewer::reads_told(self : Viewer) -> Unit {
+  self.flow_told.set(self.flow_told.untracked() + 1)
+  self.renewed_told.set(self.renewed_told.untracked() + 1)
+}
+
+///|
+/// The whole window's viewer `self` sent to a window of its own (在新窗口打开): whether it went. Where one shows its file,
+/// that one to the front, this closed.
+pub fn Viewer::to_window(self : Viewer) -> Bool {
+  let f = self.window_tab()
+  let chat = f.chat.station + ":" + f.chat.session
+  if tab_window_front(f.chat, f.tab) is Some(_) {
+    close_now()
+    return true
+  }
+  guard self.window_offered() else { return false }
+  // (what it steps through and how big its picture is, for its tab's viewer as that is made)
+  let (width, height) = if self.file.width > 0.0 && self.file.height > 0.0 {
+    (self.file.width, self.file.height)
+  } else if self.image != "" {
+    ui::image_natural(self.image).unwrap_or((0.0, 0.0))
+  } else {
+    (0.0, 0.0)
+  }
+  tab_steps_said(f.tab, self.steps, width, height, Option::None, self.at) |> ignore
+  tab_facts_said(f.tab, self.file)
+  tab_gone.remove(tab_viewer_id(chat, f.tab))
+  guard tab_viewer(chat, f.tab) is Some(to) else {
+    tab_moved_dropped(f.tab)
+    return false
+  }
+  self.hand_to(to)
+  let key = window_key(.SideTab(f)).unwrap_or("")
+  tab_windows_viewing.set(key, true)
+  close_now()
+  if open_window(.SideTab(f)) {
+    return true
+  }
+  // (no window after all: the whole window's viewer again, with what it held)
+  tab_windows_viewing.remove(key)
+  viewer_from_tab(f)
+  false
+}
+
+///|
+/// Chat tab `f`'s viewer (one from the whole window's viewer in a window of its own) handed back to a whole window's
+/// viewer, opened over the first window as it is (移回主窗口), the tab's let go of: whether it was.
+fn viewer_from_tab(f : TabFull) -> Bool {
+  let chat = f.chat.station + ":" + f.chat.session
+  let id = tab_viewer_id(chat, f.tab)
+  guard mbt_compat::ordered_map_get_mapkey(tab_viewers, id) is Some(t) else { return false }
+  let was = t.viewer
+  let v = new_viewer(was.station, was.key, was.file, was.drive, was.steps, named=was.named, at=was.at)
+  was.hand_to(v)
+  tab_viewers.remove(id)
+  tab_viewer_revokes.set(tab_viewer_revokes.untracked() + 1)
+  was.let_go()
+  close_now()
+  viewer.set(Some(v))
+  true
+}
+
+///|
+/// Chat tab `f` in the window of its own this is, from the whole window's viewer, back there (移回主窗口): the window gives
+/// it back first (nothing let go of as it closes), the caller closing it after; the first window to the front.
+pub fn viewer_window_back(f : TabFull) -> Unit {
+  tab_windows_viewing.remove(window_key(.SideTab(f)).unwrap_or(""))
+  window_gives_back(ui::current_window_id())
+  viewer_from_tab(f) |> ignore
+  hostapi::window_front_id(0) |> ignore
+}

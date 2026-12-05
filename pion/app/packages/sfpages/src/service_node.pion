@@ -930,15 +930,25 @@ fn station_label(src : sfbase::Source, station : String) -> String {
 ///|
 /// A page's compact bar in `parent` (the phone's service_bar): 对话 back in the accent (`on_back`), the page's name and
 /// its station on one line, from `top` above it down (the status bar's height as it is).
-fn service_page_top_node(parent : view::View, src : sfbase::Source, station : String, name : () -> String, on_back : () -> Unit, top : () -> Double) -> Unit {
-  sf::nav_bar_node(parent, fn() { sfbase::svc("android-chat.preview.back") }, fn() {
+fn service_page_top_node(parent : view::View, src : sfbase::Source, station : String, name : () -> String, on_back : () -> Unit, top : () -> Double, back_label : Option[() -> String], window : Option[() -> Option[() -> Unit]]) -> Unit {
+  let back_label = match back_label { Some(l) => l, None => fn() { sfbase::svc("android-chat.preview.back") } }
+  let window = match window { Some(w) => w, None => fn() { Option::None } }
+  sf::nav_bar_node(parent, back_label, fn() {
     let s = station_label(src, station)
     if s == "" {
       name()
     } else {
       name() + " · " + s
     }
-  }, on_back, top=top, loc="src/sfpages/service_node.mbt:1064:3-1071:20@stillfail")
+  }, on_back, top=top, trailing_shown=fn() { window() is Some(_) }, trailing=fn(e) {
+    // 在新窗口打开, where a window of its own takes it (its page and its site view handed over as they are)
+    sf::round_key_node(e, "external", fn() { sf::t("web-pages.screen.window") }, fn() {
+      match signals::untracked(window) {
+        Some(f) => f()
+        Option::None => ()
+      }
+    }, icon_size=18.0)
+  }, loc="src/sfpages/service_node.mbt:1064:3-1071:20@stillfail")
 }
 
 ///|
@@ -946,7 +956,9 @@ fn service_page_top_node(parent : view::View, src : sfbase::Source, station : St
 /// by its job (the `job` topic), known by its name: its bar under the status bar (`top`), its way back `on_back`; the
 /// page while it is up (and as it starts again), what stopped it, that it is not found, or that it is read, said in its
 /// place; over the navigation bar (`foot`).
-pub fn service_page_node(v : view::View, src : sfbase::Source, station : String, job : String, on_back : () -> Unit, top : () -> Double, foot : () -> Double) -> Unit {
+/// `back_label`: what back says where it is not the page's (a window of its own's: 移回主窗口); `window`: 在新窗口打开 in its
+/// bar while it says so.
+pub fn service_page_node(v : view::View, src : sfbase::Source, station : String, job : String, on_back : () -> Unit, top : () -> Double, foot : () -> Double, back_label? : () -> String, window? : () -> Option[() -> Unit]) -> Unit {
   let found = fn() { src.topic("job", ({ let __mbt_pairs_1088_39 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))]; mbt_compat::ordered_map_from_array(__mbt_pairs_1088_39) })).get().snapshot() }
   let name = fn() {
     match settings::text(found().value, "name") {
@@ -960,7 +972,7 @@ pub fn service_page_node(v : view::View, src : sfbase::Source, station : String,
   .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/service_node.mbt:1095:3-1098:41@stillfail")
   .padding(.By(fn() { (0.0, 0.0, 0.0, foot()) }), loc="src/sfpages/service_node.mbt:1095:3-1099:49@stillfail")
   |> ignore
-  service_page_top_node(v, src, station, name, on_back, top)
+  service_page_top_node(v, src, station, name, on_back, top, back_label, window)
   // what it shows: 0 read, 1 not found, 2 stopped, 3 up
   let state = fn() {
     let f = found()
@@ -997,14 +1009,14 @@ pub fn service_page_node(v : view::View, src : sfbase::Source, station : String,
 /// mobile's Preview.tsx for a `file:` service): the file served to the page from here with what its widget kept (and
 /// keeps from now on); its bar has only its name. Read as it is made; what it waits on, or that it could not be read,
 /// said in its place.
-pub fn preview_file_page_node(v : view::View, src : sfbase::Source, station : String, key : String, path : String, name : String, on_back : () -> Unit, top : () -> Double, foot : () -> Double) -> Unit {
+pub fn preview_file_page_node(v : view::View, src : sfbase::Source, station : String, key : String, path : String, name : String, on_back : () -> Unit, top : () -> Double, foot : () -> Double, back_label? : () -> String, window? : () -> Option[() -> Unit]) -> Unit {
   v
   .grow(.Is(1.0), loc="src/sfpages/service_node.mbt:1156:3-1157:17@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfpages/service_node.mbt:1156:3-1158:29@stillfail")
   .ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/service_node.mbt:1156:3-1159:41@stillfail")
   .padding(.By(fn() { (0.0, 0.0, 0.0, foot()) }), loc="src/sfpages/service_node.mbt:1156:3-1160:49@stillfail")
   |> ignore
-  service_page_top_node(v, src, station, fn() { name }, on_back, top)
+  service_page_top_node(v, src, station, fn() { name }, on_back, top, back_label, window)
   file_view_node(v, src, station, key, path, name, Option::None)
 }
 
@@ -1060,4 +1072,58 @@ pub fn file_view_node(parent : view::View, src : sfbase::Source, station : Strin
       }
     }
   }, loc="src/sfpages/service_node.mbt:1191:3-1241:4@stillfail")
+}
+
+///|
+/// A web service's page (`p`: Service) or a visualization's (PreviewFile) as a page of the stack in `v`
+/// (service_page_node's, preview_file_page_node's), 在新窗口打开 in its bar where a window of its own takes it; while one
+/// shows it (its page and site view that window's: sfbase's window_detach), only that it is there, the page staying, back
+/// still closing it (sfbase's window_held_node).
+pub fn page_of_service_node(v : view::View, src : sfbase::Source, p : sfbase::Page, on_back : () -> Unit, top : () -> Double, foot : () -> Double) -> Unit {
+  let window = fn() -> Option[() -> Unit] {
+    if sfbase::window_opens_from_first(p) { Some(fn() { sfbase::window_detach(p, src) |> ignore }) } else { Option::None }
+  }
+  v.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+  v.pick(at_once=true, fn() { sfbase::window_shows(p) }, fn(n, held) {
+    n.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+    if held {
+      let name = fn() {
+        match p {
+          .Service(station, job) => settings::text(src.topic("job", mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))])).get().value, "name")
+          _ => ""
+        }
+      }
+      sfbase::window_held_node(n, p, fn() { sfbase::svc("android-chat.preview.back") }, on_back, top, phone=true, name=name)
+      return
+    }
+    match p {
+      .Service(station, job) => service_page_node(n, src, station, job, on_back, top, foot, window=window)
+      .PreviewFile(station, key, path, name) => preview_file_page_node(n, src, station, key, path, name, on_back, top, foot, window=window)
+      _ => ()
+    }
+  })
+}
+
+///|
+/// A web service's page or a visualization's (`p`) in a window of its own, in `v` (all of it: sfapp's lone_tree): its
+/// page and site view handed over as they were, its bar under the window's top (`top`), its back 移回主窗口 (taken back
+/// to where it was, the window closed: sfbase's window_take_back).
+pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page, top : () -> Double) -> Unit {
+  let back = fn() {
+    if sfbase::window_take_back(p) && !sfbase::app.nav.pages().contains(p) {
+      sfbase::open_page(p)
+    }
+  }
+  let label = fn() { sf::t("web-pages.window.backToMain") }
+  let wid = ui::current_window_id()
+  match p {
+    .Service(station, job) => {
+      // (its title the job's name, as the core says it)
+      let name = fn() { settings::text(src.topic("job", mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("id", mbt_compat::MbtJson::String(job))])).get().value, "name") }
+      v.reacts(name, fn(t) { if t != "" { ui::set_window_title_of(wid, t) } })
+      service_page_node(v, src, station, job, back, top, fn() { 0.0 }, back_label=label)
+    }
+    .PreviewFile(station, key, path, name) => preview_file_page_node(v, src, station, key, path, name, back, top, fn() { 0.0 }, back_label=label)
+    _ => ()
+  }
 }
