@@ -11,6 +11,16 @@ struct MemberCall {
   step : MemberStep
 }
 
+// Inbound stream being drained and discarded after an early reply (413 / build floor) so sequential senders do not
+// block on QUIC receive flow control and the shell releases the stream handle cleanly once both halves end.
+struct DiscardStream {
+  conn : Int64
+  mut bytes : Int64
+  mut read_done : Bool
+  mut reply_done : Bool
+  mut aborted : Bool
+}
+
 fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
   let id = self.issue(call)
   self.members.calls.set(id,MemberCall::{conn:conn,step:step})
