@@ -806,7 +806,6 @@ fn ClientCore::fonts_share(self : ClientCore, file : String, k : (Result[(base_c
     Some(u) => u
     None => ""
   }
-  let st = self.device_pages.fonts
   (host.kept.get_k)(present::share_looks_key(file), fn(got : Result[Option[Bytes], String]) {
     match got {
       Ok(Some(b)) => {
@@ -815,52 +814,67 @@ fn ClientCore::fonts_share(self : ClientCore, file : String, k : (Result[(base_c
       }
       _ => ()
     }
-    // (one kept before files were checked: perhaps the site's page)
-    (host.kept.delete_k)(present::share_looks_unchecked_key(file), fn(_d : Result[Unit, String]) { })
-    sharing_put(st.sharing, file, 0L)
-    pairs_drop_str(st.share_failed, file)
-    self.fonts_changed()
-    let over = fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
-      sharing_drop(st.sharing, file)
-      match r {
-        Err(e) => pairs_put_str(st.share_failed, file, e.message)
-        Ok(_) => ()
-      }
-      self.fonts_changed()
-      match r {
-        Ok(b) => k(Ok((base_codec::json_obj([]), Some(b))))
-        Err(e) => k(Err(e))
-      }
-    }
-    let not_the_file = protocol::CoreError::{ code: "fonts", message: i18n::tr(lang, "core-misc.shareLooks.notTheFile") }
-    let last_percent = [0L]
-    let progress = fn(size : Int64) -> Unit {
-      if size > want_bytes {
-        return
-      }
-      sharing_put(st.sharing, file, size)
-      let percent = size * 100L / want_bytes
-      if percent != last_percent[0] {
-        last_percent[0] = percent
-        self.fonts_changed()
-      }
-    }
-    self.fonts_download(host, url, Some(want_bytes), progress, fn(r : Result[AskReply, String]) {
-      match r {
-        Err(said) => over(Err(fonts_err(lang, said)))
-        Ok(reply) =>
-        if reply.status != 200 {
-          over(Err(fonts_status_err(lang, reply.status)))
-        } else {
-          if reply.body.length().to_int64() != want_bytes || crypto::sha256_hex(reply.body) != want_sha {
-            over(Err(not_the_file))
-            return
-          }
-          (host.kept.set_k)(present::share_looks_key(file), reply.body, fn(_s : Result[Unit, String]) {
-            over(Ok(reply.body))
-          })
-        }
-      }
+    // A core from before verification may have kept the site's HTML page under this key.
+    (host.kept.delete_k)(present::share_looks_unchecked_key(file), fn(_ : Result[Unit, String]) {
+      self.fonts_share_fetch(host, file, url, want_bytes, want_sha, k)
     })
+  })
+}
+
+fn ClientCore::fonts_share_fetch(
+  self : ClientCore,
+  host : AsksHost,
+  file : String,
+  url : String,
+  want_bytes : Int64,
+  want_sha : String,
+  k : (Result[(base_codec::Json, Option[Bytes]), protocol::CoreError]) -> Unit,
+) -> Unit {
+  let st = self.device_pages.fonts
+  let lang = self.lang
+  sharing_put(st.sharing, file, 0L)
+  pairs_drop_str(st.share_failed, file)
+  self.fonts_changed()
+  let over = fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
+    sharing_drop(st.sharing, file)
+    match r {
+      Err(e) => pairs_put_str(st.share_failed, file, e.message)
+      Ok(_) => ()
+    }
+    self.fonts_changed()
+    match r {
+      Ok(b) => k(Ok((base_codec::json_obj([]), Some(b))))
+      Err(e) => k(Err(e))
+    }
+  }
+  let not_the_file = protocol::CoreError::{ code: "fonts", message: i18n::tr(lang, "core-misc.shareLooks.notTheFile") }
+  let last_percent = [0L]
+  let progress = fn(size : Int64) -> Unit {
+    if size > want_bytes {
+      return
+    }
+    sharing_put(st.sharing, file, size)
+    let percent = size * 100L / want_bytes
+    if percent != last_percent[0] {
+      last_percent[0] = percent
+      self.fonts_changed()
+    }
+  }
+  self.fonts_download(host, url, Some(want_bytes), progress, fn(r : Result[AskReply, String]) {
+    match r {
+      Err(said) => over(Err(fonts_err(lang, said)))
+      Ok(reply) =>
+      if reply.status != 200 {
+        over(Err(fonts_status_err(lang, reply.status)))
+      } else {
+        if reply.body.length().to_int64() != want_bytes || crypto::sha256_hex(reply.body) != want_sha {
+          over(Err(not_the_file))
+          return
+        }
+        (host.kept.set_k)(present::share_looks_key(file), reply.body, fn(_s : Result[Unit, String]) {
+          over(Ok(reply.body))
+        })
+      }
+    }
   })
 }
