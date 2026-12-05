@@ -287,7 +287,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     control.attach_passwords(w, passwords)
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),app=app) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }

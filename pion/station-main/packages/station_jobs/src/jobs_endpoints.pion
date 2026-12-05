@@ -49,8 +49,10 @@ pub fn JobManager::handle_notify(
       body: base_codec::json_obj([("error", base_codec::json_str("empty notice"))]),
     }
   }
-  job.notices.push(JobNotice::{ at: now_ms, text: text })
-  self.tell_job(job, job_named(job) + ": " + text)
+  let said = station_common::truncate_utf16(text, 4000)
+  job.notices.push(JobNotice::{ at: now_ms, text: said })
+  // (sessions_jobs_live `notified`: what the agent is told)
+  self.tell_job(job, job_named(job) + " says: " + said)
   EndpointReply::{
     status: 200,
     body: base_codec::json_obj([("ok", base_codec::json_bool(true))]),

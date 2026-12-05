@@ -391,8 +391,10 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await call("chat_configure", { chat: childLink, for: "person" });
     assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
     assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
-    const combined = JSON.parse(await call("chat_configure", { chat: childLink, for: "me", project: "Fixture Project", tags: ["remote", "old"] }));
-    assert.ok(combined.configuration.updated || combined.classification.updated);
+    // (as chat-configure.ts: a chat's project and tags are set apart from who leads it)
+    await assert.rejects(call("chat_configure", { chat: childLink, for: "me", project: "Fixture Project", tags: ["remote", "old"] }), /project\/tags cannot be combined with runtime, model, preset, repick or for changes/);
+    await call("chat_configure", { chat: childLink, for: "me" });
+    await call("chat_configure", { chat: childLink, project: "Fixture Project", tags: ["remote", "old"] });
     const edited = JSON.parse(await call("chat_configure", { chat: childLink, tags_add: ["new"], tags_remove: ["old"] }));
     assert.deepEqual(edited.tags, ["remote", "new"]);
     const remoteThread = row(beta, "SELECT project,tags FROM threads WHERE id=?", childThread);

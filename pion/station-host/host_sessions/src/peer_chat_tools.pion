@@ -111,10 +111,9 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
       match moved { Some((station,where)) if where==ws => (station,key); _ => return Err("give the link to a chat on another station") }
     }
   }
-  let classifying = call.name=="chat_configure" && has_classification(args)
-  let classification = if classifying { Some(classified_request(call.session,chat,args)) } else { None }
-  if classifying && !has_chat_settings(args) {
-    let classified = plane.ask(request_ws,station,classification.unwrap_or(base_codec::json_null()),None)?
+  if call.name=="chat_configure" && has_classification(args) {
+    if has_chat_settings(args) { return Err("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately") }
+    let classified = plane.ask(request_ws,station,classified_request(call.session,chat,args),None)?
     return Ok(classified.result)
   }
   let method = if call.name=="chat_archive" { "session.archive" } else { "session.configure" }
@@ -122,11 +121,12 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),("chat",base_codec::json_str(chat)),
   ]
   if method == "session.configure" {
-    let change : Array[(String,base_codec::Json)] = []
-    for key in CHAT_SETTING_FIELDS {
-      match base_codec::json_get(args,key) { Some(v) => change.push((key,v)); None => () }
+    // (asked as this station reads it, a preset by its own: chat-configure.ts `parseChange` before the call)
+    match parse_change(args,fn() -> Array[base_codec::Json] { load_presets_list(w,call.data) }) {
+      Ok(Some(change)) => fields.push(("change",change))
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
     }
-    if change.length() > 0 { fields.push(("change",base_codec::json_obj(change))) }
     let mode = field(args,"for")
     if mode != "" {
       let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -150,17 +150,7 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
   if method=="session.configure" && field(args,"for")!="" {
     remember_peer_leader(call,station,field(args,"for"),answer.json())?
   }
-  let text = text_from_peer(answer)?
-  match classification {
-    None => Ok(text)
-    Some(request) => {
-      let config = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_str(text) }
-      match plane.ask(request_ws,station,request,None) {
-        Ok(classed) => Ok(base_codec::json_stringify(combined_configuration(config,classed.json())))
-        Err(e) => Err("session settings saved, but classification failed on "+station+": "+e)
-      }
-    }
-  }
+  text_from_peer(answer)
 }
 
 fn list_peer_chats(call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {

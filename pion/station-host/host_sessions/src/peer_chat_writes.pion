@@ -195,30 +195,15 @@ fn peer_configure(w : World, r : Remoting, owner : TurnOwner, cloud : base_codec
   let key_j = base_codec::json_str(key)
   let change = prop(ask,"change")
   let lead = prop(ask,"lead")
-  let previous = r.db.first("SELECT parent,parent_station FROM opened_chats WHERE child_station='' AND child=?1 AND (led IS NULL OR led!=0)",[key_j])?
+  let previous = lead_was(r.db,key)
   let result = r.db.tx(fn(db : sql_db::Db) -> Result[(base_codec::Json,Bool),sql_db::SqlError] {
     let before = describe(db,key_j)?
     if change is Null && lead is Null { return Ok((before,false)) }
     if !(change is Null) && !(change is Obj(_)) { return Err(reject("change must be an object")) }
     if !(lead is Null) && !(lead is Obj(_)) { return Err(reject("lead must be an object")) }
-    let runtime = optional(field(change,"runtime")).unwrap_or(field(before,"runtime"))
-    let new_model = base_codec::json_get(change,"model").unwrap_or(prop(before,"model"))
-    let model = match new_model { Str(v) => optional(v); _ => None }
-    let profile = base_codec::json_get(change,"profile").unwrap_or(prop(before,"profile"))
-    if change is Obj(_) {
-      if (prop(change,"repick") is Bool(true)) || base_codec::json_get(change,"runtime").is_some() || base_codec::json_get(change,"profile").is_some() || base_codec::json_get(change,"model").is_some() {
-        let named = if prop(change,"repick") is Bool(true) { "" } else { match profile { Str(v) => v; _ => "" } }
-        let selected = peer_profile(w,r.data,ws,field(cloud,"workspace"),runtime,model,named)?
-        let _ = db.run("UPDATE sessions SET runtime=?2,profile=?3 WHERE key=?1",[key_j,base_codec::json_str(runtime),base_codec::json_str(selected.id)])?
-      }
-      let _ = configure_rows(w,db,key,None,change)?
-      match base_codec::json_get(change,"context") {
-        Some(v) => {
-          let context = match v { Null => v; Num(n,_) if n == 0.0 => base_codec::json_null(); Num(n,_) if n > 0.0 && sql_db::double_is_i64_integer(n) => v; _ => return Err(reject("invalid setting: context")) }
-          let _ = db.run("UPDATE sessions SET context=?2 WHERE key=?1",[key_j,context])?
-        }
-        None => ()
-      }
+    match parse_peer_change(change)? {
+      Some(c) => apply_session_change(db,key,c,clock_now_ms(w),profile_picker(w,r.data,field(cloud,"workspace"))(ws))?
+      None => ()
     }
     let mode = field(lead,"mode")
     let mut changed = false
@@ -238,29 +223,7 @@ fn peer_configure(w : World, r : Remoting, owner : TurnOwner, cloud : base_codec
     let after = describe(db,key_j)?
     Ok((base_codec::json_obj([("updated",base_codec::json_bool(change is Obj(_) || changed)),("before",before),("after",after)]),changed))
   })?
-  if result.1 {
-    match previous {
-      Some(row) => {
-        let old = text_column(row,"parent_station")
-        if old!="" && old!=peer {
-          match r.plane {
-            Some(plane) => {
-              let message = base_codec::json_obj([
-                ("method",base_codec::json_str("session.configure")),("session",key_j),
-                ("leadMirror",base_codec::json_obj([("child",key_j),("led",base_codec::json_bool(false))])),
-              ])
-              let reply = r.pending(fn(answer : Result[host_mesh::PeerAnswer,String]) -> Unit {
-                match answer { Err(e) => io_eprintln(w,"could not clear the previous leader: "+e); _ => () }
-              })
-              let _ = plane.ask_to(Some(ws),old,message,None,reply)
-            }
-            None => ()
-          }
-        }
-      }
-      None => ()
-    }
-  }
+  if result.1 { r.lead_changed(ws,key,field(lead,"mode"),previous,clock_now_ms(w),key,skip=peer) }
   if change is Obj(_) || result.1 { told_session(owner,key) }
   Ok(base_codec::json_obj([
     ("text",base_codec::json_str(base_codec::json_stringify(result.0))),("target",key_j),

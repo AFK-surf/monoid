@@ -19,17 +19,25 @@ import "sql_db"
 // reader's `--serve` answers them for Node (reader_serve `route_read`, reader_data's readops) on the sessions actor's
 // own connection, in one read snapshot. None: not a read the reader serves.
 fn member_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
-  if ask.method != "GET" { return None }
-  member_read_view(w, db, data, names, ask.viewer, ask.headers, path, query)
+  // (a list read again as what changed of it, `POST /changed/<list>`: api/routes/changed.ts)
+  let changed = ask.method == "POST" && path.starts_with("/changed/")
+  if ask.method != "GET" && !changed { return None }
+  member_read_view(w, db, data, names, ask.viewer, ask.headers, path, query, changed=if changed { Some(ask.body) } else { None })
 }
 
-// What `GET path` reads for `viewer` (a write answered with what it changed, as Node's `read(r, ...)` does too).
-fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String) -> Option[host_http::Reply] {
+// What `GET path` reads for `viewer` (a write answered with what it changed, as Node's `read(r, ...)` does too), or
+// what of a list changed since what the body says (`changed`).
+fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, changed~ : Option[String] = None) -> Option[host_http::Reply] {
   // (a store another writer held as it opened has its read indexes made by the first read after, once it can be)
   if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
   let viewer = viewer_json(who)
-  let lang = match base_codec::json_parse(headers) { Ok(h) => match field(h, "stillfail-lang") { "" => "en"; l => l }; Err(_) => "en" }
-  let (op, args) = match reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang) {
+  let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+  let lang = match field(heads, "stillfail-lang") { "" => "en"; l => l }
+  let routed = match changed {
+    Some(body) => reader_serve::changed_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang, body.to_bytes(), client_runtimes(heads))
+    None => reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang)
+  }
+  let (op, args) = match routed {
     Read(op, args) => (op, args)
     Missing(m) => return Some(said(404, m))
     Refuse(status, m) => return Some(said(status, m))
@@ -63,6 +71,25 @@ fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[Strin
     Err(readops_core::ReadError::Refused(status, m)) => said(status, m)
     Err(e) => said(500, readops_core::read_error_message(e))
   })
+}
+
+// The runtimes a client says it reads (api/runtime-compat.ts `clientRuntimes`): those of before Hermes where it says
+// none.
+fn client_runtimes(headers : base_codec::Json) -> Array[String] {
+  let given = match headers { Obj(fs) => { let mut v : Option[String] = None; for f in fs { if http::ascii_lower(f.0) == "stillfail-runtimes" { match f.1 { Str(t) => v = Some(t); _ => () } } }; v }; _ => None }
+  match given {
+    None => ["claude","codex","dsh","grok","cursor","devin"]
+    Some(text) => {
+      let out : Array[String] = []
+      for part in text.split(",") {
+        let t = part.trim()
+        let mut ok = t.length() >= 1 && t.length() <= 40 && t.code_unit_at(0) >= 97 && t.code_unit_at(0) <= 122
+        for i in 0..<t.length() { let c = t.code_unit_at(i); if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45) { ok = false } }
+        if ok && !out.contains(t) { out.push(t) }
+      }
+      out
+    }
+  }
 }
 
 // Who asks, as Node hands a member to its reader (serve.ts `Viewer`).

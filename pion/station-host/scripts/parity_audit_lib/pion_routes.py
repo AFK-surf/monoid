@@ -39,7 +39,15 @@ MOUNTS: list[dict[str, Any]] = [
         "prefix": "",
         "methods": frozenset({"GET"}),
         "strip": "/admin/api",
-        "evidence": ("pion/station-host/host_sessions/src/member_reads.pion", ['if ask.method != "GET" { return None }', 'reader_serve::route_read("/admin/api" + path']),
+        "evidence": ("pion/station-host/host_sessions/src/member_reads.pion", ['if ask.method != "GET" && !changed { return None }', 'reader_serve::route_read("/admin/api" + path']),
+    },
+    {
+        "fn": "changed_read",
+        "file": "pion/station/packages/reader_serve/src/proto.pion",
+        "prefix": "",
+        "methods": frozenset({"POST"}),
+        "strip": "/admin/api",
+        "evidence": ("pion/station-host/host_sessions/src/member_reads.pion", ['let changed = ask.method == "POST" && path.starts_with("/changed/")', 'reader_serve::changed_read("/admin/api" + path']),
     },
 ]
 

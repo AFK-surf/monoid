@@ -409,19 +409,30 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
 // CLI's model and thinking level are set in its running process (agy.ts `retune`): not its own.
 // The station's variables for its agents (config.json `agentEnv`, `agent_env`) are part of it: a process started with
 // others is not taken up here or after a hand-over (hub.ts `everyChanged`).
-fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agent_env~ : Array[(String,String)] = []) -> String {
+fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agent_env~ : Array[(String,String)] = [], git~ : String = "") -> String {
   let fields : Array[base_codec::Json] = []
   let own = if kind is Agy { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
   for k in own { fields.push(sql_db::row_val(row,k)) }
   if kind is Claude && !claude_artifacts { fields.push(base_codec::json_bool(false)) }
   if agent_env.length() > 0 { fields.push(base_codec::json_str(crypto::sha256_hex(base_codec::json_stringify(env_json(agent_env)).to_bytes()))) }
+  // (the member's Git commit identity it was given: one set or changed since is a process anew, hub.ts
+  // `refreshMemberGitIdentity`)
+  if git != "" { fields.push(base_codec::json_str(git)) }
   base_codec::json_stringify(base_codec::json_arr(fields))
 }
 
 fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, first : WarmTurn) -> Result[Unit,String] {
   let key = first.input.key
   let claude_artifacts = station_drivers::env_get(spec.env,"CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1")
-  let signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())))
+  let git = match station_drivers::env_get(spec.env,"STILLFAIL_GIT_MEMBER") {
+    Some(member) => {
+      let parts = [member]
+      for kv in spec.env { if kv.0.starts_with("GIT_CONFIG_") { parts.push(kv.0 + "=" + kv.1) } }
+      parts.join("\n")
+    }
+    None => ""
+  }
+  let signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git)
   let previous = owner.warm.get(key)
   match previous {
     Some(old) => {

@@ -15,6 +15,8 @@ import "host_vault"
 // workspace_limit, skill_read: the station named looked up first.
 struct StationTool {
   name : String
+  // (the station's stopping: a call waiting on the cloud given up as it stops)
+  stop : host_runtime::CancelToken
   data : String
   assets : String
   session : String
@@ -112,6 +114,9 @@ enum Job {
   Password(PasswordJob)
   PasswordAsked(MemberPassword)
   SettingsAsked(MemberSettingsJob)
+  LetterFiles(LetterFilesJob)
+  BoardAsked(MemberBoard)
+  BoardCarried(BoardCarry)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -284,6 +289,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Password(job)) => job.run(w)
           Some(PasswordAsked(job)) => job.run(w)
           Some(SettingsAsked(job)) => job.run()
+          Some(LetterFiles(job)) => job.run()
+          Some(BoardAsked(job)) => job.run()
+          Some(BoardCarried(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -325,6 +333,9 @@ fn refuse_wait_job(job : Job) -> Unit {
     Password(j) => j.refuse("station stopping")
     PasswordAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     SettingsAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    LetterFiles(j) => answer(j.rid, Err("station stopping"), j.done)
+    BoardAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
   }
 }
 
@@ -342,6 +353,9 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search","chat_create","session_send"].contains(self.name) {
     return peer_tool(w,self,home,params)
   }
+  if self.name == "session_usage" { return session_usage_tool(self.data,self.session) }
+  if self.name == "feedback_send" { return feedback_send_tool(w,self.stop,self.data,self.session,params) }
+  if self.name == "feedback_reply" { return feedback_reply_tool(w,self.stop,self.data,self.session,params) }
   if self.name == "skill_read" {
     if raw_station == "" { return local_skill(w,self.data,self.assets,home,self.workspace,params) }
     return match workspace_station(self.plane,self.workspace,raw_station) {

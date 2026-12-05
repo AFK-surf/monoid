@@ -27,12 +27,24 @@ fn said(status : Int, error : String) -> host_http::Reply {
 fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   let path = path_of(ask)
   if ask.viewer.read_only() && ask.method != "GET" && ask.method != "HEAD" &&
-  !(ask.method == "POST" && path == "/batch") && !own_mark(ask.method,path.split("/")) {
+  !(ask.method == "POST" && reads_posted(path)) && !own_mark(ask.method,path.split("/")) {
     return Some(said(403,"read-only members cannot change this station"))
   }
   match unseen(w,data,db,ask.viewer,ask.method,path) {
     None if ask.method == "PUT" && path == "/drive/upload" => host_connects::drive_upload_length_error(ask.headers, ask.body.to_bytes().length().to_int64())
     refused => refused
+  }
+}
+
+// The reads a client sends what it holds with (admin.ts `READS`: a list's changes, routes/changed.ts, and `batch`).
+fn reads_posted(path : String) -> Bool {
+  if path.ends_with("/") { return false }
+  let parts : Array[String] = []
+  for p in path.split("/") { if p != "" { parts.push(p) } }
+  match parts.length() {
+    1 => parts[0] == "batch"
+    2 => parts[0] == "changed" && (parts[1] == "chats" || parts[1] == "threads" || parts[1] == "sessions" || parts[1] == "shared")
+    _ => false
   }
 }
 
@@ -54,9 +66,10 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
   match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
   match remoting.personal_mark(ask,path) { Some(r) => return Some(r); None => () }
-  match remoting.personal_records(ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.personal_records(pool,ask,path) { Some(r) => return r; None => () }
   match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers) { Some(r) => return Some(r); None => () }
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
+  if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
   if path == "/move" || path == "/move/back" || path == "/moved" || path == "/retire" || path == "/retire/preview" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
@@ -70,6 +83,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
   match session_files_route(w,s,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
+  match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w)) { Some(r) => return Some(r); None => () }
   Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query))
 }
 
@@ -93,7 +107,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "archive" => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
-    ("POST",4) if key != "" && parts[3] == "settings" => match configure(w,db,key,None,ask.json(),owner) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
+    ("POST",4) if key != "" && parts[3] == "settings" => match configure_settings(w,db,owner,key,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
     // (read by the reader's own readops, its window as asked: `member_read`)
     ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query) { Some(r) => r; None => said(404,"this station does not serve GET /admin/api" + path + " yet") } }
     ("POST",4) if thread != "" && parts[3] == "messages" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); message(w,db,owner.data,thread,ask.body,author,events=Some(events)) }

@@ -30,16 +30,17 @@ fn drain_archived(w : World, owner : TurnOwner, remoting : Remoting, passwords :
   owner.archived.clear()
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, app : String = "") -> Result[Unit,String] {
   let engine = match attach(data,admin) {
     Ok(e) => e
     Err(e) => { let _ = ready.send(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); let _ = ready.send(false); return Err("sessions database closed") } }
   let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L}
-  let jobs = open_jobs(w,data,port,db,schedule)
+  let notices = InboxNotices::new()
+  let jobs = open_jobs(w,data,port,db,schedule,notices)
   let comma_bridge = host_connects::CommaBridge::new()
-  let remoting = open_remoting(w,engine,data,assets,port,db,jobs,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None })
+  let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app))
   let store_watch = StoreWatch::new(db)
   // (what the process before handed over of its sessions: their runners are taken up as they are found running,
   // warm.pion `left_runner`, the turns under way on them followed, adopt_turn.pion; let go once they are)
@@ -465,33 +466,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let result = jobs.upkeep(clock_now_ms(w))
                   reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
                 }
-                StopJob(id) => {
-                  if id == "" { reply(400,"{\"error\":\"missing job id\"}") } else {
-                    match jobs.stop(id,clock_now_ms(w),true) {
-                      Ok(j) => {
-                        let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-                        let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(clock_now_ms(w)), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
-                        reply(200,"{\"ok\":true}")
-                      }
-                      Err(e) => reply(400,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
-                    }
-                  }
-                }
-                StartJobRaw(sess, name, cmd, cwd, port, watch) => {
-                  if owner.rooms.held(sess) || owner.rooms.held_path(cwd) {
-                    reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("workspace maintenance in progress"))])))
-                  } else {
-                    let now = clock_now_ms(w)
-                    let req = station_jobs::JobStartRequest::{session:sess,name:name,command:cmd,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
-                    match jobs.start(req, now) {
-                      Ok(j) => match station_store::insert_job(db, saved_job(j)) {
-                        Ok(_) => reply(200, base_codec::json_stringify(job_view(w, db, jobs.data_dir, j)))
-                        Err(e) => { let _ = jobs.stop(j.id, now, true); reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))) }
-                      }
-                      Err(e) => reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
-                    }
-                  }
-                }
+                StopJob(id) => admin_stop_job(w,db,jobs,id)
+                StartJobRaw(sess, name, cmd, cwd, port, watch) => admin_start_job(w,db,jobs,owner,sess,name,cmd,cwd,port,watch)
                 ListSessionJobs(sess) => {
                   let arr : Array[base_codec::Json] = []
                   for j in jobs.list(Some(sess)) { arr.push(job_view(w, db, jobs.data_dir, j)) }
@@ -585,6 +561,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
                 ListPresets => admin_list_presets(w,data)
+                GitIdentities(m,q,b) => match git_identities_route(data,None,home_workspace(w,data),m,"/git-identities",q,b,clock_now_ms(w)) { Some(r) => r; None => reply(405,"{\"error\":\"method not allowed\"}") }
                 CreatePreset(body) => admin_create_preset(w,data,body)
                 UpdatePreset(pid, body) => admin_update_preset(w,data,pid,body)
                 DeletePreset(pid) => admin_delete_preset(w,data,pid)
@@ -603,6 +580,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
                 JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
+                SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
+                JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
                 Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err) }
                 Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said(code,err) }
                 Evict(key) => {
@@ -623,7 +602,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner))
                 SetTitle(id,body) => set_thread_title(db,remoting,id,body)
                 Settings(key,body) => match base_codec::json_parse(body) {
-                  Ok(args) => match configure(w,db,key,None,args,owner) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
+                  Ok(args) => match configure_settings(w,db,owner,key,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
                   _ => reply(400,"invalid settings")
                 }
                 Message(id,body) => message(w,db,data,id,body,"local",events=Some(remoting.events))
@@ -680,6 +659,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(Profiled(done)) => { if profiles.done(w,db,owner,done,overview_for) { publish() } }
             Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
             Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text) }
+            Some(StationNotice(key,text)) => remoting.notify(key,text)
+            Some(LetterFiled(filed)) => { letter_filed(w,db,filed); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
             Some(RuntimeId(key,turn,id)) => match owner.active.get(key) {
               Some(r) if r.turn == turn => { let _ = engine.store("setRuntimeSessionId",[base_codec::json_str(key),base_codec::json_str(id)]) }
               _ => ()
