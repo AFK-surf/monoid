@@ -116,6 +116,23 @@ test "parity(zip-time): hardcoded 3-timezone (America/Chicago, UTC, Asia/Shangha
     ])
     check_zip_dos_pair(zip, c.1, c.2, c.1, c.2, c.3)
   }
+
+  // 4. Historical DST & non-standard offset IANA zones (matches Node zip.ts dos(ms)):
+  let hist_cases : Array[(String, Int64, Int, Int, String)] = [
+    ("Asia/Urumqi", 1717766055000L, dos_time_val(19, 14, 14), d2024, "Urumqi UTC+6"),
+    ("Europe/Berlin", 1717766055000L, dos_time_val(15, 14, 14), d2024, "Berlin CEST UTC+2"),
+    ("Asia/Kolkata", 1717766055000L, dos_time_val(18, 44, 14), d2024, "Kolkata IST UTC+5:30"),
+    ("America/Chicago", 1142856000000L, dos_time_val(6, 0, 0), dos_date_val(2006, 3, 20), "Chicago 2006-03-20 pre-2007 DST (CST UTC-6)"),
+    ("Asia/Shanghai", 646790400000L, dos_time_val(9, 0, 0), dos_date_val(1990, 7, 1), "Shanghai 1990-07-01 historical China DST (UTC+9)"),
+  ]
+  for c in hist_cases {
+    debug_assert(hc_set_tz(c.0.as_cstr()) == 0, "set TZ " + c.0)
+    let zip = build_zip_bytes([
+      ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: c.1 },
+      ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: c.1 },
+    ])
+    check_zip_dos_pair(zip, c.2, c.3, c.2, c.3, c.4)
+  }
   let _ = hc_set_tz("".as_cstr())
 }
 
