@@ -725,12 +725,22 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
     // Retain a late-connect slot until completion so its arriving native handle is always closed.
     if q.stage is Connect && q.connection < 0L {
       q.let_go()
-      match q.answer { Some(reply) => { q.answer = None; deliver(reply, Err("peer membership changed")) }; None => () }
+      match q.answer { Some(reply) => { self.give_up_dial(q.call_id); q.answer = None; deliver(reply, Err("peer membership changed")) }; None => () }
       continue
     }
     self.remove_active(q)
     if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
     self.end_exchange(q, Err("peer membership changed"))
+  }
+}
+
+fn Plane::give_up_dial(self : Plane, serial : Int64) -> Unit {
+  if self.front.is_some() {
+    self.front_give_up_dial(serial)
+  } else {
+    // The native shell treats the signed completion id as a uint64_t.
+    let id = (serial as UInt64).to_string()
+    let _ = host_shim::shell_sync("fetch.cancel","{\"id\":"+id+"}")
   }
 }
 
@@ -751,7 +761,7 @@ fn Plane::active_tick(self : Plane, now : Int64) -> Unit {
       if q.stage is Connect && q.connection < 0L {
         let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
         q.let_go()
-        match q.answer { Some(reply) => { self.front_give_up_dial(q.call_id); q.answer = None; deliver(reply, Err(why)) }; None => () }
+        match q.answer { Some(reply) => { self.give_up_dial(q.call_id); q.answer = None; deliver(reply, Err(why)) }; None => () }
         continue
       }
       self.remove_active(q)
@@ -769,7 +779,7 @@ fn Plane::active_tick(self : Plane, now : Int64) -> Unit {
     // A late connect resolves to a new native handle. Retain its slot until
     // completion so the handle is always closed and retries remain bounded.
     if q.stage is Connect && q.connection < 0L {
-      match q.answer { Some(reply) => { self.front_give_up_dial(q.call_id); q.answer = None; reply.tell_unreached("the other station did not answer: its connection timed out") }; None => () }
+      match q.answer { Some(reply) => { self.give_up_dial(q.call_id); q.answer = None; reply.tell_unreached("the other station did not answer: its connection timed out") }; None => () }
       continue
     }
     self.remove_active(q)
