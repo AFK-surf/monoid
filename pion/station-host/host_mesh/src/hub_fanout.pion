@@ -196,6 +196,7 @@ fn Plane::hub_sleep_answered(self : Plane, s : HubSleeping, let_sleep : Bool, fr
       // (its connection let go first, never opened again; then the station stops as at any stop)
       self.hub_disconnect(now, secs, "asleep")
       self.hub.retry = 9223372036854775807L
+      self.hub.settings = None
       let _ = station_sys::proc_kill(host_shim::pid(), 15, false)
     }
     AwakeAgain => {

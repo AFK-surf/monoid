@@ -19,10 +19,9 @@ fn plane_ways(plane : host_mesh::PlaneInbox, ws : String, action : String, url :
 
 /// tools/relays.ts `probeRelay`: its https answers `/ping` (twice, the second timed) and refuses `/relay` asked without
 /// the relay's handshake (400 or 426), as iroh's relay does. The round trip, or why it is none.
-fn probe_relay(w : World, url : String) -> Result[Int64, String] {
+fn probe_relay(w : World, stop : host_runtime::CancelToken, url : String) -> Result[Int64, String] {
   let mut base = url
   while base.ends_with("/") { base = base.slice(0, base.length() - 1) }
-  let stop = host_runtime::CancelToken::new()
   let reached = fn(e : String) -> String { base + " not reached from this station: " + e }
   match host_connects::http_request_cancel(w, stop, "GET", base + "/ping", [], "", 10000) {
     Ok((status, _, _)) if status < 200 || status > 299 => return Err(base + "/ping answered " + status.to_string() + ": not a relay")
@@ -70,7 +69,7 @@ fn relays_tool(w : World, call : StationTool, home : Option[String], params : ba
   let raw = field(params, "url")
   if action == "add" {
     let url = field(plane_ways(plane, ws, "check", raw, "")?, "url")
-    let ms = match probe_relay(w, url) { Ok(ms) => ms; Err(why) => return Err("not added: " + why) }
+    let ms = match probe_relay(w, call.stop, url) { Ok(ms) => ms; Err(why) => return Err("not added: " + why) }
     let out = plane_ways(plane, ws, "add", url, by)?
     match out {
       Obj(fs) => {

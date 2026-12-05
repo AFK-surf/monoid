@@ -264,6 +264,19 @@ test "mesh directory: an endpoint that refuses a configure is asked again only a
   }
   debug_assert(!(a.plane.input.try_recv() is Ok(Some(_))), "nothing asked again at once")
   debug_assert(a.dir.roster_due == 1000L, "asked again a second later")
+  // Same for Remove(sid): a refusal backs off instead of immediately re-entering reconcile.
+  a.dir.known.push("removed-scope")
+  a.dir.reconcile()
+  match a.plane.input.try_recv() {
+    Ok(Some(MeshOp(op, _, reply))) => { debug_assert(op == "iroh.meshRemove", "remove asked"); reply.tell(Err("the endpoint is gone")) }
+    _ => debug_assert(false, "remove op sent")
+  }
+  match a.dir.answers.try_recv() {
+    Ok(Some(r)) => match a.dir.asks.get(r.token) { Some(k) => { let _ = a.dir.asks.remove(r.token); a.dir.heard(k, r, 1000L) }; None => () }
+    _ => debug_assert(false, "the remove refusal is heard")
+  }
+  debug_assert(!(a.plane.input.try_recv() is Ok(Some(_))), "remove refusal does not re-enter reconcile at once")
+  debug_assert(a.dir.roster_due == 3000L, "remove refusal doubles backoff")
   a.dir.db.close()
 }
 
