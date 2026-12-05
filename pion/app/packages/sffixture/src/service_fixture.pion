@@ -37,10 +37,15 @@ pub fn fixture_service_topic(f : Fixture, name : String, params : mbt_compat::Or
         m.set("tone", mbt_compat::MbtJson::String("restart"))
         m.set("restarts", mbt_compat::MbtJson::Number(2.0, Option::None))
       }
-      if f.mode == "service-stopped" {
+      if f.mode == "service-stopped" || f.mode == "chat-service-link-stopped" {
         m.set("state", mbt_compat::MbtJson::String("stopped"))
         m.set("tone", mbt_compat::MbtJson::String("off"))
         m.set("open", mbt_compat::MbtJson::False)
+      }
+      // (as the core says a stopped one: its word, and when it stopped)
+      if f.mode == "chat-service-link-stopped" {
+        m.set("word", mbt_compat::MbtJson::String("已停止"))
+        m.set("meta", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("已停止")), ("kind", mbt_compat::MbtJson::String("word"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String(" · 10 分钟前"))]))]))
       }
       Some(mbt_compat::MbtJson::Object(m))
     }

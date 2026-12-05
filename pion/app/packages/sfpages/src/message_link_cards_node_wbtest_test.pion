@@ -91,16 +91,18 @@ fn lc_service_msg() -> sfbase::Message {
 }
 
 ///|
-test "a web service link's hover card is a page's tile flat on the panel: the globe's thumb, its title over its station and port and how it stands, 复制链接; never the paragraph's capsule card in it" {
-  let t = ag_new_row(760.0, fn() { lc_service_msg() })
-  let now = lc_seen(t, "pion-official-website")
-  if now[1] == now[0] { panic("the card opens") }
-  let open = now[1]
-  // (its title once, the card's own: the sentence's capsule is drawn in the sentence's words; its line and its foot's
-  // copy, which the paragraph's capsule card has none of)
-  let titles = mbt_compat::arr_filter(open.split("\n"), fn(l) { l.starts_with("pion-official-website@") })
-  if titles.length() != 1 { panic("the card's title\n" + open) }
-  if !open.contains(":5173 · 在线@") { panic("the card's line\n" + open) }
-  if !open.contains("复制链接@") { panic("a page tile's foot, as a web link's card has\n" + open) }
-  if now[3] != now[0] { panic("card gone") }
+test "a web service link's hover card says how it stands, where, since when, its title and command, 复制链接 at their end; flat on the panel, never the paragraph's capsule card in it" {
+  for c in [("chat-service-link", "在线", "已运行 3 小时"), ("chat-service-link-stopped", "已停止", "10 分钟前")] {
+    let t = ag_new_row(760.0, fn() { lc_service_msg() }, src=sffixture::fixture(c.0))
+    let now = lc_seen(t, "pion-official-website")
+    if now[1] == now[0] { panic("\{c.0}: the card opens") }
+    let open = now[1]
+    // (its title once, the card's own: the sentence's capsule is drawn in the sentence's words)
+    let titles = mbt_compat::arr_filter(open.split("\n"), fn(l) { l.starts_with("pion-official-website@") })
+    if titles.length() != 1 { panic("\{c.0}: the card's title\n" + open) }
+    for w in [c.1, "Willow :5173", c.2, "pnpm dev --port 5173", "复制链接"] {
+      if !open.contains(w + "@") { panic("\{c.0}: the card says \{w}\n" + open) }
+    }
+    if now[3] != now[0] { panic("\{c.0}: card gone") }
+  }
 }

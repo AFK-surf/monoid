@@ -169,14 +169,16 @@ pub fn peek_page_tile_node(parent : view::View, title : () -> String, url : () -
 ///|
 /// A pull request's (`pr`) or an issue's card in `parent`: its `state`'s pill (GitHub's glyph of it, `state_words`),
 /// where it is (`where`) and when it last changed (`ago`, none where ""); its `title`; who opened it and its `facts`,
-/// `copy` at their line's end. Each as it changes.
+/// `copy` at their line's end; `glyph` its state's glyph (none: GitHub's of a pull request's or an issue's state).
+/// Each as it changes.
 
-pub fn peek_change_node(parent : view::View, pr : Bool, state : () -> String, state_words : () -> String, where_ : () -> String, ago : () -> String, title : () -> String, facts : () -> Array[PeekFact], copy : (view::View) -> Unit, loc~ : String = "") -> Unit {
+pub fn peek_change_node(parent : view::View, pr : Bool, state : () -> String, state_words : () -> String, where_ : () -> String, ago : () -> String, title : () -> String, facts : () -> Array[PeekFact], copy : (view::View) -> Unit, glyph? : (String) -> Option[String], loc~ : String = "") -> Unit {
+  let glyph = match glyph { Some(g) => g, None => fn(st : String) { if pr { peek_pr_glyph(st) } else { peek_issue_glyph(st) } } }
   parent.box(made_for=loc, fn(rich) {
     sf::style_node(rich, fn() { peek_rich }, loc="src/sfbase/peek_cards_node.mbt:133:5-133:45@stillfail")
     rich.box(fn(meta) {
       sf::style_node(meta, fn() { peek_change_meta }, loc="src/sfbase/peek_cards_node.mbt:135:7-135:54@stillfail")
-      peek_state_pill_node(meta, state, fn() { if pr { peek_pr_glyph(state()) } else { peek_issue_glyph(state()) } }, state_words, loc="src/sfbase/peek_cards_node.mbt:136:7-141:8@stillfail")
+      peek_state_pill_node(meta, state, fn() { glyph(state()) }, state_words, loc="src/sfbase/peek_cards_node.mbt:136:7-141:8@stillfail")
       meta.box(fn(r) {
         sf::style_node(r, fn() { peek_ref }, in_row=true, loc="src/sfbase/peek_cards_node.mbt:143:9-143:58@stillfail")
         // (its words as wide as they are, cut where it has not the room, as an old view's in a column are)
