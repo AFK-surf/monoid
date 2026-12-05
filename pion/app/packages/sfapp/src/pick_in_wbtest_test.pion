@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "hostapi"
 import "mbt_compat"
@@ -632,4 +632,64 @@ test "small touch ＋: 文件 over Station 文件 in one card as wide whatever t
   { let __mbt_aa_151 = t.find("Station ファイル") is Some(_); let __mbt_aa_152 : String = "Station ファイル cut"; if !(__mbt_aa_151) { panic("assertion failed at pick_in_wbtest.mbt:624: " + __mbt_aa_152) } }
   { let __mbt_aa_153 = t.squeeze_faults(); let __mbt_aa_154 : String = "320 ja 1.3x: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.squeeze_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_153 == []) { panic("assert_eq failed at pick_in_wbtest.mbt:625" + ": " + __mbt_aa_154) } }
   { let __mbt_aa_155 = t.audit(); let __mbt_aa_156 : String = "320 ja 1.3x"; if !(__mbt_aa_155 == []) { panic("assert_eq failed at pick_in_wbtest.mbt:626" + ": " + __mbt_aa_156) } }
+}
+
+///|
+test "small touch ＋: composer prewarmed gallery mounts initial photo strip at frame 0 with zero mid-spring strip mount" {
+  new_run()
+  let calls : Array[Made] = []
+  let src = pick_test_source(calls)
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, scale=3.0, platform=2)
+  t.check_looks(false)
+  let shots : Array[hostapi::GalleryPhoto] = []
+  for i in 1..=30 {
+    let shot : hostapi::GalleryPhoto = hostapi::GalleryPhoto::{
+      id: i.to_int64(),
+      src: "content://media/external/images/media/\{i}",
+      added: 1_792_200_000L + i.to_int64(),
+      modified: -1L,
+      taken: -1L,
+      video: false,
+    }
+    t.add_image(shot.src, 1080, 2400)
+    shots.push(shot)
+  }
+  t.gallery(shots, changed=true)
+  t.run_for(ui::move_most_ms)
+  // Prewarm already decoded the leading 4 visible thumbnails ahead of the tap.
+  let loads_before_tap = t.image_loads().length()
+  if !(loads_before_tap >= 4) {
+    panic("expected prewarm to decode leading 4 thumbnails ahead of ＋ tap, got \{loads_before_tap}")
+  }
+  // Tap ＋: gallery metadata and leading thumbnails are already prewarmed, so initial lazy photo tiles
+  // mount immediately on open rather than appearing mid-spring.
+  let plus = t.get(.Button, label=sf::t("web-main.composer.attach")).rect
+  t.tap(plus.0 + plus.2 / 2.0, plus.1 + plus.3 / 2.0)
+  let mounted_open = mbt_compat::arr_filter(t.all(.Button), fn(b) { b.label == sf::t("web-main.preview.kind.image") }).length()
+  if !(mounted_open >= 8) {
+    panic("expected prewarmed first open to mount initial 8 photo tiles immediately, got \{mounted_open}")
+  }
+  t.run_for(ui::move_most_ms)
+  let mounted_after = mbt_compat::arr_filter(t.all(.Button), fn(b) { b.label == sf::t("web-main.preview.kind.image") }).length()
+  if !(mounted_after == mounted_open) {
+    panic("expected identical refresh to keep mounted photo tile count steady (\{mounted_open} -> \{mounted_after})")
+  }
+  // The 4 prewarmed thumbnails must NOT double-decode during the open spring.
+  let loads_after = t.image_loads()
+  let mut k = 0
+  while k < 4 {
+    let target = "content://media/external/images/media/\{30 - k}"
+    let n = mbt_compat::arr_filter(loads_after, fn(x) { x.0 == target }).length()
+    if !(n == 1) {
+      panic("expected prewarmed photo \{target} to decode exactly once (no double-decode on ＋ open), got \{n}")
+    }
+    k = k + 1
+  }
+  if !(t.scroll_faults() == []) {
+    panic("expected zero scroll faults on prewarmed ＋ open")
+  }
+  if !(t.audit() == []) {
+    panic("expected zero audit faults on prewarmed ＋ open")
+  }
 }

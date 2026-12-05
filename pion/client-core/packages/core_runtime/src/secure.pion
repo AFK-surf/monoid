@@ -61,8 +61,10 @@ pub fn secure_open(dir : String) -> Bool {
   ok
 }
 
-/// Drop every call still unanswered, and its answer when it comes.
+/// Drop every call still unanswered, and its answer when it comes; the app's loopback listeners closed first
+/// (`app_calls.pion`).
 pub fn secure_close() -> Unit {
+  listen_close_all()
   pion_core_secure_close()
   secure_waiting().clear()
 }

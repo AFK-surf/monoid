@@ -7,7 +7,7 @@
 //                  chat.window (required rows clamped [1, 200]), draft.get/put ({key} and {station, chat}),
 //                  markdown (with md_kept cache), link.parse (with moved + copies.formerly resolution),
 //                  account.switch (same-account ok, unknown not_found, cross-account unsupported),
-//                  and full composer.* closure (refuses raw bytes & mode=file atomically with zero LRU eviction).
+//                  and full composer.* closure (refuses a file with no bytes beside it atomically with zero LRU eviction).
 
 import "base_codec"
 import "effect"
@@ -360,7 +360,7 @@ test "sfreplay_p1: composer closure, raw bytes refusal, draft.get/put {key} form
       ]),
     ])),
   ]))
-  sfreplay_p1_must(file_mode_err == "unsupported", "composer.add with mode=file must return unsupported")
+  sfreplay_p1_must(file_mode_err == "unsupported", "composer.add of a file sent as a file with neither a drive nor its bytes must return unsupported")
 
   // `composer.add` batch atomicity: if item #2 triggers `unsupported`, item #1 MUST NOT remain in `state.files`!
   let batch_err = sf_call_err_code(core, 132L, "composer.add", base_codec::json_obj([
@@ -418,13 +418,15 @@ test "sfreplay_p1: composer closure, raw bytes refusal, draft.get/put {key} form
     ])),
   ]))
 
-  // Switching an existing ref to `mode: "file"` via `composer.mode` MUST also return `unsupported`!
-  let mode_err = sf_call_err_code(core, 141L, "composer.mode", base_codec::json_obj([
+  // Switching an existing ref with nothing held of it to `mode: "file"` via `composer.mode`: taken, its card saying it
+  // has nothing to send (composer.ts `mode`'s `!held`: `upload_missing`)
+  let _ = sf_call_ok(core, 141L, "composer.mode", base_codec::json_obj([
     ("key", base_codec::json_str(key)),
     ("id", base_codec::json_str("f1")),
     ("mode", base_codec::json_str("file")),
   ]))
-  sfreplay_p1_must(mode_err == "unsupported", "composer.mode(file) must return unsupported")
+  let cv_moded = sf_sub_val(core, 142L, "composer", [("key", base_codec::json_str(key))])
+  sfreplay_p1_must(base_codec::json_stringify(cv_moded).contains("spec.md 的上传源已丢失"), "composer.mode(file) with nothing held: said on its card: " + base_codec::json_stringify(cv_moded))
 
   // Verify `draft.get` works with BOTH `{station, chat}` AND `{key}`!
   let dg_sc = sf_call_ok(core, 20L, "draft.get", base_codec::json_obj([
@@ -848,7 +850,8 @@ test "sfreplay_p1: settings progressPrefs nested sub check & profiles canBatchSh
   let st_match = sf_sub_val(core, 501L, "settings", [("scope", base_codec::json_str("ws-1"))])
   sf_expect_int(st_match, "progressMinutes", 30)
   sf_expect_str(st_match, "progressStrength", "remind")
-  sf_expect_int(st_match, "progressSeq", 4)
+  // (`progressSeq` is this run's publication of the choice, `views/progress.ts` `#seq`, never its `rev`: none here yet)
+  sf_expect_int(st_match, "progressSeq", 1)
 
   // Another person's `progressPrefs` (`sub != viewer_sub`) MUST fall back to PROGRESS_DEFAULT
   // (account DB remains immutably bound to `sub-alice`).

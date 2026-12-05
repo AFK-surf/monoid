@@ -14,11 +14,17 @@ fn ClientCore::wire_station_hooks(
   let rt = self.rt
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
+  events.shared_lang = self.lang
   // (where the device was in its events as a core before this one wrote it down: its next stream goes on from it)
   events.heard_restore()
   self.wire_jobs_kept(events)
   self.auth.ensure_workspace(target_ws)
   events.set_auth_tracker(self.auth)
+  // (opened again after a wake: of a workspace not in view, behind those of the one in view, `link.ts`)
+  events.set_behind_in_view(fn(go : () -> Unit) -> Unit {
+    // (let go of instead, the stream is told all the same: on where it still runs, at its end where it stopped)
+    self.behind_in_view_k(Some(target_ws), views::OTHER_WORKSPACE_MOST_MS, go, on_cancel=go)
+  })
   sync.set_auth_tracker(self.auth)
   events.set_hooks(
     fn(b : sql::Burst, th : Int, n : Int, ck : String) -> Unit {
@@ -29,21 +35,43 @@ fn ClientCore::wire_station_hooks(
     },
     fn() -> Unit {
       local_outbox.set_online(true)
+      let resumed = events.last_stream_resumed()
+      let can_resume = resumed &&
+      self.is_station_admitted_for_pending(station) &&
+      !self.membership.has_pending_auth_confirm(target_ws) &&
+      !events.heard_needs_refresh()
+      if can_resume {
+        let was_restored = events.take_restored()
+        if was_restored || events.shared_viewer.is_none() || events.marks_pending {
+          self.schedule_marks_read(station, sync, [], [], true, at_once=true)
+        }
+        // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
+        // lock is read again only where this run's read of it did not stand, views/lock.ts `resumed`)
+        if !self.lock_station_read_stands(station) {
+          sync.schedule_lock_refresh(rt)
+        }
+        local_outbox.flush_station_offline(rt, station)
+        self.retry_failed_chat_peeks_for_station(station)
+        self.station_stream_opened(station, resumed=true, restored=was_restored)
+        return
+      }
       // (its lists read afresh as the stream opens: where the device is written down again once they are, `snapshot`)
       let heard_epoch = events.heard_reading()
       if self.is_station_admitted_for_pending(station) {
         if self.membership.has_pending_auth_confirm(target_ws) {
           self.ensure_confirmed_station_refresh(station, "chats:" + station)
         } else {
+          self.schedule_marks_read(station, sync, [], [], true, at_once=true)
           let _ = rt.fork_quiet_named("initial-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
             sync.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
-              events.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
+              events.heard_shared_snapshot(heard_epoch, ex is effect::Exit::Succeeded(_))
               k(effect::Exit::Succeeded(()))
             })
           })
         }
       } else {
         events.heard_list_read("chats", heard_epoch, false)
+        events.heard_list_read("marks", heard_epoch, false)
       }
       sync.schedule_lock_refresh(rt)
       local_outbox.flush_station_offline(rt, station)
@@ -51,6 +79,7 @@ fn ClientCore::wire_station_hooks(
       self.station_stream_opened(station)
     },
     fn(lock_payload : base_codec::Json) -> Unit {
+      self.lock_event_told(target_ws, station, lock_payload)
       let _ = self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
     },
   )
@@ -64,6 +93,7 @@ fn ClientCore::wire_station_hooks(
     })
   })
   events.set_lock_apply_hook(fn(lock_payload : base_codec::Json) -> Result[Unit, String] {
+    self.lock_event_told(target_ws, station, lock_payload)
     self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
   })
   events.set_missed_hook(fn() -> Unit {
@@ -72,7 +102,7 @@ fn ClientCore::wire_station_hooks(
     let heard_epoch = events.heard_reading()
     let _ = rt.fork_quiet_named("missed-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sync.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
-        events.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
+        events.heard_shared_snapshot(heard_epoch, ex is effect::Exit::Succeeded(_))
         k(effect::Exit::Succeeded(()))
       })
     })
@@ -156,7 +186,9 @@ fn ClientCore::wire_station_hooks(
     self.account_epoch
   })
   sync.set_on_resource_confirmed(fn(res_key : String, read_gen : Int64, admitted_ep : Int64) -> Unit {
-    let _ = self.confirm_station_auth_key(target_ws, res_key, read_gen, admitted_ep)
+    if self.confirm_station_auth_key(target_ws, res_key, read_gen, admitted_ep) && res_key == "chats:" + station {
+      self.history_stream_opened(station)
+    }
   })
   events.set_account_epoch_getter(fn() -> Int64 {
     self.account_epoch
@@ -179,6 +211,7 @@ fn ClientCore::wire_station_hooks(
   events.set_on_overview_written(fn(st : String) -> Unit {
     self.choose_overview_came(st)
     self.forms_station_changed(st)
+    self.station_origin_noted(st)
   })
 }
 
@@ -422,13 +455,15 @@ fn ClientCore::schedule_marks_read(
   let mw = match self.marks_wanted.get(station) {
     Some(existing) => existing
     None => {
-      let created = MarksWanted::{ in_flight: false, gathering: false, gone: false, whole: false, sessions: [], threads: [] }
+      let created = MarksWanted::{ in_flight: false, gathering: false, gone: false, whole: false, whole_retry_attempt: 0, sessions: [], threads: [] }
       self.marks_wanted.set(station, created)
       created
     }
   }
   if whole {
     mw.whole = true
+    mw.whole_retry_attempt = 0
+    sync.events.marks_pending = true
   }
   for i in 0..<sessions.length() {
     push_unique_str_cc(mw.sessions, sessions[i])
@@ -447,12 +482,14 @@ fn ClientCore::schedule_marks_read(
   if mw.gathering {
     return
   }
-  // (a burst of events naming the viewer's marks makes one read, `EVENTS_COALESCE_MS` after the first: sync.ts
-  // `#marksRead`; the link's own, a link made again gathering afresh)
+  // (a burst of events naming the viewer's marks makes one read, `EVENTS_COALESCE_MS` after the first, of a station
+  // of a workspace not in view `MARKS_AWAY_COALESCE_MS`: sync.ts `#marksRead`; the link's own, a link made again
+  // gathering afresh)
   mw.gathering = true
+  let wait = if self.history_in_view(station) { views::EVENTS_COALESCE_MS } else { views::MARKS_AWAY_COALESCE_MS }
   let _ = self.rt.fork_quiet_named("marks-gather:" + station, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    // timer: debounce a burst of events naming the viewer's marks (`EVENTS_COALESCE_MS`)
-    effect::sleep_k(views::EVENTS_COALESCE_MS, fn(_ex : effect::Exit[Unit]) -> Unit {
+    // timer: debounce a burst of events naming the viewer's marks (`EVENTS_COALESCE_MS`, `MARKS_AWAY_COALESCE_MS`)
+    effect::sleep_k(wait, fn(_ex : effect::Exit[Unit]) -> Unit {
       mw.gathering = false
       if !mw.gone && !mw.in_flight {
         mw.in_flight = true
@@ -481,6 +518,8 @@ fn ClientCore::drain_marks_wanted(
 ) -> Unit {
   let _ = self.rt.fork_quiet_named("marks-reread:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     let want_whole = mw.whole
+    let attempt = mw.whole_retry_attempt
+    mw.whole_retry_attempt = 0
     let batch_sessions : Array[String] = []
     let batch_threads : Array[Int] = []
     if !want_whole {
@@ -499,9 +538,53 @@ fn ClientCore::drain_marks_wanted(
       k(effect::Exit::Succeeded(()))
       return
     }
+    // (behind what a UI shows of a workspace in view, in the background of one not: raised as it comes into view,
+    // `marks_follow_focus`; sync.ts `#marksAsk`)
+    let ev = sync.events
+    let heard_epoch = ev.heard_epoch()
+    let fence = sync.shared_read_fence()
+    let retry_stands = fn() -> Bool {
+      !mw.gone && ev.marks_pending && fence == sync.shared_read_fence() &&
+      ev.state is ConnectionState::Connected && (ev.active_stream_fiber.is_some() || ev.handing_over)
+    }
+    if want_whole {
+      ev.cancel_marks_retry()
+      ev.marks_pending = true
+    }
     sync.fetch_marks_k(
-      effect::priority_shown(),
-      fn(_ex : effect::Exit[Array[String]]) -> Unit {
+      self.marks_priority(station),
+      fn(ex : effect::Exit[Array[String]]) -> Unit {
+        if want_whole && !mw.gone {
+          ev.heard_list_read("marks", heard_epoch, ex is effect::Exit::Succeeded(_))
+        }
+        if want_whole && ex is effect::Exit::Failed(effect::EffectError::IoError(_)) &&
+        attempt < 5 && retry_stands() {
+          ev.marks_retry = Some(self.rt.fork_quiet_named("marks-retry:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            // timer: retry a transient whole marks read with bounded exponential backoff (sync.ts #marksWhole).
+            effect::sleep_k(2000 << attempt, fn(slept : effect::Exit[Unit]) -> Unit {
+              if slept is effect::Exit::Succeeded(_) {
+                ev.marks_retry = None
+                if retry_stands() && !mw.whole {
+                  mw.whole = true
+                  mw.whole_retry_attempt = attempt + 1
+                  if !mw.in_flight {
+                    mw.in_flight = true
+                    self.drain_marks_wanted(station, sync, mw)
+                  }
+                }
+              }
+              done(slept)
+            })
+          }))
+        }
+        if !mw.gone && ex is effect::Exit::Succeeded(_) && ev.shared_refetch {
+          let _ = self.rt.fork_quiet_named("shared-identity:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            sync.fetch_snapshot_k(effect::priority_shown(), fn(answer : effect::Exit[Int]) -> Unit {
+              ev.heard_shared_snapshot(heard_epoch, answer is effect::Exit::Succeeded(_))
+              done(effect::Exit::Succeeded(()))
+            })
+          })
+        }
         if !mw.gone && (mw.whole || mw.sessions.length() > 0 || mw.threads.length() > 0) {
           self.drain_marks_wanted(station, sync, mw)
         } else {
@@ -739,5 +822,27 @@ fn ClientCore::sync_viewer_marks_from_payload(
     if !tag.starts_with("thread:") && !tag.starts_with("dismissed:") {
       self.mark_row_dirty(station, tag)
     }
+  }
+}
+
+/// A station's `lock` event of its own workspace told: its lock's read stands no more as it is told, not as its read
+/// runs (the stream's place moves past this event now, and the read it queues may be let go of with the link; one out
+/// already stands no more either: views/lock.ts `event`'s `readBegins`).
+fn ClientCore::lock_event_told(self : ClientCore, ws : String, station : String, payload : base_codec::Json) -> Unit {
+  match base_codec::json_get(payload, "workspace") {
+    Some(base_codec::Json::Str(w)) => if w == ws {
+      let _ = self.lock_read_begins(station)
+    }
+    _ => ()
+  }
+}
+
+/// What the viewer's marks of `station` are asked at: behind what a UI shows of a workspace in view, in the background
+/// of one not (`#marksAsk`).
+fn ClientCore::marks_priority(self : ClientCore, station : String) -> Int {
+  if self.history_in_view(station) {
+    effect::priority_shown()
+  } else {
+    effect::priority_background()
   }
 }

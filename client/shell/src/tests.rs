@@ -3481,6 +3481,112 @@ fn tls_upgrade_server_with_head_and_tls_connect_bidirectional_and_sni_check() {
 }
 
 #[test]
+fn mldsa87_matches_openssl_and_rejects_invalid_inputs() {
+    use sha2::{Digest, Sha256};
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let call = |op: &str, a: Value| {
+        serde_json::from_slice::<Value>(&shell.call_sync(op, a.to_string().as_bytes())).unwrap()
+    };
+    let seed = "42".repeat(32);
+    let challenge = b"monoid-hub:v1:test-nonce:client-test:0:workspace-test";
+    let message = hex::encode(challenge);
+    let generated = call("crypto.mldsa87Keygen", json!({ "seed": seed }));
+    assert_eq!(generated["value"]["seed"], seed);
+    let public_key = generated["value"]["publicKey"].as_str().unwrap();
+    let signed = call("crypto.mldsa87Sign", json!({ "seed": seed, "message": message }));
+    let signature = signed["value"]["signature"].as_str().unwrap();
+    let pk_bytes = hex::decode(public_key).unwrap();
+    let mut sig_bytes = hex::decode(signature).unwrap();
+    assert_eq!(pk_bytes.len(), 2592);
+    assert_eq!(sig_bytes.len(), 4627);
+
+    // OpenSSL 3.5 derived the raw public key from the PKCS#8 seed and signed this challenge
+    // with `pkeyutl -sign -rawin -pkeyopt deterministic:1`.
+    assert_eq!(hex::encode(Sha256::digest(&pk_bytes)), "45a9a541defc3959ee916f5fa0a692dd5fb2141256e8ae59d700cf1fea16aafa");
+    assert_eq!(hex::encode(Sha256::digest(&sig_bytes)), "53ca81a3b6b30e627a9814da5677232662ac4d2032a7b876af7ddc75543150ce");
+
+    let verify = |key: &str, message: &str, signature: &str| {
+        call("crypto.mldsa87Verify", json!({ "publicKey": key, "message": message, "signature": signature }))["value"]["ok"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(verify(public_key, &message, signature));
+    assert!(!verify(public_key, &hex::encode(b"another challenge"), signature));
+    sig_bytes[0] ^= 1;
+    assert!(!verify(public_key, &message, &hex::encode(sig_bytes)));
+    assert!(!verify(public_key, &message, &signature[2..]));
+    assert!(!verify(&public_key[2..], &message, signature));
+    assert!(call("crypto.mldsa87Sign", json!({ "seed": "00", "message": message }))["error"].is_string());
+    assert!(call("crypto.mldsa87Keygen", json!({ "seed": "00" }))["error"].is_string());
+
+    let random_key = call("crypto.mldsa87Keygen", json!({}));
+    let random_seed = random_key["value"]["seed"].as_str().unwrap();
+    assert_eq!(hex::decode(random_seed).unwrap().len(), 32);
+    assert_eq!(call("crypto.mldsa87Keygen", json!({ "seed": random_seed })), random_key);
+}
+
+#[test]
+fn ws_binary_mode_round_trips_text_and_binary_frames_in_order() {
+    use futures::StreamExt;
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let frames = [
+            Message::text("challenge"),
+            Message::binary(Vec::new()),
+            Message::binary(vec![0xA5; 32 * 1024]),
+            Message::text("end"),
+        ];
+        let expected = frames.clone();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            for expected in expected {
+                let frame = socket.next().await.unwrap().unwrap();
+                assert_eq!(frame, expected);
+                socket.send(frame).await.unwrap();
+            }
+            socket.close(None).await.unwrap();
+        });
+
+        let opened = inner.run("ws.open", json!({ "url": format!("ws://{addr}/"), "binary": true }), None).await.unwrap();
+        let id = &opened.json["id"];
+        for frame in &frames {
+            match frame {
+                Message::Text(text) => inner.run("ws.send", json!({ "id": id, "text": text.as_str() }), None).await.unwrap(),
+                Message::Binary(bytes) => inner.run("ws.send", json!({ "id": id }), Some(bytes.to_vec())).await.unwrap(),
+                _ => unreachable!(),
+            };
+        }
+        for frame in frames {
+            let got = inner.run("ws.next", json!({ "id": id }), None).await.unwrap();
+            match frame {
+                Message::Text(text) => {
+                    assert_eq!(got.json, json!({ "text": text.as_str() }));
+                    assert!(got.bytes.is_none());
+                }
+                Message::Binary(bytes) => {
+                    assert_eq!(got.json, json!({ "binary": true }));
+                    assert_eq!(got.bytes.as_deref(), Some(bytes.as_ref()));
+                }
+                _ => unreachable!(),
+            }
+        }
+        let ended = inner.run("ws.next", json!({ "id": id }), None).await.unwrap();
+        assert_eq!(ended.json, json!({ "end": true }));
+        assert!(ended.bytes.is_none());
+        inner.run("ws.close", json!({ "id": id }), None).await.unwrap();
+        server.await.unwrap();
+    });
+}
+
+#[test]
 fn ws_bounded_outgoing_backpressure_and_incoming_full_close_no_deadlock() {
     use futures::StreamExt;
     use tokio::net::TcpListener;
@@ -3682,6 +3788,79 @@ fn ws_send_then_close_delivers_accepted_message_before_close() {
             .unwrap();
         assert_eq!(first, Message::text("last"));
         assert!(matches!(second, Message::Close(_)), "expected Close frame second, got: {second:?}");
+    });
+}
+
+#[test]
+fn ws_open_rejects_invalid_dscp() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+
+    shell.runtime.block_on(async move {
+        for bad in [json!(0), json!(64), json!(-1), json!("43")] {
+            let err = inner
+                .run("ws.open", json!({ "url": "ws://127.0.0.1:1/ws", "dscp": bad }), None)
+                .await
+                .err()
+                .expect("invalid dscp must fail");
+            assert!(err.contains("must be 1 to 63"), "{bad}: {err}");
+        }
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn ws_open_and_tcp_connect_mark_dscp_on_ipv4_and_ipv6() {
+    use futures::StreamExt;
+    use std::os::fd::AsRawFd;
+    use tokio::net::TcpListener;
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+
+    shell.runtime.block_on(async move {
+        for (bind_ip, host, ipv4) in [("127.0.0.1:0", "127.0.0.1", true), ("[::1]:0", "[::1]", false)] {
+            let listener = TcpListener::bind(bind_ip).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+            let marked = crate::net::tcp_connect_keepalive_dscp(host, port, Some(43)).await.unwrap();
+            let (level, option) = if ipv4 {
+                (libc::IPPROTO_IP, libc::IP_TOS)
+            } else {
+                (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+            };
+            let mut val: libc::c_int = 0;
+            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            // SAFETY: getsockopt reads one `c_int` from a live socket fd.
+            let rc = unsafe { libc::getsockopt(marked.as_raw_fd(), level, option, (&mut val as *mut libc::c_int).cast(), &mut len) };
+            assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+            assert_eq!((val as u8) & !0b11, 43 << 2, "{host}");
+            drop(marked);
+            let _ = accept.await.unwrap();
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.next().await.expect("must receive marked message").unwrap()
+        });
+        let opened = inner
+            .run("ws.open", json!({ "url": format!("ws://127.0.0.1:{port}/ws"), "dscp": 43 }), None)
+            .await
+            .unwrap();
+        let wid = opened.json["id"].as_u64().unwrap();
+        inner.run("ws.send", json!({ "id": wid, "text": "marked" }), None).await.unwrap();
+        inner.run("ws.close", json!({ "id": wid }), None).await.unwrap();
+        // timer: test assertion deadline verifying marked WebSocket frame arrives
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("server must receive marked message")
+            .unwrap();
+        assert_eq!(msg, Message::text("marked"));
     });
 }
 

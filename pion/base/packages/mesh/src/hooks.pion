@@ -214,6 +214,7 @@ fn Mesh::migrate_wait_rebind_k(self : Mesh, secret : Bytes, k : (effect::Exit[Un
               let old = self.endpoint
               self.secret = secret
               self.endpoint = endpoint
+              self.hot_endpoint_replaced()
               self.id = id
               self.stuck = false
               self.changed()

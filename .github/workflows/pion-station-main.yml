@@ -6,29 +6,11 @@ on:
     paths:
       - "pion/station-main/**"
       - "pion/station-host/**"
-      - "pion/station/packages/builders_replica/**"
+      - "pion/station/packages/**"
       - "pion/station-test-harness/**"
       - "pion/tools/codecgen/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
-      - "pion/station/packages/host_shim/**"
-      - "pion/station/packages/sqlite_ffi/**"
-      - "pion/station/packages/sql_db/**"
-      - "pion/station/packages/js_json/**"
-      - "pion/station/packages/jscase/**"
-      - "pion/station/packages/nodepath/**"
-      - "pion/station/packages/station_conv/**"
-      - "pion/station/packages/builders_core/**"
-      - "pion/station/packages/front_wire/**"
-      - "pion/station/packages/admit/**"
-      - "pion/station/packages/live_wire/**"
-      - "pion/station/packages/pieces/**"
-      - "pion/station/packages/sessions_core/**"
-      - "pion/station/packages/sessions_actors/**"
-      - "pion/station/packages/sessions_agents/**"
-      - "pion/station/packages/sessions_jobs_live/**"
-      - "pion/station/packages/sessions_remote/**"
-      - "pion/station/packages/reader_sessions/**"
       - "pion/rules/packages/**"
       - "pion/base/packages/base_codec/**"
       - "client/shell/**"
@@ -95,7 +77,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,6 +93,10 @@ jobs:
           set -euo pipefail
           SHELL_DIR="$(node scripts/native.ts fetch shell-station linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh
+          for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
+            [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
+          done
           node scripts/native.ts ensure runner:linux-x64
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner linux-x64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Check, test and build the Linux host
@@ -143,6 +132,13 @@ jobs:
           # Phase 2: runtime/streams/connects contract tests + host_main ELF build in parallel (reusing warmed CAS).
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
+          (
+            prefix="$(dirname "$(dirname "$compiler")")"
+            cc -std=c11 -O2 -Wall -Wextra -Werror -I "$prefix/share/pion/runtime" \
+              pion/station-host/host_runtime/native/slab_rss_test.c "$prefix/lib/libpionrt.a" \
+              -pthread -lm -o "$RUNNER_TEMP/station-slab-rss"
+            "$RUNNER_TEMP/station-slab-rss"
+          ) & p_rss=$!
           pionc run pion/station-host/tests/streams & p_st=$!
           pionc run pion/station-host/host_connects/tests & p_hc=$!
           pionc run pion/station-host/host_devices/tests/integration & p_hd=$!
@@ -150,6 +146,7 @@ jobs:
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           wait "$p_rt" || rc=1
+          wait "$p_rss" || rc=1
           wait "$p_st" || rc=1
           wait "$p_hc" || rc=1
           wait "$p_hd" || rc=1
@@ -177,7 +174,7 @@ jobs:
           pnpm --dir station install --frozen-lockfile --prefer-offline
           set -euo pipefail
           # (the two-station suites, pion/station-host/tests/e2e, run in station-host-e2e's shards)
-          node scripts/native.ts ensure mesh:linux-x64
+          node scripts/native.ts ensure mesh:linux-x64 runner:linux-x64
           node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
             pion/station-host/tests/e2e/live-accounts-handover.test.ts pion/station-host/tests/e2e/live-p5-3.test.ts \
             pion/station-host/tests/r2-regressions.test.ts \
@@ -207,7 +204,7 @@ jobs:
           } > "$exporter"
           chmod +x "$exporter"
           STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" node pion/station-host/tests/rig_tunnel.mjs "$STILLFAIL_MB_STATION_BIN" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 & p_rig=$!
-          STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$STILLFAIL_MB_STATION_BIN"
+          STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)" STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$STILLFAIL_MB_STATION_BIN"
           if ! wait "$p_rig"; then cat "$RUNNER_TEMP/rig_tunnel.log"; exit 1; fi
           cat "$RUNNER_TEMP/rig_tunnel.log"
           # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
@@ -222,7 +219,7 @@ jobs:
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           wait "$p_live" || { cat "$RUNNER_TEMP/live.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/live.tap"
-          grep -Fx '# pass 24' "$RUNNER_TEMP/live.tap"
+          grep -Fx '# pass 25' "$RUNNER_TEMP/live.tap"
           grep -Fx '# skipped 1' "$RUNNER_TEMP/live.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -259,7 +256,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Restore shared Zig 0.16.0 toolchain
         uses: actions/cache/restore@v4
         with:
@@ -303,6 +303,16 @@ jobs:
             ldd "$bin"
             "$bin" --version | grep -E '^stillfail-station-pion '
           fi
+      # (the release's binary on Linux x64, scripts/native.ts station-pion: pion-station-real-e2e-linux runs it)
+      - name: Upload the portable host for the real-binary E2E gate
+        if: matrix.target == 'linux-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stillfail-station-host-linux-x64-${{ github.run_id }}
+          path: ${{ runner.temp }}/stillfail-station-host-linux-x64
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -331,17 +341,19 @@ jobs:
       matrix:
         include:
           - shard: faults
-            pass: 14
+            pass: 21
             files: >-
-              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts
-              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts
+              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
+              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
+              pion/station-host/tests/e2e/managed-mcp.test.ts pion/station-host/tests/e2e/vault-plain.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
+              pion/station-host/tests/e2e/xshare-workspaces.test.ts
               station/test/mb-fault-lock-and-mesh.test.ts station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves
-            pass: 26
+            pass: 28
             files: >-
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
-              pion/station-host/tests/e2e/whole-move.test.ts
+              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/connects-relay.test.ts
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
@@ -359,7 +371,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and move chats between two stations
         env:
           GH_TOKEN: ${{ github.token }}
@@ -370,6 +385,7 @@ jobs:
           set -euo pipefail
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -381,7 +397,12 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
+          mkdir -p "$STILLFAIL_NATIVE_INBOX"
+          for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
+            [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
+          done
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
@@ -412,7 +433,11 @@ jobs:
   # STILLFAIL_MB_STATION_BIN, its checks unchanged): a dev cloud, a real iroh relay, the owner's real core, a fake
   # Anthropic and the fake Claude Code; then each member's overview of a host in two workspaces through the real core's
   # shape (tests/e2e/overview-workspaces.test.ts), members' drive and reads over the member door
-  # (tests/e2e/drive-members.test.ts, tests/e2e/member-reads.test.ts).
+  # (tests/e2e/drive-members.test.ts, tests/e2e/member-reads.test.ts), members' settings and chat marks
+  # (tests/e2e/settings-members.test.ts), and each workspace's routes, the agents' door's tools and the station's own
+  # door's reads (tests/e2e/member-workspaces.test.ts), a member's archive, show-again and one-shot
+  # model routes (tests/e2e/member-archive-infer.test.ts), and a workspace's projects and presets
+  # (tests/e2e/projects-members.test.ts).
   # About 30 s once the host is built; apart from station-host-e2e's
   # shards, which take their 3 minutes.
   station-host-token:
@@ -436,7 +461,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and sign a Claude subscription in by a token on two of them
         env:
           GH_TOKEN: ${{ github.token }}
@@ -445,6 +473,7 @@ jobs:
           set -euo pipefail
           ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline && pnpm --dir station install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh launcher > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -456,7 +485,12 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
+          mkdir -p "$STILLFAIL_NATIVE_INBOX"
+          for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
+            [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
+          done
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 pion-reader:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
           at "natives ready"
@@ -466,7 +500,7 @@ jobs:
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           # (a short WORK: a runner's socket path is at most 108 bytes)
-          STILLFAIL_MB_STATION_BIN="$host_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
+          STILLFAIL_MB_STATION_BIN="$host_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
           at "checks ended"
           grep -c '^PASS ' "$RUNNER_TEMP/token.log" | grep -Fx 24
           ! grep -q '^FAIL ' "$RUNNER_TEMP/token.log"
@@ -474,9 +508,9 @@ jobs:
           STILLFAIL_MB_STATION_BIN="$host_bin" \
             STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/member-reads.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts pion/station-host/tests/e2e/hub-actions.test.ts pion/station-host/tests/e2e/projects-members.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
           at "workspaces ended"
-          grep -Fx '# pass 5' "$RUNNER_TEMP/workspaces.tap"
+          grep -Fx '# pass 15' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/workspaces.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -509,7 +543,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -572,7 +609,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and hand stations between the engines
         env:
           GH_TOKEN: ${{ github.token }}
@@ -583,33 +623,7 @@ jobs:
           # Acquire shell-station and other linux-x64 natives in parallel with apt/pnpm/pionc setup
           # so sequential artifact waits do not push the 3-minute job budget over the edge.
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          (
-            if [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then exit 0; fi
-            missing="$(node scripts/native.ts missing launcher:linux-x64 mesh:linux-x64 runner:linux-x64)"
-            [ -z "$missing" ] && exit 0
-            echo "missing linux-x64 other natives ($missing); restoring from same-SHA pipeline"
-            other_inbox="${RUNNER_TEMP:-/tmp}/natives-other"
-            mkdir -p "$other_inbox"
-            art="natives-linux-x64-other-$GITHUB_SHA"
-            deadline=$(( JOB_END - 70 ))
-            run=""
-            while [ "$(date +%s)" -lt "$deadline" ]; do
-              [ -n "$run" ] || run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // empty' || true)"
-              if [ -n "$run" ]; then
-                found="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '[.artifacts[] | select((.expired | not) and .name == "'"$art"'") | .name][0] // empty' || true)"
-                if [ -n "$found" ]; then
-                  gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$art" -D "$other_inbox"
-                  node scripts/native-handoff.mjs get "$other_inbox" "$GITHUB_SHA" --targets linux-x64
-                  exit 0
-                fi
-              fi
-              rem=$(( deadline - $(date +%s) ))
-              [ "$rem" -le 0 ] && break
-              [ "$rem" -gt 15 ] && rem=15
-              sleep "$rem"
-            done
-            echo "::warning::same-SHA artifact $art not found before shared deadline (run=${run:-none})"
-          ) > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" launcher mesh runner > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -649,24 +663,47 @@ jobs:
           engines --test-skip-pattern='Node → Pion|a mesh bind|a turn under way|a wait handed over|when Node crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/retired.tap" 2>&1 & p_ret=$!
           engines --test-name-pattern='a turn under way|a wait handed over|when Node crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/turns.tap" 2>&1 & p_turn=$!
           engines pion/station-host/tests/e2e/cross-engine-move.test.ts > "$RUNNER_TEMP/moves.tap" 2>&1 & p_mov=$!
+          engines pion/station-host/tests/e2e/cross-engine-move-items.test.ts > "$RUNNER_TEMP/items.tap" 2>&1 & p_items=$!
           engines pion/station-host/tests/e2e/whole-move-workspaces.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_ws=$!
           engines pion/station-host/tests/e2e/waiting-timers-handover.test.ts > "$RUNNER_TEMP/waiting.tap" 2>&1 & p_wait=$!
+          engines pion/station-host/tests/e2e/warm-runners-handover.test.ts > "$RUNNER_TEMP/warm.tap" 2>&1 & p_warm=$!
+          engines pion/station-host/tests/e2e/cross-engine-front.test.ts > "$RUNNER_TEMP/front.tap" 2>&1 & p_front=$!
+          # The deliberate stalls have separate deadlines. Run the four cases at the same time.
+          stall_cases=('keeps neither' 'stands still is gone' 'startup recovery' 'worker join hangs')
+          p_stalls=()
+          for i in "${!stall_cases[@]}"; do
+            engines --test-name-pattern="${stall_cases[i]}" pion/station-host/tests/e2e/cross-engine-front-stall.test.ts > "$RUNNER_TEMP/stall-$i.tap" 2>&1 &
+            p_stalls+=("$!")
+          done
           rc=0
           wait "$p_hops" || { cat "$RUNNER_TEMP/hops.tap"; rc=1; }
           wait "$p_ret" || { cat "$RUNNER_TEMP/retired.tap"; rc=1; }
           wait "$p_turn" || { cat "$RUNNER_TEMP/turns.tap"; rc=1; }
           wait "$p_mov" || { cat "$RUNNER_TEMP/moves.tap"; rc=1; }
+          wait "$p_items" || { cat "$RUNNER_TEMP/items.tap"; rc=1; }
           wait "$p_ws" || { cat "$RUNNER_TEMP/workspaces.tap"; rc=1; }
           wait "$p_wait" || { cat "$RUNNER_TEMP/waiting.tap"; rc=1; }
+          wait "$p_warm" || { cat "$RUNNER_TEMP/warm.tap"; rc=1; }
+          wait "$p_front" || { cat "$RUNNER_TEMP/front.tap"; rc=1; }
+          for i in "${!p_stalls[@]}"; do
+            wait "${p_stalls[i]}" || { cat "$RUNNER_TEMP/stall-$i.tap"; rc=1; }
+          done
           at "engines ended"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           grep -Fx '# pass 2' "$RUNNER_TEMP/hops.tap"
           grep -Fx '# pass 2' "$RUNNER_TEMP/retired.tap"
           grep -Fx '# pass 3' "$RUNNER_TEMP/turns.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/moves.tap"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/items.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/waiting.tap"
-          for f in hops retired turns moves workspaces waiting; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
+          grep -Fx '# pass 5' "$RUNNER_TEMP/warm.tap"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/front.tap"
+          for i in "${!stall_cases[@]}"; do
+            grep -Fx '# pass 1' "$RUNNER_TEMP/stall-$i.tap"
+            grep -Fx '# fail 0' "$RUNNER_TEMP/stall-$i.tap"
+          done
+          for f in hops retired turns moves workspaces waiting warm front; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -682,6 +719,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
+      c_shims_changed: ${{ steps.c-shims.outputs.changed }}
     steps:
       - name: Record job start time
         run: |
@@ -690,6 +728,46 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v5
+
+      - name: Check whether C sys shims changed
+        id: c-shims
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "c_shims_changed=true (event=$GITHUB_EVENT_NAME)"
+            exit 0
+          fi
+          base=""
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            before="${{ github.event.before }}"
+            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
+              && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
+              base="$before"
+            fi
+          else
+            if bash scripts/git-history.sh main >/dev/null 2>&1; then
+              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+            fi
+          fi
+          if [ -z "$base" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "c_shims_changed=true (fallback: base unavailable)"
+            exit 0
+          fi
+          rc=0
+          git diff --quiet "$base" "$GITHUB_SHA" -- \
+            pion/station/packages/host_shim/native \
+            pion/station-main/packages/station_sys/native \
+            .github/workflows/pion-station-main.yml || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "c_shims_changed=false"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "c_shims_changed=true (diff rc=$rc)"
+          fi
+
       - uses: ./.github/actions/node
 
       - name: Check whether shell-station targets are prebuilt
@@ -698,7 +776,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if ! missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64 shell-station:win32-x64 shell-station:win32-arm64)"; then
+          if ! missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64)"; then
             echo "warning: native.ts missing check failed; falling back to wait-shell"
             missing="unknown"
           fi
@@ -751,7 +829,6 @@ jobs:
 
       - name: Pion fmt, check, and unit tests
         run: |
-          bash -n pion/station-main/scripts/build.sh
           node pion/station-main/scripts/gen-i18n.mjs --check
           "$PIONC" run -p codecgen pion/tools/codecgen -- check --pkg pion/tools/codecgen/packages/station_proto_sample --out pion/tools/codecgen/packages/station_proto_sample/src/schema_codec_gen.pion
           "$PIONC" fmt --check pion/tools/codecgen
@@ -777,6 +854,8 @@ jobs:
           fi
 
   c-sys-shims:
+    needs: [pion-main-unit]
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -813,6 +892,8 @@ jobs:
           fi
 
   c-sys-shims-macos:
+    needs: [pion-main-unit]
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
     runs-on: macos-26
     timeout-minutes: 3
     steps:
@@ -850,6 +931,8 @@ jobs:
           fi
 
   c-sys-shims-windows:
+    needs: [pion-main-unit]
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 3
     steps:
@@ -903,9 +986,9 @@ jobs:
           set +e
           bash scripts/with-timeout.sh @$((JOB_END - 10)) bash -euo pipefail -c '
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
-            if ! missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64 shell-station:win32-x64 shell-station:win32-arm64)"; then
-              echo "warning: initial native.ts missing failed; watching all 4 targets"
-              missing="shell-station:linux-x64 shell-station:linux-arm64 shell-station:win32-x64 shell-station:win32-arm64"
+            if ! missing="$(node scripts/native.ts missing shell-station:linux-x64 shell-station:linux-arm64)"; then
+              echo "warning: initial native.ts missing failed; watching linux targets"
+              missing="shell-station:linux-x64 shell-station:linux-arm64"
             fi
             if [ -z "$missing" ]; then
               echo "all shell-station targets already published"
@@ -1018,13 +1101,11 @@ jobs:
             echo "::warning title=CI duration > 60s::wait-shell took ${ELAPSED}s (> 60s budget)"
           fi
 
-  build-linux-x64:
+  station-test-harness:
     needs: [pion-main-unit, wait-shell]
     if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    outputs:
-      pion_bin_artifact: ${{ steps.pion-bin-meta.outputs.name }}
     steps:
       - name: Record job start time
         run: |
@@ -1064,9 +1145,9 @@ jobs:
           restore-keys: pion-station-zig-sysroot-v1-linux-x64-0.16.0-
 
       - id: pion-cas
-        name: Restore Pion CAS & git checkouts (linux-x64)
+        name: Restore Pion CAS & git checkouts (station-test-harness)
         uses: ./.github/actions/pion-cas
-        with: { slot: station-pion-linux-x64 }
+        with: { slot: station-test-harness-linux-x64, seed: station-pion-linux-x64 }
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -1080,90 +1161,26 @@ jobs:
       - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
-        # Leave >= 68 s for R2 restore (~6 s), build.sh + smoke (~26 s, capped at JOB_END-28 for TERM->KILL + pion-cas reserve=20), and cache save (~7 s).
         run: bash scripts/acquire-shell-station.sh linux-x64 68
 
       - id: build
-        name: Build and verify stillfail-station-pion (linux-x64)
+        name: Build and run station-test-harness --all (linux-x64)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          BIN="$RUNNER_TEMP/stillfail-station-pion-linux-x64"
-          bash scripts/with-timeout.sh @$((JOB_END - 28)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh linux-x64 "$BIN"
-          ls -lh "$BIN"
-          ldd "$BIN"
-          objdump_out="$(objdump -T "$BIN")"
-          max_glibc="$(printf '%s\n' "$objdump_out" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 1 || true)"
-          echo "max_glibc=${max_glibc:-none}"
-          test -n "$max_glibc"
-          ver="${max_glibc#GLIBC_}"
-          top="$(printf '%s\n2.28\n' "$ver" | sort -V | tail -n 1)"
-          if [ "$top" != "2.28" ]; then
-            echo "FAIL: binary requires $max_glibc (> GLIBC_2.28)" >&2
-            exit 1
-          fi
-          out="$("$BIN" --version)"
-          echo "$out"
-          test "$out" = "stillfail-station-pion 0.1.0 roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree"
-          sys_out="$("$BIN" --smoke-sys)"
-          echo "$sys_out"
-          printf '%s\n' "$sys_out" | grep -q '"ok":true'
-          http_out="$("$BIN" --smoke-http)"
-          echo "$http_out"
-          printf '%s\n' "$http_out" | grep -q '"ok":true'
-          pool_out="$("$BIN" --smoke-pool)"
-          echo "$pool_out"
-          printf '%s\n' "$pool_out" | grep -q '"ok":true'
-          set +e
-          "$BIN" --unknown >/dev/null 2>&1
-          rc=$?
-          set -e
-          test "$rc" -eq 2
           HARNESS_BIN="$RUNNER_TEMP/stillfail-station-test-harness-linux-x64"
-          bash pion/station-test-harness/build.sh linux-x64 "$HARNESS_BIN"
+          bash scripts/with-timeout.sh @$((JOB_END - 28)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-test-harness/build.sh linux-x64 "$HARNESS_BIN"
           harness_out="$("$HARNESS_BIN" --all)"
           echo "$harness_out"
           printf '%s\n' "$harness_out" | grep -q '"ok":true'
 
-      - id: pion-bin-meta
-        name: Record stillfail-station-pion artifact name
-        run: echo "name=stillfail-station-pion-linux-x64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
-
-      - name: Upload stillfail-station-pion binary for real-binary E2E gate
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.pion-bin-meta.outputs.name }}
-          path: ${{ runner.temp }}/stillfail-station-pion-linux-x64
-          retention-days: 1
-          if-no-files-found: error
-
-      - name: Save Pion CAS & git checkouts (linux-x64)
+      - name: Save Pion CAS & git checkouts (station-test-harness)
         if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
-        with: { mode: save, slot: station-pion-linux-x64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
-
-      - id: zig-save-budget
-        if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          kb=$(du -sk "$HOME/.cache/zig" 2>/dev/null | awk '{print $1}' || echo 0)
-          if [ "$left" -ge 15 ] && [ "${kb:-0}" -ge 1024 ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Save Zig sysroot cache (linux-x64)
-        if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: ~/.cache/zig
-          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+        with: { mode: save, slot: station-test-harness-linux-x64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1171,12 +1188,14 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::build-linux-x64 took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::station-test-harness took ${ELAPSED}s (> 60s budget)"
           fi
 
+  # The real-binary gate on what Linux x64 releases ship as stillfail-station-pion: station-host-portable's build of
+  # pion/station-host (scripts/native.ts station-pion), never the full Pion station's.
   pion-station-real-e2e-linux:
-    needs: [build-linux-x64]
-    if: ${{ !cancelled() && needs.build-linux-x64.result == 'success' }}
+    needs: [station-host-portable]
+    if: ${{ !cancelled() && needs.station-host-portable.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -1194,15 +1213,15 @@ jobs:
         with:
           pnpm-save: 'false'
 
-      - name: Download compiled stillfail-station-pion (linux-x64)
+      - name: Download the portable host (linux-x64)
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.build-linux-x64.outputs.pion_bin_artifact }}
+          name: stillfail-station-host-linux-x64-${{ github.run_id }}
           path: ${{ runner.temp }}/pion-bin
 
       - name: Install station, cloud, and core-ts dependencies
         run: |
-          chmod +x "$RUNNER_TEMP/pion-bin/stillfail-station-pion-linux-x64"
+          chmod +x "$RUNNER_TEMP/pion-bin/stillfail-station-host-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline > /dev/null
           pnpm --dir cloud install --frozen-lockfile --prefer-offline > /dev/null
           pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline > /dev/null
@@ -1218,18 +1237,18 @@ jobs:
             echo "STILLFAIL_LAUNCHER=$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station" >> "$GITHUB_ENV"
           fi
 
-      - name: Acquire mesh:linux-x64 (from the same-SHA pipeline natives when this branch changed it)
+      - name: Acquire mesh and runner:linux-x64 (from the same-SHA pipeline natives when this branch changed them)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "STILLFAIL_NATIVE_INBOX=$RUNNER_TEMP/natives" >> "$GITHUB_ENV"
-          bash scripts/acquire-pipeline-natives.sh linux-x64 60 "$RUNNER_TEMP/natives" mesh
+          bash scripts/acquire-pipeline-natives.sh linux-x64 60 "$RUNNER_TEMP/natives" mesh runner
 
       - name: Run real-binary Pion station E2E gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bash scripts/with-timeout.sh @$((JOB_END - 5)) node scripts/pion-station-e2e-gate.mjs --bin "$RUNNER_TEMP/pion-bin/stillfail-station-pion-linux-x64"
+          bash scripts/with-timeout.sh @$((JOB_END - 5)) node scripts/pion-station-e2e-gate.mjs --bin "$RUNNER_TEMP/pion-bin/stillfail-station-host-linux-x64"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1238,337 +1257,6 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-station-real-e2e-linux took ${ELAPSED}s (> 60s budget)"
-          fi
-
-  build-linux-arm64:
-    needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - name: Record job start time
-        run: |
-          now=$(date +%s)
-          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
-
-      - uses: ./.github/actions/node
-
-      - name: Cache pinned Pion toolchain
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
-
-      - name: Restore shared Zig 0.16.0 toolchain
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.tool_cache }}/zig-0.16.0
-          key: zig-linux-x64-0.16.0-zb-0.24.1
-
-      - name: Move shared Zig 0.16.0 toolchain into pion-station path
-        run: |
-          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
-            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
-            rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
-            mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
-          fi
-
-      - name: Restore Zig sysroot cache (linux-arm64)
-        id: zig-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0
-          restore-keys: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0-
-
-      - id: pion-cas
-        name: Restore Pion CAS & git checkouts (linux-arm64)
-        uses: ./.github/actions/pion-cas
-        with: { slot: station-pion-linux-arm64 }
-
-      - name: Configure git credentials for private AFK-surf/pion-packages
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-
-      - name: Acquire shell-station:linux-arm64 (wait for same-SHA pipeline natives when missing)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # Leave >= 88 s for R2 restore (~6 s), build.sh cross-build (~45 s, capped at JOB_END-28 for TERM->KILL + pion-cas reserve=20), and cache save (~7 s).
-        run: bash scripts/acquire-shell-station.sh linux-arm64 88
-
-      - id: build
-        name: Cross-build and verify ELF header (linux-arm64)
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          BIN="$RUNNER_TEMP/stillfail-station-pion-linux-arm64"
-          bash scripts/with-timeout.sh @$((JOB_END - 28)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh linux-arm64 "$BIN"
-          ls -lh "$BIN"
-          file "$BIN" | grep -E 'ELF 64-bit.*ARM aarch64'
-
-      - name: Save Pion CAS & git checkouts (linux-arm64)
-        if: always() && !cancelled()
-        uses: ./.github/actions/pion-cas
-        timeout-minutes: 1
-        with: { mode: save, slot: station-pion-linux-arm64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
-
-      - id: zig-save-budget
-        if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          kb=$(du -sk "$HOME/.cache/zig" 2>/dev/null | awk '{print $1}' || echo 0)
-          if [ "$left" -ge 15 ] && [ "${kb:-0}" -ge 1024 ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Save Zig sysroot cache (linux-arm64)
-        if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
-
-      - name: Warn if job exceeded 60s budget
-        if: always()
-        run: |
-          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
-          echo "Job elapsed: ${ELAPSED}s"
-          if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::build-linux-arm64 took ${ELAPSED}s (> 60s budget)"
-          fi
-
-  build-win32-x64:
-    needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - name: Record job start time
-        run: |
-          now=$(date +%s)
-          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
-
-      - uses: ./.github/actions/node
-
-      - name: Cache pinned Pion toolchain
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
-
-      - name: Restore shared Zig 0.16.0 toolchain
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.tool_cache }}/zig-0.16.0
-          key: zig-linux-x64-0.16.0-zb-0.24.1
-
-      - name: Move shared Zig 0.16.0 toolchain into pion-station path
-        run: |
-          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
-            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
-            rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
-            mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
-          fi
-
-      - name: Restore Zig sysroot cache (win32-x64)
-        id: zig-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0
-          restore-keys: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0-
-
-      - id: pion-cas
-        name: Restore Pion CAS & git checkouts (win32-x64)
-        uses: ./.github/actions/pion-cas
-        with: { slot: station-pion-win32-x64 }
-
-      - name: Configure git credentials for private AFK-surf/pion-packages
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-
-      - name: Acquire shell-station:win32-x64 (wait for same-SHA pipeline natives when missing)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # Leave >= 68 s for R2 restore (~6 s), build.sh cross-build (~26 s, capped at JOB_END-28 for TERM->KILL + pion-cas reserve=20), and cache save (~7 s).
-        run: bash scripts/acquire-shell-station.sh win32-x64 68
-
-      - id: build
-        name: Cross-build and verify PE header (win32-x64)
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          BIN="$RUNNER_TEMP/stillfail-station-pion-win32-x64.exe"
-          bash scripts/with-timeout.sh @$((JOB_END - 28)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh win32-x64 "$BIN"
-          ls -lh "$BIN"
-          file "$BIN" | grep -E 'PE32\+ executable.*x86-64'
-
-      - name: Save Pion CAS & git checkouts (win32-x64)
-        if: always() && !cancelled()
-        uses: ./.github/actions/pion-cas
-        timeout-minutes: 1
-        with: { mode: save, slot: station-pion-win32-x64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
-
-      - id: zig-save-budget
-        if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          kb=$(du -sk "$HOME/.cache/zig" 2>/dev/null | awk '{print $1}' || echo 0)
-          if [ "$left" -ge 15 ] && [ "${kb:-0}" -ge 1024 ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Save Zig sysroot cache (win32-x64)
-        if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
-
-      - name: Warn if job exceeded 60s budget
-        if: always()
-        run: |
-          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
-          echo "Job elapsed: ${ELAPSED}s"
-          if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::build-win32-x64 took ${ELAPSED}s (> 60s budget)"
-          fi
-
-  build-win32-arm64:
-    needs: [pion-main-unit, wait-shell]
-    if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - name: Record job start time
-        run: |
-          now=$(date +%s)
-          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
-
-      - uses: ./.github/actions/node
-
-      - name: Cache pinned Pion toolchain
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
-
-      - name: Restore shared Zig 0.16.0 toolchain
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.tool_cache }}/zig-0.16.0
-          key: zig-linux-x64-0.16.0-zb-0.24.1
-
-      - name: Move shared Zig 0.16.0 toolchain into pion-station path
-        run: |
-          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
-            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
-            rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
-            mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
-          fi
-
-      - name: Restore Zig sysroot cache (win32-arm64)
-        id: zig-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-win32-arm64-0.16.0
-          restore-keys: pion-station-main-zig-sysroot-v1-win32-arm64-0.16.0-
-
-      - id: pion-cas
-        name: Restore Pion CAS & git checkouts (win32-arm64)
-        uses: ./.github/actions/pion-cas
-        with: { slot: station-pion-win32-arm64 }
-
-      - name: Configure git credentials for private AFK-surf/pion-packages
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-
-      - name: Acquire shell-station:win32-arm64 (wait for same-SHA pipeline natives when missing)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # Leave >= 68 s for R2 restore (~6 s), build.sh cross-build (~26 s, capped at JOB_END-28 for TERM->KILL + pion-cas reserve=20), and cache save (~7 s).
-        run: bash scripts/acquire-shell-station.sh win32-arm64 68
-
-      - id: build
-        name: Cross-build and verify PE header (win32-arm64)
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          BIN="$RUNNER_TEMP/stillfail-station-pion-win32-arm64.exe"
-          bash scripts/with-timeout.sh @$((JOB_END - 28)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-main/scripts/build.sh win32-arm64 "$BIN"
-          ls -lh "$BIN"
-          # (PE's IMAGE_FILE_MACHINE: ARM64's 0xAA64)
-          test "$(od -An -tx2 -j "$(( $(od -An -tu4 -j60 -N4 "$BIN") + 4 ))" -N2 "$BIN" | tr -d ' ')" = aa64
-
-      - name: Save Pion CAS & git checkouts (win32-arm64)
-        if: always() && !cancelled()
-        uses: ./.github/actions/pion-cas
-        timeout-minutes: 1
-        with: { mode: save, slot: station-pion-win32-arm64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
-
-      - id: zig-save-budget
-        if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
-        run: |
-          left=$((JOB_END - $(date +%s)))
-          kb=$(du -sk "$HOME/.cache/zig" 2>/dev/null | awk '{print $1}' || echo 0)
-          if [ "$left" -ge 15 ] && [ "${kb:-0}" -ge 1024 ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Save Zig sysroot cache (win32-arm64)
-        if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-win32-arm64-0.16.0${{ steps.build.outcome != 'success' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
-
-      - name: Warn if job exceeded 60s budget
-        if: always()
-        run: |
-          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
-          echo "Job elapsed: ${ELAPSED}s"
-          if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::build-win32-arm64 took ${ELAPSED}s (> 60s budget)"
           fi
 
   launcher-and-guards:

@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
+// abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
 import "mbt_compat"
 import "motion"
@@ -3944,12 +3944,49 @@ test "modern and legacy profile editors toggle peer workspace via stationWorkspa
   { let __mbt_aa_1847 = td.query(.Switch, label="个人") is Option::None; let __mbt_aa_1848 : String = "display-only rows without stationWorkspaces do not render peer switch"; if !(__mbt_aa_1847) { panic("assertion failed at accounts_wbtest.mbt:5112: " + __mbt_aa_1848) } }
   { let __mbt_aa_1849 = td.audit(); if !(__mbt_aa_1849 == []) { panic("assert_eq failed at accounts_wbtest.mbt:5113") } }
 }
+
+///|
+test "Claude profile page shows Claude Code Artifacts switch (on by default), toggles via profile.put, and hides on non-Claude/borrowed profiles" {
+  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=1400.0, over=fn(base) {
+    { let __mbt_su_b_1850 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1850.topic_read, topic_key: __mbt_su_b_1850.topic_key, topic_keyed: __mbt_su_b_1850.topic_keyed, topic_scope: __mbt_su_b_1850.topic_scope, topic_alive: __mbt_su_b_1850.topic_alive, topic_lease_own: __mbt_su_b_1850.topic_lease_own, waits: __mbt_su_b_1850.waits, generation: __mbt_su_b_1850.generation, call: fn(name, params, done) {
+      if name == "profile.put" {
+        calls.push((name, params))
+      }
+      (base.call)(name, params, done)
+    }, call_bytes: __mbt_su_b_1850.call_bytes, read_bytes: __mbt_su_b_1850.read_bytes, read_going: __mbt_su_b_1850.read_going, stream: __mbt_su_b_1850.stream, cancel: __mbt_su_b_1850.cancel, sign_in: __mbt_su_b_1850.sign_in, signing_in: __mbt_su_b_1850.signing_in, sign_in_step: __mbt_su_b_1850.sign_in_step, picture: __mbt_su_b_1850.picture, picture_waits: __mbt_su_b_1850.picture_waits, fatal: __mbt_su_b_1850.fatal, file: __mbt_su_b_1850.file, poster: __mbt_su_b_1850.poster, draft_picture: __mbt_su_b_1850.draft_picture, images: __mbt_su_b_1850.images, now: __mbt_su_b_1850.now, leave: __mbt_su_b_1850.leave, release: __mbt_su_b_1850.release, refresh: __mbt_su_b_1850.refresh, read_only: __mbt_su_b_1850.read_only, reads_ahead: __mbt_su_b_1850.reads_ahead, asks_devices: __mbt_su_b_1850.asks_devices, asks_outline: __mbt_su_b_1850.asks_outline, switches_ahead: __mbt_su_b_1850.switches_ahead, asks_station_updates: __mbt_su_b_1850.asks_station_updates, asks_station_move: __mbt_su_b_1850.asks_station_move, asks_station_workspaces: __mbt_su_b_1850.asks_station_workspaces, asks_terminals: __mbt_su_b_1850.asks_terminals, asks_agent_rates: __mbt_su_b_1850.asks_agent_rates, swr_views: __mbt_su_b_1850.swr_views, gates_opens: __mbt_su_b_1850.gates_opens } }
+  })
+  { let __mbt_aa_1851 = t.find("Claude Code Artifacts") is Some(_); let __mbt_aa_1852 : String = "Claude profile shows Artifacts row"; if !(__mbt_aa_1851) { panic("assertion failed at accounts_wbtest.mbt:5130: " + __mbt_aa_1852) } }
+  { let __mbt_aa_1853 = t.get(.Switch, label="Claude Code Artifacts").check; let __mbt_aa_1854 = Some(view::Check::On); let __mbt_aa_1855 : String = "defaults on"; if !(__mbt_aa_1853 == __mbt_aa_1854) { panic("assert_eq failed at accounts_wbtest.mbt:5131" + ": " + __mbt_aa_1855) } }
+  t.click(.Switch, label="Claude Code Artifacts")
+  t.frame()
+  { let __mbt_aa_1856 = calls.length(); let __mbt_aa_1857 = 1; if !(__mbt_aa_1856 == __mbt_aa_1857) { panic("assert_eq failed at accounts_wbtest.mbt:5134") } }
+  { let __mbt_aa_1858 = settings::text(Some(calls[0].1), "id"); let __mbt_aa_1859 = "cc"; if !(__mbt_aa_1858 == __mbt_aa_1859) { panic("assert_eq failed at accounts_wbtest.mbt:5135") } }
+  { let __mbt_aa_1860 = settings::field(settings::field(Some(calls[0].1), "input"), "claudeArtifacts"); let __mbt_aa_1861 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_1860 == __mbt_aa_1861) { panic("assert_eq failed at accounts_wbtest.mbt:5136") } }
+  { let __mbt_aa_1862 = t.get(.Switch, label="Claude Code Artifacts").check; let __mbt_aa_1863 = Some(view::Check::Off); let __mbt_aa_1864 : String = "flipped off"; if !(__mbt_aa_1862 == __mbt_aa_1863) { panic("assert_eq failed at accounts_wbtest.mbt:5137" + ": " + __mbt_aa_1864) } }
+  t.click(.Switch, label="Claude Code Artifacts")
+  t.frame()
+  { let __mbt_aa_1865 = calls.length(); let __mbt_aa_1866 = 2; if !(__mbt_aa_1865 == __mbt_aa_1866) { panic("assert_eq failed at accounts_wbtest.mbt:5140") } }
+  { let __mbt_aa_1867 = settings::field(settings::field(Some(calls[1].1), "input"), "claudeArtifacts"); let __mbt_aa_1868 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_1867 == __mbt_aa_1868) { panic("assert_eq failed at accounts_wbtest.mbt:5141") } }
+  { let __mbt_aa_1869 = t.get(.Switch, label="Claude Code Artifacts").check; let __mbt_aa_1870 = Some(view::Check::On); let __mbt_aa_1871 : String = "flipped back on"; if !(__mbt_aa_1869 == __mbt_aa_1870) { panic("assert_eq failed at accounts_wbtest.mbt:5142" + ": " + __mbt_aa_1871) } }
+  { let __mbt_aa_1872 = t.audit(); if !(__mbt_aa_1872 == []) { panic("assert_eq failed at accounts_wbtest.mbt:5143") } }
+
+  // Non-Claude (Codex) profile omits the switch.
+  let t_cx = setting_tester(.Profile("ws1/st1", "cx"), 1280.0, h=1400.0)
+  { let __mbt_aa_1873 = t_cx.query(.Switch, label="Claude Code Artifacts") is Option::None; let __mbt_aa_1874 : String = "non-Claude profile hides Artifacts switch"; if !(__mbt_aa_1873) { panic("assertion failed at accounts_wbtest.mbt:5147: " + __mbt_aa_1874) } }
+  { let __mbt_aa_1875 = t_cx.audit(); if !(__mbt_aa_1875 == []) { panic("assert_eq failed at accounts_wbtest.mbt:5148") } }
+
+  // Borrowed Claude copy omits editable Settings switches.
+  let t_copy = setting_tester(.Profile("ws1/st1", "bx"), 1280.0, h=1400.0, mode="settings-profile-copy")
+  { let __mbt_aa_1876 = t_copy.query(.Switch, label="Claude Code Artifacts") is Option::None; let __mbt_aa_1877 : String = "borrowed copy hides Artifacts switch"; if !(__mbt_aa_1876) { panic("assertion failed at accounts_wbtest.mbt:5152: " + __mbt_aa_1877) } }
+  { let __mbt_aa_1878 = t_copy.audit(); if !(__mbt_aa_1878 == []) { panic("assert_eq failed at accounts_wbtest.mbt:5153") } }
+}
 fn __mbt_local_accounts_wbtest_mbt_top_with_open_screen_1(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
   let __mbt_self_1_with_open_screen = fn(__mbt_sp0 : mbt_compat::MbtJson) -> mbt_compat::MbtJson { __mbt_local_accounts_wbtest_mbt_top_with_open_screen_1(__mbt_sp0) };
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let copy = o.copy()
-      { let __mbt_mit_3937 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_3937.next)() { Some((key, value)) => { copy.set(key, __mbt_local_accounts_wbtest_mbt_top_with_open_screen_1(value)) }, None => break } } }
+      { let __mbt_mit_3974 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_3974.next)() { Some((key, value)) => { copy.set(key, __mbt_local_accounts_wbtest_mbt_top_with_open_screen_1(value)) }, None => break } } }
       if settings::text(Some(v), "state") == "needs_code" && settings::flag(Some(v), "browser") {
         copy.set("screen", mbt_compat::MbtJson::String("browser:T1"))
       }
@@ -3965,7 +4002,7 @@ fn __mbt_local_unshared_claude_without_share_2(v : mbt_compat::MbtJson) -> mbt_c
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_3953 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_3953.next)() { Some((k, x)) => {
+      { let __mbt_mit_3990 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_3990.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_unshared_claude_without_share_2(x))
       }, None => break } } }
       if mbt_compat::ordered_map_get_mapkey(o, "id") == Some(mbt_compat::MbtJson::String("cc")) && mbt_compat::ordered_map_contains_mapkey(o, "available") {
@@ -3983,7 +4020,7 @@ fn __mbt_local_with_share_stations_shaped_3(__mbt_cap_3_stations : Array[mbt_com
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_3971 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_3971.next)() { Some((k, x)) => {
+      { let __mbt_mit_4008 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4008.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_with_share_stations_shaped_3(__mbt_cap_3_stations, x))
       }, None => break } } }
       if mbt_compat::ordered_map_contains_mapkey(o, "stations") && mbt_compat::ordered_map_contains_mapkey(o, "members") {
@@ -4012,7 +4049,7 @@ fn __mbt_local_long_profile_shaped_4(v : mbt_compat::MbtJson) -> mbt_compat::Mbt
     }
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4000 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4000.next)() { Some((k, x)) => {
+      { let __mbt_mit_4037 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4037.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_long_profile_shaped_4(x))
       }, None => break } } }
       if mbt_compat::ordered_map_contains_mapkey(o, "lists") && mbt_compat::ordered_map_contains_mapkey(o, "tiles") {
@@ -4050,7 +4087,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_shaped_5(__mbt_cap_5_existing_uid : Strin
     }
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4038 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4038.next)() { Some((k, x)) => {
+      { let __mbt_mit_4075 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4075.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_shaped_5(__mbt_cap_5_existing_uid, x))
       }, None => break } } }
       mbt_compat::MbtJson::Object(p)
@@ -4070,7 +4107,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_shaped_6(v : mbt_compat::MbtJson) -> mbt_
     }
     mbt_compat::MbtJson::Object(o) if mbt_compat::ordered_map_get_mapkey(o, "connects") is Some(_) => {
       let p = o.copy()
-      { let __mbt_mit_4058 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4058.next)() { Some((k, x)) => {
+      { let __mbt_mit_4095 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4095.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_shaped_6(x))
       }, None => break } } }
       p.set("connects", mbt_compat::MbtJson::Array([]))
@@ -4079,7 +4116,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_shaped_6(v : mbt_compat::MbtJson) -> mbt_
     }
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4067 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4067.next)() { Some((k, x)) => {
+      { let __mbt_mit_4104 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4104.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_shaped_6(x))
       }, None => break } } }
       mbt_compat::MbtJson::Object(p)
@@ -4101,7 +4138,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_shaped_7(v : mbt_compat::MbtJson) -> mbt_
     }
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4089 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4089.next)() { Some((k, x)) => {
+      { let __mbt_mit_4126 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4126.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_shaped_7(x))
       }, None => break } } }
       mbt_compat::MbtJson::Object(p)
@@ -4125,7 +4162,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_shaped_8(v : mbt_compat::MbtJson) -> mbt_
     }
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4113 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4113.next)() { Some((k, x)) => {
+      { let __mbt_mit_4150 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4150.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_shaped_8(x))
       }, None => break } } }
       mbt_compat::MbtJson::Object(p)
@@ -4140,7 +4177,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_inject_9(__mbt_cap_9_svc : mbt_compat::Mb
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let copy = o.copy()
-      { let __mbt_mit_4128 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4128.next)() { Some((k, val_)) => {
+      { let __mbt_mit_4165 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4165.next)() { Some((k, val_)) => {
         copy.set(k, if k == "profiles" && val_ is mbt_compat::MbtJson::Array(arr) {
           mbt_compat::MbtJson::Array(mbt_compat::arr_concat(arr, [__mbt_cap_9_svc]))
         } else {
@@ -4159,7 +4196,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_inject_10(__mbt_cap_10_colab : mbt_compat
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let copy = o.copy()
-      { let __mbt_mit_4147 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4147.next)() { Some((k, val_)) => {
+      { let __mbt_mit_4184 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4184.next)() { Some((k, val_)) => {
         copy.set(k, if k == "profiles" && val_ is mbt_compat::MbtJson::Array(arr) {
           mbt_compat::MbtJson::Array(mbt_compat::arr_concat(arr, [__mbt_cap_10_colab]))
         } else {
@@ -4178,7 +4215,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_inject_11(__mbt_cap_11_expired : mbt_comp
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let copy = o.copy()
-      { let __mbt_mit_4166 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4166.next)() { Some((k, val_)) => {
+      { let __mbt_mit_4203 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4203.next)() { Some((k, val_)) => {
         copy.set(k, if k == "profiles" && val_ is mbt_compat::MbtJson::Array(arr) {
           mbt_compat::MbtJson::Array(mbt_compat::arr_concat(arr, [__mbt_cap_11_expired]))
         } else {
@@ -4197,7 +4234,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_inject_list_12(__mbt_cap_12_agy_item : mb
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let copy = o.copy()
-      { let __mbt_mit_4185 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4185.next)() { Some((k, val_)) => {
+      { let __mbt_mit_4222 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4222.next)() { Some((k, val_)) => {
         copy.set(k, if k == "items" && val_ is mbt_compat::MbtJson::Array(arr) {
           mbt_compat::MbtJson::Array(mbt_compat::arr_concat(arr, [__mbt_cap_12_agy_item, __mbt_cap_12_colab_item]))
         } else {
@@ -4216,7 +4253,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_inject_13(v : mbt_compat::MbtJson) -> mbt
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let copy = o.copy()
-      { let __mbt_mit_4204 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4204.next)() { Some((k, val_)) => {
+      { let __mbt_mit_4241 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4241.next)() { Some((k, val_)) => {
         copy.set(k, __mbt_local_accounts_wbtest_mbt_top_inject_13(val_))
       }, None => break } } }
       if mbt_compat::ordered_map_get_mapkey(o, "id") == Some(mbt_compat::MbtJson::String("k2")) && mbt_compat::ordered_map_contains_mapkey(o, "usedBy") {
@@ -4233,7 +4270,7 @@ fn __mbt_local_with_share_auto_shaped_14(v : mbt_compat::MbtJson, auto_ok : Bool
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4221 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4221.next)() { Some((k, x)) => {
+      { let __mbt_mit_4258 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4258.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_with_share_auto_shaped_14(x, auto_ok, follows))
       }, None => break } } }
       if !auto_ok {
@@ -4256,7 +4293,7 @@ fn __mbt_local_with_titled_shaped_15(v : mbt_compat::MbtJson, id : String, title
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4244 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4244.next)() { Some((k, x)) => {
+      { let __mbt_mit_4281 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4281.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_with_titled_shaped_15(x, id, title, several))
       }, None => break } } }
       if mbt_compat::ordered_map_contains_mapkey(o, "canBatchShare") && settings::text(settings::field(Some(v), "profile"), "id") == id {
@@ -4278,7 +4315,7 @@ fn __mbt_local_signing_in_page_made_over_16(__mbt_cap_16_fields : Array[(String,
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let copy = o.copy()
-      { let __mbt_mit_4266 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4266.next)() { Some((k, val_)) => {
+      { let __mbt_mit_4303 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4303.next)() { Some((k, val_)) => {
         copy.set(k, __mbt_local_signing_in_page_made_over_16(__mbt_cap_16_fields, __mbt_cap_16_job, val_))
       }, None => break } } }
       if settings::text(Some(v), "id") == "cc" && mbt_compat::ordered_map_contains_mapkey(o, "signInProvider") {
@@ -4308,7 +4345,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_as_saving_17(v : mbt_compat::MbtJson) -> 
     }
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4296 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4296.next)() { Some((k, x)) => {
+      { let __mbt_mit_4333 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4333.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_as_saving_17(x))
       }, None => break } } }
       mbt_compat::MbtJson::Object(p)
@@ -4349,7 +4386,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_named_two_18(v : mbt_compat::MbtJson) -> 
     }
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4337 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4337.next)() { Some((k, x)) => {
+      { let __mbt_mit_4374 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4374.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_named_two_18(x))
       }, None => break } } }
       mbt_compat::MbtJson::Object(p)
@@ -4364,7 +4401,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_strip_cap_19(v : mbt_compat::MbtJson) -> 
   match v {
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4352 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4352.next)() { Some((k, x)) => {
+      { let __mbt_mit_4389 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4389.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_strip_cap_19(x))
       }, None => break } } }
       p.remove("profileDisabledModels")
@@ -4392,7 +4429,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_patch_cc_20(v : mbt_compat::MbtJson, en :
     }
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4380 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4380.next)() { Some((k, x)) => {
+      { let __mbt_mit_4417 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4417.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_patch_cc_20(x, en, wh))
       }, None => break } } }
       mbt_compat::MbtJson::Object(p)
@@ -4416,7 +4453,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_patch_legacy_21(v : mbt_compat::MbtJson, 
         p.set("workspaces", mbt_compat::MbtJson::Array(mbt_compat::arr_map(ws_list, mbt_compat::MbtJson::string)))
         p.remove("withheld")
       }
-      { let __mbt_mit_4404 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4404.next)() { Some((k, x)) => {
+      { let __mbt_mit_4441 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4441.next)() { Some((k, x)) => {
         if k != "profileWithheld" && k != "enabled" && k != "workspaces" {
           p.set(k, __mbt_local_accounts_wbtest_mbt_top_patch_legacy_21(x, ws_list))
         }
@@ -4445,7 +4482,7 @@ fn __mbt_local_accounts_wbtest_mbt_top_patch_cc_22(v : mbt_compat::MbtJson, en :
     }
     mbt_compat::MbtJson::Object(o) => {
       let p = o.copy()
-      { let __mbt_mit_4433 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4433.next)() { Some((k, x)) => {
+      { let __mbt_mit_4470 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_4470.next)() { Some((k, x)) => {
         p.set(k, __mbt_local_accounts_wbtest_mbt_top_patch_cc_22(x, en, wh))
       }, None => break } } }
       mbt_compat::MbtJson::Object(p)

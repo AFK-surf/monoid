@@ -1,4 +1,4 @@
-/* Pure-Pion native reader for `apps/mbui/screens/text-mac.textrec`
+/* Pure-Pion native reader for `pion/app/screens/text-mac.textrec`
  * (`apps/mbui/src/sfscreens/text.mbt` parity without committing a 5.3 MB generated blob). */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -55,7 +55,7 @@ static char *pion_sfscr_slurp(const char *path) {
 static char *pion_sfscr_under(const char *dir) {
   static const char *const suffixes[] = {
       "/screens/text-mac.textrec",
-      "/apps/mbui/screens/text-mac.textrec",
+      "/pion/app/screens/text-mac.textrec",
   };
   for (size_t i = 0; i < 2; i++) {
     size_t k = strlen(dir) + strlen(suffixes[i]) + 2;

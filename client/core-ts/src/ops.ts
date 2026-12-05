@@ -223,7 +223,7 @@ export const PARAMS: Record<string, string> = {
   "screen.location": "screen:string at?:string",
   "screen.statusBar": "screen:string tidy:boolean",
   "screen.push": "screen:string app:string text:string",
-  "signin.fill": "id:string login:json keep?:boolean",
+  "signin.fill": "id:string login:json keep?:boolean origin?:string",
   "signin.self": "id:string done?:boolean",
   "signin.deny": "id:string",
   "memory.get": "",
@@ -296,10 +296,14 @@ export const PARAMS: Record<string, string> = {
   "admin.relayRemove": "url:string",
   "admin.createKey": "name:string days?:number",
   "admin.revokeKey": "id:string",
+  "admin.hubSet": "url?:string mode?:string",
+  "admin.hubRotateKey": "",
+  "admin.hubRotateReportToken": "",
+  "admin.workspaceSetHub": "workspace:string enabled:boolean",
 };
 
 /// Writes that are not shown as under way (`doing`): quick and quiet.
-export const QUIET_WRITES = ["session.warm", "widget.setState", "login.drop"];
+export const QUIET_WRITES = ["session.warm", "widget.setState", "login.drop", "signin.fill"];
 
 
 /// The request of the operation `name`, with its params; null when there is no such operation. It throws (a
@@ -854,6 +858,15 @@ function stationOp(name: string, params: unknown): Request | null {
           if (typeof v === "string" && v !== "") given[k] = v;
         }
       }
+      const origin = p.has("origin") ? p.str("origin").trim() : "";
+      if (origin !== "") {
+        return op(
+          "POST",
+          () => `/browser/sign-ins/${p.at("id")}/fill-for`,
+          { ...given, ...(p.has("keep") ? { keep: p.bool("keep") } : {}), site: origin, rule: { uri: origin, match: 1 } },
+          NONE,
+        );
+      }
       return op("POST", () => `/browser/sign-ins/${p.at("id")}/fill`, { ...given, ...(p.has("keep") ? { keep: p.bool("keep") } : {}) }, NONE);
     }
     case "signin.self":
@@ -1047,6 +1060,14 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("POST", () => "/v1/admin/keys", p.pick(["name", "days"]));
     case "admin.revokeKey":
       return op("POST", () => `/v1/admin/keys/${p.at("id")}/revoke`, null);
+    case "admin.hubSet":
+      return op("POST", () => "/v1/admin/hub", p.pick(["url", "mode"]));
+    case "admin.hubRotateKey":
+      return op("POST", () => "/v1/admin/hub/rotate-key", null);
+    case "admin.hubRotateReportToken":
+      return op("POST", () => "/v1/admin/hub/rotate-report-token", null);
+    case "admin.workspaceSetHub":
+      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/hub`, { enabled: p.bool("enabled") });
     default:
       return null;
   }

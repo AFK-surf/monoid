@@ -305,7 +305,8 @@ test "P1-5: offline peer sync arms exponential backoff retry and catches up on r
   let gen_f = match form::parse_json(gen.raw_json) { Ok(j) => j; Err(_) => form::Json::Null }
   let _ = store.keep_lock([gen_f], Some(1700000010.0), ws=None, fork=false)
   let plane = Plane::{
-    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(), own: [],
+    hub: HubRuntime::new("", "", "", store.fs, 0L),
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(50), id: st_a }),
     version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
@@ -388,7 +389,8 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
   let e1_h = e1.hash
   let e1_b = match base_codec::json_parse(e1.raw_json) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let plane = Plane::{
-    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(), own: [],
+    hub: HubRuntime::new("", "", "", store.fs, 0L),
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(100), id: st_a }),
     version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
@@ -478,7 +480,8 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
   let bgen_f = match form::parse_json(bgen.raw_json) { Ok(j) => j; Err(_) => form::Json::Null }
   let _ = bstore.keep_lock([bgen_f], Some(1700000010.0), ws=None, fork=false)
   let bplane = Plane::{
-    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(), own: [],
+    hub: HubRuntime::new("", "", "", bstore.fs, 0L),
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(bstore, station_cloud::StationKey::{ seed: lp_seed(150), id: burst_st }),
     version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
@@ -564,7 +567,8 @@ test "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_he
   debug_assert(eligible(store, ws_joined, st_b, 1700000015L) is None, "ordinary eligible rejects joined lock_off")
   debug_assert(peer_exchange_eligible(store, st_a, ws_joined, st_b, 1700000015L, true) is Some(_), "R4 P1-2: shared admission admits joined lock_off")
   let plane = Plane::{
-    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(), own: [],
+    hub: HubRuntime::new("", "", "", store.fs, 0L),
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: lp_seed(180), id: st_a }),
     version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),

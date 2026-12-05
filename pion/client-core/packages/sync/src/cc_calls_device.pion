@@ -52,7 +52,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         _ => self.fill_poke()
       }
       match base_codec::json_get(next_prefs, "lang") {
-        Some(base_codec::Json::Str(s)) => { self.lang = i18n::normalize_lang(s) }
+        Some(base_codec::Json::Str(s)) => { self.set_row_language(i18n::normalize_lang(s)) }
         _ => ()
       }
       match base_codec::json_get(next_prefs, "workspace") {
@@ -212,7 +212,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
       self.lang
     }
   }
-  self.lang = eff_lang
+  self.set_row_language(eff_lang)
   let brand = if client_name.length() > 0 { client_name } else { "still.fail" }
   let more_str = fn(s : String) -> String { if s.length() == 0 { "" } else { " · " + s } }
   // which machine it is where it says (the person's several Macs, their phone as they named it), else what kind
@@ -402,6 +402,31 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
   let _ = store::put_account_doc(self.db, "notify", base_codec::json_stringify(persist_j))
   // (`attend.ts` `set`: turned off, nothing shown; else nothing shown of a workspace not heard of now)
   self.notify_set_shown()
+  // (turned off: the push registration the host keeps let go before it is answered; what it shows changed: given
+  // again, not waited on, `attention.ts` `set`)
+  let off = match base_codec::json_get(params, "on") {
+    Some(base_codec::Json::Bool(false)) => true
+    _ => false
+  }
+  if off && self.asks.host.is_some() {
+    self.push_unregister_k(fn() -> Unit { self.reply_later(self.notify_set_answer(id)) })
+    return None
+  }
+  let mut shows_moved = false
+  for f in ["kinds", "preview", "workspaces"] {
+    match base_codec::json_get(params, f) {
+      Some(base_codec::Json::Null) | None => ()
+      _ => shows_moved = true
+    }
+  }
+  if shows_moved && self.notify_on {
+    self.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
+  }
+  Some(self.notify_set_answer(id))
+}
+
+/// What `notify.set` answers: the `notify` topic's value as given.
+fn ClientCore::notify_set_answer(self : ClientCore, id : Int64) -> protocol::CoreEvent {
   match views::project_notify(
     self.db,
     self.current_notify_state(),
@@ -410,7 +435,7 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
     as_given=true,
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Ok(id, j, None))
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    sql::SqlResult::Ok(j) => protocol::CoreEvent::Ok(id, j, None)
+    sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
 }

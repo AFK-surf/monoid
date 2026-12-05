@@ -16,6 +16,7 @@ import { ASIDE_MOST, hashOf } from "../../../shared/log-keep.ts";
 import type { PeerCall } from "./bus.ts";
 import { AT_ODDS, CHAIN_MOST, PERSON_FULL, PersonFull, type PersonChains, subOf } from "./person-chains.ts";
 import { RETRY_MOST_MS, RETRY_MS, unknownMethod } from "./lock-sync.ts";
+import { HUB_PEER } from "./hub-protocol.ts";
 
 /// A chain as it is brought: checked by the rules for its person, and as going on from the one kept. Its genesis;
 /// throws why not.
@@ -93,6 +94,9 @@ export function answerPerson(
 export function bodiesGiven(cloud: Cloud, ws: string, peer: string): Map<string, unknown> {
   const w = ws === cloud.home() ? null : ws;
   const all = cloud.bodies(w).all();
+  // (the hub, trusted by every station of the workspace, keeps them all: each station it gives them to takes only those
+  // an entry it keeps commits to, as from any station)
+  if (peer === HUB_PEER) return all;
   const given = cloud.givenTo(w, peer);
   if (given === "all") return all;
   const out = new Map<string, unknown>();
@@ -265,7 +269,8 @@ export const RIG_SYNC_CONCURRENCY = 8;
 /// Whenever a chain kept here moves, a body comes, or a roster comes, each station of each workspace this one is in is brought level
 /// with it in the logs heard there; one that could not be (offline, the line between them down) is tried again,
 /// sooner at first, until it is.
-export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after): () => void {
+/// `rigsOnly`: the workspaces' stations are brought level through the hub (mesh/hub-sync.ts), its rigs alone here.
+export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly: boolean | ((workspace: string) => boolean) = false, watchHub?: (f: () => void) => () => void): () => void {
   // Each peer of each workspace: what this station had heard there when last brought level with it (each log's head
   // and how many it keeps); one being brought level now; one that failed, how long it waits and whether that wait is over.
   const level = new Map<string, string>();
@@ -310,7 +315,8 @@ export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall
       // (and the bodies it keeps there, and what it lacks: a body come or a statement heard brings it again)
       const w = m.home ? null : m.workspace;
       const heads = `${headsIn(chains, m.workspace)}|${cloud.chain(w) === null ? "" : `${cloud.bodies(w).all().size}:${cloud.lacking(w).length}:${cloud.forceWord(w)}`}`;
-      for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, heads);
+      const skipFull = typeof rigsOnly === "function" ? rigsOnly(m.workspace) : rigsOnly;
+      if (!skipFull) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, heads);
       // The workspace's rigs its person signed for too, where its chain moved (a station that only runs tasks: what
       // its state is made of, which no station of the roster brings it otherwise; lock-sync.ts brings it the chain).
       // (signed for as `givenTo` reads it: `rigs` filters by that only while the lock is on, and a moved workspace
@@ -321,10 +327,15 @@ export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall
   look();
   const unlistenCloud = cloud.listen(look);
   const unlistenChains = chains.watch(look);
+  const unlistenHub = watchHub?.(() => {
+    level.clear();
+    look();
+  });
   return () => {
     stopped = true;
     unlistenCloud();
     unlistenChains();
+    unlistenHub?.();
     for (const r of retries.values()) r.cancel();
     retries.clear();
   };

@@ -39,10 +39,67 @@ struct StreamWoke {
   mut wait_gen : Int
   // the running stream's watch for silence
   mut idle : Option[effect::Fiber[Unit]]
+  // its latest stream's number, handed over or not (`Link.stream`, of `g_streams_opened`); 0 until one opens
+  mut stream : Int
+  // a stream of a workspace not in view opened again after a wake waits behind the one in view (`link.ts`
+  // `#behindInView`, the core's `behind_in_view_k`); none: at once
+  mut behind_in_view : Option[(() -> Unit) -> Unit]
+  // where the station's log was as a resumed stream joined (`stillfail-head`): what it tells up to it is told again
+  mut told_head : Option[String]
+  // whether the event handed on now was told again (`Told.event`'s `again`)
+  mut again_now : Bool
 }
 
+/// The streams opened of every station's, each numbered by it (`link.ts` `streamsOpened`): a station's stream made
+/// anew never takes a number another had.
+let g_streams_opened : Array[Int] = [0]
+
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, stream: 0, behind_in_view: None, told_head: None, again_now: false }
+}
+
+/// The number of its latest stream, handed over from one still heard or not (`Link.stream`); 0 while none opened: what
+/// it tells again was told before it, and a read sent while it is the latest hears it (`personReadSince`).
+pub fn StationEvents::stream_no(self : StationEvents) -> Int {
+  self.woke.stream
+}
+
+/// A stream opened, a seamless handover too: numbered (`link.stream = ++streamsOpened`).
+fn StationEvents::stream_numbered(self : StationEvents) -> Unit {
+  g_streams_opened[0] = g_streams_opened[0] + 1
+  self.woke.stream = g_streams_opened[0]
+}
+
+/// Whether the event handed on now (`on_memory_event`) was told again as the stream resumed: what came while the device
+/// was not on it, up to where the station's log was as it joined (`link.ts` `upTo(id, head)`).
+pub fn StationEvents::event_told_again(self : StationEvents) -> Bool {
+  self.woke.again_now
+}
+
+/// How a stream opened again after a wake waits behind the workspace in view (`Told.later`, `#behindInView`).
+pub fn StationEvents::set_behind_in_view(self : StationEvents, f : (() -> Unit) -> Unit) -> Unit {
+  self.woke.behind_in_view = Some(f)
+}
+
+/// The stream opened again (`stream_loop_after_wait_k`, `k` its end) once it may after a wake: of a workspace not in
+/// view, behind those of the one in view (`OTHER_WORKSPACE_MOST_MS` at most, at once as it is switched to), as it was
+/// first dialed; else at once. Waited for in the stream's own task (`stream_fiber`), so a stop, a reset or a wake that
+/// interrupts it ends the wait too; what ends the wait may tell it from outside any task.
+fn StationEvents::behind_in_view_k(self : StationEvents, rt : effect::Runtime, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let epoch = self.stream_epoch
+  match self.woke.behind_in_view {
+    Some(f) => {
+      let may : effect::Deferred[Unit] = effect::Deferred::new()
+      f(fn() { let _ = may.succeed(()) })
+      may.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          _ => self.stream_loop_after_wait_k(rt, k, epoch)
+        }
+      })
+    }
+    None => self.stream_loop_k(rt, k)
+  }
 }
 
 /// The wall clock to measure freezes by (`host.nowMs`); none: the runtime's alone.

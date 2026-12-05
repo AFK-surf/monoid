@@ -141,6 +141,10 @@ type MemState = {
   history: Map<string, Map<string, PasswordHistoryEntry>>;
   /// Settled request ids in this run (prevents stale station reads from resurrecting them).
   settled: Map<string, { status: string; provider?: string; matchedName?: string }>;
+  /// What each sign-in card was shown, by `(signinId, station)`: each item's full username, so a confirmation binds the
+  /// item and account shown (not a 256-byte prefix) and only those. Kept by card, not by item, so a manual pick's whole
+  /// list never pushes another card's out.
+  signinShownUsernames: Map<string, Map<string, string>>;
   /// Subscribers' reactive invalidation marks.
   seen: Marks;
 };
@@ -169,6 +173,7 @@ function mem(inner: Inner): MemState {
       requests: new Map(),
       history: new Map(),
       settled: new Map(),
+      signinShownUsernames: new Map(),
       seen: new Marks(),
     };
     mems.set(inner, m);
@@ -321,6 +326,7 @@ function clearUnlockedMemory(inner: Inner): void {
   m.tokenExpiresAt = 0;
   m.items = [];
   m.folders = [];
+  m.signinShownUsernames.clear();
   m.policyDefaultMatch = null;
   m.lastSyncAt = 0;
 }
@@ -755,6 +761,7 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
     unlockMethod: m.config?.unlockMethod ?? "biometric",
     timeoutMinutes: m.config?.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES,
     folderName: m.config?.folderName ?? "",
+    unlockEpoch: m.unlockEpoch,
     defaultMatch: m.config?.defaultMatch ?? DEFAULT_MATCH,
     folders: m.unlocked ? folderNames(m) : [],
     itemCount: m.unlocked ? visibleItems(m).length : 0,
@@ -1249,9 +1256,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
       // A site's sign-in card answered from Bitwarden (`{station, session?, id, site, itemId?, account?, expect?,
       // confirmed?, keep?}`). Asked first (nothing picked and confirmed), it answers the site's logins to pick from and the
-      // station they would go to (`{station, stationAddress, choices}`: names and accounts, nothing secret). Picked on the
-      // card, which names the station and account, the pick is held to both (`expect`, the station's address the list
-      // gave; `account`, the account it showed): the chat moved since, or the login's account changed, the list again.
+      // station they would go to (`{station, stationAddress, serverUrl, email, folderName, unlockEpoch, choices}`: names
+      // and accounts, nothing secret, and the plugin they were read of as the topic says it, the card taking them only of
+      // the plugin as it is then). Picked on the card, which names the station and account, the pick is held to both
+      // (`expect`, the station's address the list gave; `account`, the account it showed): the chat moved since, or the
+      // login's account changed, the list again.
       // Then the person's presence is asked, the plugin read again (held to both again), and the login's account,
       // password, one-time code and URI rules sent to that station's `fill-for` with the card's site: the station decides
       // by the rules, on the tab's own address just before typing, which page takes it. The chat's station is the one it
@@ -1275,19 +1284,54 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         }
         const m = mem(inner);
         if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        // (the unlock this call is made under: one locked and unlocked again while the person is asked confirms nothing,
+        // as the Pion core's fence says, `PwFence.unlock`)
+        const epoch = m.unlockEpoch;
         const fallback = effectiveDefaultMatch(m);
-        const logins = siteLogins(visibleItems(m), site, fallback);
-        // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to both)
+        const manual = p.manual === true;
+        // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to
+        // both and to what the card was shown: each login's full account kept by the card, a manual pick's whole list too)
+        const cardKey = `${id}\0${station}`;
+        const shownOf = (of: readonly BitwardenItem[]) => {
+          const all = m.signinShownUsernames;
+          if (!all.has(cardKey) && all.size >= SIGNIN_CARDS_SHOWN) all.clear();
+          const shown = all.get(cardKey) ?? new Map<string, string>();
+          for (const it of of) shown.set(it.id, it.username ?? "");
+          all.set(cardKey, shown);
+          return of.map((it) => ({
+            id: it.id,
+            name: capUtf8Bytes(it.name, MAX_CHOICE_FIELD_BYTES),
+            username: capUtf8Bytes(it.username ?? "", MAX_CHOICE_FIELD_BYTES),
+          }));
+        };
+        // (each list says the plugin it was read of, as the topic says it: its server, account, folder and unlock, so a
+        // card takes it only of the plugin as it is then)
+        const vault = () => ({
+          serverUrl: m.config?.serverUrl ?? "https://vault.bitwarden.com",
+          email: m.config?.email ?? "",
+          folderName: m.config?.folderName ?? "",
+          unlockEpoch: m.unlockEpoch,
+        });
         const listed = (of: readonly BitwardenItem[]) => ({
           station: stationName,
           stationAddress: station,
-          choices: of.slice(0, 10).map((it) => ({ id: it.id, name: it.name, username: it.username ?? "" })),
+          ...vault(),
+          choices: shownOf(of.slice(0, 10)),
         });
+        // (a manual pick's: every login, names and accounts alone, the person searching them on the device)
+        const listedManual = (of: readonly BitwardenItem[]) => ({
+          station: stationName,
+          stationAddress: station,
+          manual: true,
+          ...vault(),
+          choices: shownOf(of),
+        });
+        const logins = manual ? allLogins(visibleItems(m)) : siteLogins(visibleItems(m), site, fallback);
         if (logins.length === 0) {
           if (isConfiguredFolderMissing(m)) {
             return yield* fail("password_folder_missing", t("core-views.passwords.folderMissing", { folder: m.config.folderName!.trim() }));
           }
-          if (m.config.folderName?.trim() && siteLogins(m.items, site, fallback).length > 0) {
+          if (!manual && m.config.folderName?.trim() && siteLogins(m.items, site, fallback).length > 0) {
             return yield* fail("password_outside_folder", t("core-views.passwords.outsideFolder", { folder: m.config.folderName!.trim() }));
           }
           return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
@@ -1295,25 +1339,41 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const itemId = typeof p.itemId === "string" ? p.itemId : "";
         const account = typeof p.account === "string" ? p.account : "";
         const expect = typeof p.expect === "string" ? p.expect : "";
-        if (itemId === "" || p.confirmed !== true || expect !== station) return listed(logins);
+        if (itemId === "" || p.confirmed !== true || expect !== station) return manual ? listedManual(logins) : listed(logins);
         const picked = logins.find((it) => it.id === itemId);
         if (!picked) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
-        if ((picked.username ?? "") !== account) return listed(logins);
+        const pickedUsername = picked.username ?? "";
+        const truncatedUsername = capUtf8Bytes(pickedUsername, MAX_CHOICE_FIELD_BYTES);
+        const shownUsername = m.signinShownUsernames.get(cardKey)?.get(picked.id);
+        if (
+          truncatedUsername !== account ||
+          shownUsername === undefined ||
+          pickedUsername !== shownUsername
+        ) {
+          return manual ? listedManual(logins) : listed(logins);
+        }
         yield* askPerson(
           inner,
-          t("core-views.passwords.signinReason", { name: picked.name, account: picked.username || "—", host: site, station: stationName }),
+          t(manual ? "core-views.passwords.signinReasonManual" : "core-views.passwords.signinReason", {
+            name: capUtf8Bytes(picked.name, MAX_CHOICE_FIELD_BYTES),
+            account: capUtf8Bytes(pickedUsername || "—", MAX_CHOICE_FIELD_BYTES),
+            host: site,
+            station: stationName,
+          }),
           "password_refused",
         );
         // (read again as the person answered: the plugin locked, turned off or its folder changed meanwhile, nothing goes;
         // its account changed by a sync meanwhile, not the one the person was shown: the list again)
         const m1 = mem(inner);
-        if (!m1.enabled || !m1.config || !bitwardenProvider(m1).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        if (!m1.enabled || !m1.config || !bitwardenProvider(m1).isUnlocked() || m1.unlockEpoch !== epoch) {
+          return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        }
         const fallback1 = effectiveDefaultMatch(m1);
-        const now = siteLogins(visibleItems(m1), site, fallback1);
+        const now = manual ? allLogins(visibleItems(m1)) : siteLogins(visibleItems(m1), site, fallback1);
         const item = now.find((it) => it.id === itemId);
         if (!item) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
-        if ((item.username ?? "") !== account) return listed(now);
-        const matchedRule = matchRuleOf(item, site, fallback1);
+        if ((item.username ?? "") !== pickedUsername) return manual ? listedManual(now) : listed(now);
+        const matchedRule = matchRuleOf(item, site, fallback1) ?? (manual ? { uri: site, match: 1 } : null);
         if (matchedRule === null) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         const code = item.totp ? totpCode(item.totp, nowS(inner)) : null;
         const body: Record<string, unknown> = {
@@ -1335,8 +1395,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
               ? new CoreError("password_farview_unsupported", t("core-views.passwords.signinFarviewUnsupported"))
               : new CoreError("password_fill_failed", t("core-views.passwords.signinFillFailed")),
         );
+        m1.signinShownUsernames.get(cardKey)?.delete(item.id);
         if (m1.unlocked) armLockTimer(inner);
-        return { filled: true, name: item.name };
+        return { filled: true, name: capUtf8Bytes(item.name, MAX_CHOICE_FIELD_BYTES) };
       }
 
       case "deny": {
@@ -1381,6 +1442,29 @@ function signerOrOutside(inner: Inner, ws: string): Effect.Effect<Signer, CoreEr
       ? Effect.succeed(signer)
       : Effect.fail(new CoreError("password_no_signer", t(safeMode(inner, ws) ? "core-misc.personal.outsideSafe" : "core-misc.personal.outside"))),
   );
+}
+
+const MAX_CHOICE_FIELD_BYTES = 256;
+/// Sign-in cards whose shown logins are kept to confirm against (all let go of past it, as a lock lets them go).
+const SIGNIN_CARDS_SHOWN = 64;
+
+const utf8Encoder = new TextEncoder();
+
+function capUtf8Bytes(s: string, maxBytes: number): string {
+  if (utf8Encoder.encode(s).byteLength <= maxBytes) return s;
+  let bytes = 0;
+  let out = "";
+  for (const ch of s) {
+    const n = utf8Encoder.encode(ch).byteLength;
+    if (bytes + n > maxBytes) break;
+    bytes += n;
+    out += ch;
+  }
+  return out;
+}
+
+function allLogins(items: readonly BitwardenItem[]): BitwardenItem[] {
+  return items.filter((it) => it.cipherType === 1 && !!it.password);
 }
 
 function owner(inner: Inner): Owner {

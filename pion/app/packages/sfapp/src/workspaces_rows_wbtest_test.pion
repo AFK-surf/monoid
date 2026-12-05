@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "settings"
@@ -565,5 +565,158 @@ test "home workspace pull-down emits TextHandleMove haptic once per crossed work
       { let __mbt_aa_131 = ticks() - before; let __mbt_aa_132 = 2; let __mbt_aa_133 : String = "leaving and releasing outside must not emit extra haptic"; if !(__mbt_aa_131 == __mbt_aa_132) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:539" + ": " + __mbt_aa_133) } }
     }
     _ => { { let __mbt_aa_120 = "expected workspace popover after pull-down"; panic("abort: fail at workspaces_rows_wbtest.mbt:516: " + __mbt_aa_120) } }
+  }
+}
+
+///|
+test "home workspace switch keeps top-bar switcher pill alive for liquid close recoil, SDF fusion, and new-width rebound" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/workspaces_rows_wbtest.mbt:550:11-550:100@stillfail")
+  t.run_for(ui::move_most_ms)
+
+  let top_pills = fn() -> Array[(Double, Double, Double, Double, Double)] {
+    let out : Array[(Double, Double, Double, Double, Double)] = []
+    let insts = t.drawn_instances()
+    for a in insts {
+      if a.length() > 23 && a[5] == 6.0 && a[1] < 120.0 {
+        out.push((a[0], a[1], a[2], a[3], a[23]))
+      }
+    }
+    out
+  }
+
+  let switch_and_check = fn(from_name : String, to_name : String, tag : String) {
+    let before_pills = top_pills()
+    // Top bar pills on Home: left_pill, ws_pill (second from right), set_pill (rightmost, w=40)
+    let mut old_ws_y = 0.0
+    let mut old_ws_cy = 0.0
+    let mut old_ws_w = 0.0
+    for p in before_pills {
+      if p.0 > 120.0 && p.0 < 320.0 {
+        old_ws_y = p.1
+        old_ws_cy = p.1 + p.3 * 0.5
+        old_ws_w = p.2
+      }
+    }
+    if old_ws_w <= 40.0 {
+      panic("\{tag}: expected resting ws_pill before switch, got w=\{mbt_compat::double_to_string(old_ws_w)}")
+    }
+
+    // Tap workspace switcher button and wait for popover to open and settle
+    let (wx, wy) = mbt_compat::opt_unwrap(t.find(from_name))
+    t.press_at(wx, wy)
+    t.release(wx, wy)
+    t.run_for(650.0)
+
+    // Tap target workspace row inside popover
+    let (tx, ty) = ws_at(t, to_name, tag)
+    t.press_at(tx, ty)
+    t.release(tx, ty)
+    t.draw()
+    let close_t0 = t.time()
+
+    // Mid-close recoil (~215ms): ws_pill MUST stay mounted and recoil upward with SDF merge > 0
+    // (measure center-Y so impact_scale around 0.5 does not skew top-edge delta; without status-bar inset,
+    // ws_pill rests at y=5pt so lm_eval_pill_morph clamps max_up=pill_y-2=3pt)
+    let min_recoil = sf::dmin(5.0, sf::dmax(1.5, old_ws_y - 3.0))
+    t.run_for(215.0)
+    let dt = t.time() - close_t0
+    if dt >= 150.0 && dt <= 265.0 {
+      let mid = top_pills()
+      let mut recoiled = false
+      let mut merged = false
+      for p in mid {
+        if p.2 < 12.0 || p.3 < 12.0 {
+          panic("\{tag}: collapsed glass rect during close: w=\{mbt_compat::double_to_string(p.2)} h=\{mbt_compat::double_to_string(p.3)}")
+        }
+        let cy = p.1 + p.3 * 0.5
+        if p.0 > 120.0 && p.0 < 325.0 && cy <= old_ws_cy - min_recoil {
+          recoiled = true
+        }
+        if p.4 > 0.0 {
+          merged = true
+        }
+      }
+      if !recoiled {
+        panic("\{tag}: ws_pill did not recoil upward during workspace switch close at \{mbt_compat::double_to_string(dt)}ms (old_cy=\{mbt_compat::double_to_string(old_ws_cy)}, min_recoil=\{mbt_compat::double_to_string(min_recoil)})")
+      }
+      if !merged {
+        panic("\{tag}: expected SDF metaball fusion (merge > 0) during workspace switch close at \{mbt_compat::double_to_string(dt)}ms")
+      }
+    }
+
+    // Settle completely and verify new ws_pill width changed, merge == 0, clean audit and corner_faults
+    t.run_for(700.0)
+    let after_pills = top_pills()
+    let mut new_ws_y = 0.0
+    let mut new_ws_w = 0.0
+    for p in after_pills {
+      if p.4 != 0.0 {
+        panic("\{tag}: settled top bar pill still has merge=\{mbt_compat::double_to_string(p.4)}")
+      }
+      if p.0 > 120.0 && p.0 < 320.0 {
+        new_ws_y = p.1
+        new_ws_w = p.2
+      }
+    }
+    if (new_ws_w - old_ws_w).abs() < 20.0 {
+      panic("\{tag}: expected workspace switcher pill width to change between \{from_name} and \{to_name}, old=\{mbt_compat::double_to_string(old_ws_w)} new=\{mbt_compat::double_to_string(new_ws_w)}")
+    }
+    if (new_ws_y - old_ws_y).abs() > 0.5 {
+      panic("\{tag}: settled ws_pill y=\{mbt_compat::double_to_string(new_ws_y)} != resting y=\{mbt_compat::double_to_string(old_ws_y)}")
+    }
+    let faults = t.audit()
+    if faults != [] {
+      let msg = faults.join("; ")
+      panic("\{tag}: settled audit failed: \{msg}")
+    }
+    if t.corner_faults() != [] {
+      panic("\{tag}: settled corner_faults failed")
+    }
+  }
+
+  switch_and_check("星火工作室", "个人", "home long->short")
+  switch_and_check("个人", "星火工作室", "home short->long")
+}
+
+///|
+test "workspace switch from syncing workspace to idle workspace clears previous sync status" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let busy = sffixture::fixture("home-syncing")
+  let src : sfbase::Source = { ..base, topic_read: fn(n, p) {
+    if n == "chats" && settings::text(Some(mbt_compat::MbtJson::Object(p)), "scope") == "ws1" {
+      busy.topic(n, p).get().snapshot()
+    } else {
+      base.topic(n, p).get().snapshot()
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(3000.0)
+  let label = "正在同步 · 还剩 12 个对话"
+  if t.query(.Status, label=label) is None {
+    panic("initial sync status missing on syncing workspace")
+  }
+  let (x, y) = mbt_compat::opt_unwrap(t.find("星火工作室"))
+  t.press_at(x, y)
+  t.release(x, y)
+  t.run_for(650.0)
+  let (tx, ty) = ws_at(t, "个人", "sync-clear")
+  t.press_at(tx, ty)
+  t.release(tx, ty)
+  t.run_for(650.0)
+  if t.query(.Button, label="个人") is None {
+    panic("workspace switch to 个人 did not complete")
+  }
+  if t.query(.Status, label=label) is Some(_) {
+    panic("previous workspace sync status still visible on idle workspace at +650ms")
+  }
+  let faults = t.audit()
+  if faults != [] {
+    panic("audit failed after syncing->idle workspace switch: " + faults.join("; "))
+  }
+  if t.corner_faults() != [] {
+    panic("corner_faults failed after syncing->idle workspace switch")
   }
 }

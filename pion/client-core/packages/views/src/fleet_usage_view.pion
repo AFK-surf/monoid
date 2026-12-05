@@ -133,9 +133,24 @@ fn str_in_fuv(xs : Array[String], s : String) -> Bool {
 struct UsageAggFuv {
   key : String
   title : String
+  sub : Option[String]
   mut cost : Double
   mut calls : Int64
   mut tokens : Int64
+  // calls of a model with no price (`Sum.unpriced`)
+  mut unpriced : Int64
+}
+
+/// What a sum cost in words (`usage.ts` `Sum.costText`): unpriced where none of its calls has a price, at least what
+/// the priced ones cost where some has none.
+fn cost_text_fuv(cost : Double, unpriced : Int64, calls : Int64, lang : String) -> String {
+  if unpriced > 0.to_int64() && unpriced >= calls {
+    i18n::tr(lang, "core-views.usage.unpriced")
+  } else if unpriced > 0.to_int64() {
+    "≥" + format_money_fuv(cost)
+  } else {
+    format_money_fuv(cost)
+  }
 }
 
 fn add_usage_agg_fuv(
@@ -146,21 +161,26 @@ fn add_usage_agg_fuv(
   cost : Double,
   calls : Int64,
   tokens : Int64,
+  sub : Option[String] = None,
+  unpriced : Int64 = 0L,
 ) -> Unit {
   match map.get(key) {
     Some(a) => {
       a.cost += cost
       a.calls += calls
       a.tokens += tokens
+      a.unpriced += unpriced
     }
     None => {
       order.push(key)
       map.set(key, UsageAggFuv::{
         key: key,
         title: if title.length() > 0 { title } else { key },
+        sub: sub,
         cost: cost,
         calls: calls,
         tokens: tokens,
+        unpriced: unpriced,
       })
     }
   }
@@ -200,16 +220,66 @@ fn encode_usage_list_fuv(
       0.0
     }
     let pct = percent_fuv(share, 1.0)
-    out.push(base_codec::json_obj([
-      ("key", base_codec::json_str(a.key)),
-      ("title", base_codec::json_str(a.title)),
-      ("costText", base_codec::json_str(format_money_fuv(a.cost))),
-      ("share", base_codec::json_num(share)),
-      ("shareText", base_codec::json_str(pct)),
-      ("tokensText", base_codec::json_str(format_count_fuv(a.tokens, lang))),
-    ]))
+    let fields : Array[(String, base_codec::Json)] = [("key", base_codec::json_str(a.key)), ("title", base_codec::json_str(a.title))]
+    match a.sub {
+      Some(sub) => fields.push(("sub", base_codec::json_str(sub)))
+      None => ()
+    }
+    fields.push(("costText", base_codec::json_str(cost_text_fuv(a.cost, a.unpriced, a.calls, lang))))
+    fields.push(("share", base_codec::json_num(share)))
+    fields.push(("shareText", base_codec::json_str(pct)))
+    fields.push(("tokensText", base_codec::json_str(format_count_fuv(a.tokens, lang))))
+    out.push(base_codec::json_obj(fields))
   }
   out
+}
+
+/// Whom a turn no person started works for (`usage.ts` `AUTOMATED`, the station's `AUTOMATED_PERSON`: a job ending, a
+/// watch or notice waking it, another agent's letter): one row of its own among the people.
+pub let USAGE_AUTOMATED : String = "system:auto"
+
+/// The one row Comma for Teams' managed chats are counted in (`usage.ts` `CMFT_MANAGED`, their sessions `channel:…`)
+/// where no person or chat of the station's names them: among the people and the chats.
+pub let USAGE_CMFT_MANAGED : String = "cmft/managed"
+
+/// A row's own row among the people (`usageView`'s `own`): the managed chats' where no person of theirs is known, else
+/// the turns no person started; none for a person's. This view keeps no station's people, so a person said is known.
+fn usage_own_fuv(reference : Option[String], managed : Bool, lang : String) -> Option[(String, String, String)] {
+  let automated = reference == Some(USAGE_AUTOMATED)
+  if managed && (automated || reference.is_none()) {
+    Some((USAGE_CMFT_MANAGED, i18n::tr(lang, "core-views.usage.cmft_managed"), i18n::tr(lang, "core-views.usage.cmft_managed_sub")))
+  } else if automated {
+    Some((USAGE_AUTOMATED, i18n::tr(lang, "core-views.usage.automated"), i18n::tr(lang, "core-views.usage.automated_sub")))
+  } else {
+    None
+  }
+}
+
+/// Default cap on items returned per breakdown list unless `all: true` is asked (`usage.ts` `USAGE_LIST_LIMIT`).
+pub let USAGE_LIST_LIMIT : Int = 16
+
+fn usage_list_obj_fuv(key : String, title : String, all_items : Array[base_codec::Json], show_all : Bool) -> base_codec::Json {
+  let total = all_items.length()
+  let trimmed = !show_all && total > USAGE_LIST_LIMIT
+  let items = if trimmed {
+    let sub : Array[base_codec::Json] = []
+    for i in 0..<USAGE_LIST_LIMIT {
+      sub.push(all_items[i])
+    }
+    sub
+  } else {
+    all_items
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("key", base_codec::json_str(key)),
+    ("title", base_codec::json_str(title)),
+    ("items", base_codec::json_arr(items)),
+    ("parts", base_codec::json_arr([])),
+  ]
+  if trimmed {
+    fields.push(("total", base_codec::json_int(total)))
+  }
+  base_codec::json_obj(fields)
 }
 
 /// Project `usage` topic (`usage.ts`): aggregates usage rows from `station` (`kind = "usage"`)
@@ -221,6 +291,7 @@ pub fn project_usage(
   now_ms : Int64,
   days_asked : Int = 7,
   split : Option[String] = None,
+  show_all : Bool = false,
   include_workspace_doc : Bool = true,
   allow_station : Option[(String) -> Bool] = None,
   lang : String = "zh",
@@ -271,6 +342,8 @@ pub fn project_usage(
   let mut total_input = 0.to_int64()
   let mut total_cache_read = 0.to_int64()
   let mut total_output = 0.to_int64()
+  // calls of a model with no price, not in the cost (`Sum.unpriced`)
+  let mut total_unpriced = 0.to_int64()
 
   let people_map : Map[String, UsageAggFuv] = Map::new()
   let people_order : Array[String] = []
@@ -286,7 +359,11 @@ pub fn project_usage(
 
   for i in 0..<rows_all.length() {
     let r = rows_all[i]
-    let person = match j_opt_str(r, "person") { Some(p) => p; None => "unknown" }
+    let reference = j_opt_str(r, "person")
+    let session = match j_opt_str(r, "session") { Some(s) => s; None => "" }
+    // (Comma for Teams' managed chats: of no person here, and their chats none the station names)
+    let managed = session.starts_with("channel:")
+    let own = usage_own_fuv(reference, managed, lang)
     let cost = j_num_fuv(r, "cost")
     let calls = match j_opt_int64(r, "calls") {
       Some(c) => c
@@ -299,6 +376,8 @@ pub fn project_usage(
     let tokens = inp + cr + cw + out_t
 
     total_cost += cost
+    let unpriced = if j_opt_num_fuv(r, "cost").is_none() { calls } else { 0.to_int64() }
+    total_unpriced += unpriced
     total_calls += calls
     total_input += inp + cr + cw
     total_cache_read += cr
@@ -318,20 +397,30 @@ pub fn project_usage(
     let prev_c = match day_calls_map.get(day) { Some(v) => v; None => 0.to_int64() }
     day_calls_map.set(day, prev_c + calls)
 
-    add_usage_agg_fuv(people_map, people_order, person, person, cost, calls, tokens)
+    match own {
+      Some((key, title, sub)) => add_usage_agg_fuv(people_map, people_order, key, title, cost, calls, tokens, sub=Some(sub), unpriced=unpriced)
+      None => {
+        let person = match reference { Some(p) => p; None => "unknown" }
+        add_usage_agg_fuv(people_map, people_order, person, person, cost, calls, tokens, unpriced=unpriced)
+      }
+    }
 
+    // (a managed chat its station names not: counted with the managed chats, CMFT_MANAGED)
     let chat_k = match j_opt_str(r, "chat") {
       Some(c) => c
-      None => match j_opt_str(r, "session") { Some(s) => s; None => "deleted/all" }
+      None => if managed { USAGE_CMFT_MANAGED } else if session.length() > 0 { session } else { "deleted/all" }
     }
-    let chat_t = match j_opt_str(r, "chatTitle") { Some(t) => t; None => chat_k }
-    add_usage_agg_fuv(chats_map, chats_order, chat_k, chat_t, cost, calls, tokens)
+    let chat_t = match j_opt_str(r, "chatTitle") {
+      Some(t) => t
+      None => if chat_k == USAGE_CMFT_MANAGED { i18n::tr(lang, "core-views.usage.cmft_managed") } else { chat_k }
+    }
+    add_usage_agg_fuv(chats_map, chats_order, chat_k, chat_t, cost, calls, tokens, unpriced=unpriced)
 
     let prof_k = match j_opt_str(r, "profile") { Some(p) => p; None => "unknown" }
-    add_usage_agg_fuv(profiles_map, profiles_order, prof_k, prof_k, cost, calls, tokens)
+    add_usage_agg_fuv(profiles_map, profiles_order, prof_k, prof_k, cost, calls, tokens, unpriced=unpriced)
 
     let mod_k = match j_opt_str(r, "model") { Some(m) => m; None => "unknown" }
-    add_usage_agg_fuv(models_map, models_order, mod_k, mod_k, cost, calls, tokens)
+    add_usage_agg_fuv(models_map, models_order, mod_k, mod_k, cost, calls, tokens, unpriced=unpriced)
   }
 
   let daily_out : Array[base_codec::Json] = []
@@ -362,8 +451,18 @@ pub fn project_usage(
   let tiles = base_codec::json_arr([
     base_codec::json_obj([
       ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.cost"))),
-      ("value", base_codec::json_str(format_money_fuv(total_cost))),
-      ("sub", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.cost_sub"))),
+      ("value", base_codec::json_str(cost_text_fuv(total_cost, total_unpriced, total_calls, lang))),
+      // (an estimate, said beside it; calls of a model with no price said there too, as what it leaves out)
+      (
+        "sub",
+        base_codec::json_str(
+          if total_unpriced > 0.to_int64() {
+            i18n::tr(lang, "core-views.usage.tile.cost_sub_unpriced", [("n", format_count_fuv(total_unpriced, lang))])
+          } else {
+            i18n::tr(lang, "core-views.usage.tile.cost_sub")
+          },
+        ),
+      ),
     ]),
     base_codec::json_obj([
       ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.calls"))),
@@ -384,30 +483,10 @@ pub fn project_usage(
   ])
 
   let lists = base_codec::json_arr([
-    base_codec::json_obj([
-      ("key", base_codec::json_str("people")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.usage.by.people"))),
-      ("items", base_codec::json_arr(encode_usage_list_fuv(people_map, people_order, total_cost, total_calls, lang=lang))),
-      ("parts", base_codec::json_arr([])),
-    ]),
-    base_codec::json_obj([
-      ("key", base_codec::json_str("chats")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.usage.by.chats"))),
-      ("items", base_codec::json_arr(encode_usage_list_fuv(chats_map, chats_order, total_cost, total_calls, lang=lang))),
-      ("parts", base_codec::json_arr([])),
-    ]),
-    base_codec::json_obj([
-      ("key", base_codec::json_str("profiles")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.usage.by.profiles"))),
-      ("items", base_codec::json_arr(encode_usage_list_fuv(profiles_map, profiles_order, total_cost, total_calls, lang=lang))),
-      ("parts", base_codec::json_arr([])),
-    ]),
-    base_codec::json_obj([
-      ("key", base_codec::json_str("models")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.usage.by.models"))),
-      ("items", base_codec::json_arr(encode_usage_list_fuv(models_map, models_order, total_cost, total_calls, lang=lang))),
-      ("parts", base_codec::json_arr([])),
-    ]),
+    usage_list_obj_fuv("people", i18n::tr(lang, "core-views.usage.by.people"), encode_usage_list_fuv(people_map, people_order, total_cost, total_calls, lang=lang), show_all),
+    usage_list_obj_fuv("chats", i18n::tr(lang, "core-views.usage.by.chats"), encode_usage_list_fuv(chats_map, chats_order, total_cost, total_calls, lang=lang), show_all),
+    usage_list_obj_fuv("profiles", i18n::tr(lang, "core-views.usage.by.profiles"), encode_usage_list_fuv(profiles_map, profiles_order, total_cost, total_calls, lang=lang), show_all),
+    usage_list_obj_fuv("models", i18n::tr(lang, "core-views.usage.by.models"), encode_usage_list_fuv(models_map, models_order, total_cost, total_calls, lang=lang), show_all),
   ])
 
   let chosen_split = match split {
@@ -471,6 +550,7 @@ pub fn project_fleet(
     briefs,
     now_ms,
     days_asked=7,
+    show_all=true,
     include_workspace_doc=include_workspace_doc,
     allow_station=allow_station,
     lang=lang,

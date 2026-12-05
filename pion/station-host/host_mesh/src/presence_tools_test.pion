@@ -43,7 +43,7 @@ test "ways_sync: ways_fingerprint and answer_ways roundtrip" {
 test "presence proc ffi: 1 MiB cat echo through a non-blocking stdin + SIGTERM-ignored SIGKILL reap under kill_mu" {
   // 1. Real subprocess `cat` echoing 1 MiB, far past both pipes' buffers: written through its non-blocking stdin while
   // its stdout is read on the same thread. A blocking write of it all before reading never returns (cat's stdout full).
-  let h = match pt_spawn_sh("cat", "", [].to_imm(), [].to_imm()) {
+  let h = match pt_spawn_sh("/bin/sh", "cat", "", [].to_imm(), [].to_imm()) {
     Ok(v) => v
     Err(e) => { debug_assert(false, "pt_spawn_sh cat failed: " + e); return }
   }
@@ -88,7 +88,7 @@ test "presence proc ffi: 1 MiB cat echo through a non-blocking stdin + SIGTERM-i
   debug_assert(reaped && code == 0, "cat exited cleanly with 0")
   debug_assert(echoed == total, "cat echoed all 1 MiB: " + echoed.to_string())
   // A stop seen while the pipe is full: the writer returns instead of waiting on a reader.
-  let h3 = match pt_spawn_sh("exec sleep 600", "", [].to_imm(), [].to_imm()) { Ok(v) => v; Err(e) => { debug_assert(false, e); return } }
+  let h3 = match pt_spawn_sh("/bin/sh", "exec sleep 600", "", [].to_imm(), [].to_imm()) { Ok(v) => v; Err(e) => { debug_assert(false, e); return } }
   let fd3 = mesh_stdin_writer_of(pt_proc_pid(h3))
   let stop_now = AtomicInt::new(1)
   debug_assert(fd3 >= 0 && !pt_write_all(fd3, payload, stop_now), "a stopped writer gives up on a full pipe")
@@ -98,7 +98,7 @@ test "presence proc ffi: 1 MiB cat echo through a non-blocking stdin + SIGTERM-i
   pt_proc_close(h3)
 
   // 2. Real subprocess ignoring SIGTERM: verify SIGKILL tree escalation + atomic kill_mu flip on reap (P2-1).
-  let h2 = match pt_spawn_sh("trap '' TERM; exec sleep 600", "", [].to_imm(), [].to_imm()) {
+  let h2 = match pt_spawn_sh("/bin/sh", "trap '' TERM; exec sleep 600", "", [].to_imm(), [].to_imm()) {
     Ok(v) => v
     Err(e) => { debug_assert(false, "pt_spawn_sh sleep failed: " + e); return }
   }

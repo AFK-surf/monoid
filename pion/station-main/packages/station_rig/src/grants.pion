@@ -110,6 +110,23 @@ pub fn RigGrants::try_recover_from_load_failure(
 }
 
 pub fn RigGrants::held(self : RigGrants) -> Bool { self.held_flag }
+
+pub fn RigGrants::has_persisted_grant(
+  self : RigGrants,
+  workspace : String,
+  request : String,
+  raw_json : form::Json,
+  used_at_ms : Int64,
+) -> Bool {
+  if self.load_failed || self.held_flag || self.closed_flag { return false }
+  match self.kept.grants.get(workspace) {
+    Some(ws_grants) => match ws_grants.get(request) {
+      Some(g) => form::json_stringify(g.raw_json) == form::json_stringify(raw_json) && g.used_at_ms == used_at_ms
+      None => false
+    }
+    None => false
+  }
+}
 pub fn RigGrants::rev(self : RigGrants) -> Int64 { self.rev_num }
 pub fn RigGrants::workspace_count(self : RigGrants) -> Int { (self.deps.workspaces)().length() }
 
@@ -314,6 +331,7 @@ pub fn RigGrants::grant(
   peer : String,
   signed_json : form::Json,
   chain : Option[Array[form::Json]],
+  used_at_ms : Option[Int64] = None,
 ) -> Result[Int64, Refusal] {
   match self.check_loaded() { Err(e) => return Err(e); Ok(_) => () }
   match self.take_chain(workspace, chain) { Err(e) => return Err(e); Ok(_) => () }
@@ -342,7 +360,10 @@ pub fn RigGrants::grant(
   self.purge_stale_person_state(workspace, self_ws)
   let ws_grants = get_or_make_grant_bucket(self.kept, workspace)
   let prev_grant = ws_grants.get(b.request)
-  let used_at = match prev_grant { Some(was) => was.used_at_ms; None => (self.deps.now_ms)() }
+  let used_at = match used_at_ms {
+    Some(ts) => ts
+    None => match prev_grant { Some(was) => was.used_at_ms; None => (self.deps.now_ms)() }
+  }
   let prev_ws_person = self.kept.ws_persons.get(workspace)
   self.kept.ws_persons.set(workspace, self_ws.person)
   ws_grants.set(b.request, LiveGrant::{ signed: s, raw_json: signed_json, used_at_ms: used_at })
@@ -1303,7 +1324,8 @@ fn RigGrants::end_grant(self : RigGrants, ws_key : String, req_key : String, liv
 pub fn RigGrants::look(self : RigGrants) -> Unit {
   self.next_deadline = None
   if self.held_flag || self.closed_flag { return }
-  let now = self.secs()
+  let now_ms = (self.deps.now_ms)()
+  let now = now_ms / 1000L
   let mut has_next = false
   let mut next_sec = 0L
   let ws_entries = self.kept.grants.entries()
@@ -1335,10 +1357,11 @@ pub fn RigGrants::look(self : RigGrants) -> Unit {
   let relws = self.kept.released_by_ws.values()
   for i in 0..<relws.length() { sweep_i64_map(relws[i], now) }
   if has_next {
-    let diff = next_sec - now
-    let wait_s = if diff < 1L { 1L } else { diff }
-    self.next_deadline = Some((self.deps.now_ms)() + wait_s * 1000L)
+    let due = next_sec * 1000L
+    self.next_deadline = Some(if due <= now_ms { now_ms + 1000L } else { due })
   }
 }
+
+pub fn RigGrants::deadline(self : RigGrants) -> Option[Int64] { self.next_deadline }
 
 pub fn RigGrants::tick(self : RigGrants) -> Unit { self.look() }

@@ -452,3 +452,199 @@ test "hold_button_node keeps words centered inside its drawn pill when turning t
     { let __mbt_aa_66 = (words_cx - pill_cx).abs() <= 1.5; let __mbt_aa_67 : String = "undo step \{step}: off-center (words_cx=\{mbt_compat::double_to_string(words_cx)}, pill_cx=\{mbt_compat::double_to_string(pill_cx)}, delta=\{mbt_compat::double_to_string(words_cx - pill_cx)})"; if !(__mbt_aa_66) { panic("assertion failed at button_reshape_wbtest.mbt:473: " + __mbt_aa_67) } }
   }
 }
+
+///|
+test "issue #10035: toolbar button_node shrinking, growing, and reversing in a row moves siblings smoothly with zero words_over" {
+  let label = signals::signal("2.0× · 触屏 · EN")
+  let seg_val = signals::signal(2)
+  let t = ui::Tester::new(fn(_c) { }, w=900.0, h=120.0, loc="src/controls/button_reshape_wbtest.mbt:485:11-485:57@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(bar) {
+      bar
+      .row(.Is(true), loc="src/controls/button_reshape_wbtest.mbt:490:7-491:21@ui")
+      .width(.Is(Some(900.0)), loc="src/controls/button_reshape_wbtest.mbt:490:7-492:30@ui")
+      .gap(.Is(12.0), loc="src/controls/button_reshape_wbtest.mbt:490:7-493:21@ui")
+      .padding(.Is((24.0, 14.0, 24.0, 14.0)), loc="src/controls/button_reshape_wbtest.mbt:490:7-494:45@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/button_reshape_wbtest.mbt:490:7-495:34@ui")
+      |> ignore
+      bar.box(fn(sp) { sp.grow(.Is(1.0), loc="src/controls/button_reshape_wbtest.mbt:497:24-497:40@ui").basis(.Is(Some(0.0)), loc="src/controls/button_reshape_wbtest.mbt:497:24-497:61@ui").min_width(.Is(Some(0.0)), loc="src/controls/button_reshape_wbtest.mbt:497:24-497:86@ui") |> ignore }, loc="src/controls/button_reshape_wbtest.mbt:497:7-497:99@ui") |> ignore
+      bar.show(fn() { true }, at_once=true, fn(w) {
+        seg_node(w, fn() { ["390", "640", "1280"] }, fn() { seg_val.get() }, fn(i) { seg_val.set(i) }, said="宽度", loc="src/controls/button_reshape_wbtest.mbt:499:9-499:114@ui")
+        |> ignore
+      }, loc="src/controls/button_reshape_wbtest.mbt:498:7-501:9@ui")
+      bar.show(fn() { true }, at_once=true, fn(e) {
+        button_opens_node(e, fn() { label.get() }, fn(_) { }, tone=.Ghost, icon="devices", loc="src/controls/button_reshape_wbtest.mbt:503:9-503:91@ui") |> ignore
+      }, loc="src/controls/button_reshape_wbtest.mbt:502:7-504:9@ui")
+      icon_button_node(bar, "search", fn() { "搜索" }, fn() { }, loc="src/controls/button_reshape_wbtest.mbt:505:7-505:64@ui") |> ignore
+    }, loc="src/controls/button_reshape_wbtest.mbt:489:5-506:7@ui")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let seg_long_x = mbt_compat::opt_unwrap(t.rect_of("1280")).0
+  let search_x = t.get(.Button, label="搜索").rect.0
+
+  // 1) Shrink: "2.0× · 触屏 · EN" -> "环境"
+  label.set("环境")
+  t.frame()
+  let mut shrink_mid_seg_x = seg_long_x
+  for step in 0..<12 {
+    if step > 0 {
+      t.run_for(ui::move_most_ms / 12.0)
+    }
+    let over = t.words_over_now()
+    { let __mbt_aa_68 = over; let __mbt_aa_69 : String = "shrink step \{step}: unexpected words_over: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = over; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_68 == []) { panic("assert_eq failed at button_reshape_wbtest.mbt:523" + ": " + __mbt_aa_69) } }
+    let seg_r = mbt_compat::opt_unwrap(t.rect_of("1280"))
+    let env_w = mbt_compat::opt_unwrap(t.rect_of("环境"))
+    let btn_r = t.get(.Button, label="环境").rect
+    // seg_node words must stay strictly left of button pill on every frame
+    { let __mbt_aa_70 = seg_r.0 + seg_r.2 < btn_r.0; let __mbt_aa_71 : String = "shrink step \{step}: seg overlapped btn (seg_right=\{mbt_compat::double_to_string(seg_r.0 + seg_r.2)}, btn_left=\{mbt_compat::double_to_string(btn_r.0)})"; if !(__mbt_aa_70) { panic("assertion failed at button_reshape_wbtest.mbt:528: " + __mbt_aa_71) } }
+    // button icon+words must stay centered inside the shrinking pill
+    let ix = button_icon_x(t)
+    { let __mbt_aa_72 = ix > seg_r.0 + seg_r.2; let __mbt_aa_73 : String = "shrink step \{step}: icon overlapped seg (ix=\{mbt_compat::double_to_string(ix)}, seg_right=\{mbt_compat::double_to_string(seg_r.0 + seg_r.2)})"; if !(__mbt_aa_72) { panic("assertion failed at button_reshape_wbtest.mbt:531: " + __mbt_aa_73) } }
+    let content_cx = (ix + env_w.0 + env_w.2) / 2.0
+    let pill_cx = btn_r.0 + btn_r.2 / 2.0
+    { let __mbt_aa_74 = (content_cx - pill_cx).abs() <= 1.5; let __mbt_aa_75 : String = "shrink step \{step}: off-center (content_cx=\{mbt_compat::double_to_string(content_cx)}, pill_cx=\{mbt_compat::double_to_string(pill_cx)})"; if !(__mbt_aa_74) { panic("assertion failed at button_reshape_wbtest.mbt:534: " + __mbt_aa_75) } }
+    // right-hand sibling stays anchored
+    { let __mbt_aa_76 = (t.get(.Button, label="搜索").rect.0 - search_x).abs() < 0.5; let __mbt_aa_77 : String = "shrink step \{step}: right sibling drifted"; if !(__mbt_aa_76) { panic("assertion failed at button_reshape_wbtest.mbt:536: " + __mbt_aa_77) } }
+    if step == 2 {
+      shrink_mid_seg_x = seg_r.0
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  let seg_short_x = mbt_compat::opt_unwrap(t.rect_of("1280")).0
+  { let __mbt_aa_78 = seg_short_x > seg_long_x + 40.0; let __mbt_aa_79 : String = "expected seg to shift right after shrink: \{mbt_compat::double_to_string(seg_long_x)} -> \{mbt_compat::double_to_string(seg_short_x)}"; if !(__mbt_aa_78) { panic("assertion failed at button_reshape_wbtest.mbt:543: " + __mbt_aa_79) } }
+  { let __mbt_aa_80 = strictly_between(shrink_mid_seg_x, seg_long_x, seg_short_x); let __mbt_aa_81 : String = "seg must glide smoothly with shrinking button, not teleport: start=\{mbt_compat::double_to_string(seg_long_x)}, mid=\{mbt_compat::double_to_string(shrink_mid_seg_x)}, end=\{mbt_compat::double_to_string(seg_short_x)}"; if !(__mbt_aa_80) { panic("assertion failed at button_reshape_wbtest.mbt:544: " + __mbt_aa_81) } }
+
+  // 2) Grow back + mid-flight reversal: "环境" -> "2.0× · 触屏 · EN" -> "1.3×"
+  label.set("2.0× · 触屏 · EN")
+  t.frame()
+  let mut grow_mid_seg_x = seg_short_x
+  let mut saw_grow_clip = false
+  for step in 0..<4 {
+    if step > 0 {
+      t.run_for(ui::move_most_ms / 12.0)
+    }
+    let over = t.words_over_now()
+    { let __mbt_aa_82 = over; let __mbt_aa_83 : String = "grow step \{step}: unexpected words_over: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = over; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_82 == []) { panic("assert_eq failed at button_reshape_wbtest.mbt:559" + ": " + __mbt_aa_83) } }
+    let seg_r = mbt_compat::opt_unwrap(t.rect_of("1280"))
+    let btn_r = t.get(.Button, label="2.0× · 触屏 · EN").rect
+    { let __mbt_aa_84 = seg_r.0 + seg_r.2 < btn_r.0; let __mbt_aa_85 : String = "grow step \{step}: seg overlapped btn"; if !(__mbt_aa_84) { panic("assertion failed at button_reshape_wbtest.mbt:562: " + __mbt_aa_85) } }
+    // Growing label must be clipped horizontally inside the button pill (never overflowing past btn_right onto 搜索)
+    let wr = mbt_compat::opt_unwrap(t.rect_of("2.0× · 触屏 · EN"))
+    for d in t.drawn_cut() {
+      if d.1 >= wr.0 - 2.0 && d.1 < wr.0 + wr.2 && d.2 >= wr.1 - 2.0 && d.2 < wr.1 + wr.3 && d.5 .2 < 1.0e8 {
+        saw_grow_clip = true
+        { let __mbt_aa_86 = d.5 .2 <= btn_r.0 + btn_r.2 + 0.5; let __mbt_aa_87 : String = "grow step \{step}: words unclipped past btn right (cut_x1=\{mbt_compat::double_to_string(d.5 .2)}, btn_right=\{mbt_compat::double_to_string(btn_r.0 + btn_r.2)})"; if !(__mbt_aa_86) { panic("assertion failed at button_reshape_wbtest.mbt:568: " + __mbt_aa_87) } }
+      }
+    }
+    if step == 2 {
+      grow_mid_seg_x = seg_r.0
+    }
+  }
+  { let __mbt_aa_88 = saw_grow_clip; let __mbt_aa_89 : String = "expected drawn_cut entry for growing button words"; if !(__mbt_aa_88) { panic("assertion failed at button_reshape_wbtest.mbt:575: " + __mbt_aa_89) } }
+  { let __mbt_aa_90 = strictly_between(grow_mid_seg_x, seg_short_x, seg_long_x); let __mbt_aa_91 : String = "seg must glide left with growing button: start=\{mbt_compat::double_to_string(seg_short_x)}, mid=\{mbt_compat::double_to_string(grow_mid_seg_x)}, end=\{mbt_compat::double_to_string(seg_long_x)}"; if !(__mbt_aa_90) { panic("assertion failed at button_reshape_wbtest.mbt:576: " + __mbt_aa_91) } }
+
+  // Reverse mid-flight to "1.3×"
+  label.set("1.3×")
+  t.frame()
+  for step in 0..<10 {
+    if step > 0 {
+      t.run_for(ui::move_most_ms / 10.0)
+    }
+    let over = t.words_over_now()
+    { let __mbt_aa_92 = over; let __mbt_aa_93 : String = "reverse step \{step}: unexpected words_over: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = over; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_92 == []) { panic("assert_eq failed at button_reshape_wbtest.mbt:589" + ": " + __mbt_aa_93) } }
+    let seg_r = mbt_compat::opt_unwrap(t.rect_of("1280"))
+    let btn_r = t.get(.Button, label="1.3×").rect
+    { let __mbt_aa_94 = seg_r.0 + seg_r.2 < btn_r.0; let __mbt_aa_95 : String = "reverse step \{step}: seg overlapped btn"; if !(__mbt_aa_94) { panic("assertion failed at button_reshape_wbtest.mbt:592: " + __mbt_aa_95) } }
+  }
+}
+
+///|
+test "issue #10035: chooser_button_node shrinking and growing in a row moves siblings smoothly with zero words_over" {
+  let chosen = signals::signal("a")
+  let choices : Array[(String, String)] = [("a", "长工作区配置名称"), ("b", "默认")]
+  let t = ui::Tester::new(fn(_c) { }, w=500.0, h=120.0, loc="src/controls/button_reshape_wbtest.mbt:600:11-600:57@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(row) {
+      row.row(.Is(true), loc="src/controls/button_reshape_wbtest.mbt:605:7-605:24@ui").width(.Is(Some(500.0)), loc="src/controls/button_reshape_wbtest.mbt:605:7-605:47@ui").gap(.Is(12.0), loc="src/controls/button_reshape_wbtest.mbt:605:7-605:61@ui").padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/button_reshape_wbtest.mbt:605:7-605:99@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/button_reshape_wbtest.mbt:605:7-605:126@ui") |> ignore
+      row.box(fn(sp) { sp.grow(.Is(1.0), loc="src/controls/button_reshape_wbtest.mbt:606:24-606:40@ui") |> ignore }, loc="src/controls/button_reshape_wbtest.mbt:606:7-606:53@ui") |> ignore
+      words_node(row, fn() { "左邻标签" }, fn() { meta }, loc="src/controls/button_reshape_wbtest.mbt:607:7-607:54@ui") |> ignore
+      chooser_button_node(row, fn() { if chosen.get() == "a" { "长工作区配置名称" } else { "默认" } }, fn() { choices }, fn() { chosen.get() }, fn(k) { chosen.set(k) }, loc="src/controls/button_reshape_wbtest.mbt:608:7-608:159@ui") |> ignore
+    }, loc="src/controls/button_reshape_wbtest.mbt:604:5-609:7@ui")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let sib_long_x = mbt_compat::opt_unwrap(t.rect_of("左邻标签")).0
+  chosen.set("b")
+  t.frame()
+  let mut mid_sib_x = sib_long_x
+  for step in 0..<10 {
+    if step > 0 {
+      t.run_for(ui::move_most_ms / 10.0)
+    }
+    { let __mbt_aa_96 = t.words_over_now(); let __mbt_aa_97 : String = "chooser shrink step \{step}: words_over"; if !(__mbt_aa_96 == []) { panic("assert_eq failed at button_reshape_wbtest.mbt:622" + ": " + __mbt_aa_97) } }
+    let sib = mbt_compat::opt_unwrap(t.rect_of("左邻标签"))
+    let btn = t.get(.Button, label="默认").rect
+    { let __mbt_aa_98 = sib.0 + sib.2 < btn.0; let __mbt_aa_99 : String = "chooser shrink step \{step}: sibling overlapped chooser"; if !(__mbt_aa_98) { panic("assertion failed at button_reshape_wbtest.mbt:625: " + __mbt_aa_99) } }
+    if step == 2 {
+      mid_sib_x = sib.0
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  let sib_short_x = mbt_compat::opt_unwrap(t.rect_of("左邻标签")).0
+  { let __mbt_aa_100 = strictly_between(mid_sib_x, sib_long_x, sib_short_x); let __mbt_aa_101 : String = "chooser sibling must glide smoothly: \{mbt_compat::double_to_string(sib_long_x)} -> \{mbt_compat::double_to_string(mid_sib_x)} -> \{mbt_compat::double_to_string(sib_short_x)}"; if !(__mbt_aa_100) { panic("assertion failed at button_reshape_wbtest.mbt:632: " + __mbt_aa_101) } }
+}
+
+///|
+test "in-row button snaps immediately on language switch without animating width" {
+  let prev = language()
+  set_language(Some("en"))
+  let mut btn_id : Option[view::NodeId] = Option::None
+  let mut sib_id : Option[view::NodeId] = Option::None
+  let mut now_ms = 0.0
+  let t = view::Tree::new(fn(root) {
+    root.box(fn(r) {
+      r.row(.Is(true), loc="src/controls/button_reshape_wbtest.mbt:648:9-648:24@ui").width(.Is(Some(360.0)), loc="src/controls/button_reshape_wbtest.mbt:648:9-648:47@ui") |> ignore
+      r.box(fn(sp) { sp.grow(.Is(1.0), loc="src/controls/button_reshape_wbtest.mbt:649:24-649:40@ui") |> ignore }, loc="src/controls/button_reshape_wbtest.mbt:649:9-649:53@ui") |> ignore
+      r.box(fn(s) {
+        sib_id = Some(s.id())
+        s.width(.Is(Some(48.0)), loc="src/controls/button_reshape_wbtest.mbt:652:11-652:34@ui").height(.Is(Some(32.0)), loc="src/controls/button_reshape_wbtest.mbt:652:11-652:57@ui") |> ignore
+      }, loc="src/controls/button_reshape_wbtest.mbt:650:9-653:11@ui")
+      |> ignore
+      let b = button_node(r, fn() { if language() == "en" { "Environment · 2.0x · Touch" } else { "环境" } }, fn() { () }, loc="src/controls/button_reshape_wbtest.mbt:655:17-659:10@ui")
+      btn_id = Some(b.id())
+    }, loc="src/controls/button_reshape_wbtest.mbt:647:7-661:9@ui")
+    |> ignore
+  }, time=fn() { now_ms })
+  t.frame(360.0, 200.0, now=0.0) |> ignore
+  let bid = mbt_compat::opt_unwrap(btn_id)
+  let sid = mbt_compat::opt_unwrap(sib_id)
+  let w_en = mbt_compat::opt_unwrap(t.drawn_of(bid)).w
+  let sx_en = mbt_compat::opt_unwrap(t.drawn_of(sid)).x
+  { let __mbt_aa_102 = w_en > 120.0; if !(__mbt_aa_102) { panic("assertion failed at button_reshape_wbtest.mbt:671: expected true") } }
+
+  // Switch global language: must snap to final width & sibling position on frame 0.
+  now_ms = 100.0
+  t.event(100.0, fn() { set_language(Some("zh")) })
+  t.frame(360.0, 200.0, now=100.0) |> ignore
+  let w_zh_f0 = mbt_compat::opt_unwrap(t.drawn_of(bid)).w
+  let sx_zh_f0 = mbt_compat::opt_unwrap(t.drawn_of(sid)).x
+
+  now_ms = 1200.0
+  t.frame(360.0, 200.0, now=1200.0) |> ignore
+  let w_zh_end = mbt_compat::opt_unwrap(t.drawn_of(bid)).w
+  let sx_zh_end = mbt_compat::opt_unwrap(t.drawn_of(sid)).x
+
+  set_language(if prev == "" { Option::None } else { Some(prev) })
+
+  { let __mbt_aa_103 = w_zh_end < w_en - 40.0; if !(__mbt_aa_103) { panic("assertion failed at button_reshape_wbtest.mbt:687: expected true") } }
+  { let __mbt_aa_104 = (w_zh_f0 - w_zh_end).abs() < 0.5; if !(__mbt_aa_104) { panic("assertion failed at button_reshape_wbtest.mbt:688: expected true") } }
+  { let __mbt_aa_105 = (sx_zh_f0 - sx_zh_end).abs() < 0.5; if !(__mbt_aa_105) { panic("assertion failed at button_reshape_wbtest.mbt:689: expected true") } }
+  { let __mbt_aa_106 = sx_zh_f0 > sx_en + 40.0; if !(__mbt_aa_106) { panic("assertion failed at button_reshape_wbtest.mbt:690: expected true") } }
+}

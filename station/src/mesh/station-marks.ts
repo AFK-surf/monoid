@@ -210,7 +210,7 @@ const newerOf = (a: Record<string, MarkRecord>, b: Record<string, MarkRecord>) =
 /// Brings one peer and this station level in `ws`: each station's newer record kept by both.
 /// Returns the word of the snapshot brought level so a newer local change arriving while
 /// `stationMarks.put` is in flight is not marked already synced.
-async function level(marks: StationMarks, call: PeerCall, peer: string, ws: string, home: boolean): Promise<string> {
+export async function levelMarks(marks: StationMarks, call: PeerCall, peer: string, ws: string, home: boolean): Promise<string> {
   const got: any = await call(peer, home ? null : ws, { method: "stationMarks.get" });
   const theirs: Record<string, MarkRecord> = {};
   for (const [id, raw] of Object.entries(got?.marks ?? {})) {
@@ -236,7 +236,7 @@ const wordOf = (marks: StationMarks, ws: string) => wordOfEntries(marks.of(ws));
 
 /// Whenever a station's record changes here, or a roster comes, each station of its workspaces is brought level with
 /// this one; one that could not be (offline, the line between them down) is tried again, sooner at first, until it is.
-export function followMarks(marks: StationMarks, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after): () => void {
+export function followMarks(marks: StationMarks, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, skipWorkspace?: (workspace: string) => boolean, watchHub?: (f: () => void) => () => void): () => void {
   const cloud = marks.cloud;
   const levelAt = new Map<string, string>();
   const going = new Set<string>();
@@ -248,7 +248,7 @@ export function followMarks(marks: StationMarks, call: PeerCall, after: (ms: num
     const retry = retries.get(key);
     if (levelAt.get(key) === at || going.has(key) || (retry !== undefined && !retry.due)) return;
     going.add(key);
-    level(marks, call, peer, ws, home).then(
+    levelMarks(marks, call, peer, ws, home).then(
       (synced) => {
         levelAt.set(key, synced);
         retries.delete(key);
@@ -279,15 +279,23 @@ export function followMarks(marks: StationMarks, call: PeerCall, after: (ms: num
     const st = cloud.state;
     // (a station that only runs tasks asks nothing of the others, peer.ts: it keeps none)
     if (stopped || !st || !cloud.peersCurrent || st.rig !== undefined) return;
-    for (const m of cloud.fullMemberships()) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, m.home);
+    for (const m of cloud.fullMemberships()) {
+      if (skipWorkspace?.(m.workspace)) continue;
+      for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, m.home);
+    }
   };
   look();
   const unlistenCloud = cloud.listen(look);
   const unlistenMarks = marks.listen(look);
+  const unlistenHub = watchHub?.(() => {
+    levelAt.clear();
+    look();
+  });
   return () => {
     stopped = true;
     unlistenCloud();
     unlistenMarks();
+    unlistenHub?.();
     for (const r of retries.values()) r.cancel();
     retries.clear();
   };

@@ -1,5 +1,346 @@
 // OS process/socket inspection, 4-tuple loopback lookup, and bounded file I/O for host_devices.
-// On non-Linux platforms, process inspection primitives fail closed (-1).
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <tlhelp32.h>
+#include <winternl.h>
+#include <bcrypt.h>
+#include <fcntl.h>
+#include <io.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+static BOOL CALLBACK hd_init_wsa(PINIT_ONCE once, PVOID arg, PVOID *context) {
+  (void)once;
+  (void)arg;
+  (void)context;
+  WSADATA data;
+  return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+}
+
+static int hd_wsa(void) {
+  static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+  return InitOnceExecuteOnce(&once, hd_init_wsa, NULL, NULL) != 0;
+}
+
+static SOCKET hd_socket(int fd) { return (SOCKET)(uintptr_t)(uint32_t)fd; }
+
+int hd_self_pid(void) { return (int)GetCurrentProcessId(); }
+// Persisted Windows jobs use the runner PID as their group identifier.
+int hd_self_pgid(void) { return hd_self_pid(); }
+
+int hd_shutdown_wr(int fd) { return shutdown(hd_socket(fd), SD_SEND); }
+
+int hd_set_sockbuf(int fd, int bytes) {
+  SOCKET s = hd_socket(fd);
+  int r1 = setsockopt(s, SOL_SOCKET, SO_SNDBUF, (const char *)&bytes, sizeof(bytes));
+  int r2 = setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&bytes, sizeof(bytes));
+  return r1 == 0 && r2 == 0 ? 0 : -1;
+}
+
+static int hd_port(int fd, int peer) {
+  struct sockaddr_storage addr;
+  int len = sizeof(addr);
+  SOCKET socket = hd_socket(fd);
+  int rc = peer ? getpeername(socket, (struct sockaddr *)&addr, &len) :
+                  getsockname(socket, (struct sockaddr *)&addr, &len);
+  if (rc != 0) return -1;
+  if (addr.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&addr)->sin_port);
+  if (addr.ss_family == AF_INET6) return ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
+  return -1;
+}
+
+int hd_local_port(int fd) { return hd_port(fd, 0); }
+int hd_peer_port(int fd) { return hd_port(fd, 1); }
+
+int hd_tcp_write_nosig(int fd, const void *buf, int len) {
+  if (len <= 0) return 0;
+  int n = send(hd_socket(fd), buf, len, 0);
+  return n >= 0 ? n : WSAGetLastError() == WSAEWOULDBLOCK ? -2 : -1;
+}
+
+int hd_tcp_read_nb(int fd, void *buf, int cap) {
+  if (cap <= 0) return 0;
+  int n = recv(hd_socket(fd), buf, cap, 0);
+  return n >= 0 ? n : WSAGetLastError() == WSAEWOULDBLOCK ? -2 : -1;
+}
+
+int hd_poll_write_broken(int fd) {
+  WSAPOLLFD poll = { .fd = hd_socket(fd), .events = POLLWRNORM };
+  return WSAPoll(&poll, 1, 0) < 0 || (poll.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+}
+
+int hd_tcp_connect_nb(const char *host, int port) {
+  if (!host || port <= 0 || port > 65535 || !hd_wsa()) return -1;
+  const char *text = _stricmp(host, "localhost") == 0 ? "127.0.0.1" : host;
+  struct sockaddr_in v4 = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
+  struct sockaddr_in6 v6 = { .sin6_family = AF_INET6, .sin6_port = htons((uint16_t)port) };
+  const struct sockaddr *addr;
+  int len;
+  if (InetPtonA(AF_INET, text, &v4.sin_addr) == 1) {
+    addr = (const struct sockaddr *)&v4;
+    len = sizeof(v4);
+  } else if (InetPtonA(AF_INET6, text, &v6.sin6_addr) == 1) {
+    addr = (const struct sockaddr *)&v6;
+    len = sizeof(v6);
+  } else return -1;
+  SOCKET s = WSASocketW(addr->sa_family, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+  if (s == INVALID_SOCKET) return -1;
+  u_long on = 1;
+  // Pion's poller exposes a nonnegative Int and recovers the actual Winsock handle.
+  if (s <= INT32_MAX && ioctlsocket(s, FIONBIO, &on) == 0 &&
+      (connect(s, addr, len) == 0 || WSAGetLastError() == WSAEWOULDBLOCK)) return (int)s;
+  closesocket(s);
+  return -1;
+}
+
+int hd_tcp_connect_finish(int fd) {
+  int error = 0, len = sizeof(error);
+  if (fd < 0 || getsockopt(hd_socket(fd), SOL_SOCKET, SO_ERROR, (char *)&error, &len) != 0 || error) return -1;
+  struct sockaddr_storage peer;
+  len = sizeof(peer);
+  return getpeername(hd_socket(fd), (struct sockaddr *)&peer, &len) == 0 ? 0 : -1;
+}
+
+static wchar_t *hd_path(const char *path) {
+  if (!path || !*path) return NULL;
+  const DWORD flags = MB_ERR_INVALID_CHARS;
+  int n = MultiByteToWideChar(CP_UTF8, flags, path, -1, NULL, 0);
+  wchar_t *wide = n ? malloc((size_t)n * sizeof(*wide)) : NULL;
+  if (!wide) return NULL;
+  if (!MultiByteToWideChar(CP_UTF8, flags, path, -1, wide, n)) { free(wide); return NULL; }
+  for (wchar_t *p = wide; *p; ++p) if (*p == L'/') *p = L'\\';
+  if (wcsncmp(wide, L"\\\\?\\", 4) == 0 || wcsncmp(wide, L"\\\\.\\", 4) == 0) { free(wide); return NULL; }
+  DWORD cap = GetFullPathNameW(wide, 0, NULL, NULL);
+  wchar_t *abs = cap && cap <= 32760 ? malloc(((size_t)cap + 8) * sizeof(*abs)) : NULL;
+  DWORD used = abs ? GetFullPathNameW(wide, cap, abs + 8, NULL) : 0;
+  free(wide);
+  if (!used || used >= cap) { free(abs); return NULL; }
+  if (abs[8] == L'\\' && abs[9] == L'\\') {
+    memmove(abs + 8, abs + 10, (used - 1) * sizeof(*abs));
+    memcpy(abs, L"\\\\?\\UNC\\", 8 * sizeof(*abs));
+  } else if (used >= 3 && abs[9] == L':' && abs[10] == L'\\') {
+    memmove(abs + 4, abs + 8, (used + 1) * sizeof(*abs));
+    memcpy(abs, L"\\\\?\\", 4 * sizeof(*abs));
+  } else { free(abs); return NULL; }
+  return abs;
+}
+
+static int hd_is_file(HANDLE h, int reject_reparse) {
+  FILE_ATTRIBUTE_TAG_INFO info;
+  DWORD forbidden = FILE_ATTRIBUTE_DIRECTORY | (reject_reparse ? FILE_ATTRIBUTE_REPARSE_POINT : 0);
+  return GetFileType(h) == FILE_TYPE_DISK &&
+      GetFileInformationByHandleEx(h, FileAttributeTagInfo, &info, sizeof(info)) &&
+      !(info.FileAttributes & forbidden);
+}
+
+#define HD_SHARE (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+static int hd_open_file(const char *path, DWORD access, DWORD disposition, int writable) {
+  wchar_t *wide = hd_path(path);
+  if (!wide) return -1;
+  HANDLE h = CreateFileW(wide, access, HD_SHARE, NULL, disposition,
+                         writable ? FILE_FLAG_OPEN_REPARSE_POINT : FILE_ATTRIBUTE_NORMAL, NULL);
+  DWORD error = GetLastError();
+  free(wide);
+  if (h == INVALID_HANDLE_VALUE)
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? -2 : -1;
+  if (!hd_is_file(h, writable) || (writable && disposition == OPEN_ALWAYS && !SetEndOfFile(h))) {
+    CloseHandle(h);
+    return -1;
+  }
+  int fd = _open_osfhandle((intptr_t)h, (writable ? _O_WRONLY : _O_RDONLY) | _O_BINARY | _O_NOINHERIT);
+  if (fd < 0) CloseHandle(h);
+  return fd;
+}
+
+int hd_open_ro_strict(const char *path) { return hd_open_file(path, GENERIC_READ, OPEN_EXISTING, 0); }
+int hd_open_ro(const char *path) {
+  int fd = hd_open_ro_strict(path);
+  return fd < 0 ? -1 : fd;
+}
+int hd_open_trunc_wo(const char *path) { return hd_open_file(path, GENERIC_WRITE, OPEN_ALWAYS, 1); }
+int hd_close_fd(int fd) { return fd < 0 ? 0 : _close(fd); }
+
+int hd_read_fd(int fd, void *buf, int cap) { return cap > 0 ? _read(fd, buf, (unsigned)cap) : 0; }
+
+int hd_pread_fd(int fd, void *buf, int cap, int64_t offset) {
+  if (cap <= 0 || offset < 0) return 0;
+  HANDLE file = ReOpenFile((HANDLE)_get_osfhandle(fd), GENERIC_READ, HD_SHARE, FILE_FLAG_OVERLAPPED);
+  if (file == INVALID_HANDLE_VALUE) return -1;
+  OVERLAPPED io = { .Offset = (DWORD)offset, .OffsetHigh = (DWORD)((uint64_t)offset >> 32) };
+  DWORD got = 0;
+  BOOL ok = ReadFile(file, buf, (DWORD)cap, &got, &io);
+  if (!ok && GetLastError() == ERROR_IO_PENDING) ok = GetOverlappedResult(file, &io, &got, TRUE);
+  DWORD error = GetLastError();
+  CloseHandle(file);
+  return ok ? (int)got : error == ERROR_HANDLE_EOF ? 0 : -1;
+}
+
+int hd_write_fd(int fd, const void *buf, int len) {
+  int done = 0;
+  while (done < len) {
+    int n = _write(fd, (const char *)buf + done, (unsigned)(len - done));
+    if (n <= 0) return -1;
+    done += n;
+  }
+  return done;
+}
+
+int hd_mkdir_p(const char *dir) {
+  wchar_t *wide = hd_path(dir);
+  if (!wide) return -1;
+  wchar_t *start = wide + 7;
+  if (wcsncmp(wide, L"\\\\?\\UNC\\", 8) == 0) {
+    wchar_t *server = wcschr(wide + 8, L'\\');
+    start = server ? wcschr(server + 1, L'\\') : NULL;
+    if (start) ++start;
+  }
+  int rc = 0;
+  for (wchar_t *p = start; p; ++p) {
+    if (*p != L'\\' && *p != 0) continue;
+    wchar_t saved = *p;
+    *p = 0;
+    if (!CreateDirectoryW(wide, NULL)) {
+      DWORD attrs = GetFileAttributesW(wide);
+      if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) rc = -1;
+    }
+    *p = saved;
+    if (!saved || rc) break;
+  }
+  if (!start) {
+    DWORD attrs = GetFileAttributesW(wide);
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) rc = -1;
+  }
+  free(wide);
+  return rc;
+}
+
+int hd_rename(const char *src, const char *dst) {
+  wchar_t *from = hd_path(src), *to = hd_path(dst);
+  int ok = from && to && MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+  free(from);
+  free(to);
+  return ok ? 0 : -1;
+}
+
+int hd_unlink(const char *path) {
+  wchar_t *wide = hd_path(path);
+  int ok = wide && DeleteFileW(wide);
+  free(wide);
+  return ok ? 0 : -1;
+}
+
+int hd_random_hex(int nbytes, char *out_buf, int cap) {
+  unsigned char raw[64];
+  if (nbytes <= 0 || nbytes > (int)sizeof(raw) || !out_buf || cap <= nbytes * 2 ||
+      BCryptGenRandom(NULL, raw, (ULONG)nbytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return -1;
+  const char hex[] = "0123456789abcdef";
+  for (int i = 0; i < nbytes; ++i) {
+    out_buf[i * 2] = hex[raw[i] >> 4];
+    out_buf[i * 2 + 1] = hex[raw[i] & 15];
+  }
+  out_buf[nbytes * 2] = 0;
+  return nbytes * 2;
+}
+
+int hd_copy_file_atomic(const char *src_path, const char *dst_path) {
+  if (!src_path || !dst_path) return -1;
+  char nonce[25];
+  if (hd_random_hex(12, nonce, sizeof(nonce)) < 0) return -1;
+  size_t n = strlen(dst_path) + sizeof(nonce) + sizeof(".part.");
+  char *tmp = malloc(n);
+  if (!tmp) return -1;
+  snprintf(tmp, n, "%s.part.%s", dst_path, nonce);
+  int in = hd_open_ro(src_path);
+  int out = in >= 0 ? hd_open_file(tmp, GENERIC_WRITE, CREATE_NEW, 1) : -1;
+  int rc = -1;
+  if (out >= 0) {
+    char buf[16384];
+    int got;
+    while ((got = hd_read_fd(in, buf, sizeof(buf))) > 0 && hd_write_fd(out, buf, got) == got) {}
+    if (got == 0 && _commit(out) == 0) rc = 0;
+    if (hd_close_fd(out)) rc = -1;
+    if (!rc) rc = hd_rename(tmp, dst_path);
+    if (rc) hd_unlink(tmp);
+  }
+  hd_close_fd(in);
+  free(tmp);
+  return rc;
+}
+
+int hd_count_open_fds(void) {
+  DWORD count;
+  return GetProcessHandleCount(GetCurrentProcess(), &count) && count <= INT32_MAX ? (int)count : -1;
+}
+
+int64_t hd_file_size(const char *path) {
+  int fd = hd_open_ro(path);
+  if (fd < 0) return -1;
+  LARGE_INTEGER size;
+  BOOL ok = GetFileSizeEx((HANDLE)_get_osfhandle(fd), &size);
+  hd_close_fd(fd);
+  return ok ? size.QuadPart : -1;
+}
+
+static int hd_final_path(HANDLE h, char *out, int cap) {
+  DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+  DWORD want = GetFinalPathNameByHandleW(h, NULL, 0, flags);
+  wchar_t *full = want && want <= 32768 ? malloc((size_t)want * sizeof(*full)) : NULL;
+  if (!full) return -1;
+  DWORD n = GetFinalPathNameByHandleW(h, full, want, flags);
+  int bytes = 0;
+  if (n > 4 && n < want) {
+    wchar_t *path = full + 4;
+    if (wcsncmp(full, L"\\\\?\\UNC\\", 8) == 0) { path = full + 6; path[0] = L'\\'; }
+    for (wchar_t *p = path; *p; ++p) if (*p == L'\\') *p = L'/';
+    bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, out, cap, NULL, NULL);
+  }
+  free(full);
+  return bytes > 0 ? bytes - 1 : -1;
+}
+
+int hd_realpath(const char *path, char *out, int cap) {
+  if (!out || cap <= 1) return -1;
+  wchar_t *wide = hd_path(path);
+  if (!wide) return -1;
+  HANDLE h = CreateFileW(wide, FILE_READ_ATTRIBUTES, HD_SHARE, NULL, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  free(wide);
+  if (h == INVALID_HANDLE_VALUE) return -1;
+  int n = hd_final_path(h, out, cap);
+  CloseHandle(h);
+  return n;
+}
+
+int hd_cwd_inside(const char *dir, const char *own) {
+  wchar_t *a = hd_path(dir), *b = hd_path(own);
+  int inside = 0;
+  if (a && b) {
+    int m = (int)wcslen(a), n = (int)wcslen(b);
+    while (m > 0 && a[m - 1] == L'\\') --m;
+    while (n > 0 && b[n - 1] == L'\\') --n;
+    wchar_t *server = wcsncmp(b, L"\\\\?\\UNC\\", 8) == 0 ? wcschr(b + 8, L'\\') : NULL;
+    wchar_t *folder = server ? wcschr(server + 1, L'\\') : NULL;
+    // Never use a whole volume or UNC share as proof of a session workspace.
+    int root = server ? !folder || folder >= b + n : n <= 6;
+    inside = !root && m >= n && CompareStringOrdinal(a, n, b, n, TRUE) == CSTR_EQUAL &&
+             (m == n || a[n] == L'\\');
+  }
+  free(a);
+  free(b);
+  return inside;
+}
+#else
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -311,6 +652,13 @@ int hd_unlink(const char *path) {
   return unlink(path);
 }
 
+int hd_cwd_inside(const char *dir, const char *own) {
+  if (strcmp(dir, own) == 0) return 1;
+  size_t n = strlen(own);
+  return strncmp(dir, own, n) == 0 && ((n && own[n - 1] == '/') || dir[n] == '/');
+}
+#endif
+
 // Streaming FIPS 180-4 SHA-256 for bounded chunked file staging without loading whole files into RAM.
 typedef struct {
   uint32_t state[8];
@@ -412,6 +760,7 @@ void hd_sha256_free(void *p) {
   if (p) free(p);
 }
 
+#ifndef _WIN32
 int hd_count_open_fds(void) {
 #if defined(__linux__)
   DIR *d = opendir("/proc/self/fd");
@@ -488,6 +837,8 @@ int hd_random_hex(int nbytes, char *out_buf, int cap) {
   out_buf[nbytes * 2] = '\0';
   return nbytes * 2;
 }
+
+#endif
 
 #ifdef __linux__
 
@@ -599,10 +950,8 @@ static int pids_for_inodes(const uint64_t *inodes, int ninodes, int *out_pids, i
     struct dirent *fdent;
     while ((fdent = readdir(fddir)) != NULL) {
       if (fdent->d_name[0] == '.') continue;
-      char link_path[160];
-      snprintf(link_path, sizeof(link_path), "/proc/%d/fd/%s", pid, fdent->d_name);
       char target[128];
-      ssize_t n = readlink(link_path, target, sizeof(target) - 1);
+      ssize_t n = readlinkat(dirfd(fddir), fdent->d_name, target, sizeof(target) - 1);
       if (n <= 8) continue;
       target[n] = '\0';
       if (strncmp(target, "socket:[", 8) == 0) {
@@ -767,6 +1116,185 @@ int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
   return found;
 }
 
+#elif defined(_WIN32)
+
+static HANDLE hd_open_process(int pid, DWORD rights) {
+  if (pid <= 0) return NULL;
+  HANDLE p = OpenProcess(rights | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
+  if (!p) return NULL;
+  if (WaitForSingleObject(p, 0) == WAIT_TIMEOUT) return p;
+  CloseHandle(p);
+  return NULL;
+}
+
+static int hd_process_older(HANDLE parent, HANDLE child) {
+  FILETIME a, b, unused[3];
+  return GetProcessTimes(parent, &a, &unused[0], &unused[1], &unused[2]) &&
+         GetProcessTimes(child, &b, &unused[0], &unused[1], &unused[2]) && CompareFileTime(&a, &b) <= 0;
+}
+
+int hd_proc_ppid(int pid) {
+  HANDLE child = hd_open_process(pid, 0);
+  if (!child) return -1;
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  PROCESSENTRY32W entry = { .dwSize = sizeof(entry) };
+  int result = -1;
+  if (snapshot != INVALID_HANDLE_VALUE) {
+    for (BOOL ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry)) {
+      if (entry.th32ProcessID != (DWORD)pid) continue;
+      int ppid = (int)entry.th32ParentProcessID;
+      HANDLE parent = hd_open_process(ppid, 0);
+      if (parent) {
+        if (hd_process_older(parent, child)) result = ppid;
+        CloseHandle(parent);
+      }
+      // The creator may have exited. A replacement process with that PID cannot
+      // be treated as the parent of an older child.
+      if (result < 0) result = 0;
+      break;
+    }
+    CloseHandle(snapshot);
+  }
+  if (WaitForSingleObject(child, 0) != WAIT_TIMEOUT) result = -1;
+  CloseHandle(child);
+  return result;
+}
+
+int hd_proc_pgid(int pid) {
+  // A Windows job has no queryable group ID. The gate walks verified ancestors
+  // and compares each process PID with the persisted Windows job leader PID.
+  HANDLE process = hd_open_process(pid, 0);
+  if (!process) return -1;
+  CloseHandle(process);
+  return pid;
+}
+
+static int hd_read_process(HANDLE p, uintptr_t address, void *out, SIZE_T size) {
+  SIZE_T got = 0;
+  return address && ReadProcessMemory(p, (const void *)address, out, size, &got) && got == size;
+}
+
+int hd_proc_cwd(int pid, char *out, int cap) {
+  if (!out || cap <= 1) return -1;
+  HANDLE process = hd_open_process(pid, PROCESS_VM_READ);
+  if (!process) return -1;
+  HANDLE dir = INVALID_HANDLE_VALUE;
+  wchar_t *image = malloc(32768 * sizeof(*image));
+  DWORD image_len = 32768;
+  if (!image || !QueryFullProcessImageNameW(process, 0, image, &image_len)) goto done;
+
+  // The Windows SDK exposes the PEB's ProcessParameters pointer but reserves
+  // CurrentDirectory. Read just its DOS path and recheck its descriptor so a
+  // SetCurrentDirectory call racing this read cannot yield a partial path.
+  struct { USHORT len, max; ULONG padding; uint64_t address; } cwd64, verify64;
+  struct { USHORT len, max; uint32_t address; } cwd32, verify32;
+  ULONG_PTR wow64 = 0;
+  uintptr_t address = 0, params = 0, slot;
+  USHORT bytes = 0;
+  if (NtQueryInformationProcess(process, ProcessWow64Information, &wow64, sizeof(wow64), NULL) < 0) goto done;
+  if (wow64) {
+    uint32_t params32;
+    if (!hd_read_process(process, wow64 + 0x10, &params32, sizeof(params32)) || !params32) goto done;
+    slot = (uintptr_t)params32 + 0x24;
+    if (!hd_read_process(process, slot, &cwd32, sizeof(cwd32)) || cwd32.len > cwd32.max) goto done;
+    address = cwd32.address;
+    bytes = cwd32.len;
+  } else {
+    PROCESS_BASIC_INFORMATION info;
+    if (NtQueryInformationProcess(process, ProcessBasicInformation, &info, sizeof(info), NULL) < 0 ||
+        !hd_read_process(process, (uintptr_t)info.PebBaseAddress + offsetof(PEB, ProcessParameters),
+                         &params, sizeof(params)) || !params) goto done;
+    slot = params + 0x38;
+    if (!hd_read_process(process, slot, &cwd64, sizeof(cwd64)) || cwd64.len > cwd64.max) goto done;
+    address = (uintptr_t)cwd64.address;
+    bytes = cwd64.len;
+  }
+  if (!bytes || bytes % sizeof(wchar_t)) goto done;
+  if (!hd_read_process(process, address, image, bytes)) goto done;
+  if (wow64) {
+    if (!hd_read_process(process, slot, &verify32, sizeof(verify32)) ||
+        cwd32.len != verify32.len || cwd32.address != verify32.address) goto done;
+  } else if (!hd_read_process(process, slot, &verify64, sizeof(verify64)) ||
+             cwd64.len != verify64.len || cwd64.address != verify64.address) goto done;
+  image[bytes / sizeof(wchar_t)] = 0;
+  if (wcslen(image) != bytes / sizeof(wchar_t)) goto done;
+  dir = CreateFileW(image, FILE_READ_ATTRIBUTES, HD_SHARE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+
+done:
+  free(image);
+  FILE_ATTRIBUTE_TAG_INFO tag;
+  int n = dir != INVALID_HANDLE_VALUE && WaitForSingleObject(process, 0) == WAIT_TIMEOUT &&
+          GetFileInformationByHandleEx(dir, FileAttributeTagInfo, &tag, sizeof(tag)) &&
+          (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? hd_final_path(dir, out, cap) : -1;
+  if (dir != INVALID_HANDLE_VALUE) CloseHandle(dir);
+  CloseHandle(process);
+  return n;
+}
+
+static int hd_table_pid(const struct sockaddr_storage *local, const struct sockaddr_storage *peer) {
+  ULONG family = local->ss_family;
+  DWORD bytes = 0;
+  void *table = NULL;
+  int pid = -1;
+  if (GetExtendedTcpTable(NULL, &bytes, FALSE, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != ERROR_INSUFFICIENT_BUFFER)
+    return -1;
+  for (int attempt = 0; attempt < 4 && bytes && bytes <= 64 * 1024 * 1024; ++attempt) {
+    void *next = realloc(table, bytes);
+    if (!next) break;
+    table = next;
+    DWORD error = GetExtendedTcpTable(table, &bytes, FALSE, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+    if (error == ERROR_INSUFFICIENT_BUFFER) continue;
+    if (error != NO_ERROR) break;
+    if (family == AF_INET) {
+      const struct sockaddr_in *a = (const struct sockaddr_in *)local, *b = (const struct sockaddr_in *)peer;
+      const MIB_TCPTABLE_OWNER_PID *tcp = table;
+      for (DWORD i = 0; i < tcp->dwNumEntries; ++i) {
+        const MIB_TCPROW_OWNER_PID *r = &tcp->table[i];
+        if (r->dwLocalAddr == b->sin_addr.s_addr && r->dwRemoteAddr == a->sin_addr.s_addr &&
+            (uint16_t)r->dwLocalPort == b->sin_port && (uint16_t)r->dwRemotePort == a->sin_port &&
+            r->dwOwningPid > 0 && r->dwOwningPid <= INT32_MAX &&
+            (r->dwState == MIB_TCP_STATE_ESTAB || r->dwState == MIB_TCP_STATE_FIN_WAIT1 ||
+             r->dwState == MIB_TCP_STATE_FIN_WAIT2 || r->dwState == MIB_TCP_STATE_CLOSE_WAIT)) {
+          pid = (int)r->dwOwningPid;
+          break;
+        }
+      }
+    } else {
+      const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)local, *b = (const struct sockaddr_in6 *)peer;
+      const MIB_TCP6TABLE_OWNER_PID *tcp = table;
+      for (DWORD i = 0; i < tcp->dwNumEntries; ++i) {
+        const MIB_TCP6ROW_OWNER_PID *r = &tcp->table[i];
+        if (!memcmp(r->ucLocalAddr, &b->sin6_addr, 16) && !memcmp(r->ucRemoteAddr, &a->sin6_addr, 16) &&
+            r->dwLocalScopeId == b->sin6_scope_id && r->dwRemoteScopeId == a->sin6_scope_id &&
+            (uint16_t)r->dwLocalPort == b->sin6_port && (uint16_t)r->dwRemotePort == a->sin6_port &&
+            r->dwOwningPid > 0 && r->dwOwningPid <= INT32_MAX &&
+            (r->dwState == MIB_TCP_STATE_ESTAB || r->dwState == MIB_TCP_STATE_FIN_WAIT1 ||
+             r->dwState == MIB_TCP_STATE_FIN_WAIT2 || r->dwState == MIB_TCP_STATE_CLOSE_WAIT)) {
+          pid = (int)r->dwOwningPid;
+          break;
+        }
+      }
+    }
+    if (pid < 0) pid = 0;
+    break;
+  }
+  free(table);
+  return pid;
+}
+
+int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
+  if (accepted_fd < 0 || !out_pids || cap <= 0) return -1;
+  struct sockaddr_storage local, peer;
+  int local_len = sizeof(local), peer_len = sizeof(peer);
+  SOCKET s = hd_socket(accepted_fd);
+  if (getsockname(s, (struct sockaddr *)&local, &local_len) ||
+      getpeername(s, (struct sockaddr *)&peer, &peer_len) || local.ss_family != peer.ss_family ||
+      (local.ss_family != AF_INET && local.ss_family != AF_INET6)) return -1;
+  int pid = hd_table_pid(&local, &peer);
+  if (pid <= 0) return pid;
+  out_pids[0] = pid;
+  return 1;
+}
 #else
 
 int hd_proc_ppid(int pid) { (void)pid; return -1; }

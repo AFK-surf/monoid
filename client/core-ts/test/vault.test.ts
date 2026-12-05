@@ -29,7 +29,7 @@ import { checkLock } from "../src/vault/lock-check.ts";
 import { OAUTH_WAIT_MS, SLACK, handedTo, stateOf as oauthState } from "../src/vault/oauth.ts";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { checkWith, forgetVerifiedHere, keepVerified } from "../src/vault/verified.ts";
-import { BOX_KEY, BOX_PUB, UNLOCK_MS, askAnswers, levelVaults, pairBoxCerts, readStation, spread, tookOut, vaultCome, vaultsView, waitingAs, waitingChecks } from "../src/views/vault.ts";
+import { BOX_KEY, BOX_PUB, UNLOCK_MS, askAnswers, levelVaults, pairBoxCerts, readStation, spread, tookOut, vaultAsks, vaultCome, vaultsView, waitingAs, waitingChecks } from "../src/views/vault.ts";
 import { handOver, inForceOf, leftIn, pairs, pendingHeld, read as readLock, roster, signerKnown, signerOf } from "../src/views/lock.ts";
 import { type Duplex, dialer, personalBegin, personalProve, serveTrusted } from "../src/views/pair.ts";
 import { PERSONAL_KEY } from "../src/personal-lock.ts";
@@ -1268,6 +1268,49 @@ test("vault calls: a Slack account an agent asks the person to sign in for: the 
   assert.deepEqual((await r.ask("vault.open", { item })).plain.fields, { value: "xoxp-9" });
   const saved = r.st.saves.at(-1) as any;
   assert.deepEqual([saved.request, saved.grant.hosts], ["r_s", ["slack.com"]]);
+  r.core.close();
+});
+
+test("lock_prompts_asks_walk_no_lock_certificates_or_items_where_no_device_asked_and_count_items_once_for_a_vault_asked_for", async () => {
+  // `lockPrompts` is open on every page and made again as any vault record changes (185 ms of a phone's core.flush):
+  // with no ask kept for any vault, none of a workspace's lock, certificates or items is read for it; with one, the
+  // items of that vault alone, once, the row as before.
+  const r = await rig();
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  const other = await r.ask("vault.create", { name: "Other" });
+  for (const v of [id, other.id]) {
+    for (const name of ["a", "b"]) await r.ask("vault.putItem", { vault: v, plain: { kind: "token", name, fields: { value: name } } });
+  }
+  const prompts = await r.watch(2, { topic: "lockPrompts" });
+  assert.deepEqual(prompts().asks, []);
+  const data = r.core.inner.data;
+  const record = data.record.bind(data);
+  const reads = new Map<string, number>();
+  data.record = (table: string, k: string) => {
+    reads.set(table, (reads.get(table) ?? 0) + 1);
+    return record(table, k);
+  };
+  try {
+    assert.deepEqual(vaultAsks(r.core.inner), []);
+    assert.deepEqual([reads.get("vaultItems") ?? 0, reads.get("lock") ?? 0], [0, 0], "no items, no lock read");
+    const phoneBox = fill(9);
+    const phoneCert = sign({ v: 1 as const, ws: "ws", device: r.phone.hex, box: boxPublic(phoneBox), at: 2150 }, TAG.box, r.phone);
+    r.st.boxes.set(r.phone.hex, phoneCert);
+    r.push("vault-box", phoneCert);
+    await r.ask("vault.lock", {});
+    const ask = sign({ v: 1 as const, ws: "ws", vault: id, device: r.phone.hex, box: boxPublic(phoneBox), at: 2200 }, TAG.ask, r.phone);
+    r.st.asks.set(`${id}/${r.phone.hex}`, ask);
+    r.push("vault-ask", ask);
+    await r.host.time.pass(500);
+    r.take();
+    reads.clear();
+    const rows = vaultAsks(r.core.inner);
+    assert.deepEqual(rows.map((a) => [a.vault, a.device, a.vaultItems, a.at]), [[id, r.phone.hex, 2, 2200]]);
+    assert.equal(reads.get("vaultItems"), 1, "the items of the vault asked for alone, once");
+  } finally {
+    data.record = record;
+  }
   r.core.close();
 });
 

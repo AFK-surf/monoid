@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "hostapi"
 import "mbt_compat"
@@ -317,11 +317,16 @@ test "small screen home: a long workspace name gives way to syncing and transfer
   t.run_for(sf::later_ms + motion::presence_in_ms)
   let (fx, _, fw, _) = mbt_compat::opt_unwrap(t.query(.Button, label="筛选会话：全部")).rect
   let (sync_x, _, sync_w, _) = mbt_compat::opt_unwrap(t.query(.Status, label="正在同步 · 还剩 12 个对话")).rect
-  let (tx, _, tw, _) = mbt_compat::opt_unwrap(t.query(.Button, label="1 个传输 · 2% · 50 B")).rect
+  let (tx, ty, tw, th) = mbt_compat::opt_unwrap(t.query(.Button, label="1 个传输 · 2% · 50 B")).rect
   let (sx, _, sw, _) = mbt_compat::opt_unwrap(t.query(.Button, label="设置")).rect
   let (wx, wy, ww, wh) = mbt_compat::opt_unwrap(t.rect_of(long_name))
   { let __mbt_aa_75 = fx + fw <= sync_x && sync_x + sync_w <= tx && tx + tw <= wx && wx + ww <= sx && sx + sw <= 320.0; let __mbt_aa_76 : String = "filter \{mbt_compat::double_to_string(fx)}+\{mbt_compat::double_to_string(fw)}, sync \{mbt_compat::double_to_string(sync_x)}+\{mbt_compat::double_to_string(sync_w)}, transfers \{mbt_compat::double_to_string(tx)}+\{mbt_compat::double_to_string(tw)}, name \{mbt_compat::double_to_string(wx)}+\{mbt_compat::double_to_string(ww)}, settings \{mbt_compat::double_to_string(sx)}+\{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_75) { panic("assertion failed at home_wbtest.mbt:305: " + __mbt_aa_76) } }
   { let __mbt_aa_77 = ww > 0.0; let __mbt_aa_78 : String = "workspace name stays in the bar: \{mbt_compat::double_to_string(wx)}, \{mbt_compat::double_to_string(ww)}"; if !(__mbt_aa_77) { panic("assertion failed at home_wbtest.mbt:309: " + __mbt_aa_78) } }
+  assert_button_unclipped_in_glass_pill(t, tx, ty, tw, th)
+  let arrows = t.locate("icon:chevron-down")
+  if !(arrows.length() == 1 && tx + tw <= arrows[0].0 - 8.0) {
+    panic("transfers button must stay unclipped and clear of workspace chevron: tx+tw=\{tx + tw}, arrow=\{arrows[0].0}")
+  }
   t.tap(wx + ww / 2.0, wy + wh / 2.0)
   { let __mbt_aa_79 = sf::presenting(); if !(__mbt_aa_79) { panic("assertion failed at home_wbtest.mbt:311: expected true") } }
   { let __mbt_aa_80 = t.find("切换 workspace") is Some(_); if !(__mbt_aa_80) { panic("assertion failed at home_wbtest.mbt:312: expected true") } }
@@ -1946,4 +1951,130 @@ test "D3c: cold-start sync grace suppresses initial catch-up for 1.8s without sl
   syncing_on.set(true)
   t.run_for(sf::later_ms + motion::presence_in_ms)
   { let __mbt_aa_528 = t.query(.Status, label="正在同步 · 还剩 12 个对话") is Some(_); let __mbt_aa_529 : String = "subsequent reconnect sync must appear within default later_ms"; if !(__mbt_aa_528) { panic("assertion failed at home_wbtest.mbt:2016: " + __mbt_aa_529) } }
+}
+
+///|
+/// Asserts that the laid-out button at `(tx, ty, tw, th)` is 100% unclipped by all
+/// ancestor clip rects (`cut.w == w && cut.h == h`) and lies fully within its
+/// enclosing liquid glass pill ancestor (`glass == true`, height <= 44pt).
+fn assert_button_unclipped_in_glass_pill(t : ui::Tester, tx : Double, ty : Double, tw : Double, th : Double) -> Unit {
+  let boxes = t.boxes_held()
+  let mut found = -1
+  for i in 0..<boxes.length() {
+    let b = boxes[i]
+    if (b.x - tx).abs() < 0.5 && (b.y - ty).abs() < 0.5 && (b.w - tw).abs() < 0.5 && (b.h - th).abs() < 0.5 {
+      found = i
+      if b.hit {
+        break
+      }
+    }
+  }
+  if found < 0 {
+    panic("expected laid-out box matching rect (\{tx}, \{ty}, \{tw}, \{th})")
+  }
+  let b = boxes[found]
+  let (_, _, cw, ch) = b.cut
+  if !(b.w > 0.0 && b.h > 0.0 && cw >= b.w - 0.5 && ch >= b.h - 0.5) {
+    panic("button clipped by ancestor: w=\{b.w} cut_w=\{cw} h=\{b.h} cut_h=\{ch}")
+  }
+  let mut cur = b.parent
+  let mut pill_idx = -1
+  while cur >= 0 && cur < boxes.length() {
+    if boxes[cur].glass && boxes[cur].h <= 44.0 {
+      pill_idx = cur
+      break
+    }
+    let next = boxes[cur].parent
+    if next == cur {
+      break
+    }
+    cur = next
+  }
+  if pill_idx < 0 {
+    panic("expected enclosing glass pill ancestor for button at (\{tx}, \{ty}, \{tw}, \{th})")
+  }
+  let p = boxes[pill_idx]
+  if !(b.x >= p.x - 0.5 && b.x + b.w <= p.x + p.w + 0.5 && b.y >= p.y - 0.5 && b.y + b.h <= p.y + p.h + 0.5) {
+    panic("button overflows enclosing glass pill: box=[\{b.x}, \{b.x + b.w}] pill=[\{p.x}, \{p.x + p.w}]")
+  }
+}
+///|
+test "small screen home: drops optional board key at 320pt while keeping required keys unclipped and tappable" {
+  let long_name = "一个很长的 workspace 名称，需要给顶栏按钮留出足够空间"
+  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let make_src = fn() -> sfbase::Source {
+    let base = downloads_src("board-list", [listed("dist.zip", "going", 1.0, 50.0, "正在下载")], calls)
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        let got = base.topic(name, params).get().snapshot()
+        match (name, got.value) {
+          ("workspaces", Some(v)) =>
+          sfbase::Topic::{
+            value: Some(match mbt_compat::mbt_json_parse(mbt_compat::str_replace(v.stringify(), old="星火工作室", new=long_name)) {
+              Ok(ok) => ok
+              Err(_) => v
+            }),
+            error: got.error,
+            version: got.version,
+          }
+          ("chats", Some(v)) =>
+          sfbase::Topic::{ value: Some(sffixture::fix_with_syncing(v)), error: got.error, version: got.version }
+          ("prefs", Some(.Object(m))) => {
+            let m = m.copy()
+            m.set("experimental", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("board", mbt_compat::MbtJson::True)])))
+            m.set("features", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("board", mbt_compat::MbtJson::True)])))
+            sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: got.error, version: got.version }
+          }
+          _ => got
+        }
+      },
+    }
+  }
+  let settle_ms = sf::later_ms + ui::move_most_ms
+
+  // 320pt crowded bar (long workspace name + syncing + transfers + board enabled):
+  // drops optional 看板 (.drops(2)), while keeping required 筛选 and transfers unclipped & tappable.
+  new_run()
+  let src320 = make_src()
+  open_fixture_over("board-list", src320)
+  let t320 = ui::Tester::new(fn(c) { view(c, src320) }, tree=app_tree(src320), w=320.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:314:11-314:100@stillfail")
+  t320.run_for(settle_ms)
+  if t320.query(.Button, label="看板") is Some(_) {
+    panic("expected optional board key to drop at 320pt when crowded")
+  }
+  let (fx320, fy320, fw320, fh320) = mbt_compat::opt_unwrap(t320.query(.Button, label="筛选会话：全部")).rect
+  assert_button_unclipped_in_glass_pill(t320, fx320, fy320, fw320, fh320)
+  let (tx320, ty320, tw320, th320) = mbt_compat::opt_unwrap(t320.query(.Button, label="1 个传输 · 2% · 50 B")).rect
+  assert_button_unclipped_in_glass_pill(t320, tx320, ty320, tw320, th320)
+  // At 320pt with all 4 required left keys active, the workspace title intentionally yields
+  // down to ~46pt (no overflow, no button clipping) rather than clipping the transfers button.
+  if t320.words_over_now() != [] {
+    panic("unexpected words_over_now at 320pt")
+  }
+  t320.tap(tx320 + tw320 / 2.0, ty320 + th320 / 2.0)
+  t320.run_for(ui::move_most_ms)
+  if !(sf::presenting() && t320.find("传输") is Some(_)) {
+    panic("expected transfers button tap at 320pt to open transfers popover")
+  }
+
+  // 390pt crowded control (same long workspace name + syncing + transfers + board enabled):
+  // retains optional 看板 alongside 筛选 and transfers, all unclipped inside the left glass pill.
+  new_run()
+  let src390 = make_src()
+  open_fixture_over("board-list", src390)
+  let t390 = ui::Tester::new(fn(c) { view(c, src390) }, tree=app_tree(src390), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:314:11-314:100@stillfail")
+  t390.run_for(settle_ms)
+  let (bx390, by390, bw390, bh390) = mbt_compat::opt_unwrap(t390.query(.Button, label="看板")).rect
+  assert_button_unclipped_in_glass_pill(t390, bx390, by390, bw390, bh390)
+  let (fx390, fy390, fw390, fh390) = mbt_compat::opt_unwrap(t390.query(.Button, label="筛选会话：全部")).rect
+  assert_button_unclipped_in_glass_pill(t390, fx390, fy390, fw390, fh390)
+  let (tx390, ty390, tw390, th390) = mbt_compat::opt_unwrap(t390.query(.Button, label="1 个传输 · 2% · 50 B")).rect
+  assert_button_unclipped_in_glass_pill(t390, tx390, ty390, tw390, th390)
+  if t390.squeeze_faults() != [] {
+    panic("unexpected squeeze_faults at 390pt")
+  }
+  if t390.words_over_now() != [] {
+    panic("unexpected words_over_now at 390pt")
+  }
 }

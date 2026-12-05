@@ -54,6 +54,11 @@ pub fn ClientCore::with_own_build(self : ClientCore, transport : StationTranspor
   transport.with_build(self.build_said)
 }
 
+/// `stream` saying this core's build on its outgoing request (`station_build.pion`).
+pub fn ClientCore::with_own_build_event_stream(self : ClientCore, stream : StationEventStream) -> StationEventStream {
+  stream.with_build(self.build_said)
+}
+
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
 /// binding extra stations to their own workspace (explicit `workspace` -> `MembershipAuthority` ->
 /// `self.workspace`), persisting canonical station bindings, enforcing the unified read gate, restarting
@@ -66,6 +71,7 @@ pub fn ClientCore::attach_station_transport(
   admitted_cred_epoch_getter : Option[() -> Int64] = None,
   serving_link_getter : Option[() -> (Int, Int64)] = None,
   streams : Option[StationStreams] = None,
+  event_stream : Option[StationEventStream] = None,
 ) -> Unit {
   let target_ws = self.resolve_station_workspace(station, explicit_ws=workspace)
   if !self.membership.is_workspace_readable(target_ws) {
@@ -79,6 +85,10 @@ pub fn ClientCore::attach_station_transport(
   self.auth.ensure_workspace(target_ws)
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
   let transport = transport.with_build(self.build_said)
+  let event_stream = match event_stream {
+    Some(es) => Some(es.with_build(self.build_said))
+    None => None
+  }
   self.local_outbox.register_station_transport(station, transport)
   match streams {
     Some(x) => self.station_streams.set(station, x.with_build(self.build_said))
@@ -88,6 +98,7 @@ pub fn ClientCore::attach_station_transport(
     let was_running = self.events.is_running()
     self.sync.set_transport(transport)
     self.events.set_transport(transport)
+    self.events.set_event_stream(event_stream)
     self.bind_admitted_epoch_getter(station, self.sync, self.events, admitted_cred_epoch_getter, serving_link_getter)
     self.events.wants_host = self.host_wanted(station)
     self.events.wants_open = Some(self.transcript_open_keys(station))
@@ -105,6 +116,7 @@ pub fn ClientCore::attach_station_transport(
           let was_running = ev.is_running()
           sy.set_transport(transport)
           ev.set_transport(transport)
+          ev.set_event_stream(event_stream)
           self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
           ev.wants_host = self.host_wanted(station)
           ev.wants_open = Some(self.transcript_open_keys(station))
@@ -125,6 +137,7 @@ pub fn ClientCore::attach_station_transport(
     }
     if !reuse_existing {
       let ev = StationEvents::new(target_ws, station, self.db, self.outbox, transport)
+      ev.set_event_stream(event_stream)
       ev.viewer_email = self.events.viewer_email
       ev.viewer_selves = self.events.viewer_selves
       let sy = SyncScheduler::new(target_ws, station, ev, transport)
@@ -169,6 +182,7 @@ pub fn ClientCore::attach_mesh_station_transport(
     workspace=workspace,
     admitted_cred_epoch_getter=Some(fn() -> Int64 { ctrl.live_admitted_cred_epoch() }),
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
+    event_stream=Some(ctrl.event_stream()),
   )
   let ep = ctrl.live_admitted_cred_epoch()
   if ep > 0L {
@@ -280,18 +294,14 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
     self.inflight_confirm_refresh.remove(dedup_key)
   }
   if resource_key == "chats:" + station {
+    self.schedule_marks_read(station, sy, [], [], true, at_once=true)
     let heard_epoch = match self.station_events(station) { Some(ev) => ev.heard_epoch(); None => 0 }
     let _ = self.rt.fork_quiet_named("confirm-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
         clear_flag()
         match self.station_events(station) {
-          Some(ev) => ev.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
+          Some(ev) => ev.heard_shared_snapshot(heard_epoch, ex is effect::Exit::Succeeded(_))
           None => ()
-        }
-        // (its chats confirmed: its history, held back while they were confirmed again, swept now)
-        match ex {
-          effect::Exit::Succeeded(_) => self.history_stream_opened(station)
-          _ => ()
         }
         k(effect::Exit::Succeeded(()))
       })
@@ -593,6 +603,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
     self.events.reset_state()
     let off = core_offline_transport()
     self.events.set_transport(off)
+    self.events.set_event_stream(None)
     self.sync.set_transport(off)
     self.sync.reset_admitted_cred_epoch()
   } else {
@@ -648,12 +659,23 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  self.md_ahead_reset()
+  // (what shows a station and who is told of it let go of: nothing of the session held by its core)
+  self.runtime_topics = None
+  self.on_station_shown = None
+  // (nothing waits behind the workspace in view once the session stops)
+  self.in_view_waits_let_go()
   // (the jobs' count lets go of its way back to this core: `start` arms it again)
   self.jobs_kept.count.on_full = fn() -> Unit { () }
   // (what the password manager unlocked wiped as the session stops)
   self.passwords_let_go()
   // (a preview's WebSockets let go of as the session stops, nothing said)
   self.preview_sockets_let_go()
+  // (every login's loopback relay let go of, its listeners closed: `stations.close`'s `relays.close`)
+  self.relays_close()
+  // (every file the composers hold let go of on its host, while its channel still answers: what is going up goes no
+  // further, and nothing held keeps this core alive through a host's file)
+  self.composer_uploads.clear()
   self.local_outbox.set_online(false)
   self.sync.bump_epoch()
   self.events.stop()

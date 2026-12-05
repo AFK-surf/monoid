@@ -9,6 +9,7 @@ import * as brand from "../brand.ts";
 import type { Topic } from "../protocol.ts";
 import type { Value } from "../store.ts";
 import { arr as arrU, compareKeys, get as getU, toJson } from "../util.ts";
+import { hubLoad } from "./admin-hub-load.ts";
 import { relays } from "./admin-relays.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -34,6 +35,8 @@ export function sources(view: Topic): Topic[] {
       return [of(view.account, "users"), of(view.account, "workspaces"), of(view.account, "invite-codes"), of(view.account, "feedback")];
     case "adminRelays":
       return [of(view.account, "relays")];
+    case "adminHubLoad":
+      return [of(view.account, "hub/load")];
   }
   return [];
 }
@@ -207,6 +210,7 @@ function workspaceKind(now: number, newest: string | null): Kind {
       ["outdated", t("core-views.admin.filter.outdated"), (w) => newest !== null && machinesOf(w).some((s) => typeof get(s, "version") === "string" && compareVersions(versionKey(s.version), versionKey(newest)) < 0)],
       ["invited", t("core-views.admin.filter.invited"), (w) => items(w, "invitations").length > 0],
       ["full", t("core-views.admin.filter.full"), (w) => typeof get(w, "seats") === "number" && w.seats >= 0 && items(w, "members").length >= w.seats],
+      ["hub", "Hub", (w) => get(w, "hub_enabled") === true],
     ],
     sorts: [["active", t("core-views.admin.sort.station_seen")], ["created", t("core-views.admin.sort.created")], ["members", t("core-views.admin.sort.members")], ["name", t("core-views.admin.sort.name")]],
   };
@@ -261,6 +265,7 @@ const AUDIT_KINDS: [string, (action: string) => boolean][] = [
   ["feedback", (a) => a.startsWith("feedback.")],
   ["relays", (a) => a.startsWith("relay.")],
   ["keys", (a) => a.startsWith("key.")],
+  ["hub", (a) => a.startsWith("hub.")],
 ];
 
 function auditKind(): Kind {
@@ -288,6 +293,10 @@ function auditAction(action: string, detail: string): string {
     case "workspace.added_remove":
     case "workspace.enroll":
     case "workspace.delete":
+    case "workspace.hub":
+    case "hub.config":
+    case "hub.rotate_key":
+    case "hub.rotate_report_token":
     case "code.create":
     case "code.revoke":
     case "feedback.status":
@@ -434,6 +443,7 @@ function row(list: string, v: J, now: number): J {
     const creator = isObj(c) ? strOf(c, "name") || strOf(c, "email") : t("core-views.admin.someone_gone");
     const marks: J[] = [];
     if (strOf(v, "plan") === "enterprise") marks.push(mark(t("core-views.admin.enterprise"), "accent"));
+    if (get(v, "hub_enabled") === true) marks.push(mark("Hub", "accent"));
     if (machines.length === 0) marks.push(mark(t("core-views.admin.no_station"), "amber"));
     const latest = latestStation(v);
     const parts = [t("core-views.admin.created_by", { name: creator }), t("core-views.admin.people", { n: items(v, "members").length }), t("core-views.admin.stations", { n: fullStations.length })];
@@ -754,6 +764,7 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
     limits: whole(seats) && (whole(stationSeats) || get(w, "stations_unlimited") === true) ? { members: seats, stations: whole(stationSeats) ? stationSeats : null } : null,
     // The admin puts a station in only before the company's owners are in (directory.ts adminEnrollment).
     enrollable: get(w, "enrollable") === true,
+    ...(typeof get(w, "hub_enabled") === "boolean" ? { hubEnabled: get(w, "hub_enabled") === true } : {}),
     members,
     added,
     stations,
@@ -989,6 +1000,11 @@ export function admin(view: Topic, read: (account: string, list: string) => Valu
       if (w === undefined || "err" in w) return w;
       const users = okOr(read(account, "users"));
       return attempt(() => workspace(id, w.ok, users, now));
+    }
+    case "adminHubLoad": {
+      const v = read(account, "hub/load");
+      if (v === undefined || "err" in v) return v;
+      return attempt(() => hubLoad(v.ok, view.range, now, offsetMin));
     }
     case "adminRelays": {
       const v = read(account, "relays");

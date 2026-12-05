@@ -180,7 +180,8 @@ export const TAKEN_SINCE = `SELECT d.delivered_at AS at, CASE WHEN t.surface = ?
 /// whom it worked for: the last to begin by `from` (the first of all, for calls before them all) and those after it
 /// until `until`. A few rows, by the index on them: the usage counter asks at each part of a transcript it reads (every
 /// few seconds while agents work), and read whole, a long session's thousand turns were each read where they lie.
-/// A turn says whom it worked for as it began (store.ts startTurnFor). One from before turns said so is worked out: a
+/// A turn says whom it worked for as it began (store.ts startTurnFor), AUTOMATED_PERSON's where nothing a person said
+/// started it, kept as said. One from before turns said so is worked out: a
 /// turn that answered messages is for the first person whose message it took, in that message's thread; any other goes
 /// on with the work of the one before. What is still unknown is the session's: its creator, its own chat, its profile.
 export function usageTurns(db: DatabaseSync, session: string, from: number, until: number): UsageTurn[] {

@@ -8,6 +8,9 @@ import { DurableObject } from "cloudflare:workers";
 import { bearerToken, digest, nowSeconds, reply } from "./auth";
 import type { Directory, DirectoryLoad } from "./directory";
 import type { Env } from "./env";
+import type { HubLoad } from "./hub-load";
+import { initHubLoad, nextHubRefresh, pruneHubLoad, putHubLoad, readHubLoad } from "./hub-load-store";
+import { HUB_SLOT, hubSlot, type HubLoadView } from "./hub-load-view";
 import { LIMITS } from "./limits";
 import type { BudgetStanding, RelayBudget } from "./relay";
 import { relayConns, relayLoad, type Load } from "./relay-metrics";
@@ -25,8 +28,38 @@ export class RelayLoad extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
+    initHubLoad(ctx.storage.sql);
     // What the latest probes from China's carriers and Hong Kong found of each relay (probes.ts, index.ts probeAndSay).
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS probes (relay TEXT PRIMARY KEY, at INTEGER NOT NULL, lines TEXT NOT NULL)");
+  }
+
+  async recordHubLoad(load: HubLoad): Promise<void> {
+    const now = nowSeconds();
+    const { sql } = this.ctx.storage;
+    const accepted = this.ctx.storage.transactionSync(() => {
+      pruneHubLoad(sql, now);
+      return putHubLoad(sql, load, now);
+    });
+    // Reports arriving in the same minute share a refresh. Midnight is also a minute boundary.
+    if (accepted) await this.#scheduleHubAlarm(hubSlot(now) + HUB_SLOT);
+  }
+
+  hubView(): HubLoadView {
+    return readHubLoad(this.ctx.storage.sql, nowSeconds());
+  }
+
+  async alarm(): Promise<void> {
+    const now = nowSeconds();
+    const { sql } = this.ctx.storage;
+    pruneHubLoad(sql, now);
+    const next = nextHubRefresh(sql, now);
+    if (Number.isFinite(next)) await this.#scheduleHubAlarm(next);
+    await this.env.DIRECTORY.getByName("primary").tellAdmins({ type: "admin", lists: ["hub/load"] });
+  }
+
+  async #scheduleHubAlarm(at: number): Promise<void> {
+    const pending = await this.ctx.storage.getAlarm();
+    if (pending === null || at * 1000 < pending) await this.ctx.storage.setAlarm(at * 1000);
   }
 
   /** What the probes found now, by relay: each relay's latest kept, those older than KEEP gone. */

@@ -39,6 +39,7 @@ fn MemberOnce::new(data : String = "") -> MemberOnce { MemberOnce::{ slots: Map:
 // The key a write is kept under, or "" for one that is not (a read, a read-only member's, no key, or one too long).
 fn MemberOnce::slot(self : MemberOnce, v : Viewer, method : String, headers : String, path : String) -> String {
   if v.read_only() { return "" }
+  // The mesh credential names the workspace even for a home viewer (credential.ts verifyMember).
   self.slot_of(v.email, v.workspace, method, headers, path)
 }
 
@@ -178,18 +179,28 @@ fn stream_key(conn : Int64, sid : Int64) -> String { conn.to_string() + ":" + si
 
 // A member's request, before any route serves it: "" when it keeps no key; "\u{0}" when answered here already (its
 // first answer, kept) or waiting for the write under way under its key; else its slot, now under way.
+fn member_once_at_door(api : String) -> Bool {
+  api.starts_with("/lock") || api == "/ways" || api == "/station-marks" || api == "/station-mark" ||
+  api == "/workspaces" || api.starts_with("/workspaces/")
+}
+
+fn Members::take_door_write(self : Members, viewer : Viewer, method : String, headers : String, api : String, token : Int64) -> (String, Option[KeptWrite], Bool) {
+  let at = api.index_of("?")
+  self.once.take_slot(viewer, method, headers, if at >= 0 { api.slice(0, at) } else { api }, token, clock_now_ms_host())
+}
+
 fn Plane::member_once(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, headers : String, api : String, now : Int64) -> String {
   // (the door's own routes, which read no store; a part's are kept by the part, after it checked what is asked:
   // `OnceBook`)
-  if !(api.starts_with("/lock") || api == "/ways" || api == "/workspaces" || api.starts_with("/workspaces/")) { return "" }
-  let at = api.index_of("?")
+  if !member_once_at_door(api) { return "" }
   // (a waiter waits as any request does, timed out alone: `members_tick`)
   self.serial -= 1L
-  let (slot, kept, waits) = self.members.once.take_slot(viewer, method, headers, if at >= 0 { api.slice(0, at) } else { api }, self.serial, clock_now_ms_host())
+  let (slot, kept, waits) = self.members.take_door_write(viewer, method, headers, api, self.serial)
   if slot == "" { return "" }
-  match kept { Some(k) => { self.member_reply(door, sid, k.status, k.kind, k.body); return "\u{0}" }; None => () }
+  let want_zstd = accepts_zstd_json(decoded(headers)) && !api.starts_with("/preview/")
+  match kept { Some(k) => { self.member_reply(door, sid, k.status, k.kind, k.body, zstd=want_zstd); return "\u{0}" }; None => () }
   if waits {
-    self.members.asked.set(self.serial, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer) })
+    self.members.asked.set(self.serial, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd })
     return "\u{0}"
   }
   self.members.once.by_stream.set(stream_key(door.conn, sid), slot)

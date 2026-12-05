@@ -16,6 +16,7 @@ import {
 const EXPECTED_SENSITIVE = [
   "accounts",
   "admin",
+  "adminHubLoad",
   "adminItem",
   "adminList",
   "adminOverview",
@@ -91,10 +92,10 @@ const EXPECTED_B2B_POLICY_GATED = [
 ];
 
 describe("topic-policy SSOT", () => {
-  it("matches TOPICS bidirectionally across all 128 protocol topics", () => {
+  it("matches TOPICS bidirectionally across all 129 protocol topics", () => {
     const protocolKeys = Object.keys(TOPICS).sort();
     const policyKeys = Object.keys(TOPIC_POLICY).sort();
-    assert.equal(protocolKeys.length, 128);
+    assert.equal(protocolKeys.length, 129);
     assert.deepEqual(policyKeys, protocolKeys);
     assert.deepEqual([...TOPIC_NAMES].sort(), protocolKeys);
     for (const name of protocolKeys) {
@@ -129,9 +130,9 @@ describe("topic-policy SSOT", () => {
     );
   });
 
-  it("enforces all 22 unconditional sensitive topics and stationPart byParam branches", () => {
+  it("enforces all 23 unconditional sensitive topics and stationPart byParam branches", () => {
     const sensitive = [...topicsWhere((p) => p.retention === "sensitive")].sort();
-    assert.equal(sensitive.length, 22);
+    assert.equal(sensitive.length, 23);
     assert.deepEqual(sensitive, EXPECTED_SENSITIVE);
     for (const name of EXPECTED_SENSITIVE) {
       for (const topicPolicy of [true, false]) {

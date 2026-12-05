@@ -264,13 +264,23 @@ function profileLines(profiles: J[], runtime: string, m: string | null, current:
   });
 }
 
+const servingMade = new WeakMap<object, Map<string, J>>();
 /// The overview as the chats of `workspace` run on it: with the profiles the station says
 /// they may (`serves`), else (a station of before it) those whose `workspaces` name it in one it joined (`joined`), every
-/// one in its home.
+/// one in its home. Made once for that overview, workspace and `joined`, the same object, so what is made of it
+/// (`stationModels`) is taken again rather than made again: a new object each time made every station's models again on
+/// every new chat's page (twice each station with a preset's model, and again as any station's meters moved).
 export function servingIn(overview: J, workspace: string, joined: boolean): J {
   const profiles = get(overview, "profiles");
   if (!Array.isArray(profiles)) return overview;
-  return { ...overview, profiles: profiles.filter((p) => get(p, "enabled") !== false && profileServes(p, workspace, joined)) };
+  const key = `${joined ? 1 : 0}${workspace}`;
+  let made = servingMade.get(overview);
+  const was = made?.get(key);
+  if (was !== undefined) return was;
+  const serving = sharedValue({ ...overview, profiles: profiles.filter((p) => get(p, "enabled") !== false && profileServes(p, workspace, joined)) });
+  if (made === undefined) servingMade.set(overview, (made = new Map()));
+  made.set(key, serving);
+  return serving;
 }
 
 /// The models the station can run, each with the runtimes it runs on.

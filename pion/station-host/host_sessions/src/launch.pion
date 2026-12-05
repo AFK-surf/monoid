@@ -47,13 +47,29 @@ fn runner_binary(w : World, assets : String) -> Option[String] {
 
 fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
 
+// The model a session's turn asks of its runtime: the chat's, else (Antigravity CLI: agy.ts `options.model ??
+// profileModel`) its profile's.
+fn asked_model(w : World, data : String, row : Map[String,base_codec::Json]) -> String {
+  let own = text_column(row,"model")
+  if own != "" || text_column(row,"runtime") != "agy" { return own }
+  match profile_config(w,data,text_column(row,"profile"),"agy") { Ok(p) => p.model.unwrap_or(""); Err(_) => "" }
+}
+
 fn profile_config(w : World, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
   let cfg = disk_json(w,data + "/config.json")?
   parse_profile_config(cfg,data,id,runtime)
 }
 
 fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
-  let entries = match prop(cfg,"profiles") { Arr(a) => a; _ => return Err("missing station profiles") }
+  let entries = match prop(cfg,"profiles") {
+    Arr(a) => a
+    _ => {
+      if id == "default" {
+        return Ok(station_drivers::Profile::default("default",station_drivers::runtime_kind_from_str(runtime),data + "/profiles/default"))
+      }
+      return Err("missing station profiles")
+    }
+  }
   for j in entries {
     if field(j,"id") != id { continue }
     if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) { return Err("session profile has a different runtime") }
@@ -77,7 +93,7 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
     }
     let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
     let share = prop(j,"share")
-    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
+    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
   }
   Err("unknown session profile")
 }
@@ -172,7 +188,7 @@ fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json
   }
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
   let profile = profile_config(w,data,profile_id,runtime)?
@@ -185,20 +201,16 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let cwd = resolve_session_cwd(db,data,row,home)?
   let skey = text_column(row,"key")
   let opts = station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
-  let instr = match host_connects::comma_memory_by_session(data + "/comma-tasks.json", skey) {
-    Some(cm) => station_instructions(w, data, cwd, Some(cm.content))
-    // (the ACP runtimes that read the station's instructions from what the station writes for them, or from each prompt)
-    None => if runtime == "devin" || runtime == "hermes" || runtime == "kiro" || runtime == "grok" { station_instructions(w, data, cwd, None) } else { "" }
-  }
+  let instructions = launch_instructions(w, db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
   let skills = if text_column(row,"cwd") != "" { None } else { match station_sessions::workspace_skills_dir(agent_root(w,data)?,optional(text_column(row,"ws")),home) { Ok(d) => Some(d); Err(_) => None } }
   if runtime=="agy" { install_agy_hook(w,assets,profile.home)? }
-  if instr != "" && runtime == "claude" {
+  if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
-    if !station_sys::write_file_atomic(inst_path, instr.to_bytes()) {
+    if !station_sys::write_file_atomic(inst_path, instructions.to_bytes()) {
       return Err("cannot write claude instructions file")
     }
   }
@@ -220,42 +232,115 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     ("grok", Some(sid)) => if grok_session_dir(profile.home, sid).is_some() { Some(sid) } else { None }
     (_, r) => r
   }
-  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,instructions:instr,skills:skills,os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),node_exec:node_exec,sdk_dir:sdk_dir,cursor_key:ckey,copilot_token:ctok,model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:resume_opt,hermes_header_line:hermes_header(profile.home, runtime, resume_opt),external_token:external})?
+  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,instructions:instructions,skills:skills,os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),agent_env:agent_env_of(disk_json(w,data + "/config.json").unwrap_or(base_codec::json_null())),node_exec:node_exec,sdk_dir:sdk_dir,cursor_key:ckey,copilot_token:ctok,model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:resume_opt,hermes_header_line:hermes_header(profile.home, runtime, resume_opt),external_token:external,git_identity:session_git_identity(data,db,row,home)})?
   if !program_on_path(w, spec.program) { return Err(missing_runtime_error(runtime, spec.program)) }
   match kind {
     station_drivers::RuntimeKind::Dsh => dsh_prepare_launch(profile.home, skey, spec)?
-    station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instr, skills)?
+    station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instructions, skills)?
     station_drivers::RuntimeKind::Copilot => copilot_prepare_launch(profile.home)?
-    station_drivers::RuntimeKind::Pi => pi_prepare_launch(profile.home, skey, instr)?
-    station_drivers::RuntimeKind::Devin | station_drivers::RuntimeKind::Hermes | station_drivers::RuntimeKind::Kiro | station_drivers::RuntimeKind::Grok => acp_prepare_launch(kind, profile, spec, skey, instr, skills)?
+    station_drivers::RuntimeKind::Pi => pi_prepare_launch(profile.home, skey, instructions)?
+    station_drivers::RuntimeKind::Devin | station_drivers::RuntimeKind::Hermes | station_drivers::RuntimeKind::Kiro | station_drivers::RuntimeKind::Grok => acp_prepare_launch(kind, profile, spec, skey, instructions, skills)?
     _ => ()
   }
-  Ok((spec,profile.home,instr))
+  Ok((spec,profile.home,instructions))
 }
 
-// The station's instructions for a session in `cwd` (instructions.ts `sessionInstructions`): its memory, this station's
-// memory, a Comma task's memory where it has one.
-fn station_instructions(w : World, data : String, cwd : String, comma : Option[String]) -> String {
-  let mem_path = data + "/agent/MEMORY.md"
-  let mut host_mem = match station_sys::read_file_strict(mem_path) { Ok(b) => b.to_string().trim(); Err(_) => "" }
+// A session continued from a terminal keeps its original prompt until its context is cleared (actor.ts).
+fn launch_instructions(w : World, db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String) -> Result[String, String] {
+  let key = text_column(row, "key")
+  let channel = if key.starts_with("channel:") {
+    db.first("SELECT outbound_mode, system_instructions FROM cloud_channel_sessions WHERE chat_key=? LIMIT 1", [base_codec::json_str(key)]).unwrap_or(None)
+  } else { None }
+  let extra = match channel { Some(r) => text_column(r, "system_instructions").trim(); None => "" }
+  let isolated = match channel { Some(r) => text_column(r, "outbound_mode") == "mcp_only"; None => false }
+  let project = optional(text_column(row, "cwd"))
+  if !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
   let own_name = match disk_json(w, data + "/mesh/cloud.json") {
     Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
     Err(_) => station_sys::hostname()
   }
-  if own_name != "" {
-    let mpath = data + "/agent/skills/machines/" + own_name + ".md"
-    match station_sys::read_file_strict(mpath) {
-      Ok(mb) => {
-        let mt = mb.to_string().trim()
-        if mt != "" {
-          let block = "<station-memory station=\"" + own_name + "\" path=\"" + mpath + "\">\n" + mt + "\n</station-memory>"
-          host_mem = if host_mem != "" { host_mem + "\n\n" + block } else { block }
-        }
-      }
+  let repos = data + "/repos"
+  let room = if project.is_none() { cwd } else { text_column(row, "workspace") }
+  if isolated {
+    let rules = station_drivers::isolated_session_instructions(room, repos, own_name, station_sys::os_name())
+    return Ok(if extra == "" { rules } else { rules + "\n\n" + extra })
+  }
+  let workspace = optional(text_column(row, "ws"))
+  let agent = station_sessions::workspace_agent_home_path(agent_root(w, data)?, workspace, home)?
+  let mem_path = agent + "/MEMORY.md"
+  let raw = match station_sys::read_file_strict(mem_path) { Ok(b) => b.to_string(); Err(_) => "" }
+  let comma = match host_connects::comma_memory_by_session(data + "/comma-tasks.json", key) { Some(cm) => Some(cm.content); None => None }
+  let person = if comma.is_some() { "" } else { session_person(db, row) }
+  let machine = launch_memory_entry(agent, "skills/machines", station_drivers::station_tag(own_name))
+  let personal = launch_memory_entry(agent, "skills/people", station_drivers::person_tag(person))
+  let memory = station_drivers::read_memory(mem_path, raw, launch_skills_beside(agent), own_name, machine, person, personal, "/")
+  let instructions = station_drivers::session_instructions(room, project, repos, mem_path, memory, site, own_name, true, true, person, comma_memory=comma)
+  let preset = if project.is_none() {
+    match station_sys::read_file_strict(cwd + "/.stillfail-preset.json") { Ok(b) => preset_copy_instructions(b.to_string()); Err(_) => "" }
+  } else { "" }
+  Ok(instructions + preset + (if extra == "" { "" } else { "\n\n" + extra }))
+}
+
+// Whom a session works for (actor.ts `personOf`): its starter's email, a platform starter's as the station knows it.
+fn session_person(db : sql_db::Db, row : Map[String, base_codec::Json]) -> String {
+  let creator = text_column(row, "created_by").trim()
+  if !creator.starts_with("slack:") { return creator }
+  match db.first("SELECT email_lower FROM session_creators WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
+    Ok(Some(r)) => text_column(r, "email_lower")
+    _ => ""
+  }
+}
+
+// The Git commit identity the session's member set for its workspace (ops/git-identity.ts
+// `resolveSessionGitIdentity`), told its runtime's processes through GIT_CONFIG_* (the drivers' `apply_git_identity_env`).
+fn session_git_identity(data : String, db : sql_db::Db, row : Map[String, base_codec::Json], home : Option[String]) -> Option[station_drivers::SessionGitIdentity] {
+  let ws = match optional(text_column(row, "ws")) { Some(w) => Some(w); None => home }
+  let raw = match station_sys::read_file_strict(git_identities_path(data)) { Ok(b) => b.to_string(); Err(_) => return None }
+  station_drivers::resolve_session_git_identity_from_json(raw, ws, optional(session_person(db, row)))
+}
+
+// actor.ts openAgent checks the kept runtime history when the current runtime ID was cleared.
+fn terminal_context_cleared(db : sql_db::Db, row : Map[String, base_codec::Json]) -> Bool {
+  if text_column(row, "runtime_session_id") != "" { return false }
+  match db.first("SELECT 1 FROM runtime_sessions WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn launch_site_instructions(get_env : (String) -> Option[String]) -> String {
+  let path = get_env("STILLFAIL_SITE_INSTRUCTIONS").unwrap_or("")
+  if path == "" { return "" }
+  // Deployment configuration may name a symlink to the site instructions.
+  match station_sys::read_file_strict(station_sys::realpath(path).unwrap_or(path)) {
+    Ok(b) => station_drivers::read_site_instructions(b.to_string())
+    Err(_) => ""
+  }
+}
+
+fn launch_skills_beside(agent : String) -> Array[(String, String)] {
+  let skills : Array[(String, String)] = []
+  let names = station_sys::read_dir(agent + "/skills").unwrap_or([])
+  names.sort()
+  for name in names {
+    let dir = agent + "/skills/" + name
+    if !station_sys::lstat_raw(dir).unwrap_or("").starts_with("dir|") { continue }
+    let rel = "skills/" + name + "/SKILL.md"
+    match station_sys::read_file_strict(agent + "/" + rel) {
+      Ok(bytes) => skills.push((rel, bytes.to_string()))
       Err(_) => ()
     }
   }
-  station_drivers::session_instructions(cwd, None, data + "/repos", mem_path, host_mem, "", own_name, true, false, "", comma_memory=comma)
+  skills
+}
+
+fn launch_memory_entry(agent : String, dir : String, tag : String) -> Option[station_drivers::MemoryFileEntry] {
+  if tag == "" { return None }
+  let cap = station_drivers::STATION_MEMORY_MAX + station_drivers::MEMORY_READ_SLACK
+  match station_sys::read_public_under_nofollow(agent, dir + "/" + tag + ".md", 0L, cap.to_int64()) {
+    Some((content, size)) => Some(station_drivers::MemoryFileEntry::{ is_regular: true, is_symlink: false, mode: 420, total_bytes: size.to_int(), opened_nofollow: true, content: content })
+    None => None
+  }
 }
 
 fn new_id(_ : World) -> String { fresh_id() }

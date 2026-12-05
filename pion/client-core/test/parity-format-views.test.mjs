@@ -186,15 +186,28 @@ fn make_mem_db(
         }
         return shell::AskResult::Ok(base_codec::json_arr(rows))
       }
-      if stmt == "SELECT json, unread FROM chat WHERE station = ? AND archived = ? AND id = ?" {
-        for i in 0..<chats.length() {
-          let c = chats[i]
-          if c.0 == p0 && c.1 == p2 {
-            rows.push(base_codec::json_arr([
-              base_codec::json_str(c.5),
-              base_codec::json_int(c.4),
-            ]))
+      if stmt == store::sql_chat_window_payloads() {
+        match base_codec::json_parse(p0) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
+            for key in keys {
+              match key {
+                base_codec::Json::Arr(parts) if sql::col_int(parts, 1) == 0 => {
+                  let st = sql::col_text(parts, 0)
+                  let id = sql::col_text(parts, 2)
+                  for c in chats {
+                    if c.0 == st && c.1 == id {
+                      rows.push(base_codec::json_arr([
+                        base_codec::json_str(st), base_codec::json_str(id),
+                        base_codec::json_str(c.5), base_codec::json_int(c.4),
+                      ]))
+                    }
+                  }
+                }
+                _ => ()
+              }
+            }
           }
+          _ => ()
         }
         return shell::AskResult::Ok(base_codec::json_arr(rows))
       }

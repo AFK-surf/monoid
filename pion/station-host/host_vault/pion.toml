@@ -20,7 +20,7 @@ crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-
 js_json = { path = "../../station/packages/js_json" }
 jscase = { path = "../../station/packages/jscase" }
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "1e29d9e1f0b61af3386d70aba2cde128fd3f316a", subdir = "std/net" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/net" }
 
 [link.linux]
 c_sources = ["native/run_socket.c"]
@@ -29,3 +29,7 @@ libs = ["pthread"]
 [link.macos]
 c_sources = ["native/run_socket.c"]
 libs = ["pthread"]
+
+[link.windows]
+c_sources = ["native/run_socket.c"]
+libs = ["ws2_32", "bcrypt", "advapi32", "kernel32"]

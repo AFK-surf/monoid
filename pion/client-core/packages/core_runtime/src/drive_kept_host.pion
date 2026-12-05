@@ -1,9 +1,9 @@
 // What the host gives the core's kept files (`sync::DriveKept`, `client/core-ts/src/drive-kept.ts`): the device's own
 // `drive-kept` database (`sql.open`, the TypeScript core's too: one per device, whichever account is mounted) and the
 // shell's host storage for each part's bytes (`storage.get` / `storage.set` / `storage.delete`). A file saved where
-// the person keeps files is not read back here (`kept.read` is the app host's, not this runtime's): what was fetched
-// stays kept, as the TypeScript core does where its host cannot read it back. Each shell call is a task of its own
-// (`fork_quiet_named`), never made outside one.
+// the person keeps files is read back through the app (`kept.read`, `app_calls.pion`: `Host.savedRead`), its copy on the
+// device from then on. Each shell call is a task of its own (`fork_quiet_named`), never made outside one. The app's
+// other calls (its loopback listeners, its picked files) are handed to the core beside them (`wire_app_calls`).
 
 import "base_codec"
 import "effect"
@@ -71,9 +71,12 @@ fn wire_drive_kept(core : sync::ClientCore, sh : shell::Shell) -> Unit {
     get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { kept_storage_get_k(sh, key, k) },
     set_k: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { kept_storage_set_k(sh, key, v, k) },
     delete_k: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit { kept_storage_delete_k(sh, key, k) },
-    saved_read_k: None,
+    saved_read_k: Some(fn(at : String, start : Int64, end : Int64, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
+      kept_read_k(at, start, end, k)
+    }),
     random: fn(n : Int) -> Bytes { sh.random(n) },
   }, fn() -> Int64 { pion_core_wall_now_ms() })
+  wire_app_calls(core)
 }
 
 /// The device's `device/auth` as its refusal counts of stations' screens and terminals read and write it

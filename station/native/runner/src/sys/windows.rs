@@ -59,7 +59,7 @@ const JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO: u32 = 4;
 
 /// A named pipe, not a file: `\\.\pipe\stillfail-runner-<the directory, hashed>-<id>`, so that two data directories'
 /// runners of the same id are apart. It is not looked at as a file (opening it, even to see it is there, connects).
-pub fn socket_path(dir: &Path, id: &str) -> PathBuf {
+pub fn socket_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
     // FNV-1a over the directory as Windows compares paths (case aside).
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for unit in dir.as_os_str().to_string_lossy().to_lowercase().encode_utf16() {
@@ -67,7 +67,7 @@ pub fn socket_path(dir: &Path, id: &str) -> PathBuf {
             hash = (hash ^ byte as u64).wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
-    PathBuf::from(format!(r"\\.\pipe\stillfail-runner-{hash:016x}-{id}"))
+    Ok(PathBuf::from(format!(r"\\.\pipe\stillfail-runner-{hash:016x}-{id}")))
 }
 
 /// A pipe goes when its last handle closes: nothing to remove.

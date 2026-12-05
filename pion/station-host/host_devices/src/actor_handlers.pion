@@ -5,6 +5,30 @@ import "rig_use_proto"
 import "host_runtime"
 import "station_rig"
 
+fn execute_reload_rig_grants(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  now_ms : Int64,
+  now_secs : Int64,
+  ws_opt : Option[String],
+  rig_id : String,
+  reply : Channel[Result[Unit, String]],
+) -> Option[String] {
+  let sub_reply : Channel[Result[Unit, String]] = Channel::new(1)
+  handle_reload_rig_grants(cfg, store, rigs, rig_tunnels, now_secs, ws_opt, rig_id, sub_reply)
+  rig_mod.grants.reload()
+  let rec_err = match recover_undelivered_local_rig_grants(cfg, store, rigs, rig_mod, event_subs, now_ms, now_secs) {
+    Ok(_) => None
+    Err(e) => Some(e)
+  }
+  let _ = reply.send(sub_reply.recv().unwrap_or(Err("reload_rig_grants failed")))
+  rec_err
+}
+
 fn handle_command(
   w : World,
   s : Scope,
@@ -256,12 +280,20 @@ fn handle_command(
       handle_set_rig_held(rigs, rig_tunnels, ws_opt, rig_id, held, reply)
     }
     DeviceCommand::ReloadRigGrants(ws_opt, rig_id, reply) => {
-      handle_reload_rig_grants(w, cfg, store, rigs, rig_tunnels, now_secs, ws_opt, rig_id, reply)
-      rig_mod.grants.reload()
+      match execute_reload_rig_grants(cfg, store, rigs, rig_tunnels, rig_mod, event_subs, now_ms, now_secs, ws_opt, rig_id, reply) {
+        Some(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
+        None => ()
+      }
     }
     DeviceCommand::SyncRigsFromCloud(data_dir, reply) => {
-      handle_sync_rigs_from_cloud(w, cfg, store, rigs, rig_tunnels, now_secs, data_dir, reply)
+      let sub_reply : Channel[Result[Int, String]] = Channel::new(1)
+      handle_sync_rigs_from_cloud(w, cfg, store, rigs, rig_tunnels, now_secs, data_dir, sub_reply)
       rig_mod.grants.reload()
+      match recover_undelivered_local_rig_grants(cfg, store, rigs, rig_mod, event_subs, now_ms, now_secs) {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
+      }
+      let _ = reply.send(sub_reply.recv().unwrap_or(Err("sync_rigs_from_cloud failed")))
     }
     DeviceCommand::ClearRigWorkspace(workspace, reply) => {
       handle_clear_rig_workspace(rigs, rig_tunnels, workspace, reply)
@@ -280,7 +312,7 @@ fn handle_command(
     }
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {
-        Ok(dec) => handle_decide_station_use(store, rigs, rig_reqs, now_ms, now_secs, dec, owner, reply)
+        Ok(dec) => handle_decide_station_use(cfg, store, rigs, rig_reqs, rig_mod, event_subs, now_ms, now_secs, dec, owner, reply)
         Err(e) => { let _ = reply.send(Err("invalid station_use decision: " + e)) }
       }
     }
@@ -289,6 +321,9 @@ fn handle_command(
     }
     DeviceCommand::RevokeStationUseRemote(request_id, workspace, owner, signed_opt, chain_opt, reply) => {
       handle_revoke_station_use_remote(store, rig_reqs, request_id, workspace, owner, signed_opt, chain_opt, reply)
+    }
+    DeviceCommand::ResolveDeviceTunnel(workspace, station, device_id, reply) => {
+      let _ = reply.send(resolve_device_tunnel(store, rigs, workspace, station, device_id, fn() -> Result[Bool, RigTunnelError] { sqlite_workspace_is_rig(cfg.db_path, workspace) }))
     }
     DeviceCommand::ProbeRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
       handle_probe_rig_tunnel(rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
@@ -311,8 +346,8 @@ fn handle_command(
     DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, reply) => {
       handle_check_rig_session_access(w, cfg, store, rigs, rig_mod, now_secs, workspace, rig_id, station, session, touch, reply)
     }
-    DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command) => {
-      handle_record_rig_command(rig_mod, now_ms, workspace, station, session, key, name, command)
+    DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret) => {
+      handle_record_rig_command(rig_mod, now_ms, workspace, station, session, key, name, command, secret)
     }
     DeviceCommand::SetRigHostBridge(bridge) => {
       store.rig_host_bridge = Some(bridge)

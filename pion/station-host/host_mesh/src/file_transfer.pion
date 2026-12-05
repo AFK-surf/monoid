@@ -8,6 +8,7 @@
 //   range reservation under one lock, and strict per-chunk size cap (2 MiB) enforced
 //   before decoding or reading.
 import "base_codec"
+import "station_common"
 
 extern "C" fn mesh_open_rel_nofollow(base_dir : Ptr, rel : Ptr, for_write : Int, create_dirs : Int) -> Int
 extern "C" fn mesh_pwrite_fd(fd : Int, buf : Ptr, len : Int, offset : Int64) -> Int
@@ -38,11 +39,19 @@ pub fn safe_rel_path(rel : String) -> Result[String, String] {
   }
   let parts = rel.split("/")
   for part in parts {
-    if part.length() == 0 || part == "." || part == ".." || part == ".staging" {
+    if part.length() == 0 || part == "." || part == ".." || is_staging(part) {
       return Err("path traversal or reserved segment is not allowed")
     }
   }
   Ok(rel)
+}
+
+// The staging directory by any name a file system may take for it: case aside (Windows', macOS's), dots and spaces
+// after it aside (Windows drops them).
+fn is_staging(part : String) -> Bool {
+  let mut end = part.length()
+  while end > 0 && (part.code_unit_at(end - 1) == 46 || part.code_unit_at(end - 1) == 32) { end = end - 1 }
+  station_common::ascii_lower(part.slice(0, end)) == ".staging"
 }
 
 pub fn safe_id_segment(id : String) -> Result[String, String] {

@@ -613,19 +613,48 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
       }
       None => ()
     }
-    let mut owned : Option[(String,String)] = None
+    let mut owned : Option[(String, String, Option[base_codec::MediaFacts])] = None
     for ws in wss {
       let up = ws + "/uploads"
       let real = match uploads_of(data, ws) { Some(r) => r; None => continue }
-      match rel_in(path, up, real) { Some(rel) => { if file_in(real, rel) { owned = Some((up, rel)) }; break }; None => () }
+      match rel_in(path, up, real) {
+        Some(rel) => {
+          match station_sys::file_open_ro_under_nofollow(real, rel) {
+            Ok(ro) => {
+              let facts = base_codec::media_facts_read(ro.size, fn(at : Int64, n : Int64) -> Option[Bytes] {
+                match ro.pread(at, n) { Ok(b) => Some(b); Err(_) => None }
+              })
+              let _ = ro.close()
+              owned = Some((up, rel, facts))
+            }
+            Err(_) => ()
+          }
+          break
+        }
+        None => ()
+      }
     }
-    let (up, rel) = match owned { Some(x) => x; None => return Err("the file was not uploaded") }
+    let (up, rel, facts) = match owned { Some(x) => x; None => return Err("the file was not uploaded") }
     let name = match base_codec::json_get(o, "name") { Some(Str(n)) if n != "" => n; _ => rel }
     let size = match base_codec::json_get(o, "size") { Some(Num(n, _)) if n > 0.0 => n.to_int64(); _ => 0L }
     let fields = [("name",base_codec::json_str(head_chars(name, 200))),("path",base_codec::json_str(up + "/" + rel)),("size",base_codec::json_int64(size))]
-    match (base_codec::json_get(o, "width"), base_codec::json_get(o, "height")) {
-      (Some(Num(wd, _)), Some(Num(ht, _))) if wd > 0.0 && ht > 0.0 => { fields.push(("width",base_codec::json_int64(wd.to_int64()))); fields.push(("height",base_codec::json_int64(ht.to_int64()))) }
-      _ => ()
+    let client_dims = match (base_codec::json_get(o, "width"), base_codec::json_get(o, "height")) {
+      (Some(Num(wd, _)), Some(Num(ht, _))) if wd > 0.0 && ht > 0.0 && wd.to_int64().to_double() == wd && ht.to_int64().to_double() == ht => Some((wd.to_int64(), ht.to_int64()))
+      _ => None
+    }
+    match client_dims {
+      Some((w, h)) => { fields.push(("width", base_codec::json_int64(w))); fields.push(("height", base_codec::json_int64(h))) }
+      None => match facts {
+        Some(f) => { fields.push(("width", base_codec::json_int(f.width))); fields.push(("height", base_codec::json_int(f.height))) }
+        None => ()
+      }
+    }
+    match facts {
+      Some(f) => {
+        match f.duration { Some(d) => fields.push(("duration", base_codec::json_int64(d))); None => () }
+        match f.frames { Some(n) => fields.push(("frames", base_codec::json_int64(n))); None => () }
+      }
+      None => ()
     }
     out.push(base_codec::json_obj(fields))
   }

@@ -214,6 +214,8 @@ fn runtime_subscribe(
       }
       // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
       sess.core.host_topics_moved(topic)
+      // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
+      sess.core.station_topic_shown(topic)
       let out_ev = match val_opt {
         Some(cur_val) =>
         match runtime_first_of(sess, sub, cur_val, have, from_id) {
@@ -240,8 +242,7 @@ fn release_sub_id(sess : RuntimeSession, id : Int64) -> Unit {
   match remove_runtime_sub(sess, id) {
     Some(removed) => {
       sess.core.close_chat_sub_snapshot(id)
-      sess.core.host_topics_moved(removed.topic)
-      sess.core.transcript_topic_hidden(removed.topic)
+      sess.core.topic_hidden(removed.topic)
     }
     None => sess.core.drop_router_sub(id)
   }
@@ -253,9 +254,9 @@ fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
   match remove_runtime_sub(sess, id) {
     Some(removed) => {
       sess.core.close_chat_sub_snapshot(id)
-      sess.core.host_topics_moved(removed.topic)
-      // (what it read let go of, as the core's own subscriptions are: a chat's agents' transcripts, `cc_elsewhere.pion`)
-      sess.core.transcript_topic_hidden(removed.topic)
+      // (what it read let go of, as the core's own subscriptions are: what its stations' streams are asked for, a chat's
+      // agents' transcripts, `cc_elsewhere.pion`)
+      sess.core.topic_hidden(removed.topic)
       if keep {
         // (a topic that keeps nothing, `sensitive` or `live`, is let go of with no token: `store.ts` `unsubscribe`)
         let allow_keep = protocol::topic_allows_keep(removed.topic)

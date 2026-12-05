@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 5dbdf6743ed8018727735e0b4d295d58e72fd2984453bfc31e9d6355434ab947
+// abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "hostapi"
 import "mbt_compat"
@@ -494,9 +494,14 @@ fn beside_open(tab : String, at : Double, plays? : Bool, how? : Option[(Double, 
     tab_asked.set(put, at)
   }
   tab_viewers.each(fn(id, t) {
-    if t.drawn > 0 && id.ends_with("\u{2}" + put) && mbt_compat::ordered_map_contains_mapkey(tab_asked, put) {
-      tab_asked.remove(put)
-      t.viewer.play_asked(at)
+    if id.ends_with("\u{2}" + put) {
+      if !new && t.viewer.named {
+        t.viewer.refresh_asked.set(t.viewer.refresh_asked.untracked() + 1)
+      }
+      if t.drawn > 0 && mbt_compat::ordered_map_contains_mapkey(tab_asked, put) {
+        tab_asked.remove(put)
+        t.viewer.play_asked(at)
+      }
     }
   })
   // (over the whole window as its tab, asked so: the chat in view's, where the shell put it; put there new, only to go
@@ -700,6 +705,12 @@ pub fn viewer_tab_node(q : view::View, src : Source, chat : String, tab : String
       vw.fetch(src)
       vw.check_saved(src)
       media_made.set(vw.media is Some(_))
+    })
+    q.reacts(fn() { vw.refresh_asked.get() }, fn(asked) {
+      if asked != vw.refresh_seen {
+        vw.refresh_seen = asked
+        vw.refresh_named(src)
+      }
     })
     // release the preview image once the whole image is decoded so host memory stays bounded
     q.reacts(fn() {
@@ -1483,10 +1494,11 @@ pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : 
     }), loc="src/sfbase/viewer_tab.mbt:1644:5-1663:6@stillfail")
     |> ignore
     s.pick(fn() {
-      match vw.bytes.get() {
+      let len = match vw.bytes.get() {
         Some(b) => b.length()
         Option::None => 0
       }
+      (len, vw.renewed_told.get())
     }, fn(p, _) {
       sf::style_node(p, fn() { ui::style(w=.Full) }, loc="src/sfbase/viewer_tab.mbt:1673:9-1673:54@stillfail")
       match vw.bytes.untracked() {

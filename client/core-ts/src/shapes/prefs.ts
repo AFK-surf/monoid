@@ -6,7 +6,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
   RowPictureSetting: words(["auto","agents","people"], { doc: "Whose pictures lead a chat's row: by how many people the scope has (the default), or always the agents', or the\npeople's.", default: "auto" }),
   ListFilter: words(["all","mine","watching","hidden","archive"], { doc: "What a workspace's chat list shows: all, the viewer's (我参与的), the watching ones (监控中), the viewer's hidden chats (已隐藏), or archived chats (已归档).", default: "all" }),
   ListGroup: words(["project"], { doc: "How a workspace's chat list is grouped on this device: by project (`project`), or none (default `time`)." }),
-  BoardGroup: words(["state","station","person"], { doc: "How a workspace's board columns are grouped: by where each chat stands, by its station, or by who is in it." }),
+  BoardGroup: words(["state","station","person","project"], { doc: "How a workspace's board columns are grouped: by where each chat stands, by its station, by who is in it, or by project." }),
   BoardFile: struct([
     ["id", "String"],
     ["name", "String"],
@@ -110,6 +110,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["counted", opt("bool"), { doc: "Whether this device's core sends what people use (use-counts.ts: a build given still.fail's project, on\nits own cloud); none: it sends nothing, and the app tells it nothing of it." }],
     ["traced", opt("bool"), { doc: "Whether this device's core sends its traces (trace.ts), on any cloud; none: it sends none, and the app\ntells it nothing of it (`client.reports`)." }],
     ["staleBuild", opt("bool"), { doc: "Whether this app build is older than 7 days (`STALE_BUILD_MS`). Absent when fresh or in dev." }],
+    ["monoidHintDismissed", opt("bool"), { default: true, doc: "Dismissed the workspace-migrated monoid suggestion card on this still.fail device (does not suppress active cross-brand mixing warnings)." }],
     ["productName", opt("String"), { doc: "The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud)." }],
     ["product", opt("String"), { doc: "The product the core's cloud is, whatever the channel: still.fail, or monoid (client/i18n/brand.ts): the name\nthe app's words say for still.fail's." }],
     ["reader", "ReaderPrefs", { default: true, doc: "How the drive's reader lays text out (always whole: the core fills in what is not kept)." }],

@@ -213,6 +213,18 @@ fn ClientCore::vault_cross_no_key(self : ClientCore, src : String, r : Option[ba
   }
 }
 
+/// Whether any device's ask for vault `vid` is kept (`asks` or `extraAsks`, verified or not): none, no device asks for
+/// it (`vault.ts` `askedFor`).
+fn vault_asked_for(h : VaultHeldEdit, vid : String) -> Bool {
+  for field in ["asks", "extraAsks"] {
+    match h.get_in(field, vid) {
+      Some(base_codec::Json::Obj(fs)) => if fs.length() > 0 { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
 /// The `lockPrompts` topic's `asks` (`vaultAsks`): in every workspace of the person's, the members' devices that asked
 /// for a vault's key this device manages and holds, not put away; the latest asking first, bounded.
 fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
@@ -226,12 +238,23 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
     if !self.vault_ws_shown(ws) {
       continue
     }
-    let lock = match self.vault_lock_of(ws) {
-      Ok(l) => l
-      Err(_) => continue
-    }
     let h = match self.vault_held(ws) {
       Ok(x) => VaultHeldEdit::of(x)
+      Err(_) => continue
+    }
+    // (a workspace where no device asked for any vault shows nothing: its lock, certificates and vaults are not walked)
+    let mut any_asked = false
+    for f in h.map("vaults") {
+      if vault_asked_for(h, f.0) {
+        any_asked = true
+        break
+      }
+    }
+    if !any_asked {
+      continue
+    }
+    let lock = match self.vault_lock_of(ws) {
+      Ok(l) => l
       Err(_) => continue
     }
     let here = self.vault_here(ws, h, lock)
@@ -247,18 +270,14 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
     let vouched = self.vault_certs(h, lock)
     for f in h.map("vaults") {
       let v = f.1
-      if vj_true(v, "deleted") || !vault_trusted(lock, v) || !vault_can_manage(lock, v, me_sub) {
+      if vj_true(v, "deleted") || !vault_asked_for(h, f.0) || !vault_trusted(lock, v) || !vault_can_manage(lock, v, me_sub) {
         continue
       }
       if !vault_keyed_to(v, me_device, vj_text(mine, "box")) {
         continue
       }
-      let mut n_items = 0
-      for it in self.vault_items_or_none(ws, f.0) {
-        if !vj_true(it.1, "deleted") {
-          n_items += 1
-        }
-      }
+      // (its items counted only for a row shown)
+      let mut n_items = -1
       for c in vouched {
         let (cert, csub) = c
         let device = vj_text(cert, "device")
@@ -305,6 +324,14 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
         }
         fs.push(("isOwnDevice", base_codec::json_bool(csub == me_sub)))
         fs.push(("vaultScope", base_codec::json_str(if vault_is_ws(v) { "workspace" } else { "personal" })))
+        if n_items < 0 {
+          n_items = 0
+          for it in self.vault_items_or_none(ws, f.0) {
+            if !vj_true(it.1, "deleted") {
+              n_items += 1
+            }
+          }
+        }
         fs.push(("vaultItems", base_codec::json_int(n_items)))
         fs.push(("safeMode", base_codec::json_bool(safe)))
         fs.push(("at", base_codec::json_int64(at)))

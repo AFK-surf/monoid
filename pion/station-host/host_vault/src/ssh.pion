@@ -6,7 +6,7 @@ import "station_vault"
 // PKCS#8 RSA, and here also PKCS#1 RSA (`BEGIN RSA PRIVATE KEY`, put in PKCS#8's envelope). RSA signs
 // rsa-sha2-256; rsa-sha2-512 and SHA-1 `ssh-rsa` fail closed, as crypto-v0.4.1 signs SHA-256 alone.
 
-fn ssh_loop(w : World, c : Connection, key : station_vault::SshEd25519Key, active : () -> Bool) -> Result[Unit, String] {
+fn ssh_loop(w : World, c : Connection, key : station_vault::SshEd25519Key, active : () -> Bool, on_use : Option[(String) -> Unit] = None) -> Result[Unit, String] {
   let mut pending = ""
   while true {
     let part = c.read(w, 16384)?
@@ -15,7 +15,8 @@ fn ssh_loop(w : World, c : Connection, key : station_vault::SshEd25519Key, activ
     pending = rest.to_string()
     for frame in frames {
       if !active() { return Err("SSH grant ended") }
-      let (response, _) = station_vault::handle_agent_message(key, frame, true)
+      let (response, signed) = station_vault::handle_agent_message(key, frame, true)
+      if signed { match on_use { Some(f) => f("ssh signature"); None => () } }
       c.write(w, station_vault::frame_agent_message(response).to_string())?
     }
   }
@@ -85,20 +86,20 @@ pub fn inspect_ssh_pem(pem : String) -> Result[(String, String), String] {
 }
 
 /// Serves one accepted Unix-socket client with the key `pem` holds; the caller owns `fd`.
-pub fn serve_ssh_pem_connection(w : World, pem : String, fd : Int, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool) -> Result[Unit, String] {
+pub fn serve_ssh_pem_connection(w : World, pem : String, fd : Int, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool, on_use : Option[(String) -> Unit] = None) -> Result[Unit, String] {
   let key = ssh_key(pem)?
   let c = match Connection::open(w, fd, stop, clock_monotonic_us() + timeout_ms.to_int64() * 1000L) {
     Ok(conn) => conn
     Err(e) => { key.scrub(); return Err(e) }
   }
-  let r = ssh_loop(w, c, key, active)
+  let r = ssh_loop(w, c, key, active, on_use=on_use)
   key.scrub()
   c.close(w)
   r
 }
 
 // The run owns the private Unix listener. Each client can use only this key.
-pub fn RunGrant::ssh_connection(self : RunGrant, w : World, fd : Int, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool) -> Result[Unit, String] {
+pub fn RunGrant::ssh_connection(self : RunGrant, w : World, fd : Int, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool, on_use : Option[(String) -> Unit] = None) -> Result[Unit, String] {
   if self.mode != "ssh" || !active() { return Err("active SSH grant required") }
-  serve_ssh_pem_connection(w, self.secret, fd, stop, timeout_ms, active)
+  serve_ssh_pem_connection(w, self.secret, fd, stop, timeout_ms, active, on_use=on_use)
 }

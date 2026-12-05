@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "dmath"
 import "mbt_compat"
@@ -890,4 +890,55 @@ test "Android warm-DB Starting->Stacked immediate-ready hands off into hollow-ey
   { let __mbt_aa_344 = sfbase::first_splash_leaving.get(); let __mbt_aa_345 : String = "first_splash_leaving clears once exit completes"; if __mbt_aa_344 { panic("assertion failed at first_page_moment_wbtest.mbt:980: " + __mbt_aa_345) } }
   { let __mbt_aa_346 = t.drawn_shapes().length() < exit_shapes; let __mbt_aa_347 : String = "hollow-eye silhouette unmounts once exit completes: after=\{t.drawn_shapes().length()}, exit=\{exit_shapes}"; if !(__mbt_aa_346) { panic("assertion failed at first_page_moment_wbtest.mbt:981: " + __mbt_aa_347) } }
   { let __mbt_aa_348 = launch_intro_active.get(); let __mbt_aa_349 : String = "launch_intro_active stays false after exit"; if __mbt_aa_348 { panic("assertion failed at first_page_moment_wbtest.mbt:985: " + __mbt_aa_349) } }
+}
+
+///|
+test "a first page let in by first_page_ms before what it shows was answered tells when it is, once; one answered in time tells nothing more" {
+  for w in [390.0, 1280.0] {
+    new_run()
+    let shown_told : Array[(Double, Double, Bool, Bool)] = []
+    let ready_told : Array[(Double, Double)] = []
+    first_page_timing.v = Some(fn(shown, in_view, waited, expired) { shown_told.push((shown, in_view, waited, expired)) })
+    first_page_ready_timing.v = Some(fn(ready, in_view) { ready_told.push((ready, in_view)) })
+    let slow = signals::signal(true)
+    let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+    let src = first_slow_src(slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2)
+    t_ref.v = Some(t)
+    t.run_for(first_from.v + first_page_ms + 200.0 - t.time())
+    if !first_shown.get() || shown_told.length() != 1 || !shown_told[0].3 {
+      panic("let in by first_page_ms, told expired at \{mbt_compat::double_to_string(w)}: shown \{first_shown.get()} told \{shown_told.length()} splash \{mbt_compat::double_to_string(splash_from.v)}")
+    }
+    if ready_told.length() != 0 {
+      panic("nothing told ready while what it shows is not answered at \{mbt_compat::double_to_string(w)}")
+    }
+    let answered_at = t.time()
+    slow.set(false)
+    t.run_for(200.0)
+    if ready_told.length() != 1 {
+      panic("told ready once what it shows is answered at \{mbt_compat::double_to_string(w)}: \{ready_told.length()}")
+    }
+    if ready_told[0].0 < answered_at - splash_from.v || ready_told[0].0 <= shown_told[0].0 || ready_told[0].1 != shown_told[0].1 {
+      panic("ready told from the splash, after it was shown, beside when the workspace came into view at \{mbt_compat::double_to_string(w)}")
+    }
+    slow.set(true)
+    t.run_for(100.0)
+    slow.set(false)
+    t.run_for(100.0)
+    if ready_told.length() != 1 {
+      panic("told once a process at \{mbt_compat::double_to_string(w)}")
+    }
+  }
+  // answered before first_page_ms: shown at once, nothing told after
+  new_run()
+  let ready_told : Array[(Double, Double)] = []
+  first_page_timing.v = Some(fn(_, _, _, _) { })
+  first_page_ready_timing.v = Some(fn(ready, in_view) { ready_told.push((ready, in_view)) })
+  let slow = signals::signal(false)
+  let src = first_slow_src(slow, [], fn() { 0.0 })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(first_page_ms + 500.0)
+  if !first_shown.get() || first_expired.get() || ready_told.length() != 0 {
+    panic("a first page answered in time tells no late readiness")
+  }
 }

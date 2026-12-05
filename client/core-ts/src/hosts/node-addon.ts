@@ -27,7 +27,7 @@ type NEndpoint = {
   connect(addr: IrohAddr, alpn: Buffer, additional?: Buffer[]): Promise<NConnection>;
   accept(): Promise<(NConnection & { alpn(): Buffer }) | null>;
   addAddr(addr: IrohAddr): void;
-  networkChange(): Promise<void>;
+  networkChange(reconnectRelays?: boolean): Promise<void>;
   relayStatus(): { url: string; connected: boolean }[];
   close(): Promise<void>;
 };

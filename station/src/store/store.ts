@@ -26,7 +26,7 @@ import {
   type Attachment, type AutoTitle, type ChatShare, type EntryRow, type JobNotice, type JobRow, type Json, type Membership,
   type MessageRow, type NewMessage, type NewSession, type Opened, type PendingMessage, type Handed, type HandedChat, type Letter, type AuthorKind, type ProcessRow, type ProfileStatus,
   type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadRow, type ThreadSummary,
-  type CardChoice, type TurnFor, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
+  type CardChoice, type TurnFor, AUTOMATED_PERSON, AUTOMATED_TURN_KINDS, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
   byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
 } from "./rows.ts";
@@ -838,6 +838,7 @@ export class Store {
   #decisions = 0;
   /// Hand-written title changes in this process, for requests that must not overwrite a later rename.
   #titleRevisions = new Map<number, number>();
+  #hasPasswordRequests: boolean;
 
   /// Its time: what the rows say things happened at (a TestClock in tests).
   readonly clock: Clock.Clock;
@@ -845,6 +846,7 @@ export class Store {
   private constructor(db: DatabaseSync, archiveDir: string, temp: string | null, clock: Clock.Clock, backfillPriority: SharedArrayBuffer) {
     this.db = db;
     this.#effortsIndex = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sessions_efforts'").get() !== undefined;
+    this.#hasPasswordRequests = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'password_requests'").get() !== undefined;
     this.#legacySaid = hasLegacySaid(db);
     this.#legacyAgent = hasLegacyAgent(db);
     this.#legacyLoginCards = hasLegacyLoginCards(db);
@@ -5345,23 +5347,28 @@ export class Store {
 
   /// Whom session `session`'s latest turn works for (`startTurnFor`), by the index on its turns; none before a turn said.
   latestTurnPerson(session: string): string | null {
-    return (this.#one("SELECT person FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1", session) as { person: string | null } | undefined)?.person ?? null;
+    // (a person's: never AUTOMATED_PERSON's, the turns no person started, which open nothing for anyone; nor one from
+    // before turns said whom they were for, which says no one)
+    return (this.#one("SELECT person FROM turns WHERE session_key = ? AND person IS NOT NULL AND person NOT IN ('', ?) ORDER BY started_at DESC LIMIT 1", session, AUTOMATED_PERSON) as { person: string | null } | undefined)?.person ?? null;
   }
 
   startTurn(id: string, session: string, kind: string): void {
     this.startTurnFor(id, session, kind, { profile: null, person: null, thread: null });
   }
 
-  /// Starts a turn for someone: the person whose message it answers, in that thread, on that profile. A turn nobody's
-  /// message started goes on with the work of the one before it, so it is theirs.
+  /// Starts a turn for someone: the person whose message it answers, in that thread, on that profile. A turn that goes
+  /// on with the work of the one before it (resume, nudge, title) is theirs. One nothing a person said started afresh
+  /// (a job ending, a watch or notice, another agent's letter: no person and no thread given, AUTOMATED_TURN_KINDS) is
+  /// AUTOMATED_PERSON's, never the last person who spoke; it stays in the thread of the turn before.
   startTurnFor(id: string, session: string, kind: string, by: TurnFor): void {
     this.#with((changes) => {
       // The latest turn's alone (by the index on them): each says it, so one with none had none before it to say. Asked
       // for the latest that says it, a session that never had anyone's read back over every turn it had (1.4 s on a station).
       const before = (column: string) => `(SELECT ${column} FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)`;
+      const automated = by.person === null && by.thread === null && (AUTOMATED_TURN_KINDS as readonly string[]).includes(kind);
       this.#run(
         `INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, ${before("person")}), COALESCE(?7, ${before("thread")}))`,
-        id, session, kind, this.now(), by.profile, by.person, by.thread,
+        id, session, kind, this.now(), by.profile, automated ? AUTOMATED_PERSON : by.person, by.thread,
       );
       changes.push({ type: "session", key: session });
       if (kind !== "title") changes.push({ type: "workload" });
@@ -6162,6 +6169,11 @@ export class Store {
     return entry;
   }
 
+  /// Mark that `password_requests` has been created on `this.db` so `#setArchived` revokes in the same tx without probing `sqlite_master`.
+  notePasswordRequestsTable(): void {
+    this.#hasPasswordRequests = true;
+  }
+
   #setArchived(key: string, archived: boolean, by: string, changes: Changes): void {
     const now = this.now();
     const leaders = new Set<string>();
@@ -6178,6 +6190,21 @@ export class Store {
         for (const parent of JSON.parse(String(row.leaders ?? "[]")) as string[]) leaders.add(parent);
       }
       this.#run("UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE home = ?", archived ? now : null, archived ? by : null, anchor);
+      if (archived && this.#hasPasswordRequests) {
+        const nowSec = Math.floor(now / 1000);
+        for (const sk of targets) {
+          this.#run(
+            "UPDATE password_requests SET status = 'withdrawn', body = json_set(body, '$.status', 'withdrawn', '$.decidedAt', ?, '$.archivePendingNotify', 1) WHERE session = ? AND status = 'pending'",
+            nowSec,
+            sk,
+          );
+          this.#run(
+            "UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE session = ? AND status = 'granted' AND json_extract(body, '$.revokedAt') IS NULL",
+            nowSec,
+            sk,
+          );
+        }
+      }
       if (!archived && by === MANUAL) {
         const birthIds = new Set<number>();
         for (const m of targets) for (const tid of birthThreadsOf(this.db, m)) birthIds.add(tid);

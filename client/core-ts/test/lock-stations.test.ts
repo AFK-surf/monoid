@@ -606,3 +606,202 @@ test("a read of the lock landing after the devices that came were read keeps wha
   assert.ok(landed);
   assert.deepEqual(held(inner, "ws")?.seen?.map((d) => d.label), ["Mac"], "the read of before took nothing back");
 });
+
+/// The workspace lock's part of what a station's stream asks as it opens (views/lock.ts `install`): the one read again
+/// as its stream comes back (`resume`) that says what it asks then (`resumed`).
+const lockPart = (inner: Inner) => inner.stations.also.find((p) => p.resume === true && p.resumed !== undefined)!;
+
+// A stream that goes on from where the device was is told again what changed of the lock meanwhile (station
+// lock-events.ts keeps the latest `lock` and `person` event for a device coming back): the lock is read again only where
+// this run's read of that station did not stand. A phone read every station's /lock and /lock/heads at each return.
+test("a station's stream going on reads its lock again only where this run's read of it did not stand", async () => {
+  const { inner, atA, run } = await setUp();
+  const part = lockPart(inner);
+  // Never read this run: read as it goes on.
+  await run(part.resumed!(`ws/${A}`));
+  assert.ok(atA.some((p) => p.startsWith("GET /lock?")), atA.join());
+  // Read, with the head held here: nothing asked as it goes on again.
+  atA.length = 0;
+  await run(part.resumed!(`ws/${A}`));
+  assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], atA.join());
+  // A `lock` event told again as it came back is read as any.
+  part.event(`ws/${A}`, "lock", { workspace: "ws" }, undefined, true);
+  await run(Effect.sleep(1000));
+  assert.ok(atA.some((p) => p.startsWith("GET /lock?")), `told again, read: ${atA.join()}`);
+});
+
+// GET /lock/person as a station's stream comes back: the read as its link opened (`join`) takes an answer to a read sent
+// since its stream opened, and a `person` event told again (a change from before it opened) is heard by such a read
+// once it was answered: no second ask of each station at each return of a phone (147 in 65 minutes, 2026-12-04).
+test("a station's stream come back: its person's lock asked once, not again for the read as it opened or a person event told again", async () => {
+  const { inner, atA, run } = await setUp();
+  const part = lockPart(inner);
+  const sub = inner.workspaces.owner("ws")!;
+  const at = `ws/${A}`;
+  const persons = () => atA.filter((p) => p === "GET /lock/person").length;
+  const env = personalStations(inner);
+  // Its stream opens again (read afresh): what reads as it opens asks once.
+  inner.stations.openEvents(at, true);
+  await run(Effect.sleep(1000));
+  const before = persons();
+  await run(env.read(sub, at));
+  assert.equal(persons(), before + 1);
+  // The read as it opened (`join`) takes that answer.
+  await run(env.read(sub, at, true));
+  assert.equal(persons(), before + 1, "joined the answer of the read sent since it opened");
+  // A `person` event told again: heard by that read, nothing asked.
+  part.event(at, "person", { genesis: "g", length: 1 }, undefined, true);
+  await run(Effect.sleep(1000));
+  assert.equal(persons(), before + 1, "a person event told again asks nothing");
+  // One as it happens is read anew.
+  part.event(at, "person", { genesis: "g", length: 2 }, undefined, false);
+  await run(Effect.sleep(1000));
+  assert.equal(persons(), before + 2, "a person event as it happens is read");
+});
+
+// A stream handed over from one still heard (`goesOn` `away: false`) is a stream of its own: what it tells again was
+// told before it opened, so a read sent before it does not hear it; nor does one still out, which may fail.
+test("a person event told again on a stream handed over is read: neither a read from before it opened nor one still out that fails hears it", async () => {
+  const { inner, atA, run, r } = await setUp();
+  const part = lockPart(inner);
+  const sub = inner.workspaces.owner("ws")!;
+  const at = `ws/${A}`;
+  const env = personalStations(inner);
+  await run(env.read(sub, at));
+  // Handed over to a stream opened now (the one before still heard), at the very millisecond the read landed: streams
+  // are numbered, not timed.
+  const was = inner.stations.streamOf(at);
+  inner.stations.openEvents(at, true, true);
+  await run(Effect.sleep(1000));
+  assert.ok(inner.stations.streamOf(at) > was);
+  // A read sent before it opened: a person event it tells again is read.
+  const persons = () => atA.filter((p) => p === "GET /lock/person").length;
+  let before = persons();
+  part.event(at, "person", { genesis: "g", length: 1 }, undefined, true);
+  await run(Effect.sleep(1000));
+  assert.equal(persons(), before + 1, "a read from before the stream opened does not hear what it tells again");
+  // A read out since it opened that then fails: the event told meanwhile is read all the same.
+  const calls = inner.stations.requests.call;
+  let fail: Deferred.Deferred<void> | null = Deferred.makeUnsafe<void>();
+  inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, ...rest: unknown[]) => {
+    if (path === "/lock/person" && fail !== null) {
+      const d = fail;
+      fail = null;
+      atA.push(`${method} ${path}`);
+      return Effect.andThen(Deferred.await(d), Effect.fail(new CoreError("station_offline", "link gone")));
+    }
+    return (calls as (...a: unknown[]) => unknown)(addr, method, path, ...rest);
+  }) as typeof calls;
+  const failing = fail!;
+  inner.stations.openEvents(at, true, true);
+  await run(Effect.sleep(1000));
+  before = persons();
+  inner.runner.fork(Effect.ignore(env.read(sub, at)));
+  await r.host.time.pass(10, 5);
+  assert.equal(persons(), before + 1, "out");
+  part.event(at, "person", { genesis: "g", length: 2 }, undefined, true);
+  await r.host.time.pass(10, 5);
+  Deferred.doneUnsafe(failing, Effect.void);
+  await run(Effect.sleep(OTHERS_MS + 1000));
+  assert.equal(persons(), before + 2, "the read out failed: the event's own read went");
+});
+
+// A read of a station whose GET /lock answered but whose moved state could not be given whole (GET /lock/heads or POST
+// /lock/given failed) does not stand: as its stream goes on, it is read again, though its head is the one held.
+test("a station's lock read whose heads or given failed, or whose given gave less than it said it keeps, is read again as its stream goes on", async () => {
+  for (const failing of ["/lock/heads", "/lock/given"] as const) {
+    const { inner, atA, run } = await setUp();
+    const part = lockPart(inner);
+    const at = `ws/${A}`;
+    const calls = inner.stations.requests.call;
+    const broken = { on: true };
+    /// Whether it says it keeps a log this device holds none of (its POST /lock/given answering with none of it).
+    const claims = { on: true };
+    inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, ...rest: unknown[]) => {
+      if (path === "/lock/heads") return (atA.push(`${method} ${path}`), broken.on && failing === path ? Effect.fail(new CoreError("station_offline", "link gone")) : Effect.succeed({ bodies: [], lacking: ["ab".repeat(32)], logs: claims.on ? [["ff".repeat(32), "ee".repeat(32)]] : [] }));
+      if (path === "/lock/given") return (atA.push(`${method} ${path}`), broken.on && failing === path ? Effect.fail(new CoreError("station_offline", "link gone")) : Effect.succeed({ bodies: [], chains: [] }));
+      const asked = (calls as (...a: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest);
+      return path.startsWith("/lock?") || path === "/lock" ? Effect.map(asked, (x) => ({ ...(x as object), serves: ["person", "devices", "told", "heads", "bodies", "logs"] })) : asked;
+    }) as typeof calls;
+    await run(part.read(at));
+    assert.ok(atA.some((p) => p.endsWith(failing)), atA.join());
+    // Its head is the one held, but what the moved state is made of did not come whole: read again.
+    atA.length = 0;
+    broken.on = false;
+    await run(part.resumed!(at));
+    assert.ok(atA.some((p) => p.startsWith("GET /lock?")), `${failing}: read again, ${atA.join()}`);
+    // Answered 200, but with none of the log it says it keeps: read again still.
+    atA.length = 0;
+    await run(part.resumed!(at));
+    assert.ok(atA.some((p) => p.startsWith("GET /lock?")) && atA.includes("POST /lock/given"), `${failing}: given short, read again, ${atA.join()}`);
+    // Nothing it keeps lacked here (a moved workspace given whole: test/lock-handover-crowd-reads.test.ts): it stands.
+    claims.on = false;
+    await run(part.resumed!(at));
+    atA.length = 0;
+    await run(part.resumed!(at));
+    assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], `${failing}: stands, ${atA.join()}`);
+  }
+});
+
+// Two reads of a station's lock at once: only the latest begun stands as it ends, so one begun before it that ends
+// after does not make a read that failed stand (its stream going on reads it again).
+test("a station's lock read begun before another and ending after it does not make that one stand", async () => {
+  const { inner, atA, run } = await setUp();
+  const part = lockPart(inner);
+  const at = `ws/${A}`;
+  const calls = inner.stations.requests.call;
+  /// The first read's heads held until let go, then whole; the second's failing.
+  const first = Deferred.makeUnsafe<void>();
+  let heads = 0;
+  inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, ...rest: unknown[]) => {
+    if (path === "/lock/heads") {
+      atA.push(`${method} ${path}`);
+      const n = ++heads;
+      return n === 1 ? Effect.andThen(Deferred.await(first), Effect.succeed({ bodies: [], lacking: [], logs: [] })) : n === 2 ? Effect.fail(new CoreError("station_offline", "link gone")) : Effect.succeed({ bodies: [], lacking: [], logs: [] });
+    }
+    const asked = (calls as (...a: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest);
+    return path.startsWith("/lock?") || path === "/lock" ? Effect.map(asked, (x) => ({ ...(x as object), serves: ["person", "devices", "told", "heads", "bodies", "logs"] })) : asked;
+  }) as typeof calls;
+  // The first read, its heads held.
+  inner.runner.fork(part.read(at));
+  await run(Effect.sleep(100));
+  assert.equal(heads, 1);
+  // The second, begun after it: its heads fail (it does not stand).
+  inner.runner.fork(part.read(at));
+  await run(Effect.sleep(100));
+  assert.equal(heads, 2);
+  // The first ends now, whole.
+  Deferred.doneUnsafe(first, Effect.void);
+  await run(Effect.sleep(1000));
+  atA.length = 0;
+  await run(part.resumed!(at));
+  assert.ok(atA.some((p) => p.startsWith("GET /lock?")), `read again: ${atA.join()}`);
+  // That read whole: it stands.
+  atA.length = 0;
+  await run(part.resumed!(at));
+  assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], atA.join());
+});
+
+// A `lock` event lets the station's read go as it is told, not as the read it queues runs: that read dropped with the
+// link (`scheduler.drop`, the workspace switched from), the stream's place already past the event, its stream going on
+// reads it again (a moved workspace's change in a member's log alone leaves the head the same).
+test("a lock event whose queued read is dropped leaves the station's read not standing as its stream goes on", async () => {
+  const { inner, atA, run } = await setUp();
+  const part = lockPart(inner);
+  const at = `ws/${A}`;
+  await run(part.read(at));
+  // It stands: nothing read as its stream goes on.
+  atA.length = 0;
+  await run(part.resumed!(at));
+  assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], atA.join());
+  // Told; its read queued, dropped before it runs.
+  const lane = { held: true };
+  const enqueue = inner.scheduler.enqueue.bind(inner.scheduler);
+  inner.scheduler.enqueue = ((l: string, key: string, ...rest: unknown[]) => (lane.held && l === at && key.startsWith("lock/") ? Deferred.makeUnsafe<void, CoreError>() : (enqueue as (...a: unknown[]) => Deferred.Deferred<void, CoreError>)(l, key, ...rest))) as typeof inner.scheduler.enqueue;
+  part.event(at, "lock", { workspace: "ws" }, undefined, false);
+  lane.held = false;
+  await run(Effect.sleep(1000));
+  assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], "the queued read never ran");
+  await run(part.resumed!(at));
+  assert.ok(atA.some((p) => p.startsWith("GET /lock?")), `read again: ${atA.join()}`);
+});

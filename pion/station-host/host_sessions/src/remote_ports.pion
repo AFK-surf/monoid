@@ -188,7 +188,7 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
     bring_back:fn(entry : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       self.bring_back(entry,reply)
     },
-    sandboxes_for:fn(_ws : String, done : (Array[station_sessions_host::SandboxInfo]) -> Unit) -> Unit { done(sandboxes_info(self.data)) },
+    sandboxes_for:fn(ws : String, done : (Array[station_sessions_host::SandboxInfo]) -> Unit) -> Unit { done(self.task_sandboxes(ws)) },
     land_sync_put_async:fn(dir : String, stem : String, payload : Bytes, most : Int, done : (Result[String,String]) -> Unit) -> Unit {
       if payload.length()>most { done(Err("sync pieces exceed the limit")); return }
       // (its own directory under the landing root, 0700, then the file in it: no link followed on the way)
@@ -225,18 +225,28 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
       Some(p) => { let _ = p.roster_to(match arg_str(args,0) { "" => None; w => Some(w) },self.pending(answered(reply))) }
       None => reply(Err(rpc_err("this station is not on the mesh")))
     }
-    "sandboxes" => reply(Ok(sandboxes_names_json(self.data)))
-    "remoteSandboxes" => reply(Ok(base_codec::json_arr([])))
-    "diskLow" => reply(Ok(base_codec::json_bool(false)))
+    "sandboxes" => {
+      let ws = optional(arg_str(args,0)).unwrap_or(field(self.cloud_state(),"workspace"))
+      let boxes = values(sandboxes_names_json(self.data))
+      for box in self.colab_boxes(ws) { boxes.push(box) }
+      reply(Ok(base_codec::json_arr(boxes)))
+    }
+    "remoteSandboxes" => self.station_directory(optional(arg_str(args,0)),fn(result : Result[Array[base_codec::Json],String]) -> Unit {
+      match result {
+        Ok(rows) => reply(Ok(base_codec::json_arr(listed_colab_sandboxes(rows,false))))
+        Err(e) => reply(Err(rpc_err(e)))
+      }
+    })
+    "diskLow" => reply(Ok(base_codec::json_bool(self.disk_low())))
     "ensureIdentity" => match ensure_sandbox_identity(self.w, self.data) {
       Ok(_) => reply(Ok(base_codec::json_null()))
       Err(e) => reply(Err(rpc_err(e)))
     }
-    "load" => reply(Ok(base_codec::json_obj([("unavailable",base_codec::json_str("not measured"))])))
+    "load" => reply(Ok(self.host_load()))
     "tail" => reply(Ok(base_codec::json_str(log_tail(arg_str(args,0),arg_i64(args,1,50L).to_int()))))
     "jobJson" => reply(Ok(job_json(arg(args,0))))
     "written" => reply(Ok(base_codec::json_null()))
-    "seen" => reply(Ok(self.seen(arg_str(args,0),arg_str(args,1),arg_str(args,2))))
+    "seen" => reply(Ok(self.note_room_seen(arg_str(args,0),arg_str(args,1),arg_str(args,2))))
     "seenAt" => reply(Ok(match self.seen_at.get(arg_str(args,0)) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }))
     "forgetSeen" => { let _ = self.seen_at.remove(arg_str(args,0)); let _ = self.seen_written.remove(arg_str(args,0)); reply(Ok(base_codec::json_null())) }
     "closeRoom" => reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
@@ -261,7 +271,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
 
 // A source session's shared directory, made and noted as used, its record to be written (`write`) at most once
 // a minute (jobs/remote.ts `seen`).
-fn Remoting::seen(self : Remoting, workspace : String, peer : String, session : String) -> base_codec::Json {
+fn Remoting::note_room_seen(self : Remoting, workspace : String, peer : String, session : String) -> base_codec::Json {
   let parts = base_codec::json_arr([base_codec::json_str(workspace),base_codec::json_str(peer),base_codec::json_str(session)])
   let room = self.root+"/sessions/"+crypto::sha256_hex(base_codec::json_stringify(parts).to_bytes())
   let now = remote_now()
@@ -269,6 +279,23 @@ fn Remoting::seen(self : Remoting, workspace : String, peer : String, session : 
   let write = match self.seen_written.get(room) { Some(last) if now-last<60000L => false; _ => true }
   if write { let _ = station_sys::mkdir_p(room+"/work"); self.seen_written.set(room,now) }
   base_codec::json_obj([("work",base_codec::json_str(room+"/work")),("write",base_codec::json_bool(write)),("now",base_codec::json_int64(now))])
+}
+
+// Vault commands ask for a room outside #remote. Write its record through the same actor.
+fn Remoting::seen(self : Remoting, workspace : String, peer : String, session : String) -> base_codec::Json {
+  let seen = self.note_room_seen(workspace,peer,session)
+  if flag_of(seen,"write") {
+    match self.hosts {
+      Some(hosts) => {
+        let _ = hosts.actors.call_raw("#remote","writeSession",[
+          base_codec::json_str(workspace),base_codec::json_str(peer),base_codec::json_str(session),
+          base_codec::json_get(seen,"now").unwrap_or(base_codec::json_null()),
+        ],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
+      }
+      None => ()
+    }
+  }
+  seen
 }
 
 // A source session's tasks' directories and its room taken out of their places in one step (jobs/remote.ts
@@ -284,16 +311,12 @@ fn Remoting::close_room(self : Remoting, room : String, dirs : base_codec::Json,
   base_codec::json_obj([("aside",base_codec::json_arr(aside)),("room",gone)])
 }
 
-// A notice told to a session's agent (its home thread, delivered to it).
+// A notice to an agent is kept apart from the conversation its people read.
 fn Remoting::notify(self : Remoting, session : String, text : String) -> Unit {
-  let _ = self.db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT th.id AS thread FROM threads th JOIN sessions s ON s.key=th.home WHERE th.home=? AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(session)])? { Some(r) => r; None => return Ok(()) }
-    let thread = match sql_db::row_val(row,"thread") { Num(n,_) => n.to_int64(); _ => return Ok(()) }
-    let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:remote_now()}
-    let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[session])?
-    Ok(())
-  })
-  self.notified = true
+  match self.notices.push(self.db,session,text,remote_now()) {
+    Ok(pushed) => if pushed { self.notified = true }
+    Err(e) => io_eprintln(self.w,"could not queue station notice: "+e.message)
+  }
 }
 
 // file.put here: a file sent whole after the request (`bytes`, either spooled on disk or in-memory), or a chunk of it.
@@ -680,7 +703,11 @@ fn Remoting::remote_store(self : Remoting, op : String, args : Array[base_codec:
     "jobsUp" => reply(Ok(self.jobs_up()))
     "jobNotices" => {
       let out : Array[base_codec::Json] = []
-      match self.jobs.get(arg_str(args,0)) { Some(j) => { for n in j.notices { out.push(base_codec::json_obj([("at",base_codec::json_int64(n.at)),("text",base_codec::json_str(n.text))])) } }; None => () }
+      let notices = match station_store::list_job_notices(self.db,arg_str(args,0),newest=Some(arg_i64(args,1,20L).to_int())) {
+        Ok(rows) => rows
+        Err(e) => { reply(Err(rpc_err(e.message))); return }
+      }
+      for n in notices { out.push(base_codec::json_obj([("at",base_codec::json_int64(n.at)),("text",base_codec::json_str(n.text))])) }
       reply(Ok(base_codec::json_arr(out)))
     }
     "jobsEnds" => {

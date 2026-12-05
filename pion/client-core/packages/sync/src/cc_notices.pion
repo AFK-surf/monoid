@@ -197,9 +197,12 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
 }
 
 /// `attend.ts` `noticed`: notices new since the last look; whether any is to be shown now (`listened`: a page takes
-/// what is shown). Not here: `#pushing` (this core holds no push registration), so a page out of view still shows them.
+/// what is shown); none while the push registration was given and no page is in view (`#pushing`: the push says it).
 fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItemInput], listened : Bool) -> Bool {
   if !self.notify_on || !listened {
+    return false
+  }
+  if self.push_pushing && !self.attend_visible {
     return false
   }
   let now = self.choose_now()

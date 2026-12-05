@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "dmath"
 import "hostapi"
@@ -74,6 +74,7 @@ pub fn reset() -> Unit {
   sfbase::bar_timing.v = Option::None
   sfbase::bar_timed.v = Option::None
   first_page_timing.v = Option::None
+  first_page_ready_timing.v = Option::None
   place_switch.put(1.0, loc="src/sfapp/app.mbt:79:3-79:24@stillfail")
   home_sheet_at_start.v = false
   sfbase::peeks_reset()
@@ -103,6 +104,7 @@ pub fn reset() -> Unit {
   sfbase::first_splash_leaving.set(false)
   first_has.v = 0
   first_expired.set(false)
+  first_late.set(false)
   first_built_ready.set(false)
   first_held.set([])
   first_words.set("")
@@ -1351,12 +1353,6 @@ fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -
     page.box(fn(foot) { foot.height(.By(fn() { Some(nav_foot()) }), loc="src/sfapp/app.mbt:1397:25-1397:67@stillfail") |> ignore }, loc="src/sfapp/app.mbt:1397:5-1397:80@stillfail") |> ignore
   }, loc="src/sfapp/app.mbt:1382:3-1398:5@stillfail")
   |> ignore
-  q.box(fn(bar) {
-    bar.over(.Is(true), loc="src/sfapp/app.mbt:1401:5-1401:23@stillfail").lies_along(.Is(.Start), loc="src/sfapp/app.mbt:1401:5-1401:45@stillfail") |> ignore
-    // (nothing it shows has a tip: no chats' view, so nothing catching up)
-    home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), workspace, fn() { Option::None }, bell=false)
-  }, loc="src/sfapp/app.mbt:1400:3-1404:5@stillfail")
-  |> ignore
 }
 
 ///|
@@ -2341,6 +2337,39 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
         Some(told) if splash_from.v >= 0.0 && first_from.v >= 0.0 => {
           first_page_timing.v = Option::None
           told(v.cause_at() - splash_from.v, first_from.v - splash_from.v, splash_waited.get(), first_expired.get())
+          // (let in by first_page_ms before what it shows was answered: when it is, told after, first_late)
+          if first_expired.get() && !first_answered.get() && first_page_ready_timing.v is Some(_) {
+            first_late.set(true)
+          }
+        }
+        _ => ()
+      }
+    }
+  })
+  // The first page shown before what it shows was answered (first_late): the moment it is, as first_page_node read it
+  // before it showed (first_page_ready_by, of what is held alone: nothing asked for it, its pages hold what they show),
+  // told once (first_page_ready_timing); never where its workspace or shell is not known.
+  v.reacts(fn() {
+    if !first_late.get() {
+      return false
+    }
+    sfbase::page_declared_now() |> ignore
+    guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
+    guard first_wide.v is Some(wide) else { return false }
+    let held = sfbase::read_held_found(src)
+    first_page_ready_by(src, w, wide, fn(n, p) {
+      match held(n, p) {
+        Some(st) => st
+        Option::None => sfbase::TopicState::{ value: Option::None, error: Option::None, version: -1, waiting: false }
+      }
+    })
+  }, fn(ready) {
+    if ready && first_late.untracked() {
+      first_late.set(false)
+      match first_page_ready_timing.v {
+        Some(told) if splash_from.v >= 0.0 && first_from.v >= 0.0 => {
+          first_page_ready_timing.v = Option::None
+          told(v.cause_at() - splash_from.v, first_from.v - splash_from.v)
         }
         _ => ()
       }

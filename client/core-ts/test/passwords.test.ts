@@ -686,9 +686,9 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
   core.close();
 });
 
-test("Cross-layer fixed vector matches Node PasswordKeeper and Pion station_passwords byte-for-byte", async () => {
+test("Cross-layer fixed vector matches Node PasswordKeeper byte-for-byte", async () => {
   // Exact same fixed-key / fixed-eph vector verified by Node `station/test/passwords.test.ts`
-  // and Pion `pion/station-main/packages/station_passwords/src/passwords_test.pion`.
+  // (and historical `git show 487d755fb9:pion/station-main/packages/station_passwords/src/passwords_test.pion`).
   const { signPasswordObject } = await import("../src/passwords/crypto.ts");
   const edSeed = new Uint8Array(32).fill(0x11);
   const boxPub = "x25519:0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20";
@@ -1312,6 +1312,7 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x02));
   const totpSeed = "JBSWY3DPEHPK3PXP";
   let syncPolicies: Record<string, unknown>[] = [];
+  let extraCiphers: Record<string, unknown>[] = [];
   const makeSync = () => ({
     profile: { email, key: protectedKey },
     policies: syncPolicies,
@@ -1341,6 +1342,7 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
       { id: "exact", type: 1, organizationId: null, deletedDate: null, name: enc("Example exact"), login: { username: enc("x"), password: enc("pw-exact"), uris: [{ uri: enc("https://example.com/login"), match: 3 }] } },
       { id: "regex", type: 1, organizationId: null, deletedDate: null, name: enc("Example regex"), login: { username: enc("r"), password: enc("pw-regex"), uris: [{ uri: enc(String.raw`^https://example\.com/`), match: 4 }] } },
       { id: "never", type: 1, organizationId: null, deletedDate: null, name: enc("Example never"), login: { username: enc("n"), password: enc("pw-never"), uris: [{ uri: enc("https://example.com"), match: 5 }] } },
+      ...extraCiphers,
     ],
   });
   const secureStore = new Map<string, Uint8Array>();
@@ -1361,7 +1363,9 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
     if (req.url.startsWith("https://bw.test.local/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
     if (req.url.startsWith("https://bw.test.local/identity/connect/token")) {
       const form = fromUtf8(req.body ?? new Uint8Array());
-      if (!form.includes(encodeURIComponent(expectedHash))) return Promise.resolve(jsonResponse(400, { error_description: "invalid username or password" }));
+      // (a session's refresh, as an unlock after a lock asks, taken too)
+      const refresh = form.includes("grant_type=refresh_token");
+      if (!refresh && !form.includes(encodeURIComponent(expectedHash))) return Promise.resolve(jsonResponse(400, { error_description: "invalid username or password" }));
       return Promise.resolve(jsonResponse(200, { access_token: "a", refresh_token: "r", expires_in: 3600, Key: protectedKey, Kdf: 0, KdfIterations: 5000 }));
     }
     if (req.url.startsWith("https://bw.test.local/api/sync")) return Promise.resolve(jsonResponse(200, makeSync()));
@@ -1410,6 +1414,12 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   assert.equal(choosing.ok?.station, "studio (st)");
   assert.equal(choosing.ok?.stationAddress, "ws/st");
   assert.equal(JSON.stringify(choosing.ok).includes("pw-"), false);
+  // (each list says the plugin it was read of as the topic says it: its server, account, folder and unlock)
+  const vaultOf = (v: Record<string, unknown> | undefined) => [v?.serverUrl, v?.email, v?.folderName, v?.unlockEpoch];
+  const stateNow = (await askCall(host, core, ui, 122, "password.state", { workspace: "ws" })).ok;
+  assert.deepEqual(vaultOf(choosing.ok), vaultOf(stateNow));
+  assert.deepEqual(vaultOf(choosing.ok).slice(0, 3), ["https://bw.test.local", email, ""]);
+  assert.equal(typeof choosing.ok?.unlockEpoch, "number");
   // Subdomain-only Host login on a parent-domain card is not offered and nothing is sent even when named
   assert.equal((await ask(120, { site: "https://example.com", itemId: "sub-host", account: "sub", confirmed: true, expect: "ws/st" })).error?.code, "password_no_match");
   // script.google.com with a google.com login is not offered (Bitwarden DomainMatchBlacklist)
@@ -1495,9 +1505,179 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   assert.equal((refused.error?.message ?? "").includes("pw-"), false);
   refuseFill = false;
 
+  // Manual item selection: every login at once (names and accounts, no password), searched on the device; no pages
+  const manualAll = await ask(32, { site: "https://nothing.test", manual: true });
+  const allChoices = manualAll.ok?.choices as { id: string; name: string; username: string }[];
+  assert.equal(manualAll.ok?.manual, true);
+  assert.ok(allChoices.length > 6, `every login listed: ${allChoices.length}`);
+  assert.equal(new Set(allChoices.map((c) => c.id)).size, allChoices.length);
+  assert.ok(allChoices.some((c) => c.id === "other"));
+  assert.equal("total" in (manualAll.ok ?? {}), false);
+  assert.equal("hasMore" in (manualAll.ok ?? {}), false);
+  assert.equal(JSON.stringify(manualAll.ok).includes("pw-"), false);
+  // Shown on another card only, it is not this card's to confirm: nobody asked, nothing filled, listed again
+  await ask(321, { id: "si-other", site: "https://nothing.test", manual: true });
+  const asksBeforeOther = biometricAsks;
+  const otherCard = await ask(322, { id: "si-unshown", site: "https://nothing.test", itemId: "other", account: "c", confirmed: true, expect: "ws/st", manual: true });
+  assert.equal(biometricAsks, asksBeforeOther);
+  assert.equal(otherCard.ok?.filled, undefined);
+  assert.equal((otherCard.ok?.choices as unknown[]).length, allChoices.length);
+
+  // Confirming a manually picked unlinked item fills with strict Host rule (match: 1) and does not persist memory
+  const manualFill = await ask(33, { site: "https://nothing.test", itemId: "other", account: "c", confirmed: true, expect: "ws/st", manual: true });
+  assert.equal(manualFill.ok?.filled, true);
+  assert.deepEqual(fills[5]!.body.rule, { uri: "https://nothing.test", match: 1 });
+  const nextNormal = await ask(34, { site: "https://nothing.test" });
+  assert.equal(nextNormal.error?.code, "password_no_match");
+  assert.equal(fills.length, 6);
+
+  // Username changing after byte 256 during approval is rejected (full identity compared, not display prefix)
+  const prefix256 = "u".repeat(256);
+  extraCiphers = [
+    {
+      id: "long-u",
+      type: 1,
+      organizationId: null,
+      deletedDate: null,
+      name: enc("Long User"),
+      login: { username: enc(prefix256 + "-before"), password: enc("pw-long"), uris: [] },
+    },
+  ];
+  await askCall(host, core, ui, 341, "password.sync", { workspace: "ws" });
+  // List first so core records the full username shown to the person.
+  const listedLong = await ask(340, { site: "https://nothing.test", manual: true });
+  assert.equal((listedLong.ok?.choices as any[])?.find((c) => c.id === "long-u")?.username, prefix256);
+
+  // If a sync mutates the username suffix past byte 256 between list and Confirm,
+  // reject BEFORE askPerson (biometricAsks must not increment) and return the refreshed list.
+  extraCiphers = [
+    {
+      id: "long-u",
+      type: 1,
+      organizationId: null,
+      deletedDate: null,
+      name: enc("Long User"),
+      login: { username: enc(prefix256 + "-mid"), password: enc("pw-long"), uris: [] },
+    },
+  ];
+  await askCall(host, core, ui, 345, "password.sync", { workspace: "ws" });
+  const asksBeforePreConfirm = biometricAsks;
+  const changedBeforeApproval = await ask(346, {
+    site: "https://nothing.test",
+    itemId: "long-u",
+    account: prefix256,
+    confirmed: true,
+    expect: "ws/st",
+    manual: true,
+  });
+  assert.equal(biometricAsks, asksBeforePreConfirm, "must reject before askPerson when suffix changed after list");
+  assert.equal(changedBeforeApproval.ok?.filled, undefined);
+  assert.ok(Array.isArray(changedBeforeApproval.ok?.choices));
+  assert.equal(fills.length, 6);
+
+  // Now the refreshed list recorded `-mid`; if a sync mutates the suffix DURING askPerson,
+  // post-approval re-read must also reject and refuse to fill.
+  const prevAsk = host.secureAsk;
+  host.secureAsk = () => Effect.promise(async () => {
+    biometricAsks += 1;
+    extraCiphers = [
+      {
+        id: "long-u",
+        type: 1,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Long User"),
+        login: { username: enc(prefix256 + "-after"), password: enc("pw-long"), uris: [] },
+      },
+    ];
+    await askCall(host, core, ui, 343, "password.sync", { workspace: "ws" });
+  });
+  const changedDuringApproval = await ask(342, {
+    site: "https://nothing.test",
+    itemId: "long-u",
+    account: prefix256,
+    confirmed: true,
+    expect: "ws/st",
+    manual: true,
+  });
+  host.secureAsk = prevAsk;
+  assert.equal(biometricAsks, asksBeforePreConfirm + 1);
+  assert.equal(changedDuringApproval.ok?.filled, undefined);
+  assert.ok(Array.isArray(changedDuringApproval.ok?.choices));
+  assert.equal(fills.length, 6);
+
+  // Missing snapshot (a card never listed, or let go of past SIGNIN_CARDS_SHOWN) must require a fresh list even when
+  // the current username was shortened to match the displayed 256-byte prefix.
+  extraCiphers = [
+    {
+      id: "long-u",
+      type: 1,
+      organizationId: null,
+      deletedDate: null,
+      name: enc("Long User"),
+      login: { username: enc(prefix256), password: enc("pw-long"), uris: [] },
+    },
+  ];
+  await askCall(host, core, ui, 347, "password.sync", { workspace: "ws" });
+  const asksBeforeMissingSnap = biometricAsks;
+  const missingSnap = await ask(348, {
+    id: "si-evicted",
+    site: "https://nothing.test",
+    itemId: "long-u",
+    account: prefix256,
+    confirmed: true,
+    expect: "ws/st",
+    manual: true,
+  });
+  assert.equal(biometricAsks, asksBeforeMissingSnap, "must require fresh list when snapshot is missing");
+  assert.equal(missingSnap.ok?.filled, undefined);
+  assert.ok(Array.isArray(missingSnap.ok?.choices));
+  assert.equal(fills.length, 6);
+
+  extraCiphers = [];
+  await askCall(host, core, ui, 344, "password.sync", { workspace: "ws" });
+
   // Locked with a PIN: says to unlock where the plugin is (a PIN is not typed on the card)
   await askCall(host, core, ui, 16, "password.lock", { workspace: "ws" });
   const locked = await ask(17, { site: "https://other.test" });
   assert.equal(locked.error?.code, "password_locked");
-  assert.equal(fills.length, 5);
+  assert.equal(fills.length, 6);
+
+  // A confirmation asked under one unlock fills nothing once the plugin was locked and unlocked again while the person
+  // was asked (a fresh unlock is a fresh vault session): refused as locked, nothing sent; asked again, it fills
+  const unlockedFresh = await askCall(host, core, ui, 360, "password.unlock", { workspace: "ws", masterPassword });
+  assert.ok(unlockedFresh.ok !== undefined, JSON.stringify(unlockedFresh));
+  const listedFresh = await ask(361, { id: "si-epoch", site: "https://example.com" });
+  assert.ok(Array.isArray(listedFresh.ok?.choices));
+  const askOnce = host.secureAsk;
+  let relocked = false;
+  host.secureAsk = () => Effect.promise(async () => {
+    biometricAsks += 1;
+    // (the person's presence asked for the fill: meanwhile locked and unlocked again, once)
+    if (relocked) return;
+    relocked = true;
+    await askCall(host, core, ui, 362, "password.lock", { workspace: "ws" });
+    await askCall(host, core, ui, 363, "password.unlock", { workspace: "ws", masterPassword });
+  });
+  const pick = { id: "si-epoch", site: "https://example.com", itemId: "ex-1", account: "carol@work", confirmed: true, expect: "ws/st" };
+  // (the presence asked waits on calls of its own: settled until the fill is answered)
+  call(core, ui, 364, "password.signinFill", { workspace: "ws", station: "ws/st", ...pick });
+  const answeredAt = () => host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 364 && ("ok" in (m as object) || "error" in (m as object)));
+  for (let i = 0; i < 10 && answeredAt() < 0; i++) await host.settle();
+  assert.ok(answeredAt() >= 0, "the fill is answered");
+  const [[, acrossAnswer]] = host.emitted.splice(answeredAt(), 1);
+  const acrossUnlocks = acrossAnswer as { ok?: Record<string, unknown>; error?: { code: string; message: string } };
+  host.secureAsk = askOnce;
+  assert.equal(acrossUnlocks.error?.code, "password_locked", "a fresh vault session needs a fresh confirmation");
+  assert.equal(fills.length, 6, "nothing is sent for a confirmation of an earlier unlock");
+  // (the lock let go of what the card was shown: the same pick lists again, then confirmed afresh it fills)
+  const listedAgain = await ask(365, pick);
+  assert.ok(Array.isArray(listedAgain.ok?.choices), "listed again after the lock");
+  // (said of the unlock after the lock, one more, as the topic says it: a card holding the list before takes it no more)
+  assert.equal(listedAgain.ok?.unlockEpoch, (listedFresh.ok?.unlockEpoch as number) + 1);
+  assert.deepEqual(vaultOf(listedAgain.ok), vaultOf((await askCall(host, core, ui, 367, "password.state", { workspace: "ws" })).ok));
+  assert.equal(fills.length, 6);
+  const confirmedAgain = await ask(366, pick);
+  assert.equal(confirmedAgain.ok?.filled, true);
+  assert.equal(fills.length, 7);
 });

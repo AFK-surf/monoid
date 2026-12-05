@@ -235,6 +235,8 @@ pub fn ClientCore::history_syncing(self : ClientCore, stations : Array[String]) 
 
 fn ClientCore::history_told(self : ClientCore) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" })
+  // (how far a station caught up moved: the workspace in view's first round may be had, `#inViewFirst`)
+  self.links_moved()
 }
 
 /// `#catchingFrom`: the station's stream opened after the device was away from it: what changed meanwhile is being
@@ -319,6 +321,27 @@ pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, g
 }
 
 // ── its lists, then its history ──
+
+/// A station's stream resumed from its event cursor (`stillfail-resumed: 1`, `sync.ts` `#goesOn`): skip re-listing
+/// `GET /threads` and `GET /sessions`; when restored across restarts, sweep any history still behind from kept rows.
+pub fn ClientCore::history_stream_resumed(
+  self : ClientCore,
+  st : String,
+  restored : Bool = false,
+) -> Unit {
+  if !self.station_read_open(st) {
+    return
+  }
+  match self.station_sync(st) {
+    Some(sy) => sy.lane.on_idle(fn() -> Unit { self.history_lull(st) })
+    None => return
+  }
+  self.history_catching_from(st)
+  if restored {
+    self.history_start(st)
+  }
+  self.history_tally(st)
+}
 
 /// A station's stream opened (`snapshot`): caught up on from now, its threads and sessions listed, and once either
 /// came, its history swept (`#historyStart`) and what is behind tallied (`#tally`). Its lane's lull ends the catching up.
@@ -555,14 +578,14 @@ fn ClientCore::history_enqueue(self : ClientCore, st : String, sweep : Int, atte
 /// left behind.
 fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead, status : Int, body : base_codec::Json) -> Option[HistoryRead] {
   match read {
-    HistoryRead::Entries(id, _) => {
+    HistoryRead::Entries(id, path) => {
       if status < 200 || status >= 300 {
         self.history_caught_up(st, id, true)
         return None
       }
       // (an answer not put in, malformed or refused by the database, says nothing of how far it goes: not waited on)
       let put = match self.station_events(st) {
-        Some(ev) => match ev.apply_thread_entries(id, body) {
+        Some(ev) => match ev.apply_thread_entries(id, body, quiet=true) {
           sql::SqlResult::Ok(_) => true
           sql::SqlResult::Err(_) => false
         }
@@ -572,13 +595,60 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
         self.history_caught_up(st, id, true)
         return None
       }
-      let came = present::hw_arr(body, "entries").length()
+      let entries = present::hw_arr(body, "entries")
+      let came = entries.length()
       match base_codec::json_get(body, "last") {
         Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, id, n.to_int())
         _ => ()
       }
       self.history_caught_up(st, id, false)
-      if came > 0 { self.history_entries_read(st, id) } else { None }
+      if came > 0 {
+        self.chat_page_reads.touched = true
+        if self.has_open_chat_sub_for_thread(st, id) {
+          self.outbox.tell(CoreEvent::OverlayApplied(st, id.to_string(), "chat_window"))
+        }
+        // Use the O(log N) locally held max sequence (`store::log_max_n`, never remote `body.last`)
+        // so partial `After` catch-up pages warm the newest locally held entries immediately while
+        // older `from=` / `before=` pages outside both windows skip Markdown loading altogether.
+        let local_max = match store::log_max_n(self.db, "entry", st, id) {
+          sql::SqlResult::Ok(m) => m
+          sql::SqlResult::Err(_) => 0
+        }
+        let is_ranged = path.contains("from=") || path.contains("before=")
+        let should_warm = if !is_ranged {
+          local_max > 0
+        } else {
+          let mut min_n = 0
+          let mut max_n = 0
+          for i in 0..<came {
+            let n_opt = match base_codec::json_get(entries[i], "n") {
+              Some(base_codec::Json::Num(v, _)) => Some(v.to_int())
+              _ => match base_codec::json_get(entries[i], "seq") {
+                Some(base_codec::Json::Num(v, _)) => Some(v.to_int())
+                _ => None
+              }
+            }
+            match n_opt {
+              Some(n) if n > 0 => {
+                if min_n == 0 || n < min_n {
+                  min_n = n
+                }
+                if n > max_n {
+                  max_n = n
+                }
+              }
+              _ => ()
+            }
+          }
+          self.md_ahead_range_overlaps(st, id, min_n, max_n, local_max)
+        }
+        if should_warm {
+          self.md_ahead_thread(st, id, max_n_hint=Some(local_max))
+        }
+        self.history_entries_read(st, id)
+      } else {
+        None
+      }
     }
     HistoryRead::Detail(key, _) => {
       let tkey = tk(st, key)

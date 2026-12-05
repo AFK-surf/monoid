@@ -73,8 +73,10 @@ pub fn same_ask(a : ScreenAsk, b : ScreenAsk) -> Bool {
   a.max_width == b.max_width && a.max_height == b.max_height && a.quality == b.quality && a.bitrate == b.bitrate && a.fps == b.fps && a.chroma444 == b.chroma444 && a.gamepad_mouse == b.gamepad_mouse
 }
 
-/// The ask as the station reads it (its head line's `screen`), with `control` as sent and this device's own id (`self`).
-pub fn ScreenAsk::json(self : ScreenAsk, control : Bool, device : String) -> base_codec::Json {
+/// The ask as the station reads it (its head line's `screen`), with `control` as sent and this device's own id (`self`):
+/// its sound as Opus where what taps the view decodes it (`opus`, of an ask with sound alone) and the token its frames
+/// are taken under as datagrams (`datagrams`, where they are), as `mesh-wire.ts` `screen` says them.
+pub fn ScreenAsk::json(self : ScreenAsk, control : Bool, device : String, opus : Bool = false, datagrams : Int64 = 0L) -> base_codec::Json {
   let codecs : Array[base_codec::Json] = []
   for i in 0..<self.codecs.length() {
     codecs.push(base_codec::json_str(self.codecs[i]))
@@ -137,6 +139,12 @@ pub fn ScreenAsk::json(self : ScreenAsk, control : Bool, device : String) -> bas
   }
   if self.taken {
     f.push(("taken", base_codec::json_bool(true)))
+  }
+  if self.audio && opus {
+    f.push(("opus", base_codec::json_bool(true)))
+  }
+  if datagrams > 0L {
+    f.push(("datagrams", base_codec::json_int64(datagrams)))
   }
   if device.length() > 0 {
     f.push(("self", base_codec::json_str(device)))

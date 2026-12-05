@@ -78,6 +78,124 @@ test("the reader finds a file a session names as the worker does", { skip: binar
     const said = JSON.stringify(first);
     for (const sign of ["apps/x/lib/ifc/a.ex", "repos/new/src/main.ts", "\"dir\":true", "image/png", "text/markdown", "\"status\":403", "\"status\":404", "unknown session missing", "MEMORY.md"])
       assert.ok(said.includes(sign), sign);
+    // Untracked new files created AFTER the repository listing cache was populated (direct, nested suffix, ellipsis)
+    // and inside a git worktree (`.git` is a file) must be found immediately by both the Pion reader and reference.
+    put(join(w, "cue", "src", "brand_new.ts"), "export const v = 1;\n");
+    put(join(w, "cue", "apps", "x", "lib", "ifc", "after_cache.ex"), "defmodule Fresh do\nend\n");
+    // A git worktree whose `.git` is a file pointing to a repo's worktrees dir.
+    execFileSync("git", ["-C", join(w, "cue"), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"]);
+    execFileSync("git", ["-C", join(w, "cue"), "worktree", "add", "-q", "--detach", join(w, "wt-fresh")]);
+    put(join(w, "wt-fresh", "wt_untracked.ts"), "export const wt = true;\n");
+    const freshPaths = ["src/brand_new.ts", "ifc/after_cache.ex", "apps/.../after_cache.ex", "wt_untracked.ts"];
+    for (const p of freshPaths) {
+      const gotProg = await read(program, { key: "plain", path: p, lang: "en" }, "en");
+      const gotWork = await read(worker, { key: "plain", path: p, lang: "en" }, "en");
+      assert.deepEqual(gotProg, gotWork, p);
+      assert.equal(gotProg.status, undefined, `expected ${p} to resolve, got ${JSON.stringify(gotProg)}`);
+      assert.ok(String(gotProg.path).endsWith(p.split("/").at(-1)!), `path for ${p}: ${gotProg.path}`);
+    }
+    // Workspace direct fallback when cwd != workspace, and repo-basename prefix stripping.
+    for (const p of ["notes.md", "cue/src/brand_new.ts"]) {
+      const gotProg = await read(program, { key: "s", path: p, lang: "en" }, "en");
+      const gotWork = await read(worker, { key: "s", path: p, lang: "en" }, "en");
+      assert.deepEqual(gotProg, gotWork, p);
+      assert.equal(gotProg.status, undefined, `expected ${p} to resolve, got ${JSON.stringify(gotProg)}`);
+    }
+
+    // Shared repository caches under <data>/repos:
+    // 1) non-bare clone whose working tree HEAD is frozen behind fetched origin/main;
+    // 2) bare clone with origin/main and a stray stale sub-worktree inside it.
+    const git = (dir: string, ...args: string[]) =>
+      execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdio: "pipe" });
+    const commitAt = (dir: string, msg: string, epochSec: number) =>
+      execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", msg], {
+        stdio: "pipe",
+        env: { ...process.env, GIT_AUTHOR_DATE: `${epochSec} +0000`, GIT_COMMITTER_DATE: `${epochSec} +0000` },
+      });
+
+    const upstream = join(away, "upstream.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", upstream]);
+    const work = join(away, "upstream-work");
+    execFileSync("git", ["clone", "-q", upstream, work]);
+    put(join(work, "src", "shared_doc.ts"), "old v1\n");
+    git(work, "add", "-A");
+    commitAt(work, "v1", 1700000100);
+    git(work, "push", "-q", "origin", "HEAD:main");
+
+    // Non-bare clone in <data>/repos/stale stays checked out at v1.
+    const staleRepo = join(data, "repos", "stale");
+    execFileSync("git", ["clone", "-q", upstream, staleRepo]);
+    // Bare clone in <data>/repos/bare-proj configured with origin/* tracking refs + a stray stale sub-worktree.
+    const bareRepo = join(data, "repos", "bare-proj");
+    execFileSync("git", ["clone", "-q", "--bare", upstream, bareRepo]);
+    git(bareRepo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    git(bareRepo, "fetch", "-q", "origin");
+    repo(join(bareRepo, "stray-wt"), ["src/shared_doc.ts"]);
+
+    // Advance upstream to v2 with updated shared_doc.ts and brand-new files, then only `git fetch` in both shared clones.
+    put(join(work, "src", "shared_doc.ts"), "updated v2 content from origin/main\n");
+    put(join(work, "src", "only_on_origin_main.ts"), "export const fresh = 2;\n");
+    put(join(work, "docs", "guide", "intro.md"), "# guide\n");
+    git(work, "add", "-A");
+    commitAt(work, "v2", 1700000200);
+    git(work, "push", "-q", "origin", "HEAD:main");
+    git(staleRepo, "fetch", "-q", "origin");
+    git(bareRepo, "fetch", "-q", "origin");
+
+    // Session with an empty workspace (no local repo checkout) falls back to <data>/repos.
+    const emptyWs = join(data, "empty-ws");
+    mkdirSync(emptyWs, { recursive: true });
+    store.insertSession({ key: "empty", connect: "ember", runtime: "claude", profile: "own", workspace: emptyWs, token: "e", createdAt: 1, lastActiveAt: 1, ws: null } as Parameters<Store["insertSession"]>[0]);
+
+    for (const p of [
+      "src/shared_doc.ts",
+      "src/only_on_origin_main.ts",
+      "stale/src/only_on_origin_main.ts",
+      "bare-proj/src/only_on_origin_main.ts",
+      "docs/guide",
+      join(staleRepo, "src", "shared_doc.ts"),
+      join(staleRepo, "src", "only_on_origin_main.ts"),
+      join(bareRepo, "src", "only_on_origin_main.ts"),
+    ]) {
+      const gotProg = await read(program, { key: "empty", path: p, lang: "en" }, "en");
+      const gotWork = await read(worker, { key: "empty", path: p, lang: "en" }, "en");
+      assert.deepEqual(gotProg, gotWork, p);
+      assert.equal(gotProg.status, undefined, `expected ${p} to resolve, got ${JSON.stringify(gotProg)}`);
+      assert.ok(gotProg.git && typeof gotProg.git.ref === "string", `expected git object place for ${p}, got ${JSON.stringify(gotProg)}`);
+      assert.equal(gotProg.mtime, 1700000200 * 1000, `expected v2 commit mtime for ${p}`);
+      if (p === "src/shared_doc.ts" || p === join(staleRepo, "src", "shared_doc.ts")) {
+        assert.equal(gotProg.size, Buffer.byteLength("updated v2 content from origin/main\n"), `expected v2 size for ${p}`);
+      }
+      if (p === "docs/guide") assert.equal(gotProg.dir, true);
+    }
+
+    // Advance upstream to v3 and fetch: tree listing cache must invalidate immediately on the new ref OID.
+    put(join(work, "src", "added_in_v3.ts"), "export const v = 3;\n");
+    git(work, "add", "-A");
+    commitAt(work, "v3", 1700000300);
+    git(work, "push", "-q", "origin", "HEAD:main");
+    git(staleRepo, "fetch", "-q", "origin");
+    const v3Prog = await read(program, { key: "empty", path: "stale/src/added_in_v3.ts", lang: "en" }, "en");
+    const v3Work = await read(worker, { key: "empty", path: "stale/src/added_in_v3.ts", lang: "en" }, "en");
+    assert.deepEqual(v3Prog, v3Work);
+    assert.equal(v3Prog.status, undefined);
+    assert.equal(v3Prog.mtime, 1700000300 * 1000);
+
+    // Session whose cwd is inside a repo subdirectory resolves repo-relative paths inside cwd,
+    // while still refusing sibling files outside cwd with 403 outside.
+    const parentRepo = join(away, "sub-parent");
+    repo(parentRepo, ["packages/app/index.ts", "packages/other/secret.ts"]);
+    const subCwd = join(parentRepo, "packages", "app");
+    store.insertSession({ key: "subcwd", connect: "ember", runtime: "claude", profile: "own", workspace: emptyWs, cwd: subCwd, token: "sc", createdAt: 1, lastActiveAt: 1, ws: null } as Parameters<Store["insertSession"]>[0]);
+    const inSubProg = await read(program, { key: "subcwd", path: "packages/app/index.ts", lang: "en" }, "en");
+    const inSubWork = await read(worker, { key: "subcwd", path: "packages/app/index.ts", lang: "en" }, "en");
+    assert.deepEqual(inSubProg, inSubWork);
+    assert.equal(inSubProg.status, undefined);
+    assert.ok(String(inSubProg.path).endsWith("packages/app/index.ts"));
+    const outSubProg = await read(program, { key: "subcwd", path: "packages/other/secret.ts", lang: "en" }, "en");
+    const outSubWork = await read(worker, { key: "subcwd", path: "packages/other/secret.ts", lang: "en" }, "en");
+    assert.deepEqual(outSubProg, outSubWork);
+    assert.equal(outSubProg.status, 403);
   } finally {
     worker.close(); program.close();
     store.close();

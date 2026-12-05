@@ -275,6 +275,14 @@ pub fn version_of(db : sql::Sql) -> sql::SqlResult[Int] {
   }
 }
 
+pub fn sql_has_pending_station() -> String {
+  "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'"
+}
+
+pub fn sql_ensure_pending_station() -> String {
+  "CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)"
+}
+
 /// Bring `db` forward to `schema_version()`, each migration in its own transaction.
 /// Returns `Ok(false)` when the database version is newer than this core (read-only protection).
 pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
@@ -304,7 +312,14 @@ pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
       }
     }
   }
-  sql::SqlResult::Ok(true)
+  match db.all(sql_has_pending_station()) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+  }
+  match db.exec(sql_ensure_pending_station()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+  }
 }
 
 pub struct AccountDbHandle {
@@ -370,6 +385,8 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       }
       sql::SqlResult::Ok(_) => ()
     }
+    // (the logs' numbers apart from their items, `chat_held.pion`: no room to make them, read by their primary keys)
+    let _ = ensure_log_numbers(db)
     match ensure_shared_sidecar(db) {
       sql::SqlResult::Err(e) => {
         db.close()

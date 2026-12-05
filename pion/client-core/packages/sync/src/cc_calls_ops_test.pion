@@ -17,16 +17,19 @@ struct HeldStation {
   seen : Array[String]
   held : Array[(String, (effect::Exit[HttpReply]) -> Unit)]
   mut next : Int
+  // each request's body, in the order asked
+  bodies : Array[Bytes]
 }
 
 fn HeldStation::new() -> HeldStation {
-  HeldStation::{ seen: [], held: [], next: 0 }
+  HeldStation::{ seen: [], held: [], next: 0, bodies: [] }
 }
 
 fn HeldStation::transport(self : HeldStation) -> StationTransport {
   StationTransport::{
-    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       self.seen.push(m + " " + p)
+      self.bodies.push(b)
       self.held.push((m + " " + p, k))
     },
     stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -661,6 +664,44 @@ test "station read: permissions confirmed again while a read was out answer auth
   }
 }
 
+test "signin.fill: goes straight over transport, never enters outbox, and returns station refusal to caller" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+
+  // 1. Guarded 1Password fill (`origin` set): waits for station reply, never queues in outbox, surfaces HTTP 501.
+  let now = core.handle_wire("{\"id\":71,\"call\":\"signin.fill\",\"params\":{\"station\":\"" + station + "\",\"id\":\"si-1\",\"origin\":\"https://github.com\",\"login\":{\"username\":\"kevin\",\"password\":\"s3cret\"},\"keep\":true}}")
+  match now {
+    Some((txt, _)) => cc_calls_ops_must(false, "signin.fill must wait for station reply, got: " + txt)
+    None => ()
+  }
+  let _ = rt.run_ready()
+  cc_calls_ops_must(st.seen == ["POST /browser/sign-ins/si-1/fill-for"], "fill-for path: " + st.seen.length().to_string())
+  cc_calls_ops_must(core.local_outbox.pending_overlay_count() == 0 && sim_db.changing_rows.keys().length() == 0, "never enters outbox")
+  st.answer(501, "{\"error\":\"fill-for not supported\"}")
+  let _ = rt.run_ready()
+  let f71 = frame_of(ops_frames(core), 71)
+  cc_calls_ops_must(err_code(f71) == "http_501", "station 501 code: " + err_code(f71))
+  match f71 {
+    Some(j) => cc_calls_ops_must(base_codec::json_stringify(j).contains("fill-for not supported"), "station 501 message")
+    None => cc_calls_ops_must(false, "expected error frame for 71")
+  }
+
+  // 2. Station 200 returns Ok to the caller.
+  let _ = core.handle_wire("{\"id\":72,\"call\":\"signin.fill\",\"params\":{\"station\":\"" + station + "\",\"id\":\"si-1\",\"origin\":\"https://github.com\",\"login\":{\"username\":\"kevin\",\"password\":\"s3cret\"},\"keep\":false}}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  match ok_value(frame_of(ops_frames(core), 72)) {
+    Some(v) => cc_calls_ops_must(base_codec::json_stringify(v) == "{\"ok\":true}", "ok reply")
+    None => cc_calls_ops_must(false, "expected ok frame for 72")
+  }
+  cc_calls_ops_must(core.local_outbox.pending_overlay_count() == 0 && sim_db.changing_rows.keys().length() == 0, "still never in outbox")
+}
+
 test "cloud_op_k: a session that ended before the 401's refresh asks for no new token" {
   let rt = effect::Runtime::new()
   let pending : Array[(Int64, String, base_codec::Json)] = []
@@ -764,6 +805,28 @@ test "memory.put: PUT /memory with path, text and baseHash, and the memory read 
   }
 }
 
+test "copies.setSettings: PUT /copies/settings carries uploadMbps with the rest, as ops.ts picks it" {
+  let params = base_codec::json_obj([
+    ("station", base_codec::json_str(OPS_WS + "/st1")),
+    ("mode", base_codec::json_str("some")),
+    ("stations", base_codec::json_arr([base_codec::json_str("st2")])),
+    ("acceptOthers", base_codec::json_bool(true)),
+    ("uploadMbps", base_codec::json_num(25.0)),
+    ("s3", base_codec::json_arr([])),
+    ("ignored", base_codec::json_str("x")),
+  ])
+  match ops_request("copies.setSettings", params) {
+    OpResult::Ok(r) => {
+      cc_calls_ops_must(r.method == "PUT" && r.path == "/copies/settings", "PUT /copies/settings")
+      match r.body {
+        Some(b) => cc_calls_ops_must(base_codec::json_stringify(b) == "{\"mode\":\"some\",\"stations\":[\"st2\"],\"acceptOthers\":true,\"uploadMbps\":25,\"s3\":[]}", "picked body: " + base_codec::json_stringify(b))
+        None => cc_calls_ops_must(false, "a body")
+      }
+    }
+    _ => cc_calls_ops_must(false, "copies.setSettings maps")
+  }
+}
+
 test "memory.put: asked of the station at once, never queued; answered as the station answers, its 409 too" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
@@ -793,4 +856,22 @@ test "memory.put: asked of the station at once, never queued; answered as the st
   st.answer(409, "{\"error\":\"the file changed since it was read\"}")
   let _ = rt.run_ready()
   cc_calls_ops_must(err_code(frame_of(ops_frames(core), 42)) == "http_409", "409 told: " + err_code(frame_of(ops_frames(core), 42)))
+}
+
+test "signin.fill: an origin of white space alone is none, as ops.ts trims it: never sent to fill-for" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  let _ = core.handle_wire("{\"id\":81,\"call\":\"signin.fill\",\"params\":{\"station\":\"" + station + "\",\"id\":\"si-1\",\"origin\":\"  \",\"login\":{\"username\":\"kevin\",\"password\":\"s3cret\"},\"keep\":true}}")
+  let _ = rt.run_ready()
+  let mut guarded = 0
+  for seen in st.seen {
+    if seen == "POST /browser/sign-ins/si-1/fill-for" {
+      guarded += 1
+    }
+  }
+  cc_calls_ops_must(guarded == 0, "a blank origin guards nothing: " + st.seen.join(" | "))
 }

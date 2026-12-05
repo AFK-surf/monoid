@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 5dbdf6743ed8018727735e0b4d295d58e72fd2984453bfc31e9d6355434ab947
+// abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "mbt_compat"
 import "signals"
@@ -526,13 +526,15 @@ pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (
 
 ///|
 /// What every shell reads of workspace `ws` as its frame is built, whatever page it lands on, asked of `ask`: the lock
-/// and what waits in it, the marks, what is going on and going up or down, the workspace's status line, notifications'
+/// and what waits in it, the marks, what is going on, the workspace's status line, notifications'
 /// state: part of what each shell's first screen opens on (sfapp's home_opens, sfdesk's frame_opens), declared with it
 /// (opens_ahead_node), never waited for (Home shows, a switch is done, the splash goes, as before they were asked
-/// there). Whether all of it is answered.
+/// there). Whether all of it is answered. Never what comes and goes (`driveTransfers`): the core reads it from every
+/// station of the workspace while anything holds it, so it is held only where it shows (sfdesk's transfers keys), let
+/// go as a chat covers them.
 pub fn shell_opens(src : Source, ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
   let of = mbt_compat::MbtJson::String(ws)
-  let reads : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = [("lock", ({ let __mbt_pairs_551_14 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_551_14) })), ("workspaceMarks", marks_asked()), ("doing", mbt_compat::ordered_map_new()), ("driveTransfers", ({ let __mbt_pairs_554_24 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_554_24) })), ("status", ({ let __mbt_pairs_555_16 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_555_16) })), ("lockPrompts", mbt_compat::ordered_map_new()), ("notify", mbt_compat::ordered_map_new()), ("notify", notify_params(ws))]
+  let reads : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = [("lock", ({ let __mbt_pairs_551_14 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_551_14) })), ("workspaceMarks", marks_asked()), ("doing", mbt_compat::ordered_map_new()), ("status", ({ let __mbt_pairs_555_16 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_555_16) })), ("lockPrompts", mbt_compat::ordered_map_new()), ("notify", mbt_compat::ordered_map_new()), ("notify", notify_params(ws))]
   // (the stations' newer releases waiting for this person: sfpages station_updates.mbt, the bars' key of them)
   if (src.asks_station_updates)() {
     reads.push(("stationUpdates", ({ let __mbt_pairs_562_35 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_562_35) })))

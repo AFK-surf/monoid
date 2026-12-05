@@ -213,3 +213,15 @@ test "notice.bring: a chat not held found by its session's detail, its summary r
   let _ = rt.run_ready()
   ch_must(pt_unanswered(st1) == "", "nothing asked")
 }
+
+test "B1a #pushing: with the push registration given, no notice is shown while no page is in view; shown again once it is let go of" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  core.push_pushing = true
+  core.attend_visible = false
+  ch_must(!core.notice_noticed([nc_notice("p1", CH_WS)], true), "the push says it")
+  core.attend_visible = true
+  core.push_pushing = false
+  core.attend_visible = false
+  ch_must(core.notice_noticed([nc_notice("p2", CH_WS)], true), "not pushing: shown")
+}

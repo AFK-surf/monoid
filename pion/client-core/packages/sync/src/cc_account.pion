@@ -99,6 +99,8 @@ pub fn ClientCore::set_db_account_sub(
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
+  // (what waited behind the workspace in view was the account's)
+  self.in_view_waits_let_go()
   // (approving face to face is the account's: its try given up, the new devices showing its code let go)
   self.pair_let_go()
   self.classify_let_go()
@@ -120,6 +122,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.screens.clear()
   self.rigs_devices.clear()
   self.machine_logins.clear()
+  // (a relay sends what it takes to the account's station: let go of with it)
+  self.relays_close()
   self.composer_uploads.clear()
   self.ws_settings_read.clear()
   self.ways_let_go()
@@ -133,10 +137,14 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.agy_texts.clear()
   self.memory_docs.clear()
   self.link_cards.clear()
+  self.station_resources.clear()
+  self.board_staged.clear()
+  self.board_pictures.clear()
   self.projects_info.clear()
   self.drive_folders.clear()
   self.browse_held.clear()
   self.reader_books.clear()
+  self.station_origins.clear()
   // (the chat lists' windows and the threads ticked to copy to are the account's)
   self.chats_windows.clear()
   self.chat_cc.clear()
@@ -156,6 +164,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_places.clear()
   self.chat_place_order.clear()
   self.chat_sub_snapshots.clear()
+  self.chat_sub_targets.clear()
   self.chat_row_dest_ws.clear()
   let gathered = self.marks_wanted.keys()
   for i in 0..<gathered.length() {
@@ -186,6 +195,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.other_presets_held.clear()
   self.stars_held.clear()
   self.board_drafts_held.clear()
+  // (the drafts' files going up are the account's: the next one's are asked anew)
+  self.board_going.clear()
   // (what was chosen, drafted, borrowed or checked is the account's; the device's own records stay)
   self.choose.clear()
   self.forms.clear()
@@ -221,7 +232,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_workloads_pending.clear()
   self.station_workloads_seq.clear()
   self.doing.clear()
-  self.md_store.clear()
+  self.clear_all_md_stores()
   self.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
   self.router.invalidate_sub_cache_where(fn(_ : protocol::Topic) -> Bool { true })
 }
@@ -253,7 +264,7 @@ pub fn ClientCore::rebind_default_station(
   let prev_selves = self.events.viewer_selves
   self.workspace = eff_ws
   self.station = eff_st
-  self.md_store.set_station(eff_st)
+  self.md_stores.set_default_station(eff_st)
   self.local_outbox.set_station(eff_st)
   self.router.workspace = eff_ws
   let next_events = StationEvents::new(eff_ws, eff_st, self.db, self.outbox, off)
@@ -343,7 +354,8 @@ pub fn ClientCore::switch_account_db(
 
   // Atomically switch every DB holder to `new_db`.
   self.db = new_db
-  self.md_store.switch_db(new_db)
+  self.clear_all_md_stores()
+  self.md_stores.switch_db(new_db)
   self.router.switch_db(new_db)
   self.events.switch_db(new_db)
   self.local_outbox.switch_db(new_db)
@@ -425,7 +437,8 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
   self.extra_sync.clear()
 
   self.db = new_mem_db
-  self.md_store.switch_db(new_mem_db)
+  self.clear_all_md_stores()
+  self.md_stores.switch_db(new_mem_db)
   self.router.switch_db(new_mem_db)
   self.events.switch_db(new_mem_db)
   self.local_outbox.switch_db(new_mem_db)

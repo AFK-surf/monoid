@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
-import { MIGRATIONS, ensureChatColumns, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -160,6 +160,24 @@ test("chat_tag, its indexes and triggers, and chat_project are the same whicheve
   pn.close();
 });
 
+test("which Markdown trees are kept, many at once: store's md.pion asks what kept-cache.ts hasMdMany asks, a statement each MD_MANY, of the keys alone", () => {
+  const ts = fs.readFileSync(path.join(repoRoot, "client/core-ts/src/db/kept-cache.ts"), "utf8");
+  const pn = fs.readFileSync(path.join(repoRoot, "pion/client-core/packages/store/src/md.pion"), "utf8");
+  const tsSql = /hasMdMany[\s\S]*?sql\.all\("([^"]+)"/.exec(ts)?.[1];
+  const pnSql = /fn sql_md_has_many\(\) -> String \{\s*"([^"]+)"/.exec(pn)?.[1];
+  assert.ok(tsSql && pnSql, "both statements found");
+  assert.equal(pnSql, tsSql);
+  assert.equal(/const MD_MANY = (\d+);/.exec(ts)?.[1], /pub let MD_MANY : Int = (\d+)/.exec(pn)?.[1], "MD_MANY");
+  const db = nodeSql(path.join(dir, "md-many.db"));
+  ensureMdKept(db);
+  for (const [station, key] of [["s1", "15.a"], ["s1", "15.b"], ["s2", "15.c"]]) db.run("INSERT INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, 't:1', 2, 1, '[]')", [station, key]);
+  const found = db.all(pnSql, [JSON.stringify(["15.a", "15.c", "15.x", "15.b"]), "s1"]).map((r) => r[0]).sort();
+  assert.deepEqual(found, ["15.a", "15.b"]);
+  const plan = db.all(`EXPLAIN QUERY PLAN ${pnSql}`, [JSON.stringify(["15.a"]), "s1"]).map((r) => r[3]).join(" | ");
+  assert.match(plan, /SEARCH m USING PRIMARY KEY \(station=\? AND key=\?\)/, `a lookup by its key, not a scan: ${plan}`);
+  db.close();
+});
+
 test("an old Pion database migrates once: columns added, rows derived, chat_tag filled; the next open writes nothing", async () => {
   const sql = nodeSql(path.join(dir, "old.db"));
   // What Pion made before: migration 0 (the same as schema.ts's), with `core_runtime`'s typed `hidden`, `led`, `watched`.
@@ -260,6 +278,26 @@ test("log_bytes, log_bytes_done and their triggers are the same whichever core m
   await pion.open(pn);
   assert.deepEqual(roomOf(pn), tsMade, "made again as schema.ts makes it");
   assert.equal(pn.all("SELECT count(*) FROM log_bytes_done").map((r) => num(r[0]))[0], 0, "its counts let go");
+  ts.close();
+  pn.close();
+});
+
+test("the logs' numbers' indexes (entry_n, letter_n, transcript_n) are the same whichever core made them, and neither makes the other's again", async () => {
+  const names = LOG_NUMBERS.map(([n]) => n);
+  const numbersOf = (sql) => Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN (${names.map(() => "?").join(", ")})`, names).map(([n, s]) => [n, spaced(String(s))]));
+  const ts = nodeSql(path.join(dir, "numbers-ts.db"));
+  migrate(ts);
+  ensureLetters(ts);
+  ensureLogNumbers(ts);
+  const tsMade = numbersOf(ts);
+  assert.deepEqual(Object.keys(tsMade).sort(), [...names].sort());
+  const pn = nodeSql(path.join(dir, "numbers-pion.db"));
+  await pion.open(pn);
+  assert.deepEqual(numbersOf(pn), tsMade, "Pion makes what schema.ts makes");
+  await pion.open(ts);
+  assert.deepEqual(numbersOf(ts), tsMade, "schema.ts's kept as they are");
+  ensureLogNumbers(pn);
+  assert.deepEqual(numbersOf(pn), tsMade, "Pion's kept as they are");
   ts.close();
   pn.close();
 });

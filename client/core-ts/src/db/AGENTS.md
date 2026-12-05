@@ -9,6 +9,10 @@
 - Keep the chat list as an index window (`client/core-ts/src/views/views.ts` `#window`) with local overlays read separately by key (`client/core-ts/src/views/local.ts` `overlaid`). Keep link status outside row computation (`#chatsMade` reads no link) and keep per-station counts separate (`client/core-ts/test/hot-paths.test.ts`) so link catch-up rebuilds no rows, windows, or counts.
 - Derive indexed columns on write: SQLite JSON columns (`client/core-ts/src/db/schema.ts` `CHAT_COLUMNS`, matched against JS in `client/core-ts/test/list-rows.test.ts`) and core `Derive` columns (`state`, `watched`). Backfill rows written by older cores (`made` neither `CHAT_MADE` nor `CHAT_MADE_ALT`, which this core's upsert alternates so `chat_made_set` tells its writes from an older core's in-place update) on open. Every host opens SQLite with `locking_mode EXCLUSIVE`, so older rows are migrated before reads.
 
+## A log's numbers are read apart from its items
+
+- Each `entry`, `letter` and `transcript` row holds its item's JSON beside its number (WITHOUT ROWID), so a statement that reads a log's numbers, span or count by the primary key reads every leaf page of that log. Read them of the covering indexes `schema.ts` `LOG_NUMBERS` makes at every open (`client/core-ts/test/log-numbers.test.ts`), and say what a channel lacks from its span where it has no hole (`client/core-ts/src/channels/channels.ts` `behind`, `#fillNext`), its every number only where it has one.
+
 ## What is made of a record is kept beside it
 
 - Store per-record derived views through one mechanism (`client/core-ts/src/db/kept.ts` `KEPT`): declare the source table, trigger mode (`read` computes lazily on first read then updates on write, and `written` computes on every write), and `making` version. Views register makers via `Data.makes`.

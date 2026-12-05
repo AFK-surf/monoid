@@ -78,7 +78,7 @@ fn cancel_waiting(owner : TurnOwner, key : String) -> Unit {
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
 // resurrects on crash recovery or `Pion -> Node` handover.
 fn stop_wait_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.run("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND declared='waiting'", [base_codec::json_str(key)]) {
+  match db.run("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap'))", [base_codec::json_str(key)]) {
     Ok(n) => n > 0
     Err(_) => false
   }
@@ -194,7 +194,10 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   best
 }
 
-fn has_pending_delivery(db : sql_db::Db, key : String) -> Bool {
+// Whether `key` has input still to deliver: a message or letter in the store, or a notice told to it (`owner.notices`,
+// which the station alone keeps: actor.ts `notices`).
+fn has_pending_delivery(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None) -> Bool {
+  match notices { Some(n) => match n.pending.get(key) { Some(b) if b.length() > 0 => return true; _ => () }; None => () }
   match db.first("SELECT 1 FROM (SELECT session, thread FROM deliveries WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT session, thread FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL) p JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(_)) => true
     _ => false
@@ -237,7 +240,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Ok(Some(r)) => r
       _ => continue
     }
-    if has_pending_delivery(db, key) { continue }
+    if has_pending_delivery(db, key, notices=Some(owner.notices)) { continue }
     let last = match db.first("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [k]) {
       Ok(Some(r)) => r
       _ => continue
@@ -267,7 +270,14 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Err(err) => { io_eprintln(w, err); continue }
       _ => ()
     }
-    let body = if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else { wait_over_prompt(secs) }
+    let body = if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+      // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
+      let now_wall = clock_now_ms(w)
+      match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {
+        Some(words) => { owner.progress_reminded.set(key, now_wall); wait_over_prompt(secs) + "\n\n" + words }
+        None => wait_over_prompt(secs)
+      }
+    }
     let prompt = user_line(body)
     match start_runner(w, s, e, db, owner, srow, key, turn, prompt, false) {
       Err(err) => {

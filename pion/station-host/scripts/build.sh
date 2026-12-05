@@ -3,6 +3,8 @@
 # SQLite, HTTP and TLS come from the static `libstillfail_shell.a` (AGENTS.md), and the build refuses a binary that
 # links anything else.
 #   darwin-arm64  Apple's frameworks and /usr/lib alone (otool -L)
+#   win32-x64     zig 0.16.0 x86_64-windows-gnu: Windows' own DLLs alone (the UCRT's api-ms-win-* included)
+#   win32-arm64   zig 0.16.0 aarch64-windows-gnu: the same
 #   linux-x64     zig 0.16.0 x86_64-linux-gnu.2.28: glibc's libraries alone, no symbol newer than GLIBC_2.28 (readelf)
 #   linux-arm64   zig 0.16.0 aarch64-linux-gnu.2.28: the same
 #
@@ -20,7 +22,9 @@ case "$(uname -s)-$(uname -m)" in
   *) default_target="darwin-arm64" ;;
 esac
 target="${1:-$default_target}"
-out="${2:-$HOST_DIR/_build/stillfail-station-host-$target}"
+ext=""
+case "$target" in win32-*) ext=".exe" ;; esac
+out="${2:-$HOST_DIR/_build/stillfail-station-host-$target$ext}"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/station-host-build-$target.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
@@ -100,8 +104,20 @@ case "$target" in
     part="shell-station"
     libs=(-lunwind -lutil -lrt -lpthread -lm -ldl -lc -Wl,--gc-sections -s)
     ;;
+  win32-x64|win32-arm64)
+    zig="$(ensure_zig)" || exit 1
+    if [ "$target" = "win32-x64" ]; then
+      qbe_target="amd64_win"; cc=("$zig" cc -target x86_64-windows-gnu)
+    else
+      qbe_target="arm64_win"; cc=("$zig" cc -target aarch64-windows-gnu)
+    fi
+    cc_extra=(-fno-sanitize=undefined -ffunction-sections -fdata-sections)
+    part="shell-station"
+    libs=(-lshell32 -liphlpapi -lbcrypt -ladvapi32 -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp -lunwind
+      -Wl,--gc-sections -Wl,--stack,16777216 -s)
+    ;;
   *)
-    echo "build.sh: unsupported target '$target' (expected darwin-arm64, linux-x64, linux-arm64)" >&2
+    echo "build.sh: unsupported target '$target' (expected darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64)" >&2
     exit 2
     ;;
 esac
@@ -121,8 +137,11 @@ exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
 chmod +x "$work/cc.sh"
 CC="$work/cc.sh" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libhost.a" "$HOST_DIR/host_main"
+# pionc writes arm64_win's static library with no archive symbol map (pion/station-main/scripts/build.sh): indexed here,
+# or lld takes MinGW's own main for the program's.
+if [ "$target" = "win32-arm64" ]; then "${cc[0]}" ranlib "$work/libhost.a"; fi
 rt_extra=()
-if [ "$target" = "linux-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
+if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 mkdir -p "$(dirname "$out")"
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "$work/libhost.a" "$work/pion_rt.o" "$shell_lib" "${libs[@]}"
@@ -140,6 +159,44 @@ case "$target" in
         *) fail "links $dep, which is not Apple's" ;;
       esac
     done <<< "$deps"
+    ;;
+  win32-*)
+    # The PE's import table (machine and DLLs) read here: binutils' objdump does not read an ARM64 PE.
+    imports="$(python3 - "$out" <<'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+pe = struct.unpack_from("<I", d, 0x3C)[0]
+if d[pe:pe + 4] != b"PE\0\0": sys.exit("not a PE")
+machine, nsec = struct.unpack_from("<HH", d, pe + 4)
+opt = pe + 24
+optsz = struct.unpack_from("<H", d, pe + 20)[0]
+dirs = opt + (112 if struct.unpack_from("<H", d, opt)[0] == 0x20B else 96)
+secs = [struct.unpack_from("<8sIIII", d, opt + optsz + i * 40) for i in range(nsec)]
+def at(rva):
+    for _, vsz, va, rsz, raw in secs:
+        if va <= rva < va + max(vsz, rsz): return rva - va + raw
+    sys.exit("import table outside every section")
+print("machine:%04x" % machine)
+o = at(struct.unpack_from("<I", d, dirs + 8)[0])
+while struct.unpack_from("<I", d, o + 12)[0]:
+    n = at(struct.unpack_from("<I", d, o + 12)[0])
+    print(d[n:d.index(b"\0", n)].decode().lower())
+    o += 20
+PY
+)" || fail "is not a PE this script can read"
+    echo "$imports"
+    want="machine:8664"; [ "$target" = "win32-arm64" ] && want="machine:aa64"
+    [ "$(head -1 <<< "$imports")" = "$want" ] || fail "is not built for $target ($(head -1 <<< "$imports"))"
+    while IFS= read -r dll; do
+      case "$dll" in
+        machine:*) ;;
+        *curl*|*ssl*|libcrypto*|*sqlite*) fail "links $dll" ;;
+        api-ms-win-*.dll|kernel32.dll|ntdll.dll|ws2_32.dll|advapi32.dll|bcrypt.dll|bcryptprimitives.dll|crypt32.dll) ;;
+        iphlpapi.dll|userenv.dll|shell32.dll|ole32.dll|oleaut32.dll|combase.dll|propsys.dll|rpcrt4.dll|ktmw32.dll) ;;
+        dbghelp.dll|secur32.dll|ncrypt.dll|mswsock.dll|user32.dll|shlwapi.dll|version.dll) ;;
+        *) fail "links $dll, which is not Windows' own" ;;
+      esac
+    done <<< "$imports"
     ;;
   *)
     needed="$(readelf -d "$out" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"

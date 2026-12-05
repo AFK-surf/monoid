@@ -90,6 +90,9 @@ fn ClientCore::history_in_view(self : ClientCore, st : String) -> Bool {
 /// up where it was (looked for, where it never was); of each of another, a batch of the rest under way gives way, what
 /// did not come put back.
 pub fn ClientCore::history_focus_moved(self : ClientCore) -> Unit {
+  // (a link of a workspace switched to, waiting behind the one in view after a wake: no longer, `focusChanged`)
+  self.focus_changed()
+  self.marks_follow_focus()
   for st in self.history.links.keys() {
     let link = match self.history.links.get(st) {
       Some(l) => l
@@ -170,4 +173,15 @@ fn ClientCore::history_idle_on(self : ClientCore, st : String) -> Unit {
       fk(effect::Exit::Succeeded(()))
     })
   })
+}
+
+/// `focusMoved`: the viewer's marks of each station of the workspace in view now, asked in the background while it was
+/// not, asked as shown (`#marksAsk`); those of the others as they were asked.
+fn ClientCore::marks_follow_focus(self : ClientCore) -> Unit {
+  for st in self.marks_wanted.keys() {
+    match self.station_sync(st) {
+      Some(sync) => sync.marks_shown(self.history_in_view(st))
+      None => ()
+    }
+  }
 }

@@ -174,6 +174,8 @@ test "a borrower falls back on the login lent before only when the transport say
   debug_assert(!use(lend_failed("x",true,"codex",true,false,hour)),"refused itself")
   debug_assert(!use(lend_failed("x",true,"codex",false,false,hour - 1L)),"running out")
   debug_assert(!use(lend_failed("x",true,"claude",false,false,hour)),"a Claude token is never kept")
+  debug_assert(use(lend_failed("x",true,"agy",false,false,KEEP_AGY_MS)),"an Antigravity CLI sign-in lent before, not reached")
+  debug_assert(!use(lend_failed("x",true,"agy",false,false,KEEP_AGY_MS - 1L)),"an Antigravity CLI sign-in running out")
 }
 
 test "an account's sign-in goes whole with it, by how it signs in; a file not of its login is refused, not left out" {
@@ -205,7 +207,7 @@ test "an account moved away stays here a copy borrowed from its new host, of the
   let state = empty_state()
   base_codec::json_obj_set(moved_of(state),"sh-0123456789",share_json("{\"to\":\"b\",\"tell\":[\"c\",\"d\"]}"))
   // (a station told is not told again; once all were, nothing is kept of it)
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:Channel::new(1),state:state,rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:Mutex::new(Map::new()),statuses:None}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:state,rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:Mutex::new(Map::new()),statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()},borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0),skill_watch:None,watched:Map::new()}
   fake.moved_told("sh-0123456789","c")
   debug_assert(base_codec::json_stringify(base_codec::json_obj(moved_of(state))) == "{\"sh-0123456789\":{\"to\":\"b\",\"tell\":[\"d\"]}}",base_codec::json_stringify(base_codec::json_obj(moved_of(state))))
   fake.moved_told("sh-0123456789","d")
@@ -228,12 +230,63 @@ test "an account moved keeps a Copilot login in its variables, lent it does not;
 
 test "the workspaces' stations the share actor heard are what a member is shown of a share" {
   let seen : Mutex[Map[String,String]] = Mutex::new(Map::new())
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:Channel::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:seen,statuses:None}
-  let h = ShareHandle::{input:Channel::new(1),peers:Channel::new(1),answers:Channel::new(1),seen:seen}
+  let local_active : Mutex[Map[String,Int]] = Mutex::new(Map::new())
+  let slots_view : Mutex[Map[String,String]] = Mutex::new(Map::new())
+  let slot_freed = AtomicInt::new(0)
+  let c_ex = CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new()}
+  let h = ShareHandle::{input:Channel::new(1),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(1),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:seen,agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},copilot_exchanger:c_ex,local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None}
   debug_assert(h.seen().station == "" && !h.seen().shown("b",Some("w1")) && h.seen().shown("b",None), "none heard yet: none shown to a member, all to the station")
   fake.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"a\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"a\",\"b\"]},{\"workspace\":\"w2\",\"stations\":[\"a\",\"c\"]}]}"))
   fake.keep_seen()
   let now = h.seen()
   debug_assert(now.station == "a" && now.shown("a",Some("w2")), "this station: to every viewer")
   debug_assert(now.shown("b",Some("w1")) && !now.shown("b",Some("w2")) && now.shown("c",Some("w2")) && !now.shown("c",Some("w1")), "another: to its workspaces' viewers alone")
+}
+
+test "R4 P1-2: ShareMsg::Peer cancelled after entering input is skipped without Answered and unlinks spool" {
+  let plane = host_mesh::PlaneInbox::new()
+  let tmp = "/tmp/stillfail-share-cancel-r4.spool"
+  debug_assert(station_sys::write_file_mode(tmp, "payload".to_bytes(), 384, false), "create spool file")
+  let req = host_mesh::PeerRequest::local("w1", "st-b", "{\"method\":\"share.status\"}", plane, spool=Some(host_mesh::Spooled::{ path: tmp, sha256: "abc", error: "" }))
+  let input : Channel[ShareMsg] = Channel::new(4)
+  debug_assert(input.send(ShareMsg::Peer(req)), "enqueued into share input")
+  // Simulate request timing out after entering `h.input` before `Sharing::run` dequeues it.
+  req.cancel()
+  match input.try_recv() {
+    Ok(Some(Peer(got))) => {
+      debug_assert(take_peer_if_live(got) is None, "cancelled ShareMsg::Peer skipped before serve")
+      debug_assert(station_sys::lstat_raw(tmp).is_none(), "spooled file unlinked")
+      debug_assert(plane.input.try_recv().is_err(), "no Answered sent for cancelled request")
+    }
+    _ => debug_assert(false, "expected ShareMsg::Peer")
+  }
+}
+
+test "an Antigravity CLI sign-in is lent without its refresh token, kept by its borrower as agy keeps one" {
+  let auth = share_json("{\"token\":{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"refresh_token\":\"r\",\"expiry\":\"2026-12-05T04:03:50.018050262Z\"},\"auth_method\":\"consumer\",\"id_token_email\":\"lin@example.com\",\"project_id\":\"p\"}")
+  let expires = agy_expiry(auth)
+  debug_assert(expires == 1796443430018L,expires.to_string())
+  debug_assert(agy_expiry(share_json("{\"token\":{\"expiry\":\"2026-12-05T11:38:30.647882+09:00\"}}")) == 1796438310647L,"an offset")
+  debug_assert(agy_expiry(share_json("{}")) == 0L,"none")
+  let lent = agy_lent(auth,expires)
+  let text = base_codec::json_stringify(lent)
+  debug_assert(!text.contains("\"r\"") && !text.contains("refresh_token"),text)
+  debug_assert(jstr(lent,"runtime") == "agy" && jstr(lent,"email") == "lin@example.com" && jstr(lent,"auth_method") == "consumer",text)
+  debug_assert(jstr(jget(lent,"stored"),"project_id") == "p" && jget(jget(lent,"stored"),"token") is Null,text)
+  let kept = agy_lent_file(lent)
+  debug_assert(kept == "{\"auth_method\":\"consumer\",\"id_token_email\":\"lin@example.com\",\"project_id\":\"p\",\"token\":{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expiry\":\"2026-12-05T04:03:50.018050262Z\"}}",kept)
+  // (a host from before lends no `stored`: the borrower's file says it signs in as a person does)
+  let bare = agy_lent_file(share_json("{\"token\":{\"access_token\":\"a\",\"refresh_token\":\"r\"},\"email\":null,\"auth_method\":null}"))
+  debug_assert(bare == "{\"token\":{\"access_token\":\"a\"},\"auth_method\":\"consumer\"}",bare)
+}
+
+test "an Antigravity CLI sign-in renewed by agy keeps what the renewed one leaves out, the profile's own never marked run out" {
+  let had = share_json("{\"token\":{\"access_token\":\"a\",\"refresh_token\":\"r\",\"expiry\":\"2026-12-05T04:03:50Z\"},\"auth_method\":\"company\",\"project_id\":\"p\"}")
+  let marked = base_codec::json_stringify(agy_marked(had))
+  debug_assert(marked == "{\"token\":{\"access_token\":\"a\",\"refresh_token\":\"r\",\"expiry\":\"1970-01-01T00:00:00Z\"},\"auth_method\":\"company\",\"project_id\":\"p\"}",marked)
+  debug_assert(jstr(jget(had,"token"),"expiry") == "2026-12-05T04:03:50Z","the profile's own as it was")
+  let fresh = share_json("{\"token\":{\"access_token\":\"b\",\"refresh_token\":\"r2\",\"expiry\":\"2026-12-05T05:03:50Z\"},\"auth_method\":\"company\"}")
+  let merged = base_codec::json_stringify(agy_merged(had,fresh))
+  debug_assert(merged == "{\"token\":{\"access_token\":\"b\",\"refresh_token\":\"r2\",\"expiry\":\"2026-12-05T05:03:50Z\"},\"auth_method\":\"company\",\"project_id\":\"p\"}",merged)
 }

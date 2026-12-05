@@ -84,6 +84,14 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
     None => (-1).to_int64()
     Some(sess) => {
       let next_due = drain_and_emit(sess)
+      // Pre-parse at most one cooperative batch (8 items) of queued Markdown AFTER all pending
+      // `FrameOutbox` updates and topic refreshes have been emitted; return relative `0L`
+      // (matching TS `laterSleep(0)`) while backlog remains — `core_pion.c` alternates
+      // `last_ran_wake` with `g_head` so any queued UI message runs before the next batch,
+      // `pion_core_runtime_send` never blocks on background Markdown, and `stop()` leaves 0 timers.
+      if !sess.stopped && sess.core.md_ahead_has_work() && sess.core.md_ahead_step() {
+        return 0.to_int64()
+      }
       match next_due {
         None => (-1).to_int64()
         Some(due_ms) => {
@@ -156,6 +164,18 @@ pub extern "C" fn pion_core_runtime_send(
     protocol::ParseRequestResult::Ok(r) => r
   }
   sess.core.note_call_auth(raw)
+  // (what a call says it was asked under, checked as it comes, before anything of it is done: `cc_call_auth.pion`)
+  match req {
+    protocol::CoreRequest::Call(id, call_name, params, _) =>
+    match sess.core.verify_call_auth(call_name, params) {
+      Some(e) => {
+        emit_reply(protocol::CoreEvent::Err(id, e))
+        return
+      }
+      None => ()
+    }
+    _ => ()
+  }
   match req {
     protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
       // (a `have` or `from` of a value from before what it was asked under is not taken, `store.ts` `clientGenOk`)

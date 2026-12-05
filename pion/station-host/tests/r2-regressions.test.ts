@@ -6,6 +6,7 @@ import { type AddressInfo, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { mbStationBinary } from "../../../station/test/mb-harness.ts";
@@ -409,6 +410,102 @@ done
   } finally {
     s.tell({ op: "stop" });
     await s.ended;
+  }
+});
+
+test("a Claude chat receives station instructions and resumes its SQLite session ID after a cold restart", { skip }, async () => {
+  const data = fresh("claude-restart");
+  const app = fresh("claude-app");
+  const profile = join(data, "homes/cc");
+  mkdirSync(profile, { recursive: true });
+  mkdirSync(join(data, "agent/skills/machines"), { recursive: true });
+  writeFileSync(join(data, "agent/MEMORY.md"), "Fixture workspace memory");
+  writeFileSync(join(data, "agent/INSTRUCTIONS.md"), "Agent-local decoy");
+  const deployedInstructions = join(data, "deployment.md");
+  writeFileSync(deployedInstructions, "  Fixture deployment instructions  ");
+  writeFileSync(join(data, "agent/skills/machines/here.md"), "Fixture station memory", { mode: 0o644 });
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    maxWarmClaude: 0,
+    profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "fixture" }, home: "homes/cc" }],
+  }));
+  inWorkspace(data);
+  const path = toolsPath({
+    claude: [
+      "#!/bin/sh", "set -eu", 'sid=""',
+      'while [ "$#" -gt 0 ]; do',
+      '  case "$1" in',
+      '    --session-id|--resume) sid="$2"; printf "%s %s\\n" "$1" "$2" >> "$CLAUDE_CONFIG_DIR/launches"; shift ;;',
+      '    --append-system-prompt-file) cp "$2" "$CLAUDE_CONFIG_DIR/prompt"; shift ;;',
+      '    --disallowedTools) printf "%s\\n" "$2" > "$CLAUDE_CONFIG_DIR/disallowed"; shift ;;',
+      '  esac',
+      '  shift',
+      'done',
+      'IFS= read -r prompt',
+      'url=$(cat "$CLAUDE_CONFIG_DIR/mcp-url")',
+      'curl -fsS -o /dev/null "$url" -H "Authorization: Bearer $STILLFAIL_MCP_TOKEN" -H "Content-Type: application/json" --data \'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_state","arguments":{"kind":"all_done","done":"Fixture answered"}}}\'',
+      // The first turn's ID is in its result. Some resumed streams have no init frame at all.
+      'printf \'{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"done"}\\n\' "$sid"',
+    ].join("\n") + "\n",
+  });
+  const env = { PATH: path, STILLFAIL_RUNNER: process.env.STILLFAIL_RUNNER ?? "", STILLFAIL_SITE_INSTRUCTIONS: deployedInstructions };
+  const ready = async (station: Launched) => {
+    await station.next("ready", (m) => m.ready === true);
+    const port = (await station.next("mcp", (m) => m.serving === "mcp")).port as number;
+    writeFileSync(join(profile, "mcp-url"), "http://127.0.0.1:" + port + "/mcp");
+    return port;
+  };
+  const completed = (key: string, count: number) => within("Claude turn completed with all_done", 10_000, () => {
+    using db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const n = db.prepare("SELECT count(*) AS n FROM turns WHERE session_key=? AND outcome='completed' AND declared='all_done'").get(key)?.n;
+    const row = db.prepare("SELECT running, runtime_session_id FROM sessions WHERE key=?").get(key);
+    return n === count && row?.running === 0 ? row : null;
+  });
+  let station = await launch(data, app, env);
+  try {
+    const port = await ready(station);
+    const opened = await ask(port, "/admin-api/sessions", { body: JSON.stringify({ runtime: "claude", profile: "cc" }) });
+    assert.equal(opened.status, 200, opened.body);
+    const { key, thread: { id: thread } } = JSON.parse(opened.body);
+    {
+      using db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const workspace = db.prepare("SELECT workspace FROM sessions WHERE key=?").get(key)?.workspace;
+      assert.equal(typeof workspace, "string");
+      writeFileSync(join(String(workspace), ".stillfail-preset.json"), JSON.stringify({
+        id: "example", name: "Fixture preset", instructions: "Fixture preset instructions",
+        dirs: [{ path: "/project", skills: ["fixture-skill"], guides: [{ file: "AGENTS.md", text: "Fixture folder guide", whole: false }] }],
+      }));
+    }
+    const send = async (port: number, text: string) => {
+      const sent = await ask(port, "/admin-api/threads/" + thread + "/messages", { body: JSON.stringify({ text }) });
+      assert.equal(sent.status, 200, sent.body);
+    };
+    await send(port, "First turn");
+    const saved = (await completed(key, 1)).runtime_session_id;
+    assert.equal(typeof saved, "string");
+    assert.match(String(saved), /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+    assert.equal(readFileSync(join(profile, "launches"), "utf8").trim(), "--session-id " + saved);
+    const instructions = readFileSync(join(profile, "prompt"), "utf8");
+    for (const expected of [
+      "You work on this machine", "Fixture workspace memory", "Fixture station memory", "chat_state",
+      "Fixture deployment instructions", 'the preset "Fixture preset"', ".agents/skills): fixture-skill;",
+      '<folder-instructions path="/project/AGENTS.md">\nFixture folder guide\n(only its start: read the rest there)',
+      "<preset-instructions>\nFixture preset instructions\n</preset-instructions>",
+    ]) {
+      assert.ok(instructions.includes(expected), expected);
+    }
+    assert.ok(!instructions.includes("Agent-local decoy"));
+    assert.ok(instructions.indexOf("Fixture workspace memory") < instructions.indexOf("Fixture preset instructions"));
+    const disallowed = readFileSync(join(profile, "disallowed"), "utf8").trim().split(",");
+    for (const name of ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList"]) assert.ok(disallowed.includes(name), name);
+    station.tell({ op: "stop" });
+    await station.ended;
+    station = await launch(data, app, env);
+    await send(await ready(station), "After restart");
+    assert.equal((await completed(key, 2)).runtime_session_id, saved);
+    assert.deepEqual(readFileSync(join(profile, "launches"), "utf8").trim().split("\n"), ["--session-id " + saved, "--resume " + saved]);
+  } finally {
+    if (station.child.exitCode === null && station.child.signalCode === null) station.tell({ op: "stop" });
+    await station.ended;
   }
 });
 

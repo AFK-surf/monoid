@@ -48,7 +48,6 @@ const OVER: Record<string, number> = {
   "chat six pages": 264,
   "chat compact six pages": 264,
   "vaultUses": 128,
-  "usage": 112,
   "jobLog 400": 96,
   "jobLog 300": 72,
   "drive": 72,
@@ -107,6 +106,7 @@ const NOT_MEASURED: Record<string, string> = {
   accounts: UNBOUNDED, workspaces: UNBOUNDED, loginSessions: UNBOUNDED, status: UNBOUNDED, connection: UNBOUNDED, draft: UNBOUNDED, composer: UNBOUNDED,
   notify: UNBOUNDED, prefs: UNBOUNDED, doing: UNBOUNDED, adbShare: UNBOUNDED, rigs: UNBOUNDED, downloads: UNBOUNDED, driveTransfers: UNBOUNDED, lockPrompts: UNBOUNDED,
   admin: "still.fail's operators' console, not the app's", adminList: "still.fail's operators' console, not the app's", adminItem: "still.fail's operators' console, not the app's",
+  adminHubLoad: "operator console only, one range with fixed chart buckets",
   adminOverview: "still.fail's operators' console, not the app's", adminRelays: "still.fail's operators' console, not the app's",
   screenCard: "eight fields of one screen (screens.ts screenCard)", terminalCard: "six fields of one terminal (terminals.ts terminalCard)", imageNear: "the two pictures beside one, at most (placed.ts near)",
   stationDiag: "fourteen fields of one offline station's local diagnostics, capped at 2 hops, 8 addresses and 12 ways (< 2 KB: views/views.ts stationDiagView)",
@@ -203,7 +203,10 @@ const EMPTY: Record<string, Record<string, string>> = {
   "chatJobs summary": { jobs: ASKED_SO },
   // (its account unable to run, the disk filling, its context cut mid-turn)
   "agentCard": { attention: STATE },
-  "usage": { "wait.failing": ERROR },
+  // (prices are fetched separately via { prices: true } on the prices page)
+  "usage": { "wait.failing": ERROR, prices: ASKED_SO },
+  "usage all": { "wait.failing": ERROR, prices: ASKED_SO },
+  "usage prices": { "wait.failing": ERROR },
   // (notes: a station down, unread or not counting; the one asked is up and counted)
   "resources": { "wait.failing": ERROR, notes: WELL },
   "archive": { errors: ERROR, "wait.failing": ERROR },
@@ -518,6 +521,7 @@ const STILL: Record<string, string> = {
   "joinable": BY_PAGE("station.join: the stations of the account's workspaces, one joining another"),
   "terminals": BY_PAGE("terminal.view, terminal.end: a member opening one or ending it; the workspace has none open"),
   "memberships": READ_ONCE("views/memberships.ts readSoon, and again by station.join"),
+  "usage prices": READ_ONCE("station/sync.ts #usage: static model pricing tables, unchanged by new usage rows"),
   "workspaceWays": BY_PAGE("workspace.setWay: the rest is still.fail's relays, as /v1/me lists them"),
   "changelog news": UNTOLD("what this build got since the changelog was last shown: the device's build, said as a run starts (client.device), and the changelog shown (changelog.seen), on its own page"),
   "linkPreview page": CARD, "linkPreview pull": CARD, "linkPreview run": CARD, "filePeek picture": CARD, "filePeek text": CARD, "messagePeek": CARD, "chatPeek": CARD,

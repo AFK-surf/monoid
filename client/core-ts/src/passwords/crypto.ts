@@ -1,6 +1,6 @@
 // Wire formats and cryptographic primitives for third-party password manager grants and denials.
 // Canonical wire spec: see `station/src/passwords/crypto.ts`.
-// Mirrors `station/src/passwords/crypto.ts` and `pion/station-main/packages/station_passwords/src/crypto.pion`.
+// Mirrors `station/src/passwords/crypto.ts` (and historical `git show 487d755fb9:pion/station-main/packages/station_passwords/src/crypto.pion`).
 // Separate from the built-in vault (`stillfail-password-grant/1`, `stillfail-password-deny/1`, `stillfail-password-seal/1`).
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { x25519 } from "@noble/curves/ed25519.js";

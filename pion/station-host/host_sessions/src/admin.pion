@@ -60,6 +60,9 @@ fn set_thread_title(db : sql_db::Db, remoting : Remoting, thread : String, body 
     Ok(_) => ()
     Err(e) => return reply(500,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e.message))])))
   }
-  remoting.events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(id))])])
+  retitled(id)
+  let renamed = [base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(id))])]
+  remoting.events.changed(renamed)
+  match remoting.xshare { Some(x) => x.store_changed(renamed); None => () }
   reply(200,base_codec::json_stringify(base_codec::json_obj([("id",sql_db::int64_to_json(id)),("title",title_val)])))
 }

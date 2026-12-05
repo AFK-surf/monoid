@@ -163,6 +163,25 @@ export class KeptCacheStore {
     }
   }
 
+  /// Which of the texts keyed `keys` are kept here, in one statement for each MD_MANY of them: read-only, without
+  /// pulling the kept JSON trees into memory.
+  hasMdMany(station: string, keys: readonly string[]): Set<string> {
+    const out = new Set<string>();
+    if (!this.#mdKept || keys.length === 0) return out;
+    const unique = [...new Set(keys)];
+    try {
+      for (let i = 0; i < unique.length; i += MD_MANY) {
+        const some = unique.slice(i, i + MD_MANY);
+        const rows = this.#env.sql.all("SELECT m.key FROM json_each(?) AS k CROSS JOIN md_kept AS m WHERE m.station = ? AND m.key = k.value", [JSON.stringify(some), station]);
+        for (const r of rows) out.add(String(r[0]));
+      }
+    } catch {
+      this.#mdKept = false;
+      return new Set();
+    }
+    return out;
+  }
+
   /// Owners with cached trees from an older reading, in bounded pages, so updating them does not hold up the app.
   oldMdOwners(reading: number, after: { station: string; of: string }): { station: string; of: string }[] {
     if (!this.#mdKept) return [];

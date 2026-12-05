@@ -41,13 +41,31 @@ fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String,
   post_state(w,db,owner,session,args,true)
 }
 
-fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None) -> host_http::Reply {
+fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None, role : String = "owner", ws : Option[String] = None) -> host_http::Reply {
   let tid_i64 = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => n; _ => return reply(400,"invalid thread") }
   let id = sql_db::int64_to_json(tid_i64)
   let args = match ChooseCard::from_json(body) { Ok(j) => j; Err(e) => return reply(400,e) }
   let n = sql_db::int64_to_json(args.n)
   let label = args.option.trim()
   if label == "" { return reply(400,"missing option") }
+  // (a part's own card, the managed MCP servers' (`mcpServer`): who may choose on it is the part's to say, marks.ts)
+  let mcp_card : Option[(McpServers, base_codec::Json, String)] = match owner {
+    Some(o) => match o.mcp {
+      Some(m) => match db.first("SELECT card, ts FROM entries WHERE thread=?1 AND n=?2 AND kind='message'",[id,n]) {
+        Ok(Some(r)) => match base_codec::json_parse(text_column(r,"card")) {
+          Ok(c) if base_codec::json_get(c,"mcpServer") is Some(Obj(_)) => Some((m,c,text_column(r,"ts")))
+          _ => None
+        }
+        _ => None
+      }
+      None => None
+    }
+    None => None
+  }
+  match mcp_card {
+    Some((m,c,ts)) => match m.may(c,role,ws,tid_i64,ts) { Some(why) => return reply(403,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(why))]))); None => () }
+    None => ()
+  }
   let chosen = base_codec::json_str(label)
   let r = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     let row = match t.first("SELECT e.author,e.ts FROM entries e WHERE e.thread=?1 AND e.n=?2 AND e.kind='message' AND e.author_kind='agent' AND json_extract(e.card,'$.type')='options' AND EXISTS (SELECT 1 FROM json_each(e.card,'$.options') WHERE json_extract(value,'$.action')='close' AND json_extract(value,'$.label')=?3)",[id,n,chosen])? { Some(row) => row; None => return Err(reject("card does not offer that choice")) }
@@ -64,6 +82,14 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
   })
   match r {
     Ok(card_ts) => {
+      match (mcp_card, owner) {
+        (Some((m,c,ts)),Some(o)) if card_ts != "" => {
+          let option_id = match base_codec::json_parse(body) { Ok(b) => match base_codec::json_get(b,"optionId") { Some(Str(x)) if x.trim() != "" => Some(x.trim()); _ => None }; Err(_) => None }
+          m.chosen(w,db,o.data,c,viewer,label,tid_i64,ts,option_id)
+          o.inbox_changed = true
+        }
+        _ => ()
+      }
       if card_ts != "" {
         match owner {
           Some(o) => group_notify_card_ended(o.group_bridge, db, home_workspace(w, o.data).unwrap_or(""), tid_i64, card_ts)

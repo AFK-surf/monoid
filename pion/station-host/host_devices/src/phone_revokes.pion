@@ -67,9 +67,13 @@ pub fn DeviceEventsQueue::push(self : DeviceEventsQueue, ev : DeviceEvent) -> Un
   }
 }
 
-pub fn DeviceEventsQueue::wait(self : DeviceEventsQueue) -> Option[Bool] {
+pub fn DeviceEventsQueue::wait(self : DeviceEventsQueue, retry_ms : Int64 = -1L) -> Option[Bool] {
   if self.closed.load() != 0 { return None }
-  self.wake.recv()
+  if retry_ms < 0L { return self.wake.recv() }
+  match self.wake.recv_timeout(retry_ms) {
+    Ok(value) => value
+    Err(_) => Some(false)
+  }
 }
 
 pub fn DeviceEventsQueue::drain(self : DeviceEventsQueue) -> Array[DeviceEvent] {

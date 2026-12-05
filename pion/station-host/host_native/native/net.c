@@ -1,5 +1,10 @@
-// See net.h. Each call has a pipe its answer is told on, so a waiter polls it beside the caller's wake descriptor.
-#ifdef __APPLE__
+// See net.h. Each call has a pipe its answer is told on, so a waiter polls it beside the caller's wake descriptor
+// (Windows: an event, waited on beside the wake socket's own event).
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#elif defined(__APPLE__)
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
 #endif
@@ -9,18 +14,24 @@
 #include "net.h"
 
 #include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#include <bcrypt.h>
+#else
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/random.h>
+#endif
 #endif
 
 typedef void (*hn_complete)(void *ctx, uint64_t id, const uint8_t *json, size_t json_len, const uint8_t *error,
@@ -35,7 +46,11 @@ extern void sf_free(uint8_t *ptr, size_t len);
 struct hn_call {
   atomic_int refs;  // the caller's and, until it is answered, the shell's
   uint64_t id;
+#ifdef _WIN32
+  HANDLE done_event;  // set once the answer came (manual reset)
+#else
   int fds[2];
+#endif
   atomic_int done;
   char *json, *error;
   size_t json_len;
@@ -48,20 +63,40 @@ struct hn_call {
   struct hn_call *next;
 };
 
-static pthread_once_t once = PTHREAD_ONCE_INIT;
 static void *shell;
-static pthread_mutex_t calls_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct hn_call *calls;
 static uint64_t next_id = 1;
+#ifdef _WIN32
+static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+static SRWLOCK calls_lock = SRWLOCK_INIT;
+static void lock_calls(void) { AcquireSRWLockExclusive(&calls_lock); }
+static void unlock_calls(void) { ReleaseSRWLockExclusive(&calls_lock); }
+#else
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t calls_lock = PTHREAD_MUTEX_INITIALIZER;
+static void lock_calls(void) { pthread_mutex_lock(&calls_lock); }
+static void unlock_calls(void) { pthread_mutex_unlock(&calls_lock); }
+#endif
 
 int64_t hn_now_ms(void) {
+#ifdef _WIN32
+  return (int64_t)GetTickCount64();
+#else
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+#endif
 }
 
 int hn_random(void *out, size_t n) {
-#ifdef __APPLE__
+#ifdef _WIN32
+  for (size_t got = 0; got < n;) {
+    ULONG take = n - got > 0x40000000u ? 0x40000000u : (ULONG)(n - got);
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, (PUCHAR)out + got, take, BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return 0;
+    got += take;
+  }
+  return 1;
+#elif defined(__APPLE__)
   if (n) arc4random_buf(out, n);
   return 1;
 #else
@@ -77,8 +112,12 @@ int hn_random(void *out, size_t n) {
 
 static void unref(struct hn_call *c) {
   if (atomic_fetch_sub(&c->refs, 1) != 1) return;
+#ifdef _WIN32
+  CloseHandle(c->done_event);
+#else
   close(c->fds[0]);
   close(c->fds[1]);
+#endif
   free(c->json);
   free(c->error);
   free(c->bytes);
@@ -120,12 +159,12 @@ static void close_abandoned(struct hn_call *c) {
 static void completed(void *ctx, uint64_t id, const uint8_t *json, size_t json_len, const uint8_t *error,
                       size_t error_len, const uint8_t *bytes, size_t bytes_len, uint8_t has_bytes) {
   (void)ctx;
-  pthread_mutex_lock(&calls_lock);
+  lock_calls();
   struct hn_call **at = &calls, *c = NULL;
   for (; *at; at = &(*at)->next) {
     if ((*at)->id == id) { c = *at; *at = c->next; break; }
   }
-  pthread_mutex_unlock(&calls_lock);
+  unlock_calls();
   if (!c) return;
   if (error_len) c->error = copy(error, error_len);
   else c->json = copy(json, json_len);
@@ -138,39 +177,151 @@ static void completed(void *ctx, uint64_t id, const uint8_t *json, size_t json_l
   }
   atomic_store(&c->done, 1);
   close_abandoned(c);
+#ifdef _WIN32
+  SetEvent(c->done_event);
+#else
   ssize_t w;
   do w = write(c->fds[1], "", 1); while (w < 0 && errno == EINTR);
+#endif
   unref(c);
 }
 
+#ifdef _WIN32
+// A UTF-8 copy of what `wide` names (malloc'd; NULL when it cannot be made).
+static char *utf8_of(const wchar_t *wide) {
+  int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+  if (n <= 0) return NULL;
+  char *out = malloc((size_t)n);
+  if (out && WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, n, NULL, NULL) != n) { free(out); out = NULL; }
+  return out;
+}
+
+static wchar_t *wide_of(const char *utf8) {
+  int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
+  if (n <= 0) return NULL;
+  wchar_t *out = malloc((size_t)n * sizeof(wchar_t));
+  if (out && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, out, n) != n) { free(out); out = NULL; }
+  return out;
+}
+
+// The environment's `name` in UTF-8 (malloc'd; NULL when unset or empty): getenv is the ANSI code page's.
+static char *env_utf8(const wchar_t *name) {
+  DWORD n = GetEnvironmentVariableW(name, NULL, 0);
+  if (n <= 1) return NULL;
+  wchar_t *w = malloc((size_t)n * sizeof(wchar_t));
+  if (!w) return NULL;
+  DWORD got = GetEnvironmentVariableW(name, w, n);
+  char *out = got > 0 && got < n ? utf8_of(w) : NULL;
+  free(w);
+  return out;
+}
+
+// The shell's directory: the user's own temporary directory (GetTempPathW, which is per user as $TMPDIR/<uid> is).
+static BOOL CALLBACK start_shell(PINIT_ONCE o, PVOID param, PVOID *ctx) {
+  (void)o; (void)param; (void)ctx;
+  wchar_t tmp[MAX_PATH + 1];
+  DWORD n = GetTempPathW(MAX_PATH + 1, tmp);
+  char *base = n > 0 && n <= MAX_PATH ? utf8_of(tmp) : NULL;
+  if (!base) return TRUE;
+  size_t len = strlen(base);
+  while (len > 0 && (base[len - 1] == '\\' || base[len - 1] == '/')) base[--len] = '\0';
+  char dir[4096];
+  int w = snprintf(dir, sizeof dir, "%s\\stillfail-host-net", base);
+  free(base);
+  if (w > 0 && (size_t)w < sizeof dir) shell = sf_shell_start(dir, completed, NULL);
+  return TRUE;
+}
+#else
 static void start_shell(void) {
   const char *tmp = getenv("TMPDIR");
   char dir[4096];
   snprintf(dir, sizeof dir, "%s/stillfail-host-net-%ld", tmp && *tmp ? tmp : "/tmp", (long)getuid());
   shell = sf_shell_start(dir, completed, NULL);
 }
+#endif
 
 hn_call *hn_start(const char *op, const char *json, size_t json_len, const void *bytes, size_t bytes_len, int has_bytes) {
+#ifdef _WIN32
+  InitOnceExecuteOnce(&once, start_shell, NULL, NULL);
+#else
   pthread_once(&once, start_shell);
+#endif
   if (!shell) return NULL;
   struct hn_call *c = calloc(1, sizeof *c);
   if (!c) return NULL;
+#ifdef _WIN32
+  c->done_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!c->done_event) { free(c); return NULL; }
+#else
   if (pipe(c->fds) != 0) { free(c); return NULL; }
   for (int i = 0; i < 2; ++i) fcntl(c->fds[i], F_SETFD, FD_CLOEXEC);
+#endif
   atomic_init(&c->refs, 2);
   atomic_init(&c->done, 0);
   atomic_init(&c->abandoned, 0);
   atomic_init(&c->closed, 0);
   c->close_op = close_op_of(op);
-  pthread_mutex_lock(&calls_lock);
+  lock_calls();
   c->id = next_id++;
   c->next = calls;
   calls = c;
-  pthread_mutex_unlock(&calls_lock);
+  unlock_calls();
   sf_shell_call(shell, c->id, op, (const uint8_t *)json, json_len, bytes, bytes_len, has_bytes ? 1 : 0);
   return c;
 }
 
+#ifdef _WIN32
+// `wake` is a Winsock socket (pion_rt.c's wakeup pair, a cancellation's reader): readable, or its peer gone, once
+// woken. Its readiness is given an event of its own for the wait (WSAEventSelect records FD_READ at once when data is
+// already there), taken off again before returning so the runtime's WSAPoll of it is as it was.
+static int wake_ready(SOCKET s) {
+  WSAPOLLFD p = { .fd = s, .events = POLLRDNORM };
+  return WSAPoll(&p, 1, 0) > 0 && (p.revents & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL));
+}
+
+int hn_wait(hn_call *const *cs, int n, int wake, int64_t deadline_ms) {
+  if (n < 1 || n > 8) return HN_FAILED;
+  HANDLE events[9];
+  for (int i = 0; i < n; ++i) events[i] = cs[i]->done_event;
+  SOCKET ws = wake >= 0 ? (SOCKET)(uintptr_t)(unsigned)wake : INVALID_SOCKET;
+  WSAEVENT wev = WSA_INVALID_EVENT;
+  int k = n, rc = HN_FAILED;
+  if (ws != INVALID_SOCKET) {
+    wev = WSACreateEvent();
+    if (wev == WSA_INVALID_EVENT || WSAEventSelect(ws, wev, FD_READ | FD_CLOSE) != 0) {
+      if (wev != WSA_INVALID_EVENT) WSACloseEvent(wev);
+      return HN_FAILED;
+    }
+    events[k++] = wev;
+  }
+  for (;;) {
+    for (int i = 0; i < n; ++i) if (atomic_load(&cs[i]->done)) { rc = i; goto out; }
+    if (ws != INVALID_SOCKET && wake_ready(ws)) { rc = HN_WOKEN; goto out; }
+    DWORD ms = INFINITE;
+    if (deadline_ms > 0) {
+      int64_t left = deadline_ms - hn_now_ms();
+      if (left <= 0) { rc = HN_TIMEOUT; goto out; }
+      ms = left > 60000 ? 60000 : (DWORD)left;
+    }
+    DWORD got = WaitForMultipleObjects((DWORD)k, events, FALSE, ms);
+    if (got == WAIT_FAILED) { rc = HN_FAILED; goto out; }
+    for (int i = 0; i < n; ++i) if (atomic_load(&cs[i]->done)) { rc = i; goto out; }
+    if (wev != WSA_INVALID_EVENT && got == WAIT_OBJECT_0 + (DWORD)n) {
+      WSANETWORKEVENTS what;
+      if (WSAEnumNetworkEvents(ws, wev, &what) != 0 || (what.lNetworkEvents & (FD_READ | FD_CLOSE))) {
+        rc = HN_WOKEN;
+        goto out;
+      }
+    }
+  }
+out:
+  if (wev != WSA_INVALID_EVENT) {
+    WSAEventSelect(ws, NULL, 0);
+    WSACloseEvent(wev);
+  }
+  return rc;
+}
+#else
 int hn_wait(hn_call *const *cs, int n, int wake, int64_t deadline_ms) {
   struct pollfd fds[9];
   if (n < 1 || n > 8) return HN_FAILED;
@@ -191,6 +342,7 @@ int hn_wait(hn_call *const *cs, int n, int wake, int64_t deadline_ms) {
     if (rc > 0 && wake >= 0 && (fds[n].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) return HN_WOKEN;
   }
 }
+#endif
 
 void hn_cancel(hn_call *c) {
   if (!c || atomic_load(&c->done)) return;
@@ -427,10 +579,20 @@ char *hn_pairs_lines(const char *v, size_t vlen, size_t *out_len) {
 
 int hn_env_ca(char **out) {
   *out = NULL;
+#ifdef _WIN32
+  char *named = env_utf8(L"SSL_CERT_FILE");
+  if (!named) named = env_utf8(L"NODE_EXTRA_CA_CERTS");
+  if (!named) return 1;
+  wchar_t *wpath = wide_of(named);
+  free(named);
+  FILE *f = wpath ? _wfopen(wpath, L"rb") : NULL;
+  free(wpath);
+#else
   const char *path = getenv("SSL_CERT_FILE");
   if (!path || !*path) path = getenv("NODE_EXTRA_CA_CERTS");
   if (!path || !*path) return 1;
   FILE *f = fopen(path, "rb");
+#endif
   if (!f) return 0;
   hn_buf b = { 0 };
   char chunk[16384];

@@ -234,7 +234,7 @@ fn Plane::tell_ways_members(self : Plane, ws : String) -> Unit {
   match self.members.sink {
     Some((queue, wake)) => {
       let note = MemberNote::Told("ways", base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(ws))])), ws, "ways\u{0}" + ws)
-      if queue.send(move note) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+      if queue.put(note) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
     }
     None => ()
   }
@@ -261,6 +261,7 @@ fn Plane::ways_changed(self : Plane, ws : String, now : Int64, secs : Int64) -> 
   self.sync_ways_look(now, secs)
   self.tell_ways_cloud(secs)
   self.tell_ways_members(ws)
+  self.hub_publish_ways(ws)
   self.sync_bound_relays(secs)
 }
 

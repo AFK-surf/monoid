@@ -26,7 +26,12 @@ struct RunnerInput {
   inbox : host_runtime::Mailbox[String]
   sessions : host_runtime::Mailbox[Request]
   events : host_runtime::Mailbox[host_http::Publication]
+  // Cancelled when a person stops the turn (session_actions.pion): Claude Code is asked to interrupt it (claude.ts
+  // `interruptRequest`) and its process ended after STOP_GRACE_MS if the turn has not ended by then (own-process.ts).
+  stop : host_runtime::CancelToken
 }
+
+let STOP_GRACE_MS : Int64 = 30000L
 
 fn RunnerInput::report(self : RunnerInput, event : Request) -> Bool {
   if !self.sessions.send(event) { return false }
@@ -44,8 +49,6 @@ fn user_line(text : String) -> String {
   UserInput::{kind:"user",message:UserContent::{role:"user",content:[TextContent::{kind:"text",text:text}]}}.to_json()+"\n"
 }
 
-extern "C" fn kill(pid : Int, sig : Int) -> Int
-
 fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput) -> Result[Unit,String] {
   let argv = [spec.program]
   for arg in spec.args { argv.push(arg) }
@@ -56,7 +59,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
     let finished = host_runtime::CancelToken::new()
     let fd = host_runtime::subscribe(stop)
     if fd < 0 { return Err("cannot register runner stop") }
-    let pgid = child.pid
+    let tree = host_runtime::child_tree(child)
     let ready : Channel[Bool] = Channel::new(1)
     let outcome : Channel[Result[Unit,String]] = Channel::new(1)
     scope(w,fn(s : Scope) -> Unit {
@@ -71,16 +74,17 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
             let _ = ready.send(ok)
             if ok {
               let _ = r.wait(w,-1)
-              let _ = kill(-pgid,9)
+              if host_runtime::cancelled(stop) { tree.kill() }
             }
             r.close(w)
           }
         }
       })
-      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env) } } else { Err("cannot watch agent cancellation") }
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env,stop) } } else { Err("cannot watch agent cancellation") }
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })
+    tree.close()
     host_runtime::unsubscribe(w,stop,fd)
     outcome.recv().unwrap_or(Err("agent stopped"))
   })
@@ -93,7 +97,7 @@ fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,Stri
 
 enum AgentOutput { Out(Bytes); ErrorStream(Bytes); Closed; Idle }
 
-fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String]) -> Result[Unit,String] {
+fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String], stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let read = fn() -> Result[AgentOutput,String] {
     match proc::child_read_stderr_timeout(w,child,65536,0)? {
       Data(bytes) => return Ok(ErrorStream(bytes))
@@ -101,12 +105,12 @@ fn direct_claude(w : World, child : proc::Child, prompt : String, input : Runner
     }
     match proc::child_read_stdout_timeout(w,child,8192,50)? {
       Data(bytes) => Ok(Out(bytes))
-      Timeout => Ok(Idle)
+      Timeout => waited(stop)
       Eof => match proc::child_read_stderr_timeout(w,child,65536,0)? { Data(bytes) => Ok(ErrorStream(bytes)); _ => Ok(Closed) }
     }
   }
   let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN"),known:true}
-  stream_turn(w,prompt,input,credential,fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () })
+  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () })
 }
 
 // The setup token a Claude process runs on, as far as this station knows it: `known` false for one taken up from the
@@ -138,7 +142,7 @@ fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> O
 // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
 // of stdout were taken in, whole lines alone, as each chunk of them is done; `parts` holds what came of a line not
 // whole yet, kept from turn to turn on one process (a line after a turn's result, which none writes, goes with it).
-fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit) -> Result[Unit,String] {
+fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit) -> Result[Unit,String] {
   if prompt != "" {
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
@@ -146,7 +150,16 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
   let live = parse_claude::Live::new()
   let mut refused = false
   let mut limited = false
+  let mut session_id = input.resume
+  let mut asked_stop = -1L
   while true {
+    if host_runtime::cancelled(input.stop) {
+      let now = clock_monotonic_us() / 1000L
+      if asked_stop < 0L {
+        asked_stop = now
+        write(interrupt_request(input.turn))?
+      } else if now - asked_stop > STOP_GRACE_MS { return Err("agent stopped") }
+    }
     match input.inbox.receive() { Some(line) => { write(line)?; if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") } }; None => () }
     match read()? {
       ErrorStream(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
@@ -177,9 +190,10 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
             write(answer.to_json()+"\n")?
             continue
           }
-          if kind == "system" && field(frame,"subtype") == "init" {
-            let id = field(frame,"session_id")
-            if station_drivers::is_valid_uuid_v4(id) { let _ = input.report(Request::RuntimeId(input.key,input.turn,id)) }
+          let id = claude_session_id(frame, if session_id == "" { launched_id } else { session_id })
+          if id != "" && id != session_id {
+            if !input.report(Request::RuntimeId(input.key,input.turn,id)) { return Err("station stopped") }
+            session_id = id
           }
           if kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
             if !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
@@ -226,6 +240,22 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
     }
   }
   Err("agent stopped")
+}
+
+// Claude Code asked to interrupt its turn (claude.ts `interruptRequest`): the turn still ends with a result frame.
+fn interrupt_request(turn : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("type",base_codec::json_str("control_request")),("request_id",base_codec::json_str("interrupt-" + turn)),("request",base_codec::json_obj([("subtype",base_codec::json_str("interrupt"))]))])) + "\n"
+}
+
+// A new Claude process is given a UUID by the driver. A result can be the first frame seen when taking up a runner.
+fn claude_session_id(frame : base_codec::Json, launched_id : String) -> String {
+  let kind = field(frame, "type")
+  let init = kind == "system" && field(frame, "subtype") == "init"
+  if !init && kind != "result" { return "" }
+  let told = field(frame, "session_id")
+  if station_drivers::is_valid_uuid_v4(told) { return told }
+  if (init || !(prop(frame, "is_error") is Bool(true))) && station_drivers::is_valid_uuid_v4(launched_id) { return launched_id }
+  ""
 }
 
 // What an error result says (parse_claude frames.pion): its text, else its errors, else its subtype, at most 1000

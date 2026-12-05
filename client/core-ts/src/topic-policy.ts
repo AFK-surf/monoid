@@ -134,6 +134,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   adminItem: SENSITIVE,
   adminOverview: SENSITIVE,
   adminRelays: SENSITIVE,
+  adminHubLoad: SENSITIVE,
   chats: HOME_LASTING,
   projects: viewKept(8),
   project: viewKept(16),

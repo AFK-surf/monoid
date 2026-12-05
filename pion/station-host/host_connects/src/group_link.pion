@@ -2,7 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_runtime"
 
-extern "C" fn renameat(olddirfd : Int, oldpath : Ptr, newdirfd : Int, newpath : Ptr) -> Int
+extern "C" fn hc_fs_rename(root_fd : Int, from : Ptr, to : Ptr) -> Int
 
 // ── iroh `im/2` Link Client (`station/src/group/link.ts`) ──
 
@@ -452,7 +452,7 @@ extern "C" fn hc_fs_open_dir_under(root_fd : Int, rel : Ptr) -> Int
 // computes SHA-256 incrementally in 1 MiB pieces (O(1 MiB) memory), and uploads chunked or whole.
 fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile, deadline_ms : Int64, cancelled : AtomicInt) -> Result[base_codec::Json, String] {
   if group_op_expired(deadline_ms, cancelled) { return Err("group post cancelled/timed out") }
-  if file.root_dir == "" || !file.root_dir.starts_with("/") || file.rel_path == "" || file.rel_path.starts_with("/") {
+  if !drive_absolute(file.root_dir) || file.rel_path == "" || file.rel_path.starts_with("/") {
     return Err("invalid file path for " + file.name)
   }
   let root_fd = hc_fs_open_root(file.root_dir.as_cstr())
@@ -585,10 +585,10 @@ fn open_pinned_uploads_dir(root_dir : String) -> Result[(Int, Int), String] {
 }
 
 // Streaming download directly to pinned `uploads_dir_fd` using pure basename `.part-*` + SHA-256
-// verification + atomic `renameat` + real `-ELOOP` rejection (P1-4).
+// verification + atomic `hc_fs_rename` + real `-ELOOP` rejection (P1-4).
 fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, root_dir : String, upload_name : String) -> Result[String, String] {
   if sha256.length() != 64 { return Err("invalid file sha256") }
-  if root_dir == "" || !root_dir.starts_with("/") || upload_name == "" || upload_name.contains("/") || upload_name == "." || upload_name == ".." {
+  if !drive_absolute(root_dir) || upload_name == "" || upload_name.contains("/") || upload_name == "." || upload_name == ".." {
     return Err("invalid download destination")
   }
   let (status, sid, carry) = link.open_request("GET", "/spaces/" + group_url_encode(space) + "/files/" + group_url_encode(sha256), None, "")?
@@ -672,7 +672,7 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
     let _ = hc_fs_close_root(root_fd)
     return Err("refusing to overwrite directory or symlink at download destination")
   }
-  if renameat(uploads_fd, tmp_name.as_cstr(), uploads_fd, upload_name.as_cstr()) != 0 {
+  if hc_fs_rename(uploads_fd, tmp_name.as_cstr(), upload_name.as_cstr()) != 0 {
     let _ = hc_fs_unlink(uploads_fd, tmp_name.as_cstr(), 0)
     let _ = hc_fs_close_root(uploads_fd)
     let _ = hc_fs_close_root(root_fd)

@@ -10,12 +10,13 @@ import { Core } from "../core.ts";
 import { HostError } from "../error.ts";
 import type { BindOptions, Iroh } from "../iroh.ts";
 import { type BoundEndpoint, wrapIroh } from "../iroh-bindings.ts";
-import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type Host, type HttpRequest, type HttpResponse, type Pull, type Sql, type SqlRow, type SqlValue, type StreamResponse, SqlError, sqlError } from "../host.ts";
+import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type DuplexSocket, type Host, type HttpRequest, type HttpResponse, type Pull, type Sql, type SqlRow, type SqlValue, type StreamResponse, SqlError, sqlError } from "../host.ts";
 import { t } from "../i18n.ts";
 import type { ClientId, CoreMessage } from "../protocol.ts";
 import { service } from "../trace.ts";
 import { setOwnBuild, setOwnBuiltAt } from "../station/oldest.ts";
 import { collate } from "./collate.ts";
+import { makeDuplexInbox } from "./duplex-inbox.ts";
 import { pictureRelay, relayedPicture } from "../picture-relay.ts";
 
 /// Shared values frozen where they are shared (util.ts `checkShared`): the web's development build turns it on.
@@ -326,6 +327,55 @@ export class WebHost implements Host {
         Effect.forever(Effect.sleep(SOCKET_PING_MS).pipe(Effect.andThen(Effect.sync(() => socket.readyState === WebSocket.OPEN && socket.send(SOCKET_PING))))),
       );
       return { take: Effect.flatMap(Queue.take(frames), (v) => (v instanceof HostError ? Effect.fail(v) : Effect.succeed(v))) };
+    });
+  }
+
+  websocketDuplex(url: string, protocols: string[]): Effect.Effect<DuplexSocket, HostError, Scope.Scope> {
+    return Effect.gen(function* () {
+      const inbox = yield* makeDuplexInbox;
+      const encoder = new TextEncoder();
+      const socket = yield* Effect.acquireRelease(
+        Effect.callback<WebSocket, HostError>((resume) => {
+          const socket = new WebSocket(url, protocols);
+          const close = () => socket.close();
+          socket.binaryType = "arraybuffer";
+          let open = false;
+          socket.onopen = () => {
+            open = true;
+            resume(Effect.succeed(socket));
+          };
+          socket.onmessage = (event) => {
+            const frame = event.data;
+            if (typeof frame === "string") inbox.push(frame, encoder.encode(frame).byteLength, close);
+            else if (frame instanceof ArrayBuffer) inbox.push(new Uint8Array(frame), frame.byteLength, close);
+          };
+          socket.onclose = (event) => {
+            if (!open) resume(Effect.fail(new HostError(`websocket refused (${event.code})`)));
+            else inbox.end();
+          };
+          return Effect.sync(() => socket.close());
+        }),
+        (socket) =>
+          Effect.sync(() => {
+            socket.onopen = socket.onmessage = socket.onclose = null;
+              socket.close();
+              inbox.end();
+          }),
+        { interruptible: true },
+      );
+      return {
+        take: inbox.take,
+        send: (frame) =>
+          Effect.try({
+            try: () => {
+              if (socket.readyState !== WebSocket.OPEN) throw new Error("websocket not open");
+              if (typeof frame === "string") socket.send(frame);
+              else if (frame.buffer instanceof ArrayBuffer) socket.send(new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength));
+              else socket.send(new Uint8Array(frame));
+            },
+            catch: failed,
+          }),
+      };
     });
   }
 

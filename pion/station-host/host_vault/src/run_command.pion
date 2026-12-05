@@ -3,6 +3,7 @@ import "host_runtime"
 import "lock"
 import "proc"
 import "sql_db"
+import "station_sys"
 import "station_vault"
 
 pub struct VaultDoor {
@@ -64,15 +65,22 @@ fn signal_name(sig : Int) -> String {
   match sig { 1 => "SIGHUP"; 2 => "SIGINT"; 6 => "SIGABRT"; 9 => "SIGKILL"; 13 => "SIGPIPE"; 15 => "SIGTERM"; _ => "signal " + sig.to_string() }
 }
 
-fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env : Map[String,String], deadline : Int64, stop : host_runtime::CancelToken) -> Result[Ran,String] {
+fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env : Map[String,String], deadline : Int64, stop : host_runtime::CancelToken, active : () -> Bool = fn() -> Bool { true }) -> Result[Ran,String] {
   let options = proc::SpawnOptions::{..proc::spawn_options(),env_set:env,clear_env:true,cwd:cwd}
   let out = Capture::{text:StringBuilder::new(),count:0,cut:false}
   let mut code : Option[Int] = None
   let mut signal = ""
-  let ran = host_runtime::with_child(w,["/bin/sh","-c","exec 2>&1\n" + command],options,fn(child : proc::Child) -> Result[Unit,String] {
+  let mut timed_out = false
+  // (Git's sh on Windows, found by the run's environment, then the station's; none: what to do, as the output)
+  let sh = match host_runtime::posix_shell(w,env,station_sys::os_name() == "win32") {
+    Ok(v) => v
+    Err(why) => return Ok(Ran::{code:None,signal:"",output:why,cut:false,timed_out:false})
+  }
+  if host_runtime::cancelled(stop) || !active() { return Err("the grant expired or was taken back") }
+  let ran = host_runtime::with_child(w,[sh,"-c","exec 2>&1\n" + command],options,fn(child : proc::Child) -> Result[Unit,String] {
     proc::child_close_stdin(w,child)
     let scrub = grant.scrubber()
-    while !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline {
+    while !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline && active() {
       match proc::child_read_stdout_timeout(w,child,16384,100)? {
         Data(b) => out.push(scrub.push(b))
         Eof => {
@@ -85,14 +93,15 @@ fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env 
         _ => ()
       }
     }
+    timed_out = code.is_none() && signal == "" && !host_runtime::cancelled(stop) && active() && clock_monotonic_us() >= deadline
     out.push(scrub.end())
     Ok(())
   })
   match ran { Ok(_) => (); Err(_) => return Err("could not run the approved command") }
-  Ok(Ran::{code:code,signal:signal,output:out.text.to_string(),cut:out.cut,timed_out:code.is_none() && signal == ""})
+  Ok(Ran::{code:code,signal:signal,output:out.text.to_string(),cut:out.cut,timed_out:timed_out})
 }
 
-fn grant_error(e : GrantError) -> String {
+pub fn grant_error(e : GrantError) -> String {
   match e { Refused(_,why) => why; Storage => "vault storage unavailable" }
 }
 
@@ -119,7 +128,7 @@ pub enum Keep {
 pub fn VaultDoor::keeps(self : VaultDoor,w : World,keep : Keep,grant : RunGrant) -> Bool {
   match keep {
     Held(caller,home) => self.active(w,caller,home,grant)
-    Sent(until) => { let v = until.lock(); until.unlock(); v > clock_now_ms(w)/1000L }
+    Sent(until) => sent_grant_active(w,until)
   }
 }
 
@@ -176,18 +185,39 @@ pub fn VaultDoor::used(self : VaultDoor,w : World,remote : Remote) -> Option[Int
 
 // A grant's command run here with its secret given as its mode says, while `active` (incoming.ts `runWith`).
 pub fn VaultDoor::execute(self : VaultDoor,w : World,grant : RunGrant,command : String,cwd : String,variable : String,seconds : Int64,base : Array[(String,String)],keep : Keep) -> Result[Ran,String] {
-  let vars : Map[String,String] = Map::new()
-  for pair in station_vault::filter_base_env(base) { let (k,v) = pair; vars.set(k,v) }
-  if grant.username != "" { vars.set("STILLFAIL_USERNAME",grant.username) }
-  let end = clock_monotonic_us() + seconds*1000000L
   if grant.mode == "env" {
-    vars.set("STILLFAIL_SECRET",grant.secret)
-    if variable != "" { vars.set(variable,grant.secret) }
-    return run_command(w,grant,command,cwd,vars,end,self.stop)
+    let active = match keep {
+      Sent(until) => fn() -> Bool { sent_grant_active(w, until) }
+      Held(_, _) => fn() -> Bool { true }
+    }
+    return execute_env(w,grant,command,cwd,variable,seconds,base,self.stop,active)
   }
+  let vars = command_env(grant,base)
+  let end = clock_monotonic_us() + seconds*1000000L
   if grant.mode == "file" { return file_command(w,grant,command,cwd,variable,vars,end,self.stop) }
   if grant.mode == "ssh" || grant.mode == "proxy" { return self.socket_command(w,grant,command,cwd,variable,vars,end,keep) }
   Err("this grant cannot be used for a shell command")
+}
+
+fn command_env(grant : RunGrant, base : Array[(String,String)]) -> Map[String,String] {
+  let vars : Map[String,String] = Map::new()
+  for pair in station_vault::filter_base_env(base) { let (k,v) = pair; vars.set(k,v) }
+  if grant.username != "" { vars.set("STILLFAIL_USERNAME",grant.username) }
+  vars
+}
+
+pub fn sent_grant_active(w : World, until : Mutex[Int64]) -> Bool {
+  let end = until.lock()
+  until.unlock()
+  end > clock_now_ms(w)/1000L
+}
+
+pub fn execute_env(w : World, grant : RunGrant, command : String, cwd : String, variable : String, seconds : Int64, base : Array[(String,String)], stop : host_runtime::CancelToken, active : () -> Bool) -> Result[Ran,String] {
+  if variable != "" && !station_vault::is_valid_env_name(variable) { return Err("env must be a variable name") }
+  let vars = command_env(grant,base)
+  vars.set("STILLFAIL_SECRET",grant.secret)
+  if variable != "" { vars.set(variable,grant.secret) }
+  run_command(w,grant,command,cwd,vars,clock_monotonic_us()+seconds*1000000L,stop,active=active)
 }
 
 fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id : String,plain : Bool) -> Result[String,GrantError] {

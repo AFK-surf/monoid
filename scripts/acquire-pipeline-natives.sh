@@ -9,7 +9,10 @@
 # Expects JOB_END, RUNNER_TEMP, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA, and GH_TOKEN. Archives land in <out-dir>
 # (never the shell's inbox, which acquire-shell-station.sh may clear while both run): copy them into
 # $STILLFAIL_NATIVE_INBOX before `native.ts ensure`. A part not restored by the deadline is left to `ensure`, whose
-# error says what is missing.
+# error says what is missing, but for the runner on Linux x64: built here with cargo for this job's tests alone (never
+# published), as these jobs have no cargo-zigbuild, and a change to station/native/runner is published only once it
+# merges (main's jobs ran while its natives were still building it, and a branch's while its natives-build had not
+# handed it over yet).
 set -euo pipefail
 
 target="${1:?usage: acquire-pipeline-natives.sh <target> <reserve-seconds> <out-dir> <part>...}"
@@ -22,7 +25,6 @@ if ! [[ "$reserve" =~ ^[0-9]+$ ]] || [ "$#" -eq 0 ]; then
 fi
 : "${JOB_END:?JOB_END must be set}"
 mkdir -p "$out"
-[ "${GITHUB_REF:-}" = refs/heads/main ] && exit 0
 
 specs=()
 for part in "$@"; do specs+=("$part:$target"); done
@@ -38,6 +40,21 @@ lacking() {
   for a in "${assets[@]}"; do [ -f "$out/$a" ] || return 0; done
   return 1
 }
+# The runner's archive built here, as native.ts unpacks one: its file at the archive's root.
+runner_here() {
+  local spec a
+  for spec in $missing; do
+    [ "${spec%%:*}" = runner ] || continue
+    a="runner-$target-$(node scripts/native.ts key runner "$target").tar.gz"
+    [ -f "$out/$a" ] && continue
+    if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! command -v cargo >/dev/null 2>&1; then continue; fi
+    echo "runner:$target not published nor handed over: building it here for this job alone"
+    cargo build --release --locked --manifest-path station/native/runner/Cargo.toml &&
+      tar -czf "$out/$a" -C station/native/runner/target/release stillfail-runner ||
+      echo "::warning::runner:$target could not be built here"
+  done
+}
+if [ "${GITHUB_REF:-}" = refs/heads/main ]; then runner_here; exit 0; fi
 echo "not published: $(echo $missing); restoring from the same-SHA pipeline's natives-build artifacts"
 deadline=$(( JOB_END - reserve ))
 t0=$SECONDS
@@ -70,5 +87,6 @@ while lacking && [ "$(date +%s)" -lt "$deadline" ]; do
 done
 if lacking; then
   echo "::warning::same-SHA pipeline natives for $(echo $missing) not found before the deadline (run=${run:-none})"
+  runner_here
 fi
 exit 0

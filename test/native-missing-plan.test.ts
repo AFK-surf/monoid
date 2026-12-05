@@ -57,6 +57,9 @@ test("one part's key asks git of its own paths alone, and is the one off a listi
 test("a listing with changed, new, deleted, staged and ignored files is what git lists of each pathspec", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "native-inputs-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // (a git hook running this, pre-push's check, hands it GIT_DIR and the like: kept, they took this repository's
+  // commands, native.ts's listings too, to the checkout's own: a commit on its branch, the user in its shared config)
+  for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
   const g = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
   const put = (path: string, text: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
   g("init", "-q");
@@ -246,8 +249,11 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/station/packages/readops_core/src/selftest.pion", true],
     ["pion/base/packages/base_codec/src/lib.pion", true],
     ["pion/station-main/pion.toml", true],
-    ["pion/station-main/scripts/build.sh", true],
-    ["pion/station-main/packages/station_main/src/main.pion", true],
+    ["pion/station-main/packages/station_cli/src/cli.pion", true],
+    ["pion/station-host/pion.lock", true],
+    ["pion/station-host/scripts/build.sh", true],
+    ["pion/station-host/host_main/src/main.pion", true],
+    ["pion/station-host/host_native/native/net.h", true],
     ["pion/rules/packages/lock/src/lock.pion", true],
     ["client/i18n/catalog/zh/station.json", true],
     ["client/i18n/brand.ts", true],
@@ -256,12 +262,16 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/base/packages/base_codec/src/lib_test.pion", false],
     ["pion/station/AGENTS.md", false],
     ["pion/station/README.md", false],
-    ["pion/station-main/packages/station_main/src/main_test.pion", false],
+    ["pion/station-main/packages/station_cli/src/station_cli_test.pion", false],
     ["pion/station-main/packages/station_sys/native/station_sys_test.c", false],
     ["pion/station-main/packages/station_replica/scripts/sfb1-interop.mjs", false],
     ["pion/station-main/AGENTS.md", false],
     ["pion/station-main/CLAUDE.md", false],
     ["pion/station-main/README.md", false],
+    ["pion/station-host/AGENTS.md", false],
+    ["pion/station-host/tests/e2e/comma-worker.test.ts", false],
+    ["pion/station-host/host_upkeep/tests/integration.mjs", false],
+    ["pion/station-host/host_mesh/integration/src/main.pion", false],
     ["pion/rules/packages/lock/src/lock_test.pion", false],
     ["pion/rules/packages/AGENTS.md", false],
     ["pion/rules/packages/README.md", false],
@@ -331,10 +341,11 @@ test("native.ts status uses GraphQL publishedNames with zero REST calls when GH_
 test("acquire-shell-station.sh skips /artifacts while queued and restores once in_progress", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-shell-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const bin = join(dir, "bin"), inbox = join(dir, "runner-temp"), calls = join(dir, "calls.log"), tickFile = join(dir, "tick");
+  const bin = join(dir, "bin"), inbox = join(dir, "runner-temp"), calls = join(dir, "calls.log"), tickFile = join(dir, "tick"), githubEnv = join(dir, "github-env");
   mkdirSync(bin, { recursive: true });
   mkdirSync(inbox, { recursive: true });
   writeFileSync(tickFile, "0");
+  writeFileSync(githubEnv, "");
   const realNode = process.execPath;
   const assetName = `shell-station-linux-x64-${key("shell-station", "linux-x64")}.tar.gz`;
   writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
@@ -384,6 +395,7 @@ exit 1
       PATH: `${bin}:${process.env.PATH}`,
       JOB_END: String(Math.floor(Date.now() / 1000) + 120),
       RUNNER_TEMP: inbox,
+      GITHUB_ENV: githubEnv,
       GITHUB_REPOSITORY: "AFK-surf/monoid",
       GITHUB_REF: "refs/heads/feat/test",
       GITHUB_SHA: "deadbeef",
@@ -392,6 +404,7 @@ exit 1
     },
   });
   assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(readFileSync(githubEnv, "utf8").trim(), `STILLFAIL_NATIVE_INBOX=${inbox}/natives`);
   const log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
   // First tick was queued -> /artifacts must NOT be polled until tick 2 (in_progress).
   assert.equal(log.filter((l) => l.includes("/jobs")).length, 2, log.join("\n"));

@@ -1524,6 +1524,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
   })
   drain_dirsync_vfs(host, gen, mem, vfs, cur, noop, tells)
   assert(esc_err == "l.lnk is a symbolic link leading out of the directory")
+  assert(!vfs.files.contains(manifest_path))
 
   // Symlink escape via by_hash (existing link at a/b/ok -> ../x is inside a/b, reused at top-level bad -> ../x escapes!)
   let rel_target = "../x"
@@ -1550,7 +1551,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
   )
   let mut esc_err2 = ""
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(1.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(0.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Failed(e) => { esc_err2 = sessions_core::error_message(e); done(effect::Exit::Succeeded(())) }
         _ => assert(false)
@@ -1577,7 +1578,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
   )
   let mut untracked_err = ""
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(2.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(0.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Failed(e) => { untracked_err = sessions_core::error_message(e); done(effect::Exit::Succeeded(())) }
         _ => assert(false)
@@ -1601,7 +1602,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
   )
   let mut symdir_err = ""
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(2.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(0.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Failed(e) => { symdir_err = sessions_core::error_message(e); done(effect::Exit::Succeeded(())) }
         _ => assert(false)
@@ -1633,7 +1634,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
   )
   let mut rem_conflict = ""
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(2.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(0.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Failed(e) => { rem_conflict = sessions_core::error_message(e); done(effect::Exit::Succeeded(())) }
         _ => assert(false)
@@ -1647,7 +1648,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
   vfs.add_file(mirror_root + "/deep/sub/del.txt", "one", 420.0)
   let mut rem_res = base_codec::json_null()
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(2.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(0.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Succeeded(v) => { rem_res = v; done(effect::Exit::Succeeded(())) }
         _ => assert(false)
@@ -1663,7 +1664,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
 
   // (4) apply_plan mid-way normal failure still writes partial manifest via finish_k:
   //     Phase 3 writes `a_link` (valid inside symlink) first, then fails on `a_link/child.txt`
-  //     because `a_link` is now a symbolic link; `finish_k` persists `a_link` in manifest v4.
+  //     because `a_link` is now a symbolic link; `finish_k` persists `a_link` in manifest v2.
   let h_lnk = text_blob_id("sub")
   let h_fail = text_blob_id("fail-part")
   vfs.add_file(syncing + "/blobs/" + h_lnk, "sub", 420.0)
@@ -1688,7 +1689,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
   )
   let mut partial_err = ""
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(3.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    (port.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(1.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Failed(e) => { partial_err = sessions_core::error_message(e); done(effect::Exit::Succeeded(())) }
         _ => assert(false)
@@ -1697,7 +1698,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
   })
   drain_dirsync_vfs(host, gen, mem, vfs, cur, noop, tells)
   assert(partial_err == "cannot write a_link/child.txt on the target: file path contains a symbolic link: a_link. Transfers never follow links: name the file by a path without one")
-  // Verify a_link was persisted to manifest v4 despite the mid-way error!
+  // Verify a_link was persisted to manifest v2 despite the mid-way error!
   let mut m_after : Option[base_codec::Json] = None
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     (port.read_manifest_k)(rhost, manifest_path, fn(ex : effect::Exit[Option[base_codec::Json]]) -> Unit {
@@ -1710,7 +1711,7 @@ test "dirsync_r2_target_conflicts_removals_put_blobs_and_changes_cap" {
   drain_dirsync_vfs(host, gen, mem, vfs, cur, noop, tells)
   match m_after {
     Some(m) => {
-      assert(sessions_core::int_of(sessions_core::jget(m, "version")) == 4)
+      assert(sessions_core::int_of(sessions_core::jget(m, "version")) == 2)
       assert(files_of(Some(m)).contains("a_link"))
     }
     None => assert(false)
@@ -3634,12 +3635,13 @@ test "dirsync_w9_a2_remove_enoent_eacces_and_parent_escape" {
   }
   assert(err_msg.contains("cannot remove locked.txt on the target") && err_msg.contains("EACCES"))
   let m1 = match sessions_core::parse_json_strict(match vfs.files.get(manifest_path) { Some(t) => t; None => "" }) { Ok(j) => j; Err(_) => panic("bad json") }
+  assert(sessions_core::int_of(sessions_core::jget(m1, "version")) == 0)
   assert(files_of(Some(m1)).contains("locked.txt"))
 
   // 2. Retry after permissions fixed -> succeeds and removes from manifest
   let mut ok_removed = -1
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (ctx.dirsync.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(1.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    (ctx.dirsync.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(0.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Succeeded(v) => { ok_removed = sessions_core::int_of(sessions_core::jget(v, "removed")); done(effect::Exit::Succeeded(())) }
         _ => assert(false)
@@ -3669,7 +3671,7 @@ test "dirsync_w9_a2_remove_enoent_eacces_and_parent_escape" {
   )
   let mut untracked_removed = -1
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (ctx.dirsync.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(2.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    (ctx.dirsync.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(1.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Succeeded(v) => {
           untracked_removed = sessions_core::int_of(sessions_core::jget(v, "removed"))
@@ -3699,7 +3701,7 @@ test "dirsync_w9_a2_remove_enoent_eacces_and_parent_escape" {
   )
   let mut trav_err = ""
   fork_test(host, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (ctx.dirsync.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(3.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    (ctx.dirsync.sync_commit_k)(rhost, work, mirror, syncing, manifest_path, sessions_core::jnum(2.0), "/src", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Failed(e) => { trav_err = sessions_core::error_message(e); done(effect::Exit::Succeeded(())) }
         _ => assert(false)

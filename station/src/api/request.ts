@@ -1,4 +1,5 @@
 // A request to the admin API as the station takes it from the mesh (or another door), and its answer.
+import type { HubEventStream } from "./events.ts";
 import type { Viewer } from "../mesh/credential.ts";
 import type { Answer as WireAnswer } from "../mesh/wire.ts";
 import { type Lang, langOf } from "../ops/i18n.ts";
@@ -19,6 +20,7 @@ export type Request = {
   background?: boolean;
   /// The device no longer waits for this request (only reads use it).
   signal?: AbortSignal;
+  hubEvents?: HubEventStream;
 };
 
 /// Its answer, as the mesh's wire writes it (mesh/wire.ts `send`), plus internal admin hints (`noCache`).

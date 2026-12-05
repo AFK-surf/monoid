@@ -2,14 +2,14 @@
 // `store`'s `event_cursor.pion`; `link.ts` `new Cursor(heard)`, `toKeep` with each burst, `sync.ts` `snapshot`'s
 // `reading`/`owe`/`read` and `#paid`): written down in the burst of what its events changed, never while the station
 // is read afresh or a list of that reading could not be read; read back as the station's stream is first wired, the
-// next stream going on from it (`since=`). This core reads the station's lists afresh as every stream opens (its
-// transport says nothing of the station's `stillfail-resumed`), so a cursor kept never stands in for those reads.
+// next stream going on from it (`since=`). When a stream opens with `stillfail-resumed: 1` (and no reading is open or
+// owed), the core skips re-reading the station's lists afresh and preserves the cursor.
 
 import "store"
 
 /// The lists a reading afresh reads before where the device is may be written down again: the chats, then the
 /// threads and sessions (`snapshot`'s, of those this core reads as a stream opens).
-pub let HEARD_LISTS : Array[String] = ["chats", "threads", "sessions"]
+pub let HEARD_LISTS : Array[String] = ["chats", "marks", "threads", "sessions"]
 
 /// The station's address its cursor is kept by (`<workspace>/<station>`).
 pub fn StationEvents::heard_address(self : StationEvents) -> String {
@@ -46,9 +46,22 @@ pub fn StationEvents::heard_restored(self : StationEvents) -> Bool {
   self.cursor.restored
 }
 
+/// Whether a reading afresh is still under way or left a list owed (so the next stream must still read afresh).
+pub fn StationEvents::heard_needs_refresh(self : StationEvents) -> Bool {
+  self.cursor.busy() || self.cursor.has_owed()
+}
+
+/// Take and clear `cursor.restored` when a resumed stream opens (`link.ts` `restored = false`).
+pub fn StationEvents::take_restored(self : StationEvents) -> Bool {
+  let was = self.cursor.restored
+  self.cursor.restored = false
+  was
+}
+
 /// The station is read afresh (`snapshot`): where the device is is written down again only once `HEARD_LISTS` are
 /// read (`heard_list_read`), and what was written down is let go of. Answers the reading's epoch.
 pub fn StationEvents::heard_reading(self : StationEvents) -> Int {
+  self.clear_shared_reconciliation()
   // (a reading before it whose lists did not all answer, its stream gone, is let go of: this one reads them all, and
   // a reading left open would hold where the device is back for good)
   for _e in self.heard_readings.keys() {
@@ -75,6 +88,12 @@ pub fn StationEvents::heard_epoch(self : StationEvents) -> Int {
 /// A list of the station read (`ok`) or not, by a read begun in reading `epoch`: of that reading, owed where not read
 /// (`unread`), the reading done once all of its lists answered (`read`); a read of it begun since, where it was owed,
 /// paid (`#paid`). Where the device is is written down as either says.
+fn StationEvents::heard_shared_snapshot(self : StationEvents, epoch : Int, ok : Bool) -> Unit {
+  if !ok || self.staged_shared.is_none() {
+    self.heard_list_read("chats", epoch, ok)
+  }
+}
+
 pub fn StationEvents::heard_list_read(self : StationEvents, list : String, epoch : Int, ok : Bool) -> Unit {
   match self.heard_readings.get(epoch) {
     Some(left) => if left.get(list).is_some() {

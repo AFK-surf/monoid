@@ -98,11 +98,24 @@ test "a home workspace whose lock is named and not here yet lets nobody in by th
   }
 }
 
-test "another station's programs never reach this station's own ports or the ports it forwards" {
-  debug_assert(reserved_port(4100, [4100, 4200], false).is_some(), "the agents' door")
-  debug_assert(reserved_port(4200, [4100, 4200], false).is_some(), "the admin port")
-  debug_assert(reserved_port(5000, [4100], true).is_some(), "a forwarded port")
-  debug_assert(reserved_port(8080, [4100, 4200], false).is_none(), "a service's port")
+test "loopback device dials share station, gateway and forwarded port reservations" {
+  let plane = PlaneInbox::new()
+  plane.set_own_ports([4100, 4200])
+  for port in [4100, 4200] {
+    debug_assert(plane.device_port_revision(port, None).is_err(), "the station's own listener")
+  }
+  plane.listener_starting()
+  debug_assert(plane.device_port_revision(8080, None).is_err(), "a gateway bind has no known port yet")
+  plane.listener_started(4300, gateway=true)
+  debug_assert(plane.device_port_revision(4300, None).is_err(), "the peer gateway")
+  let before = match plane.device_port_revision(5000, None) { Ok(r) => r; Err(e) => panic(e) }
+  plane.listener_starting()
+  plane.listener_started(5000)
+  debug_assert(plane.device_port_revision(5000, None).is_err(), "a live forward")
+  plane.forget_forwarded_port(5000)
+  debug_assert(plane.device_port_revision(5000, Some(before)).is_err(), "a forward opened and closed during the dial")
+  debug_assert(plane.device_port_revision(5000, None).is_ok(), "a fresh dial sees the forward is gone")
+  debug_assert(plane.device_port_revision(8080, None).is_ok(), "an ordinary device service")
 }
 
 test "a pending lock file that cannot be read, or does not read as one, still lets nobody in by the control plane's word" {
@@ -259,12 +272,12 @@ test "a stream told as it goes is its viewer's as they were: another workspace, 
 test "member 413 early rejection frees frame, drains inbound bytes until EOF, and reclaims stream cleanly" {
   let store = station_cloud::CloudStore::open("/tmp/empty-413-test", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
+    hub: HubRuntime::new("", "", "", store.fs, 0L),
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
     members: Members::new(),
     gate: Gate::new(),
-    own: [],
     inbox: PlaneInbox::new(),
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(3), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
     version: "test",

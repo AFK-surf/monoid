@@ -1306,9 +1306,10 @@ test("a_thread_removed_while_a_history_batch_is_kept_stays_removed", async () =>
 test("a_cached_chat_opens_while_the_station_prepares_its_history_sweep", async () => {
   const s = await ui(manyChats(60, 3));
   const data = s.core.inner.data;
-  const numbers = data.logNumbers.bind(data);
+  // (each channel looked at reads its span: channels.ts `behind`, `next`)
+  const numbers = data.logSpan.bind(data);
   const inspected: string[] = [];
-  data.logNumbers = (...args) => {
+  data.logSpan = (...args) => {
     const result = numbers(...args);
     if (args[0] !== "entry" || args[1] !== ST || args[2] === "1") return result;
     inspected.push(args[2]);
@@ -1338,10 +1339,11 @@ test("a_cached_chat_opens_while_changed_channels_are_checked", async () => {
   const s = await ui(manyChats(60, 3));
   await s.host.time.pass(5_000, 50);
   const data = s.core.inner.data;
-  const numbers = data.logNumbers.bind(data);
+  // (each channel looked at reads its span: channels.ts `behind`, `next`)
+  const numbers = data.logSpan.bind(data);
   const inspected = new Set<string>();
   let checking = false;
-  data.logNumbers = (...args) => {
+  data.logSpan = (...args) => {
     const result = numbers(...args);
     if (!checking || args[0] !== "entry" || args[1] !== ST || args[2] === "1") return result;
     inspected.add(args[2]);
@@ -3975,7 +3977,7 @@ test("a_transcript_shows_its_latest_page_and_the_ones_before_as_asked", async ()
   again.core.close();
 });
 
-test("an_agents_history_shown_is_brought_whole_and_its_card_its_latest_page_alone", async () => {
+test("an_agents_history_shown_brings_its_latest_page_and_loads_older_pages_on_demand", async () => {
   const items = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `e${from + i}`);
   const answers: J = base();
   answers["GET /sessions/k1/timeline?before=1000000000000000&limit=200&brief=1"] = { start: 300, entries: items(300, 499), end: 500 };
@@ -3995,11 +3997,64 @@ test("an_agents_history_shown_is_brought_whole_and_its_card_its_latest_page_alon
   assert.deepEqual([latest(), older()], [1, 0]);
   core.receive(s.ui, { kind: "unsubscribe", id: 10, unsubscribe: true });
   await read();
-  // Its history shown: what is before it is brought, page after page, down to its first entry.
+  // Its history shown: only its latest page is held; older pages are not automatically backfilled.
   core.receive(s.ui, { kind: "subscribe", id: 11, subscribe: { topic: "history", station: ST, key: "k1" } });
+  for (let i = 0; i < 3; i++) await read();
+  assert.equal(older(), 0);
+  assert.deepEqual([core.inner.data.logSpan("transcript", ST, "k1")?.min, core.inner.data.logCount("transcript", ST, "k1", 0, 499)], [300, 200]);
+  // Older pages load one at a time on demand via `history.older`.
+  core.receive(s.ui, { kind: "call", id: 12, call: "history.older", params: { station: ST, key: "k1" } });
+  for (let i = 0; i < 3; i++) await read();
+  assert.equal(older(), 1);
+  assert.deepEqual([core.inner.data.logSpan("transcript", ST, "k1")?.min, core.inner.data.logCount("transcript", ST, "k1", 0, 499)], [100, 400]);
+  core.receive(s.ui, { kind: "call", id: 13, call: "history.older", params: { station: ST, key: "k1" } });
   for (let i = 0; i < 3; i++) await read();
   assert.equal(older(), 2);
   assert.deepEqual([core.inner.data.logSpan("transcript", ST, "k1")?.min, core.inner.data.logCount("transcript", ST, "k1", 0, 499)], [0, 500]);
+  core.close();
+});
+
+test("identical_chat_shared_events_skip_db_writes_and_chats_deltas", async () => {
+  const initial: J = base();
+  const row = { ...initial["GET /chats?shared=1"][0] };
+  const answers: J = { ...initial, "GET /chats?shared=1": [row] };
+  const s = await ui(answers);
+  const { host, core, push, read } = s;
+  push("made", { rows: true, marks: true, shared: true });
+  core.receive(s.ui, { kind: "subscribe", id: 1, subscribe: { topic: "chats", scope: "ws" } });
+  await coalesce(host);
+  await read();
+  await read();
+  // Drain baseline emissions and wait for initial SQL writes to commit before instrumenting.
+  await host.time.pass(100);
+  await read();
+  const sqlWrites: string[] = [];
+  for (const sql of host.sqls.values()) {
+    const orig = sql.run.bind(sql);
+    sql.run = (q: string, params?: readonly any[]) => {
+      if (/^(INSERT|UPDATE|DELETE)/.test(q) && !q.includes("workspace_pref")) sqlWrites.push(q);
+      return orig(q, params);
+    };
+  }
+  push("chat-shared", JSON.parse(JSON.stringify(row)));
+  push("chat-shared", JSON.parse(JSON.stringify(row)));
+  await coalesce(host);
+  await host.settle();
+  const identicalEmitted = host.takeEmitted().filter(([, m]) => (m as J).id === 1);
+  assert.deepEqual(sqlWrites, [], "identical chat-shared should perform 0 chat/row sql.run writes");
+  assert.equal(identicalEmitted.length, 0, "identical chat-shared should emit 0 chats deltas");
+  // A genuinely changed chat-shared still writes and notifies.
+  push("chat-shared", {
+    ...row,
+    title: "changed",
+    named: { ...row.named, thread: { surface: "ember", title: "changed" } },
+    lastActiveAt: (row.lastActiveAt ?? 0) + 1000,
+  });
+  await coalesce(host);
+  await host.settle();
+  const changedEmitted = host.takeEmitted().filter(([, m]) => (m as J).id === 1);
+  assert.ok(sqlWrites.length > 0, "changed chat-shared must write to SQLite");
+  assert.ok(changedEmitted.length > 0, "changed chat-shared must emit a chats update");
   core.close();
 });
 

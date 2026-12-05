@@ -33,6 +33,14 @@ export function header(response: { headers: [string, string][] }, name: string):
 /// The next piece of what streams: null once it ended.
 export type Pull<A> = { readonly take: Effect.Effect<A | null, HostError> };
 
+export type WsFrame = string | Uint8Array;
+
+/// A bidirectional WebSocket, open while its scope is.
+export type DuplexSocket = {
+  readonly take: Effect.Effect<WsFrame | null, HostError>;
+  send(frame: WsFrame): Effect.Effect<void, HostError>;
+};
+
 /// A zstd stream being taken apart (Host.unzstd): each piece pushed in turn, what it makes; `whole`, whether what
 /// it took so far ends a frame (a reply that must end with one: checked after its last piece).
 export type Unzstd = { push(piece: Uint8Array): Effect.Effect<{ bytes: Uint8Array; whole: boolean }, HostError> };
@@ -130,6 +138,8 @@ export interface HostOf<Message> extends BaseHost {
   /// A WebSocket that only listens (still.fail cloud's `/v1/events`), open while the scope is; succeeds once it is
   /// open. The host sends SOCKET_PING every SOCKET_PING_MS while it is.
   websocket(url: string, protocols: string[]): Effect.Effect<Pull<string>, HostError, Scope.Scope>;
+  /// A bidirectional WebSocket without automatic ping frames (the caller owns framing), open while the scope is.
+  websocketDuplex?(url: string, protocols: string[]): Effect.Effect<DuplexSocket, HostError, Scope.Scope>;
 
   /// Names in the order people read them in their language, as a file browser lists them (the system's collation:
   /// case and accents aside, numbers by value; 中文 by pinyin): each one's place, equal ones the same. None, or null for

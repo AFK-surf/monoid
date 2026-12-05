@@ -263,14 +263,9 @@ pub fn ClientCore::transcript_watched(self : ClientCore, st : String, key : Stri
   self.slack_said_read(st, key)
 }
 
-/// `#transcriptWhole`: its history is shown, or a chat shown reads what it said in Slack (`slackSaidRead`), so it is
-/// brought whole, down to its first entry.
+/// `#transcriptWhole`: only when a chat shown reads what its agent said in Slack (`slackSaidRead`). History pages and
+/// agent cards bring their latest page and load older pages on demand via `history.older`.
 pub fn ClientCore::transcript_whole(self : ClientCore, st : String, key : String) -> Bool {
-  for t in self.all_active_topics() {
-    if t.name == "history" && topic_text(t, "station") == st && topic_text(t, "key") == key {
-      return true
-    }
-  }
   self.slack_said_read(st, key)
 }
 
@@ -878,7 +873,7 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
     self.transcript_room_opened(st, key, true)
   }
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
-    self.transcript_bring(st, key, topic.name == "history")
+    self.transcript_bring(st, key, false)
     // (a stream asks for the live events of the sessions shown alone: `spare`)
     self.transcript_wants_again(st)
   }
@@ -887,7 +882,8 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
       self.session_detail_read(st, key)
     }
   }
-  if topic.name == "sessions" || topic.name == "agentCard" {
+  // (a connect's page and its choice of a session list the station's sessions: `views.ts` `#connectOf`)
+  if topic.name == "sessions" || topic.name == "agentCard" || topic.name == "connect" || topic.name == "connectCandidates" {
     if self.transcripts.sessions_listed.get(st) != Some(true) {
       self.sessions_read(st)
     }
@@ -896,7 +892,7 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
 
 /// A topic no longer shown: the streams ask for the live events of the sessions still shown; its first item shown and
 /// its page before let go of (`topics.ts` `stop`).
-pub fn ClientCore::transcript_topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   // (and a chat list's window, the one let go both the core's own subscriptions and a runtime's reach: `views.ts`
   // `stop`)
   self.chats_window_let_go(topic)
@@ -975,7 +971,7 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
     if (t.name == "session" || t.name == "history" || t.name == "agentCard") && store::session_detail(self.db, st, key).is_none() {
       self.session_detail_read(st, key)
     }
-    if (t.name == "sessions" || t.name == "agentCard") && !listed && self.transcripts.sessions_listed.get(st) != Some(true) {
+    if (t.name == "sessions" || t.name == "agentCard" || t.name == "connect" || t.name == "connectCandidates") && !listed && self.transcripts.sessions_listed.get(st) != Some(true) {
       listed = true
       self.sessions_read(st)
     }

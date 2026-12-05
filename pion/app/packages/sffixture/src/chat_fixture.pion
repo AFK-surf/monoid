@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: f611c596ef92ad4af06101ec4e5b894e8dc4e7243ed3e61fdd7b6d1900b91a99
+// abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
 import "mbt_compat"
 import "pixels"
@@ -3033,5 +3033,6 @@ pub fn fixture_signin_bitwarden(mode : String, params : mbt_compat::MbtJson) -> 
   if mode == "chat-signin-bitwarden-pick" {
     choices.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("bw-gh-2")), ("name", mbt_compat::MbtJson::String("GitHub 工作")), ("username", mbt_compat::MbtJson::String("lin.work@example.com"))])))
   }
-  Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("Willow")), ("stationAddress", mbt_compat::MbtJson::String("ws1/st1")), ("choices", mbt_compat::MbtJson::Array(choices))])))
+  // (of the plugin as the fixture's `passwords` view says it, as the core says what it read them of)
+  Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("Willow")), ("stationAddress", mbt_compat::MbtJson::String("ws1/st1")), ("serverUrl", mbt_compat::MbtJson::String("https://vault.bitwarden.com")), ("email", mbt_compat::MbtJson::String("lin@example.com")), ("folderName", mbt_compat::MbtJson::String("")), ("unlockEpoch", mbt_compat::MbtJson::Number(0.0, Option::None)), ("choices", mbt_compat::MbtJson::Array(choices))])))
 }

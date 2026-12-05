@@ -26,7 +26,7 @@ struct MemberSessionFile {
   uploads_dir : String
   base : String
   kind : SessionFileKind
-  ask : host_mesh::MemberAsk
+  ask : FileAsk
 }
 
 struct MemberArchiveRead {
@@ -36,7 +36,7 @@ struct MemberArchiveRead {
   base : String
   kind : SessionFileKind
   lock_h : station_sys::FlockHandle
-  ask : host_mesh::MemberAsk
+  ask : FileAsk
 }
 
 struct MemberUpload {
@@ -251,7 +251,7 @@ fn start_member_tar_file_with_lock(
   room : String,
   base : String,
   kind : SessionFileKind,
-  ask : host_mesh::MemberAsk,
+  ask : FileAsk,
 ) -> Unit {
   let archive = room + "/workspace.tar.zst"
   if station_sys::stat_raw(archive).is_none() {
@@ -332,7 +332,7 @@ fn read_member_archived_file_async(
   room : String,
   base : String,
   kind : SessionFileKind,
-  ask : host_mesh::MemberAsk,
+  ask : FileAsk,
 ) -> Unit {
   let lock_path = room + "/archive.lock"
   match station_sys::flock_try_nofollow(lock_path, true) {
@@ -409,25 +409,40 @@ fn session_files_route(
   if parts.length() != 4 || parts[1] != "sessions" || parts[2] == "" { return None }
   let action = parts[3]
   if action != "files" && action != "parts" { return None }
+  Some(session_file_read(w, s, db, owner, pool, FileAsk::Member(ask), http::url_decode(parts[2].replace("+", "%2B")), action, query))
+}
+
+// `GET /sessions/:key/files` or `/parts` (api/routes/sessions.ts, the station's own door's and a member's alike):
+// read on the wait pool from the chat's uploads, else from its archived `workspace.tar.zst`; Some: answered at once.
+fn session_file_read(
+  w : World,
+  s : Scope,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  pool : WaitPool,
+  ask : FileAsk,
+  key : String,
+  action : String,
+  query : String,
+) -> Option[host_http::Reply] {
   let params = http::query_params(query)
   let kind = if action == "parts" {
     match parse_parts_range(params) {
       Some((offset, length)) => SessionFileKind::Part(offset, length, params.get("thumb") == Some("2"))
-      None => return Some(Some(said(400, "invalid offset or length")))
+      None => return Some(said(400, "invalid offset or length"))
     }
   } else {
     SessionFileKind::Whole
   }
   let base = match sanitize_session_upload_name(params.get("name").unwrap_or("")) {
     Some(b) => b
-    None => return Some(Some(said(404, "station.files.notFound")))
+    None => return Some(said(404, "station.files.notFound"))
   }
-  let key = http::url_decode(parts[2].replace("+", "%2B"))
   let workspace = match db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "workspace").trim()
     _ => ""
   }
-  if workspace == "" { return Some(Some(said(404, "unknown session " + key))) }
+  if workspace == "" { return Some(said(404, "unknown session " + key)) }
   // Hot path: if `<workspace>/uploads` is valid and has an entry named `base` (regular file, symlink, or dir),
   // offload to `WaitPool` where `file_open_ro_under_nofollow` enforces `O_NOFOLLOW` + `fstat` regular-file check.
   // Never fall back to archive when a symlink/dir entry exists in hot `uploads/`.
@@ -435,7 +450,7 @@ fn session_files_route(
     Some(up_real) => {
       if station_sys::lstat_raw(up_real + "/" + base).is_some() {
         let job = SessionFileAsked(MemberSessionFile::{ uploads_dir: up_real, base: base, kind: kind, ask: ask })
-        return Some(if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) })
+        return if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) }
       }
     }
     None => ()
@@ -444,8 +459,8 @@ fn session_files_route(
   match comma_session_room_of(owner.data, workspace) {
     Some(room) if station_sys::stat_raw(room + "/workspace.tar.zst").is_some() => {
       read_member_archived_file_async(w, s, owner, pool, room, base, kind, ask)
-      Some(None)
+      None
     }
-    _ => Some(Some(said(404, "station.files.notFound")))
+    _ => Some(said(404, "station.files.notFound"))
   }
 }

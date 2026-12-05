@@ -375,3 +375,45 @@ test "composer: one refused at once by its station keeps nothing on the device" 
   let _ = rt.run_ready()
   cs_must(kept.uploads.get("f1").is_none() && kept.parts_of(outbox_kept_id("f1")).length() == 0, "nothing written down or kept of it")
 }
+
+test "R4 cached upload: an online path switched to file survives a restart before its message goes out" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, db, st, "codex", false)
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  let picked = FakePicked::new(7, 10)
+  core.set_picked_host(picked.host())
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+    "\",\"files\":[{\"id\":\"f1\",\"name\":\"a.mov\",\"size\":10,\"ref\":{\"station\":\"w/mac\",\"path\":\"/a.mov\",\"mode\":\"path\"},\"blob\":{\"hostFile\":7,\"size\":10}}]}}")
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"composer.mode\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+    "\",\"id\":\"f1\",\"mode\":\"file\"}}")
+  let _ = rt.run_ready()
+  let taken = cs_take(core, 3, key, station)
+  cs_must(cs_field(taken, "uploads").contains("\"id\":\"f1\""), "switched file waits for its upload")
+  ag_send(core, 4, "see this", more=",\"uploads\":" + cs_field(taken, "uploads"))
+  let _ = rt.run_ready()
+  cs_must(st.count("POST", "/uploads/parts?") > 0 && st.count("POST", "/threads/4/messages") == 0, "upload pending when the app ends")
+  cs_must(kept.parts_of(outbox_kept_id("f1")).length() == 1, "switched file kept before shutdown")
+  cs_must(db.outbox_rows.get(station + ":4").unwrap_or("").contains("f1"), "outbox saved its upload id")
+  core.stop()
+
+  let next = AgStation::new()
+  let restarted = ag_core(rt, db, next, "codex", false, online=false)
+  restarted.drive_kept = kept.drive_kept(rt)
+  restarted.note_station_link(station, ConnectionState::Connected)
+  let _ = rt.run_ready()
+  cs_must(next.count("POST", "/uploads/parts?") == 1,
+    "one upload restored: " + db.outbox_rows.get(station + ":4").unwrap_or("none") + " in memory: " +
+    restarted.local_outbox.queued_messages.length().to_string())
+  let (_, uploaded) = next.waiting("POST", "/uploads/parts?")
+  cs_must(uploaded.to_bytes() == cp_bytes(0, 10), "restarted upload sends the cached content")
+  next.answer("POST", "/uploads/parts?", 200, "{\"file\":{\"path\":\"/srv/w/uploads/a.mov\",\"name\":\"a.mov\",\"size\":10}}")
+  let _ = rt.run_ready()
+  let (_, message) = next.waiting("POST", "/threads/4/messages")
+  cs_must(message.contains("\"text\":\"see this\"") && message.contains("/srv/w/uploads/a.mov"), "queued message goes out with the recovered file")
+}

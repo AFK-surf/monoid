@@ -14,6 +14,13 @@ pub struct BodyStream {
   pub close : () -> Unit
 }
 
+pub struct UploadSink {
+  pub limit : Int
+  pub append : (Bytes) -> Result[Unit, Reply]
+  pub finish : () -> Reply
+  pub close : () -> Unit
+}
+
 pub enum Handler {
   Respond(Reply)
   Raw(Int, Array[(String, String)], String)
@@ -26,6 +33,7 @@ pub enum Handler {
   LaterText((String, Pending) -> Unit)
   // A raw body of at most the bytes given (a file sent), answered at once.
   Upload(Int, (String) -> Reply)
+  Consume(UploadSink)
 }
 
 // A reply to a request held open: told to the HTTP actor that holds it (its `answers`, waking it), or to a
@@ -102,10 +110,12 @@ struct Body {
 let json_limit : Int = 1048576
 let raw_text_limit : Int = 8388608
 
-fn handler_body_limit(handler : Handler) -> Int {
+fn handler_body_limit(c : Client, handler : Handler) -> Int {
+  if c.json_reply { return json_limit }
   match handler {
     LaterText(_) => raw_text_limit
     Upload(most, _) => most
+    Consume(sink) => sink.limit
     _ => json_limit
   }
 }
@@ -115,7 +125,8 @@ fn begin_body(c : Client, head : http1::Request, handler : Handler) -> Unit {
   match handler {
     Respond(r) => { reply(c,r.status.to_string(),r.body); return }
     Raw(code, hdrs, body) => { reply_raw(c,code,hdrs,body); return }
-    Text(_) | Json(_) | Later(_) | LaterText(_) | Upload(_, _) => if remaining > handler_body_limit(handler).to_int64() { reply(c,"413 Payload Too Large",""); return }
+    Text(_) | Json(_) | Later(_) | LaterText(_) | Upload(_, _) => if remaining > handler_body_limit(c,handler).to_int64() { reply(c,"413 Payload Too Large",""); return }
+    Consume(sink) => if remaining > sink.limit.to_int64() { sink.close(); reply(c,"413 Payload Too Large",""); return }
     Stream(s) => {
       c.response = "HTTP/1.1 " + s.status.to_string() + " \r\nConnection: close\r\n\r\n"
       c.stream_close = Some(s.close)
@@ -129,10 +140,17 @@ fn body_chunk(c : Client, b : Body, data : Bytes) -> Bool {
   match b.handler {
     Stream(s) => { c.response = c.response + (s.chunk)(data); true }
     Text(_) | Json(_) | Later(_) | LaterText(_) | Upload(_, _) => {
-      if data.length() > handler_body_limit(b.handler) - b.size { reply(c,"413 Payload Too Large",""); return false }
+      if data.length() > handler_body_limit(c,b.handler) - b.size { reply(c,"413 Payload Too Large",""); return false }
       b.buf.write_string(data.to_string())
       b.size = b.size + data.length()
       true
+    }
+    Consume(sink) => {
+      let result = if data.length() > sink.limit - b.size { Err(Reply::{status:413,body:""}) } else { sink.append(data) }
+      match result {
+        Ok(_) => { b.size += data.length(); true }
+        Err(r) => { sink.close(); reply(c,r.status.to_string(),r.body); false }
+      }
     }
     Respond(_) | Raw(_, _, _) => false
   }
@@ -187,6 +205,7 @@ fn body_done(c : Client, b : Body, answers : host_runtime::Mailbox[Answered], se
       }
     }
     Stream(s) => { c.response = c.response + (s.finish)(); c.answered = true }
+    Consume(sink) => { let r = sink.finish(); sink.close(); reply(c,r.status.to_string(),r.body) }
     Respond(_) | Raw(_, _, _) => ()
   }
 }
@@ -210,6 +229,7 @@ fn consume(c : Client, data : Bytes, answers : host_runtime::Mailbox[Answered], 
           Ok(Done(_)) => { body_done(c,b,answers,serial); break }
           Err(_) => {
             if c.stream_close.is_some() { return false }
+            if b.handler is Consume(sink) { sink.close() }
             c.body = None
             reply(c,"400 Bad Request","invalid request body\n")
             break

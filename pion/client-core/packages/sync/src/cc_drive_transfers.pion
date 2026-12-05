@@ -274,35 +274,187 @@ fn ClientCore::call_drive_transfer_act(self : ClientCore, id : Int64, call_name 
     message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(station))]),
   }
   let sent = self.station_send_k(station, "POST", path, base_codec::json_obj([]), "drive-transfer-" + action, fn(got : StationGot) -> Unit {
-    match got {
-      StationGot::Answered(status, said) =>
-      if status >= 200 && status < 300 {
-        let transfer = match base_codec::json_get(said, "transfer") {
-          Some(t) => t
-          None => base_codec::json_null()
-        }
-        self.put_drive_transfer(station, transfer, false)
-        let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
-        let names : Map[String, String] = Map::new()
-        for s in self.drive_transfer_stations(ws) {
-          names.set(s.0, s.1)
-        }
-        match transfer {
-          base_codec::Json::Obj(_) =>
-          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("transfer", views::drive_transfer_shown(transfer, station, names, lang=self.lang))]), None))
-          _ => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "station.core.requestFailed", [("status", status.to_string())]) }))
-        }
-      } else {
-        self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
-      }
-      StationGot::NotAnswered(why) =>
-      self.reply_later(protocol::CoreEvent::Err(id, if why == "offline" { offline } else { protocol::CoreError::{ code: "mesh", message: why } }))
-    }
+    self.drive_transfer_answered(id, station, got)
   }, on_drop=fn() -> Unit {
     self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
   })
   if !sent {
     return Some(protocol::CoreEvent::Err(id, if self.station_read_open(station) { offline } else { self.gate_err() }))
+  }
+  None
+}
+
+/// What station `station` said of a transfer asked of it (`run`'s answer): put in place as it says it now and answered
+/// as the list shows it; a refusal said as it is, no answer said as its link says it.
+fn ClientCore::drive_transfer_answered(self : ClientCore, id : Int64, station : String, got : StationGot) -> Unit {
+  match got {
+    StationGot::Answered(status, said) =>
+    if status >= 200 && status < 300 {
+      let transfer = match base_codec::json_get(said, "transfer") {
+        Some(t) => t
+        None => base_codec::json_null()
+      }
+      self.put_drive_transfer(station, transfer, false)
+      let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+      let names : Map[String, String] = Map::new()
+      for s in self.drive_transfer_stations(ws) {
+        names.set(s.0, s.1)
+      }
+      match transfer {
+        base_codec::Json::Obj(_) =>
+        self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("transfer", views::drive_transfer_shown(transfer, station, names, lang=self.lang))]), None))
+        _ => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "station.core.requestFailed", [("status", status.to_string())]) }))
+      }
+    } else {
+      self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
+    }
+    StationGot::NotAnswered(why) => self.reply_later(protocol::CoreEvent::Err(id, self.drive_transfer_unreached(station, why)))
+  }
+}
+
+/// A station not answering, said as its link says it.
+fn ClientCore::drive_transfer_unreached(self : ClientCore, station : String, why : String) -> protocol::CoreError {
+  if why == "offline" {
+    protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(station))]) }
+  } else {
+    protocol::CoreError::{ code: "mesh", message: why }
+  }
+}
+
+/// `drive.transfer {from: {station, root, path?, names}, to: {station, root, path?}, move?, conflicts?}` (`run`'s copy
+/// asked): of two stations of one workspace alone; from another station the one the files are on first grants the
+/// one they go to its read of them for this person (`POST /drive/grant`, its `grant`, none refused `noGrant`), then
+/// the transfer is asked of the station they go to (`POST /drive/transfers`), which runs it whatever becomes of this
+/// device; what it says of it put in place and answered as the list shows it. Each request only of a station that may
+/// be read and written now, each answer taken only while what it was asked under stands.
+fn ClientCore::call_drive_transfer_start(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let missing = fn(field : String) -> Option[protocol::CoreEvent] {
+    Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.missing", args=[("field", field)]) }))
+  }
+  let text = fn(v : Option[base_codec::Json]) -> Option[String] {
+    match v {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+  }
+  let opt_text = fn(v : Option[base_codec::Json]) -> String {
+    match v {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  let from = base_codec::json_get(params, "from").unwrap_or(base_codec::json_null())
+  let to = base_codec::json_get(params, "to").unwrap_or(base_codec::json_null())
+  let from_station = match text(base_codec::json_get(from, "station")) {
+    Some(s) => s
+    None => return missing("from.station")
+  }
+  let from_root = match text(base_codec::json_get(from, "root")) {
+    Some(s) => s
+    None => return missing("from.root")
+  }
+  let from_path = opt_text(base_codec::json_get(from, "path"))
+  let names = match base_codec::json_get(from, "names") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  let to_station = match text(base_codec::json_get(to, "station")) {
+    Some(s) => s
+    None => return missing("to.station")
+  }
+  let to_root = match text(base_codec::json_get(to, "root")) {
+    Some(s) => s
+    None => return missing("to.root")
+  }
+  let to_path = opt_text(base_codec::json_get(to, "path"))
+  let mut names_ok = names.length() > 0
+  for n in names {
+    match n {
+      base_codec::Json::Str(_) => ()
+      _ => names_ok = false
+    }
+  }
+  if !names_ok {
+    return missing("from.names")
+  }
+  // (each a station's whole address, `StationAddr.parse`)
+  for st in [from_station, to_station] {
+    match station_addr_error(self.lang, st) {
+      Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+      None => ()
+    }
+  }
+  if ca_of_address(from_station) != ca_of_address(to_station) {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-logic.transfer.otherWorkspace") }))
+  }
+  let moving = match base_codec::json_get(params, "move") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let conflicts = match base_codec::json_get(params, "conflicts") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => base_codec::json_obj([])
+  }
+  let stale = fn() -> Unit {
+    self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
+  }
+  let ask_to = fn(grant : Option[String]) -> Bool {
+    let from_fields : Array[(String, base_codec::Json)] = []
+    match grant {
+      Some(g) => {
+        from_fields.push(("station", base_codec::json_str(from_station.slice(ca_of_address(from_station).length() + 1, from_station.length()))))
+        from_fields.push(("grant", base_codec::json_str(g)))
+      }
+      None => ()
+    }
+    from_fields.push(("root", base_codec::json_str(from_root)))
+    from_fields.push(("path", base_codec::json_str(from_path)))
+    from_fields.push(("names", base_codec::json_arr(names)))
+    let body = base_codec::json_obj([
+      ("from", base_codec::json_obj(from_fields)),
+      ("to", base_codec::json_obj([("root", base_codec::json_str(to_root)), ("path", base_codec::json_str(to_path))])),
+      ("move", base_codec::json_bool(moving)),
+      ("conflicts", conflicts),
+    ])
+    self.station_send_k(to_station, "POST", "/drive/transfers", body, "drive-transfer", fn(got : StationGot) -> Unit {
+      self.drive_transfer_answered(id, to_station, got)
+    }, on_drop=stale)
+  }
+  // (nothing sent: refused as a write to it is now, else not reached, else not this account's to read)
+  let unsent = fn(st : String) -> protocol::CoreEvent {
+    match self.write_refused(st) {
+      Some(e) => protocol::CoreEvent::Err(id, e)
+      None => protocol::CoreEvent::Err(id, if self.station_read_open(st) { self.drive_transfer_unreached(st, "offline") } else { self.gate_err() })
+    }
+  }
+  if from_station == to_station {
+    if !ask_to(None) {
+      return Some(unsent(to_station))
+    }
+    return None
+  }
+  let grant_body = base_codec::json_obj([
+    ("root", base_codec::json_str(from_root)),
+    ("path", base_codec::json_str(from_path)),
+    ("names", base_codec::json_arr(names)),
+    ("move", base_codec::json_bool(moving)),
+  ])
+  let sent = self.station_send_k(from_station, "POST", "/drive/grant", grant_body, "drive-grant", fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::Answered(status, said) =>
+      if status < 200 || status >= 300 {
+        self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
+      } else {
+        match base_codec::json_get(said, "grant") {
+          Some(base_codec::Json::Str(g)) => if !ask_to(Some(g)) { self.reply_later(unsent(to_station)) }
+          _ => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "core-logic.transfer.noGrant") }))
+        }
+      }
+      StationGot::NotAnswered(why) => self.reply_later(protocol::CoreEvent::Err(id, self.drive_transfer_unreached(from_station, why)))
+    }
+  }, on_drop=stale)
+  if !sent {
+    return Some(unsent(from_station))
   }
   None
 }

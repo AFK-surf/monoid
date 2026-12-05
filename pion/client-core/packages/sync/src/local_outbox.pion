@@ -1104,6 +1104,10 @@ pub fn LocalOutbox::apply_op(
     fallback_path: fb_path,
     previous_chat_json: prev,
   }
+  // Never accept credential-bearing signin.fill into the outbox; cc_calls routes it directly via call_station_read.
+  if op_kind == "signin.fill" {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "signin.fill cannot be queued in outbox" })
+  }
   self.queued_overlays.push(ov)
   let body_j = match req.body {
     Some(b) => b
@@ -1157,6 +1161,14 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, ov : ChangingOverlay, r
       }
     })
     self.outbox.tell(CoreEvent::ChatsChanged(ov.station, [ov.chat_id]))
+    // (a move or a move back asked, taken: what it stands at read again where shown, `afterWrite`'s `move`)
+    if ov.op_kind.starts_with("move.") {
+      self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, "move"))
+    }
+    // (a connect's or Slack's write taken: its connects' Slack apps read again, `afterWrite`'s `connect` / `slack`)
+    if ov.op_kind.starts_with("connect.") || ov.op_kind.starts_with("slack.") {
+      self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, "slackApp"))
+    }
   } else if reply.status >= 400 && reply.status < 500 {
     let (code, recovery) = parse_station_error(reply.body, reply.status)
     let _ = self.remove_queued_overlay(ov.station, ov.op_id)

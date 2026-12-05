@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "motion"
@@ -84,7 +84,7 @@ fn board_tap_words(t : ui::Tester, w : String) -> Unit {
 /// 显示 in the wide board's bar (its words what the board is grouped by, where that is not by state) pressed: its panel
 /// open, settled.
 fn board_display_open(t : ui::Tester) -> Unit {
-  for w in ["显示", "按机器", "按成员"] {
+  for w in ["显示", "按机器", "按成员", "按项目"] {
     if t.query(.Button, label=w) is Some(_) {
       t.click(.Button, label=w)
       t.run_for(ui::move_most_ms)
@@ -2594,4 +2594,231 @@ test "待派发: a draft's picture the device reads late comes to its tile, and 
     }
     _ => { { let __mbt_aa_831 = "the video's still is not drawn"; panic("abort: fail at board_wbtest.mbt:2339: " + __mbt_aa_831) } }
   }
+}
+
+///|
+test "大屏: 看板按项目分组：仅在 workspace 开启 projects 时出现，按未归类与项目名分列并持久化，长项目名与筛选/显示空列/1.3x 字号/英文下审计全清" {
+  // projects 未开启的 workspace：不展示按项目，直接写入 project 也安全回退为按状态
+  let (t0, src0) = board_at("board", 1440.0, 900.0)
+  board_display_open(t0)
+  { let __mbt_aa_841 = t0.query(.Radio, label="按项目") is Option::None; if !(__mbt_aa_841) { panic("assertion failed at board_wbtest.mbt:2365: expected true") } }
+  sfbase::set_board_group(src0, "ws1", "project")
+  t0.run_for(ui::move_most_ms)
+  { let __mbt_aa_842 = signals::untracked(fn() { sfbase::board_group_of(src0, "ws1") }); let __mbt_aa_843 = "state"; if !(__mbt_aa_842 == __mbt_aa_843) { panic("assert_eq failed at board_wbtest.mbt:2368") } }
+  { let __mbt_aa_844 = board_faults(t0); if !(__mbt_aa_844 == []) { panic("assert_eq failed at board_wbtest.mbt:2369") } }
+
+  // projects 已开启：显示面板出现 4 个分组选项，切换到按项目后分列并持久化
+  let (t, src) = board_at("board-projects", 1440.0, 900.0)
+  board_display_open(t)
+  for w in ["分组方式", "按状态", "按机器", "按成员", "按项目", "显示空列"] {
+    { let __mbt_aa_845 = board_words_at(t, w) is Some(_); let __mbt_aa_846 : String = "\{w} in 显示's panel"; if !(__mbt_aa_845) { panic("assertion failed at board_wbtest.mbt:2375: " + __mbt_aa_846) } }
+  }
+  // 4 项分组使用 2×2 网格而非 4 项单行平铺
+  match (board_words_at(t, "按状态"), board_words_at(t, "按机器"), board_words_at(t, "按成员"), board_words_at(t, "按项目")) {
+    (Some(r_state), Some(r_station), Some(r_person), Some(r_project)) => {
+
+      { let __mbt_aa_848 = (r_state.1 - r_station.1).abs() < 4.0 && r_station.0 > r_state.0; let __mbt_aa_849 : String = "row 1 should be 按状态 | 按机器"; if !(__mbt_aa_848) { panic("assertion failed at board_wbtest.mbt:2382: " + __mbt_aa_849) } }
+      { let __mbt_aa_850 = (r_person.1 - r_project.1).abs() < 4.0 && r_project.0 > r_person.0; let __mbt_aa_851 : String = "row 2 should be 按成员 | 按项目"; if !(__mbt_aa_850) { panic("assertion failed at board_wbtest.mbt:2383: " + __mbt_aa_851) } }
+      { let __mbt_aa_852 = r_person.1 > r_state.1 + 16.0; let __mbt_aa_853 : String = "row 2 should sit below row 1 in 2x2 grid"; if !(__mbt_aa_852) { panic("assertion failed at board_wbtest.mbt:2384: " + __mbt_aa_853) } }
+      { let __mbt_aa_854 = board_faults(t); if !(__mbt_aa_854 == []) { panic("assert_eq failed at board_wbtest.mbt:2385") } }
+      t.click(.Radio, label="按项目")
+      t.run_for(ui::move_most_ms)
+      { let __mbt_aa_855 = signals::untracked(fn() { sfbase::board_group_of(src, "ws1") }); let __mbt_aa_856 = "project"; if !(__mbt_aa_855 == __mbt_aa_856) { panic("assert_eq failed at board_wbtest.mbt:2388") } }
+      { let __mbt_aa_857 = mbt_compat::ordered_map_get_mapkey(mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(sffixture::board_prefs, "boardGroups")), "ws1") is Some(mbt_compat::MbtJson::String("project")); if !(__mbt_aa_857) { panic("assertion failed at board_wbtest.mbt:2389: expected true") } }
+      { let __mbt_aa_858 = board_faults(t); if !(__mbt_aa_858 == []) { panic("assert_eq failed at board_wbtest.mbt:2390") } }
+      t.key(ui::key_escape)
+      t.run_for(ui::move_most_ms)
+      { let __mbt_aa_859 = t.query(.Button, label="按项目") is Some(_); if !(__mbt_aa_859) { panic("assertion failed at board_wbtest.mbt:2393: expected true") } }
+      // 列序：未归类在最左（含本地待派发），其次按项目名排序（board < monoid < 80字长项目名）
+      let x_unclass = mbt_compat::opt_map(board_words_at(t, "未归类"), fn(r) { r.0 }).unwrap_or(-1.0)
+      let x_board = mbt_compat::opt_map(board_words_at(t, "board"), fn(r) { r.0 }).unwrap_or(-1.0)
+      let x_monoid = mbt_compat::opt_map(board_words_at(t, "monoid"), fn(r) { r.0 }).unwrap_or(-1.0)
+      { let __mbt_aa_860 = x_unclass >= 0.0 && x_board > x_unclass && x_monoid > x_board; let __mbt_aa_861 : String = "unclass=\{mbt_compat::double_to_string(x_unclass)} board=\{mbt_compat::double_to_string(x_board)} monoid=\{mbt_compat::double_to_string(x_monoid)}"; if !(__mbt_aa_860) { panic("assertion failed at board_wbtest.mbt:2398: " + __mbt_aa_861) } }
+      { let __mbt_aa_862 = board_words_at(t, "Willow · 待派发") is Some(_); if !(__mbt_aa_862) { panic("assertion failed at board_wbtest.mbt:2399: expected true") } }
+      // 长 80 字项目名列头宽度被收敛在列宽内（macOS CoreText 保留逻辑文本由绘字省略，Linux 返回省略后文本，两者布局宽均严格受限于列宽），
+      // 且右侧计数「2」未被压缩、不与标题重叠
+      let long_heads = mbt_compat::arr_filter(t.words(), fn(w) { w.0.starts_with("monoid-cross-platform-") && w.2 < 120.0 })
+      match ({ let __mbt_ap_864 = long_heads; if __mbt_ap_864.length() >= 1 { let lh = __mbt_ap_864[0]; Option::Some({
+
+        { let __mbt_aa_865 = lh.3 > 80.0 && lh.3 <= 320.0; let __mbt_aa_866 : String = "long header width should clamp inside column: w=\{mbt_compat::double_to_string(lh.3)} text=\{lh.0}"; if !(__mbt_aa_865) { panic("assertion failed at board_wbtest.mbt:2404: " + __mbt_aa_866) } }
+        let long_counts = mbt_compat::arr_filter(t.words(), fn(w) {
+          w.0 == "2" && (w.2 - lh.2).abs() < 12.0 && w.1 >= lh.1 + lh.3 - 1.0 && w.1 < lh.1 + lh.3 + 40.0
+        })
+        { let __mbt_aa_867 = long_counts.length() > 0 && long_counts[0].3 > 0.0; let __mbt_aa_868 : String = "long column count missing or shrunk near \{lh.0}"; if !(__mbt_aa_867) { panic("assertion failed at board_wbtest.mbt:2408: " + __mbt_aa_868) } }
+        { let __mbt_aa_869 = board_faults(t); if !(__mbt_aa_869 == []) { panic("assert_eq failed at board_wbtest.mbt:2409") } }
+
+        // 重启恢复：从 core prefs 读回 project 分组
+        sfbase::board_reset()
+        t.run_for(ui::move_most_ms)
+        { let __mbt_aa_870 = signals::untracked(fn() { sfbase::board_group_of(src, "ws1") }); let __mbt_aa_871 = "project"; if !(__mbt_aa_870 == __mbt_aa_871) { panic("assert_eq failed at board_wbtest.mbt:2414") } }
+
+        // 按单项目筛选：仅展示该项目列，不冒出空的未归类列
+        sfbase::set_project_filter("ws1", .Named("monoid"))
+        t.run_for(ui::move_most_ms)
+        { let __mbt_aa_872 = board_words_at(t, "monoid") is Some(_); if !(__mbt_aa_872) { panic("assertion failed at board_wbtest.mbt:2419: expected true") } }
+        { let __mbt_aa_873 = board_words_at(t, "未归类") is Option::None; if !(__mbt_aa_873) { panic("assertion failed at board_wbtest.mbt:2420: expected true") } }
+        { let __mbt_aa_874 = board_words_at(t, "board") is Option::None; if !(__mbt_aa_874) { panic("assertion failed at board_wbtest.mbt:2421: expected true") } }
+        { let __mbt_aa_875 = board_faults(t); if !(__mbt_aa_875 == []) { panic("assert_eq failed at board_wbtest.mbt:2422") } }
+
+        // 按未归类筛选：仅展示未归类列
+        sfbase::set_project_filter("ws1", .Unclassified)
+        t.run_for(ui::move_most_ms)
+        { let __mbt_aa_876 = board_words_at(t, "未归类") is Some(_); if !(__mbt_aa_876) { panic("assertion failed at board_wbtest.mbt:2427: expected true") } }
+        { let __mbt_aa_877 = board_words_at(t, "monoid") is Option::None; if !(__mbt_aa_877) { panic("assertion failed at board_wbtest.mbt:2428: expected true") } }
+        { let __mbt_aa_878 = board_faults(t); if !(__mbt_aa_878 == []) { panic("assert_eq failed at board_wbtest.mbt:2429") } }
+        sfbase::set_project_filter("ws1", sfbase::ProjectFilter::All)
+        t.run_for(ui::move_most_ms)
+
+        // 在按项目分组下按 ⌘N 切回按状态并打开待派发输入框
+        t.ctx().blur()
+        t.key(ui::key_of_char('n'), mods=ui::mod_cmd)
+        t.run_for(ui::move_most_ms)
+        { let __mbt_aa_879 = signals::untracked(fn() { sfbase::board_group_of(src, "ws1") }); let __mbt_aa_880 = "state"; if !(__mbt_aa_879 == __mbt_aa_880) { panic("assert_eq failed at board_wbtest.mbt:2437") } }
+        { let __mbt_aa_881 = sfbase::board_adding.untracked(); if !(__mbt_aa_881) { panic("assertion failed at board_wbtest.mbt:2438: expected true") } }
+        { let __mbt_aa_882 = board_faults(t); if !(__mbt_aa_882 == []) { panic("assert_eq failed at board_wbtest.mbt:2439") } }
+      }) } else { Option::None } }) { Option::Some(__mbt_gv_883) => __mbt_gv_883, Option::None => { { let __mbt_aa_863 = "missing ellipsized long project column header"; panic("abort: fail at board_wbtest.mbt:2403: " + __mbt_aa_863) } } }
+    }
+    _ => {
+      { let __mbt_aa_847 = "missing 4 grouping options in 显示's panel"; panic("abort: fail at board_wbtest.mbt:2380: " + __mbt_aa_847) }
+    }
+  }
+}
+
+///|
+test "大屏: 看板按项目分组在 1.3x 字号与英文界面下无截断溢出与审计报错" {
+  let (t, _) = board_at("board-projects-grouped", 1440.0, 900.0)
+  t.set_font_scale(1.3)
+  t.run_for(ui::move_most_ms)
+  // 1.3x 字号下先验按项目分列的列视图本身无截断溢出与审计报错
+  { let __mbt_aa_884 = board_words_at(t, "未归类") is Some(_); if !(__mbt_aa_884) { panic("assertion failed at board_wbtest.mbt:2448: expected true") } }
+  { let __mbt_aa_885 = board_words_at(t, "board") is Some(_); if !(__mbt_aa_885) { panic("assertion failed at board_wbtest.mbt:2449: expected true") } }
+  { let __mbt_aa_886 = board_words_at(t, "monoid") is Some(_); if !(__mbt_aa_886) { panic("assertion failed at board_wbtest.mbt:2450: expected true") } }
+  { let __mbt_aa_887 = board_faults(t); if !(__mbt_aa_887 == []) { panic("assert_eq failed at board_wbtest.mbt:2451") } }
+  board_display_open(t)
+  { let __mbt_aa_888 = board_words_at(t, "按项目") is Some(_); if !(__mbt_aa_888) { panic("assertion failed at board_wbtest.mbt:2453: expected true") } }
+  { let __mbt_aa_889 = board_faults(t); if !(__mbt_aa_889 == []) { panic("assert_eq failed at board_wbtest.mbt:2454") } }
+  // 英文界面：通过 prefs.lang = "en" 验证 4 项分组按钮与未归类列均无截断溢出
+  new_run()
+  let base = sffixture::fixture("board-projects-grouped")
+  let en_src : sfbase::Source = { let __mbt_su_b_890 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
+    let got = base.topic(topic, params).get().snapshot()
+    match (topic, got.value) {
+      ("prefs", Some(.Object(m))) => {
+        let m = m.copy()
+        m.set("lang", mbt_compat::MbtJson::String("en"))
+        { let __mbt_su_b_891 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_891.error, version: __mbt_su_b_891.version } }
+      }
+      _ => got
+    }
+  }, topic_key: __mbt_su_b_890.topic_key, topic_keyed: __mbt_su_b_890.topic_keyed, topic_scope: __mbt_su_b_890.topic_scope, topic_alive: __mbt_su_b_890.topic_alive, topic_lease_own: __mbt_su_b_890.topic_lease_own, waits: __mbt_su_b_890.waits, generation: __mbt_su_b_890.generation, call: __mbt_su_b_890.call, call_bytes: __mbt_su_b_890.call_bytes, read_bytes: __mbt_su_b_890.read_bytes, read_going: __mbt_su_b_890.read_going, stream: __mbt_su_b_890.stream, cancel: __mbt_su_b_890.cancel, sign_in: __mbt_su_b_890.sign_in, signing_in: __mbt_su_b_890.signing_in, sign_in_step: __mbt_su_b_890.sign_in_step, picture: __mbt_su_b_890.picture, picture_waits: __mbt_su_b_890.picture_waits, fatal: __mbt_su_b_890.fatal, file: __mbt_su_b_890.file, poster: __mbt_su_b_890.poster, draft_picture: __mbt_su_b_890.draft_picture, images: __mbt_su_b_890.images, now: __mbt_su_b_890.now, leave: __mbt_su_b_890.leave, release: __mbt_su_b_890.release, refresh: __mbt_su_b_890.refresh, read_only: __mbt_su_b_890.read_only, reads_ahead: __mbt_su_b_890.reads_ahead, asks_devices: __mbt_su_b_890.asks_devices, asks_outline: __mbt_su_b_890.asks_outline, switches_ahead: __mbt_su_b_890.switches_ahead, asks_station_updates: __mbt_su_b_890.asks_station_updates, asks_station_move: __mbt_su_b_890.asks_station_move, asks_station_workspaces: __mbt_su_b_890.asks_station_workspaces, asks_terminals: __mbt_su_b_890.asks_terminals, asks_agent_rates: __mbt_su_b_890.asks_agent_rates, swr_views: __mbt_su_b_890.swr_views, gates_opens: __mbt_su_b_890.gates_opens } }
+  open_fixture_over("board-projects-grouped", en_src)
+  let t_en = ui::Tester::new(fn(c) { view(c, en_src) }, tree=app_tree(en_src), w=1440.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2473:14-2473:129@stillfail")
+  t_en.run_for(ui::move_most_ms)
+  { let __mbt_aa_892 = board_words_at(t_en, "Unclassified") is Some(_); if !(__mbt_aa_892) { panic("assertion failed at board_wbtest.mbt:2475: expected true") } }
+  { let __mbt_aa_893 = t_en.query(.Button, label="Project") is Some(_); if !(__mbt_aa_893) { panic("assertion failed at board_wbtest.mbt:2476: expected true") } }
+  t_en.click(.Button, label="Project")
+  t_en.run_for(ui::move_most_ms)
+  for w in ["Grouping", "Status", "Station", "People", "Project", "Show empty columns"] {
+    { let __mbt_aa_894 = board_words_at(t_en, w) is Some(_); let __mbt_aa_895 : String = "\{w} in en Display panel"; if !(__mbt_aa_894) { panic("assertion failed at board_wbtest.mbt:2480: " + __mbt_aa_895) } }
+  }
+  { let __mbt_aa_896 = board_faults(t_en); if !(__mbt_aa_896 == []) { panic("assert_eq failed at board_wbtest.mbt:2482") } }
+}
+
+///|
+test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小写与中文）且显示面板随能力响应切换 2×2 网格" {
+  // 1. 核心 chats(groupBy="project") 返回混合大小写 + 中文拼音 collator 顺序：
+  //    AFFiNE < board < group < Monoid < 阿波罗 < 中文项目
+  //    （若用码位排序，小写 board/group 会排到 Monoid 后，且 中(U+4E2D) 会排到 阿(U+963F) 前）
+  new_run()
+  let base = sffixture::fixture("board-projects-grouped")
+  let ordered_projects = ["AFFiNE", "board", "group", "Monoid", "阿波罗", "中文项目"]
+  let mk_coll_row = fn(idx : Int, proj : String, pinned : Bool, last_at : Int) -> mbt_compat::MbtJson {
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1/st1/coll-" + idx.to_string())), ("session", mbt_compat::MbtJson::String("coll-" + idx.to_string())), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("title", mbt_compat::MbtJson::String("会话 " + proj)), ("project", mbt_compat::MbtJson::String(proj)), ("state", mbt_compat::MbtJson::String("idle")), ("pinned", (if pinned { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("unread", mbt_compat::MbtJson::False), ("time", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("lastActiveAt", mbt_compat::MbtJson::Number(last_at.to_double(), Option::None))])))]))
+  }
+  let collated_src : sfbase::Source = { let __mbt_su_b_897 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
+    let got = base.topic(topic, params).get().snapshot()
+    if topic == "chats" {
+      match got.value {
+        Some(mbt_compat::MbtJson::Object(m)) => {
+          let m2 = m.copy()
+          if mbt_compat::ordered_map_get_mapkey(params, "groupBy") == Some(mbt_compat::MbtJson::String("project")) {
+            let groups : Array[mbt_compat::MbtJson] = []
+            for idx, proj in ordered_projects {
+              let pinned = proj == "中文项目"
+              let last_at = 1796300000 + idx * 60
+              groups.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("project:" + proj)), ("kind", mbt_compat::MbtJson::String("project")), ("label", mbt_compat::MbtJson::String(proj)), ("project", mbt_compat::MbtJson::String(proj)), ("chatCount", mbt_compat::MbtJson::Number(1.0, Option::None)), ("items", mbt_compat::MbtJson::Array([mk_coll_row(idx, proj, pinned, last_at)]))])))
+            }
+            m2.set("days", mbt_compat::MbtJson::Array([]))
+            m2.set("groups", mbt_compat::MbtJson::Array(groups))
+          } else {
+            // 按全局时间顺序：置顶的「中文项目」最前，其余按 lastActiveAt 倒序（阿波罗 > Monoid > group > board > AFFiNE）
+            let by_time : Array[mbt_compat::MbtJson] = [mk_coll_row(5, "中文项目", true, 1796300300), mk_coll_row(4, "阿波罗", false, 1796300240), mk_coll_row(3, "Monoid", false, 1796300180), mk_coll_row(2, "group", false, 1796300120), mk_coll_row(1, "board", false, 1796300060), mk_coll_row(0, "AFFiNE", false, 1796300000)]
+            m2.set("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String("今天")), ("items", mbt_compat::MbtJson::Array(by_time))]))]))
+            m2.remove("groups")
+          }
+          { let __mbt_su_b_898 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_898.error, version: __mbt_su_b_898.version } }
+        }
+        _ => got
+      }
+    } else {
+      got
+    }
+  }, topic_key: __mbt_su_b_897.topic_key, topic_keyed: __mbt_su_b_897.topic_keyed, topic_scope: __mbt_su_b_897.topic_scope, topic_alive: __mbt_su_b_897.topic_alive, topic_lease_own: __mbt_su_b_897.topic_lease_own, waits: __mbt_su_b_897.waits, generation: __mbt_su_b_897.generation, call: __mbt_su_b_897.call, call_bytes: __mbt_su_b_897.call_bytes, read_bytes: __mbt_su_b_897.read_bytes, read_going: __mbt_su_b_897.read_going, stream: __mbt_su_b_897.stream, cancel: __mbt_su_b_897.cancel, sign_in: __mbt_su_b_897.sign_in, signing_in: __mbt_su_b_897.signing_in, sign_in_step: __mbt_su_b_897.sign_in_step, picture: __mbt_su_b_897.picture, picture_waits: __mbt_su_b_897.picture_waits, fatal: __mbt_su_b_897.fatal, file: __mbt_su_b_897.file, poster: __mbt_su_b_897.poster, draft_picture: __mbt_su_b_897.draft_picture, images: __mbt_su_b_897.images, now: __mbt_su_b_897.now, leave: __mbt_su_b_897.leave, release: __mbt_su_b_897.release, refresh: __mbt_su_b_897.refresh, read_only: __mbt_su_b_897.read_only, reads_ahead: __mbt_su_b_897.reads_ahead, asks_devices: __mbt_su_b_897.asks_devices, asks_outline: __mbt_su_b_897.asks_outline, switches_ahead: __mbt_su_b_897.switches_ahead, asks_station_updates: __mbt_su_b_897.asks_station_updates, asks_station_move: __mbt_su_b_897.asks_station_move, asks_station_workspaces: __mbt_su_b_897.asks_station_workspaces, asks_terminals: __mbt_su_b_897.asks_terminals, asks_agent_rates: __mbt_su_b_897.asks_agent_rates, swr_views: __mbt_su_b_897.swr_views, gates_opens: __mbt_su_b_897.gates_opens } }
+  open_fixture_over("board-projects-grouped", collated_src)
+  let t = ui::Tester::new(fn(c) { view(c, collated_src) }, tree=app_tree(collated_src), w=2200.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2555:11-2555:138@stillfail")
+  t.run_for(ui::move_most_ms)
+  let mut prev_x = mbt_compat::opt_map(board_words_at(t, "未归类"), fn(r) { r.0 }).unwrap_or(-1.0)
+  { let __mbt_aa_899 = prev_x >= 0.0; let __mbt_aa_900 : String = "未归类 column missing"; if !(__mbt_aa_899) { panic("assertion failed at board_wbtest.mbt:2558: " + __mbt_aa_900) } }
+  for proj in ordered_projects {
+    let x = mbt_compat::opt_map(board_words_at(t, proj), fn(r) { r.0 }).unwrap_or(-1.0)
+    { let __mbt_aa_901 = x > prev_x; let __mbt_aa_902 : String = "project \{proj} x=\{mbt_compat::double_to_string(x)} should be > prev_x=\{mbt_compat::double_to_string(prev_x)}"; if !(__mbt_aa_901) { panic("assertion failed at board_wbtest.mbt:2561: " + __mbt_aa_902) } }
+    prev_x = x
+  }
+  { let __mbt_aa_903 = board_faults(t); if !(__mbt_aa_903 == []) { panic("assert_eq failed at board_wbtest.mbt:2564") } }
+
+  // 1b. 宽屏处于「按项目」分组时缩成窄屏：窄屏按状态分列，卡片仍保持全局置顶优先 + 最近活动倒序，不被项目分组打散
+  t.resize(420.0, 900.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Tab, label="进行中 6")
+  t.run_for(ui::move_most_ms)
+  let y_zh = mbt_compat::opt_map(board_words_at(t, "会话 中文项目"), fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_apollo = mbt_compat::opt_map(board_words_at(t, "会话 阿波罗"), fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_monoid = mbt_compat::opt_map(board_words_at(t, "会话 Monoid"), fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_affine = mbt_compat::opt_map(board_words_at(t, "会话 AFFiNE"), fn(r) { r.1 }).unwrap_or(-1.0)
+  { let __mbt_aa_904 = y_zh >= 0.0 && y_apollo > y_zh && y_monoid > y_apollo && y_affine > y_monoid; let __mbt_aa_905 : String = "narrow lane should keep global pinned+recency order: zh=\{mbt_compat::double_to_string(y_zh)} apollo=\{mbt_compat::double_to_string(y_apollo)} monoid=\{mbt_compat::double_to_string(y_monoid)} affine=\{mbt_compat::double_to_string(y_affine)}"; if !(__mbt_aa_904) { panic("assertion failed at board_wbtest.mbt:2575: " + __mbt_aa_905) } }
+  { let __mbt_aa_906 = board_faults(t); if !(__mbt_aa_906 == []) { panic("assert_eq failed at board_wbtest.mbt:2579") } }
+
+  // 2. 显示面板打开期间 projects 能力从 Off -> On 时，面板宽度响应式扩展而不挤压 4 个分段选项
+  let cap_on : signals::Signal[Bool] = signals::signal(false)
+  new_run()
+  let base2 = sffixture::fixture("board")
+  let dyn_src : sfbase::Source = { let __mbt_su_b_907 : sfbase::Source = base2; sfbase::Source::{ topic_read: fn(topic, params) {
+    let got = base2.topic(topic, params).get().snapshot()
+    if topic == "chats" && cap_on.get() {
+      match got.value {
+        Some(mbt_compat::MbtJson::Object(m)) => {
+          let m2 = m.copy()
+          m2.set("projects", mbt_compat::MbtJson::True)
+          { let __mbt_su_b_908 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_908.error, version: __mbt_su_b_908.version } }
+        }
+        _ => got
+      }
+    } else {
+      got
+    }
+  }, topic_key: __mbt_su_b_907.topic_key, topic_keyed: __mbt_su_b_907.topic_keyed, topic_scope: __mbt_su_b_907.topic_scope, topic_alive: __mbt_su_b_907.topic_alive, topic_lease_own: __mbt_su_b_907.topic_lease_own, waits: __mbt_su_b_907.waits, generation: __mbt_su_b_907.generation, call: __mbt_su_b_907.call, call_bytes: __mbt_su_b_907.call_bytes, read_bytes: __mbt_su_b_907.read_bytes, read_going: __mbt_su_b_907.read_going, stream: __mbt_su_b_907.stream, cancel: __mbt_su_b_907.cancel, sign_in: __mbt_su_b_907.sign_in, signing_in: __mbt_su_b_907.signing_in, sign_in_step: __mbt_su_b_907.sign_in_step, picture: __mbt_su_b_907.picture, picture_waits: __mbt_su_b_907.picture_waits, fatal: __mbt_su_b_907.fatal, file: __mbt_su_b_907.file, poster: __mbt_su_b_907.poster, draft_picture: __mbt_su_b_907.draft_picture, images: __mbt_su_b_907.images, now: __mbt_su_b_907.now, leave: __mbt_su_b_907.leave, release: __mbt_su_b_907.release, refresh: __mbt_su_b_907.refresh, read_only: __mbt_su_b_907.read_only, reads_ahead: __mbt_su_b_907.reads_ahead, asks_devices: __mbt_su_b_907.asks_devices, asks_outline: __mbt_su_b_907.asks_outline, switches_ahead: __mbt_su_b_907.switches_ahead, asks_station_updates: __mbt_su_b_907.asks_station_updates, asks_station_move: __mbt_su_b_907.asks_station_move, asks_station_workspaces: __mbt_su_b_907.asks_station_workspaces, asks_terminals: __mbt_su_b_907.asks_terminals, asks_agent_rates: __mbt_su_b_907.asks_agent_rates, swr_views: __mbt_su_b_907.swr_views, gates_opens: __mbt_su_b_907.gates_opens } }
+  open_fixture_over("board", dyn_src)
+  let t2 = ui::Tester::new(fn(c) { view(c, dyn_src) }, tree=app_tree(dyn_src), w=1440.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2604:12-2604:129@stillfail")
+  t2.run_for(ui::move_most_ms)
+  board_display_open(t2)
+  let rect_before = t2.get(.Dialog, label="显示").rect
+  { let __mbt_aa_909 = rect_before.2 >= 284.0 && rect_before.2 <= 292.0; let __mbt_aa_910 : String = "3-option panel width=\{mbt_compat::double_to_string(rect_before.2)}"; if !(__mbt_aa_909) { panic("assertion failed at board_wbtest.mbt:2608: " + __mbt_aa_910) } }
+  { let __mbt_aa_911 = t2.query(.Radio, label="按项目") is Option::None; if !(__mbt_aa_911) { panic("assertion failed at board_wbtest.mbt:2609: expected true") } }
+  cap_on.set(true)
+  t2.run_for(ui::move_most_ms)
+  let rect_after = t2.get(.Dialog, label="显示").rect
+  { let __mbt_aa_912 = rect_after.2 >= 284.0 && rect_after.2 <= 292.0; let __mbt_aa_913 : String = "4-option panel width should stay compact 288pt, got \{mbt_compat::double_to_string(rect_after.2)}"; if !(__mbt_aa_912) { panic("assertion failed at board_wbtest.mbt:2613: " + __mbt_aa_913) } }
+  { let __mbt_aa_914 = rect_after.3 > rect_before.3 + 16.0; let __mbt_aa_915 : String = "4-option 2x2 grid should expand height: before=\{mbt_compat::double_to_string(rect_before.3)} after=\{mbt_compat::double_to_string(rect_after.3)}"; if !(__mbt_aa_914) { panic("assertion failed at board_wbtest.mbt:2614: " + __mbt_aa_915) } }
+  { let __mbt_aa_916 = t2.query(.Radio, label="按项目") is Some(_); if !(__mbt_aa_916) { panic("assertion failed at board_wbtest.mbt:2615: expected true") } }
+  { let __mbt_aa_917 = board_faults(t2); if !(__mbt_aa_917 == []) { panic("assert_eq failed at board_wbtest.mbt:2616") } }
 }

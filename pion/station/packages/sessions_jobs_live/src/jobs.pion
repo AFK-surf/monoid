@@ -572,11 +572,29 @@ pub fn JobsCtx::jobs_called_k(
     return
   }
   if method == "relaunch" {
-    self.relaunch_k(k)
+    if is_true(sessions_core::jget(arg_at(args, 0), "processesAdopted")) {
+      // The in-process host adopted running processes before opening the queue.
+      self.locked_k(fn(lk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+        self.start_next_k(fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(_) => lk(effect::Exit::Succeeded(base_codec::json_null()))
+            effect::Exit::Failed(e) => lk(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => lk(effect::Exit::Interrupted)
+          }
+        })
+      }, k)
+    } else {
+      self.relaunch_k(k)
+    }
     return
   }
   if method == "shutdown" {
     self.state.closing = true
+    k(effect::Exit::Succeeded(base_codec::json_null()))
+    return
+  }
+  if method == "noticeChanged" {
+    self.remote_changed(sessions_core::str_of(Some(arg_at(args, 0))).unwrap_or(""), "notify")
     k(effect::Exit::Succeeded(base_codec::json_null()))
     return
   }

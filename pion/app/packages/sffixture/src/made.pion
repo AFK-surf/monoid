@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: f611c596ef92ad4af06101ec4e5b894e8dc4e7243ed3e61fdd7b6d1900b91a99
+// abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
 // The made-up core put back as the app is (its reset), and told each frame's Ctx (its timers then the runtime's): wires
 // given sfbase as this package is linked (a test's program, a tool's), the app calling them without knowing it is
@@ -89,6 +89,8 @@ pub fn fixture_reset() -> Unit {
   fix_core_for.v = 0.0
   fix_station_for.v = 0.0
   fix_named_kept.clear()
+  fix_named_kept_bytes.clear()
+  fix_named_body.clear()
   fix_named_refused.v = Option::None
   fix_vault.v = ""
   fix_phone.v = ""

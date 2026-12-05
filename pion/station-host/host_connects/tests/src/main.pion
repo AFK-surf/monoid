@@ -695,6 +695,18 @@ pub fn main(w : World) -> Int {
   let base = "/tmp/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
+  let shares_only = args.length() >= 2 && args[1] == "--shares"
+  if !hub_only {
+    match run_skills_share(w, base) {
+      Ok(_) => io_println(w, "PASS: skills_shared_between_stations")
+      Err(e) => return fail(w, e)
+    }
+    match run_profile_reset(w, base) {
+      Ok(_) => io_println(w, "PASS: profile_reset_codex_env_and_claude_renewal")
+      Err(e) => return fail(w, e)
+    }
+    if shares_only { return 0 }
+  }
   if !hub_only {
     match test_terminal_duplex_async_and_cancel(w, base) {
       Ok(_) => io_println(w, "PASS: terminal_duplex_async_and_cancel")
@@ -714,6 +726,14 @@ pub fn main(w : World) -> Int {
     }
     match test_drive_inotify_watch(w, base) {
       Ok(_) => io_println(w, "PASS: drive_inotify_watch")
+      Err(e) => return fail(w, e)
+    }
+    match test_drive_transfers(w, base) {
+      Ok(_) => io_println(w, "PASS: drive_transfers")
+      Err(e) => return fail(w, e)
+    }
+    match test_drive_trash(w, base) {
+      Ok(_) => io_println(w, "PASS: drive_trash")
       Err(e) => return fail(w, e)
     }
   }

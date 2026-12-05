@@ -103,7 +103,11 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(protocol::CoreEvent::Value(id, views::project_board_drafts([], ""), None))
   }
-  return Some(protocol::CoreEvent::Value(id, views::project_board_drafts(self.board_drafts_held, self.viewer_sub), None))
+  let ws = match topic.param("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  return Some(protocol::CoreEvent::Value(id, self.board_drafts_value(ws), None))
   None
 }
 
@@ -175,7 +179,13 @@ fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : pr
     include_workspace_doc=scope_ok,
     lang=self.lang,
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => {
+      // (how the person's agents are asked for progress: theirs, the newest of every workspace of theirs, and this
+      // run's publication of it, `views.ts` `progressOf`)
+      let (minutes, strength, seq) = self.progress_shown(if scope_ok { ws_scope } else { "" })
+      let shown = present::cj_with(present::cj_with(present::cj_with(j, "progressMinutes", base_codec::json_int64(minutes)), "progressStrength", base_codec::json_str(strength)), "progressSeq", base_codec::json_int64(seq))
+      return Some(protocol::CoreEvent::Value(id, shown, None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

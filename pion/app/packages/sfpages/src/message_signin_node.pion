@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
+// abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
 import "hostapi"
 import "mbt_compat"
@@ -88,6 +88,26 @@ fn signin_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
 /// open and the viewer's (`signin.deny`), and at its foot what is answered now (signin_foot_node) where it is the
 /// viewer's and a core is there; else whose it is, where the card says.
 fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], ask : () -> sfbase::SignInAsk, card : () -> Option[sfbase::Card]) -> Unit {
+  // (whether the sign-in still waits for a login, of its message as it is now: not of `ask`, which holds what it asked
+  // as it was while its card leaves; a card gone or ended waits for nothing)
+  let still = fn() {
+    match card() {
+      Some(c) => match c.signin {
+        Some(a) => !signin_over(a) && signin_waits_login(a.status)
+        None => false
+      }
+      None => false
+    }
+  }
+  // (its nodes counted, its panel of logins going with them)
+  signals::untracked(fn() {
+    let id = ask().id
+    signin_card_made(id, true)
+    v.owns(fn() { signin_card_made(id, false) }) |> ignore
+    // (its message no longer waiting for a login (filling, a code asked, the person's step, left, over): a run of op
+    // under way ended and what it read let go of, here as the message moves on, before its nodes leave)
+    v.reacts(still, fn(waits) { if !waits { signals::untracked(fn() { signin_run_drop(id) }) } })
+  })
   // (the two-zone liquid glass card every ask has, a vault's: what is asked over a hairline, its answer under it,
   // vault_card_node)
   sf::ask_glass_card_node(v, fn(k) {
@@ -145,7 +165,7 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
           |> ignore
           foot.pick(answers, fn(p, yes) {
             match (yes, core) {
-              (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask)
+              (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask, still)
               _ => sf::words_node(p, who, fn() { sf::ask_note }, loc="src/sfpages/message_signin_node.mbt:143:20-143:65@stillfail") |> ignore
             }
           }, loc="src/sfpages/message_signin_node.mbt:140:11-145:13@stillfail")
@@ -166,19 +186,33 @@ enum SignInButtons {
   Filling
   Code
   Person
+  NoMatch
   Choosing
+  ConfirmManual
   Asking(Bool, Bool)
 }
 
 ///|
 /// What is answered at the card's foot now (signin_foot's, as nodes) in `v`: a line saying how it goes, a code's field
 /// where the page asks one, and its buttons. Answered with `core` on `station`'s chat's tab.
-fn signin_foot_node(v : view::View, core : settings::Core, station : String, session : String, ask : () -> sfbase::SignInAsk) -> Unit {
+fn signin_foot_node(v : view::View, core : settings::Core, station : String, session : String, ask : () -> sfbase::SignInAsk, still : () -> Bool) -> Unit {
   let id = fn() { ask().id }
   let step = fn() { signin_steps.get(id()).unwrap_or("") }
   let now = fn() { signals::untracked(ask) }
+  // (what the card holds of the plugin while this node's core has not said yet what the plugin is: not shown, kept)
+  let unknown = fn() { signin_bitwarden_held(core, station, id()) == SignInHeld::Unknown }
+  // (what the card holds of the Bitwarden plugin is of the plugin as the core read it (signin_bitwarden_as): this
+  // node's core seeing it otherwise, as the node is made or as either changes (locked, turned off, let go of, another
+  // vault or folder, a lock and unlock), the card lets go of it; nothing decided while the topic is not read yet)
+  v.reacts(fn() { signin_bitwarden_held(core, station, id()) == SignInHeld::Stale }, fn(stale) { if stale { signals::untracked(fn() { signin_bitwarden_let_go(id()) }) } }, at_start=true)
   // (a run of op under way ended, as the host's word says: what it said taken, once)
-  v.reacts(fn() { mbt_compat::opt_bind(mbt_compat::opt_bind(signin_runs.get(id()), fn(r) { r.run.get() }), fn(run) { run.done() }) is Some(_) }, fn(ended) { if ended { signals::untracked(fn() { signin_took(core, station, now()) }) } })
+  // (one ended once its message no longer waits for a login (a code asked, the person's step, left, over): what it read
+  // let go of, nothing of it sent)
+  v.reacts(fn() { mbt_compat::opt_bind(mbt_compat::opt_bind(signin_runs.get(id()), fn(r) { r.run.get() }), fn(run) { run.done() }) is Some(_) }, fn(ended) {
+    if ended {
+      signals::untracked(fn() { if still() { signin_took(core, station, now()) } else { signin_run_drop(id()) } })
+    }
+  })
   // (the login the system's autofill gave for the card's site, as the host's word says it came: sent, the ask let go)
   v.reacts(fn() {
     if step() == "auto" {
@@ -194,7 +228,13 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
       Some((username, password)) =>
       signals::untracked(fn() {
         hostapi::autofill_end()
-        signin_send(core, station, now(), username, password, "")
+        // (sent only while its message still waits for a login: one that came once it moved on (filling, a code
+        // asked, the person's step, left, over) let go of)
+        if still() {
+          signin_send(core, station, now(), username, password, "")
+        } else {
+          signin_steps.remove(id())
+        }
       })
       None => ()
     }
@@ -237,12 +277,17 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
       "person" => signin_person_words(a)
       _ =>
       match step() {
-        "said" => signin_notes.get(a.id).unwrap_or("")
+        "said" | "no_match" => signin_notes.get(a.id).unwrap_or("")
         "auto" => sf::t("android-misc.screen.fill.autoPick", args=[("host", a.site)])
         "choosing" =>
         match signin_bitwarden_to.get(a.id) {
           Option::Some(to) => sf::t("android-misc.signin.bitwardenPick", args=[("host", a.origin), ("station", to)])
           Option::None => sf::t("android-misc.screen.fill.pick", args=[("host", a.site)])
+        }
+        "confirm_manual" =>
+        match (if unknown() { Option::None } else { mbt_compat::opt_bind(signin_runs.get(a.id), fn(r) { r.confirm_item.get() }) }) {
+          Some(l) => signin_confirm_words(station, a, l)
+          None => ""
         }
         "bitwarden" => sf::t("android-misc.signin.bitwardenAsking")
         // (1Password can take a while, a request of its to its servers slow: what it waits for said, and the
@@ -261,10 +306,11 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
       "code" => SignInButtons::Code
       "person" => SignInButtons::Person
       _ =>
-      if step() == "choosing" {
-        SignInButtons::Choosing
-      } else {
-        SignInButtons::Asking(signin_manager(), signin_bitwarden_on(core, station, ask()))
+      match step() {
+        "no_match" => SignInButtons::NoMatch
+        "choosing" => SignInButtons::Choosing
+        "confirm_manual" => SignInButtons::ConfirmManual
+        _ => SignInButtons::Asking(signin_manager(), signin_bitwarden_on(core, station, ask()))
       }
     }
   }
@@ -282,30 +328,42 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   }
   let screen = fn() { (core.open_screen)(station, now().screen) }
   v.box(fn(f) {
-    sf::style_node(f, fn() { signin_foot_room }, loc="src/sfpages/message_signin_node.mbt:292:5-292:49@stillfail")
-    f.show(fn() { note() != "" }, fn(s) { sf::words_node(s, note, fn() { sf::ask_note }, loc="src/sfpages/message_signin_node.mbt:293:43-293:89@stillfail") |> ignore }, loc="src/sfpages/message_signin_node.mbt:293:5-293:102@stillfail")
+    sf::style_node(f, fn() { signin_foot_room }, loc="src/sfpages/message_signin_node.mbt:329:5-329:49@stillfail")
+    f.show(fn() { note() != "" }, fn(s) { sf::words_node(s, note, fn() { sf::ask_note }, loc="src/sfpages/message_signin_node.mbt:330:43-330:89@stillfail") |> ignore }, loc="src/sfpages/message_signin_node.mbt:330:5-330:102@stillfail")
     // (reaching out to the foot's corners as the buttons under it do: the field's ends where theirs are, its words
     // where theirs are)
     f.show(fn() { ask().status == "code" }, fn(s) {
-      s.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:297:7-297:29@stillfail") |> ignore
+      s.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:334:7-334:29@stillfail") |> ignore
       s.box(fn(b) {
-        sf::style_node(b, fn() { signin_typed.then(sf::over_foot_reach(sf::button_height())) }, loc="src/sfpages/message_signin_node.mbt:299:9-299:96@stillfail")
+        sf::style_node(b, fn() { signin_typed.then(sf::over_foot_reach(sf::button_height())) }, loc="src/sfpages/message_signin_node.mbt:336:9-336:96@stillfail")
         sf::input_node(b, field, placeholder=sf::t("android-misc.signin.codeField"), solid=true, card_words=true, submitted=send)
         |> ignore
-      }, loc="src/sfpages/message_signin_node.mbt:298:7-302:9@stillfail")
+      }, loc="src/sfpages/message_signin_node.mbt:335:7-339:9@stillfail")
       |> ignore
-    }, loc="src/sfpages/message_signin_node.mbt:296:5-304:7@stillfail")
+    }, loc="src/sfpages/message_signin_node.mbt:333:5-341:7@stillfail")
     f.show(fn() { buttons() != NoButtons }, fn(s) {
-      s.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:306:7-306:29@stillfail") |> ignore
+      s.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:343:7-343:29@stillfail") |> ignore
       // (one set of buttons for another as what is answered moves on (1Password's logins to pick from, a code asked,
       // filling in): the one before fading where it stood as the foot's room makes its way to the one now, as a
       // card's own parts go (msg_part_leave_ms))
       s.pick(buttons, leave=msg_part_leave_ms, fn(p, kind) {
-        p.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:311:9-311:31@stillfail") |> ignore
+        p.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:348:9-348:31@stillfail") |> ignore
         p.box(fn(col) {
-          sf::style_node(col, fn() { signin_foot_room }, loc="src/sfpages/message_signin_node.mbt:313:11-313:57@stillfail")
+          sf::style_node(col, fn() { signin_foot_room }, loc="src/sfpages/message_signin_node.mbt:350:11-350:57@stillfail")
           let button = fn(label : () -> String, press : () -> Unit, tone : sf::Tone, busy : () -> Bool, disabled : () -> Bool) -> (view::View, Bool) -> Unit {
-            fn(at, across) { sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, across=across, card_words=!across, loc="src/sfpages/message_signin_node.mbt:321:30-321:117@stillfail") |> ignore }
+            fn(at, across) { sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, across=across, card_words=!across, loc="src/sfpages/message_signin_node.mbt:358:30-358:117@stillfail") |> ignore }
+          }
+          // (a button that opens the pick of the vault's logins beside itself: each made, its own node)
+          let picks = fn(label : () -> String, tone : sf::Tone, busy : () -> Bool, disabled : () -> Bool) -> (view::View, Bool) -> Unit {
+            fn(at, across) {
+              let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+              made.v = Some(sf::button_node(at, label, fn() {
+                match made.v {
+                  Some(b) => signin_pick_manual(core, station, session, now(), b, still)
+                  Option::None => ()
+                }
+              }, tone=tone, busy=busy, disabled=disabled, across=across, card_words=!across, loc="src/sfpages/message_signin_node.mbt:365:17-379:18@stillfail"),)
+            }
           }
           let never = fn() { false }
           let sending = fn() { step() == "sending" }
@@ -314,29 +372,32 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
           let keep_chooser = fn(at : view::View) {
             let keep = fn() { signin_keep.get(id()).unwrap_or(true) }
             let words = fn(k : Bool) { sf::t(if k { "android-misc.signin.keep" } else { "android-misc.signin.keepNot" }) }
-            sf::foot_chooser_node(at, fn() { words(keep()) }, fn() { [("keep", words(true)), ("not", words(false))] }, fn() { if keep() { "keep" } else { "not" } }, fn(k) { signin_keep.put(now().id, k == "keep") }, disabled=busy_end, loc="src/sfpages/message_signin_node.mbt:330:13-337:14@stillfail")
+            sf::foot_chooser_node(at, fn() { words(keep()) }, fn() { [("keep", words(true)), ("not", words(false))] }, fn() { if keep() { "keep" } else { "not" } }, fn(k) { signin_keep.put(now().id, k == "keep") }, disabled=busy_end, loc="src/sfpages/message_signin_node.mbt:390:13-397:14@stillfail")
             |> ignore
           }
           let keep_over_chooser = fn(at : view::View) {
             let keep = fn() { signin_keep.get(id()).unwrap_or(true) }
             let words = fn(k : Bool) { sf::t(if k { "android-misc.signin.keep" } else { "android-misc.signin.keepNot" }) }
-            sf::capsule_chooser_node(at, fn() { words(keep()) }, fn() { [("keep", words(true)), ("not", words(false))] }, fn() { if keep() { "keep" } else { "not" } }, fn(k) { signin_keep.put(now().id, k == "keep") }, disabled=busy_end, side=view::Side::Top, loc="src/sfpages/message_signin_node.mbt:343:13-351:14@stillfail")
+            sf::capsule_chooser_node(at, fn() { words(keep()) }, fn() { [("keep", words(true)), ("not", words(false))] }, fn() { if keep() { "keep" } else { "not" } }, fn(k) { signin_keep.put(now().id, k == "keep") }, disabled=busy_end, side=view::Side::Top, loc="src/sfpages/message_signin_node.mbt:403:13-411:14@stillfail")
             |> ignore
           }
           if kind is Choosing {
             let choices = fn() {
+              if unknown() {
+                return []
+              }
               mbt_compat::opt_map(signin_runs.get(id()), fn(r) { mbt_compat::arr_mapi(r.choices.get(), fn(i, l) { (i, l) }) }).unwrap_or([])
             }
             col.box(fn(list) {
-              sf::style_node(list, fn() { signin_typed.then(sf::over_foot_reach(sf::button_height())) }, loc="src/sfpages/message_signin_node.mbt:359:15-359:105@stillfail")
+              sf::style_node(list, fn() { signin_typed.then(sf::over_foot_reach(sf::button_height())) }, loc="src/sfpages/message_signin_node.mbt:419:15-419:105@stillfail")
               list.each(choices, fn(p) { ({ let __mbt_asc_2 : SigninChoiceKey = SigninChoiceKey::{ idx: p.0, id: p.1.id }; __mbt_asc_2 }) }, fn(r, item) {
                 let words = fn() {
                   let l = item.get().1
                   if l.username == "" { l.title } else { l.title + " · " + l.username }
                 }
                 signin_choice_node(r, words, fn() { signin_pick(core, station, now(), item.untracked().1) })
-              }, loc="src/sfpages/message_signin_node.mbt:360:15-366:17@stillfail")
-            }, loc="src/sfpages/message_signin_node.mbt:358:13-367:15@stillfail")
+              }, loc="src/sfpages/message_signin_node.mbt:420:15-426:17@stillfail")
+            }, loc="src/sfpages/message_signin_node.mbt:418:13-427:15@stillfail")
             |> ignore
           }
           let parts = match kind {
@@ -346,8 +407,20 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
             [button(fn() { sf::t("android-misc.signin.codeSend") }, fn() { send(field.commit_composing()) }, sf::Tone::Primary, sending, fn() { mbt_compat::str_trim(field.composed_said(), chars=" ") == "" || busy_end() }), button(fn() { sf::t("android-misc.signin.openScreen") }, screen, sf::Tone::Ghost, never, denying)]
             SignInButtons::Person =>
             [button(fn() { sf::t("android-misc.signin.openScreen") }, screen, sf::Tone::Primary, never, denying), button(fn() { sf::t("android-misc.signin.doneSelf") }, fn() { signin_self(core, station, now(), true) }, sf::Tone::Ghost, never, denying)]
+            .NoMatch => {
+              let loading = fn() { mbt_compat::opt_map(signin_runs.get(id()), fn(r) { r.manual_loading.get() }).unwrap_or(false) }
+              [picks(fn() { sf::t("android-misc.signin.pickManual") }, sf::Tone::Primary, loading, fn() { loading() || busy_end() }), button(fn() { sf::t("android-misc.signin.onScreen") }, fn() {
+                signin_stop(now().id)
+                signin_self(core, station, now(), false)
+              }, sf::Tone::Ghost, never, busy_end)]
+            }
             .Choosing =>
             [button(fn() { sf::t("android-misc.signin.onScreen") }, fn() {
+              signin_stop(now().id)
+              signin_self(core, station, now(), false)
+            }, sf::Tone::Ghost, never, busy_end)]
+            .ConfirmManual =>
+            [button(fn() { sf::t("android-misc.signin.confirmFill") }, fn() { signin_confirm_send(core, station, now()) }, sf::Tone::Primary, fn() { step() == "getting" || step() == "otp" || step() == "sending" || step() == "bitwarden" }, busy_end), picks(fn() { sf::t("android-misc.signin.pickAgain") }, sf::Tone::Ghost, never, busy_end), button(fn() { sf::t("android-misc.signin.onScreen") }, fn() {
               signin_stop(now().id)
               signin_self(core, station, now(), false)
             }, sf::Tone::Ghost, never, busy_end)]
@@ -380,7 +453,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
             }
           }
           let has_keep = match kind {
-            .Choosing | SignInButtons::Asking(_, _) => true
+            .NoMatch | .Choosing | .ConfirmManual | SignInButtons::Asking(_, _) => true
             _ => false
           }
           if !has_keep {
@@ -389,51 +462,51 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
               for part in parts {
                 part(f, false)
               }
-            }, loc="src/sfpages/message_signin_node.mbt:460:13-464:15@stillfail")
+            }, loc="src/sfpages/message_signin_node.mbt:557:13-561:15@stillfail")
             |> ignore
           } else {
             // (the first that has the room whole: keep_chooser across from the buttons at the card's end corner,
             // concentric with it as phone_ask_node and vault_ask_node do; else on its own line over the buttons. Only
             // the first button is solid, the rest plain words, as a rig's 拒绝: rig_ask_node)
             col.box(fn(r) {
-              r.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:471:15-471:37@stillfail").row(.Is(true), loc="src/sfpages/message_signin_node.mbt:471:15-471:51@stillfail").one_of(.Is(true), loc="src/sfpages/message_signin_node.mbt:471:15-471:68@stillfail") |> ignore
+              r.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:568:15-568:37@stillfail").row(.Is(true), loc="src/sfpages/message_signin_node.mbt:568:15-568:51@stillfail").one_of(.Is(true), loc="src/sfpages/message_signin_node.mbt:568:15-568:68@stillfail") |> ignore
               r.box(fn(f) {
-                sf::style_node(f, fn() { sf::ask_foot_chosen_end() }, in_row=true, loc="src/sfpages/message_signin_node.mbt:473:17-473:83@stillfail")
-                f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/message_signin_node.mbt:474:17-474:79@stillfail") |> ignore
+                sf::style_node(f, fn() { sf::ask_foot_chosen_end() }, in_row=true, loc="src/sfpages/message_signin_node.mbt:570:17-570:83@stillfail")
+                f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/message_signin_node.mbt:571:17-571:79@stillfail") |> ignore
                 f.box(fn(g) {
-                  sf::style_node(g, fn() { sf::ask_foot }, loc="src/sfpages/message_signin_node.mbt:476:19-476:59@stillfail")
+                  sf::style_node(g, fn() { sf::ask_foot }, loc="src/sfpages/message_signin_node.mbt:573:19-573:59@stillfail")
                   for part in parts {
                     part(g, false)
                   }
-                }, loc="src/sfpages/message_signin_node.mbt:475:17-480:19@stillfail")
+                }, loc="src/sfpages/message_signin_node.mbt:572:17-577:19@stillfail")
                 |> ignore
                 keep_chooser(f)
-              }, loc="src/sfpages/message_signin_node.mbt:472:15-483:17@stillfail")
+              }, loc="src/sfpages/message_signin_node.mbt:569:15-580:17@stillfail")
               |> ignore
               r.box(fn(w) {
-                w.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:486:17-486:39@stillfail") |> ignore
+                w.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.mbt:583:17-583:39@stillfail") |> ignore
                 w.box(fn(o) {
-                  sf::style_node(o, fn() { signin_over_keep_plain }, loc="src/sfpages/message_signin_node.mbt:488:19-488:69@stillfail")
+                  sf::style_node(o, fn() { signin_over_keep_plain }, loc="src/sfpages/message_signin_node.mbt:585:19-585:69@stillfail")
                   keep_over_chooser(o)
-                }, loc="src/sfpages/message_signin_node.mbt:487:17-490:19@stillfail")
+                }, loc="src/sfpages/message_signin_node.mbt:584:17-587:19@stillfail")
                 |> ignore
                 sf::ask_buttons_node(w, fn(f) {
-                  f.lies_along(.Is(.Between), loc="src/sfpages/message_signin_node.mbt:493:19-493:44@stillfail") |> ignore
+                  f.lies_along(.Is(.Between), loc="src/sfpages/message_signin_node.mbt:590:19-590:44@stillfail") |> ignore
                   for part in parts {
                     part(f, false)
                   }
-                }, loc="src/sfpages/message_signin_node.mbt:492:17-497:19@stillfail")
+                }, loc="src/sfpages/message_signin_node.mbt:589:17-594:19@stillfail")
                 |> ignore
-              }, loc="src/sfpages/message_signin_node.mbt:485:15-499:17@stillfail")
+              }, loc="src/sfpages/message_signin_node.mbt:582:15-596:17@stillfail")
               |> ignore
-            }, loc="src/sfpages/message_signin_node.mbt:470:13-501:15@stillfail")
+            }, loc="src/sfpages/message_signin_node.mbt:567:13-598:15@stillfail")
             |> ignore
           }
-        }, loc="src/sfpages/message_signin_node.mbt:312:9-504:11@stillfail")
+        }, loc="src/sfpages/message_signin_node.mbt:349:9-601:11@stillfail")
         |> ignore
-      }, loc="src/sfpages/message_signin_node.mbt:310:7-506:9@stillfail")
-    }, loc="src/sfpages/message_signin_node.mbt:305:5-507:7@stillfail")
-  }, loc="src/sfpages/message_signin_node.mbt:291:3-508:5@stillfail")
+      }, loc="src/sfpages/message_signin_node.mbt:347:7-603:9@stillfail")
+    }, loc="src/sfpages/message_signin_node.mbt:342:5-604:7@stillfail")
+  }, loc="src/sfpages/message_signin_node.mbt:328:3-605:5@stillfail")
   |> ignore
 }
 
@@ -478,15 +551,15 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
 fn signin_cancel_node(h : view::View, tips : sf::TipLayer, busy : () -> Bool, disabled : () -> Bool, press : () -> Unit) -> Unit {
   let label = fn() { sf::t("android-misc.signin.cancel") }
   let box = sf::action_box_node(h, label, fn(_) { press() }, disabled=disabled, fn(b) {
-    sf::style_node(b, fn() { if sf::lit_node(b) && !disabled() { signin_cancel_lit } else { signin_cancel_style } }, in_row=true, loc="src/sfpages/message_signin_node.mbt:561:5-561:130@stillfail")
+    sf::style_node(b, fn() { if sf::lit_node(b) && !disabled() { signin_cancel_lit } else { signin_cancel_style } }, in_row=true, loc="src/sfpages/message_signin_node.mbt:658:5-658:130@stillfail")
     b.pick(busy, fn(m, spins) {
       if spins {
-        sf::spinner_node(m, size=14.0, loc="src/sfpages/message_signin_node.mbt:564:9-564:39@stillfail") |> ignore
+        sf::spinner_node(m, size=14.0, loc="src/sfpages/message_signin_node.mbt:661:9-661:39@stillfail") |> ignore
       } else {
-        sf::icon_node(m, "close", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_signin_node.mbt:566:9-566:74@stillfail") |> ignore
+        sf::icon_node(m, "close", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_signin_node.mbt:663:9-663:74@stillfail") |> ignore
       }
-    }, loc="src/sfpages/message_signin_node.mbt:562:5-568:7@stillfail")
-  }, loc="src/sfpages/message_signin_node.mbt:560:13-569:5@stillfail")
+    }, loc="src/sfpages/message_signin_node.mbt:659:5-665:7@stillfail")
+  }, loc="src/sfpages/message_signin_node.mbt:657:13-666:5@stillfail")
   sf::tip_node(tips, box, label) |> ignore
 }
 
@@ -508,11 +581,11 @@ fn signin_cancel_node(h : view::View, tips : sf::TipLayer, busy : () -> Bool, di
 /// One of 1Password's logins for the site, as a node of the window's tree (signin_choice's).
 fn signin_choice_node(v : view::View, words : () -> String, on_press : () -> Unit) -> Unit {
   sf::action_box_node(v, words, fn(_) { on_press() }, fn(row) {
-    sf::style_node(row, signin_choice_box, loc="src/sfpages/message_signin_node.mbt:591:5-591:43@stillfail")
-    row.ground(.By(fn() { ui::tree_theme().color(.Faint) }), loc="src/sfpages/message_signin_node.mbt:592:5-592:59@stillfail") |> ignore
+    sf::style_node(row, signin_choice_box, loc="src/sfpages/message_signin_node.mbt:688:5-688:43@stillfail")
+    row.ground(.By(fn() { ui::tree_theme().color(.Faint) }), loc="src/sfpages/message_signin_node.mbt:689:5-689:59@stillfail") |> ignore
     sf::hover_ground_node(row, lit=Some(fn() { row.focus_shown() || row.pointed() || row.press_shown() }))
-    sf::words_node(row, words, signin_choice_words, loc="src/sfpages/message_signin_node.mbt:594:5-594:52@stillfail") |> ignore
-    sf::icon_node(row, "chevron-right", 16.0, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/message_signin_node.mbt:595:5-595:90@stillfail").shrink(.Is(0.0), loc="src/sfpages/message_signin_node.mbt:595:5-595:106@stillfail") |> ignore
-  }, loc="src/sfpages/message_signin_node.mbt:590:3-596:5@stillfail")
+    sf::words_node(row, words, signin_choice_words, loc="src/sfpages/message_signin_node.mbt:691:5-691:52@stillfail") |> ignore
+    sf::icon_node(row, "chevron-right", 16.0, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/message_signin_node.mbt:692:5-692:90@stillfail").shrink(.Is(0.0), loc="src/sfpages/message_signin_node.mbt:692:5-692:106@stillfail") |> ignore
+  }, loc="src/sfpages/message_signin_node.mbt:687:3-693:5@stillfail")
   |> ignore
 }

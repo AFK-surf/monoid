@@ -5,6 +5,7 @@
 // the stations that are not rigs, each told again as what it is made of changes.
 
 import "base_codec"
+import "store"
 import "sync"
 
 fn rsl_must(cond : Bool, msg : String) -> Unit {
@@ -22,7 +23,7 @@ fn rsl_canned_chat(h : Harness, station : String) -> Unit {
       base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\"}"),
     ]),
   ])
-  h.canned.set("SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1", [
+  h.canned.set(store::sql_chat_by_thread(), [
     base_codec::json_arr([
       base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
       base_codec::json_str(
@@ -99,6 +100,7 @@ test "runtime: 7E a chat says what its station offers, its update, a move under 
   rsl_must(first.contains("\"id\":20,\"value\""), "its page: " + first)
   rsl_must(!first.contains("\"canTerminal\"") && !first.contains("\"projects\":true") && !first.contains("\"canBrowser\""), "a station offering neither: " + first)
   rsl_must(first.contains("\"cacheCold\":{\"session\":\"k-1\"") && first.contains("\"afresh\":false"), "its agent's cache over: " + first)
+  let initial = emitted_view(20L)
   // the station offers terminals and projects, says a newer version, and moves the chat elsewhere
   let update = "[{\"id\":\"station\",\"version\":\"0.2.0\",\"latest\":\"0.2.1\",\"channel\":\"beta\",\"newer\":true,\"updatable\":true}]"
   let moving = "{\"chats\":[{\"sessions\":[\"k-1\"],\"to\":\"" + IT_ST2 + "\",\"toName\":\"Pine\",\"held\":false}],\"failed\":[]}"
@@ -106,8 +108,9 @@ test "runtime: 7E a chat says what its station offers, its update, a move under 
   pion_rt_test_emitted_clear()
   sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(station, "overview", "overview"))
   let _ = drain_and_emit(sess)
-  let told = emitted_text()
-  rsl_must(told.contains("\"id\":20,"), "told again as its overview is written: " + told)
+  let offered = emitted_view(20L, previous=initial)
+  let told = base_codec::json_stringify(offered)
+  rsl_must(emitted_text().contains("\"id\":20,"), "told again as its overview is written: " + told)
   rsl_must(told.contains("\"canTerminal\":true") && told.contains("\"projects\":true") && told.contains("\"projectsWritable\":true"), "terminals and projects: " + told)
   rsl_must(told.contains("\"stationUpdate\":{\"tone\":\"notice\"") && told.contains("\"version\":\"beta:0.2.1\"") && told.contains("\"canUpdate\":true"), "the update offered to an owner: " + told)
   rsl_must(told.contains("\"moving\":{\"to\":\"Pine\"") && !told.contains("\"moveFailed\""), "going to Pine: " + told)
@@ -115,25 +118,28 @@ test "runtime: 7E a chat says what its station offers, its update, a move under 
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":21,\"call\":\"station.updateNotice\",\"params\":{\"station\":\"" + station + "\",\"action\":\"dismiss\",\"version\":\"beta:0.2.1\"}}")
   let _ = drain_and_emit(sess)
-  rsl_must(emitted("\"id\":21,\"ok\":{}") == 1 && emitted("\"id\":20,") >= 1 && !emitted_text().contains("\"stationUpdate\""), "let be: " + emitted_text())
+  rsl_must(emitted("\"id\":21,\"ok\":{}") == 1 && emitted("\"id\":20,") >= 1 && base_codec::json_get(emitted_view(20L, previous=offered), "stationUpdate").is_none(), "let be: " + emitted_text())
+  let dismissed = emitted_view(20L, previous=offered)
   // its screens said with a browser: a tab may be opened there
   pion_rt_test_emitted_clear()
   sess.core.station_memory_told(station, "screens", base_codec::json_obj([("browser", base_codec::json_bool(true)), ("screens", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("desktop")), ("title", base_codec::json_str("")), ("width", base_codec::json_int(2880)), ("height", base_codec::json_int(1800))])]))]))
   let _ = drain_and_emit(sess)
-  let screens = emitted_text()
-  rsl_must(screens.contains("\"id\":20,") && screens.contains("\"canBrowser\":true") && screens.contains("\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\""), "told as its screens are: " + screens)
+  let with_screens = emitted_view(20L, previous=dismissed)
+  let screens = base_codec::json_stringify(with_screens)
+  rsl_must(emitted_text().contains("\"id\":20,") && screens.contains("\"canBrowser\":true") && screens.contains("\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\""), "told as its screens are: " + screens)
   // the move failed: said till let be
   let failed = "{\"chats\":[],\"failed\":[{\"sessions\":[\"k-1\"],\"to\":\"" + IT_ST2 + "\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}]}"
   h.overviews.set(station, rsl_overview("[\"terminal\",\"projects\"]", "[]", failed))
   pion_rt_test_emitted_clear()
   sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(station, "overview", "overview"))
   let _ = drain_and_emit(sess)
-  rsl_must(emitted("\"moveFailed\":{\"to\":\"" + IT_ST2 + "\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}") >= 1, "its move failed: " + emitted_text())
+  let with_failure = emitted_view(20L, previous=with_screens)
+  rsl_must(base_codec::json_stringify(with_failure).contains("\"moveFailed\":{\"to\":\"" + IT_ST2 + "\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}"), "its move failed: " + emitted_text())
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":22,\"call\":\"chat.dismissMoveFailed\",\"params\":{\"station\":\"" + station + "\",\"session\":\"k-1\",\"at\":5000}}")
   let _ = drain_and_emit(sess)
   rsl_must(meta.get("moveFailedDismissed") == Some("[[\"" + station + "\",\"k-1\",5000]]"), "kept in the account's database as the TypeScript core keeps it: " + meta.get("moveFailedDismissed").unwrap_or(""))
-  rsl_must(emitted("\"id\":22,\"ok\":null") == 1 && emitted("\"id\":20,") >= 1 && !emitted_text().contains("\"moveFailed\""), "let be: " + emitted_text())
+  rsl_must(emitted("\"id\":22,\"ok\":null") == 1 && emitted("\"id\":20,") >= 1 && base_codec::json_get(emitted_view(20L, previous=with_failure), "moveFailed").is_none(), "let be: " + emitted_text())
 }
 
 test "runtime: 7E the chats' list says projects of the stations that are not rigs, written by a viewer who may" {

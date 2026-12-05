@@ -339,6 +339,13 @@ export const overviewSettingsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
 /// core (one shown with what is being done to it here: data.ts overviewSettings).
 export const OVERVIEW_SETTINGS = ["automaticDecisions", "archiving"] as const;
 
+/// A station's active cloud origin (`mesh.origin` when `mesh.state` is not `removed`), kept in a column of its own
+/// (`station_part.origin`) so `lockView` can detect monoid-migrated stations without reading whole overviews or
+/// invalidating on chat/count ticks.
+export const overviewOriginOf = (j: string) => `CASE WHEN json_type(${j}, '$.mesh.origin') = 'text' AND coalesce(${j} ->> '$.mesh.state', '') <> 'removed'
+    THEN ${j} -> '$.mesh.origin'
+    END`;
+
 /// Small, frequently changing columns of an overview's part kept in `station_part`.
 export const HOT_PART_COLUMNS: [string, (j: string) => string][] = [
   ["part", overviewPartOf],
@@ -348,6 +355,7 @@ export const HOT_PART_COLUMNS: [string, (j: string) => string][] = [
   ["software", overviewSoftwareOf],
   ["connects", overviewConnectsOf],
   ["settings", overviewSettingsOf],
+  ["origin", overviewOriginOf],
 ];
 /// Large, cold profile columns kept apart in `station_part_profiles` so high-frequency `part`/`row`/`chat` updates
 /// never rewrite 100–200 KB of unchanged profile overflow pages.
@@ -356,7 +364,7 @@ export const PROFILE_PART_COLUMNS: [string, (j: string) => string][] = [
   ["profiled", overviewProfiledOf],
 ];
 /// Each column of an overview's part (`station_part` and `station_part_profiles`) and how SQLite makes it of the overview's JSON.
-export const PART_COLUMNS: [string, (j: string) => string][] = [["part", overviewPartOf], ["row", overviewRowOf], ["chat", overviewChatOf], ["formerly", overviewFormerlyOf], ["profiles", overviewProfilesOf], ["profiled", overviewProfiledOf], ["software", overviewSoftwareOf], ["connects", overviewConnectsOf], ["settings", overviewSettingsOf]];
+export const PART_COLUMNS: [string, (j: string) => string][] = [["part", overviewPartOf], ["row", overviewRowOf], ["chat", overviewChatOf], ["formerly", overviewFormerlyOf], ["profiles", overviewProfilesOf], ["profiled", overviewProfiledOf], ["software", overviewSoftwareOf], ["connects", overviewConnectsOf], ["settings", overviewSettingsOf], ["origin", overviewOriginOf]];
 export const PROFILE_PART_SET = new Set(PROFILE_PART_COLUMNS.map(([c]) => c));
 export const partTableOf = (column: string): "station_part" | "station_part_profiles" => (PROFILE_PART_SET.has(column) ? "station_part_profiles" : "station_part");
 /// The revision of a column of the part (`<column>_rev`), beside it: raised by the triggers as its text changes, so that
@@ -826,6 +834,24 @@ export function ensureLetters(sql: Sql, snapshot?: SchemaSnapshot): void {
   sql.exec("CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID");
 }
 
+/// The numbers a log holds (a thread's entries and letters, a session's transcript), apart from its items: each item's
+/// JSON, kilobytes, is kept in the row beside its number (WITHOUT ROWID), so a log's numbers, span or count read by the
+/// primary key read every leaf page of it (a chat's letters four rows a page): a busy station's burst of letters read a
+/// thousand pages of each chat it named to say whether the chat was behind (`event.letters` 2.7 s of a phone's
+/// `chat.open`, `put.letter` 41 ms of it, 2026-12-04). These indexes hold the numbers alone (a page holds some 150
+/// chats' worth), so those reads are of them only (`logs.ts` `logNumbers`, `logSpan`, `logCount`). Made where missing at
+/// every open, as `said`; made of the logs held once, in one statement each.
+export const LOG_NUMBERS: readonly (readonly [string, string])[] = [
+  ["entry_n", "CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)"],
+  ["letter_n", "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n)"],
+  ["transcript_n", "CREATE INDEX IF NOT EXISTS transcript_n ON transcript (station, session, i)"],
+];
+
+export function ensureLogNumbers(sql: Sql, snapshot?: SchemaSnapshot): void {
+  const has = (name: string) => snapshot ? snapshot.indexes.has(name) : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [name]).length > 0;
+  for (const [name, statement] of LOG_NUMBERS) if (!has(name)) sql.exec(statement);
+}
+
 /// Where a station said a chat of its went (`moved`: station/src/replica/handover.ts, its `409 moved`, `GET /moved`,
 /// `chat-moved`): by the station it left (`station`, its address) and the chat's session, the station it is on now (its
 /// address), its thread on the one it left (`thread`) and there (`there`); `came`, said by the one it went to (its row's
@@ -1150,6 +1176,9 @@ export function migrate(sql: Sql): boolean {
       throw e;
     }
     version++;
+  }
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
+    sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
   }
   return true;
 }

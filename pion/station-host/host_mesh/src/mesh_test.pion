@@ -60,25 +60,6 @@ test "codecgen roundtrip and field-path validation for all 7 protocol types" {
   }
   debug_assert(rep_rt.taken == 1 && rep_rt.head == Some(e0.hash) && rep_rt.entries.length() == 1, "LockStateReply roundtrip")
 
-  let grant = XShareGrant::{
-    host_workspace: "ws-1",
-    chat_id: "chat-42",
-    target_workspace: "ws-2",
-    allowed_stations: ["st-b"],
-    mode: XShareMode::ReadWrite,
-    version: 3L,
-    title: "Release sync",
-    link: "https://example.test/o/ws-1/st-self/chat-42",
-    last_used_ms: 1700000000000L,
-  }
-  let g_json = grant.to_json()
-  debug_assert(g_json.contains("\"read_write\""), "snake_case XShareMode")
-  let g_rt = match XShareGrant::from_json(g_json) {
-    Ok(v) => v
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(g_rt.version == 3L && g_rt.chat_id == "chat-42", "XShareGrant roundtrip")
-
   let chunk = FileChunkMsg::{
     workspace: "ws-1",
     peer_id: "st-a",
@@ -378,33 +359,6 @@ test "P1: enroll_join is atomic on failure, preserves rig person/owner, and prot
   debug_assert(kept_rig, "demoted old home keeps its rig record")
 }
 
-test "xshare enforces read-only, read-write, immediate revocation, and idle lapse" {
-  let xs = XShareState::new()
-  let now = 1000000L
-  let g = match xs.share_chat("ws-host", "chat-1", "ws-guest", ["st-g1"], XShareMode::ReadOnly, "T", "L", now) {
-    Ok(v) => v
-    Err((_, e)) => { debug_assert(false, e); return }
-  }
-  debug_assert(g.version == 1L, "initial version 1")
-  debug_assert(xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", false, now + 10L).is_ok(), "RO read ok")
-  match xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", true, now + 10L) {
-    Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_read_only", "RO write blocked")
-    Ok(_) => debug_assert(false, "RO write must fail")
-  }
-  debug_assert(xs.share_chat("ws-host", "chat-1", "ws-guest", ["st-g1"], XShareMode::ReadWrite, "T", "L", now + 20L).is_ok(), "RW grant")
-  debug_assert(xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", true, now + 30L).is_ok(), "RW write ok")
-  debug_assert(xs.revoke_chat("ws-host", "chat-1", "ws-guest"), "revoke")
-  match xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", false, now + 40L) {
-    Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_revoked", "revoked immediately blocked")
-    Ok(_) => debug_assert(false, "revoked must fail")
-  }
-  debug_assert(xs.share_chat("ws-host", "chat-1", "ws-guest", ["st-g1"], XShareMode::ReadOnly, "T", "L", now + 50L).is_ok(), "re-grant")
-  match xs.authorize_session("st-g1", "ws-guest", "ws-host", "chat-1", false, now + 50L + XSHARE_IDLE_MS + 1L) {
-    Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_lapsed", "idle lapse blocked")
-    Ok(_) => debug_assert(false, "lapsed grant must fail")
-  }
-}
-
 test "path containment rejects traversal, .staging, and malformed inputs" {
   debug_assert(safe_rel_path("out/report.json").is_ok(), "valid rel path")
   for bad in ["", "/etc/passwd", "../secret", "a/../b", "a/./b", "a\\b", "a//b", ".staging/x"] {
@@ -433,4 +387,40 @@ test "a stream's frames from the front: whole across reads, an end, and a bad le
   let huge = Sock::{handle:0L,conn:0L,chunks:[],head:Bytes::new(0),left:0,over:false,end_flushed:false,eof_delivered:false,failed:"",reading:false,waiting:0L}
   huge.frames(be32(2000000))
   debug_assert(huge.over && huge.failed != "", "a frame past the most fails the stream")
+}
+
+test "RosterLatch coalesces 256 unconsumed roster notifications into 1 while ReplyQueue delivers 256 RPC replies losslessly" {
+  let latch = RosterLatch::new()
+  for _ in 0..<256 {
+    latch.notify()
+  }
+  let mut woke = 0
+  while latch.wait_timeout(0L) {
+    woke = woke + 1
+  }
+  debug_assert(woke == 1, "256 unconsumed roster notifications must coalesce into 1 wakeup, got " + woke.to_string())
+  latch.close()
+  debug_assert(!latch.wait(), "closed RosterLatch::wait must return false")
+
+  let rq = ReplyQueue::new(128)
+  for i in 1..<257 {
+    let ok = rq.send(PeerReply::{
+      token: i.to_int64(),
+      result: Ok(PeerAnswer::of(base_codec::json_obj([("n", base_codec::json_int(i))]), None)),
+      unreached: false,
+    })
+    debug_assert(ok, "ReplyQueue::send must not drop terminal RPC reply")
+  }
+  let mut got = 0
+  while true {
+    match rq.try_recv() {
+      Ok(Some(r)) => {
+        got = got + 1
+        debug_assert(r.token == got.to_int64(), "RPC replies must arrive in order without loss")
+      }
+      _ => break
+    }
+  }
+  debug_assert(got == 256, "ReplyQueue must deliver all 256 RPC replies losslessly")
+  rq.close()
 }

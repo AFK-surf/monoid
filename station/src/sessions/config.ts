@@ -32,6 +32,8 @@ export type Profile = RuntimeProfile & {
   model?: string;
   /// A message that reaches a running Claude Code turn first moves what it waits on to the background (absent: on).
   backgroundOnMessage: boolean;
+  /// Whether Claude Code sessions on this profile may publish claude.ai Artifacts (absent: on).
+  claudeArtifacts?: boolean;
   /// An Antigravity CLI subscription's quota: false, asked of its CLI alone, never of Google's API beside it (absent: on).
   directQuota?: boolean;
   /// A stopped profile keeps its credentials and models but cannot be chosen for work.
@@ -277,6 +279,7 @@ export function hubConfig(
       ...(disabledModels.length > 0 ? { disabledModels } : {}),
       model: ownModel,
       backgroundOnMessage: p.backgroundOnMessage !== false,
+      claudeArtifacts: p.claudeArtifacts !== false,
       enabled: p.enabled !== false,
       ...(Array.isArray(p.withheld) ? { withheld: p.withheld.filter((w: unknown): w is string => typeof w === "string" && w !== "") } : {}),
       ...(maxConcurrentSessions !== undefined ? { maxConcurrentSessions } : {}),

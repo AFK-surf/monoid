@@ -42,6 +42,7 @@ export const ADMIN_LISTS = ["users", "workspaces", "invite-codes", "feedback"];
 export function adminListsForWrite(at: string): string[] {
   if (at === "/v1/admin/me") return [];
   if (at.startsWith("/v1/admin/keys")) return [];
+  if (at.startsWith("/v1/admin/hub")) return [];
   if (at.startsWith("/v1/admin/feedback")) return ["feedback"];
   if (at.startsWith("/v1/admin/invite-codes")) return ["invite-codes"];
   if (at.startsWith("/v1/admin/pending")) return ["users", "workspaces"];
@@ -1324,6 +1325,7 @@ export class CloudSync {
         for (const list of adminListsForWrite(at)) reads.push(Effect.ignore(scheduler.ask("cloud", `admin/${sub}/${list}`, Priority.asked, Effect.asVoid(this.adminList(sub, list))), { log: "Unhandled", message: "admin read" }));
         if (at.startsWith("/v1/admin/feedback")) this.onAdminSubList(sub, "feedback/");
         if (at.startsWith("/v1/admin/keys")) this.onAdminSubList(sub, "keys");
+        if (at.startsWith("/v1/admin/hub") || (at.startsWith("/v1/admin/workspaces/") && at.endsWith("/hub"))) this.onAdminSubList(sub, "hub");
       }
       // (every change of an operator's is in its 操作记录, the relays' too)
       if (at.startsWith("/v1/admin/") && at !== "/v1/admin/me" && method !== "GET") this.onAdminSubList(sub, "audit");
@@ -1650,6 +1652,8 @@ export class CloudSync {
       this.onRelayLoad(sub);
       this.onAdminSubList(sub, "audit");
       this.onAdminSubList(sub, "feedback/");
+      this.onAdminSubList(sub, "hub");
+      this.onAdminSubList(sub, "hub/load");
       const failed = yield* Effect.all(ADMIN_LISTS.map((list) => this.adminList(sub, list)), { concurrency: "unbounded" });
       if (failed.some((e) => e !== null && passing(e))) this.#adminAgain(sub);
       else this.#adminRetry.delete(sub);
@@ -1971,6 +1975,50 @@ export class CloudSync {
       if (isObject(found)) return Array.isArray(found.ways_off) ? found.ways_off.filter((u): u is string => typeof u === "string") : [];
     }
     return [];
+  }
+
+  /// Optional Monoid Hub endpoint for `workspace`, from its `/v1/me` workspace entry (`hub_url`, optional `hub_token`)
+  /// or account-level `hub_url`. Returns null when no Hub is configured so the client stays on direct iroh alone.
+  workspaceHub(workspace: string): { url: string; token?: string; account?: string; readOnly?: boolean } | null {
+    for (const account of this.#core.accounts.list()) {
+      const me = this.#meOf(account.sub);
+      if (!isObject(me)) continue;
+      const found = (Array.isArray(me.workspaces) ? me.workspaces : []).find((w) => isObject(w) && w.id === workspace);
+      if (!isObject(found)) continue;
+      const url = typeof found.hub_url === "string" && found.hub_url.trim() !== ""
+        ? found.hub_url.trim()
+        : (typeof me.hub_url === "string" && me.hub_url.trim() !== "" ? me.hub_url.trim() : "");
+      if (url === "") return null;
+      const token = typeof found.hub_token === "string" && found.hub_token !== ""
+        ? found.hub_token
+        : (typeof me.hub_token === "string" && me.hub_token !== "" ? me.hub_token : undefined);
+      return {
+        url,
+        ...(token !== undefined ? { token } : {}),
+        account: account.sub,
+        readOnly: found.role === "viewer",
+      };
+    }
+    return null;
+  }
+
+  /// All workspaces of signed-in accounts whose `/v1/me` points at the same Hub URL (multiplexed onto 1 WebSocket).
+  workspacesForHubUrl(normalizedUrl: string): string[] {
+    const out: string[] = [];
+    for (const account of this.#core.accounts.list()) {
+      const me = this.#meOf(account.sub);
+      if (!isObject(me) || !Array.isArray(me.workspaces)) continue;
+      for (const w of me.workspaces) {
+        if (!isObject(w) || typeof w.id !== "string" || w.id === "") continue;
+        const raw = typeof w.hub_url === "string" && w.hub_url.trim() !== ""
+          ? w.hub_url.trim()
+          : (typeof me.hub_url === "string" && me.hub_url.trim() !== "" ? me.hub_url.trim() : "");
+        if (raw !== "" && (raw === normalizedUrl || raw.replace(/^https:/, "wss:").replace(/^http:/, "ws:") === normalizedUrl || `${raw.replace(/\/$/, "").replace(/^https:/, "wss:").replace(/^http:/, "ws:")}/v1/hub/ws` === normalizedUrl)) {
+          if (!out.includes(w.id)) out.push(w.id);
+        }
+      }
+    }
+    return out;
   }
 
   /// This device's member credential for a workspace, kept on the device: what gets it into the workspace's stations
@@ -2396,6 +2444,8 @@ export class CloudSync {
       if (named === null || named.includes("feedback")) this.onAdminSubList(sub, "feedback/");
       if (named === null || named.includes("audit")) this.onAdminSubList(sub, "audit");
       if (named === null || named.includes("keys")) this.onAdminSubList(sub, "keys");
+      if (named === null || named.includes("hub")) this.onAdminSubList(sub, "hub");
+      if (named === null || named.includes("hub/load")) this.onAdminSubList(sub, "hub/load");
       for (const list of lists) {
         core.scheduler.enqueue("cloud", `admin/${sub}/${list}`, Priority.shown, Effect.flatMap(this.adminList(sub, list), (e): Effect.Effect<void> => {
           if (e !== null && passing(e)) this.#adminAgain(sub);

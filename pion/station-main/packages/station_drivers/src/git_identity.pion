@@ -4,6 +4,7 @@
 import "base_codec"
 import "jscase"
 import "station_common"
+import "js_json"
 
 pub struct SessionGitIdentity {
   pub email : String
@@ -169,17 +170,44 @@ fn parse_git_workspaces_map(raw_json : String) -> Array[(String, Array[(String, 
   out
 }
 
+/// `fields` ordered by their names (git-identity.ts `saveAllWorkspaces` sorts workspaces and members).
+fn git_sorted_fields(fields : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  let mut out : Array[(String, base_codec::Json)] = []
+  for f in fields {
+    let (name, _) = f
+    let mut at = out.length()
+    for i in 0..<out.length() {
+      if js_json::js_less(name, out[i].0) {
+        at = i
+        break
+      }
+    }
+    let next : Array[(String, base_codec::Json)] = []
+    for i in 0..<out.length() {
+      if i == at {
+        next.push(f)
+      }
+      next.push(out[i])
+    }
+    if at == out.length() {
+      next.push(f)
+    }
+    out = next
+  }
+  out
+}
+
 fn serialize_git_workspaces_map(ws_map : Array[(String, Array[(String, base_codec::Json)])]) -> base_codec::Json {
   let ws_fields : Array[(String, base_codec::Json)] = []
   for i in 0..<ws_map.length() {
     let (ws, members) = ws_map[i]
     if members.length() > 0 {
-      ws_fields.push((ws, base_codec::json_obj(members)))
+      ws_fields.push((ws, base_codec::json_obj(git_sorted_fields(members))))
     }
   }
   base_codec::json_obj([
     ("version", base_codec::json_int(2)),
-    ("workspaces", base_codec::json_obj(ws_fields)),
+    ("workspaces", base_codec::json_obj(git_sorted_fields(ws_fields))),
   ])
 }
 
@@ -249,8 +277,9 @@ pub fn git_identities_get_response(
   for i in 0..<ws_map.length() {
     let (k, members) = ws_map[i]
     if k == ws {
-      for j in 0..<members.length() {
-        let (em, entry) = members[j]
+      let listed = git_sorted_fields(members)
+      for j in 0..<listed.length() {
+        let (em, entry) = listed[j]
         members_arr.push(git_entry_status_json(em, Some(entry)))
         if me_email == Some(em) {
           me_entry = Some(entry)

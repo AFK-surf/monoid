@@ -60,9 +60,11 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   }
   if topic_name == "chat" {
     let msg_spec = KeyedSpec::{ key: ["seq", "outgoing"], item: None, fields: [] }
+    let opened_spec = KeyedSpec::{ key: ["station", "session"], item: None, fields: [] }
     return Some(spec_fields([
       ("messages", msg_spec),
       ("outbox", spec_items("id")),
+      ("opened", opened_spec),
     ]))
   }
   if topic_name == "archive" {

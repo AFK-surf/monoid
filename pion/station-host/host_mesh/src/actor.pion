@@ -28,11 +28,6 @@ pub enum MeshCmd {
   LockGetAfter(String, Int64, Channel[Result[String, (Int, String)]])
   LockOffer(String, String, String, Channel[Result[String, (Int, String)]])
   LockDiff(String, String, Channel[Result[(String, String), (Int, String)]])
-  XShareGrant(String, Channel[Result[String, (Int, String)]])
-  XShareRevoke(String, String, String, Channel[Bool])
-  XShareAuthorize(String, String, String, String, Bool, Int64, Channel[Result[String, (Int, String)]])
-  XShareRecordReply(String, String, Int64, Channel[Unit])
-  XShareCanReply(String, String, Int64, Channel[Bool])
 }
 
 pub struct MeshHandle {
@@ -215,78 +210,6 @@ pub fn MeshHandle::lock_diff(
   }
 }
 
-pub fn MeshHandle::xshare_grant(
-  self : MeshHandle,
-  host_ws : String,
-  chat_id : String,
-  target_ws : String,
-  allowed_stations : Array[String],
-  mode : XShareMode,
-  title : String,
-  link : String,
-  now_ms : Int64,
-) -> Result[XShareGrant, (Int, String)] {
-  let req = XShareGrant::{
-    host_workspace: host_ws,
-    chat_id: chat_id,
-    target_workspace: target_ws,
-    allowed_stations: allowed_stations,
-    mode: mode,
-    version: 0L,
-    title: title,
-    link: link,
-    last_used_ms: now_ms,
-  }
-  let reply : Channel[Result[String, (Int, String)]] = Channel::new(1)
-  match self.ask(MeshCmd::XShareGrant(req.to_json(), reply), reply) {
-    Err(e) => Err((503, e))
-    Ok(Err(e)) => Err(e)
-    Ok(Ok(raw)) => {
-      match XShareGrant::from_json(raw) {
-        Ok(g) => Ok(g)
-        Err(e) => Err((500, e))
-      }
-    }
-  }
-}
-
-pub fn MeshHandle::xshare_revoke(self : MeshHandle, host_ws : String, chat_id : String, target_ws : String) -> Result[Bool, String] {
-  let reply : Channel[Bool] = Channel::new(1)
-  self.ask(MeshCmd::XShareRevoke(host_ws, chat_id, target_ws, reply), reply)
-}
-
-pub fn MeshHandle::xshare_authorize(
-  self : MeshHandle,
-  peer_id : String,
-  peer_ws : String,
-  host_ws : String,
-  chat_id : String,
-  is_write : Bool,
-  now_ms : Int64,
-) -> Result[XShareGrant, (Int, String)] {
-  let reply : Channel[Result[String, (Int, String)]] = Channel::new(1)
-  match self.ask(MeshCmd::XShareAuthorize(peer_id, peer_ws, host_ws, chat_id, is_write, now_ms, reply), reply) {
-    Err(e) => Err((503, e))
-    Ok(Err(e)) => Err(e)
-    Ok(Ok(raw)) => {
-      match XShareGrant::from_json(raw) {
-        Ok(g) => Ok(g)
-        Err(e) => Err((500, e))
-      }
-    }
-  }
-}
-
-pub fn MeshHandle::xshare_record_reply(self : MeshHandle, session_key : String, peer_station : String, now_ms : Int64) -> Result[Unit, String] {
-  let reply : Channel[Unit] = Channel::new(1)
-  self.ask(MeshCmd::XShareRecordReply(session_key, peer_station, now_ms, reply), reply)
-}
-
-pub fn MeshHandle::xshare_can_reply(self : MeshHandle, session_key : String, peer_station : String, now_ms : Int64) -> Result[Bool, String] {
-  let reply : Channel[Bool] = Channel::new(1)
-  self.ask(MeshCmd::XShareCanReply(session_key, peer_station, now_ms, reply), reply)
-}
-
 pub fn MeshHandle::stop(self : MeshHandle) -> Unit {
   self.stopped.store(1)
   self.box.stop()
@@ -307,7 +230,6 @@ enum ActorSource {
 
 struct ActorState {
   auth : PeerAuthState
-  xshare : XShareState
 }
 
 fn handle_cmd(st : ActorState, cmd : MeshCmd) -> Unit {
@@ -420,44 +342,6 @@ fn handle_cmd(st : ActorState, cmd : MeshCmd) -> Unit {
       }
       let _ = reply.send(res)
     }
-    MeshCmd::XShareGrant(grant_json, reply) => {
-      let res = match XShareGrant::from_json(grant_json) {
-        Err(e) => Err((400, e))
-        Ok(g) => {
-          match st.xshare.share_chat(
-            g.host_workspace,
-            g.chat_id,
-            g.target_workspace,
-            g.allowed_stations,
-            g.mode,
-            g.title,
-            g.link,
-            g.last_used_ms,
-          ) {
-            Ok(out) => Ok(out.to_json())
-            Err(e) => Err(e)
-          }
-        }
-      }
-      let _ = reply.send(res)
-    }
-    MeshCmd::XShareRevoke(hws, cid, tws, reply) => {
-      let _ = reply.send(st.xshare.revoke_chat(hws, cid, tws))
-    }
-    MeshCmd::XShareAuthorize(pid, pws, hws, cid, is_write, now_ms, reply) => {
-      let res = match st.xshare.authorize_session(pid, pws, hws, cid, is_write, now_ms) {
-        Ok(out) => Ok(out.to_json())
-        Err(e) => Err(e)
-      }
-      let _ = reply.send(res)
-    }
-    MeshCmd::XShareRecordReply(skey, peer, now_ms, reply) => {
-      st.xshare.record_reply(skey, peer, now_ms)
-      let _ = reply.send(())
-    }
-    MeshCmd::XShareCanReply(skey, peer, now_ms, reply) => {
-      let _ = reply.send(st.xshare.can_reply(skey, peer, now_ms))
-    }
 
   }
 }
@@ -484,7 +368,6 @@ pub fn run_mesh_actor(
   }
   let state = ActorState::{
     auth: PeerAuthState::new(config.self_id),
-    xshare: XShareState::new(),
   }
   let _ = ready.send(true)
   let mut running = true

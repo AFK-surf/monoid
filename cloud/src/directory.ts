@@ -23,10 +23,11 @@ import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
-import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminKeyView, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
+import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyView, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
 import { DirectoryAdmin } from "./directory/admin";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
+import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
 import { DirectoryLocks } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryRelays } from "./directory/relays";
@@ -56,6 +57,7 @@ export class Directory extends DurableObject<Env> {
   #members: DirectoryMembers;
   #admin: DirectoryAdmin;
   #feedback: DirectoryFeedback;
+  #hub: DirectoryHub;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -114,6 +116,8 @@ export class Directory extends DurableObject<Env> {
       resetFixesMarked: () => this.#feedback.resetFixesMarked(),
       resetDevicesSeen: (of) => this.#locks.resetDevicesSeen(of),
       flushDevices: (force) => this.#locks.flushDevices(force),
+      hubUrlFor: (hubEnabled) => this.#hub.urlForWorkspace(hubEnabled),
+      stationHubFor: (rows) => this.#hub.stationHubFor(rows),
     };
     this.#locks = new DirectoryLocks(this.#db, host, this.lockSeen);
     this.#relays = new DirectoryRelays(this.#db, host, this.#meshEvents);
@@ -123,6 +127,7 @@ export class Directory extends DurableObject<Env> {
     this.#members = new DirectoryMembers(this.#db, host);
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
     this.#feedback = new DirectoryFeedback(this.#db, host);
+    this.#hub = new DirectoryHub(this.#db, host);
 
     initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers() });
     if (sockets.where(env) === "objects") this.handOff();
@@ -665,6 +670,44 @@ export class Directory extends DurableObject<Env> {
 
   verifyAdminKey(keyHash: string): { id: string; name: string; prefix: string; created_by: string; created_by_email: string } | null {
     return this.#admin.verifyAdminKey(keyHash);
+  }
+
+  // ── Monoid Hub (admin-managed config, workspace allowlist, dynamic ML-DSA-87 signing keys) ──
+
+  hubKeys(): { keys: HubPublicKeyEntry[] } {
+    return this.#hub.keys();
+  }
+
+  adminHubConfig(): AdminHubConfig {
+    return this.#hub.adminConfig(this.env.PUBLIC_ORIGIN);
+  }
+
+  adminSetHubConfig(by: string, input: { url?: unknown; mode?: unknown }): AdminHubConfig {
+    return this.#hub.setConfig(by, input, this.env.PUBLIC_ORIGIN.startsWith("http://"), this.env.PUBLIC_ORIGIN);
+  }
+
+  adminRotateHubKey(by: string): AdminHubConfig {
+    return this.#hub.rotateKey(by, this.env.PUBLIC_ORIGIN);
+  }
+
+  adminRotateHubReportToken() {
+    return this.#hub.rotateReportToken(this.env.PUBLIC_ORIGIN);
+  }
+
+  verifyHubReportToken(hashHex: string): boolean {
+    return this.#hub.verifyHubReportToken(hashHex);
+  }
+
+  adminSetWorkspaceHub(workspace: string, enabled: boolean): { id: string; hub_enabled: boolean } {
+    return this.#hub.setWorkspaceHub(workspace, enabled);
+  }
+
+  hubTokenContextForUser(sub: string, requestedWs: string | null): HubTokenMaterial {
+    return this.#hub.tokenMaterialForUser(sub, requestedWs);
+  }
+
+  hubTokenContextForStation(station: string): HubTokenMaterial {
+    return this.#hub.tokenMaterialForStation(station);
   }
 
   // ── bug reports (feedback) ──────────────────────────────────────────────

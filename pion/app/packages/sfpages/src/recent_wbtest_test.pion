@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
+// abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
 import "hostapi"
 import "mbt_compat"
@@ -306,5 +306,258 @@ test "recent photos: the floating strip decodes a tall screenshot whole (image_p
   }
   { let __mbt_aa_68 = shadows(recent_floating_shadow.0); let __mbt_aa_69 = 3; let __mbt_aa_70 : String = t.drawn_instances_text(); if !(__mbt_aa_68 == __mbt_aa_69) { panic("assert_eq failed at recent_wbtest.mbt:302" + ": " + __mbt_aa_70) } }
   { let __mbt_aa_71 = t.audit(); if !(__mbt_aa_71 == []) { panic("assert_eq failed at recent_wbtest.mbt:303") } }
+  recent_reset()
+}
+
+///|
+test "recent photos: 30 tall screenshots in floating strip mount lazily, reserve loading height, cull offscreen shadows, and decode once" {
+  recent_reset()
+  let src_obj = sfbase::made_source()
+  let gallery : Array[hostapi::GalleryPhoto] = []
+  let imgs : Array[(String, Int, Int)] = []
+  for i in 1..=30 {
+    let s = "content://media/external/images/media/\{i}"
+    gallery.push(hostapi::GalleryPhoto::{
+      id: i.to_int64(),
+      src: s,
+      added: 1_700_000_000L + i.to_int64(),
+      modified: 1_700_000_000L + i.to_int64(),
+      taken: 1_700_000_000L + i.to_int64(),
+      video: false,
+    })
+    imgs.push((s, 1080, 2400))
+  }
+  let strip_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let t = ui::Tester::new(
+    fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
+    tree=fn(root) {
+      root.box(fn(v) {
+        strip_v.v = Some(v)
+        recent_reads_node(v, src_obj)
+        recent_floating_strip_node(v, fn(_) { }, fn() { 0.0 })
+      })
+      |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    scale=3.0,
+    platform=2,
+    images=imgs,
+  )
+  let strip_h = fn() { mbt_compat::opt_unwrap(strip_v.v).rect().3 }
+  t.gallery(gallery)
+  recent_opened()
+  // Frame 0: gallery read is still in flight; strip must already reserve full tile height (no 24 -> 152pt jump).
+  t.draw()
+  let loading_h = strip_h()
+  if !(loading_h >= recent_floating_h) {
+    panic("expected floating strip to reserve height >= \{recent_floating_h} while reading, got \{loading_h}")
+  }
+  // Complete gallery read and settle.
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let loaded_h = strip_h()
+  if !((loaded_h - loading_h).abs() <= 1.0) {
+    panic("floating strip height jumped on read completion: loading=\{loading_h} loaded=\{loaded_h}")
+  }
+  if !(recent.photos.length() == 30) {
+    panic("expected 30 ranked photos, got \{recent.photos.length()}")
+  }
+  // Initial lazy window mounts only `recent_window_step` (8) photo tiles, not all 30.
+  let mounted0 = mbt_compat::arr_filter(t.all(.Button), fn(b) { b.rect.3 >= recent_floating_h - 2.0 }).length()
+  if !(mounted0 == recent_window_step) {
+    panic("expected \{recent_window_step} lazily mounted photo tiles on first open, got \{mounted0}")
+  }
+  // Off-screen shadowed tiles are culled: only visible + bleeding shadows drawn (not 30).
+  let shadows0 = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 13 && a[5] == 2.0 && a[12] == 1.0 && a[7] == recent_floating_shadow.0 }).length()
+  if !(shadows0 >= 3 && shadows0 <= 5) {
+    panic("expected 3..5 visible tile shadows drawn, got \{shadows0}")
+  }
+  // Bounded near-clip decodes, and each tall screenshot decodes ONCE directly at >= 1024 (no 512 -> 1024 double-decode).
+  let loads0 = t.image_loads()
+  if !(loads0.length() >= 3 && loads0.length() <= 6) {
+    panic("expected 3..6 initial bounded image decodes (no offscreen burst or double-decode), got \{loads0.length()}")
+  }
+  for l in loads0 {
+    let per_src = mbt_compat::arr_filter(loads0, fn(x) { x.0 == l.0 }).length()
+    if !(per_src == 1) {
+      panic("expected single decode per tall photo \{l.0}, got \{per_src}")
+    }
+    if !(l.1 >= 1024) {
+      panic("expected tall photo \{l.0} to decode directly at >= 1024, got \{l.1}")
+    }
+  }
+  // Dragging across the strip lazily mounts later tiles smoothly with zero audit faults.
+  let y_mid = recent_floating_h / 2.0 + 12.0
+  t.drag(340.0, y_mid, 30.0, y_mid, steps=16)
+  t.run_for(strip_glide_over_ms)
+  t.drag(340.0, y_mid, 30.0, y_mid, steps=16)
+  t.run_for(strip_glide_over_ms)
+  let mounted1 = mbt_compat::arr_filter(t.all(.Button), fn(b) { b.rect.3 >= recent_floating_h - 2.0 }).length()
+  if !(mounted1 > recent_window_step) {
+    panic("expected scrolling right to expand lazy window past \{recent_window_step}, got \{mounted1}")
+  }
+  if !(t.audit() == []) {
+    panic("expected zero audit faults after lazy strip open & scroll")
+  }
+  recent_reset()
+}
+
+///|
+test "recent photos: latest_photos bounded top-N matches exact order on large library" {
+  let now = recent_now
+  let photos : Array[hostapi::GalleryPhoto] = []
+  for i in 1..=2000 {
+    let ts = now - 5000L + (i % 1000).to_int64()
+    photos.push(photo(i.to_int64(), ts, ts, ts))
+  }
+  // Bogus future (> now + 60) must be ignored in favor of modified.
+  photos.push(photo(9999L, now + 3600L, now - 10L, -1L))
+  let got = latest_photos(photos, now, 30)
+  if !(got.length() == 30) {
+    panic("expected 30 items, got \{got.length()}")
+  }
+  if !(got[0].id == 9999L) {
+    panic("expected id 9999 (fallback modified now-10) first, got \{got[0].id}")
+  }
+  if !(got[1].id == 1999L && got[2].id == 999L) {
+    panic("expected tie-break 1999 then 999, got \{got[1].id}, \{got[2].id}")
+  }
+}
+
+///|
+test "recent photos: empty gallery does not expand and collapse on repeat opens" {
+  recent_reset()
+  let src_obj = sfbase::made_source()
+  let strip_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let t = ui::Tester::new(
+    fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
+    tree=fn(root) {
+      root.box(fn(v) {
+        strip_v.v = Some(v)
+        recent_reads_node(v, src_obj)
+        recent_floating_strip_node(v, fn(_) { }, fn() { 0.0 })
+      })
+      |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    scale=3.0,
+    platform=2,
+  )
+  let strip_h = fn() { mbt_compat::opt_unwrap(strip_v.v).rect().3 }
+  t.gallery([])
+  // First open: finishes empty read and settles to empty strip height (~24pt).
+  recent_opened()
+  t.draw()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let settled_empty_h = strip_h()
+  if !(settled_empty_h < recent_floating_h) {
+    panic("expected settled empty gallery height < \{recent_floating_h}, got \{settled_empty_h}")
+  }
+  // Second open: read_once is already true, so while reading the strip must stay steady at empty height (no 152 -> 24 bounce).
+  recent_opened()
+  t.draw()
+  let reopen_loading_h = strip_h()
+  if !((reopen_loading_h - settled_empty_h).abs() <= 1.0) {
+    panic("empty gallery bounced on reopen while reading: settled=\{settled_empty_h} loading=\{reopen_loading_h}")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let reopen_done_h = strip_h()
+  if !((reopen_done_h - settled_empty_h).abs() <= 1.0) {
+    panic("empty gallery height changed after reopen read: settled=\{settled_empty_h} done=\{reopen_done_h}")
+  }
+  if !(t.audit() == []) {
+    panic("expected zero audit faults on empty gallery reopen")
+  }
+  recent_reset()
+}
+
+///|
+test "recent photos: silent prewarm populates photos before ＋ opens and skips no-op replace on identical refresh" {
+  recent_reset()
+  let src_obj = sfbase::made_source()
+  let gallery : Array[hostapi::GalleryPhoto] = []
+  for i in 1..=35 {
+    gallery.push(photo(i.to_int64(), 1_700_000_000L + i.to_int64(), -1L, -1L))
+  }
+  let sheet_open = signals::signal(false)
+  let photo_writes = mbt_compat::ref_new(0)
+  let t = ui::Tester::new(
+    fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
+    tree=fn(root) {
+      root.box(fn(v) {
+        recent_prewarm_node(v, src_obj)
+        v.reacts(fn() { recent.photos.length() }, fn(_) { photo_writes.v = photo_writes.v + 1 })
+        v.show(fn() { sheet_open.get() }, at_once=true, fn(sv) {
+          recent_reads_node(sv, src_obj)
+          recent_floating_strip_node(sv, fn(_) { }, fn() { 0.0 })
+        })
+      })
+      |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    scale=3.0,
+    platform=2,
+  )
+  // NoGallery / denied: prewarm stays completely silent and never prompts.
+  t.draw()
+  if !(recent.photos.length() == 0 && !recent.read_once.untracked()) {
+    panic("expected no prewarm read without gallery permission")
+  }
+  // Permission granted (notified via gallery change / app focus return): silent prewarm populates 30 ranked
+  // photos before ＋ is ever opened.
+  t.gallery(gallery, changed=true)
+  t.draw()
+  t.draw()
+  if !(recent.read_once.untracked() && recent.photos.length() == recent_most) {
+    panic("expected silent prewarm to populate \{recent_most} photos, got \{recent.photos.length()} (read_once=\{recent.read_once.untracked()})")
+  }
+  if !(recent.sheet_reads == 0) {
+    panic("expected sheet_reads == 0 before opening sheet, got \{recent.sheet_reads}")
+  }
+  // Open sheet and refresh with identical gallery: LiveArray::replace must be skipped (0 extra writes).
+  let writes_before = photo_writes.v
+  recent_opened()
+  sheet_open.set(true)
+  t.draw()
+  t.draw()
+  if !(photo_writes.v == writes_before) {
+    panic("expected identical refresh to skip LiveArray::replace, writes went \{writes_before} -> \{photo_writes.v}")
+  }
+  // New photo arrives while sheet is open: refresh DOES update recent.photos.
+  let newer = photo(999L, 1_700_000_500L, -1L, -1L)
+  let updated : Array[hostapi::GalleryPhoto] = []
+  for p in gallery {
+    updated.push(p)
+  }
+  updated.push(newer)
+  t.gallery(updated, changed=true)
+  t.draw()
+  t.draw()
+  match recent_photo(0) {
+    Some(p) if p.id == 999L => ()
+    _ => panic("expected newly arrived photo id 999 to appear first after refresh")
+  }
+  // Closing sheet decrements sheet_reads cleanly back to 0.
+  sheet_open.set(false)
+  t.draw()
+  if !(recent.sheet_reads == 0) {
+    panic("expected sheet_reads == 0 after closing sheet, got \{recent.sheet_reads}")
+  }
+  // Returning from another app with a newly taken screenshot (gallery change while sheet closed) silently
+  // refreshes recent.photos ahead of the next ＋ tap.
+  let shot2 = photo(1000L, 1_700_000_900L, -1L, -1L)
+  updated.push(shot2)
+  t.gallery(updated, changed=true)
+  t.draw()
+  t.draw()
+  match recent_photo(0) {
+    Some(p) if p.id == 1000L => ()
+    _ => panic("expected prewarm to refresh newly taken photo id 1000 while sheet is closed")
+  }
   recent_reset()
 }

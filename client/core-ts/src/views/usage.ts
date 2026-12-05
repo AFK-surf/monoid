@@ -153,6 +153,31 @@ function itemLabel(item: Item): string {
 /// before the station kept its chats' names): one row, not one a chat that cannot be told apart.
 export const DELETED_CHATS = "deleted/all";
 
+/// Whom a turn no person started works for (station/src/store/rows.ts AUTOMATED_PERSON: a job ending, a watch or
+/// notice waking it, another agent's letter): one row of its own among the people, never the last person who spoke.
+export const AUTOMATED = "system:auto";
+
+/// The key of the one row Comma for Teams' managed chats are counted in (their sessions `channel:…`,
+/// station/src/comma/cmft.ts CLOUD_CHANNEL_PREFIX) where no person or chat of the station's names them: among the
+/// people and the chats, never 未知用户 or 已删除的对话. The accounts' list keeps them as they are, whose they are.
+export const CMFT_MANAGED = "cmft/managed";
+const CMFT_SESSION = "channel:";
+
+/// Where a chat that is not still.fail's own is, in a word for its subtitle: Slack, 飞书, Comma, Group.
+export function surfaceName(surface: unknown): string | null {
+  if (typeof surface !== "string" || surface === "" || isOwnSurface(surface)) return null;
+  switch (format.placeKind(surface, "")) {
+    case "feishu":
+      return t("core-views.feishu");
+    case "comma":
+      return "Comma";
+    case "group":
+      return t("core-views.group");
+    default:
+      return "Slack";
+  }
+}
+
 /// A person's reference as every station of the workspace says it: a platform's user by its connect, the station a
 /// connect came from let go (`slack:<connect>@<station>:<user>`, as a station that took a connect over from another says
 /// it: station/src/connects/remote.ts localOf), so that one person is one wherever their words were heard.
@@ -248,9 +273,13 @@ function partsOf(items: J[]): J[] {
 const SPLITS = ["people", "chats", "profiles", "models"];
 const ONLY = ["people", "profiles", "models"];
 
+/// Default cap per usage breakdown list when `all` is not requested (`usage_node` shows 8 rows until expanded).
+export const USAGE_LIST_LIMIT = 16;
+
 /// What the page picked: the list the days' bars are split by (else the people's where there are several, the models'
-/// where one), and the one person, account or model to see alone.
-export type UsagePick = { split?: unknown; only?: unknown; day?: unknown };
+/// where one), the one person, account or model to see alone, whether full lists are requested (`all`), and whether
+/// the station price tables are requested (`prices`).
+export type UsagePick = { split?: unknown; only?: unknown; day?: unknown; all?: unknown; prices?: unknown };
 
 /// `now` against `before`, the days before as many: ↑18% and up, 持平 and none; nothing where nothing was spent before.
 function change(now: number, before: number): { change: string | null; trend: string } {
@@ -293,8 +322,10 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const earlier = new Sum();
   // whether every station's rows reach back over the days before (an older one read only 30 days; one recording since)
   let compared = true;
-  // each chat's cost by who it was for and by model (its words: the most of each)
+  // each chat's cost by who it was for and by model (its words: the most of each), and the people it was for (not the
+  // automated or managed rows): several said as the most of them and how many
   const chatWho = new Map<string, Map<string, number>>();
+  const chatPeople = new Map<string, Map<string, number>>();
   const chatModel = new Map<string, Map<string, number>>();
   const most = (m: Map<string, number> | undefined): string | null => {
     let best: [string, number] | null = null;
@@ -402,17 +433,26 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       if (!at && !before.has(day)) continue;
       const text = (k: string): string | null => (typeof get(row, k) === "string" ? row[k] : null);
       const reference = text("person");
-      const knownPerson = personOf(stationPeople, reference);
-      const person = present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: t("core-views.usage.unknown_person"), email: null }, me, members);
-      // (by their email, else as every station says them: personRef)
-      const personKey = (typeof person.email === "string" && person.email !== "" ? person.email : reference !== null ? personRef(reference) : typeof person.id === "string" ? person.id : "").toLowerCase();
-      const name = typeof person.shown?.display === "string" ? person.shown.display : "";
       const session = text("session") ?? "";
+      // (Comma for Teams' managed chats: of no person here, and their chats none the station names)
+      const managed = session.startsWith(CMFT_SESSION);
+      const automated = reference === AUTOMATED;
+      const knownPerson = automated ? undefined : personOf(stationPeople, reference);
+      // (its own row: the managed chats' where a person of theirs is not known, else the turns no person started)
+      const own: [string, string, string] | null =
+        managed && (automated || knownPerson === undefined) ? [CMFT_MANAGED, t("core-views.usage.cmft_managed"), t("core-views.usage.cmft_managed_sub")]
+        : automated ? [AUTOMATED, t("core-views.usage.automated"), t("core-views.usage.automated_sub")]
+        : null;
+      const person = own !== null ? null : present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: t("core-views.usage.unknown_person"), email: null }, me, members);
+      // (by their email, else as every station says them: personRef)
+      const personKey = own !== null ? own[0] : (typeof person.email === "string" && person.email !== "" ? person.email : reference !== null ? personRef(reference) : typeof person.id === "string" ? person.id : "").toLowerCase();
+      const name = own !== null ? own[1] : typeof person.shown?.display === "string" ? person.shown.display : "";
       const thread = typeof get(row, "thread") === "number" && Number.isInteger(row.thread) && row.thread >= 0 ? (row.thread as number) : null;
       const known = thread !== null ? get(threads, String(thread)) : undefined;
       const ownChatKey = `${s.address}/${thread !== null ? thread : session}`;
-      // (a chat its station names no more: counted with every other such, DELETED_CHATS)
-      const chatKey = typeof get(known, "title") === "string" ? ownChatKey : DELETED_CHATS;
+      // (a chat its station names no more: counted with every other such, DELETED_CHATS; a managed one with the
+      // managed chats, CMFT_MANAGED)
+      const chatKey = typeof get(known, "title") === "string" ? ownChatKey : managed ? CMFT_MANAGED : DELETED_CHATS;
       const profile = text("profile") ?? "";
       const account = accountOf.get(`${s.address}/${profile}`);
       // (an account of several stations' one: its key on the accounts' page)
@@ -434,18 +474,18 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       // (by cost, else by calls where none was priced)
       const weight = cost > 0 ? cost : (typeof get(row, "calls") === "number" ? row.calls : 0) * 1e-9;
       bump(chatWho, chatKey, name, weight);
+      if (own === null) bump(chatPeople, chatKey, personKey, weight);
       if (m !== "") bump(chatModel, chatKey, model.name(m), weight);
-      entry(people, personKey, () => ({ key: personKey, title: name, sub: null, extra: { person: knownPerson !== undefined ? person : null }, sum: new Sum() })).sum.add(row);
+      entry(people, personKey, () => ({ key: personKey, title: name, sub: own !== null ? own[2] : null, extra: { person: knownPerson !== undefined ? person : null }, sum: new Sum() })).sum.add(row);
 
       if (chatKey === DELETED_CHATS) deletedChats.add(ownChatKey);
       entry(chats, chatKey, () => {
         if (chatKey === DELETED_CHATS) return { key: chatKey, title: t("core-views.usage.deleted_chat"), sub: null, extra: { chat: null, deleted: true }, sum: new Sum() };
+        if (chatKey === CMFT_MANAGED) return { key: chatKey, title: t("core-views.usage.cmft_managed"), sub: null, extra: { chat: null }, sum: new Sum() };
         // ("" where its station leaves its name to the client: a chat with no name)
         const title = known.title || t("core-views.new_chat");
         const archived = get(known, "archived") === true;
-        const surface = get(known, "surface");
-        const slack = typeof surface === "string" && !isOwnSurface(surface);
-        const sub = [place, slack ? "Slack" : null, archived ? t("core-views.usage.archived") : null].filter((x) => x !== null);
+        const sub = [place, managed ? "Comma for Teams" : surfaceName(get(known, "surface")), archived ? t("core-views.usage.archived") : null].filter((x) => x !== null);
         // (opened by its agent's session, as the app's chats are: its home, else the one that spent)
         const home = typeof get(known, "home") === "string" && known.home !== "" ? (known.home as string) : session;
         const page: J = known !== undefined && home !== "" ? { station: s.address, session: home } : null;
@@ -482,6 +522,17 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   // (recorded only since within the days before: no telling what they spent; a day picked: none to say it against)
   if (since !== null && localDay(since, offset) > beforeFirst) compared = false;
   if (dayOnly !== null) compared = false;
+  // who a chat was for: the person it cost the most, and of several how many they were (so what it cost is never taken
+  // for theirs alone); where no person, the automated or managed row it was
+  const whoOf = (key: string): string | null => {
+    // (the managed chats' row is named for whom it is already)
+    if (key === CMFT_MANAGED) return null;
+    const them = chatPeople.get(key);
+    const first = most(them);
+    const shown = first !== null ? people.get(first)?.title : undefined;
+    if (them !== undefined && shown !== undefined && shown !== "") return them.size > 1 ? t("core-views.usage.chat_people", { name: shown, n: them.size }) : shown;
+    return most(chatWho.get(key));
+  };
   // each chat said with who it was for and its model, the most of each, before where it is (who only where several
   // spent, the model only where several were used: one of them says nothing)
   for (const [key, item] of chats) {
@@ -489,7 +540,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       item.sub = t("core-views.usage.deleted_chats", { n: deletedChats.size });
       continue;
     }
-    const said = [people.size > 1 ? most(chatWho.get(key)) : null, models.size > 1 ? most(chatModel.get(key)) : null, item.sub].filter((x): x is string => x !== null && x !== "");
+    const said = [people.size > 1 ? whoOf(key) : null, models.size > 1 ? most(chatModel.get(key)) : null, item.sub].filter((x): x is string => x !== null && x !== "");
     item.sub = said.length > 0 ? said.join(" · ") : null;
   }
   // an account that spent on several stations: their names under it (its own station's alone where it is one of several)
@@ -547,7 +598,8 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const input = total.input + total.cacheRead + total.cacheWrite;
   const vs = (now_: number, before_: number) => (compared ? change(now_, before_) : { change: null, trend: "" });
   const tiles = [
-    { label: t("core-views.usage.tile.cost"), value: total.costText(), sub: t("core-views.usage.tile.cost_sub"), ...(total.unpriced > 0 || earlier.unpriced > 0 ? { change: null, trend: "" } : vs(total.cost, earlier.cost)) },
+    // (an estimate, said beside it; calls of a model with no price said there too, as what it leaves out)
+    { label: t("core-views.usage.tile.cost"), value: total.costText(), sub: total.unpriced > 0 ? t("core-views.usage.tile.cost_sub_unpriced", { n: count(total.unpriced) }) : t("core-views.usage.tile.cost_sub"), ...(total.unpriced > 0 || earlier.unpriced > 0 ? { change: null, trend: "" } : vs(total.cost, earlier.cost)) },
     { label: t("core-views.usage.tile.calls"), value: t("core-views.usage.tile.calls_value", { n: count(total.calls) }), sub: dayOnly !== null || days <= 1 ? null : t("core-views.usage.tile.calls_sub", { n: count(total.calls / days) }), ...vs(total.calls, earlier.calls) },
     { label: t("core-views.usage.tile.input"), value: count(input), sub: t("core-views.usage.tile.input_sub", { percent: percent(total.cacheRead, input) }), ...vs(input, earlier.input + earlier.cacheRead + earlier.cacheWrite) },
     { label: t("core-views.usage.tile.output"), value: count(total.output), sub: t("core-views.usage.tile.output_sub", { n: count(total.calls > 0 ? total.output / total.calls : 0) }), ...vs(total.output, earlier.output) },
@@ -557,12 +609,20 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     const item = profiles.get(key);
     if (item !== undefined && most !== undefined && most[1] > 0) item.extra.topModel = t("core-views.usage.top_model", { model: most[0] });
   }
+  const showAll = pick.all === true;
+  const wantPrices = pick.prices === true;
   const lists = [
     { key: "people", title: t("core-views.usage.by.people"), items: itemsShown([...people.values()], total) },
     { key: "chats", title: t("core-views.usage.by.chats"), items: itemsShown([...chats.values()], total) },
     { key: "profiles", title: t("core-views.usage.by.profiles"), items: itemsShown([...profiles.values()], total) },
     { key: "models", title: t("core-views.usage.by.models"), items: itemsShown([...models.values()], total) },
-  ].map((l) => ({ ...l, parts: l.items.length > 1 ? partsOf(l.items) : [] }));
+  ].map((l) => {
+    const parts = l.items.length > 1 ? partsOf(l.items) : [];
+    const totalCount = l.items.length;
+    const truncated = !showAll && totalCount > USAGE_LIST_LIMIT;
+    const items = truncated ? l.items.slice(0, USAGE_LIST_LIMIT) : l.items;
+    return { ...l, items, ...(truncated ? { total: totalCount } : {}), parts };
+  });
   // each subscription with an allowance: what is left of it, and what it spent (its copies' on every station)
   const spentBy = new Map([...profiles].map(([k, i]) => [k, i.sum]));
   const allowances = accounts
@@ -602,7 +662,30 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const onlyShown = only !== null ? { list: only.list, key: only.key, title: onlyItem !== undefined ? itemLabel(onlyItem) : only.key } : null;
   const dayShown = dayOnly !== null ? (dayOnly === today ? t("core-views.usage.today") : dayLabel(dayOnly)) : null;
   const empty = detailsPreparing || total.calls === 0;
-  return { days, day: dayOnly, accounts: allowances, split, only: onlyShown, prices: priceTables(sources, first, today), wait: waitNote(waiting, failing, empty), empty, ...(detailsPreparing ? { detailsPreparing: true } : {}), tiles, versus: t("core-views.usage.tile.versus", { n: days }), period: dayShown ?? t("core-views.usage.period", { n: days }), series, daily, many, max, top: scaleTop, ticks, lists, notes, basis: t("core-views.usage.basis") };
+  return { days, day: dayOnly, accounts: allowances, split, only: onlyShown, ...(wantPrices ? { prices: priceTables(sources, first, today) } : {}), wait: waitNote(waiting, failing, empty), empty, ...(detailsPreparing ? { detailsPreparing: true } : {}), tiles, versus: t("core-views.usage.tile.versus", { n: days }), period: dayShown ?? t("core-views.usage.period", { n: days }), series, daily, many, max, top: scaleTop, ticks, lists, notes, basis: t("core-views.usage.basis") };
+}
+
+/// Price tables alone for `{ topic: "usage", prices: true }` (`UsagePricesView`), skipping usage aggregation and summary.
+export function usagePricesView(sources: Source[], daysAsked: number, now: number, offset: number): J {
+  const days = Math.min(Math.max(daysAsked, 1), 30);
+  const first = localDay(now - (days - 1) * DAY_MS, offset);
+  const today = localDay(now, offset);
+  const waiting: string[] = [];
+  const failing: { station: string; name: string; message: string }[] = [];
+  for (const s of sources) {
+    if (!s.online && heldOffline(s) === undefined) continue;
+    if (s.value === undefined) {
+      waiting.push(s.name);
+      continue;
+    }
+    if ("err" in s.value) {
+      if (s.value.err.status !== 404) failing.push({ station: s.address, name: s.name, message: s.value.err.message });
+      continue;
+    }
+    if (get(s.value.ok, "detailsPreparing") === true) waiting.push(s.name);
+  }
+  const prices = priceTables(sources, first, today);
+  return { wait: waitNote(waiting, failing, prices.length === 0), prices };
 }
 
 export { tr };

@@ -6,14 +6,21 @@ import "host_runtime"
 import "station_vault"
 
 extern "C" fn vault_private_directory() -> Ptr
+extern "C" fn vault_remove_directory(path : Ptr) -> Int
 extern "C" fn vault_ssh_listener(path : Ptr) -> Int
-extern "C" fn rmdir(path : Ptr) -> Int
+// What SSH_AUTH_SOCK names for an SSH listener when it is not the socket's path (Windows' named pipe); NULL: its path.
+extern "C" fn vault_ssh_endpoint(fd : Int) -> Ptr
+// Called before an SSH listener is closed: what carries its clients (Windows' pipe) ends.
+extern "C" fn vault_listener_done(fd : Int) -> Unit
 extern "C" fn strlen(path : Ptr) -> Int64
+
+// Windows' shell takes no listening socket by its descriptor: the proxy's listener is one the shell binds itself.
+fn shell_binds_listeners() -> Bool { station_sys::os_name() == "win32" }
 
 fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : String,cwd : String,variable : String,env : Map[String,String],end : Int64,keep : Keep) -> Result[Ran,String] {
   let dir = private_directory()?
-  let fd = if grant.mode == "ssh" { vault_ssh_listener((dir + "/agent.sock").as_cstr()) } else { tcp_listen(w,"127.0.0.1",0) }
-  if fd < 0 { let _ = rmdir(dir.as_cstr()); return Err("cannot open the grant listener") }
+  let fd = if grant.mode == "ssh" { vault_ssh_listener((dir + "/agent.sock").as_cstr()) } else if shell_binds_listeners() { -1 } else { tcp_listen(w,"127.0.0.1",0) }
+  if fd < 0 && (grant.mode == "ssh" || !shell_binds_listeners()) { let _ = vault_remove_directory(dir.as_cstr()); return Err("cannot open the grant listener") }
   let stop = host_runtime::CancelToken::new()
   let ready : Channel[Result[String,String]] = Channel::new(1)
   let result : Channel[Result[Ran,String]] = Channel::new(1)
@@ -24,7 +31,7 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
         Err(e) => { let _ = ready.send(Err(e)) }
         Ok(r) => {
           let active = fn() -> Bool { self.keeps(w,keep,grant) }
-          if !r.add(w,fd,0,net::EV_READ) { let _ = ready.send(Err("cannot monitor grant listener")) }
+          if fd >= 0 && !r.add(w,fd,0,net::EV_READ) { let _ = ready.send(Err("cannot monitor grant listener")) }
           else if grant.mode == "ssh" {
             if inspect_ssh_pem(grant.secret).is_ok() {
               let _ = ready.send(Ok(""))
@@ -37,9 +44,12 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
               Err(e) => { let _ = ready.send(Err(e)) }
               Ok(proxy) => match fs_write_atomic_bytes(dir + "/ca.pem",proxy_bundle(w,proxy.ca_pem()).to_bytes()) {
                 Err(e) => { let _ = ready.send(Err(e)) }
-                Ok(_) => {
-                  let _ = ready.send(Ok("http://run:" + proxy.password + "@127.0.0.1:" + tcp_local_port(w,fd).to_string()))
-                  listen_shell(w,stop,fd,end,fn(conn : Int64,ms : Int) -> Unit { let _ = proxy.connection(w,conn,stop,ms,active) })
+                Ok(_) => match proxy_listener(w,fd) {
+                  Err(e) => { let _ = ready.send(Err(e)) }
+                  Ok((listener,port)) => {
+                    let _ = ready.send(Ok("http://run:" + proxy.password + "@127.0.0.1:" + port.to_string()))
+                    listen_shell(w,stop,listener,end,fn(conn : Int64,ms : Int) -> Unit { let _ = proxy.connection(w,conn,stop,ms,active) })
+                  }
                 }
               }
             }
@@ -51,7 +61,7 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
     let ran = match ready.recv().unwrap_or(Err("grant listener stopped")) {
       Err(e) => Err(e)
       Ok(url) => {
-        if grant.mode == "ssh" { env.set("SSH_AUTH_SOCK",dir + "/agent.sock") }
+        if grant.mode == "ssh" { env.set("SSH_AUTH_SOCK",ssh_endpoint(fd,dir + "/agent.sock")) }
         else {
           for key in ["https_proxy","HTTPS_PROXY"] { env.set(key,url) }
           for key in ["no_proxy","NO_PROXY"] { env.set(key,"") }
@@ -66,10 +76,13 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
     host_runtime::cancel(stop)
     let _ = result.send(ran)
   })
-  tcp_close(w,fd)
+  if fd >= 0 {
+    if grant.mode == "ssh" { vault_listener_done(fd) }
+    tcp_close(w,fd)
+  }
   let _ = fs_remove(w,dir + "/agent.sock")
   let _ = fs_remove(w,dir + "/ca.pem")
-  let _ = rmdir(dir.as_cstr())
+  let _ = vault_remove_directory(dir.as_cstr())
   result.recv().unwrap_or(Err("grant command stopped"))
 }
 
@@ -87,9 +100,24 @@ fn listen(w : World,r : host_runtime::Reactor[Int],stop : host_runtime::CancelTo
   }
 }
 
-// The proxy's listener, handed to the shell, whose sockets carry its TLS (host_native's sockets).
-fn listen_shell(w : World,stop : host_runtime::CancelToken,fd : Int,end : Int64,serve : (Int64,Int) -> Unit) -> Unit {
-  let listener = match host_native::sock_listen_fd(fd) { Ok(l) => l; Err(_) => return }
+// The proxy's listener in the shell, whose sockets carry its TLS (host_native's sockets), and its port: `fd` handed to
+// it, or (`fd` < 0, where the shell takes no descriptor) one it binds on 127.0.0.1 itself.
+fn proxy_listener(w : World,fd : Int) -> Result[(Int64,Int),String] {
+  if fd < 0 { return host_native::sock_listen_local() }
+  Ok((host_native::sock_listen_fd(fd)?,tcp_local_port(w,fd)))
+}
+
+// What SSH_AUTH_SOCK names for listener `fd` at `path`.
+fn ssh_endpoint(fd : Int,path : String) -> String {
+  let p = vault_ssh_endpoint(fd)
+  if ptr_is_null(p) { return path }
+  let named = bytes_from_ptr(p,strlen(p).to_int()).to_string()
+  ptr_free(p)
+  named
+}
+
+// Serves the proxy's shell listener until `stop` or `end`, then closes it.
+fn listen_shell(w : World,stop : host_runtime::CancelToken,listener : Int64,end : Int64,serve : (Int64,Int) -> Unit) -> Unit {
   let wake = host_runtime::subscribe(stop)
   if wake >= 0 {
     while !host_runtime::cancelled(stop) {
@@ -125,7 +153,7 @@ fn file_command(w : World,grant : RunGrant,cmd : String,cwd : String,variable : 
     run_command(w,grant,cmd,cwd,env,end,stop)
   } else { Err("cannot write the approved file") }
   let _ = fs_remove(w,path)
-  let _ = rmdir(dir.as_cstr())
+  let _ = vault_remove_directory(dir.as_cstr())
   result
 }
 
@@ -169,17 +197,20 @@ pub fn start_test_proxy(
   }
   let proxy = Proxy::open_with(grant, placeholder, upstream_port, clock_now_ms(w))?
   fs_write_atomic_bytes(bundle_path, proxy_bundle(w, proxy.ca_pem()).to_bytes())?
-  let fd = tcp_listen(w, "127.0.0.1", 0)
-  if fd < 0 { return Err("cannot bind test proxy listener") }
-  let port = tcp_local_port(w, fd)
+  let fd = if shell_binds_listeners() { -1 } else { tcp_listen(w, "127.0.0.1", 0) }
+  if fd < 0 && !shell_binds_listeners() { return Err("cannot bind test proxy listener") }
+  let (listener, port) = match proxy_listener(w, fd) {
+    Ok(v) => v
+    Err(e) => { if fd >= 0 { tcp_close(w, fd) }; return Err(e) }
+  }
   let url = "http://run:" + proxy.password + "@127.0.0.1:" + port.to_string()
   spawn(s, fn() -> Unit {
     let p = move proxy
     let active = fn() -> Bool { !host_runtime::cancelled(stop) }
-    listen_shell(w, stop, fd, clock_monotonic_us() + 600000000L, fn(conn : Int64, _ms : Int) -> Unit {
+    listen_shell(w, stop, listener, clock_monotonic_us() + 600000000L, fn(conn : Int64, _ms : Int) -> Unit {
       let _ = p.connection(w, conn, stop, 15000, active)
     })
-    tcp_close(w, fd)
+    if fd >= 0 { tcp_close(w, fd) }
   })
   Ok((url, bundle_path))
 }
@@ -211,6 +242,7 @@ pub fn start_test_ssh_agent(
       }
       Err(_) => ()
     }
+    vault_listener_done(fd)
     tcp_close(w, fd)
   })
   Ok((kind, blob_hex))

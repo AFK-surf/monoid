@@ -23,8 +23,8 @@ station_devices = { path = "../../station-main/packages/station_devices" }
 station_rig = { path = "../../station-main/packages/station_rig" }
 proc = { workspace = true }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "1e29d9e1f0b61af3386d70aba2cde128fd3f316a", subdir = "std/net" }
-http = { git = "https://github.com/AFK-surf/pion.git", rev = "1e29d9e1f0b61af3386d70aba2cde128fd3f316a", subdir = "std/http" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/net" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/http" }
 
 # station_sys.c is compiled here once, the lowest of this workspace's packages that uses station_sys: a package above
 # that lists it again links it twice.
@@ -36,3 +36,8 @@ libs = ["pthread", "sqlite3"]
 c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sys.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
 frameworks = ["CoreServices", "CoreFoundation", "Foundation"]
 libs = ["pthread", "sqlite3"]
+
+# (no system SQLite on Windows: station_sqlite_ext.c's sqlite3_* are host_native's libstillfail_shell.a's)
+[link.windows]
+c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sys.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
+libs = ["ws2_32", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "iphlpapi", "shell32"]

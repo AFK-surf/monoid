@@ -263,6 +263,9 @@ export type Platform = {
   /// Whether a program here can show windows (a browser with its own): a Mac's or Windows' desktop; on Linux a display
   /// the environment names (DISPLAY, WAYLAND_DISPLAY).
   hasDisplay(env: Env): boolean;
+  /// PIDs of Chrome processes currently using `--user-data-dir=<profile>` (excluding this process), off the station's
+  /// thread; null when the process list cannot be read.
+  chromeProfilePids(profile: string): Promise<number[] | null>;
   // Logins to command-line tools (logins/run.ts, logins/relay.ts).
   /// `program` with `args` in a pseudo-terminal of `cols` × `rows` (stdin a pipe, kept open: closing it ends the
   /// command), as the system's `script` gives one: the program and arguments to start; none where there is no such way

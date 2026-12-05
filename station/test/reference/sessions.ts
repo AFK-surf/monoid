@@ -15,8 +15,9 @@
 import { knownChannel } from "./slack-known.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, join, isAbsolute } from "node:path";
-import { clean, cleanPosix, within } from "../../src/ops/paths.ts";
+import { homedir } from "node:os";
+import { basename, dirname, join, isAbsolute } from "node:path";
+import { clean, cleanPosix, samePath, within } from "../../src/ops/paths.ts";
 import type { Viewer } from "../../src/mesh/credential.ts";
 import type { Lang } from "../../src/ops/i18n.ts";
 import { type InWorkspace, sees } from "../../src/store/rows.ts";
@@ -388,6 +389,10 @@ const canonical = (path: string): string | null => {
   }
 };
 
+type PlaceMatch =
+  | { kind: "disk"; path: string }
+  | { kind: "git"; path: string; repo: string; ref: string; file: string; mtime: number };
+
 /// GET /sessions/:key/peek and /open (src/api/routes/sessions.ts): a file or directory a message names by its path, for
 /// its preview: absolute (`~/` the home), or under the session's working directory. Only within the session's own
 /// directories (its workspace, the directory it was continued in), the station's repositories (<data>/repos) and the
@@ -405,14 +410,42 @@ export function sessionPlace(s: Store, key: string, given: string, lang: Lang): 
   const tilde = asked.startsWith("~/") && home !== "";
   const relative = !tilde && !isAbsolute(asked);
   const full = tilde ? join(home, asked.slice(2)) : relative ? join(base, asked) : asked;
+  const cleanFull = clean(full);
   // Nothing in a folder macOS protects is looked at here (its links followed up to one, ops/places.ts): that would hold
   // this reader on a prompt for the station's launcher, and the pages with it.
-  const outside = realOutside(clean(full));
+  const outside = realOutside(cleanFull);
   if (outside !== null && protectedPlace(outside) !== null && platform.hasFolderPermissions) throw new HttpError(403, "station.files.protected");
-  const path = outside ?? (relative ? inRepositories([row.workspace, row.cwd], asked) ?? inRepositories([join(s.dataDir, "repos")], asked, true) : null);
-  if (path === null) throw notFound();
-  const roots = [row.workspace, row.cwd, join(s.dataDir, "repos"), agentHomeOf(s.dataDir)].flatMap((r) => (r ? [realOutside(r)] : [])).filter((r): r is string => r !== null);
+  const wsOutside = outside === null && relative && row.cwd !== null && row.workspace !== "" ? realOutside(clean(join(row.workspace, asked))) : null;
+  if (wsOutside !== null && protectedPlace(wsOutside) !== null && platform.hasFolderPermissions) throw new HttpError(403, "station.files.protected");
+  const reposDir = join(s.dataDir, "repos");
+  let found: PlaceMatch | null;
+  if (!relative) {
+    const absTarget = outside ?? cleanFull;
+    found = sharedRepoAbs(reposDir, absTarget) ?? (outside !== null ? { kind: "disk", path: outside } : null);
+  } else if (outside !== null) {
+    found = { kind: "disk", path: outside };
+  } else if (wsOutside !== null) {
+    found = { kind: "disk", path: wsOutside };
+  } else {
+    found = inRepositories([row.workspace, row.cwd], asked) ?? inRepositories([reposDir], asked, true);
+  }
+  if (found === null) throw notFound();
+  const path = found.path;
+  const roots = [row.workspace, row.cwd, reposDir, agentHomeOf(s.dataDir)].flatMap((r) => (r ? [realOutside(r)] : [])).filter((r): r is string => r !== null);
   if (!roots.some((r) => within(path, r))) throw new HttpError(403, "station.files.outside");
+  if (found.kind === "git") {
+    const meta = gitEntryMeta(found.repo, found.ref, found.file);
+    if (meta === null) throw notFound();
+    return {
+      path,
+      name: basename(path),
+      dir: meta.dir,
+      size: meta.size,
+      mtime: Math.round(found.mtime),
+      contentType: mime(path),
+      git: { repo: found.repo, ref: found.ref, file: found.file },
+    };
+  }
   let st;
   try {
     st = statSync(path);
@@ -424,52 +457,279 @@ export function sessionPlace(s: Store, key: string, given: string, lang: Lang): 
 
 /// The files git has of each repository, by its directory, as last listed (kept a minute).
 const listed = new Map<string, { at: number; files: string[] }>();
+/// The files git has at a specific commit OID of each shared repository, refreshed immediately when the ref moves.
+const treeListed = new Map<string, { ref: string; files: string[] }>();
+
+function gitRun(args: string[], timeout = 5000): string | null {
+  try {
+    return execFileSync("git", args, { maxBuffer: 64 << 20, timeout, stdio: ["ignore", "pipe", "ignore"] }).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+function parseNonNeg(text: string): number | null {
+  const t = text.trim();
+  if (!/^[0-9]+$/.test(t)) return null;
+  return Number(t);
+}
+
+function gitRefCommit(repo: string, refName: string): { oid: string; ct: number } | null {
+  const out = gitRun(["-C", repo, "log", "-1", "--format=%H%x09%ct", refName]);
+  if (out === null) return null;
+  const line = out.trim();
+  if (line === "") return null;
+  const cols = line.split("\t");
+  if (cols.length < 2 || !cols[0]) return null;
+  const ct = parseNonNeg(cols[1]!);
+  return ct === null ? null : { oid: cols[0], ct };
+}
+
+function repoGitRef(repo: string, isBare: boolean): { oid: string; mtime: number } | null {
+  const out = gitRun([
+    "-C",
+    repo,
+    "for-each-ref",
+    "--format=%(refname)%09%(objectname)%09%(committerdate:unix)%09%(symref)",
+    "refs/remotes/origin/HEAD",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+  ]) ?? "";
+  const byRef = new Map<string, { oid: string; ct: number }>();
+  let originHeadTarget = "";
+  for (const rawLine of out.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") continue;
+    const cols = line.split("\t");
+    if (cols.length < 3) continue;
+    const refname = cols[0]!;
+    const oid = cols[1]!;
+    const ct = parseNonNeg(cols[2]!) ?? 0;
+    const sym = cols.length >= 4 ? cols[3]! : "";
+    if (refname === "refs/remotes/origin/HEAD" && sym !== "") originHeadTarget = sym;
+    if (oid !== "") byRef.set(refname, { oid, ct });
+  }
+  const fromOriginHead = originHeadTarget !== "" ? (byRef.get(originHeadTarget) ?? gitRefCommit(repo, originHeadTarget)) : null;
+  const target = fromOriginHead
+    ?? byRef.get("refs/remotes/origin/main")
+    ?? byRef.get("refs/remotes/origin/master")
+    ?? (isBare ? gitRefCommit(repo, "HEAD") : null);
+  if (target === null) return null;
+  if (isBare) return { oid: target.oid, mtime: target.ct * 1000 };
+  const head = gitRefCommit(repo, "HEAD");
+  if (head !== null && (head.oid === target.oid || head.ct > target.ct)) return null;
+  return { oid: target.oid, mtime: target.ct * 1000 };
+}
+
+function isBareRepo(dir: string): boolean {
+  try {
+    if (statSync(join(dir, "HEAD")).isDirectory()) return false;
+    if (!statSync(join(dir, "objects")).isDirectory()) return false;
+    if (!statSync(join(dir, "refs")).isDirectory()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function listGitTreeFiles(repo: string, refOid: string): string[] {
+  const cached = treeListed.get(repo);
+  if (cached !== undefined && cached.ref === refOid) return cached.files;
+  const out = gitRun(["-C", repo, "ls-tree", "-r", "-z", "--name-only", refOid]);
+  const files = out === null ? [] : out.split("\0").filter(Boolean);
+  treeListed.set(repo, { ref: refOid, files });
+  return files;
+}
+
+function gitEntryMeta(repo: string, refOid: string, relFile: string): { dir: boolean; size: number } | null {
+  const out = gitRun(["--literal-pathspecs", "-C", repo, "ls-tree", "-l", "-z", refOid, "--", relFile], 15000);
+  if (out === null) return null;
+  for (const entry of out.split("\0")) {
+    if (entry === "") continue;
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const header = entry.slice(0, tab);
+    const pathPart = entry.slice(tab + 1);
+    if (pathPart !== relFile) continue;
+    const toks = header.split(" ").filter(Boolean);
+    if (toks.length < 4) continue;
+    const [mode, kind, , sizeTok] = toks;
+    if (mode === "120000") return null;
+    if (kind === "tree") return { dir: true, size: 0 };
+    if (kind === "blob") {
+      const sz = parseNonNeg(sizeTok!);
+      return sz === null ? null : { dir: false, size: sz };
+    }
+  }
+  return null;
+}
+
+function lookRepos(repos: Map<string, boolean>, dir: string, depth: number, allowBare: boolean): void {
+  if (existsSync(join(dir, ".git"))) {
+    if (!repos.has(dir)) repos.set(dir, false);
+    return;
+  }
+  if (allowBare && isBareRepo(dir)) {
+    if (!repos.has(dir)) repos.set(dir, true);
+    return;
+  }
+  if (depth === 0) return;
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules") lookRepos(repos, join(dir, e.name), depth - 1, allowBare);
+}
+
+function lookReposUp(repos: Map<string, boolean>, dir: string): void {
+  const home = process.env.HOME ?? "";
+  const cleanHome = home !== "" ? clean(home) : "";
+  const cleanHomedir = homedir() !== "" ? clean(homedir()) : "";
+  let cur = clean(dir);
+  for (let step = 0; step < 8; step++) {
+    const parent = dirname(cur);
+    if (parent === "" || parent === cur) return;
+    if ((cleanHome !== "" && samePath(parent, cleanHome)) || (cleanHomedir !== "" && samePath(parent, cleanHomedir))) return;
+    if (platform.hasFolderPermissions && protectedPlace(realOutside(parent) ?? parent) !== null) return;
+    if (existsSync(join(parent, ".git"))) {
+      if (!repos.has(parent)) repos.set(parent, false);
+      return;
+    }
+    cur = parent;
+  }
+}
+
+function relUnderDir(path: string, dir: string): string | null {
+  if (!within(path, dir) || samePath(path, dir)) return null;
+  if (path.length <= dir.length) return null;
+  const rel = cleanPosix(path.slice(dir.length)).slice(1);
+  return rel === "" ? null : rel;
+}
+
+function sharedRepoAbs(reposDir: string, target: string): PlaceMatch | null {
+  const cleanRepos = clean(reposDir);
+  const realRepos = realOutside(cleanRepos);
+  const inRepos = within(target, cleanRepos) || (realRepos !== null && within(target, realRepos));
+  if (!inRepos) return null;
+  const repos = new Map<string, boolean>();
+  lookRepos(repos, reposDir, 2, true);
+  for (const [repo, isBare] of repos) {
+    const cleanRepo = clean(repo);
+    const realRepo = realOutside(cleanRepo);
+    if (realRepo === null) continue;
+    const rel = relUnderDir(target, realRepo) ?? relUnderDir(target, cleanRepo);
+    if (rel === null) continue;
+    const gitRef = repoGitRef(repo, isBare);
+    if (gitRef !== null && gitEntryMeta(realRepo, gitRef.oid, rel) !== null) {
+      return { kind: "git", path: clean(join(realRepo, rel)), repo: realRepo, ref: gitRef.oid, file: rel, mtime: gitRef.mtime };
+    }
+  }
+  return null;
+}
+
+function sameSegment(a: string, b: string): boolean {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 
 /// A relative path not under the working directory, as agents write one from inside a repository (`ifc/a.ex` for
 /// `<workspace>/cue/apps/x/lib/ifc/a.ex`): the file of a repository in `dirs` (one of them, or two levels below)
 /// whose path ends with it, or a directory of one (git lists only files); the shortest, when several do. Null when none
 /// does. `latest`: of several repositories that have it, the one last fetched or checked out (the station's clones,
 /// <data>/repos: an old copy of a project beside the one worked on has the same files).
-function inRepositories(dirs: (string | null)[], given: string, latest = false): string | null {
+function inRepositories(dirs: (string | null)[], given: string, latest = false): PlaceMatch | null {
   // As git lists them: `/` between the parts, whatever this machine uses.
   const tail = cleanPosix(given).slice(1);
   if (tail === "") return null;
-  const names = naming(tail);
-  const repos = new Set<string>();
-  const look = (dir: string, depth: number) => {
-    if (existsSync(join(dir, ".git"))) return void repos.add(dir);
-    if (depth === 0) return;
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules") look(join(dir, e.name), depth - 1);
-  };
-  for (const dir of dirs) if (dir && !(platform.hasFolderPermissions && protectedPlace(realOutside(dir) ?? dir) !== null)) look(dir, 2);
+  const parts = tail.split("/");
+  const repos = new Map<string, boolean>();
+  for (const dir of dirs) {
+    if (!dir || (platform.hasFolderPermissions && protectedPlace(realOutside(dir) ?? dir) !== null)) continue;
+    lookRepos(repos, dir, 2, latest);
+    if (!latest) lookReposUp(repos, dir);
+  }
+  const hasEllipsis = parts.some((p) => p === "..." || p === "…");
   let best: string | null = null;
+  let bestMatch: PlaceMatch | null = null;
   let bestAt = -1;
-  for (const repo of repos) {
-    let seen = listed.get(repo);
-    if (!seen || store.nowMs() - seen.at > 60_000) {
-      try {
-        const out = execFileSync("git", ["-C", repo, "ls-files", "-z"], { maxBuffer: 64 << 20, timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
-        seen = { at: store.nowMs(), files: out.toString("utf8").split("\0").filter(Boolean) };
-      } catch {
-        seen = { at: store.nowMs(), files: [] };
-      }
-      listed.set(repo, seen);
-    }
-    const at = latest ? touched(repo) : 0;
-    for (const f of seen.files) {
+  const take = (path: string, resolved: PlaceMatch, at: number) => {
+    if (best !== null && (at < bestAt || (at === bestAt && path.length >= best.length))) return;
+    [best, bestMatch, bestAt] = [path, resolved, at];
+  };
+  const listGit = (repo: string) => {
+    const out = gitRun(["-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+    const files = out === null ? [] : out.split("\0").filter(Boolean);
+    const entry = { at: store.nowMs(), files };
+    listed.set(repo, entry);
+    return entry;
+  };
+  const searchFiles = (repo: string, files: string[], names: RegExp, at: number) => {
+    let matched = false;
+    for (const f of files) {
       const m = names.exec(f);
       if (m === null) continue;
       const path = join(repo, f.slice(0, m.index + m[0].length));
-      if (best === null || at > bestAt || (at === bestAt && path.length < best.length)) [best, bestAt] = [path, at];
+      const resolved = realOutside(clean(path));
+      if (resolved !== null) {
+        matched = true;
+        take(path, { kind: "disk", path: resolved }, at);
+      }
+    }
+    return matched;
+  };
+  const searchTreeFiles = (repo: string, realRepo: string, refOid: string, commitMtime: number, files: string[], names: RegExp, at: number) => {
+    let matched = false;
+    for (const f of files) {
+      const m = names.exec(f);
+      if (m === null) continue;
+      const rel = f.slice(0, m.index + m[0].length);
+      const path = join(repo, rel);
+      const virtualReal = clean(join(realRepo, rel));
+      matched = true;
+      take(path, { kind: "git", path: virtualReal, repo: realRepo, ref: refOid, file: rel, mtime: commitMtime }, at);
+    }
+    return matched;
+  };
+  for (const [repo, isBare] of repos) {
+    const gitRef = latest ? repoGitRef(repo, isBare) : null;
+    const at = latest ? touched(repo, isBare, gitRef?.mtime ?? 0) : 0;
+    const variants: { tail: string; names: RegExp }[] = [{ tail, names: naming(tail) }];
+    if (parts.length >= 2 && sameSegment(parts[0]!, basename(repo))) {
+      const stripped = parts.slice(1).join("/");
+      variants.push({ tail: stripped, names: naming(stripped) });
+    }
+    if (gitRef !== null) {
+      const realRepo = realOutside(clean(repo));
+      if (realRepo === null) continue;
+      const files = listGitTreeFiles(repo, gitRef.oid);
+      for (const v of variants) searchTreeFiles(repo, realRepo, gitRef.oid, gitRef.mtime, files, v.names, at);
+      continue;
+    }
+    if (isBare) continue;
+    let directHit = false;
+    if (!hasEllipsis) {
+      for (const v of variants) {
+        const direct = join(repo, v.tail);
+        const resolved = realOutside(clean(direct));
+        if (resolved !== null) {
+          take(direct, { kind: "disk", path: resolved }, at);
+          directHit = true;
+        }
+      }
+    }
+    if (directHit) continue;
+    let seen = listed.get(repo);
+    const fromCache = seen !== undefined && store.nowMs() - seen.at <= 60_000;
+    if (!fromCache) seen = listGit(repo);
+    let matched = false;
+    for (const v of variants) if (searchFiles(repo, seen!.files, v.names, at)) matched = true;
+    if (!matched && fromCache) {
+      const fresh = listGit(repo).files;
+      for (const v of variants) searchFiles(repo, fresh, v.names, at);
     }
   }
-  return best === null ? null : canonical(best);
+  return bestMatch;
 }
 
 /// What finds a path named by `tail` (its parts between `/`) in a file's path as git lists it: the file, or the directory
@@ -480,11 +740,12 @@ function naming(tail: string): RegExp {
 }
 
 /// When a repository was last fetched, checked out or committed to (its git directory's files), in ms.
-function touched(repo: string): number {
-  let at = 0;
+function touched(repo: string, isBare = false, refMtime = 0): number {
+  let at = refMtime;
   for (const f of ["FETCH_HEAD", "HEAD", "index"]) {
     try {
-      at = Math.max(at, statSync(join(repo, ".git", f)).mtimeMs);
+      const p = isBare ? join(repo, f) : join(repo, ".git", f);
+      at = Math.max(at, statSync(p).mtimeMs);
     } catch {
       // Not there (a repository never fetched).
     }

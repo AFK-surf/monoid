@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 5dbdf6743ed8018727735e0b4d295d58e72fd2984453bfc31e9d6355434ab947
+// abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "mbt_compat"
 import "settings"
@@ -192,10 +192,23 @@ fn going_up(going : Array[mbt_compat::MbtJson]) -> (Array[mbt_compat::MbtJson], 
   for u in going {
     let s = Some(u)
     if (match preview_kind(settings::text(s, "name")).0 { Option::Some(.KImage) | Option::Some(.KVideo) => true, _ => false }) {
-      let a : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(settings::text(s, "name"))), ("path", mbt_compat::MbtJson::String(upload_path(settings::text(s, "id")))), ("size", mbt_compat::MbtJson::Number(settings::number(s, "size"), Option::None)), ("upload", mbt_compat::MbtJson::String(settings::text(s, "id")))])
-      if settings::number(s, "width") > 0.0 && settings::number(s, "height") > 0.0 {
-        a.set("width", mbt_compat::MbtJson::Number(settings::number(s, "width"), Option::None))
-        a.set("height", mbt_compat::MbtJson::Number(settings::number(s, "height"), Option::None))
+      let id = settings::text(s, "id")
+      let name = settings::text(s, "name")
+      let a : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(upload_path(id))), ("size", mbt_compat::MbtJson::Number(settings::number(s, "size"), Option::None)), ("upload", mbt_compat::MbtJson::String(id))])
+      let mut w = settings::number(s, "width")
+      let mut h = settings::number(s, "height")
+      if !(w > 0.0 && h > 0.0) && id != "" {
+        match upload_known_size(id, name) {
+          Some((kw, kh)) => {
+            w = kw
+            h = kh
+          }
+          Option::None => ()
+        }
+      }
+      if w > 0.0 && h > 0.0 {
+        a.set("width", mbt_compat::MbtJson::Number(w, Option::None))
+        a.set("height", mbt_compat::MbtJson::Number(h, Option::None))
       }
       images.push(mbt_compat::MbtJson::Object(a))
     } else {
@@ -476,6 +489,63 @@ pub fn sent_picture(station : String, a : Attachment) -> Option[String] {
   match mbt_compat::ordered_map_get_mapkey(sent_pictures, sent_key(station, a.path)) {
     Some(k) => Some(k)
     Option::None => if a.upload != "" { mbt_compat::ordered_map_get_mapkey(sent_pictures, "upload\u{1}" + a.upload) } else { Option::None }
+  }
+}
+
+///|
+/// Natural pixel dimensions of a locally kept picture/still key. For videos whose host still may
+/// be a downsampled thumbnail (smaller than the chat's 360×300 media box), scale proportionally to
+/// at least 360 px on the longer side so `image_box` matches the full-resolution aspect ratio.
+fn picture_natural_dims(pic : String, name : String) -> Option[(Double, Double)] {
+  if pic == "" || pic == "!" {
+    return Option::None
+  }
+  match ui::image_natural(pic) {
+    Some((nw, nh)) if nw > 0.0 && nh > 0.0 => {
+      if preview_kind(name).0 == Some(KVideo) {
+        let long_side = if nw > nh { nw } else { nh }
+        if long_side < 360.0 {
+          let scale = 360.0 / long_side
+          return Some((nw * scale, nh * scale))
+        }
+      }
+      Some((nw, nh))
+    }
+    _ => Option::None
+  }
+}
+
+fn upload_known_size(id : String, name : String) -> Option[(Double, Double)] {
+  match mbt_compat::ordered_map_get_mapkey(writing_sizes, id) {
+    Some((mw, mh)) if mw > 0 && mh > 0 => Some((mw.to_double(), mh.to_double()))
+    _ => match mbt_compat::ordered_map_get_mapkey(sent_pictures, "upload\u{1}" + id) {
+      Some(pic) => picture_natural_dims(pic, name)
+      Option::None => Option::None
+    }
+  }
+}
+
+///|
+/// Fill missing `width`/`height` on a locally sent attachment from `writing_sizes` or the natural
+/// size of its locally kept picture/still (`sent_picture_told` + `ui::image_natural`), so a video
+/// or image sent before core's async header probe completes lays out at its real aspect ratio from
+/// the very first frame and keeps the same size through core outbox takeover and final delivery.
+pub fn sent_attachment_with_size(station : String, a : Attachment) -> Attachment {
+  if a.width > 0.0 && a.height > 0.0 {
+    return a
+  }
+  if a.upload != "" {
+    match mbt_compat::ordered_map_get_mapkey(writing_sizes, a.upload) {
+      Some((mw, mh)) if mw > 0 && mh > 0 => return Attachment::{ ..a, width: mw.to_double(), height: mh.to_double() }
+      _ => ()
+    }
+  }
+  match sent_picture_told(station, a) {
+    Some(pic) => match picture_natural_dims(pic, a.name) {
+      Some((mw, mh)) => Attachment::{ ..a, width: mw, height: mh }
+      Option::None => a
+    }
+    Option::None => a
   }
 }
 

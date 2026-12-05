@@ -1,0 +1,247 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import type { WebSocket } from "ws";
+import { decodeHubStream, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, FLAG_ZSTD, HUB_RESET, HUB_STREAM_CHUNK_MAX, HUB_STREAM_WINDOW, type HubStreamFrame } from "../../../../shared/hub-stream-frame.ts";
+import { entryHash, type Entry } from "../../../../shared/lock.ts";
+import { key } from "../../../../station/test/lock-chains.ts";
+import { verifyHubPqSignature } from "../../../../station/src/mesh/hub-client.ts";
+import { hubHelloSignMessage } from "../../../../station/src/mesh/hub-protocol.ts";
+import { closers, given, launch, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+import { makeGrantKeysAndSigner } from "./member-door.ts";
+
+const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
+setupRetireHarness();
+
+test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { skip, timeout: 30_000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const station = stationDir({ language: "en" });
+  const peer = "a".repeat(64);
+  const nonces = new Map<WebSocket, string>();
+  const controls: Record<string, any>[] = [];
+  const frames: HubStreamFrame[] = [];
+  const tokenRequests: { station: string; fingerprint: string }[] = [];
+  let conn: WebSocket | null = null;
+  let presence: WebSocket | null = null;
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const authority = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const state = {
+    workspace: "w1", workspace_name: "Test", name: "test", grant_keys: grantKeys, revocations: [],
+    peers: [{ id: station.id, name: "test", ips: [] }, { id: peer, name: "peer", ips: [] }],
+    relay_url: "", relay_urls: [], hub: { url: `ws://${authority}/hub`, workspaces: ["w1"] },
+  };
+  server.on("request", async (req, res) => {
+    if (req.method !== "POST" || req.url !== "/v1/stations/hub/token") return void res.writeHead(404).end();
+    const parts: Buffer[] = [];
+    for await (const b of req) parts.push(b);
+    const json = JSON.parse(Buffer.concat(parts).toString());
+    tokenRequests.push({ station: String(req.headers["x-stillfail-station"]), fingerprint: json.pk_sha256 });
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      hub_url: state.hub.url, token: "test-hub-token",
+      expires_at: Math.floor(Date.now() / 1000) + 1200, workspaces: state.hub.workspaces,
+    }));
+  });
+  const wss = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      if (req.url?.startsWith("/v1/stations/connect")) {
+        presence = ws;
+        ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+        ws.send(JSON.stringify({ type: "state", ...state }));
+        return;
+      }
+      conn = ws;
+      const nonce = `pion-test-${nonces.size}`;
+      nonces.set(ws, nonce);
+      ws.on("message", (m, bin) => {
+        if (bin) {
+          const frame = decodeHubStream(m as Buffer);
+          if (frame !== null) frames.push(frame);
+          return;
+        }
+        const f = JSON.parse(String(m));
+        controls.push(f);
+        if (f.type === "hello") {
+          ws.send(JSON.stringify({ type: "welcome", protocol: 1, hubId: "test", station: f.station, epoch: f.epoch, caps: ["streams-v1"] }));
+        } else if (f.type === "ping") ws.send(JSON.stringify({ type: "pong", id: f.id }));
+      });
+      ws.send(JSON.stringify({ type: "challenge", nonce }));
+    });
+  });
+  closers.push(() => {
+    for (const ws of wss.clients) ws.terminate();
+    wss.close();
+    server.closeAllConnections();
+    server.close();
+  });
+  mkdirSync(join(station.data, "mesh"), { recursive: true });
+  writeFileSync(join(station.data, "mesh", "cloud.json"), JSON.stringify({ origin: `http://${authority}`, station: station.id, ...state }));
+  const running = await launch(station.data, station.app, { PATH: process.env.PATH!, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => f.kind)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
+  const hello = await given("Hub hello", () => controls.find((f) => f.type === "hello"), detail);
+  const ws = await given("Hub socket", () => conn, detail);
+  assert.deepEqual(hello.caps, ["streams-v1"]);
+  assert.deepEqual(hello.workspaces, ["w1"]);
+  assert.equal(hello.token, "test-hub-token");
+  assert.ok(verifyHubPqSignature(hello.publicKey, hubHelloSignMessage(nonces.get(ws)!, station.id, hello.epoch, ["w1"]), hello.signature));
+  assert.deepEqual(tokenRequests, [{ station: station.id, fingerprint: createHash("sha256").update(Buffer.from(hello.publicKey, "base64url")).digest("hex") }]);
+  const cloud = await given("presence socket", () => presence, detail);
+  const send = (frame: HubStreamFrame) => ws.send(encodeHubStream(frame));
+  const control = (frame: object) => ws.send(JSON.stringify(frame));
+  const open = (id: number, path: string, sse: boolean, credential = signMemberJwt("w1", peer), headers: [string, string][] = []) =>
+    send({ id, kind: "OPEN", workspace: "w1", station: station.id, flags: FLAG_FIN | (sse ? FLAG_SSE_PRIO : 0),
+      meta: { method: "GET", path, headers, credential, sse }, body: new Uint8Array() });
+  const head = (id: number) => given("response " + id, () => frames.find((f) => f.kind === "RES" && f.id === id), detail);
+  const text = (id: number) => frames.flatMap((f) => (f.id === id && (f.kind === "RES" || f.kind === "DATA")) ||
+    (f.kind === "MDATA" && f.targets.includes(id)) ? [f.flags & FLAG_ZSTD ? zstdDecompressSync(f.body) : Buffer.from(f.body)] : []).join("");
+  control({ type: "ask.in", id: "describe", workspace: "w1", from: peer, request: { method: "describe" } });
+  const described = await given("S2S describe", () => controls.find((f) => f.type === "reply" && f.id === "describe"), detail);
+  assert.equal(described.result?.protocol, 1, JSON.stringify(described));
+  control({ type: "inbox.msg", workspace: "w1", seq: 1, msgId: "test-mailbox", from: peer, request: { method: "describe" } });
+  await given("durable mailbox acknowledgement", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 1), detail);
+  open(1, "/admin/api/events?running=1&noping=1&host=1", true);
+  const h1 = await head(1);
+  assert.ok(h1.kind === "RES" && h1.meta.status === 200 && h1.flags & FLAG_SSE_PRIO);
+  assert.equal(Object.fromEntries(h1.meta.headers)["stillfail-follows"], "running");
+  const cursor = await given("real made and cursor", () => text(1).includes("event: made") && /^id: (.+)$/m.exec(text(1))?.[1], detail);
+  const cam = signMemberJwt("w1", peer, "viewer", { sub: "user-cam", email: "cam@example.com" });
+  open(2, "/admin/api/events?noping=1&since=" + cursor, true, cam);
+  const h2 = await head(2);
+  assert.ok(h2.kind === "RES");
+  assert.equal(Object.fromEntries(h2.meta.headers)["stillfail-resumed"], "1");
+  assert.equal(Object.fromEntries(h2.meta.headers)["stillfail-head"], cursor);
+  await given("station host sample", () => text(1).includes("event: host"), detail);
+  control({ type: "state.event", workspace: "w1", kind: "ways", key: "record", seq: 1, from: peer,
+    value: { relays: [], off: [], at: 110, station: peer }, deleted: false });
+  const ways = await given("workspace ways multicast", () => frames.find((f) => f.kind === "MDATA" && f.targets.includes(1) && f.targets.includes(2)), detail);
+  assert.ok(ways.kind === "MDATA" && ways.flags === FLAG_SSE_PRIO);
+  assert.match(Buffer.from(ways.body).toString(), /event: ways/);
+  open(3, "/admin/api/overview", false, "invalid");
+  const h3 = await head(3);
+  assert.ok(h3.kind === "RES" && h3.meta.status === 401 && h3.flags & FLAG_FIN);
+  const page = "batch text ".repeat(2_200);
+  const db = new DatabaseSync(join(station.data, "stillfail.db"), { timeout: 5000 });
+  const thread = (() => {
+    try {
+      db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('batch','chat','batch','Batch','lin','claude','cc',?,'test',1,1,'w1')").run(station.data);
+      const row = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','999.000001','Batch','lin',1,'batch') RETURNING id").get()!;
+      const id = Number(row.id);
+      db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,'batch','chat',1)").run(id);
+      db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?,1,'message','agent','batch',?,2)").run(id, page);
+      return id;
+    } finally { db.close(); }
+  })();
+  const writes = [
+    ["/threads/" + thread + "/read", { n: 1 }, "read"],
+    ["/threads/" + thread + "/hidden", { hidden: true }, "hidden"],
+    ["/threads/" + thread + "/muted", { muted: true }, "muted"],
+    ["/sessions/batch/pin", {}, "pin"],
+    ["/stars", { stars: { model: { rev: 1, at: 10, on: true } } }, "stars"],
+    ["/board/drafts", { drafts: [{ id: "draft", owner: "user-lin", rev: 1, gone: true, updatedAt: 1 }] }, "boardDrafts"],
+  ] as const;
+  for (const [i, [path, body, event]] of writes.entries()) {
+    const id = 10 + i;
+    send({ id, kind: "OPEN", workspace: "w1", station: station.id, flags: FLAG_FIN,
+      meta: { method: "PUT", path: "/admin/api" + path, headers: [], credential: signMemberJwt("w1", peer), sse: false },
+      body: Buffer.from(JSON.stringify(body)) });
+    const result = await head(id);
+    assert.ok(result.kind === "RES" && result.meta.status === 200, JSON.stringify(result));
+    await given("private " + event, () => text(1).includes("event: " + event), detail);
+  }
+  for (const [, , event] of writes) assert.ok(!text(2).includes("event: " + event));
+  send({ id: 16, kind: "OPEN", workspace: "w1", station: station.id, flags: FLAG_FIN,
+    meta: { method: "PUT", path: "/admin/api/threads/" + thread + "/read", headers: [], credential: cam, sse: false },
+    body: Buffer.from('{"n":2}') });
+  const viewerWrite = await head(16);
+  assert.ok(viewerWrite.kind === "RES" && viewerWrite.meta.status === 200);
+  await given("viewer read mark", () => text(2).includes("cam@example.com"), detail);
+  assert.ok(!text(1).includes("cam@example.com"));
+  const upload = Buffer.from(JSON.stringify({ gets: Array(16).fill(`/threads/${thread}/entries`), padding: "z".repeat(320 * 1024) }));
+  send({ id: 4, kind: "OPEN", workspace: "w1", station: station.id, flags: 0,
+    meta: { method: "POST", path: "/admin/api/batch", headers: [["accept", "application/x-ndjson"]], credential: signMemberJwt("w1", peer), sse: false }, body: new Uint8Array() });
+  function uploadRange(start: number, end: number) {
+    for (let at = start; at < end; at += HUB_STREAM_CHUNK_MAX) {
+      const to = Math.min(end, at + HUB_STREAM_CHUNK_MAX);
+      const body = zstdCompressSync(upload.subarray(at, to));
+      assert.ok(body.length < to - at);
+      send({ id: 4, kind: "DATA", flags: FLAG_ZSTD | (to === upload.length ? FLAG_FIN : 0), body });
+    }
+  }
+  uploadRange(0, HUB_STREAM_WINDOW);
+  const win = await given("Pion credit for compressed upload", () => frames.find((f) => f.kind === "WIN" && f.id === 4), detail);
+  assert.ok(win.kind === "WIN");
+  assert.equal(win.credit, HUB_STREAM_WINDOW / 2);
+  uploadRange(HUB_STREAM_WINDOW, upload.length);
+  const h4 = await head(4);
+  assert.ok(h4.kind === "RES" && h4.meta.status === 200);
+  let credited = HUB_STREAM_WINDOW;
+  let consumed = 0;
+  let next = 0;
+  let compressed = 0;
+  const download: Buffer[] = [];
+  await given("Pion batch crosses a compressed credit window", () => {
+    for (; next < frames.length; next++) {
+      const f = frames[next]!;
+      if (f.id !== 4 || (f.kind !== "DATA" && f.kind !== "RES")) continue;
+      const body = f.flags & FLAG_ZSTD ? zstdDecompressSync(f.body) : Buffer.from(f.body);
+      if (f.flags & FLAG_ZSTD) compressed++;
+      download.push(body);
+      credited -= body.length;
+      assert.ok(credited >= 0, "Pion sends only as many expanded bytes as the client granted");
+      consumed += body.length;
+      if (consumed >= HUB_STREAM_WINDOW / 2) {
+        send({ kind: "WIN", id: 4, flags: 0, credit: consumed });
+        credited += consumed;
+        consumed = 0;
+      }
+      if (f.flags & FLAG_FIN) return true;
+    }
+    return false;
+  }, detail);
+  const downloaded = Buffer.concat(download);
+  assert.ok(downloaded.length > 320 * 1024 && compressed > 0);
+  const lines = downloaded.toString().trimEnd().split("\n").map((line) => JSON.parse(line));
+  assert.equal(lines.length, 16);
+  assert.ok(lines.every((line) => line.status === 200 && JSON.stringify(line.body).includes(page)));
+  cloud.send(JSON.stringify({ type: "state", ...state, revocations: [{ kind: "sub", id: "user-lin", at: Math.floor(Date.now() / 1000) }] }));
+  for (const id of [1]) {
+    const rst = await given("authorization reset", () => frames.find((f) => f.kind === "RST" && f.id === id), detail);
+    assert.ok(rst.kind === "RST" && rst.code === HUB_RESET.AUTH_REVOKED && rst.flags === FLAG_SSE_PRIO);
+  }
+  cloud.send(JSON.stringify({ type: "state", ...state }));
+  await given("presence revocations cleared", () => (JSON.parse(readFileSync(join(station.data, "mesh", "cloud.json"), "utf8")).revocations ?? []).length === 0, detail);
+  const old = signMemberJwt("w1", peer);
+  open(5, "/admin/api/events?noping=1", true, old, [["stillfail-build", "0.1.2000"]]);
+  const h5 = await head(5);
+  assert.ok(h5.kind === "RES" && h5.meta.status === 426 && h5.flags & FLAG_FIN);
+  open(6, "/admin/api/events?noping=1", true);
+  const h6 = await head(6);
+  assert.ok(h6.kind === "RES" && h6.meta.status === 200);
+  const signer = key(99);
+  const entry: Omit<Entry, "sig"> = {
+    v: 1, ws: "w1", seq: 0, prev: null, at: Math.floor(Date.now() / 1000), kind: "genesis",
+    body: {
+      owner: "user-lin", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: grantKeys,
+      members: [{ sub: "user-lin", email: "lin@example.com", role: "owner" }],
+      devices: [{ id: key(98).hex, sub: "user-lin", kind: "app", label: "Test device", sign_key: signer.id }],
+      passkeys: [], stations: [{ key: station.id, name: "test" }], gateways: [],
+    },
+  };
+  const hash = entryHash(entry as Entry);
+  // Pin the owner-signed genesis as an approved enrollment does. A cloud-only hint cannot establish a root.
+  writeFileSync(join(station.data, "mesh", "lock.json"), JSON.stringify({ entries: [{ ...entry, sig: signer.sigOver(hash) }] }));
+  cloud.send(JSON.stringify({ type: "state", ...state, lock: { hash, seq: 0 } }));
+  for (const id of [2, 6]) {
+    const locked = await given("workspace lock reset", () => frames.find((f) => f.kind === "RST" && f.id === id), detail);
+    assert.ok(locked.kind === "RST" && locked.code === HUB_RESET.WORKSPACE_LOCKED && locked.flags === FLAG_SSE_PRIO);
+  }
+  await running.stop();
+});

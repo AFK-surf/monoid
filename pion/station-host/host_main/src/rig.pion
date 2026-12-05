@@ -70,6 +70,17 @@ fn is_rig_raw_cloud_json(raw : String) -> Bool {
   }
 }
 
+fn has_rig_due_in_raw_cloud_json(raw : String) -> Bool {
+  let obj = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => return false
+  }
+  match base_codec::json_obj_get(obj, "rig_due") {
+    Some(base_codec::Json::Arr(items)) => items.length() > 0
+    _ => false
+  }
+}
+
 fn should_run_rig(w : World, args : Array[String], data : String) -> Bool {
   for i in 1..<args.length() {
     if args[i] == "--whole-daemon" { return false }
@@ -298,11 +309,16 @@ fn serve_rig(
         Ok(devices) => {
           devices.set_station_id(station_id)
           dev_handle = Some(devices)
+          let opened : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(8)
+          let job_notices = match opened {
+            Ok(box) => box
+            Err(e) => { io_eprintln(w, e); failed.store(1); devices.stop(); return }
+          }
           let rig_bridge_ch = spawn_rig_host_bridge(w, owners, data, ver, plane, devices)
           let rig_rpc_devices = devices.clone()
-          let mcp_port = tcp_local_port(w, mcp)
+          let mcp_port = shown_port(tcp_local_port(w, mcp), control.shown_mcp)
           spawn(owners, fn() -> Unit {
-            match host_sessions::run_rig_remoting(w, data, mcp_port, move rig_rpc_devices, plane, remoting_ready, shell_stop) {
+            match host_sessions::run_rig_remoting(w, data, mcp_port, move rig_rpc_devices, plane, remoting_ready, shell_stop, job_notices) {
               Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }
               Ok(_) => ()
             }
@@ -315,7 +331,7 @@ fn serve_rig(
             spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, station_id, move duplex_devices, duplex_queue) })
             spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
             spawn(owners, fn() -> Unit { run_rig_release_watcher(w, data, plane, token) })
-            let _ = plane.own_ports([mcp_port, tcp_local_port(w, api)])
+            let _ = plane.own_ports(own_ports(w, mcp, api, control))
             spawn(owners, fn() -> Unit { host_mesh::run_presence(w, data, ver, host_native::cloud_files(w), move key, plane) })
             let local_admin = env_get(w, "STILLFAIL_LOCAL_ADMIN") == Some("1")
             scope(w, fn(s : Scope) -> Unit {
@@ -323,14 +339,16 @@ fn serve_rig(
                 let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
                 let box = boxes[i]
                 let door_devices = devices.clone()
+                let shown = if i == 0 { control.shown_mcp } else if i == 1 { control.shown_admin } else { -1 }
                 spawn(s, fn() -> Unit {
                   let report = fn() -> String { station_status(w, db, data, ver) }
                   let routes = host_http::Routes::new()
                   if i == 1 { register_loopback(w, routes, data) }
+                  if i == 0 { host_sessions::register_rig_job_notice(routes, job_notices) }
                   if i == 1 || (i == 0 && local_admin) {
                     register_devices_routes(w, routes, data, move door_devices, plane=Some(plane))
                   }
-                  match host_http::serve_routes(w, None, token, fd, door, box, report, door_ready, routes) {
+                  match host_http::serve_routes(w, None, token, fd, door, box, report, door_ready, routes, shown=shown) {
                     Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }
                     Ok(_) => ()
                   }

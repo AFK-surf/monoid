@@ -33,7 +33,7 @@ struct LockSyncPending {
 }
 
 struct LockSyncState {
-  replies : Channel[PeerReply]
+  replies : ReplyQueue
   mut serial : Int64
   mut dirty : Bool
   mut rescan_on_free : Bool
@@ -42,11 +42,13 @@ struct LockSyncState {
   inflight : Map[String, Bool]
   retries : Map[String, (Int64, Int64)]
   pending : Map[Int64, LockSyncPending]
+  // Each person's own lock and the bodies, brought level beside the workspace's (`peer_person_sync.pion`).
+  persons : PersonSync
 }
 
 fn LockSyncState::new() -> LockSyncState {
   LockSyncState::{
-    replies: Channel::new(128),
+    replies: ReplyQueue::new(128),
     serial: 0L,
     dirty: true,
     rescan_on_free: false,
@@ -55,6 +57,7 @@ fn LockSyncState::new() -> LockSyncState {
     inflight: Map::new(),
     retries: Map::new(),
     pending: Map::new(),
+    persons: PersonSync::new(),
   }
 }
 
@@ -270,6 +273,7 @@ fn handle_peer_lock_rpc_in_store(
 
 fn Plane::mark_lock_sync_dirty(self : Plane) -> Unit {
   self.lock_sync.dirty = true
+  self.lock_sync.persons.dirty = true
 }
 
 fn Plane::has_due_lock_sync_retry(self : Plane, now : Int64) -> Bool {

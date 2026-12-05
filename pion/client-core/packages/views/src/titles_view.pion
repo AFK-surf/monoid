@@ -103,6 +103,15 @@ fn tv_text(t : base_codec::Json, k : String) -> String {
 /// What a chat is called (`format.ts` `chatTitle` of a thread's record): the name given it, a still.fail chat's new
 /// chat, the first line a person wrote, its channel, a direct message.
 pub fn chat_title_of(t : base_codec::Json, lang : String) -> String {
+  chat_title_with(t, tv_field(t, "firstText").unwrap_or(""), tv_field(t, "channelName").unwrap_or(""), lang)
+}
+
+pub fn chat_title_of_named(named : base_codec::Json, lang : String) -> String {
+  let thread = base_codec::json_get(named, "thread").unwrap_or(base_codec::json_null())
+  chat_title_with(thread, tv_field(named, "firstText").unwrap_or(""), tv_field(named, "channelName").unwrap_or(""), lang)
+}
+
+fn chat_title_with(t : base_codec::Json, first_text : String, channel_name : String, lang : String) -> String {
   let title = tv_text(t, "title")
   if title.length() > 0 {
     return title
@@ -119,10 +128,7 @@ pub fn chat_title_of(t : base_codec::Json, lang : String) -> String {
   if own {
     return i18n::tr(lang, "core-views.new_chat")
   }
-  let first = title_without_mentions(match tv_field(t, "firstText") {
-    Some(s) => s
-    None => ""
-  })
+  let first = title_without_mentions(first_text)
   let u = words_units(first)
   let mut s = 0
   let n = u.length()
@@ -137,10 +143,7 @@ pub fn chat_title_of(t : base_codec::Json, lang : String) -> String {
     }
     s = e + 1
   }
-  let name = match tv_field(t, "channelName") {
-    Some(c) => tv_trim(c)
-    None => ""
-  }
+  let name = tv_trim(channel_name)
   if name.length() > 0 {
     return if surface.starts_with("feishu:") || surface.starts_with("weixin:") || surface.starts_with("group:") { name } else { "#" + name }
   }

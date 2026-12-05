@@ -428,6 +428,15 @@ export type WidgetModel = { path: string; name: string; thread: [string, string]
 /// Whom a turn works for (Store::startTurnFor).
 export type TurnFor = { profile: string | null; person: string | null; thread: number | null };
 
+/// Whom a turn no person started works for: one no person's message started that is no going on with the turn before
+/// it (a job ending, a watch or notice waking it, another agent's letter, its runtime starting one by itself). Its own
+/// row in usage, never the last person who spoke (store.ts startTurnFor, client/core-ts/src/views/usage.ts AUTOMATED).
+export const AUTOMATED_PERSON = "system:auto";
+
+/// The kinds of turn something other than a person starts afresh; every other kind (resume, nudge, title, ...) goes on
+/// with the work of the turn before it.
+export const AUTOMATED_TURN_KINDS = ["input", "job"] as const;
+
 /// What the store says changed, for whoever follows it (the admin API's /events, the hub).
 export type StoreChange =
   /// Anything about that session changed; `pending`: how many messages it has yet to take, as it took some.

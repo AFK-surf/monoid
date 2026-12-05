@@ -7,8 +7,9 @@ export interface UserView { sub: string; email: string; name: string; picture: s
  * console's host (ADMIN_ORIGIN), which serves no workspace's calls (index.ts CONSOLE_CALLS). */
 export interface MeView extends UserView { beta?: true; own_picture?: true; console?: true }
 /** `relays`: the workspace's own relays, used besides still.fail's (absent from a cloud from before them). `ways_off`: the
- * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off. */
-export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[] }
+ * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off.
+ * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console. */
+export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string }
 /** One way a workspace's devices reach its stations, on or turned off: a relay (still.fail's, `name` as still.fail calls
  * it; or the workspace's own, `own`), or a kind of way that is no relay (`id` the kind). */
 export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "direct"; name?: string; own?: true; on: boolean }
@@ -76,7 +77,43 @@ export type AccountEvent =
   | { type: "feedback"; workspace: string };
 
 /** The operator's console's lists (AccountEvent `admin`). */
-export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys";
+export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" | "hub/load";
+
+/** How Monoid Hub rollout is controlled from the admin console. */
+export type AdminHubMode = "off" | "allowlist" | "all";
+
+/** Public ML-DSA-87 verification key exposed at `/.well-known/monoid-hub-keys` for Monoid Hub nodes. */
+export interface HubPublicKeyEntry {
+  kid: string;
+  alg: "ML-DSA-87";
+  use: "sig";
+  public_key: string;
+}
+
+/** Monoid Hub configuration managed in the admin console (`GET /v1/admin/hub`). Never exposes the signing seed. */
+export interface AdminHubConfig {
+  url: string;
+  mode: AdminHubMode;
+  key_id: string;
+  public_key: string;
+  keys_url: string;
+  prev_key_id: string | null;
+  prev_expires_at: number | null;
+  enabled_workspaces: number;
+  updated_at: number;
+  updated_by: string;
+  report_url: string;
+  report_token_configured: boolean;
+  report_token_prefix: string | null;
+  report_token_at: number | null;
+}
+
+export interface AdminHubReportToken {
+  report_token: string;
+  report_token_prefix: string;
+  report_token_at: number;
+  report_url: string;
+}
 
 /** An Admin API key listed in the console (never includes the secret or its hash). Times in seconds. */
 export interface AdminKeyView {
@@ -188,6 +225,8 @@ export interface AdminWorkspace {
   enrollable?: boolean;
   /** Its machines that only run tasks (each its member's), apart from its stations. None said with none. */
   rigs?: RigView[];
+  /** Whether this workspace is on the Monoid Hub allowlist (admin console). */
+  hub_enabled?: boolean;
 }
 /** What a bug report is about (feedback.ts). */
 export type FeedbackArea = "station" | "web" | "android" | "desktop" | "slack" | "cloud" | "unknown";

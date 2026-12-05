@@ -6,7 +6,7 @@
 //   `entries`, `letters`, `merged`, `deliveries`, `letter_deliveries`, `turns`, `runtime_sessions`,
 //   `bindings`, `jobs`, `job_notices`, `remote_runs`, `active_watch_jobs`, `active_other_jobs`,
 //   `thread_state`, `pending_cards`, `pending_system_cards`, `session_turns` incl. `session_turns_move`,
-//   `session_work`, `usage`, `usage_totals`, `usage_compactions`, `usage_files`, `session_usage`,
+//   `session_work`, `usage`, `usage_span`, `usage_totals`, `usage_compactions`, `usage_files`, `session_usage`,
 //   `handover_in`, `handed_over`, `card_outbox*`, `mesh_*`, etc.).
 // - Background/derived builder tables & indexes (`usage_15m`, `usage_counter`, `profile_hours`,
 //   `search_scope`, `recent_chat`, `vault_uses`, `process_job_meta`, etc.) are installed lazily
@@ -1416,6 +1416,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match add_list_state(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_said_state(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_derived_state_tables(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
+  install_usage_span(db)?
   match install_usage_15m(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
   match install_active_watches(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_other_active_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }

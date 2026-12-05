@@ -154,7 +154,7 @@ export interface OperationParams {
   "screen.location": { screen: string; at?: string | null | undefined };
   "screen.statusBar": { screen: string; tidy: boolean };
   "screen.push": { screen: string; app: string; text: string };
-  "signin.fill": { id: string; login: unknown; keep?: boolean | null | undefined };
+  "signin.fill": { id: string; login: unknown; keep?: boolean | null | undefined; origin?: string | null | undefined };
   "signin.self": { id: string; done?: boolean | null | undefined };
   "signin.deny": { id: string };
   "memory.get": {  };
@@ -227,9 +227,13 @@ export interface OperationParams {
   "admin.relayRemove": { url: string };
   "admin.createKey": { name: string; days?: number | null | undefined };
   "admin.revokeKey": { id: string };
+  "admin.hubSet": { url?: string | null | undefined; mode?: string | null | undefined };
+  "admin.hubRotateKey": {  };
+  "admin.hubRotateReportToken": {  };
+  "admin.workspaceSetHub": { workspace: string; enabled: boolean };
 }
 
-export const UNTRACKED_OPERATIONS = new Set(["admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "slack.createAppUrl", "slack.people", "tools.access", "widget.setState", "widget.state"]);
+export const UNTRACKED_OPERATIONS = new Set(["admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "signin.fill", "slack.createAppUrl", "slack.people", "tools.access", "widget.setState", "widget.state"]);
 
 type Call = (name: string, params: Record<string, unknown>) => Promise<unknown>;
 
@@ -467,5 +471,9 @@ export function bindCloudOperations(call: Call) {
     adminRelayRemove: <T = unknown>(params: OperationParams["admin.relayRemove"]) => call("admin.relayRemove", params) as Promise<T>,
     adminCreateKey: <T = unknown>(params: OperationParams["admin.createKey"]) => call("admin.createKey", params) as Promise<T>,
     adminRevokeKey: <T = unknown>(params: OperationParams["admin.revokeKey"]) => call("admin.revokeKey", params) as Promise<T>,
+    adminHubSet: <T = unknown>(params: OperationParams["admin.hubSet"] = {}) => call("admin.hubSet", params) as Promise<T>,
+    adminHubRotateKey: <T = unknown>(params: OperationParams["admin.hubRotateKey"] = {}) => call("admin.hubRotateKey", params) as Promise<T>,
+    adminHubRotateReportToken: <T = unknown>(params: OperationParams["admin.hubRotateReportToken"] = {}) => call("admin.hubRotateReportToken", params) as Promise<T>,
+    adminWorkspaceSetHub: <T = unknown>(params: OperationParams["admin.workspaceSetHub"]) => call("admin.workspaceSetHub", params) as Promise<T>,
   };
 }

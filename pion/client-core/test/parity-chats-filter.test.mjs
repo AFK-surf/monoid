@@ -88,8 +88,9 @@ class Pion {
     this.waiting = [];
     this.sql = null;
     this.ran = [];
+    this.proc.stdout.setEncoding("utf8");
     this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+      this.buf += chunk;
       for (let nl; (nl = this.buf.indexOf("\n")) >= 0; ) {
         const msg = JSON.parse(this.buf.slice(0, nl));
         this.buf = this.buf.slice(nl + 1);

@@ -45,7 +45,11 @@ fn AgyState::unwatched() -> AgyState {
 // environment it was started with carries.
 fn agy_state(spec : station_drivers::DriverLaunchSpec, data : String, key : String) -> Result[AgyState,String] {
   if !(spec.runtime is Agy) { return Ok(AgyState::unwatched()) }
-  let dir = station_drivers::env_get(spec.env,"STILLFAIL_AGY_STATE_DIR")
+  agy_state_in(station_drivers::env_get(spec.env,"STILLFAIL_AGY_STATE_DIR"),data,key)
+}
+
+// The background state in `dir` (an Antigravity CLI process's `STILLFAIL_AGY_STATE_DIR`), followed.
+fn agy_state_in(dir : Option[String], data : String, key : String) -> Result[AgyState,String] {
   let root = data+"/run/agy-state/"+station_drivers::runner_id(station_drivers::RuntimeKind::Agy,key)
   let path = match dir { Some(d) => d; None => return Ok(AgyState::unwatched()) }
   let tracker = station_drivers::AgyStateTracker::new("",dir)
@@ -66,6 +70,11 @@ fn AgyState::sync(self : AgyState, now : Int64) -> Unit {
   tracker.holding = !value.fully_idle
   if tracker.holding && tracker.holding_since.is_none() { tracker.holding_since = Some(value.at.unwrap_or(now)) }
   if !tracker.holding { tracker.holding_since = None }
+}
+
+// No longer followed here, its process left running (warm_agents.pion): its directory kept for whoever takes it up.
+fn AgyState::unwatch(self : AgyState, w : World) -> Unit {
+  if self.fd >= 0 { tcp_close(w,self.fd) }
 }
 
 fn AgyState::close(self : AgyState, w : World) -> Unit {

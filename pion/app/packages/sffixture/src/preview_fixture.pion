@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: f611c596ef92ad4af06101ec4e5b894e8dc4e7243ed3e61fdd7b6d1900b91a99
+// abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
 import "mbt_compat"
 import "pixels"
@@ -151,7 +151,10 @@ pub fn fixture_fetch(name : String, params : mbt_compat::MbtJson, done : (Result
     // (what the device kept of one read before, given at once; one never read, none)
     if settings::field(p, "kept") is Some(mbt_compat::MbtJson::True) {
       if mbt_compat::ordered_map_contains_mapkey(fix_named_kept, path) {
-        fixture_named(path, p, done)
+        match mbt_compat::ordered_map_get_mapkey(fix_named_kept_bytes, path) {
+          Some(kept_bytes) => fixture_named_bytes(path, kept_bytes, p, done)
+          Option::None => fixture_named(path, p, done)
+        }
       } else {
         done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_kept")), ("message", mbt_compat::MbtJson::String("这份假数据没有留下 " + path))]))))
       }
@@ -222,15 +225,24 @@ pub fn fixture_fetch(name : String, params : mbt_compat::MbtJson, done : (Result
 /// A file a message names by its path (`file.open`), as the made-up station reads it: the rich chat's place.mbt, and
 /// a long log (`logs/build.log`: a line a step, 600 KB and more); a part of it with `offset`, its whole size `size`.
 pub fn fixture_named(path : String, p : Option[mbt_compat::MbtJson], done : (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit {
-  let bytes = match path {
-    "src/list/place.mbt" =>
-    mbt_compat::utf8_encode("///|\n/// Rows put in before the anchor move it with them.\nfn ListState::moved(self : ListState, at : Int, n : Int) -> Unit {\n  if self.anchor >= at {\n    self.anchor = self.anchor + n\n  }\n}\n")
-    "logs/build.log" => fixture_log()
-    _ => {
-      done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("http_404")), ("message", mbt_compat::MbtJson::String("No such file or directory"))]))))
-      return
+  let bytes = match mbt_compat::ordered_map_get_mapkey(fix_named_body, path) {
+    Some(override_bytes) => override_bytes
+    Option::None =>
+    match path {
+      "src/list/place.mbt" =>
+      mbt_compat::utf8_encode("///|\n/// Rows put in before the anchor move it with them.\nfn ListState::moved(self : ListState, at : Int, n : Int) -> Unit {\n  if self.anchor >= at {\n    self.anchor = self.anchor + n\n  }\n}\n")
+      "logs/build.log" => fixture_log()
+      _ => {
+        done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("http_404")), ("message", mbt_compat::MbtJson::String("No such file or directory"))]))))
+        return
+      }
     }
   }
+  fix_named_kept_bytes.set(path, bytes)
+  fixture_named_bytes(path, bytes, p, done)
+}
+
+fn fixture_named_bytes(path : String, bytes : Bytes, p : Option[mbt_compat::MbtJson], done : (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit {
   let said : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sfbase::base_name(path))), ("path", mbt_compat::MbtJson::String(path)), ("type", mbt_compat::MbtJson::String("text/plain")), ("size", mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None))]))
   if settings::field(p, "offset") is Option::None && settings::field(p, "length") is Option::None {
     done(Ok((said, bytes)))

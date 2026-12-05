@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "host_sessions"
 import "host_upkeep"
@@ -279,6 +280,7 @@ fn register_admin_parts(
   pool : AdminPool,
   local_admin : Bool,
   parts : Bool,
+  plane : host_mesh::PlaneInbox,
   share : Option[host_upkeep::ShareHandle] = None,
 ) -> Unit {
   let fp_cache : Mutex[Map[String, String]] = Mutex::new(Map::new())
@@ -398,8 +400,8 @@ fn register_admin_parts(
   }))
 
   routes.add("POST", "/parts/ask/accounts.state", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([]))
+    host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
+      submit_or_503(pool, AdminTask::AccountsState(done), done)
     })
   }))
 
@@ -536,53 +538,21 @@ fn register_admin_parts(
   }))
 
   // ── Memory, Share, Skill Peer, Remote Describe, and Jobs-Ask Parts Routes ──
-  routes.add("POST", "/parts/ask/memory.level", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-    })
-  }))
-
-  let memory_snapshot = fn() -> base_codec::Json {
-    let files : Array[(String, base_codec::Json)] = []
-    let mpath = data + "/agent/MEMORY.md"
-    match fs_read(w, mpath) {
-      Ok(text) => files.push(("MEMORY.md", base_codec::json_str(text)))
-      Err(_) => ()
-    }
-    base_codec::json_obj([
-      ("clock", base_codec::json_int(1)),
-      ("files", base_codec::json_obj(files)),
-    ])
-  }
-
-  routes.add("POST", "/parts/ask/memory.kept", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { parts_json_ok(memory_snapshot()) })
-  }))
-
-  routes.add("POST", "/parts/peer/memory.get", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { parts_json_ok(memory_snapshot()) })
-  }))
-
   routes.add("POST", "/parts/ask/share.state", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([
-        ("sharing", base_codec::json_obj([])),
-        ("xshare", base_codec::json_obj([])),
-      ]))
+    host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
+      submit_or_503(pool, AdminTask::ShareState(share, done), done)
     })
   }))
 
-  routes.add("POST", "/parts/peer/share.status", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(false)), ("reason", base_codec::json_str("not shared"))]))
+  routes.add("POST", "/parts/peer/share.status", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let from_peer = req.params.get("from").unwrap_or("")
+    let from_ws = req.params.get("workspace").unwrap_or("")
+    host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+      submit_or_503(pool, AdminTask::ShareStatus(share, from_peer, from_ws, raw, done), done)
     })
   }))
 
-  routes.add("POST", "/parts/ask/xshare.reaches", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_bool(false))
-    })
-  }))
+  register_admin_xshare(routes, plane)
 
   routes.add("POST", "/parts/peer/move.vault.put", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
@@ -636,34 +606,28 @@ fn register_admin_parts(
 
   routes.add("POST", "/parts/ask/remote.describe", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([
-        ("sessions", base_codec::json_bool(true)),
-        ("load", base_codec::json_obj([
-          ("gpus", base_codec::json_arr([])),
-          ("cpuBusy", base_codec::json_obj([("share", base_codec::json_num(0.05)), ("seconds", base_codec::json_int(15))])),
-        ])),
-      ]))
+      parts_json_ok(base_codec::json_obj([("sessions",base_codec::json_bool(true)),("load",plane.host_load())]))
     })
   }))
 
   routes.add("POST", "/parts/ask/jobs.start", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 4 => xs; _ => return parts_err(400, "invalid jobs.start args") }
+    host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 4 => xs; _ => { let _ = done.send(parts_err(400, "invalid jobs.start args")); return } }
       let sess = match arr[0] { Str(s) => s; _ => "" }
       let name = match arr[1] { Str(s) => s; _ => "" }
       let cmd = match arr[2] { Str(s) => s; _ => "" }
       let cwd = match arr[3] { Str(s) => s; _ => "" }
       let port : Option[Int] = if arr.length() >= 5 { match arr[4] { Num(d, _) => Some(d.to_int()); _ => None } } else { None }
       let watch = if arr.length() >= 6 { match arr[5] { Bool(b) => b; _ => false } } else { false }
-      host_sessions::ask_start_job(sessions, sess, name, cmd, cwd, port, watch)
+      host_sessions::ask_start_job(sessions, sess, name, cmd, cwd, port, watch, done)
     })
   }))
 
   routes.add("POST", "/parts/ask/jobs.store.listJobs", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => return parts_err(400, "invalid args") }
+    host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => { let _ = done.send(parts_err(400, "invalid args")); return } }
       let sess = match arr[0] { Str(s) => s; _ => "" }
-      host_sessions::ask_list_session_jobs(sessions, sess)
+      host_sessions::ask_list_session_jobs(sessions, sess, done)
     })
   }))
 
@@ -736,24 +700,24 @@ fn register_admin_parts(
   }))
 
   routes.add("POST", "/parts/ask/jobs.upIn", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
-      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => return parts_err(400, "invalid args") }
+    host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
+      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => { let _ = done.send(parts_err(400, "invalid args")); return } }
       let keys : Array[String] = []
       match arr[0] {
         Arr(ks) => { for k in ks { match k { Str(s) => keys.push(s); _ => () } } }
         _ => ()
       }
-      host_sessions::ask_up_jobs_in(sessions, keys)
+      host_sessions::ask_up_jobs_in(sessions, keys, done)
     })
   }))
 
   routes.add("POST", "/parts/ask/stopAll", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
+    host_http::Handler::LaterText(fn(raw : String, done : host_http::Pending) -> Unit {
       let why = match base_codec::json_parse(raw) {
         Ok(j) => station_common::json_str_field(j, "why").unwrap_or("")
         Err(_) => ""
       }
-      host_sessions::ask_stop_all_jobs(sessions, why)
+      host_sessions::ask_stop_all_jobs(sessions, why, done)
     })
   }))
 

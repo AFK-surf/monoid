@@ -13,6 +13,31 @@ struct MovedGiven {
   logs : Array[base_codec::Json]
   answered : Bool
   complete : Bool
+  // (what `POST /lock/given` was asked for by the heads it said, as it answered: `givenOf`'s `still`)
+  asked : MovedAsked
+}
+
+/// The logs (by their heads) and bodies a station was asked for by its heads (`POST /lock/given`).
+struct MovedAsked {
+  heads : Array[(String, String)]
+  bodies : Array[String]
+}
+
+fn moved_asked_none() -> MovedAsked {
+  MovedAsked::{ heads: [], bodies: [] }
+}
+
+/// Whether any of what a station was asked for by its heads is still lacked here once what it gave is taken
+/// (`givenOf`'s `still`, `lackedOf`): an answer that gave less than it was asked for, or what does not hold, leaves it
+/// lacked; what is kept not read, lacked.
+fn ClientCore::moved_still_lacked(self : ClientCore, ws : String, a : MovedAsked) -> Bool {
+  if a.heads.length() == 0 && a.bodies.length() == 0 {
+    return false
+  }
+  match self.moved_lacked_of(ws, a.heads, a.bodies) {
+    Ok((logs, bodies)) => logs.length() > 0 || bodies.length() > 0
+    Err(_) => true
+  }
 }
 
 /// What a read of a moved lock was asked under: the account (`epoch`, `sub`) and the root held. Lock reads are not
@@ -131,7 +156,7 @@ fn ClientCore::moved_given_of_k(
 ) -> Unit {
   let ws = f.ws
   let none = fn(answered : Bool, lacking : Array[String]) -> MovedGiven {
-    MovedGiven::{ bodies: [], lacking: lacking, logs: [], answered: answered, complete: false }
+    MovedGiven::{ bodies: [], lacking: lacking, logs: [], answered: answered, complete: false, asked: moved_asked_none() }
   }
   // (nothing asked, and no next request, once what it was asked under no longer stands)
   if !self.moved_read_stands(f) {
@@ -187,7 +212,7 @@ fn ClientCore::moved_given_of_k(
         }
       }
       if want_logs.length() == 0 && want_bodies.length() == 0 {
-        k(MovedGiven::{ bodies: [], lacking: lacking, logs: [], answered: true, complete: true })
+        k(MovedGiven::{ bodies: [], lacking: lacking, logs: [], answered: true, complete: true, asked: moved_asked_none() })
         return
       }
       let ls : Array[base_codec::Json] = []
@@ -199,6 +224,13 @@ fn ClientCore::moved_given_of_k(
         bs.push(base_codec::json_str(want_bodies[i]))
       }
       let want = base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr(ls)), ("bodies", base_codec::json_arr(bs))]))
+      // (the logs asked for, by the heads it said of them)
+      let asked_of : Array[(String, String)] = []
+      for i in 0..<pairs.length() {
+        if want_logs.contains(pairs[i].0) {
+          asked_of.push(pairs[i])
+        }
+      }
       self.moved_ask_k(f, id, "POST", "/lock/given", want.to_bytes(), fn(g : StationSaid) -> Unit {
         match mv_ok(g) {
           Some(gj) =>
@@ -208,6 +240,7 @@ fn ClientCore::moved_given_of_k(
             logs: mv_arr(base_codec::json_get(gj, "chains")),
             answered: true,
             complete: true,
+            asked: MovedAsked::{ heads: asked_of, bodies: want_bodies },
           })
           None => k(none(true, lacking))
         }
@@ -217,20 +250,20 @@ fn ClientCore::moved_given_of_k(
   }
   let then_logs = fn(got_bodies : Array[base_codec::Json], lacking : Array[String], answered : Bool, complete : Bool) -> Unit {
     if !self.moved_read_stands(f) {
-      k(MovedGiven::{ bodies: [], lacking: lacking, logs: [], answered: answered, complete: false })
+      k(MovedGiven::{ bodies: [], lacking: lacking, logs: [], answered: answered, complete: false, asked: moved_asked_none() })
       return
     }
     if logs && (always || got_bodies.length() > 0 || lacking.length() > 0) {
       self.moved_ask_k(f, id, "GET", "/lock/logs", Bytes::new(0), fn(l : StationSaid) -> Unit {
         match mv_ok(l) {
           Some(lj) =>
-          k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: mv_arr(base_codec::json_get(lj, "chains")), answered: answered, complete: complete })
+          k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: mv_arr(base_codec::json_get(lj, "chains")), answered: answered, complete: complete, asked: moved_asked_none() })
           None =>
-          k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: [], answered: if bodies { answered } else { false }, complete: false })
+          k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: [], answered: if bodies { answered } else { false }, complete: false, asked: moved_asked_none() })
         }
       })
     } else {
-      k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: [], answered: answered, complete: complete })
+      k(MovedGiven::{ bodies: got_bodies, lacking: lacking, logs: [], answered: answered, complete: complete, asked: moved_asked_none() })
     }
   }
   if bodies {

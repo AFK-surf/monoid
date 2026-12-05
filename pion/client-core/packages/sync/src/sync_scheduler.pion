@@ -27,6 +27,8 @@ pub struct SyncScheduler {
   jobs_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   jobs_next_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   mut focused_thread : Option[Int]
+  /// The viewer's marks asked as shown (`marks_shown`): its workspace in view.
+  mut marks_raised : Bool
   mut idle_preempted_count : Int
   mut completed_order : Array[String]
   mut cred_epoch_getter : Option[() -> Int64]
@@ -68,6 +70,7 @@ pub fn SyncScheduler::new(
     jobs_waiters: [],
     jobs_next_waiters: [],
     focused_thread: None,
+    marks_raised: false,
     idle_preempted_count: 0,
     completed_order: [],
     cred_epoch_getter: None,
@@ -291,6 +294,7 @@ fn SyncScheduler::retire_jobs_waiters(self : SyncScheduler, reason : String) -> 
 /// Bump the transport epoch so any in-flight reads from a prior transport are discarded
 /// and any pending stale-refresh / lock-refresh retries stop immediately.
 pub fn SyncScheduler::bump_epoch(self : SyncScheduler) -> Unit {
+  self.events.clear_shared_reconciliation()
   self.transport_epoch += 1L
   self.pending_refresh.clear()
   self.pending_lock_refresh = false
@@ -302,6 +306,7 @@ pub fn SyncScheduler::bump_epoch(self : SyncScheduler) -> Unit {
 /// Resets `admitted_cred_epoch` and clears any prior transport's live getter so a new transport NEVER
 /// inherits admission evidence from a detached transport or previous account.
 pub fn SyncScheduler::set_transport(self : SyncScheduler, transport : StationTransport) -> Unit {
+  self.events.clear_shared_reconciliation()
   self.transport_epoch += 1L
   self.admitted_cred_epoch = 0L
   self.admitted_cred_epoch_getter = None
@@ -336,7 +341,7 @@ fn lock_retry_backoff_ms(attempt : Int) -> Int {
   }
 }
 
-/// Structured transport-layer retry classifier for `GET /lock` (called ONLY on
+/// Structured station transport-layer retry classifier (called ONLY on
 /// `self.transport.request_k` failures, never on HTTP response bodies or lock verification):
 /// 1. `mesh::mesh_error_of(e)`: retry ONLY `code == "mesh" || code == "host"` (language-independent).
 /// 2. `effect::EffectError::IoError(_)`: always transient.
@@ -344,7 +349,7 @@ fn lock_retry_backoff_ms(attempt : Int) -> Int {
 /// 4. `Interrupt` / `QueueShutdown`: never retry.
 /// 5. `Custom(msg)` (non-mesh `shell.fetch_k` / test mock transport): strict transport whitelist,
 ///    explicitly excluding `transport_epoch_changed`, `lock_unconfirmed:*`, and `lock_station:*`.
-fn is_transient_lock_transport_error(e : effect::EffectError) -> Bool {
+fn is_transient_station_transport_error(e : effect::EffectError) -> Bool {
   match mesh::mesh_error_of(e) {
     Some(me) => return me.code == "mesh" || me.code == "host"
     None => ()
@@ -352,7 +357,7 @@ fn is_transient_lock_transport_error(e : effect::EffectError) -> Bool {
   match e {
     effect::EffectError::IoError(_) => true
     effect::EffectError::BothFailed(a, b) =>
-    is_transient_lock_transport_error(a) || is_transient_lock_transport_error(b)
+    is_transient_station_transport_error(a) || is_transient_station_transport_error(b)
     effect::EffectError::Interrupt | effect::EffectError::QueueShutdown => false
     effect::EffectError::Custom(msg) => {
       if msg == "transport_epoch_changed" ||
@@ -474,6 +479,22 @@ pub fn SyncScheduler::schedule_lock_refresh(self : SyncScheduler, rt : effect::R
   })
 }
 
+/// The viewer's marks of this station asked as shown (its workspace come into view: sync.ts `focusMoved`'s `#marksAsk`
+/// at `Priority.shown`), or as they were asked (`false`: in the background where its workspace is not in view).
+pub fn SyncScheduler::marks_shown(self : SyncScheduler, shown : Bool) -> Unit {
+  self.marks_raised = shown
+  if shown {
+    self.lane.prioritize("marks", Some(self.task_key("marks:")), boost=effect::priority_shown())
+  } else {
+    self.lane.prioritize("marks", None)
+  }
+}
+
+/// Whether the viewer's marks of this station are asked as shown (`marks_shown`).
+pub fn SyncScheduler::marks_raised(self : SyncScheduler) -> Bool {
+  self.marks_raised
+}
+
 /// Raise priority for the currently focused chat/thread (`client.focus`),
 /// immediately preempting any running `idle` prefetch task.
 pub fn SyncScheduler::focus_thread(self : SyncScheduler, thread : Option[Int]) -> Unit {
@@ -556,6 +577,13 @@ pub fn SyncScheduler::fetch_lock_k(
 /// strictly aligned with `client/core-ts/src/station/sync.ts` `#marksWhole` / `#marksRead`.
 /// Atomically persists `reads`/`pins`/`kept`/`hidden`/`muted`/`dismissed` into SQLite `shared_mark`
 /// and triggers targeted refresh callbacks for affected `(station, id)` / `thread` keys.
+fn SyncScheduler::shared_read_fence(self : SyncScheduler) -> String {
+  let (link, admitted) = self.serving_link_identity()
+  self.events.shared_epoch.to_string() + ":" + self.transport_epoch.to_string() + ":" +
+  self.current_account_epoch().to_string() + ":" + self.current_cred_epoch().to_string() + ":" +
+  self.current_auth_gen().to_string() + ":" + link.to_string() + ":" + admitted.to_string()
+}
+
 pub fn SyncScheduler::fetch_marks_k(
   self : SyncScheduler,
   priority : Int,
@@ -587,7 +615,10 @@ pub fn SyncScheduler::fetch_marks_k(
     priority,
     fn(_preempt : effect::Preempt, tk : (effect::Exit[Array[String]]) -> Unit) -> Unit {
       let run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int, again : (Int64, Int) -> Unit) -> Unit {
+        let ticket = [0L]
+        let fence = [""]
         let on_attempt_done = fn(ex : effect::Exit[Array[String]]) -> Unit {
+          self.events.marks_reads.remove(ticket[0])
           match ex {
             effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
               if retries_left > 0 && self.transport_epoch == enqueue_epoch {
@@ -623,6 +654,11 @@ pub fn SyncScheduler::fetch_marks_k(
           start_link_uid_box[0] = suid
           start_admitted_box[0] = sadm
           start_acct_box[0] = self.current_account_epoch()
+          self.events.marks_reads.remove(ticket[0])
+          self.events.next_marks_read += 1L
+          ticket[0] = self.events.next_marks_read
+          self.events.marks_reads.set(ticket[0], Map::new())
+          fence[0] = self.shared_read_fence()
           let req_fn = self.transport.request_k
           req_fn("GET", req_path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
             if self.transport_epoch != enqueue_epoch {
@@ -635,10 +671,15 @@ pub fn SyncScheduler::fetch_marks_k(
             }
             match ex {
               effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => fk(effect::Exit::Failed(e))
+              effect::Exit::Failed(e) => {
+                let err = if is_transient_station_transport_error(e) { effect::EffectError::IoError(effect_error_text(e)) } else { e }
+                fk(effect::Exit::Failed(err))
+              }
               effect::Exit::Succeeded(reply) => {
                 if reply.status < 200 || reply.status >= 300 {
-                  fk(effect::Exit::Failed(effect::EffectError::Custom("marks fetch status " + reply.status.to_string())))
+                  let message = "marks fetch status " + reply.status.to_string()
+                  let err = if reply.status >= 500 { effect::EffectError::IoError(message) } else { effect::EffectError::Custom(message) }
+                  fk(effect::Exit::Failed(err))
                   return
                 }
                 match base_codec::json_parse(bytes_to_str(reply.body)) {
@@ -659,9 +700,20 @@ pub fn SyncScheduler::fetch_marks_k(
           if !self.is_admitted_for_commit(start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
             return Err("admitted_cred_epoch_stale")
           }
-          match self.events.apply_marks_to_db(j, is_whole, scoped_sessions=sessions, scoped_threads=threads) {
+          if fence[0] != self.shared_read_fence() {
+            return Err("shared_read_epoch_changed")
+          }
+          let journal = match self.events.marks_reads.get(ticket[0]) {
+            Some(read) => read
+            None => return Err("shared_read_epoch_changed")
+          }
+          let staged = self.events.staged_shared
+          match self.events.apply_marks_to_db(j, is_whole, scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=fence[0]) {
             sql::SqlResult::Err(e) => Err(e.to_string())
             sql::SqlResult::Ok(affected) => {
+              if is_whole && staged.is_some() && !self.events.shared_refetch {
+                self.notify_resource_confirmed("chats:" + self.station, self.current_auth_gen(), start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
+              }
               self.pending_refresh.remove(key)
               self.completed_order.push("marks")
               Ok(affected)
@@ -741,7 +793,9 @@ pub fn SyncScheduler::fetch_snapshot_k(
     priority,
     fn(_preempt : effect::Preempt, tk : (effect::Exit[Int]) -> Unit) -> Unit {
       let run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int, again : (Int64, Int) -> Unit) -> Unit {
+        let fence = [""]
         let on_attempt_done = fn(ex : effect::Exit[Int]) -> Unit {
+          if fence[0] == self.shared_read_fence() { self.events.shared_list_read = false }
           match ex {
             effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
               if retries_left > 0 && self.transport_epoch == enqueue_epoch {
@@ -777,8 +831,12 @@ pub fn SyncScheduler::fetch_snapshot_k(
           start_link_uid_box[0] = suid
           start_admitted_box[0] = sadm
           start_acct_box[0] = self.current_account_epoch()
+          fence[0] = self.shared_read_fence()
+          // The fresh response supersedes events told before this request began.
+          self.events.shared_events.clear()
+          self.events.shared_list_read = true
           let req_fn = self.transport.request_k
-          req_fn("GET", "/chats", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+          req_fn("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
             if self.transport_epoch != enqueue_epoch {
               fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
               return
@@ -816,13 +874,18 @@ pub fn SyncScheduler::fetch_snapshot_k(
           if !is_valid_chats_snapshot_payload(j) {
             return Err("malformed_chats_snapshot")
           }
-          match self.events.apply_snapshot(j) {
+          if fence[0] != self.shared_read_fence() {
+            return Err("shared_read_epoch_changed")
+          }
+          match self.events.apply_snapshot(j, shared_fence=Some(fence[0])) {
             sql::SqlResult::Err(e) => Err(e.to_string())
             sql::SqlResult::Ok(n) => {
               self.pending_refresh.remove(key)
               self.completed_order.push("snapshot")
               // Confirm ONLY `chats:<station>` — NEVER confirms `chatJobs:<station>/<thread>`!
-              self.notify_resource_confirmed("chats:" + self.station, cap_gen, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
+              if self.events.staged_shared.is_none() {
+                self.notify_resource_confirmed("chats:" + self.station, cap_gen, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
+              }
               Ok(n)
             }
           }

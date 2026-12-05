@@ -184,15 +184,6 @@ function resolveStationPionBinary(): string {
   return candidate;
 }
 
-function resolveStationTestHarnessBinary(): string | null {
-  const envBin = process.env.STILLFAIL_STATION_TEST_HARNESS;
-  if (envBin && existsSync(envBin)) return envBin;
-  const target = process.platform === "darwin" ? "darwin-arm64"
-    : process.arch === "arm64" ? "linux-arm64" : "linux-x64";
-  const candidate = join(root, "pion/station-test-harness/_build", `stillfail-station-test-harness-${target}`);
-  return existsSync(candidate) ? candidate : null;
-}
-
 function resolvePionReaderBinary(): string {
   const envBin = process.env.STILLFAIL_PION_READER;
   if (envBin && existsSync(envBin)) return envBin;
@@ -1043,19 +1034,6 @@ test("W3-A2 fail-fast: STILLFAIL_PION_SESSIONS_HOST=0 exits non-zero immediately
   console.log(`[W3-A2 fail-fast] passed in ${Date.now() - t0} ms`);
 });
 
-test("W3-A1 R8 SQLite: node.notice selects active thread with latest delivery over newer-joined and left threads", { timeout: 15_000 }, async (t) => {
-  const harnessBin = resolveStationTestHarnessBinary();
-  if (!harnessBin) {
-    t.skip("station-test-harness binary not built (set STILLFAIL_STATION_TEST_HARNESS or run pion/station-test-harness/build.sh)");
-    return;
-  }
-  const r = spawnSync(harnessBin, ["--sessions-host"], { encoding: "utf8", timeout: 10_000 });
-  assert.equal(r.status, 0, `station-test-harness --sessions-host failed: stdout=${r.stdout} stderr=${r.stderr}`);
-  const parsed = JSON.parse(r.stdout.trim());
-  assert.equal(parsed.ok, true);
-  assert.equal(parsed.sessions_host_sqlite, true);
-});
-
 test("Wave 4 P0: all 6 hosting classes (acp/agy, codex, dsh, cursor, copilot->cursor, pi) + legacy Node workspace preservation & warm ACP handover", { skip: process.platform === "win32", timeout: 60_000 }, async () => {
   const t0 = Date.now();
   const stationBin = resolveStationPionBinary();
@@ -1120,9 +1098,21 @@ function postMcp(url, token, name, args) {
     req.end(body);
   });
 }
+// (the thread a prompt names, else the one its session last named, kept in its folder: a station's own prompt, a
+// nudge's or TOOLS_LOST's, names none, as an agent remembers where it was)
 function extractThread(text) {
   const matches = [...String(text || "").matchAll(/thread="([^"]+)"/g)];
-  return matches.length > 0 ? matches[matches.length - 1][1] : "";
+  const kept = process.cwd() + "/.mock-thread";
+  if (matches.length > 0) {
+    const to = matches[matches.length - 1][1];
+    try { fs.writeFileSync(kept, to); } catch {}
+    return to;
+  }
+  try { return fs.readFileSync(kept, "utf8"); } catch { return ""; }
+}
+// (held while the test's flag is there: a turn under way as the station is handed over)
+async function heldWhile(flag) {
+  while (fs.existsSync(flag)) await new Promise((r) => setTimeout(r, 50));
 }
 `;
 
@@ -1163,6 +1153,12 @@ rl.on("line", async (line) => {
     sidSeq++;
     const sid = "agy-sid-" + sidSeq;
     log("session_new sid=" + sid + " cwd=" + (msg.params?.cwd || "") + " hasMcp=" + Boolean(mcpUrl && mcpToken));
+    // (its conversation kept in its CLI's store, as the real CLI keeps it: a station taking the process up looks there)
+    if (process.env.ANTIGRAVITY_GEMINI_DIR) {
+      const store = process.env.ANTIGRAVITY_GEMINI_DIR + "/antigravity-cli/conversations";
+      fs.mkdirSync(store, { recursive: true });
+      fs.writeFileSync(store + "/" + sid + ".db", "");
+    }
     if (fs.existsSync(${JSON.stringify(agyEmptyCatalogFlag)})) {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid } }) + "\\n");
       return;
@@ -1205,6 +1201,7 @@ rl.on("line", async (line) => {
     log("perm_reply=" + chosen);
     const p = pendingPrompt;
     pendingPrompt = null;
+    await heldWhile(${JSON.stringify(join(data, "hold-agy"))});
     await postMcp(mcpUrl, mcpToken, "chat_post", { to: p.to, text: "agy-ok perm=" + chosen + " model=" + setModelSeen + " pid=" + p.id + " cwd=" + process.cwd() });
     await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "agy turn ok" });
     process.stdout.write(JSON.stringify({
@@ -1457,7 +1454,9 @@ rl.on("line", async (line) => {
   }
   if (msg.op === "prompt") {
     const to = extractThread(msg.text || "");
+    fs.appendFileSync(${JSON.stringify(join(data, "mock-dsh.log"))}, "prompt pid=" + process.pid + " " + String(msg.text || "").replace(/\\s+/g, " ") + "\\n");
     process.stdout.write(JSON.stringify({ ev: "event", type: "turn/start" }) + "\\n");
+    await heldWhile(${JSON.stringify(join(data, "hold-dsh"))});
     await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "dsh-ok patch=" + patchOk });
     await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "dsh turn ok" });
     process.stdout.write(JSON.stringify({ ev: "event", type: "turn/end", data: { reason: "stop" } }) + "\\n");
@@ -1571,6 +1570,7 @@ rl.on("line", async (line) => {
   };
   const s1 = startStation(stationBin, data, pionReaderBin, envExtra);
   let s2: DaemonHandle | undefined;
+  let s3: DaemonHandle | undefined;
   let step = "start_s1";
   try {
     await until("s1 ready", () => s1.messages.some((m) => m.ready === true));
@@ -1723,7 +1723,7 @@ rl.on("line", async (line) => {
     // 2) Codex
     await runOne("codex", "codex-ok");
     // 3) DSH (pre-spawn patch.yml + open handshake)
-    await runOne("dsh", "dsh-ok patch=true");
+    const dshRes = await runOne("dsh", "dsh-ok patch=true");
     // 4) Cursor (open handshake + cursor hosting + .cursor/rules/stillfail.mdc)
     await runOne("cursor", "cursor-ok");
     const cursorStationDir = join(cursorProfHome, "cursor", "station");
@@ -1767,13 +1767,81 @@ rl.on("line", async (line) => {
     const agyLogText = readFileSync(agyLog, "utf8");
     const agyStartsAfterHandover = countLegacyAgyStarts(agyLogText);
     assert.equal(agyStartsAfterHandover, agyStartsBeforeHandover, `expected warm agy runner adopted across handover without respawn (${agyStartsBeforeHandover} -> ${agyStartsAfterHandover}):\n${agyLogText}`);
-    await admin2.close(0, "done");
-    s2.sendCtrl({ op: "stop" });
-    await s2.waitExit();
+    // Its second turn spoke to the next station (the agents' door moved to another port): its own post there, and both
+    // turns ended all_done. Held of the station host (pion/station-host), which opens a warm process's session again
+    // where the door moved, when the run says it is that host (STILLFAIL_STATION_HOST=1); the full Pion station
+    // (pion/station-main) does not yet.
+    const movesTools = process.env.STILLFAIL_STATION_HOST === "1";
+    const lastTurns = (key: string, tid: number) => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        return {
+          posts: (db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' ORDER BY rowid").all(tid) as { text: string }[]).map((r) => r.text),
+          declared: (db.prepare("SELECT declared FROM turns WHERE session_key = ? AND ended_at IS NOT NULL ORDER BY started_at").all(key) as { declared: string | null }[]).map((r) => r.declared),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    const agyAfter = lastTurns(agyRes.skey, agyRes.tid);
+    if (movesTools) assert.ok(agyAfter.posts.length >= 2 && agyAfter.posts.at(-1)!.startsWith("agy-ok") && agyAfter.posts.at(-1) !== agyAfter.posts.at(-2), `expected agy's second post on the next station: ${JSON.stringify(agyAfter)}`);
+    if (movesTools) assert.ok(agyAfter.declared.filter((d) => d === "all_done").length >= 2, `expected both agy turns all_done: ${JSON.stringify(agyAfter)}`);
+
+    // 8) DeepSeek Harness, told the station's tools at the port before: its next turn speaks to the next station too.
+    step = "handover_dsh";
+    if (movesTools) {
+    const mr3 = await adminCall(admin2, "POST", `/threads/${dshRes.tid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello dsh after handover" })));
+    assert.ok(mr3.status === 200 || mr3.status === 201, mr3.body);
+    await until("dsh turn 2 completed after handover with its post", () => {
+      const now = lastTurns(dshRes.skey, dshRes.tid);
+      return now.posts.length >= 2 && now.declared.filter((d) => d === "all_done").length >= 2 ? now : null;
+    }, 10_000);
+
+    // 9) A turn under way on each as the station is handed over again (the door moving once more): the next station
+    // follows it to its end, what it said reaching nobody, and goes on in a process told its door with TOOLS_LOST
+    // (sessions_actors `continue_undeclared_end_k`): a post of each there, the message given once.
+    step = "handover_inflight";
+    const holds = [join(data, "hold-agy"), join(data, "hold-dsh")];
+    for (const f of holds) writeFileSync(f, "");
+    const postsBefore = [lastTurns(agyRes.skey, agyRes.tid).posts.length, lastTurns(dshRes.skey, dshRes.tid).posts.length];
+    for (const [tid, name] of [[agyRes.tid, "agy"], [dshRes.tid, "dsh"]] as const) {
+      const r = await adminCall(admin2, "POST", `/threads/${tid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: `held ${name} at the move` })));
+      assert.ok(r.status === 200 || r.status === 201, r.body);
+    }
+    const given = (log: string, mark: string) => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((l) => l.includes(mark) && (l.includes("session/prompt") || l.startsWith("prompt "))).length : 0);
+    await until("both turns under way", () => given(agyLog, "held agy at the move") === 1 && given(join(data, "mock-dsh.log"), "held dsh at the move") === 1, 10_000);
+    await admin2.close(0, "handover");
+    s2.sendCtrl({ op: "handover" });
+    await until("handover.json written again", () => existsSync(handoverPath));
+    assert.equal(await s2.waitExit(), 0);
+    s3 = startStation(stationBin, data, pionReaderBin, envExtra);
+    await until("s3 ready", () => s3!.messages.some((m) => m.ready === true));
+    await until("handover.json consumed again", () => !existsSync(handoverPath));
+    for (const f of holds) rmSync(f, { force: true });
+    for (const [res, before] of [[agyRes, postsBefore[0]!], [dshRes, postsBefore[1]!]] as const) {
+      await until(`${res.skey}: answered on the next station`, () => {
+        const now = lastTurns(res.skey, res.tid);
+        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+        try {
+          const last = db.prepare("SELECT kind, declared, ended_at FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(res.skey) as { kind: string; declared: string | null; ended_at: number | null };
+          const resumed = (db.prepare("SELECT count(*) AS n FROM turns WHERE session_key = ? AND kind = 'resume'").get(res.skey) as { n: number }).n;
+          return now.posts.length > before && last.ended_at !== null && last.declared === "all_done" && resumed >= 1 ? now : null;
+        } finally {
+          db.close();
+        }
+      }, 20_000);
+    }
+    assert.equal(given(agyLog, "held agy at the move"), 1, "agy given its message once");
+    assert.equal(given(join(data, "mock-dsh.log"), "held dsh at the move"), 1, "dsh given its message once");
+    }
+    if (!movesTools) await admin2.close(0, "done");
+    const last = s3 ?? s2;
+    last.sendCtrl({ op: "stop" });
+    await last.waitExit();
     console.log(`[Wave 4 P0 All-Hosting E2E] passed in ${Date.now() - t0} ms`);
   } catch (err) {
     const agyLogText = existsSync(agyLog) ? readFileSync(agyLog, "utf8") : "(no agy log)";
-    console.error(`[Wave 4 P0 E2E] failed at step=${step}\nagyLog:\n${agyLogText}\ns1.stderr:\n${s1.stderr()}\ns2.stderr:\n${s2?.stderr() ?? "(no s2)"}`);
+    console.error(`[Wave 4 P0 E2E] failed at step=${step}\nagyLog:\n${agyLogText}\ns1.stderr:\n${s1.stderr()}\ns2.stderr:\n${s2?.stderr() ?? "(no s2)"}\ns3.stderr:\n${s3?.stderr() ?? "(no s3)"}`);
     throw err;
   }
 });

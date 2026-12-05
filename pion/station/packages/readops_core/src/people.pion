@@ -554,6 +554,11 @@ pub fn Known::creator(
     base_codec::Json::Str(s) => s
     _ => return Ok(base_codec::json_null())
   }
+  // (the turns no person started, `station/src/store/rows.ts` `AUTOMATED_PERSON`: no person, so none to say; the
+  // client names their row in its own words)
+  if r == "system:auto" {
+    return Ok(base_codec::json_null())
+  }
   if r == "local" {
     let nm = match self.local_page {
       Some(w) => base_codec::json_str(w)

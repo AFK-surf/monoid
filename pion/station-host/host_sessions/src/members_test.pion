@@ -24,6 +24,7 @@ test "a member reaches the chats of their own workspace alone, never another's o
   debug_assert(in_workspace(db, other, "joined") && !in_workspace(db, other, "home-old") && !in_workspace(db, other, "home-new"), "a joined workspace's member sees only it")
   debug_assert(thread_in_workspace(db, other, "7") && !thread_in_workspace(db, other, "8") && !thread_in_workspace(db, home, "7"), "threads by their chats' workspace")
   debug_assert(!thread_in_workspace(db, home, "8 OR 1=1") && !thread_in_workspace(db, home, "-8"), "a thread is a positive number")
+  debug_assert(thread_in_workspace(db, other, "+7") && !thread_in_workspace(db, other, "++7") && !thread_in_workspace(db, home, "+7"), "a `+` before it names the same thread")
   debug_assert(viewer_of("w1", true, "viewer").read_only(), "a viewer writes nothing")
   db.close()
 }
@@ -116,4 +117,9 @@ test "R11 P1: member door serves GET /terminals and POST /terminals/:id/end with
     Some(r) => debug_assert(r.status == 404, "DELETE /terminals returns 404")
     None => debug_assert(false, "DELETE /terminals must be handled")
   }
+}
+
+test "a read-only member may still post the reads that send what the client holds: a list's changes and a batch (admin.ts READS)" {
+  for p in ["/changed/chats","/changed/threads","/changed/sessions","/changed/shared","/batch","//changed//chats","changed/chats"] { debug_assert(reads_posted(p), p) }
+  for p in ["/changed/jobs","/changed/chats/","/changed","/batch/x","/threads/1/read","/changed/chats/1"] { debug_assert(!reads_posted(p), p) }
 }

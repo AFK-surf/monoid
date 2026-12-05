@@ -243,3 +243,15 @@ test "a shown hand-over is let go once its chat is gone from here or begun again
   debug_assert(shown_done(meta,["k1"],["k1"]),"its chat begun again here")
   debug_assert(!shown_done(base_codec::json_obj([("keys",base_codec::json_arr([base_codec::json_str("k1")]))]),["k1"],["k2"]),"one from before shownAt, its chat here: kept")
 }
+
+test "a Windows workspace path with its own separators finds its room, and only under the sessions directory" {
+  let sessions = "C:/example/sessions"
+  let ws = slashed_on("C:\\example\\sessions\\chat\\room\\workspace", true)
+  debug_assert(ws == "C:/example/sessions/chat/room/workspace", "Windows separators read as the package's")
+  debug_assert(room_in(sessions, ws) == Some("C:/example/sessions/chat/room"), "a room under sessions")
+  debug_assert(room_in(sessions, "C:\\example\\sessions\\chat\\room\\workspace").is_none(), "unslashed: no room")
+  debug_assert(room_in(sessions, slashed_on("C:\\example\\sessions-x\\chat\\room\\workspace", true)).is_none(), "a sibling of sessions")
+  debug_assert(room_in(sessions, slashed_on("C:\\example\\sessions\\room\\workspace", true)).is_none(), "too shallow")
+  debug_assert(room_in(sessions, slashed_on("C:\\example\\sessions\\a\\b\\c\\workspace", true)).is_none(), "too deep")
+  debug_assert(slashed_on("/data/a\\b", false) == "/data/a\\b", "POSIX names keep a backslash")
+}

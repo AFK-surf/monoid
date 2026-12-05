@@ -1,10 +1,19 @@
-// `--builder harness-rigs` (client/core-ts/test/rigs.test.ts): drives real `station_rig::RigGrants` with the
-// production `station_whole::production_rig_crypto`, its grants file on disk, and a clock the test sets.
+// `--builder harness-rigs` (client/core-ts/test/rigs.test.ts): drives real `station_rig::RigGrants` with
+// `station_rules_bridge` crypto, its grants file on disk, and a clock the test sets.
 
 import "form"
 import "station_rig"
+import "station_rules_bridge"
 import "station_sys"
-import "station_whole"
+
+fn production_rig_crypto() -> station_rig::RigCrypto {
+  station_rig::RigCrypto::{
+    lock_crypto: station_rules_bridge::lock_crypto_with(None),
+    verify_raw: fn(key_id : String, sig : Bytes, msg : Bytes) -> Bool {
+      station_rules_bridge::signature_ok_with(key_id, sig, msg, None, der=false)
+    },
+  }
+}
 
 struct RigClock {
   mut now_ms : Int64
@@ -70,7 +79,7 @@ fn RigsHarness::create(self : RigsHarness, ask : form::Json) -> form::Json {
     cut: fn(_a : String, _b : String, _c : Option[String], _d : Option[String]) -> Unit { () },
     changed: fn(_ws : String) -> Unit { () },
     held: false,
-    crypto: station_whole::production_rig_crypto(None),
+    crypto: production_rig_crypto(),
   })
   self.next = self.next + 1
   self.instances.set(self.next, RigInstance::{ grants: grants, ws: rig_self.workspace, ended: ended, clock: clock })

@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
 import type { Env, Found, Host, HostSample, Platform, ProcessInfo } from "./index.ts";
 import { holder, osCpuTicks } from "./processes.ts";
-import { elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isPageSize, isMonoidStationVm, parseF64, parseLsof, parseAuxvPageSize, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
+import { cmdlineUsesProfile, elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isPageSize, isMonoidStationVm, parseF64, parseLsof, parseAuxvPageSize, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
 
 const MACOS = process.platform === "darwin";
 /// Names in the order people read them (numbers by value, case aside), as the drive sorts them.
@@ -880,6 +880,24 @@ export const unix: Platform = {
     return there.flatMap(({ p, is }) => (is ? [p] : []));
   },
   hasDisplay: (env) => MACOS || Boolean(env.DISPLAY || env.WAYLAND_DISPLAY),
+  async chromeProfilePids(profile) {
+    const realProfile = await realpath(profile).catch(() => profile);
+    const candidates = realProfile !== profile ? [profile, realProfile] : [profile];
+    try {
+      const { stdout } = await run("ps", ["-Aww", "-o", "pid=,args="], { maxBuffer: 16 << 20 });
+      const pids: number[] = [];
+      for (const line of stdout.split("\n")) {
+        const m = line.match(/^\s*(\d+)\s+(.*)$/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+        if (cmdlineUsesProfile(m[2]!, candidates, MACOS)) pids.push(pid);
+      }
+      return pids;
+    } catch {
+      return null;
+    }
+  },
   async terminalSoon(program, args, cols, rows) {
     let script: string | undefined;
     if (!MACOS) {

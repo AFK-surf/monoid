@@ -11,6 +11,7 @@ import { readJsonFile } from "../ops/json-file.ts";
 import { log } from "../ops/log.ts";
 import { setStationCloud } from "../ops/i18n.ts";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, lockChain, lockResetMessage, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
 import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
@@ -33,6 +34,20 @@ export type Joined = { workspace: string; workspace_name: string; workspace_emoj
 /// a relay's URL), as still.fail cloud kept them before the stations did: what a station takes as its first of them
 /// where it holds none yet (mesh/ways.ts). Absent from planes of before, and from Comma's.
 export type WaysSaid = { relays: string[]; off: string[] };
+
+/// Monoid Hub routing announced by still.fail cloud in the station's `state` frame (admin-configured URL + allowed
+/// workspaces for this station). Absent when Hub is off or no workspace of this station is enabled.
+export type CloudHub = { url: string; workspaces: string[] };
+
+export function cloudHubOf(raw: unknown): CloudHub | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as { url?: unknown; workspaces?: unknown };
+  const url = typeof obj.url === "string" ? obj.url.trim() : "";
+  if (url === "" || !Array.isArray(obj.workspaces)) return null;
+  const workspaces = [...new Set(obj.workspaces.filter((w): w is string => typeof w === "string" && w.trim() !== ""))];
+  if (workspaces.length === 0) return null;
+  return { url, workspaces };
+}
 
 /// A rig of a workspace (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's
 /// (`owner`, who added it), as the control plane names it. In security mode that is not taken on the plane's word:
@@ -99,6 +114,8 @@ export type CloudState = {
   /// A rig its person signed whole again (rig/module.ts `rig.full`), keyed by workspace, at `at`: it becomes a whole
   /// station in that workspace once the control plane lists it as one.
   full_pending?: Record<string, { at: number }>;
+  /// Monoid Hub endpoint & allowed workspaces pushed by still.fail cloud (admin-managed; absent when off).
+  hub?: CloudHub;
 };
 
 /// How long a change of a station's mode asked of the machine waits for the control plane to list it so.
@@ -416,6 +433,9 @@ export function readState(data: string): CloudState | null {
   if (!existsSync(statePath(data))) return null;
   const raw = readJsonFile(statePath(data));
   const state: CloudState = { ...raw, relay_urls: raw.relay_urls ?? [], peers: raw.peers ?? [], revocations: raw.revocations ?? [] };
+  const hub = cloudHubOf(raw.hub);
+  if (hub !== null) state.hub = hub;
+  else delete state.hub;
   if (typeof raw.workspace_emoji === "string" && raw.workspace_emoji !== "") state.workspace_emoji = raw.workspace_emoji;
   else delete state.workspace_emoji;
   if (typeof raw.workspace_icon === "string" && raw.workspace_icon !== "") state.workspace_icon = raw.workspace_icon;
@@ -522,6 +542,7 @@ function stateText(s: CloudState): string {
   if (s.rig_pending !== undefined && Object.keys(s.rig_pending).length > 0) out.rig_pending = s.rig_pending;
   if (s.rig_due !== undefined && s.rig_due.length > 0) out.rig_due = s.rig_due;
   if (s.full_pending !== undefined && Object.keys(s.full_pending).length > 0) out.full_pending = s.full_pending;
+  if (s.hub !== undefined && cloudHubOf(s.hub) !== null) out.hub = s.hub;
   return JSON.stringify(out, null, 2);
 }
 
@@ -720,7 +741,7 @@ export class Cloud {
       this.planePeers = null;
       this.planeGateways = undefined;
     }
-    if (tell || lockChanged || JSON.stringify(next) !== JSON.stringify(this.state)) {
+    if (tell || lockChanged || !isDeepStrictEqual(next, this.state)) {
       this.state = next;
       setStationCloud(next?.origin);
       this.tell();

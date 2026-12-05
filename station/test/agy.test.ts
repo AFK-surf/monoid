@@ -29,8 +29,8 @@ import { platform } from "../src/platform/index.ts";
 import { transcriptPath, readTimeline, isPosting } from "./reference/transcript.ts";
 import { callsOf } from "./usage-counter-reference.ts";
 import { CHAT_CREATE } from "../src/tools/chat.ts";
-import { failureOf } from "../src/agents/runtime.ts";
-import { cannotStartWords } from "../src/sessions/actor.ts";
+import { failureOf, ModelUnsupportedError } from "../src/agents/runtime.ts";
+import { cannotStartWords, isNonSessionOpenError } from "../src/sessions/actor.ts";
 import { settle, testClock } from "./hub-fakes.ts";
 import { CORE, HIDDEN, INDIRECT, McpEndpoint } from "../src/tools/mcp.ts";
 import { stationTools } from "./station-tools.ts";
@@ -364,6 +364,7 @@ test("a process that never reaches its backend fails as the network after its wa
   }
   await opening;
   assert.ok(failed instanceof AgyNoCatalog, String(failed));
+  assert.ok(!(failed instanceof ModelUnsupportedError), "offline empty catalog must stay AgyNoCatalog, not ModelUnsupportedError");
   assert.equal(readFileSync(dump + ".offline", "utf8"), String(AGY_CATALOG_RETRY_MS.length + 1), "opened once and once again after each wait");
   assert.equal(rpc(dump).filter((m) => m.method === "session/set_model").length, 0, "no model asked of a process that offers none");
   assert.equal(failureOf((failed as Error).message), "network");
@@ -3381,4 +3382,33 @@ test("Antigravity textOnly session isolates cwd, drops approvals, cancels permis
   assert.equal(existsSync(dbFile), false);
   assert.equal(existsSync(annFile), false);
   assert.equal(existsSync(brainDir), false);
+});
+
+test("Antigravity open() throws ModelUnsupportedError (not AgyNoCatalog) when non-empty availableModels omits the requested model or session/set_model returns Unknown model ID", async () => {
+  // 1. Non-empty availableModels omits claude-opus-5-5 -> immediate ModelUnsupportedError without sending session/set_model
+  const { options, events, driver, dump } = setup();
+  let missingErr: unknown = null;
+  await driver.open({ ...options, model: "claude-opus-5-5" }, (e) => events.push(e)).then(
+    () => assert.fail("expected ModelUnsupportedError"),
+    (e) => (missingErr = e),
+  );
+  assert.ok(missingErr instanceof ModelUnsupportedError, String(missingErr));
+  assert.ok(!(missingErr instanceof AgyNoCatalog));
+  assert.equal((missingErr as ModelUnsupportedError).profileId, options.profile.id);
+  assert.match((missingErr as Error).message, /Unknown model ID: claude-opus-5-5/);
+  assert.equal(rpc(dump).filter((m) => m.method === "session/set_model").length, 0, "no doomed session/set_model RPC when catalog already omits the model");
+  assert.equal(isNonSessionOpenError(missingErr), true, "resume must not fall back to a fresh open on the same profile");
+
+  // 2. Model is listed in availableModels, but session/set_model rejects it with Unknown model ID -> ModelUnsupportedError
+  const rejected = setup({ FAKE_AGY_REJECT_SET_MODEL: "gemini-3.1-pro" });
+  let setErr: unknown = null;
+  await rejected.driver.open({ ...rejected.options, model: "gemini-3.1-pro" }, (e) => rejected.events.push(e)).then(
+    () => assert.fail("expected ModelUnsupportedError"),
+    (e) => (setErr = e),
+  );
+  assert.ok(setErr instanceof ModelUnsupportedError, String(setErr));
+  assert.equal((setErr as ModelUnsupportedError).profileId, rejected.options.profile.id);
+  assert.match((setErr as Error).message, /Unknown model ID: gemini-3\.1-pro/);
+  assert.equal(rpc(rejected.dump).filter((m) => m.method === "session/set_model").length, 1);
+  assert.equal(isNonSessionOpenError(setErr), true);
 });

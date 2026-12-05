@@ -256,6 +256,10 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
     Some(r) => return r
     None => ()
   }
+  match handle_perf_op(op, args, world) {
+    Some(r) => return r
+    None => ()
+  }
   // ── Module A: delta.ts ──
   if op == "delta.diff" {
     let ops = protocol::diff(get_json(args, "old"), get_json(args, "next"))

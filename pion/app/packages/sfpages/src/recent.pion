@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
+// abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
 import "hostapi"
 import "mbt_compat"
@@ -46,6 +46,9 @@ struct Recent {
   access : signals::Signal[hostapi::GalleryAccess]
   mut reading : Option[ui::GalleryRead]
   reading_said : signals::Signal[Int]
+  reading_active : signals::Signal[Bool]
+  read_once : signals::Signal[Bool]
+  mut sheet_reads : Int
   mut again : Bool
   photos : sf::LiveArray[hostapi::GalleryPhoto]
   chosen : sf::LiveArray[String]
@@ -59,6 +62,9 @@ fn recent_reset() -> Unit {
   recent.answers = (-1, -1, .NoGallery)
   recent.access.set(.NoGallery)
   recent.reading = Option::None
+  recent.reading_active.set(false)
+  recent.read_once.set(false)
+  recent.sheet_reads = 0
   recent.again = false
   recent.photos.clear(loc="src/sfpages/recent.mbt:56:3-56:24@stillfail")
   recent.chosen.clear(loc="src/sfpages/recent.mbt:57:3-57:24@stillfail")
@@ -89,6 +95,9 @@ pub fn recent_access() -> hostapi::GalleryAccess {
 /// means, one ahead of now is not believed (then the later believable of the other two ranks it); the gallery's own
 /// order (its id) between photos of the same time.
 fn latest_photos(photos : Array[hostapi::GalleryPhoto], now : Int64, n : Int) -> Array[hostapi::GalleryPhoto] {
+  if n <= 0 || photos.is_empty() {
+    return []
+  }
   let believed = fn(t : Int64) -> Int64 {
     let s = if t > 100_000_000_000L { t / 1000L } else { t }
     if s >= 1L && s <= now + recent_ahead {
@@ -97,31 +106,53 @@ fn latest_photos(photos : Array[hostapi::GalleryPhoto], now : Int64, n : Int) ->
       0L
     }
   }
-  let ranked = mbt_compat::arr_map(photos, fn(p) {
+  let rank_of = fn(p : hostapi::GalleryPhoto) -> Int64 {
     let added = believed(p.added)
     if added > 0L {
-      (p, added)
+      added
     } else {
       let m = believed(p.modified)
       let k = believed(p.taken)
-      (p, if m > k { m } else { k })
+      if m > k { m } else { k }
     }
-  })
-  mbt_compat::arr_sort_by(ranked, fn(a, b) {
+  }
+  let better = fn(ra : Int64, ida : Int64, rb : Int64, idb : Int64) -> Bool {
+    ra > rb || (ra == rb && ida > idb)
+  }
+  // Keep only the top `n` items in O(N·n) time and O(n) memory without allocating/sorting all N photos.
+  let top : Array[(hostapi::GalleryPhoto, Int64)] = []
+  let mut worst = 0
+  let recompute_worst = fn() {
+    let mut w = 0
+    let mut i = 1
+    while i < top.length() {
+      if better(top[w].1, top[w].0.id, top[i].1, top[i].0.id) {
+        w = i
+      }
+      i = i + 1
+    }
+    w
+  }
+  for p in photos {
+    let rk = rank_of(p)
+    if top.length() < n {
+      top.push((p, rk))
+      if top.length() == n {
+        worst = recompute_worst()
+      }
+    } else if better(rk, p.id, top[worst].1, top[worst].0.id) {
+      top[worst] = (p, rk)
+      worst = recompute_worst()
+    }
+  }
+  mbt_compat::arr_sort_by(top, fn(a, b) {
     if a.1 != b.1 {
       mbt_compat::i64_compare(b.1, a.1)
     } else {
       mbt_compat::i64_compare(b.0.id, a.0.id)
     }
   })
-  let out = []
-  for i, r in ranked {
-    if i >= n {
-      break
-    }
-    out.push(r.0)
-  }
-  out
+  mbt_compat::arr_map(top, fn(r) { r.0 })
 }
 
 ///|
@@ -151,6 +182,7 @@ fn recent_read() -> Unit {
       Option::None
     }
   }
+  recent.reading_active.set(recent.reading is Some(_))
   recent.reading_said.set(recent.reading_said.untracked() + 1)
 }
 
@@ -162,29 +194,139 @@ fn recent_gallery_state() -> (Int, Int, hostapi::GalleryAccess) {
 }
 
 ///|
+/// Whether `next` is identical to the photos currently in `recent.photos`.
+fn recent_photos_same(next : Array[hostapi::GalleryPhoto]) -> Bool {
+  let n = recent.photos.length()
+  if n != next.length() {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    let a = recent.photos.at(i)
+    let b = next[i]
+    if a.id != b.id || a.src != b.src || a.added != b.added || a.modified != b.modified || a.taken != b.taken || a.video != b.video {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+///|
+/// Decode the leading visible floating-strip thumbnails ahead of the first tap on ＋ so the open spring
+/// does not decode/upload them mid-animation. Uses the same px/cap formula as `recent_photo_node`.
+fn recent_prewarm_thumbs(v : view::View) -> Unit {
+  let scale = v.pixel_scale()
+  if scale <= 0.0 {
+    return
+  }
+  let n = recent.photos.length()
+  let limit = if n < recent_prewarm_thumb_count { n } else { recent_prewarm_thumb_count }
+  let mut i = 0
+  while i < limit {
+    let p = recent.photos.at(i)
+    let raw_px = match ui::image_natural(p.src) {
+      Some((ow, oh)) if ow > 0.0 && oh > 0.0 => {
+        let long_side = if ow > oh { ow } else { oh }
+        let sw = recent_floating_w / ow
+        let sh = recent_floating_h / oh
+        long_side * (if sw > sh { sw } else { sh }) * scale
+      }
+      _ => recent_floating_h * scale
+    }
+    let cap = if !p.video && tile_start_crop(p.src) is Some(_) {
+      image_px_most
+    } else {
+      (recent_floating_h * scale).ceil()
+    }
+    let px = if raw_px < cap { raw_px } else { cap }
+    ui::image_decode_ahead(p.src, px)
+    i = i + 1
+  }
+}
+
+///|
+/// Consume a completed gallery read into `recent.photos`. Skips `LiveArray::replace` and `view::transition`
+/// when the ranked photo list is unchanged (avoiding mid-spring churn when a prewarmed strip refreshes).
+fn recent_consume_read(src : sfbase::Source, sheet_v : Option[view::View], prewarm_v? : Option[view::View]) -> Unit {
+  let prewarm_v = match prewarm_v { Some(pv) => pv, None => Option::None }
+  guard recent.reading is Some(read) && read.photos() is Some(all) else { return }
+  recent.reading = Option::None
+  let next = latest_photos(all, ((src.now)() / 1000.0).to_int64(), recent_most)
+  recent.reading_active.set(false)
+  recent.read_once.set(true)
+  if !recent_photos_same(next) {
+    match sheet_v {
+      Some(v) if v.was_placed() && !recent.photos.is_empty() =>
+      view::transition(within=v.transitions_root(), fn() { recent.photos.replace(next, loc="src/sfpages/recent.mbt:175:62-175:89@stillfail") })
+      _ => recent.photos.replace(next, loc="src/sfpages/recent.mbt:177:9-177:36@stillfail")
+    }
+    // Keep selections for photos that are still in the gallery.
+    if recent.chosen.length() > 0 {
+      recent.chosen.retain(fn(s) { recent.photos.iter().any(fn(p) { p.src == s }) }, loc="src/sfpages/recent.mbt:180:7-180:85@stillfail")
+    }
+  }
+  match prewarm_v {
+    Some(pv) => signals::untracked(fn() { recent_prewarm_thumbs(pv) })
+    None => ()
+  }
+  hostapi::log("recent photos: \{recent.photos.length()} of \{all.length()}")
+  if recent.again {
+    recent.again = false
+    recent_read()
+  }
+}
+
+///|
+/// Silently prewarm recent gallery metadata and the leading 4 thumbnails on touch hosts when permission is
+/// already granted (and refresh on foreground return / gallery changes while the sheet is closed) so the
+/// first tap on ＋ mounts populated, already-decoded tiles at frame 0. Never prompts for permissions.
+fn recent_prewarm_node(v : view::View, src : sfbase::Source) -> Unit {
+  if !sf::attach_from_sheet() {
+    return
+  }
+  let prev_focused = mbt_compat::ref_new(false)
+  v.reacts(fn() { (ui::app_focused(), recent_gallery_state()) }, fn(st) {
+    let (focused, answers) = st
+    let returned = focused && !prev_focused.v
+    prev_focused.v = focused
+    if recent.sheet_reads > 0 {
+      return
+    }
+    match answers.2 {
+      hostapi::GalleryAccess::Whole | .Chosen => {
+        if returned || answers != recent.answers || (!recent.read_once.untracked() && recent.reading is None) {
+          recent_read()
+        }
+      }
+      _ => ()
+    }
+  })
+  v.reacts(fn() { (recent.reading_said.get(), ui::gallery_reads_told()) }, fn(_) {
+    if recent.sheet_reads > 0 {
+      return
+    }
+    recent_consume_read(src, Option::None, prewarm_v=Some(v))
+  })
+}
+
+///|
 /// Refresh the strip when access or the library changes while the sheet is open.
 fn recent_reads_node(v : view::View, src : sfbase::Source) -> Unit {
+  recent.sheet_reads = recent.sheet_reads + 1
+  v.owns(fn() {
+    if recent.sheet_reads > 0 {
+      recent.sheet_reads = recent.sheet_reads - 1
+    }
+  })
+  |> ignore
   v.reacts(recent_gallery_state, fn(answers) {
     if answers != recent.answers {
       recent_read()
     }
   })
   v.reacts(fn() { (recent.reading_said.get(), ui::gallery_reads_told()) }, fn(_) {
-    guard recent.reading is Some(read) && read.photos() is Some(all) else { return }
-    recent.reading = Option::None
-    let next = latest_photos(all, ((src.now)() / 1000.0).to_int64(), recent_most)
-    if v.was_placed() && !recent.photos.is_empty() {
-      view::transition(within=v.transitions_root(), fn() { recent.photos.replace(next, loc="src/sfpages/recent.mbt:175:62-175:89@stillfail") })
-    } else {
-      recent.photos.replace(next, loc="src/sfpages/recent.mbt:177:9-177:36@stillfail")
-    }
-    // Keep selections for photos that are still in the gallery.
-    recent.chosen.retain(fn(s) { recent.photos.iter().any(fn(p) { p.src == s }) }, loc="src/sfpages/recent.mbt:180:7-180:85@stillfail")
-    hostapi::log("recent photos: \{recent.photos.length()} of \{all.length()}")
-    if recent.again {
-      recent.again = false
-      recent_read()
-    }
+    recent_consume_read(src, Some(v))
   })
 }
 
@@ -227,6 +369,69 @@ fn recent_choose(src : String) -> Unit {
 }
 
 ///|
+/// Lazily tracks how many photo tiles are mounted in a horizontal recent strip (`recent_window_step`
+/// initially, growing in steps of `recent_window_step` ahead of `scroll.drawn(held.tree)`).
+fn recent_lazy_window(held : view::View, scroll : view::Scroll, stride : Double) -> signals::Signal[Int] {
+  let shown = signals::signal(recent_window_step)
+  held.reacts(fn() {
+    let total = recent.photos.length()
+    let cur = shown.get()
+    if cur >= total {
+      return (0.0, total)
+    }
+    (scroll.drawn(held.tree), total)
+  }, fn(st) {
+    let (off_x, total) = st
+    let cur = shown.untracked()
+    if cur >= total {
+      return
+    }
+    let lookahead = stride * 5.5
+    let need = ((off_x + lookahead) / stride).ceil().to_int()
+    let want = if need < recent_window_step { recent_window_step } else { need }
+    let aligned = ((want + recent_window_step - 1) / recent_window_step) * recent_window_step
+    let target = if aligned > total { total } else { aligned }
+    let clamped = if target < recent_window_step { recent_window_step } else { target }
+    if clamped > cur {
+      shown.set(clamped)
+    }
+  })
+  shown
+}
+
+///|
+/// Returns the `(src, video)` prefix of `recent.photos` currently mounted by `shown`.
+fn recent_lazy_items(shown : signals::Signal[Int]) -> Array[(String, Bool)] {
+  let limit = shown.get()
+  let n = recent.photos.length()
+  let take = if limit < n { limit } else { n }
+  let out : Array[(String, Bool)] = []
+  for i in 0..<take {
+    let p = recent.photos.at(i)
+    out.push((p.src, p.video))
+  }
+  out
+}
+
+///|
+/// Reserves exact trailing horizontal scroll width for unmounted photo tiles beyond `shown`.
+fn recent_lazy_spacer(held : view::View, shown : signals::Signal[Int], tile_h : Double, stride : Double) -> Unit {
+  held.show(fn() { recent.photos.length() > shown.get() }, at_once=true, fn(sp) {
+    sp.box(fn(pad) {
+      pad
+      .shrink(.Is(0.0))
+      .height(.Is(Some(tile_h)))
+      .width(.By(fn() {
+        let rem = recent.photos.length() - shown.get()
+        if rem > 0 { Some(rem.to_double() * stride - 8.0) } else { Some(0.0) }
+      }))
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
 /// The strip in node `v` (across the panel it is in, to its sides: scrolled, the tiles go under them): the camera, the
 /// recent photos, the tile that asks; `tapped(i)` with the tile tapped: 0 the camera, 1… a photo (none chosen: it
 /// alone), -1 the asking tile. A photo's ring (a finger's reach round it, as the tree's presses are reached), or any of
@@ -242,17 +447,20 @@ fn recent_strip_node(v : view::View, tapped : (Int) -> Unit) -> Unit {
       _ => Some(sf::t("android-chat.attach.recent.allow"))
     }
   }
+  let scroll = view::Scroll::across()
   v.box(fn(bleed) {
     sf::style_node(bleed, fn() { sf::panel_bleed_node(v) }, loc="src/sfpages/recent.mbt:250:5-250:60@stillfail")
     bleed.box(fn(strip) {
-      strip.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(held) {
+      strip.scrolls(scroll, slop=ui::touch_slop(), fn(held) {
         sf::style_node(held, fn() { recent_strip_row.then(ui::style(pl=sf::room_of(side), pr=sf::room_of(side), pt=sf::room_of(top))) }, loc="src/sfpages/recent.mbt:253:9-256:10@stillfail")
+        let shown = recent_lazy_window(held, scroll, recent_step)
         // the camera
         recent_tile_node(held, small, fn() { sf::t("android-chat.attach.camera") }, fn() { tapped(0) }, fn(t) {
           sf::icon_node(t, "camera", 24.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/recent.mbt:259:11-259:76@stillfail") |> ignore
         })
-        // the photos, newest first
-        held.each(fn() { recent.photos.map(fn(p) { (p.src, p.video) }) }, fn(p) { p.0 }, fn(t, p) { recent_photo_node(t, p, small, corner, tapped) }, along_row=true, loc="src/sfpages/recent.mbt:262:9-267:10@stillfail")
+        // the photos, newest first (mounted lazily in windows of `recent_window_step` with trailing spacer)
+        held.each(fn() { recent_lazy_items(shown) }, fn(p) { p.0 }, fn(t, p) { recent_photo_node(t, p, small, corner, tapped) }, along_row=true, loc="src/sfpages/recent.mbt:262:9-267:10@stillfail")
+        recent_lazy_spacer(held, shown, recent_tile_h, recent_step)
         // the tile that asks for the gallery
         held.show(fn() { ask() is Some(_) }, fn(s) {
           let words = fn() { ask().unwrap_or("") }
@@ -375,6 +583,8 @@ fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], s
 fn recent_floating_strip_node(v : view::View, tapped : (Int) -> Unit, off : () -> Double) -> Unit {
   let (side, _) = recent_in(false)
   let corner = attach_block_corner(false)
+  let scroll = view::Scroll::across()
+  let stride = recent_floating_w + 8.0
   v.box(fn(bleed) {
     sf::style_node(bleed, fn() {
       let sides = sf::panel_sides_at_node(v)
@@ -382,11 +592,22 @@ fn recent_floating_strip_node(v : view::View, tapped : (Int) -> Unit, off : () -
       ui::style(ml=sf::room_of(-sides - dx), mr=sf::room_of(-sides + dx))
     }, loc="src/sfpages/recent.mbt:416:5-420:7@stillfail")
     bleed.box(fn(strip) {
-      strip.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(held) {
+      strip.scrolls(scroll, slop=ui::touch_slop(), fn(held) {
         sf::style_node(held, fn() {
           recent_floating_row.then(ui::style(pl=sf::room_of(side + off()), pr=sf::room_of(side)))
         }, loc="src/sfpages/recent.mbt:423:9-425:11@stillfail")
-        held.each(fn() { recent.photos.map(fn(p) { (p.src, p.video) }) }, fn(p) { p.0 }, fn(t, p) { recent_photo_node(t, p, false, corner, tapped, floating=true) }, along_row=true, loc="src/sfpages/recent.mbt:426:9-431:10@stillfail")
+        let shown = recent_lazy_window(held, scroll, stride)
+        // Reserve full tile height only while the very first gallery read is in flight
+        // (`!read_once`), preventing a mid-spring +128pt jump on first open without bouncing
+        // repeat opens on genuinely empty (0-photo) libraries.
+        held.show(fn() { !recent.read_once.get() && recent.reading_active.get() && recent.photos.is_empty() && !(recent.access.get() is .Chosen) }, at_once=true, fn(ph) {
+          ph.box(fn(b) {
+            b.width(.Is(Some(0.0))).height(.Is(Some(recent_floating_h))) |> ignore
+          })
+          |> ignore
+        })
+        held.each(fn() { recent_lazy_items(shown) }, fn(p) { p.0 }, fn(t, p) { recent_photo_node(t, p, false, corner, tapped, floating=true) }, along_row=true, loc="src/sfpages/recent.mbt:426:9-431:10@stillfail")
+        recent_lazy_spacer(held, shown, recent_floating_h, stride)
         // (only the photos chosen for the app read: what chooses more, on the glass, as high as the photos)
         held.show(fn() { recent.access.get() is .Chosen }, fn(s) {
           let words = fn() { sf::t("android-chat.attach.recent.more") }

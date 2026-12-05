@@ -674,6 +674,31 @@ test("two stations of one lock: an entry one takes reaches the other over the re
 });
 
 
+test("two stations of one workspace: a person's own lock a device brought to one reaches the other over the real mesh (lock.person.kept/offer/get), and an entry the other takes later comes back", { skip, timeout: 120_000 }, async () => {
+  const WS = "01HPERSONPAIRPERSONPAIR004";
+  const { grant, stations: [a, b] } = await stations(WS, ["alpha", "beta"]);
+  const alice = new Log("alice");
+  const app = await bindClient();
+  const enter = (s: Station) => hello(s, { endpoint: app, dev: alice.app, sub: "alice" }, memberCred(grant, WS, "alice", "owner", app.id()), WS);
+  const keptOn = (s: Station) => JSON.stringify(readJson(join(s.data, "mesh", "person-chains.json")) ?? {});
+  const onA = await enter(a!);
+  assert.equal(onA.line.ok, true, JSON.stringify(onA.line));
+  const [brought, said] = await ask(onA.conn, "POST", "/admin/api/lock/person", { chain: alice.entries });
+  assert.equal(brought, 200, JSON.stringify(said));
+  assert.equal(said.genesis, alice.genesis, JSON.stringify(said));
+  await given("beta keeps alice's lock from alpha", () => keptOn(b!).includes(alice.genesis), 30_000, () => `${a!.run.err().slice(-1500)}\n${b!.run.err().slice(-1500)}`);
+  // a laptop added on beta (its device brings the longer chain there): alpha takes it from beta
+  const laptop = dev();
+  const added = alice.add("device", { key: laptop.key.id, id: laptop.base.hex, label: "laptop", sign_key: laptop.signer.id });
+  const onB = await enter(b!);
+  assert.equal(onB.line.ok, true, JSON.stringify(onB.line));
+  const [more, moreSaid] = await ask(onB.conn, "POST", "/admin/api/lock/person", { chain: alice.entries });
+  assert.equal(more, 200, JSON.stringify(moreSaid));
+  assert.equal(moreSaid.length, 2, JSON.stringify(moreSaid));
+  await given("alpha takes the entry beta took", () => keptOn(a!).includes(added.sig.sig), 30_000, () => `${a!.run.err().slice(-1500)}\n${b!.run.err().slice(-1500)}`);
+  for (const s of [a!, b!]) assert.doesNotMatch(s.run.err(), /panic|SQLITE_BUSY|database is locked/i);
+});
+
 test("presence person_lock sync on real Pion binary: wakeup-before-import catches up on first save, live wakeup evicts removed device, and reconnect catches up after offline removal", { skip, timeout: 120_000 }, async () => {
   const WS = "01HPERSONPRESENCESYNC00004";
   const { plane, grant, stations: [a], restart } = await stations(WS, ["alpha"]);

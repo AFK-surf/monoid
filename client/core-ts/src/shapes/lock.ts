@@ -101,6 +101,8 @@ export const LOCK_SHAPES: Record<string, Shape> = {
     ["rootText", opt("String"), { said: true, doc: "An upgraded workspace, to an owner who is not the person who turned it on: that only that person turns it\noff or on again, and the way out (shown where turning it off or on would be)." }],
     ["onAgainText", opt("String"), { doc: "An upgraded workspace that is off, to the person who turned it on: the button that turns it on again\n(`lock.open`)." }],
     ["legacyOrigin", opt("String"), { doc: "An upgraded workspace whose safe mode is on and still pins a legacy still.fail origin (`app.still.fail`,\n`app.youdid.wtf`, `ember.3720.org`), to the person who turned it on (`lock.switchToMonoid`). Absent otherwise." }],
+    ["mixedBrands", opt("bool"), { doc: "The viewer's own devices in this workspace's safe mode include both still.fail and monoid clients (Settings > Security warning not to mix)." }],
+    ["monoidHint", opt("String"), { doc: "On a still.fail/youdid.wtf client only: `mixed` when the viewer already has a monoid device (safe mode or personal lock), or `workspace` when this workspace's safe mode or an active station already uses app.monoid.build. Absent on monoid clients and pure still.fail workspaces." }],
     ["replacedGenesis", opt("String"), { doc: "Advisory signal for an offline-pinned workspace lock when reachable stations report a single valid replacement\ngenesis hash (64-hex) and zero stations hold the old root: starts PAKE-anchored recovery via `lock.adoptNewRoot`.\nAbsent otherwise." }],
   ], { doc: "The workspace's security mode, its lock (the `lock` topic; client/core-ts/src/views/lock.ts)." }),
   LockUpgrade: struct([

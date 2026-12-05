@@ -372,6 +372,8 @@ test("partial commit, file replacement re-read, and segmented zst resume, as Moo
         });
         s.setRuntimeSessionId("k", "r");
         s.startTurn("t", "k", "input");
+        // (a turn of no one as these goldens were taken: from before turns said whom they were for)
+        s.db.prepare("UPDATE turns SET person = NULL WHERE id = ?").run("t");
       }
       const twinCounter = new UsageCounter({ store: twinStore, config: () => ({ dataDir: subDir, profiles: [] }), clock: time.clock, mb: bins.pion });
       const pionCounter = new UsageCounter({ store: pionStore, config: () => ({ dataDir: subDir, profiles: [] }), clock: time.clock, mb: bins.pion });
@@ -563,6 +565,8 @@ test("wire protocol & edge cases: bad JSON, missing/arbitrary JSON id, empty lin
     });
     store.setRuntimeSessionId("kw", "rw");
     store.startTurn("tw", "kw", "input");
+    // (a turn of no one as these goldens were taken: from before turns said whom they were for)
+    store.db.prepare("UPDATE turns SET person = NULL WHERE id = ?").run("tw");
 
     // Split a request with multi-byte UTF-8 across two raw stdin chunks, include empty line,
     // bad JSON, missing id, arbitrary JSON id (array + string), and omitted op.
@@ -675,6 +679,8 @@ test("wire protocol & edge cases: bad JSON, missing/arbitrary JSON id, empty lin
       });
       store.setRuntimeSessionId("kbig", "rbig");
       store.startTurn("tbig", "kbig", "input");
+      // (a turn of no one as these goldens were taken: from before turns said whom they were for)
+      store.db.prepare("UPDATE turns SET person = NULL WHERE id = ?").run("tbig");
       const counter = new UsageCounter({ store, config: () => ({ dataDir: bigDir, profiles: [] }), clock: time.clock, mb: bin });
       cleanup.unshift(() => counter.stop());
       await counter.read(new Set(["kbig"]));
@@ -840,6 +846,8 @@ child.on("exit", (code, sig) => process.exit(code ?? (sig ? 1 : 0)));
   });
   store.setRuntimeSessionId("kp", "rp");
   store.startTurn("tp", "kp", "input");
+  // (a turn of no one as these goldens were taken: from before turns said whom they were for)
+  store.db.prepare("UPDATE turns SET person = NULL WHERE id = ?").run("tp");
 
   // 1. Explicit mb: null must throw missing-reader error
   assert.throws(

@@ -898,6 +898,18 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.equal(s.view("machine-claude")!.backgroundOnMessage, false);
     assert.equal((await s.call("PUT", "/profiles/machine-claude", { backgroundOnMessage: true }))[0], 200);
     assert.equal(profile().backgroundOnMessage, true);
+    // Claude Code Artifacts switch: on by default, toggled on/off per profile, preserved across unrelated edits, validated.
+    assert.equal(profile().claudeArtifacts, true);
+    assert.equal(s.view("machine-claude")!.claudeArtifacts, true);
+    assert.equal((await s.call("PUT", "/profiles/machine-claude", { claudeArtifacts: "no" }))[0], 400);
+    assert.equal((await s.call("PUT", "/profiles/machine-claude", { claudeArtifacts: false }))[0], 200);
+    assert.equal(profile().claudeArtifacts, false);
+    assert.equal(s.view("machine-claude")!.claudeArtifacts, false);
+    assert.equal((await s.call("PUT", "/profiles/machine-claude", { models: ["claude-z"] }))[0], 200);
+    assert.equal(s.view("machine-claude")!.claudeArtifacts, false);
+    assert.equal((await s.call("PUT", "/profiles/machine-claude", { claudeArtifacts: true }))[0], 200);
+    assert.equal(profile().claudeArtifacts, true);
+    assert.equal(s.view("machine-claude")!.claudeArtifacts, true);
     assert.equal((await s.call("POST", "/profiles/machine-claude/login"))[0], 400);
     // Stopped: the profile goes; it can be made again from the machine's login.
     assert.equal((await s.call("DELETE", "/profiles/machine-claude"))[0], 200);

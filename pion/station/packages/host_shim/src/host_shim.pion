@@ -7,6 +7,8 @@ extern "C" fn sth_start(shell_dir : Ptr, start_stdin : Int) -> Int
 extern "C" fn sth_stop() -> Unit
 extern "C" fn sth_shell_active() -> Int
 extern "C" fn sth_wait(ms : Int64, out_len : Ptr) -> Ptr
+extern "C" fn sth_wait_side(ms : Int64, out_len : Ptr) -> Ptr
+extern "C" fn sth_set_side_range(lo : Int64, hi : Int64) -> Unit
 extern "C" fn sth_write_stdout(data : Ptr, len : Int64) -> Int
 extern "C" fn sth_write_stderr(data : Ptr, len : Int64) -> Int
 extern "C" fn sth_shell_call(
@@ -157,6 +159,30 @@ pub fn wait(ms : Int64) -> Option[HostEvent] {
   let frame = bytes_from_ptr(p, n.to_int())
   sth_free(p)
   decode_event(frame)
+}
+
+// The side lane's next event (`set_side_range`), waiting `ms` at most (-1: until one comes or the shell stops).
+pub fn wait_side(ms : Int64) -> Option[HostEvent] {
+  let out_len = ptr_alloc(8.to_int64())
+  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
+  let p = sth_wait_side(ms, out_len)
+  let n = ptr_read_i64(out_len, 0.to_int64())
+  sth_free(out_len)
+  if ptr_is_null(p) || n <= 0.to_int64() {
+    if !ptr_is_null(p) {
+      sth_free(p)
+    }
+    return None
+  }
+  let frame = bytes_from_ptr(p, n.to_int())
+  sth_free(p)
+  decode_event(frame)
+}
+
+// Shell completions whose id is in [lo, hi] go to a lane of their own, taken by `wait_side` on a thread of its own,
+// never by `wait`; lo > hi closes it, what it held handed to `wait` in order.
+pub fn set_side_range(lo : Int64, hi : Int64) -> Unit {
+  sth_set_side_range(lo, hi)
 }
 
 pub fn write_stdout(data : Bytes) -> Bool {

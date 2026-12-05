@@ -182,17 +182,24 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "client.shown" => return self.call_client_shown(id, params)
     "client.network" => return self.call_client_network(id, params)
     "push.unregister" => return self.call_push_unregister(id)
+    "push.register" => return self.call_push_register(id, params)
+    "drive.upload.part" => return self.call_drive_upload_part(id, params, bytes)
     "cache.usage" => return self.call_cache_usage(id)
     "cache.clear" => return self.call_cache_clear(id, params)
     "cache.file.clear" => return self.call_cache_file_clear(id, params)
     "drive.kept.clear" => return self.call_drive_kept_clear(id)
     "drive.transfer.cancel" | "drive.transfer.retry" => return self.call_drive_transfer_act(id, call_name, params)
+    "drive.transfer" => return self.call_drive_transfer_start(id, params)
+    "progress.set" => return self.call_progress_set(id, params)
+    "board.drafts" => return self.call_board_drafts(id, params)
     "gitIdentity.setMine" | "gitIdentity.clearMine" | "gitIdentity.retry" => return self.call_git_identity(id, call_name, params)
     "notice.claim" => return self.call_notice_claim(id, params)
     "notice.pushed" => return self.call_notice_pushed(id, params)
     "notice.bring" => return self.call_notice_bring(id, params)
     "station.updateNotice" => return self.call_station_update_notice(id, params)
     "chat.dismissMoveFailed" => return self.call_chat_dismiss_move_failed(id, params)
+    "mermaid.chart" => return self.call_mermaid_chart(id, params)
+    "mermaid.load" => return self.call_mermaid_load(id, bytes)
     _ => ()
   }
   if is_picker_call(call_name) {
@@ -306,9 +313,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           if !self.can_read_station(st_target) {
             return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
           }
-          // (a read; and a file of the memory written against the version read, `memory.put`: never queued and
-          // answered at once, as a refusal for a change made meanwhile (409) must reach the page that asked)
-          if req.method == "GET" || call_name == "memory.put" {
+          // (a read; `memory.put`, where a 409 refusal must reach the page; and `signin.fill`, which carries
+          // credentials that must never enter the outbox and whose station refusal must reach the sign-in card)
+          if req.method == "GET" || call_name == "memory.put" || call_name == "signin.fill" {
             return Some(self.call_station_read(id, call_name, req, st_target))
           }
         }

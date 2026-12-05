@@ -54,7 +54,22 @@ test "ambiguous or invalid body framing is refused before any route" {
 }
 
 fn held_client(fd : Int) -> Client {
-  Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: 0L, answered: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L}
+  Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: 0L, answered: false, json_reply: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L}
+}
+
+test "MCP replies carry JSON media type and notifications have no body" {
+  let c = held_client(5)
+  c.json_reply = true
+  for status in ["200","400","401","500"] {
+    reply(c,status,"{}")
+    debug_assert(c.response.contains("\r\nContent-Type: application/json\r\n"),c.response)
+  }
+  reply_raw(c,200,[("Retry-After","1")],"{}")
+  debug_assert(c.response.contains("\r\nContent-Type: application/json\r\n"),c.response)
+  reply_raw(c,200,[("content-type","text/plain")],"{}")
+  debug_assert(!c.response.contains("application/json"),c.response)
+  reply(c,"202","")
+  debug_assert(c.response.ends_with("Content-Length: 0\r\n\r\n") && !c.response.contains("Content-Type"),c.response)
 }
 
 // A `Later` handler answering while it still runs on the HTTP actor (a refusal at once: a queue full, a part

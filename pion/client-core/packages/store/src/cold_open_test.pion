@@ -415,6 +415,11 @@ test "open_account_db migrates v0 -> v1 and protects future schema versions as r
   cold_open_must(!h.read_only && h.found_version == 0, "migrated from v0")
   cold_open_must(db.user_version == schema_version(), "user_version bumped to 1")
   cold_open_must(db.has_said, "said table ensured")
+  cold_open_must(db.pending_station_index, "pending station index installed")
+  let from_reopen = db.ran.length()
+  let _ = unwrap_s(migrate(h.db))
+  let (_, reopen_writes, _, _, _) = db.since(from_reopen)
+  cold_open_must(reopen_writes == 0, "migrating the same schema again writes nothing")
 
   // Future schema version (> VERSION): opens read-only with 0 writes
   let future_db = FakeDb::new()
@@ -520,4 +525,41 @@ fn cold_open_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)
   }
+}
+
+test "has_many: which keys are kept, pending and read first, the rest in one statement a MD_MANY, no tree read" {
+  let db = make_account(20)
+  let st = test_station()
+  db.put_tree(st, "15.k.1", "[\"one\"]", test_now())
+  db.put_tree(st, "15.k.2", "[\"two\"]", test_now())
+  db.put_tree("s2", "15.k.3", "[\"other station\"]", test_now())
+  let store = MdStore::new(unwrap_s(sql::Sql::open(db.shell, "acct")), st)
+  store.put_prepared("15.k.put", "[\"put\"]", "t:3", test_now())
+  cold_open_must(!store.has("15.k.gone"), "read as none")
+  let from = db.ran.length()
+  let keys = ["15.k.1", "15.k.put", "15.k.gone", "15.k.2", "15.k.3", "15.k.1"]
+  let kept = store.has_many(keys)
+  cold_open_must(kept.get("15.k.1").is_some() && kept.get("15.k.2").is_some() && kept.get("15.k.put").is_some(), "kept, and the put")
+  cold_open_must(kept.get("15.k.gone").is_none() && kept.get("15.k.3").is_none(), "not kept, another station's not")
+  let (all, w, _, _, _) = db.since(from)
+  cold_open_must(all == 1 && w == 0, "one read-only statement for the rest")
+  cold_open_must(db.ran[from] == sql_md_has_many() && !db.ran[from].contains("json FROM"), "of the keys alone")
+  cold_open_must(store.has_many(["15.k.put", "15.k.gone"]).get("15.k.put").is_some(), "pending and read first")
+  cold_open_must(db.ran.length() == from + 1, "nothing asked of those known")
+  let many : Array[String] = []
+  for i in 0..<(MD_MANY * 2 + 1) {
+    many.push("15.many." + i.to_string())
+  }
+  many.push("15.k.1")
+  let from2 = db.ran.length()
+  let _ = store.has_many(many)
+  cold_open_must(db.ran.length() == from2 + 3, "a statement each MD_MANY: " + (db.ran.length() - from2).to_string())
+  let twice : Array[String] = []
+  for _ in 0..<MD_MANY {
+    twice.push("15.twice")
+  }
+  twice.push("15.twice.2")
+  let from3 = db.ran.length()
+  let _ = store.has_many(twice)
+  cold_open_must(db.ran.length() == from3 + 1, "each key asked once: " + (db.ran.length() - from3).to_string())
 }

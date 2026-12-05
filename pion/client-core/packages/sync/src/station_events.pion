@@ -83,6 +83,63 @@ pub struct StationTransport {
   pub stream_k : (String, Array[(String, String)], (Bytes) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit
 }
 
+/// Station `/events` stream opener that delivers response headers (`stillfail-resumed`, `stillfail-head`, …)
+/// to `StationEvents` before the first SSE chunk (`link.ts` `RESUMED`).
+pub struct StationEventStream {
+  // Calls on_live once this stream is watched by the Hub socket instead of station SSE pings.
+  pub open_live_k : Option[(
+    String,
+    Array[(String, String)],
+    (Array[(String, String)]) -> Unit,
+    (Bytes) -> Unit,
+    () -> Unit,
+    (effect::Exit[Unit]) -> Unit,
+  ) -> Unit]
+  pub open_k : (
+    String,
+    Array[(String, String)],
+    (Array[(String, String)]) -> Unit,
+    (Bytes) -> Unit,
+    (effect::Exit[Unit]) -> Unit,
+  ) -> Unit
+}
+
+/// Build a `StationEventStream` on top of a live `mesh::Link`, forwarding response headers on `2xx`.
+pub fn StationEventStream::from_link(link : mesh::Link) -> StationEventStream {
+  StationEventStream::{
+    open_live_k: None,
+    open_k: fn(
+      path : String,
+      headers : Array[(String, String)],
+      on_headers : (Array[(String, String)]) -> Unit,
+      on_chunk : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      link.request_k(
+        "GET",
+        admin_api_path(path),
+        fn(ex : effect::Exit[mesh::Reply]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(reply) => {
+              let status = if station_too_old(reply.headers, path) { 426 } else { reply.status }
+              if status < 200 || status >= 300 {
+                reply.cancel()
+                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
+                return
+              }
+              on_headers(reply.headers)
+              read_reply_chunks_k(reply, on_chunk, k)
+            }
+          }
+        },
+        headers=headers,
+      )
+    },
+  }
+}
+
 fn read_reply_chunks_k(
   reply : mesh::Reply,
   on_chunk : (Bytes) -> Unit,
@@ -760,8 +817,21 @@ pub struct StationEvents {
   pub mut db : sql::Sql
   pub outbox : outbox::FrameOutbox[CoreEvent]
   pub mut transport : StationTransport
+  mut event_stream : Option[StationEventStream]
+  mut last_stream_resumed : Bool
   pub mut viewer_email : String
   pub mut viewer_selves : Array[String]
+  mut shared_lang : String
+  mut shared_viewer : Option[SharedViewer]
+  mut marks_pending : Bool
+  mut marks_retry : Option[effect::Fiber[Unit]]
+  mut shared_list_read : Bool
+  mut shared_refetch : Bool
+  mut shared_epoch : Int64
+  mut next_marks_read : Int64
+  marks_reads : Map[Int64, Map[String, SharedMarkChange]]
+  mut staged_shared : Option[StagedShared]
+  shared_events : Map[String, Option[base_codec::Json]]
   mut last_event_id : Option[String]
   mut state : ConnectionState
   mut attempts : Int
@@ -865,8 +935,21 @@ pub fn StationEvents::new(
     db: db,
     outbox: frame_outbox,
     transport: transport,
+    event_stream: None,
+    last_stream_resumed: false,
     viewer_email: "",
     viewer_selves: [],
+    shared_lang: "zh",
+    shared_viewer: None,
+    marks_pending: false,
+    marks_retry: None,
+    shared_list_read: false,
+    shared_refetch: false,
+    shared_epoch: 0L,
+    next_marks_read: 0L,
+    marks_reads: Map::new(),
+    staged_shared: None,
+    shared_events: Map::new(),
     last_event_id: None,
     state: ConnectionState::Disconnected("initial"),
     attempts: 0,
@@ -954,6 +1037,7 @@ pub fn StationEvents::set_on_rows_changed(self : StationEvents, cb : (String, Ar
 /// The events of what a station holds in memory alone, taken by `on_memory_event` (`station/sync.ts` `#event`).
 fn is_memory_event(name : String) -> Bool {
   name == "drive-transfers" || name == "screens" || name == "terminals" || name == "presets" || name == "stars" || name == "presetProjects" ||
+  name == "progress" || name == "boardDrafts" || name == "move" ||
   name == "adb-grant" || name == "adb-revoke" || name == "projects" || name == "projectsInfo" || name == "workspaceSettings" ||
   name == "ways" ||
   name == "person" ||
@@ -1132,6 +1216,7 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 
 /// Pause the SSE stream while awaiting post-downgrade station admission (zero reconnect timers).
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
+  self.cancel_marks_retry()
   self.paused_for_admission = true
   self.clear_handover()
   self.drop_wait()
@@ -1154,38 +1239,6 @@ pub fn StationEvents::resume_after_admission(self : StationEvents, rt : effect::
   if !self.is_running() {
     self.start(rt)
   }
-}
-
-/// Reset all in-memory stream state (`sessions`, `jobs`, `dirty_threads`, `last_event_id`)
-/// and bump `stream_epoch` so late callbacks from prior streams are discarded.
-pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
-  self.stream_epoch += 1L
-  self.overview_refused = None
-  self.clear_handover()
-  self.heard_at = -1L
-  self.heard_wall_at = -1L
-  self.drop_wait()
-  self.last_event_id = None
-  self.cursor = store::EventCursor::new(None)
-  self.heard_readings.clear()
-  self.attempts = 0
-  self.link.forget()
-  self.paused_for_admission = false
-  self.sessions.clear()
-  self.session_order.clear()
-  self.jobs.clear()
-  self.job_order.clear()
-  self.authoritative_jobs_loaded = false
-  self.authoritative_jobs_by_id.clear()
-  self.authoritative_jobs_order.clear()
-  self.jobs_sse_seq = 0L
-  self.jobs_reset_gen += 1L
-  self.jobs_snapshot_inflight = 0
-  self.jobs_sse_journal_overflow = false
-  self.jobs_sse_journal.clear()
-  self.dirty_threads.clear()
-  self.resync_needed = 0
-  self.marks_dirty_count = 0
 }
 
 /// Let go of for good (removed, or another in its place; never a `stop` that a `start` may follow): stopped where it was
@@ -1213,10 +1266,14 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.serving_link_getter = None
   self.account_epoch_getter = None
   self.active_cancel = None
+  self.event_stream = None
+  self.last_stream_resumed = false
   self.job_shown = fn(_st : String, _id : String) -> Bool { false }
   self.closed_jobs = store::ClosedJobsCount::new()
   self.on_jobs_listed = fn() -> Unit { () }
   self.woke.wall_now = None
+  // (what waits behind the workspace in view holds its core: let go of here alone, a stop and start keeping it)
+  self.woke.behind_in_view = None
 }
 
 pub fn StationEvents::set_missed_hook(self : StationEvents, cb : () -> Unit) -> Unit {
@@ -1390,6 +1447,14 @@ pub fn StationEvents::set_hooks(
   self.on_connected = on_connected
   self.on_lock_payload = on_lock_payload
   self.on_lock_apply = None
+}
+
+pub fn StationEvents::set_event_stream(self : StationEvents, stream : Option[StationEventStream]) -> Unit {
+  self.event_stream = stream
+}
+
+pub fn StationEvents::last_stream_resumed(self : StationEvents) -> Bool {
+  self.last_stream_resumed
 }
 
 pub fn StationEvents::connection_state(self : StationEvents) -> ConnectionState {

@@ -18,10 +18,8 @@ PION_WORKFLOWS = frozenset({
     "pion-station-main.yml",
     "pion-ui.yml",
     "pion-updater.yml",
-    "mbui-sync-invar.yml",
 })
-# (workflow, job): minutes. sfapp's pages in one process of the day's (mbui-check.yml native), the emulator's checks of the day's (2026-10-31: android-devices 430-575 s), the Windows
-# app's end to end of the day's (preview.yml windows' runs that are no push), prebuild's Windows shell (cold builds around
+# (workflow, job): minutes. prebuild's Windows shell (cold builds around
 # 540 s, repeatedly cancelled at 10 minutes across three branches on 2026-11-20; 15 minutes approved by the user), and
 # TestFlight's release (330-550 s), still to be made faster; the stable Windows app's, from a later commit's cached build
 # when the day before's main has none (2026-11-11: 3m44s, monoid's pack after it) and
@@ -32,13 +30,6 @@ PION_WORKFLOWS = frozenset({
 # what main's store has none of whole (2026-11-13: cut at 5 after mbui moved), and Windows on ARM64's app as the x64
 # one's (its builds of a run by hand, its beta's and stable's: a store of its own, with none of its units at first)
 LONGER = {
-    ("mbui-ci.yml", "android-devices"): 10,
-    ("mbui-ci.yml", "android-oldest"): 10,
-    ("mbui-ci.yml", "android-streams-real"): 10,
-    ("mbui-render-android.yml", "offscreen"): 10,
-    ("mbui-render-android.yml", "same"): 10,
-    ("mbui-host-android.yml", "contracts"): 10,
-    ("mbui-android-sdk.yml", "put"): 10,
     ("preview.yml", "windows"): 10,
     ("preview.yml", "windows-arm64"): 10,
     ("preview.yml", "ios"): 10,
@@ -46,9 +37,6 @@ LONGER = {
     ("pipeline.yml", "desktop-win"): 10,
     ("pipeline.yml", "desktop-win-arm64"): 10,
     ("preview.yml", "linux"): 10,
-    ("mbui-check.yml", "native"): 10,
-    ("mbui-check.yml", "app"): 10,
-    ("mbui-check.yml", "app-rates"): 10,
     ("prebuild.yml", "build"): 15,
     # Background cache warmer (daily schedule, manual dispatch, and main lockfile/toolchain pushes; blocks no PR/merge).
     ("native-cargo-cache.yml", "warm"): 10,

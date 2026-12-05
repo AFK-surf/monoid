@@ -106,6 +106,7 @@ enum DeviceCommand {
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUse(String, String, String, Channel[Result[Int, String]])
   RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
+  ResolveDeviceTunnel(String, String, String, Channel[Result[Option[DeviceEndpoint], RigTunnelError]])
   ProbeRigTunnel(String, String, String, String, String, Channel[Result[Unit, RigTunnelError]])
   PrepareRigTunnel(String, String, String, String, String, Channel[Result[(String, Int, Int64), RigTunnelError]])
   AttachRigTunnel(String, String, String, String, String, String, Int, Int64, Int, Int, Int, Option[host_runtime::CancelToken], Channel[Result[Int64, RigTunnelError]])
@@ -113,64 +114,17 @@ enum DeviceCommand {
   PostMode(rig_proto::ModeSwitchRequest, Channel[Result[String, String]])
   HandleRigPeerRpc(String, String, String, Bool, Channel[Result[String, String]])
   CheckRigSessionAccess(String, String, String, String, Bool, Channel[Result[Unit, String]])
-  RecordRigCommand(String, String, String, String, String, String)
+  RecordRigCommand(String, String, String, String, String, String, Bool)
   SetRigHostBridge(Channel[RigHostOp])
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
 }
 
-pub struct DevicesService {
-  mailbox : host_runtime::Mailbox[DeviceCommand]
-  token : host_runtime::CancelToken
-}
-
 fn own_str(s : String) -> String {
   let sb = StringBuilder()
   sb.write_string(s)
   sb.to_string()
-}
-
-pub fn DevicesService::start(
-  w : World,
-  s : Scope,
-  cfg : DevicesConfig,
-  token : host_runtime::CancelToken,
-) -> Result[DevicesService, String] {
-  let opened : Result[host_runtime::Mailbox[DeviceCommand], String] = host_runtime::Mailbox::new(64)
-  let mailbox = opened?
-  let ready : Channel[Result[Unit, String]] = Channel::new(1)
-  let db_path = own_str(cfg.db_path)
-  let home_ws = own_str(cfg.home_workspace)
-  let self_pid = cfg.self_pid
-  spawn(s, fn() -> Unit {
-    let local_cfg = DevicesConfig::{ db_path: own_str(db_path), home_workspace: own_str(home_ws), self_pid: self_pid }
-    run_devices_actor(w, local_cfg, mailbox, token, ready)
-  })
-  match ready.recv() {
-    Some(Ok(_)) => Ok(DevicesService::{ mailbox: mailbox, token: token })
-    Some(Err(e)) => {
-      mailbox.stop()
-      Err(e)
-    }
-    None => {
-      mailbox.stop()
-      Err("devices actor failed to start")
-    }
-  }
-}
-
-pub fn DevicesService::clone(self : DevicesService) -> DevicesService {
-  DevicesService::{ mailbox: self.mailbox, token: self.token }
-}
-
-pub fn DevicesService::stop(self : DevicesService) -> Unit {
-  host_runtime::cancel(self.token)
-  self.mailbox.stop()
-}
-
-pub fn DevicesService::release(self : DevicesService, w : World) -> Unit {
-  self.mailbox.release(w)
 }
 
 pub fn DevicesService::share_phone(
@@ -665,6 +619,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUse(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ResolveDeviceTunnel(_, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::ProbeRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, _, reply) => { tcp_close(w, client_fd); let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
@@ -672,7 +627,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::PostMode(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::RecordRigCommand(_, _, _, _, _, _) => ()
+    DeviceCommand::RecordRigCommand(_, _, _, _, _, _, _) => ()
     DeviceCommand::SetRigHostBridge(_) => ()
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
@@ -717,9 +672,9 @@ fn run_devices_actor(
   let sends : Map[String, ActiveSend] = Map::new()
   let rigs : Map[String, RigState] = Map::new()
   let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
-  let rig_mod = make_station_rig_module(w, cfg, rigs)
-  let rig_reqs = build_host_rig_requests(store, fn() -> Int64 { clock_now_ms(w) }, [1L])
   let event_subs : Array[DeviceEventsQueue] = []
+  let rig_mod = make_station_rig_module(w, cfg, rigs, event_subs)
+  let rig_reqs = build_host_rig_requests(store, fn() -> Int64 { clock_now_ms(w) }, [1L])
   let mut next_id : Int64 = 1L
 
   if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(clock_now_ms(w)) }
@@ -727,9 +682,16 @@ fn run_devices_actor(
   scope(w, fn(s : Scope) -> Unit {
     let mut has_active_tunnels = false
     while !host_runtime::cancelled(token) {
-      let rig_wait = next_rig_expiry_wait_ms(rigs, rig_tunnels, clock_now_ms(w))
+      let wall = clock_now_ms(w)
+      let rig_wait = next_rig_expiry_wait_ms(rigs, rig_tunnels, wall)
       let phone_wait = if has_active_tunnels { 250 } else { 1000 }
-      let wait_ms = if rig_wait < phone_wait { rig_wait } else { phone_wait }
+      let cap = if rig_wait < phone_wait { rig_wait } else { phone_wait }
+      // timer: expire signed rig grants even while no peer is asking this station.
+      let wait_ms = match rig_mod.grants.deadline() {
+        Some(at) if at <= wall => 0
+        Some(at) if at - wall < cap.to_int64() => (at - wall).to_int()
+        _ => cap
+      }
       let batch = match reactor.wait(w, wait_ms) { Ok(b) => b; Err(_) => break }
       let mut stop = false
       for ev in batch {
@@ -752,6 +714,7 @@ fn run_devices_actor(
       }
       if stop { break }
       let t_ms = clock_now_ms(w)
+      match rig_mod.grants.deadline() { Some(at) if at <= t_ms => rig_mod.grants.tick(); _ => () }
       if rig_tunnels.length() > 0 {
         let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L)
       }

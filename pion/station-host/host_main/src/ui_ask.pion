@@ -165,7 +165,7 @@ fn execute_ui_ask(
     }
     "logins.logins" => ui_ok(base_codec::json_arr([]))
     "screens.list" => {
-      let sc = screens_list_json(ctx.connects)
+      let sc = ctx.connects.desktop_screens()
       ui_ok(base_codec::json_get(sc, "screens").unwrap_or(base_codec::json_arr([])))
     }
     "browser.status" => {

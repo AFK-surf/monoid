@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "codec"
 import "hostapi"
@@ -839,6 +839,76 @@ test "a file a message names opened again: what the device kept of it shown at o
   { let __mbt_aa_282 = mbt_compat::opt_unwrap(sfbase::viewer.get()).bytes.get() is Option::Some(_); let __mbt_aa_283 : String = "what was kept, at once"; if !(__mbt_aa_282) { panic("assertion failed at preview_wbtest.mbt:824: " + __mbt_aa_283) } }
   { let __mbt_aa_284 = t.find("self.anchor = self.anchor + n") is Some(_) || t.locate("self.anchor = self.anchor + n").length() > 0; if !(__mbt_aa_284) { panic("assertion failed at preview_wbtest.mbt:825: expected true") } }
   { let __mbt_aa_285 = asked(); let __mbt_aa_286 = 2; let __mbt_aa_287 : String = "and asked again as it is now"; if !(__mbt_aa_285 == __mbt_aa_286) { panic("assert_eq failed at preview_wbtest.mbt:826" + ": " + __mbt_aa_287) } }
+}
+
+///|
+test "a named csv file reopened after changing on the station replaces the cached table and source stage with the new content" {
+  let path = "data/table.csv"
+  new_run()
+  let src = sffixture::fixture("chat-preview-named")
+  sffixture::fix_named_body.set(path, mbt_compat::utf8_encode("col\nFIRST_ROW_V1\n"))
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/preview_wbtest.mbt:831:11-831:88@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  let file = sfbase::attachment_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sfbase::base_name(path))), ("path", mbt_compat::MbtJson::String(path))])))
+  sfbase::open_preview("ws1/st1", "s-c1", file, named=true)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(t.find("FIRST_ROW_V1") is Some(_) || t.locate("FIRST_ROW_V1").length() > 0) {
+    panic("expected v1 csv content on first open")
+  }
+  // File changes on the station while the device still holds v1 in kept cache.
+  sffixture::fix_named_body.set(path, mbt_compat::utf8_encode("col\nSECOND_ROW_V2\n"))
+  sffixture::fix_station_for.v = 100.0
+  sfbase::viewer.set(Option::None)
+  t.frame()
+  sfbase::open_preview("ws1/st1", "s-c1", file, named=true)
+  t.frame()
+  // Frame 1 shows cached v1 immediately while the station request is in flight.
+  if !(t.find("FIRST_ROW_V1") is Some(_) || t.locate("FIRST_ROW_V1").length() > 0) {
+    panic("expected cached v1 csv content before station answers")
+  }
+  // Once the station answers with v2, the stage must clear cached text and display v2.
+  t.run_for(200.0)
+  t.frame()
+  if !(t.find("SECOND_ROW_V2") is Some(_) || t.locate("SECOND_ROW_V2").length() > 0) {
+    panic("expected renewed v2 csv content after station answers")
+  }
+  // Switching to source mode (StageLines) must also show v2, not stale v1 `vw.text`.
+  mbt_compat::opt_unwrap(sfbase::viewer.get()).set_source(true)
+  t.frame()
+  if !(t.find("SECOND_ROW_V2") is Some(_) || t.locate("SECOND_ROW_V2").length() > 0) {
+    panic("expected renewed v2 source content after toggling source mode")
+  }
+}
+
+///|
+test "a named markdown file reopened after changing on the station replaces the cached reader with the new content" {
+  let path = "docs/plan.md"
+  new_run()
+  let src = sffixture::fixture("chat-preview-named")
+  sffixture::fix_named_body.set(path, mbt_compat::utf8_encode(sffixture::fixture_md))
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/preview_wbtest.mbt:866:11-866:88@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  let file = sfbase::attachment_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(sfbase::base_name(path))), ("path", mbt_compat::MbtJson::String(path))])))
+  sfbase::open_preview("ws1/st1", "s-c1", file, named=true)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(t.find("发布前要做的") is Some(_) || t.locate("发布前要做的").length() > 0) {
+    panic("expected v1 markdown content on first open")
+  }
+  sffixture::fix_named_body.set(path, mbt_compat::utf8_encode(sffixture::fixture_md_long))
+  sffixture::fix_station_for.v = 100.0
+  sfbase::viewer.set(Option::None)
+  t.frame()
+  sfbase::open_preview("ws1/st1", "s-c1", file, named=true)
+  t.frame()
+  t.run_for(200.0)
+  t.frame()
+  if !(t.find("发布前长说明") is Some(_) || t.locate("发布前长说明").length() > 0) {
+    panic("expected renewed v2 markdown content after station answers")
+  }
 }
 
 ///|

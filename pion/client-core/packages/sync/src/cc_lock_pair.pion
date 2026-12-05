@@ -175,7 +175,7 @@ pub fn ClientCore::set_pair_host(self : ClientCore, host : PairHost) -> Unit {
 /// The relays this device is found through for approving face to face (`views/pair.ts` `begin`'s `relays`): the
 /// account's own (`/v1/me`'s `relay_urls`), then each linked workspace's view's `relays` and those of `extra` (the
 /// workspaces a try waits in), whether or not any station is listed yet.
-pub fn ClientCore::pair_relays(self : ClientCore, extra : Array[String] = []) -> Array[String] {
+pub fn ClientCore::pair_relays(self : ClientCore, extra : Array[String] = [], trying : Bool = true) -> Array[String] {
   let out : Array[String] = []
   let add = fn(rs : Array[String]) -> Unit {
     for i in 0..<rs.length() {
@@ -199,8 +199,9 @@ pub fn ClientCore::pair_relays(self : ClientCore, extra : Array[String] = []) ->
     waits.push(extra[i])
   }
   match self.pair.trying {
-    // (while it dials, waits for a code or checks one: not once it ended, done, failed or found none, though shown)
-    Some(y) => if self.pair_looking(y) {
+    // (while it dials, waits for a code or checks one: not once it ended, done, failed or found none, though shown;
+    // never where the steady relays alone are asked for, `trying: false`)
+    Some(y) => if trying && self.pair_looking(y) {
       for i in 0..<y.workspaces.length() {
         waits.push(y.workspaces[i])
       }

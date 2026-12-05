@@ -15,6 +15,29 @@ pub fn ensure_letters(db : sql::Sql) -> sql::SqlResult[Unit] {
   db.exec(sql_ensure_letters())
 }
 
+/// The numbers each log holds apart from its items (`schema.ts` `LOG_NUMBERS`, the same statements whichever core
+/// makes them): a log's numbers, span and counts read of them alone, never of the rows whose pages hold each item's
+/// JSON. By name.
+pub fn log_numbers() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  out.push(("entry_n", "CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)"))
+  out.push(("letter_n", "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n)"))
+  out.push(("transcript_n", "CREATE INDEX IF NOT EXISTS transcript_n ON transcript (station, session, i)"))
+  out
+}
+
+/// Makes the logs' numbers' indexes where they are missing (`ensureLogNumbers`).
+pub fn ensure_log_numbers(db : sql::Sql) -> sql::SqlResult[Unit] {
+  let made = log_numbers()
+  for i in 0..<made.length() {
+    match db.exec(made[i].1) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
 /// A log's items `from..to` held (`logRange`), in order: `table` is `entry` or `letter`.
 pub fn log_range(db : sql::Sql, table : String, station : String, thread : Int, from : Int, to : Int) -> sql::SqlResult[Array[(Int, String)]] {
   let q = if table == "letter" {
@@ -47,6 +70,24 @@ pub fn log_span(db : sql::Sql, table : String, station : String, thread : Int) -
       sql::SqlResult::Ok((0, 0))
     } else {
       sql::SqlResult::Ok((sql::col_int(rows[0], 0), sql::col_int(rows[0], 1)))
+    }
+  }
+}
+
+/// Highest locally held sequence number for `(station, thread)` (`0` when empty), hitting the
+/// composite primary key `(station, thread, n)` in O(log N) with zero `count(*)` scan.
+pub fn log_max_n(db : sql::Sql, table : String, station : String, thread : Int) -> sql::SqlResult[Int] {
+  let q = if table == "letter" {
+    "SELECT n FROM letter WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
+  } else {
+    "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
+  }
+  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 {
+      sql::SqlResult::Ok(0)
+    } else {
+      sql::SqlResult::Ok(sql::col_int(rows[0], 0))
     }
   }
 }

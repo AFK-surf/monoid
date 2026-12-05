@@ -553,9 +553,9 @@ pub fn project_chat(
   // (`given`: the entries a picture of the chat is drawn of, `views.ts` `listed`: nothing of the page's own in them)
   let raw_entries = match given {
     Some(g) => g
-    None => match store::open_chat(md_store, thread, now_ms, rows=rows, at=at) {
+    None => match store::read_chat_entries(md_store, thread, now_ms, rows=rows, at=at) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v.raw_entries
+      sql::SqlResult::Ok(v) => v
     }
   }
   // 2. Read thread metadata, outbox, and changing overlays (all pure SELECTs, 0 writes).
@@ -1241,6 +1241,7 @@ pub fn project_chat_by_params(
   chat_meta : Option[base_codec::Json] = None,
   notices : Option[NoticeContext] = None,
   reads : ChatReads = ChatReads::none(),
+  md_store_for : Option[(String) -> store::MdStore] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let mut eff_station = station
   let mut eff_thread = thread
@@ -1327,7 +1328,10 @@ pub fn project_chat_by_params(
 
   match eff_thread {
     Some(th) => {
-      let md = store::MdStore::new(db, eff_station)
+      let md = match md_store_for {
+        Some(f) => f(eff_station)
+        None => store::MdStore::new(db, eff_station)
+      }
       let res = match project_chat(
         db,
         md,

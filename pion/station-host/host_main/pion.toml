@@ -9,9 +9,11 @@ station_rules_bridge = { path = "../../station-main/packages/station_rules_bridg
 form = { path = "../../rules/packages/form" }
 lock = { path = "../../rules/packages/lock" }
 host_vault = { path = "../host_vault" }
+host_passwords = { path = "../host_passwords" }
 host_mesh = { path = "../host_mesh" }
 host_upkeep = { path = "../host_upkeep" }
 builders_replica = { path = "../../station/packages/builders_replica" }
+memory = { path = "../../station/packages/memory" }
 host_devices = { path = "../host_devices" }
 host_connects = { path = "../host_connects" }
 station_store = { path = "../../station-main/packages/station_store" }
@@ -38,9 +40,13 @@ json = { workspace = true }
 http = { workspace = true }
 
 [link.linux]
-c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c"]
+c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c", "native/serial.c"]
 libs = ["pthread", "util"]
 
 [link.macos]
-c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c"]
+c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c", "native/serial.c"]
 libs = ["pthread"]
+
+[link.windows]
+c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c", "native/serial.c"]
+libs = ["ws2_32", "bcrypt", "advapi32", "kernel32"]

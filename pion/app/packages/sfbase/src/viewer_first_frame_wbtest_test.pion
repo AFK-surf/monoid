@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 5dbdf6743ed8018727735e0b4d295d58e72fd2984453bfc31e9d6355434ab947
+// abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "mbt_compat"
 import "player"
@@ -258,6 +258,90 @@ test "tab_viewer revokes on workspace owner change and tab_full_close does not s
   { let __mbt_aa_79 = t.views().contains("close \{vid_a}"); let __mbt_aa_80 : String = "revoked owner TabViewer native player must be closed"; if !(__mbt_aa_79) { panic("assertion failed at viewer_first_frame_wbtest.mbt:267: " + __mbt_aa_80) } }
   t.draw()
   { let __mbt_aa_81 = t.find("clip.mp4") is Option::None; let __mbt_aa_82 : String = "mounted viewer_tab_node must unmount cleanly on owner revocation"; if !(__mbt_aa_81) { panic("assertion failed at viewer_first_frame_wbtest.mbt:269: " + __mbt_aa_82) } }
+  tab_viewers_reset()
+  ui::run_let_go()
+}
+
+///|
+test "beside_open on an already-open named file tab re-checks the station and rebuilds the stage when content changes" {
+  reset()
+  sf::set_words(fill)
+  let file : Attachment = Attachment::{
+    name: "notes.log",
+    path: "logs/notes.log",
+    size: 0.0,
+    width: 0.0,
+    height: 0.0,
+    thumbhash: "",
+    owner: "",
+    upload: "",
+    duration: 0.0,
+    frames: 0,
+    held: false,
+  }
+  let chat = "ws1/st1:s-c1"
+  let tab = view_tab_key("ws1/st1", "s-c1", file, Option::None, true)
+  let current : mbt_compat::Ref[String] = mbt_compat::ref_new("TAB_CONTENT_V1\n")
+  let same_reply : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let base_src = made_source()
+  let src = Source::{
+    ..base_src,
+    read_bytes: fn(name, params, done) {
+      if name == "file.open" {
+        if settings::field(Some(params), "kept") is Some(mbt_compat::MbtJson::True) {
+          done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_kept"))]))))
+          return
+        }
+        let b = mbt_compat::utf8_encode(current.v)
+        let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([
+          ("name", mbt_compat::MbtJson::String("notes.log")),
+          ("path", mbt_compat::MbtJson::String("logs/notes.log")),
+          ("type", mbt_compat::MbtJson::String("text/plain")),
+          ("size", mbt_compat::MbtJson::Number(b.length().to_double(), Option::None)),
+        ])
+        if same_reply.v {
+          o.set("same", mbt_compat::MbtJson::True)
+        }
+        done(Ok((mbt_compat::MbtJson::Object(o), b)))
+        return
+      }
+      (base_src.read_bytes)(name, params, done)
+    },
+  }
+  let old_beside = shell.v.beside
+  shell.v = Shell::{ ..shell.v, beside: fn(t, _) { Some((t, false)) } }
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    viewer_tab_node(root, src, chat, tab, fn() { 480.0 }, Option::None)
+  }, w=800.0, h=600.0, platform=0, loc="src/sfbase/viewer_first_frame_wbtest.mbt:290:11-295:4@stillfail")
+  t.draw()
+  if !(t.find("TAB_CONTENT_V1") is Some(_) || t.locate("TAB_CONTENT_V1").length() > 0) {
+    panic("expected initial v1 content in named side tab")
+  }
+  let vw = mbt_compat::opt_unwrap(tab_viewer(chat, tab))
+  // Re-opening when station reports same (304) leaves renewed_told untouched.
+  same_reply.v = true
+  if !beside_open(tab, 0.0) {
+    panic("expected beside_open to succeed")
+  }
+  t.draw()
+  if vw.renewed_told.get() != 0 {
+    panic("expected no stage rebuild when station returned same: true")
+  }
+  // When content changes on station, re-opening the tab refreshes and rebuilds the stage.
+  same_reply.v = false
+  current.v = "TAB_CONTENT_V2\n"
+  if !beside_open(tab, 0.0) {
+    panic("expected beside_open to succeed on v2")
+  }
+  t.draw()
+  if vw.renewed_told.get() != 1 {
+    panic("expected renewed_told to advance on v2 refresh")
+  }
+  if !(t.find("TAB_CONTENT_V2") is Some(_) || t.locate("TAB_CONTENT_V2").length() > 0) {
+    panic("expected refreshed v2 content in named side tab")
+  }
+  shell.v = Shell::{ ..shell.v, beside: old_beside }
   tab_viewers_reset()
   ui::run_let_go()
 }

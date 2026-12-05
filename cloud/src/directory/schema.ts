@@ -99,8 +99,26 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   }
   // Nor had workspaces limits of their own (people, stations; both or neither), before the admin could make one for
   // a company. max_stations stays for old clients and records; the current cap is shared by all workspaces.
-  for (const column of ["max_members INTEGER", "max_stations INTEGER", "lock_strict INTEGER"]) {
+  for (const column of ["max_members INTEGER", "max_stations INTEGER", "lock_strict INTEGER", "hub_enabled INTEGER"]) {
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
+  }
+  db.ctx.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS hub_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      url TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'allowlist',
+      signing_seed TEXT NOT NULL,
+      key_id TEXT NOT NULL,
+      prev_public_key TEXT,
+      prev_key_id TEXT,
+      prev_expires_at INTEGER,
+      updated_at INTEGER NOT NULL,
+      updated_by TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  const hubColumns = new Set(db.rows("PRAGMA table_info(hub_config)").map((r) => r.name));
+  for (const column of ["report_token_hash TEXT", "report_token_prefix TEXT", "report_token_at INTEGER"]) {
+    if (!hubColumns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE hub_config ADD COLUMN ${column}`);
   }
   runMigrations.freePlan();
   runMigrations.stationMembers();

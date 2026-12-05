@@ -182,6 +182,7 @@ fn make_disable_entry(ws : String, seq : Double, prev : String, at : Double) -> 
 
 fn sample_cloud_state(ws : String) -> CloudState {
   CloudState::{
+    hub: None,
     provider: None,
     origin: "https://app.still.fail",
     station: test_station_pub,

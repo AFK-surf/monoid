@@ -1,5 +1,7 @@
 import "base_codec"
 import "connects_proto"
+import "host_runtime"
+import "host_upkeep"
 import "http"
 
 pub struct LiveConnectConfig {
@@ -18,6 +20,9 @@ pub struct LiveConnectConfig {
   pub feishu_app_id : String
   pub feishu_app_secret : String
   pub feishu_domain : String
+  pub feishu_threads : Bool
+  pub feishu_direct_threads : Bool
+  pub feishu_bot_open_id : String
   pub comma_server : String
   pub comma_token : String
   pub comma_product : String
@@ -87,6 +92,8 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
     let bind_prof = j_str(bind, "profile").trim()
     let slack = match base_codec::json_get(item, "slack") { Some(v) => v; None => base_codec::json_null() }
     let feishu = match base_codec::json_get(item, "feishu") { Some(v) => v; None => base_codec::json_null() }
+    let bot_display = if kind == "slack" { j_str(slack, "botName").trim() } else if kind == "feishu" { j_str(feishu, "botName").trim() } else { "" }
+    let display_name = if name != "" { name } else if bot_display != "" { bot_display } else { id }
     let comma = match base_codec::json_get(item, "comma") { Some(v) => v; None => base_codec::json_null() }
     let group_obj = match base_codec::json_get(item, "group") { Some(v) => v; None => base_codec::json_null() }
     let g_relays : Array[String] = []
@@ -126,7 +133,7 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
     }
     out.push(LiveConnectConfig::{
       id: id,
-      name: if name != "" { name } else { id },
+      name: display_name,
       kind: kind,
       workspace: connect_ws,
       enabled: enabled,
@@ -140,6 +147,9 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
       feishu_app_id: j_str(feishu, "appId"),
       feishu_app_secret: j_str(feishu, "appSecret"),
       feishu_domain: j_str(feishu, "domain"),
+      feishu_threads: j_bool(feishu, "threads", false),
+      feishu_direct_threads: j_bool(feishu, "directThreads", false),
+      feishu_bot_open_id: j_str(feishu, "botOpenId").trim(),
       comma_server: j_str(comma, "server").trim(),
       comma_token: j_str(comma, "token").trim(),
       comma_product: j_str(comma, "product").trim(),
@@ -719,4 +729,57 @@ pub fn normalize_group_code(raw : String) -> Option[String] {
   let letters = sb.to_string()
   if letters.length() != 16 { return None }
   Some(letters.slice(0, 4) + "-" + letters.slice(4, 8) + "-" + letters.slice(8, 12) + "-" + letters.slice(12, 16))
+}
+
+// Refresh Slack bot identity (team, botName, botImage) in config.json on connect/reconnect, as Node's slack/index.ts `seen`.
+fn sync_slack_identity(w : World, stop : host_runtime::CancelToken, data : String, id : String, base : String, bot_token : String, team_id : String, team_name : String, bot_uid : String, auth_user : String, on_change : Channel[Bool]) -> Unit {
+  if team_id == "" { return }
+  let mut shown = ""
+  let mut image = ""
+  if bot_uid != "" {
+    let ures = http_request_cancel(w, stop, "POST", base + "/users.info", [("Authorization", "Bearer " + bot_token), ("Content-Type", "application/x-www-form-urlencoded")], "user=" + url_encode_form_part(bot_uid), 15000)
+    if host_runtime::cancelled(stop) { return }
+    match ures {
+      Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+        Ok(j) if j_bool(j, "ok", false) => {
+          let user = base_codec::json_get(j, "user").unwrap_or(base_codec::json_null())
+          let prof = base_codec::json_get(user, "profile").unwrap_or(base_codec::json_null())
+          for cand in [j_str(prof, "display_name"), j_str(user, "real_name"), j_str(prof, "real_name")] { if cand.trim() != "" { shown = cand; break } }
+          for cand in [j_str(prof, "image_72"), j_str(prof, "image_48"), j_str(prof, "image_original")] { if cand.starts_with("https://") { image = cand; break } }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let bot_name = if shown != "" { shown } else { auth_user }
+  let mut changed = false
+  let _ = host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let cs = match base_codec::json_get(base_codec::json_obj(fields), "connects") { Some(Arr(xs)) => xs; _ => return Ok(false) }
+    let next : Array[base_codec::Json] = []
+    let mut dirty = false
+    for c in cs {
+      if j_str(c, "id") != id { next.push(c); continue }
+      let cf = match c { Obj(fs) => fs; _ => { next.push(c); continue } }
+      let sl = base_codec::json_get(c, "slack").unwrap_or(base_codec::json_obj([]))
+      let sf = match sl { Obj(fs) => fs; _ => [] }
+      let cur_team = base_codec::json_get(sl, "team").unwrap_or(base_codec::json_null())
+      if j_str(cur_team, "id") == team_id && j_str(cur_team, "name") == team_name && j_str(sl, "botName") == bot_name && j_str(sl, "botImage") == image {
+        next.push(c); continue
+      }
+      let nsf : Array[(String, base_codec::Json)] = []
+      for p in sf { if p.0 != "botImage" || image != "" { nsf.push(p) } }
+      base_codec::json_obj_set(nsf, "team", base_codec::json_obj([("id", base_codec::json_str(team_id)), ("name", base_codec::json_str(team_name))]))
+      base_codec::json_obj_set(nsf, "botName", base_codec::json_str(bot_name))
+      if image != "" { base_codec::json_obj_set(nsf, "botImage", base_codec::json_str(image)) }
+      let ncf : Array[(String, base_codec::Json)] = []
+      for p in cf { ncf.push(p) }
+      base_codec::json_obj_set(ncf, "slack", base_codec::json_obj(nsf))
+      next.push(base_codec::json_obj(ncf))
+      dirty = true
+    }
+    if dirty { base_codec::json_obj_set(fields, "connects", base_codec::json_arr(next)); changed = true }
+    Ok(dirty)
+  })
+  if changed { let _ = on_change.send(true) }
 }

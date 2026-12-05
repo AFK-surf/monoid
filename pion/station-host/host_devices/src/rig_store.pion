@@ -165,7 +165,6 @@ fn read_optional_file_strict(path : String) -> Result[Option[String], String] {
 // Only `ENOENT` is treated as absent; any I/O error, malformed JSON, or invalid structure returns `Err`.
 pub fn DevicesStore::import_legacy_rig_grants_json(
   self : DevicesStore,
-  _w : World,
   path : String,
   target_genesis : String,
   owner_sub : String,

@@ -584,7 +584,7 @@ export type EventsDeps = {
   seer?(of: { session: string } | { thread: number } | { job: string }): (viewer: Viewer) => boolean;
   /// A login's terminal: `send` given its screen now and as it changes, until the returned
   /// function is called.
-  loginScreen?(id: string, send: (screen: { rows: string[]; cursor: { x: number; y: number }; echo: boolean; live: boolean }) => void): () => void;
+  loginScreen?(id: string, send: (screen: { rows: string[]; cursor: { x: number; y: number }; echo: boolean; live: boolean }) => void, viewer: Viewer): () => void;
   /// Whether `viewer` is a member of that vault of their workspace now (vault/secrets.ts `inVault`): whom its requests
   /// are told to. None: of none.
   inVault?(viewer: Viewer, vault: string): boolean;
@@ -652,6 +652,7 @@ type Handed = {
   pid: number; at: number; log: Kept<To>; overviews: [string, string][]; last: { viewer: Viewer; lang: Lang } | null;
   overviewSeqs?: [string, number][];
   shared?: { rows: [string, string][]; until: number };
+  names?: [string, string][];
   langs?: Lang[];
 };
 
@@ -664,11 +665,20 @@ async function removeHanded(file: string): Promise<void> {
   }
 }
 
+export type HubEventStream = {
+  id: number;
+  send(ids: number[], text: string): void;
+};
+
+type EventOptions = { noping?: boolean; signal?: AbortSignal; hub?: HubEventStream };
+
 type Client = {
   id: number;
   viewer: Viewer;
   lang: Lang;
   host: boolean;
+  noping: boolean;
+  hub?: HubEventStream;
   /// Told what every session at work its viewer sees does (`running=1`, FOLLOWS).
   running: boolean;
   /// When non-null (`spare=1`), only these open session keys receive `live` events.
@@ -694,6 +704,7 @@ type Client = {
 export class Events {
   private clients: Client[] = [];
   private next = 1;
+  private stopPing: (() => void) | null = null;
   /// What is told to everyone, kept for a stream that takes over from another or comes back (event-log.ts), or the
   /// process before this one's, gone on with (`takeUp`).
   private log = new EventLog<To>();
@@ -842,6 +853,13 @@ export class Events {
           if (handed.shared && (handed.shared.until === undefined || handed.shared.until === null || now <= handed.shared.until)) {
             this.sharedTold = new Map(handed.shared.rows);
           }
+          if (Array.isArray(handed.names) && this.deps.readers?.names) {
+            for (const pair of handed.names) {
+              if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string" && !this.deps.readers.names.has(pair[0])) {
+                this.deps.readers.names.set(pair[0], pair[1]);
+              }
+            }
+          }
           this.linger();
           if (droppedScreenLangs.size > 0) this.deps.refreshScreens?.([...droppedScreenLangs]);
           log.info("events", "what the process before told goes on here", { ...this.log.state(), viewers: overviews.size });
@@ -905,6 +923,7 @@ export class Events {
     // Who followed last, to read a thread's entries with: not their device's lock proof.
     const last = this.last && { viewer: { ...this.last.viewer, lockDevice: undefined }, lang: this.last.lang };
     const shared = this.sharedTold !== null ? { rows: [...this.sharedTold] as [string, string][], until: at + KEPT_MS } : undefined;
+    const names = this.deps.readers?.names ? [...this.deps.readers.names] as [string, string][] : [];
     const langs = [...this.langs];
     const active = new Set(this.clients.map((c) => overviewKey(c.viewer, c.lang)));
     const overviews: [string, string][] = [];
@@ -932,6 +951,7 @@ export class Events {
       ...(overviewSeqs.length > 0 ? { overviewSeqs } : {}),
       last,
       shared,
+      ...(names.length > 0 ? { names } : {}),
       ...(langs.length > 0 ? { langs } : {}),
     };
     try {
@@ -993,9 +1013,9 @@ export class Events {
 
   /// A login changed: told to everyone as `machine-logins`, a read-only member given `limited`
   /// (how it stands only).
-  machineLogins(data: { login: unknown }, limited: { login: unknown }, of: string) {
-    this.emit("machine-logins", data, { readOnly: false }, `machine-logins\0${of}`);
-    this.emit("machine-logins", limited, { readOnly: true }, `machine-logins-limited\0${of}`);
+  machineLogins(data: { login: unknown }, limited: { login: unknown }, of: string, workspace: string | null = null) {
+    this.emit("machine-logins", data, { readOnly: false, sees: { ws: workspace } }, `machine-logins\0${of}`);
+    this.emit("machine-logins", limited, { readOnly: true, sees: { ws: workspace } }, `machine-logins-limited\0${of}`);
   }
 
   /// The presets, or the folders offered for one, changed (routes/presets.ts): told to everyone as `presets`, each
@@ -1051,14 +1071,15 @@ export class Events {
   heldTold(key: string, message: unknown) {
     const whose = this.whose();
     // Made once for every stream it is told to (each stream's `send` made it again).
-    let text: string | undefined;
+    const recipients: Client[] = [];
     for (const c of this.clients) {
       if (!c.running || !(whose.seen?.(c.viewer, { session: key }) ?? true)) continue;
       if (c.spare !== null && !c.spare.has(key)) continue;
       const waits = c.heldWaits?.get(key);
       if (waits !== undefined) waits.push(message);
-      else c.raw((text ??= `event: live\ndata: ${JSON.stringify({ ...(message as object), key })}\n\n`));
+      else recipients.push(c);
     }
+    if (recipients.length > 0) this.deliver(recipients, `event: live\ndata: ${JSON.stringify({ ...(message as object), key })}\n\n`);
   }
 
   /// Whether what is told is made and kept: someone follows, or may come back to what they missed.
@@ -1120,7 +1141,7 @@ export class Events {
   /// told after it is told first, and their sidebar and overview as they are now (RESUMED says so), or `missed`.
   /// `brief`: the sessions followed have their transcript entries in brief (read/transcript.ts `brief`).
   /// `logins`: those logins' terminals, each a `login-screen` event (all its rows first, then the rows that changed).
-  async open(viewer: Viewer, lang: Lang, host: boolean, live: [string, number, number | null][], logs: [string, number][], since: string | null = null, brief = false, logins: string[] = [], running = false, spare: string[] | null = null, overviewPatch = false): Promise<Answer> {
+  async open(viewer: Viewer, lang: Lang, host: boolean, live: [string, number, number | null][], logs: [string, number][], since: string | null = null, brief = false, logins: string[] = [], running = false, spare: string[] | null = null, overviewPatch = false, options: EventOptions = {}): Promise<Answer> {
     // Following the sessions at work itself, it follows none by name: a client that asks both is one that does not know
     // yet whether this station does (an older one follows those it names).
     const follows = running && this.deps.held !== undefined;
@@ -1200,6 +1221,7 @@ export class Events {
       viewer,
       lang,
       host,
+      noping: options.noping === true,
       running: follows,
       spare: spared,
       overviewPatch,
@@ -1265,7 +1287,7 @@ export class Events {
         });
         client.send("login-screen", { id, rows, cursor: screen.cursor, echo: screen.echo, live: screen.live, ...(told === null ? { full: true } : {}) });
         told = screen.rows;
-      });
+      }, viewer);
       if (stop) client.stops.push(stop);
     }
     if (host) void this.deps.host().then((info) => client.send("host", info), () => {});
@@ -1274,6 +1296,7 @@ export class Events {
     // link cut read the whole station again (a dozen reads). Clients from before skip a block without data.
     if (!resumes) client.raw(`id: ${this.log.at()}\n\n`);
     this.clients.push(client);
+    this.syncPing();
     this.langs.add(lang);
     this.openingShared--;
     this.last = { viewer, lang };
@@ -1303,13 +1326,18 @@ export class Events {
       closed = true;
       wakeReader?.();
       carried?.ended();
+      client.hub = undefined;
+      options.signal?.removeEventListener("abort", remove);
       this.clients = this.clients.filter((c) => c !== client);
+      this.syncPing();
       client.stops.forEach((stop) => stop());
       if (!this.clients.some((c) => overviewKey(c.viewer, c.lang) === ok)) this.clearOverviewCountsLater(ok);
       if (this.clients.length > 0) return;
       this.stopTimers();
       this.linger();
     };
+    if (options.signal?.aborted) remove();
+    else options.signal?.addEventListener("abort", remove, { once: true });
     // The stream lasts as long as its reader: when it goes (the mesh stream closed), the client does, at once (an
     // async generator would end only once its pending wait woke up).
     const body: AsyncIterableIterator<Buffer> = {
@@ -1337,6 +1365,7 @@ export class Events {
       for (const entry of queue.splice(0)) send(entry.text);
       carried = { send, ended };
       if (closed) ended();
+      else client.hub = options.hub;
     };
     return {
       status: 200,
@@ -1409,8 +1438,18 @@ export class Events {
     };
   }
 
+  private syncPing() {
+    if (!this.clients.some((c) => !c.noping)) {
+      this.stopPing?.();
+      this.stopPing = null;
+    } else if (this.stopPing === null) {
+      this.stopPing = this.time.every(PING_MS, () => { // timer: SSE heartbeat for direct connections
+        for (const c of this.clients) if (!c.noping) c.raw(": ping\n\n");
+      });
+    }
+  }
+
   private startTimers() {
-    this.timers.push(this.time.every(PING_MS, () => this.clients.forEach((c) => c.raw(": ping\n\n"))));
     this.timers.push(
       this.time.every(HOST_MS, () => {
         if (!this.clients.some((c) => c.host)) return;
@@ -1419,13 +1458,15 @@ export class Events {
           const key = JSON.stringify(shown);
           if (key === this.lastHost) return;
           this.lastHost = key;
-          for (const c of this.clients) if (c.host) c.send("host", info);
+          this.deliver(this.clients.filter((c) => c.host), `event: host\ndata: ${JSON.stringify(info)}\n\n`);
         }, () => {});
       }),
     );
   }
 
   private stopTimers() {
+    this.stopPing?.();
+    this.stopPing = null;
     for (const stop of this.timers) stop();
     this.timers = [];
     this.lastHost = "";
@@ -1499,7 +1540,22 @@ export class Events {
     if (!this.listening()) return;
     const { text } = this.log.append(event, data, to, this.time.now(), of);
     const whose = this.whose();
-    for (const c of this.clients) if (isFor(to, c, whose)) c.raw(text);
+    this.deliver(this.clients.filter((c) => isFor(to, c, whose)), text);
+  }
+
+  private deliver(clients: Client[], text: string) {
+    let groups: Map<HubEventStream["send"], number[]> | undefined;
+    for (const c of clients) {
+      if (c.hub === undefined) {
+        c.raw(text);
+        continue;
+      }
+      groups ??= new Map();
+      const ids = groups.get(c.hub.send);
+      if (ids === undefined) groups.set(c.hub.send, [c.hub.id]);
+      else ids.push(c.hub.id);
+    }
+    if (groups !== undefined) for (const [send, ids] of groups) send(ids, text);
   }
 
   /// Emits prepared overview updates for one round synchronously (no `await`s, so no other event can interleave
