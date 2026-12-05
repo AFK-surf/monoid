@@ -160,6 +160,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   profiles: LASTING,
   profile: viewKept(16),
   profilesOverview: { retention: "swr", keep: 4, showKept: true, lazyWhenIdle: true, topicPolicy: true },
+  modelCache: { retention: "swr", keep: 4, showKept: true, lazyWhenIdle: true, topicPolicy: true },
   connects: LASTING,
   connect: viewKept(16),
   connectCandidates: viewKept(8),

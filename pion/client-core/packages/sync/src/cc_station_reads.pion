@@ -200,7 +200,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.station_topic_shown(topic)
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
-  if topic.name == "profilePace" || topic.name == "profilesOverview" {
+  if topic.name == "profilePace" || topic.name == "profilesOverview" || topic.name == "modelCache" {
     self.profile_pace_shown(topic)
   }
   if topic.name == "stationSearch" {

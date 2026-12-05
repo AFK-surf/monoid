@@ -469,6 +469,8 @@ describe("an account's last hours", () => {
         profiles,
         speedHours: delta.speedHours ?? base.speedHours,
         speedQuarters: delta.speedQuarters ?? base.speedQuarters,
+        cacheHours: delta.cacheHours ?? base.cacheHours,
+        cacheQuarters: delta.cacheQuarters ?? base.cacheQuarters,
       };
     };
     try {
