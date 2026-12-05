@@ -85,6 +85,7 @@ export type PasswordsDeps = {
       withdrawCard(agent: string, thread: number, ts: string): boolean;
       restateCard(agent: string, thread: number, ts: string, card: (was: any) => any): boolean;
       subscribe(f: (c: { type: string; key?: string }) => void): void;
+      notePasswordRequestsTable?(): void;
     };
     prepareLatestThreads?: ((sessions: readonly string[], signal?: AbortSignal) => Promise<void>) | null;
     prepareCardPosts?: ((threads: readonly number[], signal?: AbortSignal) => Promise<void>) | null;
@@ -147,6 +148,7 @@ export class Passwords {
   constructor(deps: PasswordsDeps) {
     this.#d = deps;
     deps.db.exec(SCHEMA);
+    deps.hub.store.notePasswordRequestsTable?.();
     this.#keeper = new PasswordKeeper(() => Math.floor(deps.now() / 1000), {
       ended: (session) => {
         const s = deps.hub.store.getSession(session);
@@ -172,15 +174,25 @@ export class Passwords {
       if (!ended) return;
       this.#keeper.archive(change.key);
       const rows = this.#d.db
-        .prepare("SELECT id, body FROM password_requests WHERE session = ? AND status IN ('pending', 'withdrawn')")
-        .all(change.key) as { id: string; body: string }[];
+        .prepare(
+          "SELECT id, status, body FROM password_requests WHERE session = ? AND (status = 'pending' OR (status = 'withdrawn' AND json_extract(body, '$.archivePendingNotify') = 1))",
+        )
+        .all(change.key) as { id: string; status: string; body: string }[];
       for (const row of rows) {
         this.#keeper.dropBox(row.id);
-        try {
-          const req = JSON.parse(row.body) as PasswordRequest;
-          if (req.status === "withdrawn") this.#closeCard(req, true);
-        } catch {
-          // ignore corrupt body
+        if (row.status === "withdrawn") {
+          const upd = this.#d.db
+            .prepare("UPDATE password_requests SET body = json_remove(body, '$.archivePendingNotify') WHERE id = ? AND json_extract(body, '$.archivePendingNotify') = 1")
+            .run(row.id);
+          if (Number(upd.changes) !== 1) continue;
+          try {
+            const parsed = JSON.parse(row.body) as PasswordRequest & { archivePendingNotify?: unknown };
+            delete parsed.archivePendingNotify;
+            this.#closeCard(parsed, true);
+            this.#emit(parsed);
+          } catch {
+            // ignore corrupt body
+          }
         }
       }
     });
