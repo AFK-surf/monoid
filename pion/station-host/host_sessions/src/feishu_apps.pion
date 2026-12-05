@@ -145,9 +145,7 @@ fn Registrations::flush_pending_with(self : Registrations, id : String, warn : (
     Ok(all) => {
       let at = reg_index(all,id)
       if at < 0 {
-        let pm2 = self.pending.lock()
-        let _ = pm2.remove(id)
-        self.pending.unlock()
+        warn("feishu: registration " + id + " missing from store; keeping pending credentials")
         false
       } else {
         all[at] = with_key(with_key(with_key(with_key(all[at],"app",app),"appId",prop(app,"appId")),"deviceCode",base_codec::json_null()),"state",base_codec::json_str("done"))
@@ -169,11 +167,12 @@ fn Registrations::flush_pending_with(self : Registrations, id : String, warn : (
 
 fn Registrations::path(self : Registrations) -> String { self.data + "/feishu-registrations.json" }
 
-// What the file keeps (none: an empty list); one that is there and cannot be read is never written over.
+// What the file keeps (none: an empty list); one that is there or unreadable (EACCES/I/O) is never treated as empty.
 fn Registrations::read_disk(self : Registrations) -> Result[Array[base_codec::Json],String] {
   match station_sys::read_file_strict(self.path()) {
     Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(Arr(xs)) => Ok(xs); Ok(_) => Err("invalid feishu registration store"); Err(_) => Err("invalid JSON in " + self.path()) }
-    Err(_) => if station_sys::lstat_raw(self.path()) is Some(_) { Err("cannot read " + self.path()) } else { Ok([]) }
+    Err(station_sys::StrictReadErr::NotFound) => Ok([])
+    Err(_) => Err("cannot read " + self.path())
   }
 }
 

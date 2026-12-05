@@ -165,3 +165,38 @@ test "feishu registration keeps polled credentials across consecutive write fail
   debug_assert(prop(saved[0], "deviceCode") is Null, "deviceCode cleared")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "feishu registration preserves pending credentials when directory is 0000 (read+lstat fail) and saves after 0700" {
+  let data = station_sys::tmpdir() + "/host-sessions-feishu-0000-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  debug_assert(station_sys::mkdir_p(data), "data dir")
+  let regs = Registrations::new(data)
+  let r = jp("{\"id\":\"reg0\",\"by\":\"kai@example.com\",\"url\":\"https://open.feishu.cn/x\",\"expiresAt\":9999999999999,\"state\":\"waiting\",\"error\":null,\"domain\":\"feishu\",\"app\":null,\"appId\":null,\"deviceCode\":\"dc-zero\",\"interval\":1,\"workspace\":null,\"context\":null,\"connectId\":null}")
+  debug_assert(regs.write([r]).is_ok(), "initial waiting registration written")
+  // Make the directory completely inaccessible (0000): both read and lstat fail with EACCES.
+  debug_assert(station_sys::chmod(data, 0), "chmod 0000")
+  let mut polls = 0
+  let ask = fn(_domain : String, _code : String) -> Result[base_codec::Json, String] {
+    polls = polls + 1
+    if polls == 1 {
+      Ok(jp("{\"client_id\":\"cli_zero\",\"client_secret\":\"sec_zero\",\"user_info\":{\"open_id\":\"ou_zero\"}}"))
+    } else {
+      Ok(jp("{\"error\":\"expired_token\"}"))
+    }
+  }
+  let noop = fn(_m : String) -> Unit { () }
+  for _ in 0..<4 {
+    debug_assert(!poll_registration_with(regs, r, 1000L, ask, noop), "flush must fail while dir is 0000")
+  }
+  debug_assert(polls == 1, "must not re-poll Feishu while dir is 0000")
+  debug_assert(regs.has_pending("reg0"), "pending credentials must not be dropped on EACCES")
+  // Restore 0700: flush persists the original credentials without re-polling.
+  debug_assert(station_sys::chmod(data, 448), "chmod 0700")
+  debug_assert(poll_registration_with(regs, r, 2000L, ask, noop), "persists once dir is 0700")
+  debug_assert(polls == 1, "still no second poll on recovery")
+  debug_assert(!regs.has_pending("reg0"), "pending cleared after persist")
+  let saved = match regs.read_disk() { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(saved.length() == 1 && field(saved[0], "state") == "done", "saved done")
+  debug_assert(field(prop(saved[0], "app"), "appId") == "cli_zero" && field(prop(saved[0], "app"), "appSecret") == "sec_zero", "kept first credentials")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
