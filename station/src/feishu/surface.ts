@@ -143,6 +143,22 @@ export class FeishuSurface extends ConnectedSurface {
   private asked = new Map<string, Asked>();
   private parts = new Parts();
   private catchUps = new Map<string, { since: number; through: number; token: string }>();
+  /// What it is doing that writes where its chats' words go (an event taken, a catch-up, a conversation begun): `stop`
+  /// waits for all of it, so that once a connect is stopped to move (connects/workspace.ts `move`) its part of
+  /// feishu-threads.json stays as it is.
+  private readonly writing = new Set<Promise<unknown>>();
+
+  private tracked<T>(work: Promise<T>): Promise<T> {
+    this.writing.add(work);
+    void work.then(() => this.writing.delete(work), () => this.writing.delete(work));
+    return work;
+  }
+
+  /// Stopped: its socket closed, then what it was taking or reading kept to its end, nothing more begun.
+  override async stop() {
+    await super.stop();
+    while (this.writing.size > 0) await Promise.allSettled([...this.writing]);
+  }
 
   constructor(options: FeishuSurfaceOptions) {
     if (options.appId === "" || options.appSecret === "") throw new Error("feishu.appId and feishu.appSecret are required");
@@ -189,6 +205,7 @@ export class FeishuSurface extends ConnectedSurface {
     const ping = (socket: WebSocket) => socket.send(encode({ seqId: 0n, logId: 0n, service, method: CONTROL, headers: [["type", "ping"]] }));
     return this.socketTo(url, {
       opened: (socket) => {
+        if (this.stopped) return;
         try {
           ping(socket);
           socket.ping();
@@ -197,6 +214,7 @@ export class FeishuSurface extends ConnectedSurface {
       },
       ping,
       message: (socket, data, { now }) => {
+        if (this.stopped) return;
         let frame: Frame;
         try {
           frame = decode(new Uint8Array(data as Buffer));
@@ -230,7 +248,13 @@ export class FeishuSurface extends ConnectedSurface {
   }
 
   /// One event, kept: a message goes to the hub; a card's answer too, and Feishu is answered with the card as it is now.
-  async take(envelope: Json, handler: Handler): Promise<Json> {
+  /// Refused once stopped (not acknowledged: Feishu gives it again, to the connection that runs it then).
+  take(envelope: Json, handler: Handler): Promise<Json> {
+    if (this.stopped) return Promise.reject(new Error("this Feishu connect has stopped"));
+    return this.tracked(this.taken(envelope, handler));
+  }
+
+  private async taken(envelope: Json, handler: Handler): Promise<Json> {
     const type = text(envelope?.header?.event_type);
     const tenant = text(envelope?.header?.tenant_key);
     if (tenant !== "" && this.me !== null && this.me.teamId === "") this.me = { ...this.me, teamId: tenant };
@@ -261,7 +285,12 @@ export class FeishuSurface extends ConnectedSurface {
 
   /// What was said in the chats with a conversation while the station was not connected (Feishu keeps no events for a
   /// connection that is not there), heard as if it had come: the store keeps each message once.
-  async catchUp(handler: Handler) {
+  catchUp(handler: Handler): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    return this.tracked(this.catchingUp(handler));
+  }
+
+  private async catchingUp(handler: Handler) {
     // Hold every chat before the first request: live messages can arrive while another chat is being read.
     const chats = this.threads.conversations(this.connect).filter(([, since]) => since > 0)
       .map(([chat, since]) => {
@@ -275,7 +304,7 @@ export class FeishuSurface extends ConnectedSurface {
       for (const run of chats) {
         const { chat, read } = run;
         const forget = () => { if (this.catchUps.get(chat) === read) this.catchUps.delete(chat); };
-        for (let page = 0; page < 10; page++) {
+        for (let page = 0; page < 10 && !this.stopped; page++) {
           let d: Json;
           try {
             d = (await this.client.api("GET", "/open-apis/im/v1/messages", null, { container_id_type: "chat", container_id: chat, start_time: String(Math.floor(read.since / 1000)), sort_type: "ByCreateTimeAsc", page_size: "50", ...(read.token ? { page_token: read.token } : {}) }))?.data ?? {};
@@ -284,13 +313,17 @@ export class FeishuSurface extends ConnectedSurface {
             forget();
             throw error;
           }
+          // (stopped meanwhile: what is left is read by the connection that runs it next, from the position kept)
+          let cut = false;
           for (const item of Array.isArray(d.items) ? d.items : []) {
+            if (this.stopped) { cut = true; break; }
             const m = messageOf(listedAsEvent(item), this.botUserId());
             if (m !== null && m.at > read.since) {
               await this.heard(m, handler);
               read.through = Math.max(read.through, m.at);
             }
           }
+          if (cut) break;
           // Advance only after the entire page was kept. A handler failure re-reads this page, including its remainder.
           if (d.has_more !== true) { run.complete = true; forget(); break; }
           const token = text(d.page_token);
@@ -505,7 +538,12 @@ export class FeishuSurface extends ConnectedSurface {
   /// direct chat with `directThreads` on, a thread of its own (`joined: true`); in a flat direct chat (`directThreads`
   /// off), inserted without clobbering any active conversation (`joined: false`, handled as a cross-session note). Every
   /// file is uploaded before anything is sent, as `post`'s.
-  async begin(chat: string, message: string, _title?: string, files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean }> {
+  begin(chat: string, message: string, title?: string, files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean }> {
+    if (this.stopped) return Promise.reject(new Error("this Feishu connect has stopped: it may be moving to another station, try again"));
+    return this.tracked(this.beginning(chat, message, title, files, card));
+  }
+
+  private async beginning(chat: string, message: string, _title?: string, files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean }> {
     const lang = stationLang();
     const question = card && (card.type === "options" || card.type === "text") ? card : null;
     const direct = !/^oc_[A-Za-z0-9]+$/.test(chat);

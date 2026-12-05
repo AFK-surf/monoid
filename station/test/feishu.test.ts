@@ -158,7 +158,7 @@ test("registration: a temporary save failure is retried with the same app while 
 });
 
 /// A surface on Feishu's stand-in, with its threads in a temporary directory.
-async function surfaceRig(o: { topics?: boolean; threadMode?: boolean; directThreads?: boolean; names?: boolean; before?: (threads: FeishuThreads, fake: FakeFeishu) => void } = {}) {
+async function surfaceRig(o: { topics?: boolean; threadMode?: boolean; directThreads?: boolean; names?: boolean; before?: (threads: FeishuThreads, fake: FakeFeishu) => void; held?: Promise<void> } = {}) {
   const fake = await FakeFeishu.start();
   if (o.topics) fake.answer("GET /open-apis/im/v1/chats/oc_t", { code: 0, data: { name: "话题群", chat_mode: "group", group_message_type: "thread" } });
   const dir = mkdtempSync(join(tmpdir(), "fs-"));
@@ -168,7 +168,10 @@ async function surfaceRig(o: { topics?: boolean; threadMode?: boolean; directThr
   const book = o.names ? new NameBook(join(dir, "names.json"), { clock: t.clock }) : null;
   const surface = new FeishuSurface({ connect: "fs", appId: "cli_test", appSecret: "s", domain: "feishu", threads, threadMode: o.threadMode, directThreads: o.directThreads, book, client: new FeishuClient("cli_test", "s", "feishu", fake.base), clock: t.clock });
   const events: ChatEvent[] = [];
-  await surface.start(async (e) => void events.push(e));
+  await surface.start(async (e) => {
+    events.push(e);
+    await o.held;
+  });
   await fake.until("connected", () => surface.socket().connected);
   return {
     fake, surface, events, threads, t,
@@ -207,6 +210,58 @@ test("surface: the first @ begins the chat's conversation, the rest of the chat 
     await r.fake.until("heard", () => r.events.length === 5);
     assert.equal(r.threads.current("fs", "oc_other"), null);
   } finally {
+    await r.close();
+  }
+});
+
+test("surface: stopping it (a move) waits for what it is taking, conversations begun one after another kept to the last; after, nothing is taken or begun", async () => {
+  const gate = Promise.withResolvers<void>();
+  const r = await surfaceRig({ held: gate.promise });
+  try {
+    r.fake.message({ id: "om_r1", text: "开始", at: true });
+    await r.fake.until("first held", () => r.events.length === 1);
+    r.fake.message({ id: "om_r2", text: "新会话", at: true });
+    await r.fake.until("second held", () => r.events.length === 2);
+    r.fake.message({ id: "om_r3", text: "新会话", at: true });
+    await r.fake.until("third held", () => r.events.length === 3);
+    let stopped = false;
+    const stopping = r.surface.stop().then(() => void (stopped = true));
+    await settle();
+    assert.equal(stopped, false, "waits for what it is taking");
+    gate.resolve();
+    await stopping;
+    assert.equal(r.threads.current("fs", "oc_g"), "om_r3", "the last conversation begun kept");
+    await assert.rejects(r.surface.take({ header: { event_type: "im.message.receive_v1" } }, async () => {}), /stopped/);
+    await assert.rejects(r.surface.begin("oc_g", "hi"), /stopped/);
+    assert.equal(r.threads.current("fs", "oc_g"), "om_r3", "nothing written after");
+  } finally {
+    gate.resolve();
+    await r.close();
+  }
+});
+
+test("surface: stopping it as it reads what was said while away waits for the message it is taking, reads no more, and keeps its position there", async () => {
+  const gate = Promise.withResolvers<void>();
+  const r = await surfaceRig({
+    held: gate.promise,
+    before: (threads, fake) => {
+      threads.begin("fs", "oc_g", "om_a");
+      threads.heard("fs", "oc_g", 1_000_000);
+      const said = (id: string, at: number) => ({ message_id: id, chat_id: "oc_g", create_time: String(at), msg_type: "text", body: { content: JSON.stringify({ text: id }) }, sender: { id: "ou_ada", sender_type: "user" } });
+      fake.answer("GET /open-apis/im/v1/messages", () => ({ code: 0, data: { has_more: false, items: [said("om_away1", 1_000_100), said("om_away2", 1_000_200)] } }));
+    },
+  });
+  try {
+    await r.fake.until("first held", () => r.events.length === 1);
+    const stopping = r.surface.stop();
+    gate.resolve();
+    await stopping;
+    assert.deepEqual(r.events.map((e) => (e.type === "message" ? e.message.ts : null)), ["om_away1"], "no more read once stopped");
+    // (its run cut short: kept just before the last it took, so the connection that runs it next reads on from there,
+    // the store keeping each message once, and none after it skipped)
+    assert.deepEqual(r.threads.conversations("fs"), [["oc_g", 1_000_099]], "read on from there by the connection that runs it next");
+  } finally {
+    gate.resolve();
     await r.close();
   }
 });
@@ -960,6 +1015,40 @@ test("routes: a connect of an app given by its id and secret, or made by a scan;
     failOverview = false;
     const [retry, afterLost] = await ask("POST", "/feishu/connects", { feishu: { registration: reg2.id }, bind: { runtime: "claude" } });
     assert.deepEqual([retry, afterLost.id, config.raw().connects.length], [200, config.raw().connects[2].id, 3], "retry finds the committed connection");
+  } finally {
+    if (was === undefined) delete process.env.STILLFAIL_FEISHU_API;
+    else process.env.STILLFAIL_FEISHU_API = was;
+    await feishu.close();
+    store.close();
+    await fake.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("connects: one stopped to move (pause) is disconnected and stays so through config edits until let go (resume), then connects again", async () => {
+  const fake = await FakeFeishu.start();
+  const was = process.env.STILLFAIL_FEISHU_API;
+  process.env.STILLFAIL_FEISHU_API = fake.base;
+  const data = mkdtempSync(join(tmpdir(), "fp-"));
+  delete process.env.STILLFAIL_CONFIG;
+  delete process.env.EMBER_CONFIG;
+  writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [{ id: "fl", kind: "feishu", feishu: { appId: "cli_test", appSecret: "s" } }] }));
+  const { ConfigFile } = await import("../src/ops/config.ts");
+  const { Store } = await import("../src/store/store.ts");
+  const { makeFeishu } = await import("../src/feishu/index.ts");
+  const config = new ConfigFile(data);
+  const store = Store.open(":memory:", null);
+  const feishu = makeFeishu({ data, store, config, receive: async () => {}, bound: () => true });
+  try {
+    await feishu.reconcile();
+    await fake.until("connected", () => feishu.state("fl")?.state === "connected");
+    await feishu.pause("fl");
+    assert.equal(feishu.chat("fl"), undefined, "disconnected once it settles");
+    await config.updateSoon((raw) => void (raw.language = "en"));
+    await feishu.reconcile();
+    assert.equal(feishu.chat("fl"), undefined, "an edit of config.json does not connect it");
+    await feishu.resume("fl");
+    await fake.until("connected again", () => feishu.state("fl")?.state === "connected");
   } finally {
     if (was === undefined) delete process.env.STILLFAIL_FEISHU_API;
     else process.env.STILLFAIL_FEISHU_API = was;

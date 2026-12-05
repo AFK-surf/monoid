@@ -138,34 +138,19 @@ export class FeishuThreads {
     return Object.keys(snap.chats).length + Object.keys(snap.topics).length + Object.keys(snap.seen).length === 0 ? null : snap;
   }
 
-  /// Of connect `connect`'s part, what one event's thread has (chat `chat`'s conversation and position, topic `thread`'s
-  /// root): what an event handed on as the connect moves carries, never another chat's, which the taker may have moved on.
-  snapshotFor(connect: string, chat: string, thread: string | null): FeishuThreadsSnapshot | null {
-    const at = this.kept[connect];
-    const pick = <T>(m: Record<string, T> | undefined, k: string | null): Record<string, T> => (k !== null && k !== "" && m?.[k] !== undefined ? { [k]: m[k]! } : {});
-    const snap = { chats: strings(pick(at?.chats, chat)), topics: strings(pick(at?.topics, thread)), seen: positions(pick(at?.seen, chat)) };
-    return Object.keys(snap.chats).length + Object.keys(snap.topics).length + Object.keys(snap.seen).length === 0 ? null : snap;
-  }
-
   /// A part another station handed on with connect `connect` (`snapshot`), taken in over what is here: only non-empty
   /// strings and positive positions, the later position kept; written before it settles. A write that fails throws, and
   /// what was taken in is let go again: the connect must not run here, nor its station let go of its own, on a part
-  /// that would be gone after a restart. `expectedChats` (what an event handed on as it moves carries, `snapshotFor`):
-  /// a chat's conversation is taken only where none is here, or where the one here is the one it replaces (compared,
-  /// never by time: a conversation begun here since may not be heard yet); a topic's root only where none is.
-  async importSnapshot(connect: string, snap: unknown, options: { expectedChats?: Record<string, string | null> } = {}): Promise<void> {
+  /// that would be gone after a restart.
+  async importSnapshot(connect: string, snap: unknown): Promise<void> {
     const s = snap as Partial<FeishuThreadsSnapshot> | null;
     if (!plain(s)) return;
     const [chats, topics, seen] = [strings(s.chats), strings(s.topics), positions(s.seen)];
     if (Object.keys(chats).length + Object.keys(topics).length + Object.keys(seen).length === 0) return;
     const before = this.kept[connect] === undefined ? undefined : structuredClone(this.kept[connect]);
     const at = this.of(connect);
-    const expected = options.expectedChats;
-    for (const [chat, root] of Object.entries(chats)) {
-      const replaces = at.chats[chat] === undefined || (typeof expected?.[chat] === "string" && at.chats[chat] === expected[chat]);
-      if (expected === undefined || replaces) at.chats[chat] = root;
-    }
-    for (const [topic, root] of Object.entries(topics)) if (expected === undefined || at.topics[topic] === undefined) at.topics[topic] = root;
+    Object.assign(at.chats, chats);
+    Object.assign(at.topics, topics);
     for (const [chat, when] of Object.entries(seen)) at.seen[chat] = Math.max(at.seen[chat] ?? 0, when);
     try {
       await this.file.write(JSON.stringify(this.kept));
