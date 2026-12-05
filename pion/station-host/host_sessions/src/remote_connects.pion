@@ -170,7 +170,7 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
 
 /// Validates and persists a `connect.event` request (Node `connects/workspace.ts:382-417`).
 /// Returns `Ok(true)` if a deliverable message was persisted, `Ok(false)` if legitimately ignored, or `Err` to refuse ACK.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None) -> Result[Bool, String] {
   let known = prop(request, "connect")
   let (id, origin) = if peer == station_mesh::HUB_PEER {
     let wire = field(request, "connect")
@@ -181,8 +181,14 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   } else { (field(known, "id"), field(known, "origin")) }
   if id == "" || origin == "" || workspace == "" || peer == "" { return Err("no such connect") }
   let from_hub = peer == station_mesh::HUB_PEER
-  let local = if from_hub { remote_hub_alias(data, workspace, id).unwrap_or(connect_local_of(id, origin, here)) } else { connect_local_of(id, origin, here) }
-  let ev_opt = if prop(request,"hubRelay") is Bool(true) && from_hub {
+  let local = if from_hub { imported.unwrap_or(remote_hub_alias(data,workspace,id).unwrap_or(connect_local_of(id,origin,here))) } else { connect_local_of(id,origin,here) }
+  let ev_opt = if imported.is_some() {
+    let c = match local_connect_entry(data,local) { Some(c) => c; None => return Err("Imported connector is not available yet") }
+    let event = prop(request,"event")
+    let team = field(prop(request,"described"),"team")
+    let surface = local_connect_surface(db,local,c.kind,team)
+    remote_inbound(local,workspace,surface,c.kind,c.require_mention,c.bind_runtime,c.bind_profile,event)?
+  } else if prop(request,"hubRelay") is Bool(true) && from_hub {
     let (_,desc) = match remote_connect_of(data,local) {
       Some(pair) if pair.0 == station_mesh::HUB_PEER && field(pair.1,"workspace") == workspace => pair
       _ => return Err("Hub connector handover not found")
@@ -237,13 +243,24 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let here = field(self.cloud_state(), "station")
   let from_hub = req.peer == station_mesh::HUB_PEER
   let relayed = prop(request,"hubRelay") is Bool(true)
+  let mut imported : Option[String] = None
   if from_hub || relayed {
     let wire = field(request,"connect")
     if !wire.ends_with("@hub") || wire.length() <= 4 { req.answer(Err("Invalid Hub connector event")); return }
     let connect = wire.slice(0,wire.length()-4)
     let alias = remote_hub_alias(self.data,req.workspace,connect)
     if relayed && alias.is_none() { req.answer(Err("Hub connector handover not found")); return }
-    let local = alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here))
+    if from_hub {
+      let home = home_workspace(w,self.data).unwrap_or("")
+      for c in connects_of(base_codec::json_obj(read_config_obj(w,self.data))) {
+        let ws = optional(field(c,"workspace")).unwrap_or(home)
+        if ws == req.workspace && !(prop(c,"enabled") is Bool(false)) && field(c,"hubImported") == connect {
+          imported = Some(field(c,"id"))
+          break
+        }
+      }
+    }
+    let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
     let event = prop(request,"event")
     let kind = field(event,"type")
     let item = if kind == "message" || kind == "ownNotice" { prop(event,"message") } else { event }
@@ -275,7 +292,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     }
   }
   let author = if relayed { station_mesh::HUB_PEER } else { req.peer }
-  match handle_connect_event_db(self.db, self.data, here, home_workspace(w, self.data), clock_now_ms(w), author, req.workspace, request) {
+  match handle_connect_event_db(self.db, self.data, here, home_workspace(w, self.data), clock_now_ms(w), author, req.workspace, request, imported=imported) {
     Ok(deliver) => {
       if deliver {
         match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }

@@ -629,11 +629,21 @@ export class RemoteConnects {
     return null;
   }
 
-  async forgetHub(id: string): Promise<void> {
-    if (this.known.get(id)?.station !== "hub") return;
-    this.known.delete(id);
-    this.surfaces.delete(id);
-    await this.file.write(JSON.stringify(Object.fromEntries(this.known)) + "\n");
+  forgetHub(id: string): Promise<void> {
+    const write = this.#hubWrites.then(async () => {
+      const had = this.known.get(id);
+      if (had?.station !== "hub") return;
+      this.known.delete(id);
+      this.surfaces.delete(id);
+      try {
+        await this.file.write(JSON.stringify(Object.fromEntries(this.known)) + "\n");
+      } catch (error) {
+        this.known.set(id, had);
+        throw error;
+      }
+    });
+    this.#hubWrites = write.catch(() => {});
+    return write;
   }
 
   /// The connect runs on `station` now (moved there); none of this station's any more when that is this one.
