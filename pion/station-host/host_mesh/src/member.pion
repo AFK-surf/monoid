@@ -63,6 +63,10 @@ pub struct MemberAsk {
 }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
+pub fn MemberAsk::new(viewer : Viewer, method : String, path : String, headers : String, body : String, token : Int64, inbox : PlaneInbox) -> MemberAsk {
+  MemberAsk::{ viewer: viewer, method: method, path: path, headers: headers, body: body, token: token, inbox: inbox, once: None }
+}
+
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 
 pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
@@ -495,7 +499,12 @@ fn Plane::member_flush(self : Plane, door : Door) -> Unit {
 fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -> Unit {
   if !self.members.doors.contains(door.conn) { return }
   let _ = self.members.doors.remove(door.conn)
-  for token in self.members.asked.keys() { if self.members.asked[token].conn == door.conn { let _ = self.members.asked.remove(token) } }
+  for token in self.members.asked.keys() {
+    if self.members.asked[token].conn == door.conn {
+      let _ = self.members.asked.remove(token)
+      self.stream_gone(token)
+    }
+  }
   for sid in self.members.frame_conns.keys() { if self.members.frame_conns[sid] == door.conn { self.drop_frame(sid) } }
   for sid in self.members.discarding.keys() {
     match self.members.discarding.get(sid) {

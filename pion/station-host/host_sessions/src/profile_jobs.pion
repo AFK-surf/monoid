@@ -74,6 +74,8 @@ pub enum ProfileDone {
   SkillShared(Int64)
   // Refused: why, in a request's words.
   Refused(Int64,Int,String)
+  // Background `session_counts` wait completed (empty error means ready).
+  SessionCountsReady(Int64,String)
 }
 
 fn ProfileJob::told(self : ProfileJob, done : ProfileDone) -> Unit {
