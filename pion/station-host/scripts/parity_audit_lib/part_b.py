@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import collections
 import json
+import posixpath
 import re
 from pathlib import Path
 from typing import Any
@@ -263,7 +264,7 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
                                 m += 1
                             if m < n and clean[m] == "{":
                                 opts = clean[m:match_close(clean, m, ts=True)]
-                                if re.search(r"""\b(?:skip|todo)\s*:\s*(?:true\b|"[^"]+"|'[^']+'|`[^`]+`)""", opts):
+                                if re.search(r"""(?:(?:\b(?:skip|todo))|"(?:skip|todo)"|'(?:skip|todo)')\s*:\s*(?:true\b|"[^"]+"|'[^']+'|`[^`]+`)""", opts):
                                     skipped = True
                         if not skipped:
                             names.add("".join(buf))
@@ -361,7 +362,11 @@ def validate_ledgers(
                 if not pf:
                     errors.append(f"{fname}: {ts_path} has empty pion_ref")
                     continue
-                target = repo / pf
+                if ".." in Path(pf).parts or pf.startswith("/"):
+                    errors.append(f"{fname}: {ts_path} has non-canonical pion_ref path {pf}")
+                    continue
+                pf_rel = posixpath.normpath(pf)
+                target = repo / pf_rel
                 if not target.is_file():
                     errors.append(f"{fname}: {ts_path} cites missing pion_ref file {pf}")
                     continue
@@ -371,7 +376,6 @@ def validate_ledgers(
                 if target.suffix == ".py" and not (target.name.startswith("test_") or target.name.endswith("_test.py")):
                     errors.append(f"{fname}: {ts_path} cites non-test Python file {pf}")
                     continue
-                pf_rel = rel(repo, target)
                 if pf_rel == ts_path:
                     errors.append(f"{fname}: {ts_path} cannot cite itself as pion_ref")
                     continue
@@ -405,7 +409,7 @@ def audit_station_tests(repo: Path) -> dict[str, Any]:
     tests = sorted((repo / "station" / "test").glob("*.test.ts"), key=lambda p: p.name)
     rows = [classify(p.name, read_text(p), resolvers, e2e) for p in tests]
     valid_paths = {r["path"] for r in rows}
-    pion_covered = {r["path"] for r in rows if r["pion_status"] == "ALREADY_COVERED_ON_PION"}
+    pion_covered = {r["path"] for r in rows if r["sub_status"] in ("already_runs_pion_bin", "runs_pion_reader_bin")}
     ledger = validate_ledgers(repo, valid_paths, pion_covered_node_tests=pion_covered)
     by_test = ledger.pop("entries_by_test")
     bucket_counts: dict[str, int] = {b: 0 for b in BURNDOWN_BUCKETS}

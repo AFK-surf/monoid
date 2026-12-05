@@ -214,8 +214,12 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
                     prefix = code_only[max(0, pos - 40):pos]
                     if not _HTTP_503_CTOR.search(prefix):
                         continue
-                    nl = code_only.find("\n", pos)
-                    end_pos = nl if nl >= 0 else len(code_only)
+                    open_b = code_only.rfind("{", max(0, pos - 40), pos)
+                    if open_b >= 0:
+                        end_pos = match_close(code_only, open_b)
+                    else:
+                        nl = code_only.find("\n", pos)
+                        end_pos = nl if nl >= 0 else len(code_only)
                 if _HTTP_503_MSG.search(clean[pos:end_pos]):
                     hits.add((line_at(pos), "http_503_stub"))
 

@@ -195,6 +195,7 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     for src_503 in (
         'fn handle() -> Reply {\n  return said(503,"feature unavailable")\n}',
         'fn handle() -> Reply {\n  return said(503,\n    "feature unavailable")\n}',
+        'fn handle() -> Reply {\n  return host_http::Reply::{status:503,\n    body:"feature unavailable"}\n}',
         'fn handle(verbose : Bool) -> Reply {\n  if verbose { log_access() }\n  return said(503,"feature unavailable")\n}',
         'fn handle(verbose : Bool) -> Reply {\n  if verbose { log_access() }; return said(503,"feature unavailable")\n}',
     ):
@@ -204,7 +205,7 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     _check(not log_sep, f"log call in separate statement after reply(200) is not a stub: {log_sep}", failures)
     log_503 = stubs.scan_stubs_of([("x.pion", 'fn trace(w : World) -> Unit {\n  log_status(w, 503, "feature unavailable")\n}\n')])["findings"]
     _check(not log_503, f"log_status(w, 503, ...) is not an HTTP 503 response: {log_503}", failures)
-    n += 9
+    n += 10
 
     # Part B: ledger validation catches duplicates, missing node_test, ghost/docstring/regex/markdown pion_ref, bad rows, nested dirs, and >800 lines.
     with tempfile.TemporaryDirectory() as td:
@@ -314,24 +315,34 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
             'import {test} from "node:test";\n'
             'const skip = false;\n'
             'test("ok", {skip: false}, () => {});\n'
+            'test("qok", {"skip": false}, () => {});\n'
             'test("dyn", {skip: skip, timeout: 90_000}, () => {});\n'
             'test("sk", {skip: true}, () => {});\n'
+            'test("qsk", {"skip": true}, () => {});\n'
             'test("td", {todo: true});\n',
             encoding="utf-8",
         )
         led_opts_ok = tmp / "test_coverage_opts_ok.json"
-        led_opts_ok.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "ok"}, {"file": opts_suite.name, "test": "dyn"}]}]), encoding="utf-8")
+        led_opts_ok.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "ok"}, {"file": opts_suite.name, "test": "qok"}, {"file": opts_suite.name, "test": "dyn"}]}]), encoding="utf-8")
         led_opts_sk = tmp / "test_coverage_opts_sk.json"
         led_opts_sk.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "sk"}]}]), encoding="utf-8")
+        led_opts_qsk = tmp / "test_coverage_opts_qsk.json"
+        led_opts_qsk.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "qsk"}]}]), encoding="utf-8")
         led_opts_td = tmp / "test_coverage_opts_td.json"
         led_opts_td.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": opts_suite.name, "test": "td"}]}]), encoding="utf-8")
+        led_alias = tmp / "test_coverage_alias.json"
+        led_alias.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/../station/test/a.test.ts"}]}]), encoding="utf-8")
         _check(not part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_opts_ok])["errors"],
-               "ledger accepts test(..., {skip: false}, fn)", failures)
+               "ledger accepts test(..., {skip: false} / {'skip': false} / {skip: skip}, fn)", failures)
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_opts_sk])["errors"]),
                "ledger rejects test(..., {skip: true}, fn)", failures)
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_opts_qsk])["errors"]),
+               'ledger rejects test(..., {"skip": true}, fn)', failures)
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_opts_td])["errors"]),
                "ledger rejects test(..., {todo: true})", failures)
-        n += 22
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_alias])["errors"]),
+               "ledger rejects non-canonical .. path alias", failures)
+        n += 24
     return n
 
 
