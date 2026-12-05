@@ -214,7 +214,7 @@ fn ClientCore::rename_station_mark(self : ClientCore, id : Int64, params : base_
             self.station_mark_cloud_k(compat, sub, stands, fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit { () })
           }
         }
-        StationGot::Answered(404, value) if j_str(value, "error").starts_with("no route") =>
+        StationGot::Answered(404, _) =>
         match cloud_done {
           Some(view) => reply(Ok(view))
           None => self.station_mark_cloud_k(op, sub, stands, reply)

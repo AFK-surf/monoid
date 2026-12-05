@@ -26,7 +26,7 @@ fn ClientCore::wire_station_hooks(
   let target_ws = events.workspace
   events.shared_lang = self.lang
   let contacts = self.station_contacts
-  let clock = self.choose
+  let clock = self.choose.wall_now
   let _ = self.station_contact(station)
   events.on_contact = fn() -> Unit {
     match contacts.get(station) {

@@ -360,6 +360,8 @@ pub fn ClientCore::new(
   let transport = transport.with_build(build_said).with_decoded_replies(db.shell)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
+  let chat_move_reads : Map[String, ChatMoveRead] = Map::new()
+  local_outbox.on_moved_reply = fn(st : String, session : String) -> Unit { note_chat_move_read(chat_move_reads, st, session) }
   let sync = SyncScheduler::new(workspace, station, events, transport)
   let auth = match conn_seq {
     Some(c) => AuthGenTracker::new(conn_seq=c)
@@ -430,7 +432,7 @@ pub fn ClientCore::new(
     ws_settings_read: Map::new(),
     agy_texts: AgyTexts::new(),
     memory_docs: MemoryDocs::new(),
-    chat_move_reads: Map::new(),
+    chat_move_reads,
     station_contacts: Map::new(),
     software_batches: Map::new(),
     profile_pace: Map::new(),

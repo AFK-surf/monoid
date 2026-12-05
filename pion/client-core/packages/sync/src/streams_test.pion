@@ -767,16 +767,17 @@ test "b6c1b streams: a stopped live response keeps the decoded bytes while trunc
         host[0].answer(id, shape_parse("{\"id\":1}"))
       } else if op == "zstd.push" {
         sx_must(j_int(args, "id") == 1 && sx_bytes(bytes) == "encoded", "the decoder receives the station's bytes")
+        sx_must(j_int(args, "most") == STATION_DECODE_MOST, "the native decoder is given the byte budget")
         host[0].answer(id, shape_parse("{\"whole\":false}"), bytes=Some("data: hello\n\n".to_bytes()))
+      } else if op == "zstd.close" {
+        closed.push(j_int(args, "id"))
+        host[0].answer(id, base_codec::Json::Null)
       } else {
         panic(op)
       }
     },
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
-      if op == "zstd.close" {
-        closed.push(j_int(args, "id"))
-        return shell::AskResult::Ok(base_codec::Json::Null)
-      }
+      sx_must(op != "zstd.close", "the native shell only supports asynchronous close")
       sim.answer(op, args)
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
@@ -790,15 +791,16 @@ test "b6c1b streams: a stopped live response keeps the decoded bytes while trunc
   let _ = core.set_db_account_sub("u-alice")
   let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
   core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS, streams=Some(sx.streams()))
-  for i in 0..<2 {
+  for i in 0..<3 {
     let id = i + 1
-    let live = i == 0
-    let content = if live { "text/event-stream; charset=utf-8" } else { "application/json" }
+    let live = i != 1
+    let content = if live { " Text/Event-Stream; charset=utf-8 " } else { "application/json" }
     let _ = dl_call(core, id, "station.preview", "{\"station\":\"" + DL_ST + "\",\"port\":8080,\"method\":\"GET\",\"path\":\"/feed\",\"stream\":true}")
     let _ = rt.run_ready()
     sx_must(sx.reads.length() == id && sx.reads[i].path == "/preview/8080/feed", "preview uses the station route")
     let read = sx.reads[i]
-    (read.on_head)(200, [("content-type", content), ("content-encoding", "zstd")])
+    sx_must(header_said(read.headers, "accept-encoding").is_none(), "preview does not opt into station compression")
+    (read.on_head)(200, [("content-type", content), ("content-encoding", " ZSTD ")])
     (read.on_piece)("encoded".to_bytes())
     let _ = rt.run_ready()
     let frames = sx_of(sx_said(core), id)
@@ -808,13 +810,18 @@ test "b6c1b streams: a stopped live response keeps the decoded bytes while trunc
     if live {
       sx_must(sx_bytes(frames[1].1) == "data: hello\n\n", "live preview receives the decoded bytes")
     }
-    (read.k)(effect::Exit::Succeeded(()))
+    if i == 2 {
+      let _ = core.handle_wire("{\"id\":3,\"cancel\":true}")
+    } else {
+      (read.k)(effect::Exit::Succeeded(()))
+    }
     let _ = rt.run_ready()
     let end = sx_of(sx_said(core), id)
     sx_must(end.length() == 1, "one final reply")
-    sx_must(end[0].0.contains(if live { "\"ok\":null" } else { "\"error\":" }), "only a finite response requires a complete frame")
+    let expected = if i == 2 { "cancelled" } else if live { "\"ok\":null" } else { "\"error\":" }
+    sx_must(end[0].0.contains(expected), "a live stream may end mid-frame, a finite result must be whole, and user cancellation is reported")
+    sx_must(closed.length() == id && closed[i] == 1, "every decoder closes once, including cancellation")
   }
-  sx_must(closed.length() == 2 && closed[0] == 1 && closed[1] == 1, "both decoders close")
   core.stop()
   host.clear()
 }

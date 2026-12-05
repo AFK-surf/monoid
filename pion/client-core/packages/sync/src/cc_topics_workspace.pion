@@ -89,7 +89,7 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
           Some(mark) => station_mark_over(row, mark)
           None => row
         }
-        match self.station_last_seen(st) {
+        match self.station_last_seen_with_cloud(st, base_codec::json_get(row, "lastSeen")) {
           Some(seen) => {
             shaped = j_set_field(shaped, "lastSeen", base_codec::json_num(seen))
             if !present::cj_true(shaped, "online") {

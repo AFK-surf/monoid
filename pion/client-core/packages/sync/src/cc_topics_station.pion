@@ -67,10 +67,7 @@ fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[pre
       icon: match own { Some(i) => Some(i); None => os },
       os_icon: os.is_some(),
       online: !present::link_down(state, last, cause),
-      last_seen: match self.station_last_seen(address) {
-        Some(at) => Some(at)
-        None => present::pt_u64(present::cj_get(s, "last_seen"))
-      },
+      last_seen: self.station_last_seen_with_cloud(address, present::cj_get(s, "last_seen")),
       version: match present::cj_get(s, "version") { Some(v) => v; None => base_codec::Json::Null },
       joined: present::cj_true(s, "joined"),
     })

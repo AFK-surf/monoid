@@ -14,7 +14,6 @@ struct SoftwareBatch {
   items : Array[base_codec::Json]
   mut step : Int
   mut waiting : String
-  mut latest : Option[base_codec::Json]
   mut timer : Option[effect::Fiber[Unit]]
 }
 
@@ -95,11 +94,12 @@ fn ClientCore::software_batch_state(self : ClientCore, batch : SoftwareBatch, an
           })
         }))
       }
-      _ => {
+      "idle" => {
         self.software_batch_clear_wait(batch)
         batch.step += 1
         self.software_batch_next(batch, answer)
       }
+      _ => break
     }
     return
   }
@@ -114,8 +114,6 @@ fn ClientCore::software_batch_overview(self : ClientCore, st : String) -> Unit {
     self.software_batch_stale(batch)
   } else if batch.waiting.length() > 0 {
     self.software_batch_state(batch, updates, false)
-  } else {
-    batch.latest = Some(updates)
   }
 }
 
@@ -141,7 +139,6 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
       return
     }
   }
-  batch.latest = None
   let sent = self.station_send_k(batch.station, op.method, op.path, op.body.unwrap_or(base_codec::Json::Null), "software-update", fn(got : StationGot) -> Unit {
     if !self.software_batch_stands(batch) {
       self.software_batch_stale(batch)
@@ -153,14 +150,7 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
           self.software_batch_finish(batch, Ok(value))
           return
         }
-        let latest = batch.latest
-        let step = batch.step
         self.software_batch_state(batch, value, true)
-        match latest {
-          Some(updates) if self.software_batch_current(batch) && batch.step == step && batch.waiting == id =>
-          self.software_batch_state(batch, updates, false)
-          _ => ()
-        }
       }
       StationGot::Answered(status, value) => self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes())))
       StationGot::NotAnswered(reason) => self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
@@ -181,7 +171,7 @@ fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : 
   if self.software_batches.contains(st) {
     return Some(protocol::CoreEvent::Err(id, busy))
   }
-  let batch = SoftwareBatch::{ id, station: st, epoch: self.account_epoch, gen: self.station_gen(st), items: [], step: 0, waiting: "", latest: None, timer: None }
+  let batch = SoftwareBatch::{ id, station: st, epoch: self.account_epoch, gen: self.station_gen(st), items: [], step: 0, waiting: "", timer: None }
   self.software_batches.set(st, batch)
   let sent = self.station_get_k(st, "/overview", "software-overview", fn(got : StationGot) -> Unit {
     if !self.software_batch_stands(batch) {

@@ -277,7 +277,10 @@ test "agy: a message's words not here read once of the station, kept and shown; 
   let _ = rt.run_ready()
   ag_must(st.count("GET", "/sessions/s-1/files") == 2, "a file its station has not: not asked again")
   // the workspace let go of: its words too
-  core.purge_workspace_memory(CH_WS, [ch_st("st1")])
+  match core.drop_workspace(CH_WS) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
   ag_must(core.agy_text_of(ch_st("st1"), AG_PATH).is_none(), "let go of with the workspace")
 }
 

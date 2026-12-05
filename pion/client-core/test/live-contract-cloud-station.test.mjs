@@ -925,6 +925,9 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
       const whole = await core.call(21 + 2 * i, "file.peek", params);
       assert.equal(whole.ok?.kind, "text", JSON.stringify(whole));
     }
+    const fileAsks = station.seen.filter((e) => e.path === "/sessions/s-1/peek");
+    assert.equal(fileAsks.length, 5);
+    for (const ask of fileAsks) assert.equal(ask.headers["accept-encoding"], "zstd", "regular reads opt into station compression");
     const stationAsks = station.seen.filter((e) => !e.path.startsWith("/v1/"));
     assert.ok(stationAsks.length >= 4);
     for (const e of stationAsks) assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);

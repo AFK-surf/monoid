@@ -62,20 +62,24 @@ test "b6c1b moved: catch-up reads every page before reconciling and keeps live m
   b6b_event(core, "chat-moved", b6b_moved_row("last", "st2", 8, 19))
   b6b_event(core, "chat-moved", b6b_moved_row("stale", "st2", 9, 20))
   let rows : Array[String] = []
-  for n in 1000..<1500 {
+  for n in 1000..<1499 {
     rows.push(b6b_moved_row(n.to_string(), "st2", 7, 42))
   }
   source.answer("GET", first, 200, "{\"moved\":[" + rows.join(",") + "]}")
   let _ = rt.run_ready()
-  let second = "/moved?after=1499&limit=500"
+  let second = "/moved?after=1498&limit=500"
   ch_must(source.count("GET", second) == 1, "another page asked by the last session")
   ch_must(b6b_moved_to(core, st, "returned-while-away").is_some(), "an unfinished snapshot cannot remove an old route")
   b6b_event(core, "chat-moved", b6b_moved_row("fresh", "st3", 10, 31))
   source.answer("GET", second, 200, "{\"moved\":[" + b6b_moved_row("last", "st2", 8, 41) + "]}")
   let _ = rt.run_ready()
+  let end = "/moved?after=last&limit=500"
+  ch_must(source.count("GET", end) == 1, "a short page still needs an empty page to confirm the end")
+  source.answer("GET", end, 200, "{\"moved\":[]}")
+  let _ = rt.run_ready()
   ch_must(b6b_moved_to(core, st, "returned-while-away").is_none(), "a complete snapshot lets go of a move that ended while offline")
   let a = b6b_required(b6b_moved_to(core, st, "last"))
-  let b = b6b_required(b6b_moved_to(core, st, "1499"))
+  let b = b6b_required(b6b_moved_to(core, st, "1498"))
   ch_must(a.station == ch_st("st2") && a.thread == Some(8) && a.there == Some(19), "an SSE move wins over a later page")
   ch_must(b.station == ch_st("st2") && b.thread == Some(7) && b.there == Some(42), "both threads kept in SQLite")
   ch_must(b6b_moved_to(core, st, "fresh").is_some() && b6b_moved_to(core, st, "stale").is_some(), "live-only sessions survive cleanup")
@@ -203,7 +207,7 @@ test "b6c1b marks: rename through the RPC, upload first, or refuse without a clo
       let sent = shape_parse(station.body_of("PUT", "/station-mark"))
       ch_must(j_str(sent, "name") == "Maple" && j_str(sent, "emoji") == "" && j_str(sent, "icon") == (if mode == "picture" { icon } else { "" }), "station receives all three fields and a stored icon URL")
       if mode == "old" {
-        station.answer("PUT", "/station-mark", 404, "{\"error\":\"no route PUT /station-mark\"}")
+        station.answer("PUT", "/station-mark", 404, "{\"error\":\"station mark endpoint is unavailable\"}")
       } else if mode == "refused" {
         station.answer("PUT", "/station-mark", 403, "{\"error\":\"only owners and admins\"}")
       } else {

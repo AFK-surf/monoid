@@ -215,8 +215,8 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     // (none told yet: up where the host's link is, else being opened)
     None => link_seen(if self.link_up(st) { "online" } else { "connecting" }, None, None, 0, None, None)
   }
-  let last_seen = match base_codec::json_get(listed, "last_seen") {
-    Some(base_codec::Json::Num(n, _)) => if n > 0.0 { Some(n.to_int64()) } else { None }
+  let last_seen = match self.station_last_seen_with_cloud(st, base_codec::json_get(listed, "last_seen")) {
+    Some(n) if n > 0.0 => Some(n.to_int64())
     _ => None
   }
   let input = views::StationDiagInput::{

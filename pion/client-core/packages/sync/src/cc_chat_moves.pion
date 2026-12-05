@@ -48,13 +48,17 @@ fn chat_move_of(st : String, value : base_codec::Json) -> Option[(String, Option
   }
 }
 
+fn note_chat_move_read(reads : Map[String, ChatMoveRead], st : String, session : String) -> Unit {
+  match reads.get(st) {
+    Some(read) => read.newer.set(session, true)
+    None => ()
+  }
+}
+
 fn ClientCore::chat_move_told(self : ClientCore, st : String, value : base_codec::Json) -> Unit {
   match chat_move_of(st, value) {
     Some((session, dest)) => {
-      match self.chat_move_reads.get(st) {
-        Some(read) => read.newer.set(session, true)
-        None => ()
-      }
+      note_chat_move_read(self.chat_move_reads, st, session)
       self.chat_move_changed(st, session, dest, moved_thread(value, "priorThread"))
       self.refresh_chat_moves(st)
     }
@@ -103,7 +107,7 @@ fn ClientCore::read_chat_move_page(self : ClientCore, st : String, read : ChatMo
         _ => { finish(); return }
       }
     }
-    if page.length() >= CHAT_MOVES_PAGE {
+    if page.length() > 0 {
       self.read_chat_move_page(st, read, last)
       return
     }

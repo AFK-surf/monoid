@@ -81,6 +81,7 @@ pub struct ChangingOverlay {
   pub fallback_path : Option[String]
   pub previous_chat_json : Option[String]
   pub mut done : Bool
+  mut row_changed : Bool
 }
 
 pub struct LocalOutbox {
@@ -99,6 +100,7 @@ pub struct LocalOutbox {
   in_flight_pending : Map[String, Bool]
   in_flight_overlays : Map[String, Bool]
   station_epochs : Map[String, Int64]
+  mut on_moved_reply : (String, String) -> Unit
   mut on_error : (String, String) -> Unit
   /// A message's words gone up as a file of their own (`inlineUpload`): its station, the file's path there, the words.
   pub mut on_inline_uploaded : (String, String, String) -> Unit
@@ -168,6 +170,7 @@ pub fn LocalOutbox::new(
     in_flight_pending: Map::new(),
     in_flight_overlays: Map::new(),
     station_epochs: Map::new(),
+    on_moved_reply: fn(_station : String, _session : String) -> Unit {},
     on_error: fn(_code : String, _msg : String) -> Unit {},
     on_inline_uploaded: fn(_st : String, _path : String, _text : String) -> Unit {},
     uploads_k: fn(
@@ -487,6 +490,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               fallback_path: j_opt_str(cj, "fallbackPath"),
               previous_chat_json: None,
               done: j_bool(cj, "done"),
+              row_changed: false,
             })
           }
         }
@@ -1136,6 +1140,7 @@ pub fn LocalOutbox::apply_op(
     fallback_path: fb_path,
     previous_chat_json: prev,
     done: false,
+    row_changed: false,
   }
   // Never accept credential-bearing signin.fill into the outbox; cc_calls routes it directly via call_station_read.
   if op_kind == "signin.fill" {
@@ -1161,7 +1166,7 @@ pub fn LocalOutbox::apply_op(
 
 fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, ov : ChangingOverlay, reply : HttpReply) -> Unit {
   if reply.status >= 200 && reply.status < 300 {
-    if self.keep_overlay_until_rows(ov) { return }
+    if self.acknowledge_rename(ov) { return }
     let _ = self.remove_queued_overlay(ov.station, ov.op_id)
     let burst = sql::Burst::new(self.db)
     let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {

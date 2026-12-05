@@ -186,7 +186,13 @@ fn ClientCore::pace_topic_matches(self : ClientCore, topic : protocol::Topic, st
   if topic.name == "profilePace" {
     return topic_text(topic, "station") == st
   }
-  topic.name == "profilesOverview" && topic_scope(self, topic) == choose_scope_of(st)
+  let ws = topic_scope(self, topic)
+  let station_ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  topic.name == "profilesOverview" && (if ws.length() == 0 {
+    self.membership.role_of(station_ws).is_some()
+  } else {
+    ws == station_ws
+  })
 }
 
 fn ClientCore::profile_pace_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
@@ -194,15 +200,22 @@ fn ClientCore::profile_pace_shown(self : ClientCore, topic : protocol::Topic) ->
     self.read_profile_pace(topic_text(topic, "station"))
   } else {
     let ws = topic_scope(self, topic)
-    for station in list_workspace_stations(self.db, ws) {
-      self.read_profile_pace(ws + "/" + station.id)
+    match store::list_workspace_stations_merged(self.db, ws) {
+      sql::SqlResult::Ok(stations) => {
+        for station in stations {
+          if self.pace_topic_matches(topic, station.address) {
+            self.read_profile_pace(station.address)
+          }
+        }
+      }
+      sql::SqlResult::Err(_) => ()
     }
   }
 }
 
 fn ClientCore::read_profile_pace_if_shown(self : ClientCore, st : String) -> Unit {
-  for sub in self.router.active_subs_snapshot() {
-    if self.pace_topic_matches(sub.1, st) {
+  for topic in self.all_active_topics() {
+    if self.pace_topic_matches(topic, st) {
       self.read_profile_pace(st)
       return
     }

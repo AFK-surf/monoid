@@ -1,6 +1,7 @@
 // A widget opens with its last local state while the station's current value is read.
 
 import "base_codec"
+import "i18n"
 import "protocol"
 
 fn widget_answer(state : base_codec::Json) -> base_codec::Json {
@@ -55,11 +56,14 @@ fn ClientCore::call_widget_state(self : ClientCore, id : Int64, name : String, p
       StationGot::Answered(status, answer) => if state.is_none() {
         self.reply_later(protocol::CoreEvent::Err(id, station_http_error(self.lang, status, base_codec::json_stringify(answer).to_bytes())))
       }
+      StationGot::NotAnswered("bad_response") => if state.is_none() {
+        self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }))
+      }
       StationGot::NotAnswered(reason) => if state.is_none() {
         self.reply_later(protocol::CoreEvent::Err(id, host_failure(self.lang, reason)))
       }
     }
-  }, on_drop=fn() -> Unit { if state.is_none() { self.reply_later(self.notice_stale(id)) } })
+  }, on_drop=fn() -> Unit { if state.is_none() { self.reply_later(self.notice_stale(id)) } }, require_json=true)
   match state {
     Some(value) => Some(protocol::CoreEvent::Ok(id, widget_answer(value), None))
     None => if sent { None } else { Some(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline"))) }

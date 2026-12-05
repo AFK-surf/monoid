@@ -63,6 +63,7 @@ fn ClientCore::station_get_k(
   k : (StationGot) -> Unit,
   on_drop : () -> Unit = fn() -> Unit { () },
   may : () -> Bool = fn() -> Bool { true },
+  require_json : Bool = false,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -93,20 +94,21 @@ fn ClientCore::station_get_k(
       if stands {
         match ex {
           effect::Exit::Succeeded(reply) => {
-            let body = if reply.body.length() == 0 {
-              base_codec::json_obj([])
-            } else {
-              match base_codec::json_parse(bytes_to_str(reply.body)) {
-                base_codec::JsonParseResult::Ok(j) => j
-                base_codec::JsonParseResult::Err(_) =>
-                if reply.status >= 200 && reply.status < 300 {
+            let raw = bytes_to_str(reply.body)
+            match base_codec::json_parse(raw) {
+              base_codec::JsonParseResult::Ok(body) => k(StationGot::Answered(reply.status, body))
+              base_codec::JsonParseResult::Err(_) =>
+              if reply.status >= 200 && reply.status < 300 && require_json {
+                k(StationGot::NotAnswered("bad_response"))
+              } else {
+                let body = if raw.length() == 0 || (reply.status >= 200 && reply.status < 300) {
                   base_codec::json_obj([])
                 } else {
-                  base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])
+                  base_codec::json_obj([("error", base_codec::json_str(raw))])
                 }
+                k(StationGot::Answered(reply.status, body))
               }
             }
-            k(StationGot::Answered(reply.status, body))
           }
           effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
           effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
@@ -166,7 +168,8 @@ fn is_station_read_topic(name : String) -> Bool {
 /// transfers as the workspace or any of its stations is.
 fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic, ws : String, resource_key : String) -> Bool {
   if topic.name == "profilesOverview" {
-    return topic_scope(self, topic) == ws
+    let scope_ws = topic_scope(self, topic)
+    return scope_ws.length() == 0 || scope_ws == ws
   }
   if topic.name == "profilePace" {
     return resource_key == "chats:" + topic_text(topic, "station")
