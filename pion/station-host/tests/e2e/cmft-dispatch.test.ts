@@ -163,15 +163,21 @@ async function main() {
   const c = cfg.trim().startsWith("{") ? JSON.parse(cfg) : JSON.parse(fs.readFileSync(cfg, "utf8"));
   const srv = c.mcpServers.stillfail;
   const auth = String(srv.headers.Authorization || srv.headers.authorization).replace(/\\$\\{([^}]+)\\}/g, (_, k) => process.env[k] || "");
+  const hasStreamIn = process.argv.includes("--input-format");
   let turnNum = 0;
   try { turnNum = Number(fs.readFileSync(${JSON.stringify(turnFile)}, "utf8").trim()) || 0; } catch {}
-  turnNum += 1;
-  fs.writeFileSync(${JSON.stringify(turnFile)}, String(turnNum));
-  await runTurn(srv, auth, turnNum);
-  if (!process.argv.includes("--input-format")) process.exit(0);
+  if (!hasStreamIn) {
+    turnNum += 1;
+    fs.writeFileSync(${JSON.stringify(turnFile)}, String(turnNum));
+    await runTurn(srv, auth, turnNum);
+    process.exit(0);
+  }
   const rl = readline.createInterface({ input: process.stdin });
   for await (const line of rl) {
     if (!line.trim()) continue;
+    let msg = null;
+    try { msg = JSON.parse(line); } catch {}
+    if (msg && msg.type === "control_request") continue;
     turnNum += 1;
     fs.writeFileSync(${JSON.stringify(turnFile)}, String(turnNum));
     await runTurn(srv, auth, turnNum);
