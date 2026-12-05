@@ -401,3 +401,44 @@ test "weixin HTTP 200 non-JSON responses fail as unconfirmed" {
     "valid getuploadurl JSON accepted",
   )
 }
+
+test "weixin_resolve_outbound_path preserves Windows drive and UNC absolute paths" {
+  // Windows drive-letter snapshot paths must pass straight through without prepending session_workspace
+  debug_assert(
+    weixin_resolve_outbound_path("C:\\room", "C:\\room\\uploads\\snapshot.png")
+    == Ok("C:\\room\\uploads\\snapshot.png"),
+    "Windows backslash drive path kept as-is",
+  )
+  debug_assert(
+    weixin_resolve_outbound_path("C:\\room", "d:/other/uploads/pic.jpg")
+    == Ok("d:/other/uploads/pic.jpg"),
+    "Windows forward-slash drive path kept as-is",
+  )
+  debug_assert(
+    weixin_resolve_outbound_path("C:\\room", "\\\\server\\share\\uploads\\doc.pdf")
+    == Ok("\\\\server\\share\\uploads\\doc.pdf"),
+    "Windows UNC path kept as-is",
+  )
+  debug_assert(
+    weixin_resolve_outbound_path("C:\\room", "\\\\?\\C:\\room\\uploads\\snapshot.png")
+    == Ok("\\\\?\\C:\\room\\uploads\\snapshot.png"),
+    "Windows extended-length path kept as-is",
+  )
+  // Relative path against Windows workspace joins cleanly with backslash
+  debug_assert(
+    weixin_resolve_outbound_path("C:\\room\\", "sub\\note.txt")
+    == Ok("C:\\room\\sub\\note.txt"),
+    "relative path joined cleanly onto Windows workspace",
+  )
+  debug_assert(
+    weixin_resolve_outbound_path("C:\\", "note.txt")
+    == Ok("C:\\note.txt"),
+    "relative path joined cleanly onto Windows drive root",
+  )
+  // POSIX absolute path remains unchanged
+  debug_assert(
+    weixin_resolve_outbound_path("/room", "/room/uploads/snapshot.png")
+    == Ok("/room/uploads/snapshot.png"),
+    "POSIX absolute path kept as-is",
+  )
+}

@@ -129,6 +129,27 @@ pub fn weixin_recheck_live_binding(
   Err("WeChat connect binding was replaced; cannot send to old thread")
 }
 
+// Returns true if `path` is absolute on POSIX (`/…`) or Windows (`C:\…`, `C:/…`, `\\…`,
+// or single-leading `\` on win32).
+fn wx_is_absolute_path(path : String) -> Bool {
+  if path.starts_with("/") || path.starts_with("\\\\") {
+    return true
+  }
+  if station_sys::os_name() == "win32" && path.starts_with("\\") {
+    return true
+  }
+  if path.length() >= 3 {
+    let b0 = path.code_unit_at(0) & 0xFF
+    let b1 = path.code_unit_at(1) & 0xFF
+    let b2 = path.code_unit_at(2) & 0xFF
+    let is_alpha = (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122)
+    if is_alpha && b1 == 58 && (b2 == 47 || b2 == 92) {
+      return true
+    }
+  }
+  false
+}
+
 // Resolves an outbound file path (absolute or relative to the session workspace).
 pub fn weixin_resolve_outbound_path(
   session_workspace : String,
@@ -138,16 +159,25 @@ pub fn weixin_resolve_outbound_path(
   if trimmed == "" {
     return Err("weixin outbound file path is empty")
   }
-  if trimmed.starts_with("/") {
+  if wx_is_absolute_path(trimmed) {
     Ok(trimmed)
   } else {
     let ws = session_workspace.trim()
     if ws == "" {
       return Err("weixin outbound relative file path requires a session workspace: " + trimmed)
     }
+    let sep = if ws.contains("\\") && !ws.contains("/") { "\\" } else { "/" }
     let mut end = ws.length()
-    while end > 1 && ws.slice(end - 1, end) == "/" { end = end - 1 }
-    Ok(ws.slice(0, end) + "/" + trimmed)
+    while end > 1 && (ws.slice(end - 1, end) == "/" || ws.slice(end - 1, end) == "\\") {
+      if end == 3 && ws.length() >= 3 && (ws.code_unit_at(1) & 0xFF) == 58 { break }
+      end = end - 1
+    }
+    let base = ws.slice(0, end)
+    if base.ends_with("/") || base.ends_with("\\") {
+      Ok(base + trimmed)
+    } else {
+      Ok(base + sep + trimmed)
+    }
   }
 }
 
