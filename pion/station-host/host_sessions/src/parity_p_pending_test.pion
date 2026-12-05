@@ -3,6 +3,7 @@
 // profile-hours-bounded, projects-bounded, policy-checks-bounded, and policy-decisions-scope.
 
 import "base_codec"
+import "builders_legacy"
 import "readops_core"
 import "sql_db"
 import "station_drivers"
@@ -84,6 +85,107 @@ test "parity(pasted-messages): pasted text, edits, letters, quoted files, and ma
   debug_assert(m3.contains("(sent with that message, not again)") && !m3.contains("Attached files:"), "quoted file not re-listed: " + m3)
   debug_assert(!m4.contains("Attached files:") && m4.contains("hi"), "malformed attachment list rejected whole: " + m4)
   debug_assert(m5.contains("from peer") && m5.contains("Attached files:") && m5.contains("/uploads/notes.txt (notes.txt, 90 bytes)"), "letter includes attachment: " + m5)
+  db.close()
+}
+
+test "parity(pasted-messages): role=page quote maps its own screenshot among multiple images" {
+  let db = si_open_store()
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','claude','cc','/w/s1','t1',1,1,'ws1')",
+    [],
+  ).is_ok(), "insert session")
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", [])
+  let shots = "[{\"name\":\"first.png\",\"path\":\"/uploads/1.png\",\"size\":100},{\"name\":\"second.png\",\"path\":\"/uploads/2.png\",\"size\":200}]"
+  let q_named = "[{\"author\":\"Preview\",\"text\":\"btn\",\"comment\":\"fix\",\"ts\":\"1.0\",\"role\":\"page\",\"file\":\"second.png\"}]"
+  let q_fallback = "[{\"author\":\"Preview\",\"text\":\"hdr\",\"comment\":\"\",\"ts\":\"1.0\",\"role\":\"page\"}]"
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at) VALUES(1,1,'message','1.1','person','u1','check',?1,?2,10)", [base_codec::json_str(shots), base_codec::json_str(q_named)])
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at) VALUES(1,2,'message','2.1','person','u1','also',?1,?2,20)", [base_codec::json_str(shots), base_codec::json_str(q_fallback)])
+  let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL),(1,2,'s1',NULL)", [])
+
+  let batches = match pending_batches(db, InboxNotices::new()) {
+    Ok(bs) => bs
+    Err(e) => panic("pending_batches failed: " + e.message)
+  }
+  debug_assert(batches.length() == 1 && batches[0].messages.length() == 2, "expected 2 delivered messages")
+  let m0 = batches[0].messages[0]
+  let m1 = batches[0].messages[1]
+  debug_assert(
+    m0.contains("a web page shown in the chat's preview (Preview), marked with its number in its own screenshot /uploads/2.png 1.0 in this conversation"),
+    "role=page must point to second.png path: " + m0,
+  )
+  debug_assert(!m0.contains("own screenshot /uploads/1.png"), "must not pick first.png: " + m0)
+  debug_assert(
+    m0.contains("Attached files:") && m0.contains("/uploads/1.png (first.png, 100 bytes)") && m0.contains("/uploads/2.png (second.png, 200 bytes)"),
+    "both screenshots remain listed under Attached files: " + m0,
+  )
+  debug_assert(
+    m1.contains("a web page shown in the chat's preview (Preview), marked with its number in the attached screenshot 1.0 in this conversation"),
+    "role=page without file falls back to attached screenshot: " + m1,
+  )
+  db.close()
+}
+
+test "parity(pending-legacy-bounded): legacy DB without entries_edits/entries_target resolves pending edits via bounded_edit_key without full scan" {
+  let db = si_open_store()
+  debug_assert(db.exec(
+    "DROP INDEX IF EXISTS entries_edits;" +
+    "DROP INDEX IF EXISTS entries_target;" +
+    "DROP VIEW IF EXISTS merged;" +
+    "CREATE TABLE legacy_edit_meta(id INTEGER PRIMARY KEY, scanned INTEGER NOT NULL, old_index INTEGER NOT NULL);" +
+    "CREATE TABLE legacy_edit_dirty(thread INTEGER NOT NULL, target INTEGER NOT NULL, PRIMARY KEY(thread, target));" +
+    "INSERT INTO legacy_edit_meta(id, scanned, old_index) VALUES(1, 0, 0);" +
+    "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, m.text, m.attachments, m.quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, NULL AS edited_at, m.letter FROM entries m CROSS JOIN legacy_edit_meta lm WHERE lm.id=1 AND m.kind='message';",
+  ).is_ok(), "install unscanned legacy schema")
+  debug_assert(!(match builders_legacy::merged_read_ready(db) { Ok(b) => b; Err(_) => true }), "legacy DB must report merged_read_ready = false")
+
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','claude','cc','/w/s1','t1',1,1,'ws1')",
+    [],
+  ).is_ok(), "insert session")
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", [])
+  let normal_att = "[{\"name\":\"notes.txt\",\"path\":\"/uploads/notes.txt\",\"size\":90}]"
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','u1','orig-1',1)", [])?
+    for i in 2..<990 {
+      let _ = t.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','u1','noise',?1)",
+        [base_codec::json_int(i), base_codec::json_str(i.to_string() + ".1")],
+      )?
+    }
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,990,'message','990.1','person','u1','orig-tail',990)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,at) VALUES(1,995,'edit',990,NULL,'person','u1','corrected-tail',?1,995)", [base_codec::json_str(normal_att)])?
+    for i in 996..<1001 {
+      let _ = t.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','u1','tail-noise',?1)",
+        [base_codec::json_int(i), base_codec::json_str(i.to_string() + ".1")],
+      )?
+    }
+    Ok(())
+  })
+  let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL),(1,990,'s1',NULL)", [])
+
+  // Verify base said query has no correlated subquery / no SCAN on entries.
+  let plan = p_plan_text(
+    db,
+    "SELECT s.*,0 AS letter,d.thread,d.n,m.text AS incoming FROM deliveries d JOIN sessions s ON s.key=d.session JOIN threads t ON t.id=d.thread JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",
+    [],
+  )
+  debug_assert(!plan.contains("SCAN m") && !plan.contains("CORRELATED"), "no full scan or correlated subquery: " + plan)
+
+  let batches = match pending_batches(db, InboxNotices::new()) {
+    Ok(bs) => bs
+    Err(e) => panic("pending_batches on legacy DB failed: " + e.message)
+  }
+  debug_assert(batches.length() == 1 && batches[0].messages.length() == 2, "expected 2 delivered messages on legacy DB")
+  let m0 = batches[0].messages[0]
+  let m1 = batches[0].messages[1]
+  debug_assert(m0.contains("orig-1"), "old message delivered without full scan: " + m0)
+  debug_assert(
+    m1.contains("corrected-tail") && m1.contains("/uploads/notes.txt (notes.txt, 90 bytes)"),
+    "tail message resolved via bounded_edit_key: " + m1,
+  )
   db.close()
 }
 

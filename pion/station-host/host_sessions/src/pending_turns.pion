@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_legacy"
 import "readops_core"
 import "sql_db"
 import "host_connects"
@@ -62,10 +63,25 @@ fn format_incoming_message(text : String, attachments_json : String, quotes_json
   for q in quotes {
     let role = field(q, "role")
     let author = field(q, "author")
-    let whose = if role == "page" {
-      "a page open in the app (" + author + ")"
+    let qfile = field(q, "file")
+    let whose = if role == "agent" {
+      "your own earlier message"
+    } else if role == "page" {
+      let mut shot_path = ""
+      if qfile != "" {
+        for a in attachments {
+          if field(a, "name") == qfile { shot_path = field(a, "path"); break }
+        }
+      }
+      if shot_path != "" {
+        "a web page shown in the chat's preview (" + author + "), marked with its number in its own screenshot " + shot_path
+      } else {
+        "a web page shown in the chat's preview (" + author + "), marked with its number in the attached screenshot"
+      }
     } else if role == "image" {
-      "an image shown in the chat (" + author + ")"
+      "an image marked in the chat (" + author + "), its number pinned on the marked image attached"
+    } else if role == "pdf" {
+      "a PDF shown in the chat's preview (" + author + ")"
     } else if role == "file" {
       "a file shown in the chat's preview (" + author + "), its lines and heading in the file's own text"
     } else {
@@ -73,7 +89,6 @@ fn format_incoming_message(text : String, attachments_json : String, quotes_json
     }
     let ts = field(q, "ts")
     let mut which = if ts != "" { whose + " " + ts + " in this conversation" } else { whose }
-    let qfile = field(q, "file")
     if qfile != "" && role != "page" && role != "image" {
       for a in attachments {
         if field(a, "name") == qfile {
@@ -187,7 +202,28 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
 }
 
 fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let said = db.all("SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,CASE WHEN ed.n IS NULL THEN m.text ELSE ed.text END AS incoming,COALESCE(CASE WHEN ed.n IS NULL THEN m.attachments ELSE ed.attachments END,'') AS incoming_attachments,COALESCE(CASE WHEN ed.n IS NULL THEN m.quotes ELSE ed.quotes END,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n LEFT JOIN entries ed ON ed.thread=m.thread AND ed.n=(SELECT MAX(x.n) FROM entries x WHERE x.thread=m.thread AND x.target=m.n) WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
+  let edits_ready = match builders_legacy::merged_read_ready(db) { Ok(b) => b; Err(_) => false }
+  let said = db.all("SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
+  for row in said {
+    let thr = sql_db::row_val(row, "thread")
+    let nval = sql_db::row_val(row, "n")
+    let merged_row = if edits_ready {
+      db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM merged WHERE thread=?1 AND n=?2", [thr, nval])?
+    } else {
+      match builders_legacy::bounded_edit_key(db, thr, nval) {
+        Ok(builders_legacy::EditKey::Key(Some(ek))) => db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM entries WHERE thread=?1 AND n=CAST(?2 AS INTEGER)", [thr, base_codec::json_str(ek)])?
+        _ => None
+      }
+    }
+    match merged_row {
+      Some(ed) => {
+        row.set("incoming", sql_db::row_val(ed, "text"))
+        row.set("incoming_attachments", sql_db::row_val(ed, "attachments"))
+        row.set("incoming_quotes", sql_db::row_val(ed, "quotes"))
+      }
+      None => ()
+    }
+  }
   let letters_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,"
   let letters_tail = ",'' AS incoming_quotes,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid"
   let letters = match db.all(letters_head + "COALESCE(l.attachments,'') AS incoming_attachments" + letters_tail, []) {
