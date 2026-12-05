@@ -493,7 +493,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
           // switcher liquid-glass pill stays alive for the 610ms popover close morph and top-bar pills never remount.
           if kind == "home" {
             let workspace = fn() { sfbase::workspace_in_view(src).0 }
-            outer.show(fn() { workspace() is Some(_) }, at_once=true, fn(bar) {
+            outer.box(fn(bar) {
               let view = fn() {
                 if home_waiting.get() {
                   Option::None
@@ -532,7 +532,8 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
               |> ignore
               home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), workspace, view, chats_err=chats_err, bell=fn() { !home_waiting.get() }, shown=fn() { sfbase::app.nav.shows(serial) })
             }, loc="src/sfapp/home_node.mbt:167:3-175:5@stillfail")
-            outer.show(fn() { workspace() is Some(_) && !home_waiting.get() && sfpages::search_on_lists() }, fn(s) {
+            |> ignore
+            outer.show(fn() { !home_waiting.get() && sfpages::search_on_lists() }, fn(s) {
               if serial != 0 {
                 tab_body_comes_in(s, serial)
               }
