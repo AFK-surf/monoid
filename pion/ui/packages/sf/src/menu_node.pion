@@ -1352,7 +1352,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
   parent.box(made_for=loc, fn(parent) {
     let mut iconed = false
     for let mut i = 0; i < snap_items.length(); i = i + 1 {
-      if snap_items[i] is Some(it) && it.chosen is Option::None && it.icon != "" {
+      if snap_items[i] is Some(it) && (it.chosen is Option::None || check_end) && it.icon != "" {
         iconed = true
         break
       }
@@ -1563,7 +1563,7 @@ fn menu_back_row_node(parent : view::View, title : () -> String, back : Option[(
 fn menu_level_past(items : Array[Option[MenuItem]], extra : (Int) -> MenuExtra, check_end : Bool) -> Double {
   let mut iconed = false
   for let mut i = 0; i < items.length(); i = i + 1 {
-    if items[i] is Some(it) && it.chosen is Option::None && it.icon != "" {
+    if items[i] is Some(it) && (it.chosen is Option::None || check_end) && it.icon != "" {
       iconed = true
       break
     }
