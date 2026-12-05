@@ -694,6 +694,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
+      c_shims_changed: ${{ steps.c-shims.outputs.changed }}
     steps:
       - name: Record job start time
         run: |
@@ -702,6 +703,49 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v5
+
+      - name: Check whether C sys shims changed
+        id: c-shims
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "c_shims_changed=true (event=$GITHUB_EVENT_NAME)"
+            exit 0
+          fi
+          pat='^(pion/station/packages/host_shim/native/|pion/station-main/packages/station_sys/native/|\.github/workflows/pion-station-main\.yml$)'
+          changed_files=""
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            before="${{ github.event.before }}"
+            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
+              && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1 \
+              && changed_files="$(git diff --name-only "$before" "$GITHUB_SHA" 2>/dev/null)"; then
+              :
+            else
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+              echo "c_shims_changed=true (fallback: before unavailable)"
+              exit 0
+            fi
+          else
+            if bash scripts/git-history.sh main >/dev/null 2>&1 \
+              && base="$(git merge-base origin/main HEAD 2>/dev/null)" \
+              && [ -n "$base" ] \
+              && changed_files="$(git diff --name-only "$base" "$GITHUB_SHA" 2>/dev/null)"; then
+              :
+            else
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+              echo "c_shims_changed=true (fallback: merge-base unavailable)"
+              exit 0
+            fi
+          fi
+          if printf '%s\n' "$changed_files" | grep -qE "$pat"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "c_shims_changed=true"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "c_shims_changed=false"
+          fi
+
       - uses: ./.github/actions/node
 
       - name: Check whether shell-station targets are prebuilt
@@ -788,6 +832,8 @@ jobs:
           fi
 
   c-sys-shims:
+    needs: [pion-main-unit]
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -824,6 +870,8 @@ jobs:
           fi
 
   c-sys-shims-macos:
+    needs: [pion-main-unit]
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
     runs-on: macos-26
     timeout-minutes: 3
     steps:
@@ -861,6 +909,8 @@ jobs:
           fi
 
   c-sys-shims-windows:
+    needs: [pion-main-unit]
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 3
     steps:
