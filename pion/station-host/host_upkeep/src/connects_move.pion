@@ -354,7 +354,13 @@ fn random_token() -> Result[String,String] { match new_share_id() { Ok(i) => Ok(
 fn fingerprint_of(entry : base_codec::Json) -> String {
   let kind = if jstr(entry,"kind") != "" { jstr(entry,"kind") } else { "slack" }
   let own = jget(entry,kind)
-  let secret = match kind { "feishu" => jstr(own,"appId"); "comma" => jstr(own,"token"); "group" => jstr(own,"key"); _ => jstr(own,"botToken") }
+  let secret = match kind {
+    "feishu" => jstr(own,"appId")
+    "comma" => jstr(own,"token")
+    "group" => jstr(own,"key")
+    "weixin" => jstr(own,"token")
+    _ => jstr(own,"botToken")
+  }
   if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }
 }
 

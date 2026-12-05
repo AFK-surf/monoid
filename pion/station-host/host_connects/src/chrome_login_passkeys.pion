@@ -15,15 +15,15 @@ fn chrome_login_authenticator(request : (String,Array[(String,base_codec::Json)]
   let items : Array[String] = []
   for key in records.keys() { items.push(records[key]) }
   held.unlock()
-  for raw in items { chrome_install_passkey(request,id,raw) }
+  for raw in items { let _ = install_chrome_passkey(request,id,raw) }
   Ok(id)
 }
 
-fn chrome_install_passkey(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], id : String, raw : String) -> Unit {
+fn install_chrome_passkey(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], id : String, raw : String) -> Result[base_codec::Json,String] {
   if base_codec::json_parse(raw) is Ok(Obj(fields)) {
     base_codec::json_obj_set(fields,"isResidentCredential",base_codec::json_bool(true))
-    let _ = request("WebAuthn.addCredential",[input_word("authenticatorId",id),("credential",base_codec::json_obj(fields))])
-  }
+    request("WebAuthn.addCredential",[input_word("authenticatorId",id),("credential",base_codec::json_obj(fields))])
+  } else { Err("invalid browser passkey") }
 }
 
 fn run_login_passkeys(w : World, ws : String, stop : host_runtime::CancelToken, target : String, url : String, held : Mutex[Map[String,String]], ready : Channel[Result[Unit,String]], shown : Mutex[String]) -> Unit {

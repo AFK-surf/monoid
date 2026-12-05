@@ -125,9 +125,11 @@ fn finalize_overview_json(
   elevation : Option[host_upkeep::ElevationDoor],
   manages : Bool,
   assets : String,
+  can_request_permission : Bool = true,
 ) -> base_codec::Json {
   if let Some(h) = connects {
     if let Some(service) = h.screen_service { overview.push(("screenService", service.view(manages))) }
+    if let Some(grants) = h.permission_overview(can_request_permission) { overview.push(("permissions",grants)) }
   }
   if let Some(elev) = elevation { overview.push(("elevation", elev.view(manages))) }
   append_overview_built_at(overview, assets)
@@ -219,6 +221,8 @@ fn build_overview_fields(
     ("slackTeams", slack_teams),
     ("slackApps", slack_apps),
     ("feishuRegistrations", registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("weixin", base_codec::json_bool(true)),
+    ("weixinRegistrations", weixin_registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr([])),
@@ -254,7 +258,8 @@ fn build_overview_fields(
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ]
-  OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets))
+  let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
+  OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission))
 }
 
 fn publish_overview(
@@ -520,11 +525,20 @@ fn admin_delete_connect_begin(
 ) -> Result[Option[Channel[Bool]], host_http::Reply] {
   if host_upkeep::connect_busy(w, data, connect_id) { return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: delete it once it is there"))])))) }
   match pending.admit_write(db, false) { Some(r) => return Err(r); None => () }
+  let prev_weixin : Array[host_connects::LiveConnectConfig] = []
+  for c in host_connects::read_connects_config_path(data) {
+    if c.id == connect_id && c.kind == "weixin" {
+      prev_weixin.push(c)
+    }
+  }
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     host_connects::delete_connect_config_fields(fields, connect_id)
   }) {
     Err(e) => return Err(reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
     Ok(_) => ()
+  }
+  for wc in prev_weixin {
+    host_connects::cleanup_weixin_state(data, wc)
   }
   owner.comma_bridge.clear_auth_failed(connect_id)
   owner.group_bridge.clear_auth_failed(connect_id)

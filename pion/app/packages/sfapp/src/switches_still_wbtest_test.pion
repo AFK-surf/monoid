@@ -279,7 +279,7 @@ fn switch_places(t : ui::Tester) -> mbt_compat::OrderedMap[String, (Double, Doub
     let x1 = mbt_compat::cmp_minimum(x + w, a1)
     let y1 = mbt_compat::cmp_minimum(y + h, b1)
     if x1 - x0 >= 1.0 && y1 - y0 >= 1.0 {
-      out.set("\{mbt_compat::mbt_debug_render(((node.role).__mbt_debug_repr()))} \{node.label}", node.rect)
+      out.set("\{mbt_compat::mbt_debug_render(invar_dbg_role(node.role))} \{node.label}", node.rect)
     }
   }
   out
@@ -505,7 +505,7 @@ fn switches_walk(mode : String, s : Screen, ms : Double, found : mbt_compat::Ord
         mbt_compat::mbt_println(("SWITCHES_UNREACHED \{at}").to_string())
         continue
       }
-      let own = "\{mbt_compat::mbt_debug_render(((sw.1).__mbt_debug_repr()))} \{sw.2}"
+      let own = "\{mbt_compat::mbt_debug_render(invar_dbg_role(sw.1))} \{sw.2}"
       mbt_compat::mbt_println(("SWITCHES_TRY \{at}").to_string())
       if sw.0 == "opener" {
         // (opened, its choices read, shut again; then each: opened again, the choice pressed, measured from there)

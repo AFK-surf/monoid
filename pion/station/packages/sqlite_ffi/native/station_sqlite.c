@@ -44,6 +44,7 @@ extern int sqlite3_reset(sqlite3_stmt *stmt);
 extern int sqlite3_clear_bindings(sqlite3_stmt *stmt);
 extern int sqlite3_step(sqlite3_stmt *stmt);
 extern int sqlite3_stmt_readonly(sqlite3_stmt *stmt);
+extern int sqlite3_stmt_status(sqlite3_stmt *stmt, int op, int resetFlg);
 extern int sqlite3_bind_parameter_count(sqlite3_stmt *stmt);
 extern int sqlite3_bind_null(sqlite3_stmt *stmt, int i);
 extern int sqlite3_bind_int64(sqlite3_stmt *stmt, int i, int64_t v);
@@ -400,6 +401,14 @@ int32_t stq_stmt_readonly(int64_t stmt_h) {
         return 0;
     }
     return (int32_t)sqlite3_stmt_readonly(stmt);
+}
+
+int32_t stq_stmt_status(int64_t stmt_h, int32_t op, int32_t reset) {
+    sqlite3_stmt *stmt = lookup_stmt(stmt_h);
+    if (stmt == NULL) {
+        return 0;
+    }
+    return (int32_t)sqlite3_stmt_status(stmt, (int)op, (int)reset);
 }
 
 // Single-owner thread contract: g_table_lock protects only slot lookup/alloc/free;

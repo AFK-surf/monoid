@@ -112,6 +112,10 @@ fn runtime_cloud_op_k(
   may_send : () -> Bool = fn() -> Bool { true },
   fence : Option[() -> Bool] = None,
 ) -> Unit {
+  match sess.comma {
+    Some(comma) => { comma_cloud_op_k(sess, comma, sub, method, path, body, k, after_write, may_send); return }
+    None => ()
+  }
   let lang = sess_lang(sess)
   let (origin, still_current, auth) = match runtime_cloud_auth(sess, sub, fence=fence) {
     Some(x) => x

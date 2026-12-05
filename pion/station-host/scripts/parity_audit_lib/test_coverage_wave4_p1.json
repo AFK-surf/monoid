@@ -156,13 +156,11 @@
     },
     {
       "ts_file": "station/test/permissions.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [{"file": "pion/station-host/host_connects/src/helper_permission_watch_test.pion", "test": "the Helper overview reports ordered macOS permissions and includes Local Network only when known"}],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "/permissions/request HTTP route, macOS TCC/Helper/Screen/Disk permission status and refusal wording"
-      ],
-      "notes": "Requires macOS Helper/Screen permission HTTP route harness."
+      "missing_assertions": ["HelperFiles event and TTL matrix, local-network settings and prompts for removable and network disks"],
+      "notes": "mac_screen_audio.mjs reaches the permissions route and overview event over real member QUIC, checking write permission and grant ordering. simulator_screen.mjs checks native Helper screen recording status through MCP."
     },
     {
       "ts_file": "station/test/person-carry.test.ts",

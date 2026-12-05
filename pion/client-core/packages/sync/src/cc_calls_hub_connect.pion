@@ -201,7 +201,8 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
     (io.hub)(if name == "connect.hubVerify" { "connect.verify" } else { "connect.reconnect" }, [("connectId", base_codec::json_str(cid))], report)
     "connect.hubMoveIn" => {
       self.hub_connects.moving.set(target, true)
-      hub_move_in(io, cid, report)
+      let source_station = st.slice(ws.length() + 1, st.length())
+      hub_move_in(io, cid, report, source_station=source_station)
     }
     "connect.hubMoveOut" if hub_connect_id(cid) && revision > 0L => {
       self.hub_connects.moving.set(target, true)

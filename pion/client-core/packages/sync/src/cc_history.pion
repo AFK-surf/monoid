@@ -115,14 +115,10 @@ pub struct HistoryState {
   station_epochs : Map[String, Int64]
   // what was asked of the stations this run, in order (for the tests: `ClientCore::history_asked_log`)
   asked_log : Array[String]
-  // the workspace the page says it shows (`client.focus`'s `workspace`, else its chat's), none while it says none
-  // (`attend.ts` `currentWorkspaces`): the page's, kept across accounts
-  mut focus_ws : Option[String]
-  mut focus_chat_ws : Option[String]
 }
 
 pub fn HistoryState::new() -> HistoryState {
-  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], focus_ws: None, focus_chat_ws: None }
+  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [] }
 }
 
 pub fn HistoryState::clear(self : HistoryState) -> Unit {

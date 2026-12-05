@@ -111,6 +111,8 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
   identity, per-`(workspace, session_id)` root isolation, `O_NOFOLLOW` path walks (zero symlink
   escape), bounded staging quota, and offset `pread`/`pwrite` I/O.
 
+Screen duplex streams negotiate `istream.mediaDatagrams` through the mesh front or the shell before reading screen input. The successful reply carries `x-screen-dgram`. Previews and requests with pipelined input stay on the stream so datagram acknowledgements start at a known frame boundary.
+
 ## Verification
 
 ```sh

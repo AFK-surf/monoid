@@ -393,6 +393,13 @@ fn ComposerManager::resolve_at(self : ComposerManager, key : String) -> Option[(
   }
 }
 
+fn ComposerManager::canonical_key(self : ComposerManager, key : String) -> String {
+  match self.resolve_at(key) {
+    Some((st, ch)) => draft_key_for(st, ch)
+    None => key
+  }
+}
+
 fn ComposerManager::parse_quote_json(q : base_codec::Json, qid : String) -> ComposerQuote {
   let author = match cm_opt_str(q, "author") { Some(s) => s; None => "" }
   let text = match cm_opt_str(q, "text") { Some(s) => s; None => "" }
@@ -672,14 +679,15 @@ fn ComposerManager::ensure_id(self : ComposerManager, s : ComposerState) -> Stri
   s.id
 }
 
-fn ComposerManager::state_for(self : ComposerManager, key : String) -> ComposerState {
+fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> ComposerState {
+  let key = self.canonical_key(raw_key)
   match self.states.get(key) {
     Some(existing) => {
       self.touch_state_lru(key)
       existing
     }
     None => {
-      let kept_j = match self.resolve_at(key) {
+      let kept_j = match self.resolve_at(raw_key) {
         Some((st, ch)) => match store::get_draft(self.db, st, ch) {
           sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
             base_codec::JsonParseResult::Ok(j) => j
@@ -806,7 +814,7 @@ pub fn ComposerManager::put_draft(
   chat : String,
   value : base_codec::Json,
 ) -> base_codec::Json {
-  let key = draft_key_for(station, chat)
+  let key = self.canonical_key(draft_key_for(station, chat))
   let was = self.state_for(key)
   let s = self.state_from_draft(value)
   let blank = trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0
@@ -1414,78 +1422,4 @@ pub fn ComposerManager::take(
     ("uploads", base_codec::json_arr(uploads_j)),
     ("version", base_codec::json_int(version)),
   ])
-}
-
-/// `composer.restore`
-pub fn ComposerManager::restore(
-  self : ComposerManager,
-  key : String,
-  err : Option[String],
-  unless_written : Bool,
-) -> base_codec::Json {
-  let s = self.state_for(key)
-  let back = match s.taken {
-    None => return base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))])
-    Some(t) => t
-  }
-  // (taken with words of its own: its quotes and files back after what is there now, the words as they are now)
-  if back.kept {
-    return self.restore_kept(key, s, back, err)
-  }
-  if unless_written && (trim_ws_cm(s.text).length() > 0 || s.files.length() > 0 || s.quotes.length() > 0) {
-    s.taken = None
-    return base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))])
-  }
-  s.taken = None
-  s.text = back.text
-  s.rev += 1
-  s.quotes = back.quotes
-  s.files = back.files
-  s.id = back.id
-  s.error = err
-  let v = self.changed(key, s, count=true)
-  base_codec::json_obj([("version", base_codec::json_int(v)), ("back", base_codec::json_bool(true))])
-}
-
-/// `composer.carry`
-pub fn ComposerManager::carry(self : ComposerManager, from : String, to : String) -> Int {
-  let s = self.state_for(from)
-  if from == to {
-    return s.version
-  }
-  let was = self.state_for(to)
-  let next_taken = match s.taken {
-    Some(t) => Some(t)
-    None => was.taken
-  }
-  let next_to = ComposerState::{
-    text: s.text,
-    rev: was.rev + 1,
-    quotes: s.quotes,
-    focus: None,
-    files: s.files,
-    starting: false,
-    error: None,
-    version: was.version,
-    taken: next_taken,
-    id: s.id,
-    recall: s.recall,
-  }
-  let next_from = ComposerState::{
-    text: "",
-    rev: s.rev + 1,
-    quotes: [],
-    focus: None,
-    files: [],
-    starting: false,
-    error: None,
-    version: s.version,
-    taken: None,
-    id: "",
-    recall: [],
-  }
-  self.states.set(to, next_to)
-  self.states.set(from, next_from)
-  let _ = self.changed(from, next_from, count=true)
-  self.changed(to, next_to, count=true)
 }

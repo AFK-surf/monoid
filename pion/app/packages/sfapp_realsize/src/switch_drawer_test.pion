@@ -378,7 +378,7 @@ fn sd_sheet_seen(t : ui::Tester) -> Option[Array[(String, String, Double)]] {
   let rows = []
   for i, s in all {
     if i != di && within(i) {
-      rows.push((mbt_compat::mbt_debug_render(((s.role).__mbt_debug_repr())).to_string(), s.label, s.rect.1))
+      rows.push((mbt_compat::mbt_debug_render(invar_dbg_role(s.role)).to_string(), s.label, s.rect.1))
     }
   }
   let held = if rows.length() >= 2 {

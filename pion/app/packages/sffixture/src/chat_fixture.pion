@@ -315,6 +315,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : mbt_compat::Order
           with_memory_mbui_viz_message(rich_chat(f.older))
         } else if f.mode == "chat-file-links" {
           with_file_links(rich_chat(f.older))
+        } else if f.mode.starts_with("chat-service-link") {
+          with_service_link(rich_chat(f.older))
         } else if f.mode == "chat-table-images" {
           with_table_images(rich_chat(f.older))
         } else if f.mode == "chat-table-cells" {
@@ -2147,6 +2149,32 @@ pub fn with_file_links(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
         _ => []
       }
       all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), file_links_answer, "1 分钟前", ({ let __mbt_pairs_3028_101 : Array[(String, mbt_compat::MbtJson)] = [("attachments", mbt_compat::MbtJson::Array([file("release.html", 0, 0, 1200), file("界面草图.png", 600, 400, 18000)])), ("placed", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("release.html"), mbt_compat::MbtJson::String("界面草图.png")])), ("md", file_links_md), ("ending", mbt_compat::MbtJson::String("all_done"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_3028_101) })))
+      o.set("messages", mbt_compat::MbtJson::Array(all))
+      mbt_compat::MbtJson::Object(o)
+    }
+    _ => v
+  }
+}
+
+///|
+/// MBUI_FIXTURE=chat-service-link (-stopped: the service stopped; -long: its command a long one): a last message
+/// naming the first chat's web service (j-web) by a link within a sentence, its capsule over it and, with a mouse
+/// resting on it, its hover card.
+pub fn with_service_link(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+  match v {
+    mbt_compat::MbtJson::Object(m) => {
+      let o = m.copy()
+      let all = match mbt_compat::ordered_map_get_mapkey(m, "messages") {
+        Some(mbt_compat::MbtJson::Array(a)) => a.copy()
+        _ => []
+      }
+      let s = fn(x : String) { mbt_compat::MbtJson::String(x) }
+      let n = fn(x : Int) { mbt_compat::MbtJson::Number(x.to_double(), Option::None) }
+      let span = fn(a : Int, b : Int) { mbt_compat::MbtJson::Array([n(a), n(b)]) }
+      let to = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("card", s("service")), ("station", s("ws1/st1")), ("job", s("j-web"))]))
+      let attrs = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("href", s(service_link_href)), ("to", to)]))
+      let md = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Array([s("p"), mbt_compat::MbtJson::Array([span(0, 4), mbt_compat::MbtJson::Array([s("a"), mbt_compat::MbtJson::Array([span(5, 26)]), attrs]), span(79, 87)])])])
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), service_link_answer, "1 分钟前", mbt_compat::ordered_map_from_array([("md", md), ("ending", s("all_done"))])))
       o.set("messages", mbt_compat::MbtJson::Array(all))
       mbt_compat::MbtJson::Object(o)
     }

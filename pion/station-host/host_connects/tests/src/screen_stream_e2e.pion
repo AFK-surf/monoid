@@ -53,23 +53,20 @@ fn run_screen_stream_case(
   let view = views.join(screen, reader, true, false, 1L)
   let macs : Array[base_codec::Json] = []
   let portals : Array[base_codec::Json] = []
-  let pipe = host_connects::ScreenCapture::{
-    input: fn(mac : base_codec::Json, _linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit, String] {
-      macs.push(mac)
-      portals.push(portal)
-      Ok(())
-    },
-    next: fn(_first : Bool, _force : Bool) -> Result[Option[host_connects::ScreenVideo], String] {
+  let pipe = host_connects::ScreenCapture::from_backend(
+    screen,
+    "fixture",
+    fn(_first : Bool, _force : Bool) -> Result[Option[host_connects::ScreenVideo], String] {
       let op = if watch_first && view.control.load() == 1 { "watch" } else { "end" }
       let _ = views.change_view(screen, view.id, op, "")
       Ok(None)
     },
-    screen: screen,
-    title: "fixture",
-    address: "",
-    owner: "",
-    farview: false,
-  }
+    fn(mac : base_codec::Json, _linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit, String] {
+      macs.push(mac)
+      portals.push(portal)
+      Ok(())
+    },
+  )
   let result = host_connects::screen_stream_loop(
     w,
     link,

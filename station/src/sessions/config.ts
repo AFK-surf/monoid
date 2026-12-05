@@ -53,9 +53,9 @@ export type Profile = RuntimeProfile & {
 
 export type ConnectMode = "multi-session" | "single-session";
 
-/// What a connect's bot is on: Slack, Feishu (src/feishu; Lark too), Comma (src/comma: Comma's Tasks), or an IM server of
-/// AFK-surf/group (src/group: a member of it).
-export type ConnectKind = "slack" | "feishu" | "comma" | "group";
+/// What a connect's bot is on: Slack, Feishu (src/feishu; Lark too), Comma (src/comma: Comma's Tasks), an IM server of
+/// AFK-surf/group (src/group: a member of it), or personal WeChat via ClawBot/iLink (src/weixin).
+export type ConnectKind = "slack" | "feishu" | "comma" | "group" | "weixin";
 
 export type ConnectBind = { runtime: Runtime; profile?: string; profiles?: string[]; model?: string; effort?: string };
 
@@ -295,7 +295,7 @@ export function hubConfig(
   });
   const connects: Connect[] = (Array.isArray(raw?.connects) ? raw.connects : []).map((c: any): Connect => {
     const mode: ConnectMode = c.mode === "single-session" ? "single-session" : "multi-session";
-    const kind: ConnectKind = c.kind === "feishu" || c.kind === "comma" || c.kind === "group" ? c.kind : "slack";
+    const kind: ConnectKind = c.kind === "feishu" || c.kind === "comma" || c.kind === "group" || c.kind === "weixin" ? c.kind : "slack";
     const workerBind = kind === "comma" && c.workerBind !== null && typeof c.workerBind === "object" ? connectBindOf(c.workerBind) : undefined;
     return {
       id: c.id,

@@ -14,7 +14,7 @@ fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, assets : St
     if base_codec::json_parse(status) is Ok(doc) {
       if (base_codec::json_get(doc,"ok") is Some(Bool(true))) && (base_codec::json_get(doc,"capture") is Some(Bool(true))) {
         let codec = options.choose(["h264","jpeg"])?
-        return run_linux_frames(w,stop,[binary,"view"],env,LinuxNative,options,codec,use)
+        return run_linux_frames(w,stop,[binary,"view"],env,LinuxNative,options,codec,assets,use)
       }
     }
   }
@@ -24,10 +24,10 @@ fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, assets : St
     return Err(if wayland { "The Wayland desktop portal is not available on this station." } else { "The X11 desktop helper is not available on this station." })
   }
   let codec = options.choose(["jpeg"])?
-  run_linux_frames(w,stop,["/usr/bin/python3","-u",path],env,LinuxPortal,options,codec,use)
+  run_linux_frames(w,stop,["/usr/bin/python3","-u",path],env,LinuxPortal,options,codec,assets,use)
 }
 
-fn[T] run_linux_frames(w : World, stop : host_runtime::CancelToken, args : Array[String], env : Map[String,String], kind : DesktopWire, options : DesktopVideoOptions, codec : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
+fn[T] run_linux_frames(w : World, stop : host_runtime::CancelToken, args : Array[String], env : Map[String,String], kind : DesktopWire, options : DesktopVideoOptions, codec : String, assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   let mut answer : Result[T,String] = Err("the desktop helper did not start")
   let run = host_runtime::with_child(w,args,linux_desktop_options(env),fn(child : proc::Child) -> Result[Unit,String] {
     let write = fn(text : String) -> Result[Unit,String] {
@@ -50,7 +50,9 @@ fn[T] run_linux_frames(w : World, stop : host_runtime::CancelToken, args : Array
       Err("station stopping")
     }
     if kind is LinuxNative { write(base_codec::json_stringify(base_codec::json_obj(options.fields(codec)))+"\n")? }
-    answer = use(desktop_pipe(stop,kind,options,codec,read,write))
+    let frames = linux_desktop_pads(w,assets,env,desktop_pipe(stop,kind,options,codec,read,write))
+    answer = use(frames)
+    if let Some(pads) = frames.pads { pads.release(write) }
     proc::child_close_stdin(w,child)
     Ok(())
   })

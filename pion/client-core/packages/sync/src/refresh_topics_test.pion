@@ -55,7 +55,7 @@ test "refresh topics: every confirmed key's topics, in order, each once" {
   let chats = topics_for_confirmed_key("chats:w1/st1")
   rt_must(
     chats.join(",") ==
-    "chats,chatRow,chatPeek,chat,chatJobs,longJobs,archive,search,chatSearch,workspaceMarks,profiles,profilesOverview,stationUpdates,fleet,usage,usageWorkload,agentRates,settings,projects,project,tags,station,stationPart,overview,agentCard,live,history,session,sessions,chatSubchats,imageNear,shareIn,connects,driveBrowse,connect,connectCandidates,profile,stationSearch,screens,terminals,drive,driveTransfers,presets,memory,memberships,machineLogins,machineLogin,machineLoginScreen,job,screenCard,terminalCard,jobLog,linkPreview,filePeek,messagePeek,stationMove,slackApp,newChat,pick,decisionForm,policyForm,agentEnvForm,profileFlow,connectFlow,slackTokens",
+    "chats,chatRow,chatPeek,chat,chatJobs,longJobs,archive,search,chatSearch,workspaceMarks,profiles,profilesOverview,profilePace,stationUpdates,fleet,usage,usageWorkload,agentRates,settings,projects,project,tags,station,stationPart,overview,agentCard,live,history,session,sessions,chatSubchats,imageNear,shareIn,connects,driveBrowse,connect,connectCandidates,profile,stationSearch,screens,terminals,drive,driveTransfers,presets,memory,memberships,machineLogins,machineLogin,machineLoginScreen,job,screenCard,terminalCard,jobLog,linkPreview,filePeek,messagePeek,stationMove,slackApp,newChat,pick,decisionForm,policyForm,agentEnvForm,profileFlow,connectFlow,slackTokens",
     "chats: " + chats.join(","),
   )
   rt_all_in(form_topic_names(), chats, "chats key (forms)")

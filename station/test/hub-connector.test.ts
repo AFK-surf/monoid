@@ -8,7 +8,8 @@ import {
   HUB_STREAM_WINDOW, STREAMS_V1, type HubConnectorStreamFrame,
 } from "../../shared/hub-stream-frame.ts";
 import { FeishuFile } from "../src/feishu/web.ts";
-import { HubConnectSurface } from "../src/connects/hub.ts";
+import { FeishuThreads } from "../src/feishu/threads.ts";
+import { HubConnectSurface, hubConfigFromStation, hubConnectIdFor, stationConfigFromHub } from "../src/connects/hub.ts";
 import { WorkspaceConnects, fingerprint } from "../src/connects/workspace.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import type { ChatSurface } from "../src/sessions/chat.ts";
@@ -333,4 +334,108 @@ test("Feishu resource API returns the raw file and preserves metadata", async (t
   assert.ok(returned instanceof FeishuFile);
   assert.deepEqual(Buffer.from(returned.bytes), body);
   assert.equal(returned.disposition, 'attachment; filename="fixture.bin"');
+});
+
+test("hubConnectIdFor deterministically normalizes non-token Station connect IDs", () => {
+  assert.equal(hubConnectIdFor("GPT-Monoid"), "GPT-Monoid");
+  assert.equal(hubConnectIdFor("support_1"), "support_1");
+  assert.equal(hubConnectIdFor(""), "");
+  assert.equal(hubConnectIdFor("gpt-monoid@origin-1"), "gpt-monoid-39ec82616e5939b0");
+  assert.equal(hubConnectIdFor("gpt-monoid@origin-2"), "gpt-monoid-c40ce496c0f1f59a");
+  assert.equal(hubConnectIdFor("GPT Monoid.v2:prod"), "GPT-Monoid-v2-prod-25fa28232653f635");
+  assert.equal(hubConnectIdFor("客服机器人"), "c-4ed7f3254aa81fd2");
+  const longId = "a".repeat(140);
+  assert.equal(hubConnectIdFor(longId), `${"a".repeat(48)}-49489dfcffd5d0fb`);
+});
+
+test("legacy moved, disabled, and messy Station connects normalize cleanly for Hub and round-trip", async (t) => {
+  const f = fixture([STREAMS_V1, HUB_CONNECTORS]);
+  t.after(() => f.client.stop());
+  await f.opened;
+  const data = await mkdtemp(join(tmpdir(), "hub-connector-legacy-"));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const localId = "gpt-monoid@origin-1";
+  const expectedHubId = "gpt-monoid-39ec82616e5939b0";
+  const slack = { appToken: "xapp-legacy", botToken: "xoxb-legacy", botName: "Bot", team: { id: "T9", name: "Example" } };
+  const raw = {
+    connects: [{
+      id: localId,
+      enabled: false,
+      mode: "socket",
+      stations: [`${workspace}/${here}`, "", "bad/station with space"],
+      slack,
+    } as Record<string, any>],
+  };
+  const wc = new WorkspaceConnects({
+    data,
+    // Disconnected / disabled connect: chatOf returns undefined.
+    hub: () => ({ chatOf: () => undefined, config: () => hubConfig(raw, data) }) as any,
+    store: {
+      connectLocalThreads: () => [{ channel: "C1", threadTs: "1.1" }, { channel: "", threadTs: "bad" }],
+      connectThreads: () => [
+        { channel: "C2", threadTs: "2.2", station: `${workspace}/peer_station` },
+        { channel: "C3", threadTs: "3.3", station: "invalid station!" },
+      ],
+    } as any,
+    config: { raw: () => raw, updateSoon: async (write) => write(raw) },
+    bus: { ask: async () => ({}), on: () => {} },
+    here: () => here, home: () => workspace, names: () => null, stations: () => [],
+    connectorHub: () => f.client,
+    reconcileConnect: async () => {},
+  });
+  t.after(() => wc.remote.written());
+  // Seed a stale peer entry in remote-connects.json for the same workspace before prepare.
+  wc.remote.learn(localId, "origin-1", { ...described, workspace });
+  const fp = fingerprint("slack", slack);
+  const prepared = await wc.hubMigration(workspace, localId, "prepare", {});
+  assert.equal(prepared.id, expectedHubId);
+  assert.equal(prepared.localId, localId);
+  assert.equal(prepared.config.mode, "multi-session");
+  assert.equal(prepared.config.requireMention, true);
+  assert.deepEqual(prepared.config.bind, { runtime: "claude" });
+  assert.deepEqual(prepared.config.allowlist, [here]);
+  assert.deepEqual(prepared.config.settings, { botName: "Bot", team: { id: "T9", name: "Example" } });
+  assert.deepEqual(prepared.threads, [
+    { channel: "C1", threadTs: "1.1", station: here },
+    { channel: "C2", threadTs: "2.2", station: "peer_station" },
+  ]);
+
+  // Finish removes local entry and preserves alias for round-trip import.
+  f.rows.push({ connectId: expectedHubId, fingerprint: fp, state: "running", leaseHeld: true });
+  await wc.hubMigration(workspace, localId, "finish", { token: prepared.token });
+  assert.equal(raw.connects.length, 0);
+  assert.equal(wc.remote.hubAlias(workspace, expectedHubId), localId);
+
+  // Import back restores original localId and preserves Slack team without null bind fields.
+  (f.rows[0] as any).state = "disabled";
+  (f.rows[0] as any).leaseHeld = false;
+  const imported = await wc.hubMigration(workspace, expectedHubId, "import", { config: prepared.config });
+  assert.equal(imported.id, localId);
+  assert.equal(raw.connects[0]?.id, localId);
+  assert.equal(raw.connects[0]?.hubImported, expectedHubId);
+  assert.deepEqual(raw.connects[0]?.slack.team, { id: "T9", name: "Example" });
+  assert.deepEqual(raw.connects[0]?.bind, { runtime: "claude" });
+
+  // Single-session route collapse & empty stations fallback.
+  const singleConfig = hubConfigFromStation({
+    id: "single", kind: "feishu", mode: "single-session", requireMention: false, autoStation: false,
+    stations: [], feishu: { appId: "cli_1", appSecret: "sec_1", domain: "lark", threads: true },
+  }, here);
+  assert.equal(singleConfig.kind, "lark");
+  assert.equal(singleConfig.mode, "single-session");
+  assert.equal(singleConfig.requireMention, false);
+  assert.deepEqual(singleConfig.allowlist, [here]);
+  assert.deepEqual(singleConfig.settings, { domain: "lark", threads: true, directThreads: false });
+  const roundTripped = stationConfigFromHub(singleConfig, "single", workspace);
+  assert.equal(roundTripped.feishu.domain, "lark");
+  assert.deepEqual(roundTripped.stations, [here]);
+
+  // Missing required credential is refused cleanly.
+  raw.connects.push({ id: "broken", kind: "slack", slack: { botToken: "xoxb-only" }, bind: { runtime: "claude" } });
+  await assert.rejects(wc.hubMigration(workspace, "broken", "prepare", {}), /missing its credentials/);
+
+  // Feishu threads snapshot truncates fractional timestamps to integers for Hub decode.int.
+  const ft = new FeishuThreads(join(data, "feishu-threads.json"));
+  await ft.importSnapshot("f1", { chats: { oc_1: "om_1" }, topics: {}, seen: { oc_1: 1796490000123.75 } });
+  assert.deepEqual(ft.snapshot("f1"), { chats: { oc_1: "om_1" }, topics: {}, seen: { oc_1: 1796490000123 } });
 });

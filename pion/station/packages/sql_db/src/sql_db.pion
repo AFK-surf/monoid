@@ -33,6 +33,15 @@ pub struct Db {
   mut kept : Map[String, KeptStmt]
   mut kept_list : Array[KeptStmt]
   mut changed : Int
+  mut closed : Bool
+  mut observer : Option[(String, Array[base_codec::Json], Int, Int) -> Unit]
+}
+
+pub fn Db::set_query_observer(
+  self : Db,
+  obs : Option[(String, Array[base_codec::Json], Int, Int) -> Unit],
+) -> Unit {
+  self.observer = obs
 }
 
 // ── Pure helpers (UTF-8 lossy, strict Int64, float/busy checks) ──
@@ -391,7 +400,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
       return Err(SqlError::{ code: e.code, message: msg })
     }
   }
-  let db = Db::{ raw: raw, kept: Map::new(), kept_list: [], changed: 0 }
+  let db = Db::{ raw: raw, kept: Map::new(), kept_list: [], changed: 0, closed: false, observer: None }
   match db.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(db)
     Err(e) => {
@@ -414,10 +423,18 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 /// Pure-Pion sentinel `Db` handle for unit tests that inject a custom `close_db` transport
 /// without linking `sqlite_ffi` C FFI symbols.
 pub fn Db::mock_for_test(handle : Int64) -> Db {
-  Db::{ raw: sqlite_ffi::Db::{ handle: handle }, kept: Map::new(), kept_list: [], changed: 0 }
+  Db::{ raw: sqlite_ffi::Db::{ handle: handle }, kept: Map::new(), kept_list: [], changed: 0, closed: false, observer: None }
+}
+
+pub fn Db::is_closed(self : Db) -> Bool {
+  self.closed
 }
 
 pub fn Db::close(self : Db) -> Unit {
+  if self.closed {
+    return
+  }
+  self.closed = true
   for i in 0..<self.kept_list.length() {
     let _ = self.kept_list[i].stmt.finalize()
   }
@@ -556,20 +573,33 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
     Ok(k) => k
     Err(e) => return Err(e)
   }
+  if self.observer.is_some() {
+    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
+  }
   let rc = kept.stmt.step()
-  reset_stmt(kept.stmt)
-  if rc == sqlite_ffi::SQLITE_ROW {
-    return Err(
+  let obs_vm = if self.observer.is_some() {
+    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
+  } else {
+    0
+  }
+  let outcome : Result[Int, SqlError] = if rc == sqlite_ffi::SQLITE_ROW {
+    Err(
       SqlError::{
         code: rc,
         message: "Execute returned results - did you mean to call query?",
       },
     )
+  } else if rc != sqlite_ffi::SQLITE_DONE {
+    Err(SqlError::{ code: rc, message: self.errmsg() })
+  } else {
+    Ok(self.raw.changes())
   }
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err(SqlError::{ code: rc, message: self.errmsg() })
+  reset_stmt(kept.stmt)
+  match self.observer {
+    Some(obs) => obs(sql, params, 0, obs_vm)
+    None => ()
   }
-  Ok(self.raw.changes())
+  outcome
 }
 
 /// Execute a query and return all rows keyed by column name (later duplicate column overwrites earlier).
@@ -584,6 +614,9 @@ pub fn Db::all(
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
+  }
+  if self.observer.is_some() {
+    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Map[String, base_codec::Json]] = []
@@ -606,7 +639,16 @@ pub fn Db::all(
     }
   }
   sqlite_ffi::free_ptr(len_buf)
+  let obs_vm = if self.observer.is_some() {
+    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
+  } else {
+    0
+  }
   reset_stmt(kept.stmt)
+  match self.observer {
+    Some(obs) => obs(sql, params, rows.length(), obs_vm)
+    None => ()
+  }
   Ok(rows)
 }
 
@@ -680,6 +722,9 @@ pub fn Db::all_rows(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
+  if self.observer.is_some() {
+    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
+  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[base_codec::Json]] = []
   let ncols = kept.names.length()
@@ -701,7 +746,16 @@ pub fn Db::all_rows(
     }
   }
   sqlite_ffi::free_ptr(len_buf)
+  let obs_vm = if self.observer.is_some() {
+    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
+  } else {
+    0
+  }
   reset_stmt(kept.stmt)
+  match self.observer {
+    Some(obs) => obs(sql, params, rows.length(), obs_vm)
+    None => ()
+  }
   Ok(rows)
 }
 
@@ -718,6 +772,9 @@ pub fn Db::all_ordered(
   }
   if !kept.reads_only {
     self.changed = self.changed + 1
+  }
+  if self.observer.is_some() {
+    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
   }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[(String, base_codec::Json)]] = []
@@ -752,7 +809,16 @@ pub fn Db::all_ordered(
     }
   }
   sqlite_ffi::free_ptr(len_buf)
+  let obs_vm = if self.observer.is_some() {
+    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
+  } else {
+    0
+  }
   reset_stmt(kept.stmt)
+  match self.observer {
+    Some(obs) => obs(sql, params, rows.length(), obs_vm)
+    None => ()
+  }
   Ok(rows)
 }
 

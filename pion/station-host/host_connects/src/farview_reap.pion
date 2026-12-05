@@ -104,7 +104,7 @@ fn BrowserManager::adopt_farview_tabs(self : BrowserManager, w : World, children
       let profile_id = inherited_farview_window_id(host.pid).unwrap_or(id)
       if host.state() != 1 { continue }
       let tab = FarviewTabProc::{id,number:number.to_int(),profile_id,tab_dir:host.directory,url:BLANK_PAGE,
-        agent_port:record.agent,frame_port:record.frame,token:host_runtime::CancelToken::new(),exited:AtomicInt::new(0),done:Channel::new(1),inherited:Some(host)}
+        agent_port:record.agent,frame_port:record.frame,token:host_runtime::CancelToken::new(),exited:AtomicInt::new(0),done:Channel::new(1),retain:AtomicInt::new(0),inherited:Some(host)}
       tabs.push(tab)
       self.tabs.set(session,tabs)
       if let Some(box) = self.notices { spawn(children,fn() -> Unit { watch_farview_tab(w,box,session,tab) }) }

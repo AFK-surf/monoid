@@ -58,6 +58,9 @@ fn granted_how(g : Granted, env : String, id : String) -> String {
 // `#said` for a use granted.
 fn said_use(name : String, env : String, id : String, g : Granted) -> String {
   let until = iso_of(g.until)
+  if g.mode == "browser" {
+    return "Granted: 「"+name+"」 (request "+id+") puts the sign-in for "+g.hosts.join(", ")+" in this chat's browser, until "+until+". Open it with the browser tool."
+  }
   let lasts = if g.scope_name == "once" { "for one command" } else {
     match g.timeout {
       Some((kind, secs)) => (if kind == "idle" { "until idle for" } else { "for" }) + " " + secs.to_string() + " seconds (currently until " + until + ")"

@@ -877,7 +877,7 @@ test "大屏, 中屏: 归档 on a chat keeping watch, asked, and 归档 in the q
             Some(f) => {
 
               let (fx, _, fw, _) = f.rect
-              { let __mbt_aa_174 = f.role is .TextField && f.label == "发消息" && fx >= 0.0 && fx + fw <= win.1; let __mbt_aa_175 : String = "\{win.0}: \{mbt_compat::mbt_debug_render(((f.role).__mbt_debug_repr()))} \{f.label} \{ui::rect_text(f.rect)}"; if !(__mbt_aa_174) { panic("assertion failed at chat_bar_wide_wbtest.mbt:915: " + __mbt_aa_175) } }
+              { let __mbt_aa_174 = f.role is .TextField && f.label == "发消息" && fx >= 0.0 && fx + fw <= win.1; let __mbt_aa_175 : String = "\{win.0}: \{mbt_compat::mbt_debug_render(invar_dbg_role(f.role))} \{f.label} \{ui::rect_text(f.rect)}"; if !(__mbt_aa_174) { panic("assertion failed at chat_bar_wide_wbtest.mbt:915: " + __mbt_aa_175) } }
               let before = named(calls, "composer.text").length()
               t.type_text("接着写")
               t.run_for(ui::move_most_ms)

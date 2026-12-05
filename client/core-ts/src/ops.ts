@@ -164,6 +164,10 @@ export const PARAMS: Record<string, string> = {
   "feishu.verify": "appId:string appSecret:string domain?:string",
   "feishu.createConnect": "feishu:json bind?:json mode?:string requireMention?:boolean owner?:json",
   "feishu.putSecret": "id:string appSecret:string",
+  "weixin.register": "rebindConnectId?:string baseUrl?:string routeTag?:string botName?:string bind?:json mode?:string requireMention?:boolean",
+  "weixin.verify": "id:string code:string",
+  "weixin.cancelRegistration": "id:string",
+  "weixin.createConnect": "weixin:json bind?:json mode?:string requireMention?:boolean owner?:json",
   "comma.createConnect": "line:string bind?:json",
   "group.createConnect": "group:json bind?:json mode?:string requireMention?:boolean owner?:json",
   "slack.verify": "connect?:string install?:string appToken?:string botToken?:string",
@@ -782,6 +786,15 @@ function stationOp(name: string, params: unknown): Request | null {
     // A Feishu connect's App Secret replaced (verified there first).
     case "feishu.putSecret":
       return op("PUT", () => `/feishu/connects/${p.at("id")}/secret`, p.pick(["appSecret"]), connect("id"));
+    // Personal WeChat (ClawBot / iLink): QR registration, optional verification code, cancel, and connect creation.
+    case "weixin.register":
+      return op("POST", () => "/weixin/registrations", p.pick(["rebindConnectId", "baseUrl", "routeTag", "botName", "bind", "mode", "requireMention"]), OVERVIEW);
+    case "weixin.verify":
+      return op("POST", () => `/weixin/registrations/${p.at("id")}/verify`, p.pick(["code"]), OVERVIEW);
+    case "weixin.cancelRegistration":
+      return op("DELETE", () => `/weixin/registrations/${p.at("id")}`, null, OVERVIEW);
+    case "weixin.createConnect":
+      return op("POST", () => "/weixin/connects", p.pick(["weixin", "bind", "mode", "requireMention", "owner"]), { kind: "connect", id: null });
     case "slack.verify":
       return op("POST", () => "/slack/verify", p.pick(["connect", "install", "appToken", "botToken"]), NONE);
     case "slack.makeApp":

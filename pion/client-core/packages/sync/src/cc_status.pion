@@ -230,7 +230,7 @@ fn ClientCore::status_changed(self : ClientCore) -> Unit {
 
 /// A request to station `st` starts (`begin`, never `connecting`): counted until it ends; said as `what` says, else
 /// as its method and path say.
-fn ClientCore::status_begin(self : ClientCore, st : String, method_name : String, path : String, what : Option[String] = None) -> StatusWaiting {
+fn ClientCore::status_begin(self : ClientCore, st : String, method_name : String, path : String, what : Option[String] = None, place : Option[String] = None) -> StatusWaiting {
   let s = self.status
   s.next += 1
   let id = s.next
@@ -238,7 +238,7 @@ fn ClientCore::status_begin(self : ClientCore, st : String, method_name : String
     Some(t) => t
     None => status_station_what(self.lang, method_name, path)
   }
-  let w = StatusWait::{ id: id, place: self.station_display_name(st), what: said, since: self.rt.now(), bytes: 0L }
+  let w = StatusWait::{ id: id, place: place.unwrap_or(self.station_display_name(st)), what: said, since: self.rt.now(), bytes: 0L }
   s.waits.push(w)
   self.status_waits.push(views::StatusWaitEntry::{
     place: if w.place.length() > 0 { Some(w.place) } else { None },

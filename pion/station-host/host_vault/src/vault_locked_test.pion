@@ -282,7 +282,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()) }
+  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()) }
   let door = VaultDoor::{ data: dir, actor: actor, stop: stop, station: station_id }
   let caller = Caller::{ token: "tok1", workspace: "w1" }
   let alice = Member::{ sub: "sub_alice", email: "alice@example.com", workspace: "w1", role: "owner", device: dev_id, lock_base: None, lock_proof: None }
@@ -467,7 +467,7 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()) }
+  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()) }
   let door = VaultDoor::{ data: dir, actor: actor, stop: stop, station: station_id }
   let caller = Caller::{ token: "tok1", workspace: "w1" }
   let alice = Member::{ sub: "sub_alice", email: "alice@example.com", workspace: "w1", role: "owner", device: dev_id, lock_base: None, lock_proof: None }
@@ -717,7 +717,7 @@ test "R6 P1-3: approve_locked attributes lease to authenticated viewer under sha
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()) }
+  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()) }
   let hm = actor.held.lock()
   hm.set(held_key("w1", "r1"), Held::Pending(box_priv.to_string(), now_sec + 600L))
   actor.held.unlock()
