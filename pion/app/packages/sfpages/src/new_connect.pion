@@ -66,7 +66,6 @@ fn new_connect_reset() -> Unit {
 pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : settings::Here, station : String, made_app? : String) -> Unit {
   let made_app = match made_app { Some(__mbt_v) => __mbt_v, None => "" }
 
-  ignore(here)
   nc_made.v += 1
   let f : NcFlow = NcFlow::{
     station: station,
@@ -111,6 +110,14 @@ pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : se
         sf::wait_line_node(p, fn() { sf::t("common.reading") }, loc="src/sfpages/new_connect.mbt:109:11-109:66@stillfail") |> ignore
       } else {
         nc_body_node(p, src, core, f, view, close, step)
+        if made_app == "" {
+          p.show(fn() { hub_can_add(core, here) }, fn(h) {
+            hub_action_button(h, sf::t("web-pages.connect.hub.hosted"), fn() {
+              close()
+              hub_new_dialog(core, here)
+            })
+          })
+        }
       }
     }, loc="src/sfpages/new_connect.mbt:107:7-113:9@stillfail")
   }, fn(v, _) {

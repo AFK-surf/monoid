@@ -495,3 +495,68 @@ test "connects_node: 390pt narrow row keeps primary name untruncated before trun
   let t_av = cn_compact_tester([avatar_long], w=320.0, h=640.0, platform=2)
   { let __mbt_aa_186 = t_av.audit(); let __mbt_aa_187 : String = "320pt avatar+long-name row audit failed"; if !(__mbt_aa_186 == []) { panic("assert_eq failed at connects_wbtest.mbt:579" + ": " + __mbt_aa_187) } }
 }
+
+test "Hub connector pages show hosting and handoff actions only when available" {
+  for width in [320.0, 390.0, 1280.0] {
+    let platform = if width < 500.0 { 2 } else { 0 }
+    let legacy = setting_tester(.Connect("ws1/st1", "k1"), width, platform=platform)
+    if legacy.find(sf::t("web-pages.connect.hub.moveIn")).is_some() { panic("old Hub added a move action") }
+    let source = setting_tester(.Connect("ws1/st1", "k1"), width, platform=platform, mode="settings-connect-hub-source")
+    if source.find(sf::t("web-pages.connect.hub.moveIn")).is_none() { panic("Station handoff action missing") }
+    let hosted = setting_tester(.Connect("hub", "k1"), width, platform=platform, mode="settings-connect-hub-hosted")
+    if hosted.find("Monoid Hub").is_none() { panic("Hub hosting label missing") }
+    if hosted.find(sf::t("web-pages.connect.hub.moveOut")).is_none() { panic("Hub handoff action missing") }
+    if hosted.corner_faults() != [] || hosted.gap_faults() != [] { panic("Hub connection page geometry") }
+  }
+}
+
+test "Hub routing and handoff labels fit at 320 points in English at 1.3 scale" {
+  let t = setting_tester(.Connect("hub", "k1"), 320.0, platform=2, mode="settings-connect-hub-hosted")
+  sf::set_language(Some("en"))
+  t.set_font_scale(1.3)
+  t.draw()
+  let has_action = t.find(sf::t("web-pages.connect.hub.moveOut")).is_some()
+  let words = t.words_over_faults()
+  sf::set_language(None)
+  if !has_action || words != [] { panic("Hub detail labels do not fit at 320 points") }
+}
+
+test "Connect wizard starts on Station and switches to Hub only on press" {
+  for hosted in [false, true] {
+    let mode = if hosted { "settings-new-connect-platform-hub" } else { "settings-new-connect-platform" }
+    let t = setting_tester(.Connects(""), 1280.0, mode=mode)
+    t.tap_text(sf::t("web-pages.connects.add"))
+    t.run_for(ui::move_most_ms)
+    let title = sf::t("web-pages.connect.hub.hosted")
+    let authorization = sf::t("web-pages.connect.hub.authorization")
+    if t.find("Slack").is_none() || t.find(authorization).is_some() {
+      panic("expected Station's platform wizard")
+    }
+    if t.find(title).is_some() != hosted { panic("Hub opt-in availability") }
+    if hosted {
+      t.tap_text(title)
+      t.run_for(ui::move_most_ms)
+      if t.find(authorization).is_none() { panic("expected Hub setup after opt-in") }
+      t.tap_text(sf::t("common.cancel"))
+      t.run_for(ui::move_most_ms)
+      if sf::presenting() { panic("Station setup remained open under Hub setup") }
+    }
+  }
+}
+
+test "Hub pending handoff shows recovery offline for admins and a note for members" {
+  let note_key = "web-pages.connect.hub.pendingForAdmin"
+  for admin in [true, false] {
+    let mode = if admin { "settings-connect-hub-pending-admin" } else { "settings-connect-hub-pending-member" }
+    let t = setting_tester(.Connect("ws1/st1", "k1"), 390.0, platform=2, mode=mode)
+    let note = sf::t(note_key)
+    if note == note_key { panic("pending handoff note must be localized") }
+    let lines = mbt_compat::arr_map(t.words(), fn(word) { word.0 })
+    let visible_note = lines.join("").contains(note)
+    if lines.contains(sf::t("web-pages.connect.hub.finish")) != admin
+    || lines.contains(sf::t("web-pages.connect.hub.abort")) != admin
+    || visible_note == admin {
+      panic("pending handoff controls must follow the workspace role: " + mode + " (" + lines.join(" | ") + ")")
+    }
+  }
+}

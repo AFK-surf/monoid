@@ -257,7 +257,7 @@ test "hub wire signed handshake and streamed batch response with WIN" {
   hub_must(h.signed == [base_codec::hex_encode("monoid-hub:v1:nonce:test-client:0:a,b".to_bytes())], "canonical signature input")
   let hello = h.text[0]
   hub_must(j_str(hello, "publicKey").length() == 3456 && j_str(hello, "signature").length() == 6170, "base64url key and signature")
-  hub_must(j_str(hello, "token") == "test-grant" && json_strs(hello, "caps") == ["streams-v1"], "hello authenticates and negotiates streams")
+  hub_must(j_str(hello, "token") == "test-grant" && json_strs(hello, "caps") == ["streams-v1", "connectors"], "hello authenticates and advertises capabilities")
   h.control("{\"type\":\"ping\",\"id\":\"p1\"}")
   hub_must(j_str(h.text[3], "type") == "pong" && j_str(h.text[3], "id") == "p1", "pong echoes ping id")
   hub_must(h.sent.length() == 1 && h.sent[0].kind == HUB_OPEN && h.sent[0].flags == HUB_FIN, "batch OPEN with body and FIN")
@@ -728,4 +728,40 @@ test "hub wire reports Hub way/net with inner P2P reading and deduplicates warm_
   (warm_done[3])(effect::Exit::Interrupted)
   hub_must(interrupted && measure_calls == 1, "measure_k propagates warm interrupt")
   h.stop()
+}
+
+test "Hub connector negotiation gates control calls and filters status by workspace" {
+  for supported in [false, true] {
+    let h = FakeHub::new()
+    let changes : Array[(String, Bool)] = []
+    h.pool.set_connector_changed(fn(ws, ready) { changes.push((ws, ready)) })
+    let out : Array[effect::Exit[base_codec::Json]] = []
+    let _ = h.rt.fork_quiet_named("hub-test-list", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      h.pool.connector_request_k("a", "connect.list", [], fn() { true }, fn(r) {
+        out.push(r)
+        done(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+    h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+    h.control(if supported { "{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"connectors\"]}" } else { "{\"type\":\"welcome\",\"caps\":[\"streams-v1\"]}" })
+    h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[]}")
+    h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+    if supported {
+      hub_must(h.pool.connectors_available("a") && changes.length() == 2 && out.length() == 0, "capability is ready")
+      let sent = h.text[h.text.length() - 1]
+      hub_must(j_str(sent, "type") == "connect.list" && j_str(sent, "workspace") == "a", "request used the authenticated socket")
+      h.control("{\"type\":\"connect.status.event\",\"workspace\":\"other\",\"connectId\":\"demo\"}")
+      hub_must(changes.length() == 2, "another workspace cannot invalidate the list")
+      h.control("{\"type\":\"connect.status.event\",\"workspace\":\"a\",\"connectId\":\"demo\"}")
+      hub_must(changes.length() == 3 && changes[2] == ("a", true), "status invalidates the matching list")
+      h.control("{\"type\":\"connect.list.ok\",\"id\":\"" + j_str(sent, "id") + "\",\"connects\":[]}")
+      hub_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "reply matched its caller")
+    } else {
+      hub_must(!h.pool.connectors_available("a") && changes.length() == 0, "old Hub leaves connector views untouched")
+      for frame in h.text { hub_must(j_str(frame, "type") != "connect.list", "old Hub receives no connector request") }
+      hub_must(out.length() == 1 && out[0] is effect::Exit::Failed(_), "old Hub refused locally")
+    }
+    h.stop()
+  }
 }

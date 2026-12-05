@@ -3,12 +3,16 @@
 // the core ignores, would be a bug either way.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PARAMS, request } from "../src/ops.ts";
+import { PARAMS, hubOperation, request } from "../src/ops.ts";
 
 const CLOUD = ["workspace", "invitation", "loginSession", "account", "admin"];
 const SAMPLE: Record<string, unknown> = { string: "x", number: 1, boolean: true, strings: ["x"], json: {} };
 
-/// The params' fields `request` reads, the params as given.
+function operation(name: string, params: Record<string, unknown>) {
+  return hubOperation(name, params) ?? request(name, params);
+}
+
+/// The params' fields the operation reads, the params as given.
 function read(name: string, params: Record<string, unknown>): Set<string> {
   const seen = new Set<string>();
   const watched = new Proxy(params, {
@@ -16,12 +20,10 @@ function read(name: string, params: Record<string, unknown>): Set<string> {
     has: (t, k) => (typeof k === "string" && seen.add(k), Reflect.has(t, k)),
   });
   try {
-    request(name, watched);
+    operation(name, watched);
   } catch {
     // A field left out that it needs: what it read up to there still counts.
   }
-  // Where it goes: a station's address, or the account still.fail cloud is asked as.
-  seen.delete(CLOUD.includes(name.slice(0, name.indexOf("."))) ? "account" : "station");
   return seen;
 }
 
@@ -37,8 +39,13 @@ test("every_operation_reads_what_its_contract_names_and_nothing_else", () => {
       all[f.replace(/\?$/, "")] = SAMPLE[type];
       if (!f.endsWith("?")) needed[f] = SAMPLE[type];
     }
+    if (name === "connect.hubAdmin") Object.assign(all, { kind: "slack", action: "overview" });
+    if (name === "connect.hubResume") all.resume = "abort";
+    if (name === "slack.installed") all.state = "x/hub~A123~nonce";
     const seen = new Set([...read(name, all), ...read(name, needed)]);
-    assert.ok(request(name, all) !== null, `${name}: no such operation`);
+    const route = Object.keys(where)[0]!;
+    if (!declared.has(route)) seen.delete(route);
+    assert.ok(operation(name, all) !== null, `${name}: no such operation`);
     assert.deepEqual([...seen].filter((f) => !declared.has(f)).sort(), [], `${name} reads what its contract does not name`);
     assert.deepEqual([...declared].filter((f) => !seen.has(f)).sort(), [], `${name}'s contract names what it does not read`);
   }

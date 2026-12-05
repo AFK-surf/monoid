@@ -22,6 +22,12 @@ export const HUB_PROTOCOL = 1;
 export const HUB_PING_MS = 25_000;
 /// Default RPC deadline over the Hub.
 export const HUB_REQ_TIMEOUT_MS = 30_000;
+export type HubConnectorMethod =
+  | "connect.list" | "connect.upsert" | "connect.delete" | "connect.verify"
+  | "connect.reconnect" | "connect.admin" | "connect.route";
+
+export class HubConnectorRefused extends CoreError {}
+
 const HUB_FALLBACK = new Set(["station_offline", "workspace_locked", "unsupported", "hub_down", "hub_timeout", "bad_hub_url"]);
 /// Storage key for the client's 32-byte ML-DSA-87 identity seed.
 const HUB_PQ_SEED_KEY = "hub-mldsa87-seed";
@@ -156,6 +162,7 @@ export type WorkspaceHubConfig = {
 export type HubStationWireEnv = {
   host: Host;
   runner: Runner;
+  connectorsChanged?: (workspace: string, available: boolean) => void;
   /// Returns the Hub config for `workspace`, or null if this workspace does not use a Hub.
   hubFor: (workspace: string) => WorkspaceHubConfig | null;
   /// All workspaces sharing `url` (sent in `hello.workspaces` so 1 Hub WS serves all of them).
@@ -179,6 +186,7 @@ class SharedHubLink {
   readonly #host: Host;
   readonly #runner: Runner;
   readonly #key: ClientHubPqKey;
+  readonly #connectorsChanged: NonNullable<HubStationWireEnv["connectorsChanged"]>;
   #workspaces: string[];
   #token: string | undefined;
   #account: string;
@@ -188,6 +196,7 @@ class SharedHubLink {
   #fiber: Fiber.Fiber<void, never> | null = null;
   #generation = 0;
   #negotiated = false;
+  #connectors = false;
   #ids = 0;
   #control = 0;
   #heardAt = 0;
@@ -196,6 +205,7 @@ class SharedHubLink {
   #txBytes = 0;
   #ping: { id: string; at: number } | null = null;
   readonly #stationsReq = new Map<string, string>();
+  readonly #connectorCalls = new Map<string, { method: HubConnectorMethod; reply: Deferred.Deferred<J, CoreError> }>();
   readonly #online = new Map<string, Set<string>>();
   readonly #streams = new Map<number, HubTransfer>();
   readonly #draining = new Set<HubTransfer>();
@@ -204,11 +214,12 @@ class SharedHubLink {
   #decoder = Semaphore.makeUnsafe(1);
   readonly counts = { dials: 0, sent: 0, heard: 0 };
 
-  constructor(url: string, host: Host, runner: Runner, key: ClientHubPqKey, workspaces: string[], opts: { token?: string; account?: string; readOnly?: boolean }) {
+  constructor(url: string, env: HubStationWireEnv, key: ClientHubPqKey, workspaces: string[], opts: { token?: string; account?: string; readOnly?: boolean }) {
     this.url = url;
     this.host = new URL(url).host;
-    this.#host = host;
-    this.#runner = runner;
+    this.#host = env.host;
+    this.#runner = env.runner;
+    this.#connectorsChanged = env.connectorsChanged ?? (() => {});
     this.#key = key;
     this.#workspaces = [...new Set(workspaces)].sort();
     this.#token = opts.token;
@@ -233,6 +244,36 @@ class SharedHubLink {
 
   connected(): boolean {
     return this.#negotiated && this.#ready === null && this.#socket !== null;
+  }
+
+  connectorsAvailable(workspace: string): boolean {
+    return this.connected() && this.#connectors && this.#workspaces.includes(workspace);
+  }
+
+  probe(): Effect.Effect<void, CoreError> {
+    return this.#connect().pipe(Effect.asVoid);
+  }
+
+  connector(workspace: string, method: HubConnectorMethod, body: Record<string, unknown>, maySend: () => boolean): Effect.Effect<J, CoreError> {
+    const self = this;
+    return Effect.gen(function* () {
+      yield* self.#connect();
+      if (!maySend()) return yield* Effect.fail(new CoreError("auth_stale", "Workspace access changed"));
+      const socket = self.#socket;
+      if (socket === null || !self.connectorsAvailable(workspace)) {
+        return yield* Effect.fail(CoreError.unsupported());
+      }
+      const id = `c${++self.#control}`;
+      const reply = Deferred.makeUnsafe<J, CoreError>();
+      self.#connectorCalls.set(id, { method, reply });
+      return yield* self.#text(socket, { ...body, type: method, id, workspace }).pipe(
+        Effect.andThen(Deferred.await(reply)),
+        Effect.ensuring(Effect.sync(() => { self.#connectorCalls.delete(id); })),
+      );
+    }).pipe(Effect.timeoutOrElse({
+      duration: HUB_REQ_TIMEOUT_MS,
+      orElse: () => Effect.fail(new CoreError("hub_timeout", t("core-logic.mesh.timed_out"))),
+    }));
   }
 
   net(): LinkNet {
@@ -270,6 +311,12 @@ class SharedHubLink {
     this.#socket = null;
     this.#decoder = Semaphore.makeUnsafe(1);
     this.#negotiated = false;
+    if (this.#connectors) {
+      this.#connectors = false;
+      for (const workspace of this.#workspaces) this.#connectorsChanged(workspace, false);
+    }
+    for (const { reply } of this.#connectorCalls.values()) Deferred.doneUnsafe(reply, Effect.fail(failure));
+    this.#connectorCalls.clear();
     this.#stationsReq.clear();
     this.#online.clear();
     this.#ids = 0;
@@ -361,7 +408,7 @@ class SharedHubLink {
             yield* self.#text(sock, {
               type: "hello", protocol: HUB_PROTOCOL, role: "client", station: subject,
               account: self.#account, readOnly: self.#readOnly, workspaces: self.#workspaces, epoch: 0,
-              caps: [STREAMS_V1], publicKey: self.#key.publicKey, signature: self.#key.sign(msg),
+              caps: [STREAMS_V1, "connectors"], publicKey: self.#key.publicKey, signature: self.#key.sign(msg),
               ...(self.#token ? { token: self.#token } : {}),
             });
             break;
@@ -372,6 +419,7 @@ class SharedHubLink {
               return yield* Effect.fail(new CoreError("unsupported", "Hub does not offer streams-v1"));
             }
             self.#negotiated = true;
+            self.#connectors = frame.caps.includes("connectors");
             self.#rttMs = Math.max(1, Math.round(self.#host.monotonicMs() - helloSentAt));
             for (const workspace of self.#workspaces) {
               const id = `s${++self.#control}`;
@@ -408,12 +456,32 @@ class SharedHubLink {
             else online?.delete(frame.station);
             break;
           }
+          case "connect.status.event":
+            if (self.connectorsAvailable(frame.workspace) && typeof frame.connectId === "string") {
+              self.#connectorsChanged(frame.workspace, true);
+            }
+            break;
           case "kicked":
             return yield* Effect.fail(new CoreError("hub_down", `Hub closed the connection: ${String(frame.reason)}`));
           case "error":
             if (!self.#negotiated) return yield* Effect.fail(new CoreError("hub_down", String(frame.error ?? frame.code ?? "Hub rejected the connection")));
-            if (self.#stationsReq.delete(frame.id)) self.#markReady(ready);
+            if (self.#stationsReq.delete(frame.id)) {
+              self.#markReady(ready);
+            } else {
+              const call = self.#connectorCalls.get(frame.id);
+              if (call !== undefined) Deferred.doneUnsafe(call.reply, Effect.fail(new HubConnectorRefused(
+                typeof frame.code === "string" ? frame.code : "hub_protocol",
+                typeof frame.error === "string" ? frame.error : "Hub refused the connector request",
+              )));
+            }
             break;
+          default: {
+            const call = self.#connectorCalls.get(frame.id);
+            if (call !== undefined && frame.type === `${call.method}.ok`) {
+              Deferred.doneUnsafe(call.reply, Effect.succeed(frame));
+            }
+            break;
+          }
         }
       }
     });
@@ -423,6 +491,9 @@ class SharedHubLink {
     if (this.#ready !== ready || this.#stationsReq.size !== 0) return;
     this.#ready = null;
     Deferred.doneUnsafe(ready, Effect.void);
+    if (this.#connectors) {
+      for (const workspace of this.#workspaces) this.#connectorsChanged(workspace, true);
+    }
   }
 
   #text(sock: DuplexSocket, frame: object): Effect.Effect<void, CoreError> {
@@ -525,6 +596,38 @@ export class HubStationWire implements StationWire {
     this.#links.clear();
   }
 
+  connectorsAvailable(workspace: string): boolean {
+    const cfg = this.#env.hubFor(workspace);
+    const url = cfg === null ? null : normalizeHubUrl(cfg.url);
+    return url !== null && this.#env.lockActive?.(workspace) !== true &&
+      this.#links.get(url)?.connectorsAvailable(workspace) === true;
+  }
+
+  probeConnectors(workspace: string, current: () => boolean): Effect.Effect<void, CoreError> {
+    return Effect.suspend(() => {
+      const cfg = this.#env.hubFor(workspace);
+      if (cfg === null || this.#env.lockActive?.(workspace) === true || !current()) return Effect.void;
+      return this.#linkFor(workspace, cfg).pipe(Effect.flatMap((link) => current() ? link.probe() : Effect.void));
+    }).pipe(Effect.timeoutOrElse({
+      duration: HUB_REQ_TIMEOUT_MS,
+      orElse: () => Effect.fail(new CoreError("hub_timeout", "Hub handshake timed out")),
+    }));
+  }
+
+  connector(workspace: string, method: HubConnectorMethod, body: Record<string, unknown> = {}, guard?: () => boolean): Effect.Effect<J, CoreError> {
+    return Effect.suspend(() => {
+      const cfg = this.#env.hubFor(workspace);
+      const maySend = () => this.#env.hubFor(workspace)?.url === cfg?.url &&
+        this.#env.lockActive?.(workspace) !== true && (guard?.() ?? true);
+      if (cfg === null || !maySend()) {
+        return Effect.fail(new CoreError("unsupported", t("core-logic.hubConnect.unavailable")));
+      }
+      return this.#linkFor(workspace, cfg).pipe(
+        Effect.flatMap((link) => link.connector(workspace, method, body, maySend)),
+      );
+    });
+  }
+
   #getPqKey(): Effect.Effect<ClientHubPqKey, CoreError> {
     const self = this;
     return Effect.suspend(() => {
@@ -574,7 +677,7 @@ export class HubStationWire implements StationWire {
       }
       let link = self.#links.get(normalized);
       if (link === undefined) {
-        link = new SharedHubLink(normalized, self.#env.host, self.#env.runner, pqKey, workspaces, {
+        link = new SharedHubLink(normalized, self.#env, pqKey, workspaces, {
           ...(token !== undefined ? { token } : {}),
           ...(cfg.account !== undefined ? { account: cfg.account } : {}),
           ...(cfg.readOnly !== undefined ? { readOnly: cfg.readOnly } : {}),
