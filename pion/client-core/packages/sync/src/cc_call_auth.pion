@@ -184,6 +184,13 @@ pub fn ClientCore::set_workspace_owner_reader(self : ClientCore, f : (String) ->
 /// What call `name` is asked of and whether it is a protected write (`core.ts` `callAuthTarget`, the call named as
 /// `core/calls.ts` `parseCall` names its kind).
 pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : base_codec::Json) -> CallAuthTarget {
+  if is_hub_connect_call(name) {
+    return call_target(true, ca_str(params, "workspace"))
+  }
+  let slack_hub = hub_slack_workspace(name, params)
+  if slack_hub != "" {
+    return call_target(true, Some(slack_hub))
+  }
   if name.starts_with("composer.") {
     return call_target(true, ca_composer_ws(params))
   }
