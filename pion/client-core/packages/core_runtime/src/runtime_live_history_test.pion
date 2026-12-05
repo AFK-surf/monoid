@@ -7,6 +7,7 @@
 import "base_codec"
 import "effect"
 import "sql"
+import "store"
 import "sync"
 
 fn rlh_must(cond : Bool, msg : String) -> Unit {
@@ -318,4 +319,39 @@ test "offline chat and history subscribers see a former page commit without resu
     rlh_must(emitted(if thread { "\"id\":70," } else { "\"id\":71," }) == 1 && emitted_text().contains("from former history") && emitted("\"id\":72,") == 0,"subscribed page: " + emitted_text())
   }
   job.stop()
+}
+
+test "workspace revocation drops former history only for the mounted account" {
+  let a = Harness::new()
+  let b = Harness::new()
+  let (sess, station) = rsl_session(a)
+  let other = match sess.pool.open(b.sh, "u-b") { Ok(slot) => slot.db; Err(e) => panic(e) }
+  let stage = fn(sub : String, h : Harness, target : sql::Sql) -> FormerHistory {
+    rlh_transcripts(h)
+    let source = match sql::Sql::open(h.sh, ":memory:") { sql::SqlResult::Ok(db) => db; sql::SqlResult::Err(e) => panic(e.message) }
+    let items = [base_codec::json_str("first"), base_codec::json_str("second")]
+    let chunk = FormerChunk::{key: "transcript/" + station + "/k1", station, id: "k1", thread: false, first: 0, last: 1, items}
+    let zero = base_codec::json_int(0)
+    h.canned.set("PRAGMA wal_checkpoint(TRUNCATE)", [base_codec::json_arr([zero, zero, zero])])
+    let job = FormerHistory::{source, target, sh: h.sh, owned: [IT_WS1], key: "former-imported/account-" + sub,
+      reading: None, next: FormerStep::Save(chunk, 0), logs: [], position: 0}
+    sess.pool.histories.set(sub, job)
+    job
+  }
+
+  let mounted = stage("u-a", a, sess.db)
+  let background = stage("u-b", b, other)
+  read_me(a, sess)
+  answer_me(a, [])
+  rlh_must(!mounted.owned.contains(IT_WS1), "mounted account released the workspace")
+  while former_history_turn(sess.pool) {}
+  let _ = b.rt.run_ready()
+  let a_rows = store::transcript_numbers(sess.db, station, "k1")
+  let b_rows = store::transcript_numbers(other, station, "k1")
+  rlh_must(a_rows.length() == 0, "revoked account imported rows")
+  rlh_must(b_rows.length() == 2 && b_rows[0] == 0 && b_rows[1] == 1, "other account imported " + b_rows.length().to_string() + " of 2 rows")
+  match read_storage_json_state(b.sh, background.key) {
+    StorageRead::Found(mark) => rlh_must(opt_str_param(mark, "kind") == Some("imported"), "other account finished importing")
+    _ => panic("missing import mark for the other account")
+  }
 }
