@@ -1,0 +1,97 @@
+import "base_codec"
+import "host_shim"
+import "station_common"
+
+let RESCUE_TEST_ID : String = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "rescue: plane stop drains in-flight rescue dials immediately" {
+  let p = wr_plane(wr_cloud(""))
+  p.net.endpoint = 3L
+  let queue = ReplyQueue::new(1)
+  let addr = base_codec::json_obj([("id", base_codec::json_str(RESCUE_TEST_ID))])
+  p.rescue_dial(addr, "req".to_bytes(), 60000L, Reply::{ queue, token: 1L, wake: 0L }, 1000L)
+  debug_assert(p.rescue.dials.length() == 1, "one dial in flight")
+  p.rescue_stop_all()
+  debug_assert(p.rescue.dials.length() == 0, "all dials drained")
+  match queue.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e == "station stopping", "woken with station stopping")
+      Ok(_) => debug_assert(false, "must fail on stop")
+    }
+    _ => debug_assert(false, "waiter must be woken immediately on stop")
+  }
+}
+
+test "rescue: late connect handle after stage-0 timeout is closed" {
+  let p = wr_plane(wr_cloud(""))
+  p.net.endpoint = 3L
+  let queue = ReplyQueue::new(1)
+  let addr = base_codec::json_obj([("id", base_codec::json_str(RESCUE_TEST_ID))])
+  p.rescue_dial(addr, "req".to_bytes(), 5000L, Reply::{ queue, token: 2L, wake: 0L }, 1000L)
+  let mut dial_id = 0L
+  for k in p.rescue.dials.keys() { dial_id = k }
+  debug_assert(dial_id != 0L, "dial serial recorded")
+  // Expire stage-0 connect deadline (1000 + 5000 = 6000).
+  p.rescue_tick(6000L, WR_SECS)
+  debug_assert(p.rescue.dials.length() == 0, "timed out dial removed")
+  debug_assert(p.rescue.timed_out_connects.contains(dial_id), "timed out stage-0 connect tracked")
+  match queue.try_recv() {
+    Ok(Some(r)) => debug_assert(r.result is Err(_), "caller told timed out")
+    _ => debug_assert(false, "timeout reply sent")
+  }
+  let serial_before = p.serial
+  let handled = p.rescue_completed(host_shim::ShellDone::{ id: dial_id, error: "", json: "{\"id\":42}", bytes: None }, 6100L)
+  debug_assert(handled, "late connect completion handled")
+  debug_assert(!p.rescue.timed_out_connects.contains(dial_id), "tracking cleared")
+  debug_assert(p.serial != serial_before, "direct_conn_close issued for late conn")
+}
+
+test "rescue: response reader caches expected length across chunks" {
+  let p = wr_plane(wr_cloud(""))
+  p.net.endpoint = 3L
+  let queue = ReplyQueue::new(1)
+  let body = "hello-rescue-body".to_bytes()
+  let head = ("{\"ok\":true,\"bodyLen\":" + body.length().to_string() + "}").to_bytes()
+  let prefix = Bytes::new(4)
+  prefix[0] = ((head.length() >> 24) & 255).to_byte()
+  prefix[1] = ((head.length() >> 16) & 255).to_byte()
+  prefix[2] = ((head.length() >> 8) & 255).to_byte()
+  prefix[3] = (head.length() & 255).to_byte()
+  let frame = station_common::bytes_concat_all([prefix, head, body])
+  let d = RescueDial::{
+    reply: Reply::{ queue, token: 3L, wake: 0L },
+    rescue_id: RESCUE_TEST_ID,
+    frame: Bytes::new(0),
+    stage: 4,
+    conn: 11L,
+    stream: 12L,
+    got: [],
+    total: 0,
+    expected: -1,
+    deadline: 10000L,
+    exec_ms: 5000L,
+  }
+  p.rescue.dials.set(-99L, d)
+  let split1 = frame.length() - 6
+  let part1 = frame.slice(0, split1)
+  let part2 = frame.slice(split1, frame.length() - 2)
+  let part3 = frame.slice(frame.length() - 2, frame.length())
+  debug_assert(p.rescue_completed(host_shim::ShellDone::{ id: -99L, error: "", json: "", bytes: Some(part1) }, 1000L), "part1 handled")
+  debug_assert(d.expected == frame.length(), "expected length cached after header")
+  let mut next_id = 0L
+  for k in p.rescue.dials.keys() { next_id = k }
+  debug_assert(p.rescue_completed(host_shim::ShellDone::{ id: next_id, error: "", json: "", bytes: Some(part2) }, 1010L), "part2 handled")
+  debug_assert(d.total < d.expected, "still waiting for final bytes")
+  for k in p.rescue.dials.keys() { next_id = k }
+  debug_assert(p.rescue_completed(host_shim::ShellDone::{ id: next_id, error: "", json: "", bytes: Some(part3) }, 1020L), "part3 handled")
+  match queue.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Ok(ans) => match ans.bytes() {
+        Some(got) => debug_assert(got == frame, "assembled full frame matches")
+        None => debug_assert(false, "missing bytes")
+      }
+      Err(e) => debug_assert(false, "unexpected error: " + e)
+    }
+    _ => debug_assert(false, "response delivered")
+  }
+}

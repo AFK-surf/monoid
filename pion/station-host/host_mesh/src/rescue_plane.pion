@@ -24,6 +24,7 @@ struct RescueDial {
   mut stream : Int64
   got : Array[Bytes]
   mut total : Int
+  mut expected : Int
   mut deadline : Int64
   exec_ms : Int64
 }
@@ -31,11 +32,13 @@ struct RescueDial {
 pub struct RescueSide {
   // The one-shot dials under way, by the shell call each waits on.
   dials : Map[Int64, RescueDial]
+  // Stage-0 connect calls that timed out before answering: if a conn handle arrives late, close it.
+  timed_out_connects : Map[Int64, Bool]
   mut peers : Option[station_cloud::RescuePeerCache]
   mut trust_at : Int64
 }
 
-pub fn RescueSide::new() -> RescueSide { RescueSide::{ dials: Map::new(), peers: None, trust_at: 0L } }
+pub fn RescueSide::new() -> RescueSide { RescueSide::{ dials: Map::new(), timed_out_connects: Map::new(), peers: None, trust_at: 0L } }
 
 // A rescue's id this station's rescue said, or none (trust.ts `readOwnRescueId`: a file of its own, not a link).
 fn rescue_file(path : String) -> Option[String] {
@@ -96,8 +99,25 @@ fn Plane::rescue_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
   for id in self.rescue.dials.keys() {
     let d = self.rescue.dials[id]
-    if now >= d.deadline { let _ = self.rescue.dials.remove(id); self.rescue_end(d, Err("rescue request timed out")) }
+    if now >= d.deadline {
+      if d.stage == 0 { self.rescue.timed_out_connects.set(id, true) }
+      let _ = self.rescue.dials.remove(id)
+      self.rescue_end(d, Err("rescue request timed out"))
+    }
   }
+}
+
+fn Plane::rescue_stop_all(self : Plane) -> Unit {
+  for id in self.rescue.dials.keys() {
+    match self.rescue.dials.get(id) {
+      Some(d) => {
+        let _ = self.rescue.dials.remove(id)
+        self.rescue_end(d, Err("station stopping"))
+      }
+      None => ()
+    }
+  }
+  self.rescue.timed_out_connects.clear()
 }
 
 /// trust.ts `buildTrustSnapshot` and `writeTrustSnapshot`: the snapshot written 0600 in a 0700 `<data>/rescue/`, the

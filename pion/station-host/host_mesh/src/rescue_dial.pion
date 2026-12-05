@@ -110,7 +110,7 @@ fn Plane::rescue_dial(self : Plane, addr : base_codec::Json, frame : Bytes, time
   if self.net.endpoint < 0L { to.tell_unreached("station mesh is not ready"); return }
   let exec_ms = if timeout_ms < 500L { 500L } else if timeout_ms > station_cloud::RESCUE_MAX_TIMEOUT_MS { station_cloud::RESCUE_MAX_TIMEOUT_MS } else { timeout_ms }
   let connect_ms = if exec_ms < RESCUE_CONNECT_MOST_MS { exec_ms } else { RESCUE_CONNECT_MOST_MS }
-  let d = RescueDial::{ reply: to, rescue_id: id, frame, stage: 0, conn: -1L, stream: -1L, got: [], total: 0, deadline: now + connect_ms, exec_ms }
+  let d = RescueDial::{ reply: to, rescue_id: id, frame, stage: 0, conn: -1L, stream: -1L, got: [], total: 0, expected: -1, deadline: now + connect_ms, exec_ms }
   self.rescue_step(d, mesh_door::direct_iroh_connect(self.net.endpoint, id, station_cloud::RESCUE_ALPN, [], strs_of(addr, "relays"), ips=strs_of(addr, "ips"), disabled_relays=strs_of(addr, "disabledRelays")))
 }
 
@@ -125,6 +125,14 @@ fn Plane::rescue_end(self : Plane, d : RescueDial, result : Result[PeerAnswer, S
 }
 
 fn Plane::rescue_completed(self : Plane, done : host_shim::ShellDone, now : Int64) -> Bool {
+  if self.rescue.timed_out_connects.contains(done.id) {
+    let _ = self.rescue.timed_out_connects.remove(done.id)
+    if done.error == "" {
+      let handle = read_handle(decoded(done.json))
+      if handle >= 0L { let _ = self.issue(mesh_door::direct_conn_close(handle, 0, "rescue-timed-out")) }
+    }
+    return true
+  }
   let d = match self.rescue.dials.get(done.id) { Some(d) => d; None => return false }
   let _ = self.rescue.dials.remove(done.id)
   let handle = read_handle(decoded(done.json))
@@ -147,11 +155,25 @@ fn Plane::rescue_completed(self : Plane, done : host_shim::ShellDone, now : Int6
       Some(b) => {
         d.got.push(b)
         d.total += b.length()
-        let all = station_common::bytes_concat_all(d.got)
-        match station_cloud::probe_rescue_response_len(all) {
-          Err(e) => self.rescue_end(d, Err(e))
-          Ok(Some(n)) if all.length() >= n => self.rescue_end(d, Ok(PeerAnswer::of(base_codec::json_null(), Some(all.slice(0, n)))))
-          Ok(_) => self.rescue_step(d, mesh_door::direct_istream_read(d.stream))
+        if d.expected < 0 {
+          let head = station_common::bytes_concat_all(d.got)
+          match station_cloud::probe_rescue_response_len(head) {
+            Err(e) => { self.rescue_end(d, Err(e)); return true }
+            Ok(Some(n)) => {
+              d.expected = n
+              if head.length() >= n {
+                self.rescue_end(d, Ok(PeerAnswer::of(base_codec::json_null(), Some(head.slice(0, n)))))
+                return true
+              }
+            }
+            Ok(None) => ()
+          }
+          self.rescue_step(d, mesh_door::direct_istream_read(d.stream))
+        } else if d.total >= d.expected {
+          let all = station_common::bytes_concat_all(d.got)
+          self.rescue_end(d, Ok(PeerAnswer::of(base_codec::json_null(), Some(all.slice(0, d.expected)))))
+        } else {
+          self.rescue_step(d, mesh_door::direct_istream_read(d.stream))
         }
       }
       None => self.rescue_end(d, Ok(PeerAnswer::of(base_codec::json_null(), Some(station_common::bytes_concat_all(d.got)))))

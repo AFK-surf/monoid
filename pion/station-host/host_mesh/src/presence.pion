@@ -767,6 +767,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       None => ()
     }
   }
+  p.rescue_stop_all()
   p.tools.stop_all(w)
   for local in p.forwards.by_local.keys() { p.shut(local) }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }

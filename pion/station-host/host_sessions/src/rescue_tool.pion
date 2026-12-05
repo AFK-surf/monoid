@@ -34,7 +34,7 @@ fn rescue_tool(w : World, call : StationTool, home : Option[String], params : ba
   let name = field(target, "name")
   let rescue_id = field(target, "rescueId")
   let addr = prop(target, "addr")
-  if parsed.action == "upgrade_rescue" { return rescue_upgrade(w, plane, call.data, target, parsed) }
+  if parsed.action == "upgrade_rescue" { return rescue_upgrade(w, call.stop, plane, call.data, target, parsed) }
   if station_cloud::is_rescue_mutating_action(parsed.action) && !parsed.force {
     let queue = host_mesh::ReplyQueue::new(1)
     let describe = base_codec::json_obj([("method", base_codec::json_str("describe")), ("workspace", base_codec::json_str(ws))])
@@ -52,7 +52,7 @@ fn rescue_tool(w : World, call : StationTool, home : Option[String], params : ba
 /// client.ts `executeRescueUpgrade`: the target's platform from its `ping`, the signed slow-channel feed and the build
 /// for it fetched from the cloud's origin, its size and SHA-256 checked, then handed to the rescue, which checks the
 /// feed's Ed25519 signature, the hash and `--self-check` itself before taking it.
-fn rescue_upgrade(w : World, plane : host_mesh::PlaneInbox, data : String, target : base_codec::Json, parsed : station_cloud::ParsedRescueToolCall) -> Result[String, String] {
+fn rescue_upgrade(w : World, stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, target : base_codec::Json, parsed : station_cloud::ParsedRescueToolCall) -> Result[String, String] {
   let mut base = match disk_json(w, data + "/mesh/cloud.json") { Ok(c) => field(c, "origin").trim(); Err(_) => "" }
   while base.ends_with("/") { base = base.slice(0, base.length() - 1) }
   if base == "" { return Err("station cloud origin is unavailable for upgrade_rescue") }
@@ -64,7 +64,6 @@ fn rescue_upgrade(w : World, plane : host_mesh::PlaneInbox, data : String, targe
     Some(p) => p
     None => return Err("unsupported rescue target platform: " + field(pinged, "os") + "/" + field(pinged, "arch"))
   }
-  let stop = host_runtime::CancelToken::new()
   let feed_url = base + "/releases/rescue.json"
   let manifest = match host_connects::http_request_cancel(w, stop, "GET", feed_url, [], "", 15000) {
     Ok((200, text, _)) => match base_codec::json_parse(text) { Ok(m) => m; Err(e) => return Err("invalid JSON in " + feed_url + ": " + e) }
@@ -75,7 +74,7 @@ fn rescue_upgrade(w : World, plane : host_mesh::PlaneInbox, data : String, targe
   if size > station_cloud::RESCUE_MAX_REQ_BODY_BYTES.to_int64() { return Err("rescue release " + version + " (" + platform + ") exceeds " + station_cloud::RESCUE_MAX_REQ_BODY_BYTES.to_string() + " bytes") }
   let bin_url = base + "/releases/" + file
   let wait = if parsed.timeout_ms < 60000L { parsed.timeout_ms } else { 60000L }
-  let bin = match host_connects::http_request_cancel(w, stop, "GET", bin_url, [], "", wait.to_int()) {
+  let bin = match host_connects::http_request_cancel_most(w, stop, "GET", bin_url, [], "", wait.to_int(), station_cloud::RESCUE_MAX_REQ_BODY_BYTES) {
     Ok((200, text, _)) => text.to_bytes()
     Ok((status, _, _)) => return Err("failed to fetch " + bin_url + ": HTTP " + status.to_string())
     Err(e) => return Err("failed to fetch " + bin_url + ": " + e)
