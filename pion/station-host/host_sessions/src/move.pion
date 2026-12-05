@@ -479,10 +479,10 @@ fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : h
 }
 
 fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Unit {
-  // (ensure every arrived-stopped chat is held BEFORE settle_all can release any ready chat and trigger deliver_pending)
+  // (arrived-stopped holds are already installed synchronously by actor.pion `restore_arrived_holds` before Serving;
+  // never re-install holds from a stale stopped.log snapshot here or a concurrent `move.arrived` could be re-locked)
   let (here,_) = here_of(plane)
   let _ = here
-  hold_arrived(data,box,None)
   self.settle_all(w,data,plane,box,"")
   // timer: what a hand-over still owes a station that did not answer is asked again with a backoff, as it comes back
   let mut wait = 60000L

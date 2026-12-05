@@ -43,15 +43,6 @@ fn arrived_here(data : String, box : host_runtime::Mailbox[Request], req : host_
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true)),("resumed",base_codec::json_arr(resumed))]))
 }
 
-// The chats kept stopped here held (as they arrive, `keys`; all of them as the station starts: none).
-fn hold_arrived(data : String, box : host_runtime::Mailbox[Request], keys : Option[Array[String]]) -> Unit {
-  let hold = hold_stopped_for(box)
-  for kv in host_upkeep::arrived_stopped(data) {
-    match keys { Some(ks) if !ks.contains(kv.0) => continue; _ => () }
-    let _ = hold(kv.0)
-  }
-}
-
 // Reconciles stopped.log against locally available accounts (startup & reconnect recovery when `move.arrived` was lost).
 fn settle_arrived(data : String, home : String, box : host_runtime::Mailbox[Request]) -> Unit {
   match host_upkeep::take_arrived_ready(data,home) {
