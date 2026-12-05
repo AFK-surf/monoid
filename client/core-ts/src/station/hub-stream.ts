@@ -2,7 +2,7 @@ import { Cause, Deferred, Effect, Queue } from "effect";
 import { Decompress } from "fzstd";
 import {
   EMPTY_HUB_BODY, FLAG_FIN, FLAG_SSE_PRIO, FLAG_ZSTD, HUB_RESET, HUB_STREAM_CHUNK_MAX,
-  HUB_STREAM_DECOMPRESSED_MAX, HUB_STREAM_ID_MAX, HUB_STREAM_WINDOW,
+  HUB_STREAM_DECOMPRESSED_MAX, HUB_STREAM_WINDOW,
   type HubOpenMeta, type HubResetCode, type HubResMeta, type HubStreamFrame,
 } from "../../../../shared/hub-stream-frame.ts";
 import { hubZstdBlocks } from "../../../../shared/hub-stream-zstd.ts";
@@ -131,7 +131,7 @@ export class HubTransfer {
         self.fail(new CoreError(resetCodes[frame.code]!, frame.reason || resetCodes[frame.code]!));
         return;
       }
-      if (frame.kind === "WIN" && frame.flags === 0 && self.#sendCredit + frame.credit <= HUB_STREAM_ID_MAX) {
+      if (frame.kind === "WIN" && frame.flags === 0 && frame.credit > 0 && self.#sendCredit + frame.credit <= HUB_STREAM_WINDOW) {
         self.#sendCredit += frame.credit;
         self.#wroteMore();
         return;

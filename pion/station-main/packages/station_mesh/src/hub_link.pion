@@ -102,7 +102,7 @@ pub struct HubCredit {
 pub fn HubCredit::new() -> HubCredit { HubCredit::{ send: HUB_WINDOW, receive: HUB_WINDOW, consumed: 0L } }
 
 pub fn HubCredit::grant(self : HubCredit, credit : Int64) -> Bool {
-  if credit < 0L || self.send + credit > HUB_ID_MAX { return false }
+  if credit <= 0L || self.send + credit > HUB_WINDOW { return false }
   self.send += credit
   true
 }

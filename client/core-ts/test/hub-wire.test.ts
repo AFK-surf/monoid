@@ -57,13 +57,13 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
     listen: (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; },
   } as unknown as Cloud;
 
-  const issue = (user = "lin", role = "member", expired = false, ws = WS) => {
+  const issue = (user = "lin", role = "member", expired = false, ws = WS, ttl = 3600) => {
     const value = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
     const end = Math.floor(Date.now() / 1000);
     const addr = `${user}@example.com`;
     const grant = value({ alg: "EdDSA", typ: "stillfail-member+jwt", kid: "grant" }) + "." + value({
       iss: "stillfail-cloud", sub: user, email: addr, name: user, device: `device-${user}`, role, ws,
-      iat: end - 100, exp: end + (expired ? -1 : 3600), sid: `sid-${user}`,
+      iat: end - 100, exp: end + (expired ? -1 : ttl), sid: `sid-${user}`,
     });
     return grant + "." + sign(null, Buffer.from(grant), key.privateKey).toString("base64url");
   };
@@ -102,6 +102,7 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
   const { events, station } = attach(ST);
   const runners: Runner[] = [];
   const wires: HubStationWire[] = [];
+  let sendClient: ((frame: Uint8Array) => void) | undefined;
   t.after(() => {
     for (const w of wires) w.closeAll();
     for (const r of runners) r.shutdown();
@@ -123,6 +124,7 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
           })),
           (socket) => Effect.sync(() => socket.close()),
         );
+        sendClient = (frame) => socket.send(frame);
         return {
           take: Queue.take(inbox),
           send: (frame: WsFrame) => Effect.sync(() => {
@@ -151,6 +153,7 @@ function fixture(t: import("node:test").TestContext, real = true, compressReques
 
   return {
     hub, counts, station, events, makeWire, issue, time, attach,
+    clientFrame(frame: HubStreamFrame) { assert.ok(sendClient); sendClient(encodeHubStream(frame)); },
     locked() { locked = true; for (const fn of listeners) fn(); },
     revoked(id: string) { revocations = [{ kind: "sub", id, at: Math.floor(Date.now() / 1000) }]; for (const fn of listeners) fn(); },
     unlog: () => unlog,
@@ -326,6 +329,73 @@ test("streams-v1 aborts live SSE on revocation and lock, and falls back on absen
     assert.ok(isClientHubIrohOnly(head("/file", "GET", [[BULK,"1"]])));
     assert.equal(normalizeHubUrl("http://example.com"), null);
   }))), "revocation and lock reset the actual stream");
+});
+
+test("an idle Hub event stream closes at the member credential expiry", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date("2026-12-05T00:00:00Z") });
+  const f = fixture(t);
+  const wire = f.makeWire(f.issue("lin", "member", false, WS, 2));
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const reply = yield* wire.request(ST, head("/events?login=abc"), EMPTY_HUB_BODY);
+    yield* taking(reply)("login-screen");
+    const reset = () => f.counts.find(({ frame, role }) => role === "station" && frame.kind === "RST");
+    t.mock.timers.tick(1999);
+    assert.equal(reset(), undefined);
+    t.mock.timers.tick(1);
+    yield* Effect.promise(() => settle(f.hub));
+    const frame = reset()?.frame;
+    assert.ok(frame?.kind === "RST" && frame.code === HUB_RESET.AUTH_REVOKED && frame.flags === FLAG_SSE_PRIO);
+    assert.equal(f.unlog(), 1);
+  })));
+});
+
+test("the Hub client refuses zero and excess grants with a stream reset", async (t) => {
+  const f = fixture(t, false);
+  const ids: number[] = [];
+  f.station.onBinaryFrame((bytes) => {
+    const frame = decodeHubStream(bytes);
+    if (frame?.kind === "OPEN") ids.push(frame.id);
+  });
+  const wire = f.makeWire(f.issue());
+  const scope = Effect.runSync(Scope.make());
+  try {
+    const credits = [0, 1];
+    for (const credit of credits) {
+      Effect.runFork(Scope.provide(wire.request(ST, head("/ways?case=" + credit), EMPTY_HUB_BODY), scope));
+    }
+    await settle(f.hub);
+    assert.equal(ids.length, credits.length);
+    for (const [i, id] of ids.entries()) {
+      f.station.sendBinary(encodeHubStream({ kind: "WIN", flags: 0, id, credit: credits[i]! }));
+    }
+    await settle(f.hub);
+    const resets = f.counts.filter(({ frame, role }) => role === "client" && frame.kind === "RST" && frame.code === HUB_RESET.PROTOCOL_ERROR);
+    assert.equal(resets.length, credits.length);
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+});
+
+test("the Node Station refuses zero and excess grants with a stream reset", (t) => {
+  const f = fixture(t);
+  const credential = f.issue();
+  const request = head("/batch", "POST");
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = f.makeWire(credential);
+    const ready = yield* wire.request(ST, head("/events"), EMPTY_HUB_BODY);
+    yield* taking(ready)("made");
+    for (const [id, credit] of [[201, 0], [202, 1]] as const) {
+      f.clientFrame({
+        kind: "OPEN", id, flags: 0, workspace: WS, station: ST.station,
+        meta: { method: request.method, path: request.path, headers: request.headers ?? [], credential, sse: false },
+        body: EMPTY_HUB_BODY,
+      });
+      f.clientFrame({ kind: "WIN", id, flags: 0, credit });
+    }
+    yield* Effect.promise(() => settle(f.hub));
+    const resets = f.counts.filter(({ frame, role }) => role === "station" && frame.kind === "RST" && frame.code === HUB_RESET.PROTOCOL_ERROR);
+    assert.equal(resets.length, 2);
+  })));
 });
 
 test("streams-v1 gates cold events, lets resumed events through and rejects oversized zstd", async (t) => {

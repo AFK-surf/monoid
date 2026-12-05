@@ -32,8 +32,12 @@ test "streams-v1 mixed control and binary frames and per-direction credit" {
   let credit = HubCredit::new()
   debug_assert(credit.heard(131072, false).unwrap_or(-1L) == 131072L, "consumption renews the window")
   debug_assert(credit.heard(262145, false).is_err(), "overflow fails the stream")
-  debug_assert(credit.grant(131072L), "write credit granted")
-  debug_assert(credit.send == 393216L, "write credit accounted independently")
+  credit.send -= 131072L
+  debug_assert(!credit.grant(0L), "empty grants are refused")
+  debug_assert(!credit.grant(131073L), "remaining credit cannot exceed one window")
+  debug_assert(credit.send == 131072L, "refusals leave the original credit")
+  debug_assert(credit.grant(131072L), "write credit replenishes up to a window")
+  debug_assert(credit.send == HUB_WINDOW, "write credit accounted independently")
   link.lost()
   debug_assert(!link.welcomed && !link.streams, "disconnect clears negotiation")
 }

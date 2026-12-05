@@ -56,7 +56,7 @@ struct HubRuntime {
   mut out_bytes : Int
   streams : Map[Int64, HubMember]
   members : Map[Int64, Int64]
-  unpacking : Map[Int64, Int64]
+  unpacking : Map[Int64, HubUnpack]
   mut packing : Int64
   mut packed : Option[HubPacked]
   mut output : Array[HubPacked]
@@ -199,6 +199,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.hub_peer_tick(now, secs)
+  self.hub_expire_members(secs)
   let h = self.hub
   if h.reconfigure_by != 0L { self.hub_on_change(now, secs) }
   let cfg = match h.settings { Some(s) => s; None => return }

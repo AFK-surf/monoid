@@ -1,6 +1,6 @@
 import {
   decodeHubStream, EMPTY_HUB_BODY, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, FLAG_ZSTD, HUB_RESET, hubStreamAddress,
-  HUB_STREAM_CHUNK_MAX, HUB_STREAM_ID_MAX, HUB_STREAM_TARGETS_MAX, HUB_STREAM_WINDOW,
+  HUB_STREAM_CHUNK_MAX, HUB_STREAM_TARGETS_MAX, HUB_STREAM_WINDOW,
   type HubResetCode, type HubStreamFrame,
 } from "../../../shared/hub-stream-frame.ts";
 import { hubAdminPath, hubIrohOnlyPath } from "../../../shared/hub-stream-routes.ts";
@@ -8,6 +8,7 @@ import { type Answer, error, langOfCore } from "../api/request.ts";
 import { BUILD_HEADER, coreTooOld, stationBuild } from "../api/oldest.ts";
 import type { Cloud } from "../cloud/state.ts";
 import { type Accepted, STILLFAIL } from "../cloud/provider.ts";
+import { wall } from "../ops/fibers.ts";
 import { tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { type Admitted, revoked, verifyMember } from "./credential.ts";
@@ -34,6 +35,7 @@ type Stream = {
   sendCredit: number;
   wake: (() => void) | null;
   output: AsyncIterator<Buffer> | null;
+  stopExpiry: (() => void) | null;
 };
 
 const MAX_STREAMS = 2048;
@@ -83,6 +85,7 @@ export class HubStreamBridge {
   #close(stream: Stream): void {
     if (!this.#active(stream)) return;
     this.#streams.delete(stream.open.id);
+    stream.stopExpiry?.();
     stream.abort.abort();
     stream.chunks.length = 0;
     stream.wake?.();
@@ -116,7 +119,9 @@ export class HubStreamBridge {
       const ws = stream.open.workspace;
       const membership = cloud.membership(ws);
       if (this.#locked(cloud, ws)) this.#reset(stream, HUB_RESET.WORKSPACE_LOCKED, "workspace lock active");
-      else if (membership === null || !enabled.has(ws) || revoked(stream.member, membership.revocations)) {
+      else if (stream.member.exp * 1000 <= wall.now()) {
+        this.#reset(stream, HUB_RESET.AUTH_REVOKED, "member credential expired");
+      } else if (membership === null || !enabled.has(ws) || revoked(stream.member, membership.revocations)) {
         this.#reset(stream, HUB_RESET.AUTH_REVOKED, "member authorization withdrawn");
       }
     }
@@ -145,7 +150,7 @@ export class HubStreamBridge {
     }
     if (frame.kind === "RST") {
       this.#close(stream);
-    } else if (frame.kind === "WIN" && frame.flags === 0 && stream.sendCredit + frame.credit <= HUB_STREAM_ID_MAX) {
+    } else if (frame.kind === "WIN" && frame.flags === 0 && frame.credit > 0 && stream.sendCredit + frame.credit <= HUB_STREAM_WINDOW) {
       stream.sendCredit += frame.credit;
       stream.wake?.();
     } else if (frame.kind === "DATA" && !stream.receivedFin) {
@@ -200,10 +205,21 @@ export class HubStreamBridge {
     const stream: Stream = {
       open, member, priority, abort: new AbortController(), inbound: Promise.resolve(),
       chunks: [], size: 0, queued: 0, queuedFrames: 0, receivedFin: false,
-      receiveCredit: HUB_STREAM_WINDOW, consumed: 0, sendCredit: HUB_STREAM_WINDOW, wake: null, output: null,
+      receiveCredit: HUB_STREAM_WINDOW, consumed: 0, sendCredit: HUB_STREAM_WINDOW, wake: null, output: null, stopExpiry: null,
     };
     this.#streams.set(id, stream);
+    this.#watchExpiry(stream);
     this.#receive(stream, open);
+  }
+
+  #watchExpiry(stream: Stream): void {
+    const remaining = stream.member.exp * 1000 - wall.now();
+    if (remaining <= 0) {
+      this.#reset(stream, HUB_RESET.AUTH_REVOKED, "member credential expired");
+    } else {
+      // timer: the member credential expires even while the stream and cloud are idle.
+      stream.stopExpiry = wall.after(remaining, () => this.#watchExpiry(stream));
+    }
   }
 
   #refuseHttp(open: Open, answer: Answer): void {
