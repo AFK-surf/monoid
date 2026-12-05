@@ -165,8 +165,9 @@ fn commit_pending_decision(
   }
 }
 
-/// P1-1 & P1-5: Withdraw any still-pending requests, revoke any still-granted requests,
-/// and close approval cards for any already-withdrawn rows of an archived/deleted session.
+/// P1-1, P1-5 & P2-2: Withdraw any still-pending requests, revoke any still-granted requests,
+/// and close approval cards ONLY for rows actually transitioned from `pending -> withdrawn`
+/// by this archive (never re-emitting `withdrawn` for historical user-cancelled requests).
 fn withdraw_pending_for_session(
   db : sql_db::Db,
   session : String,
@@ -175,7 +176,7 @@ fn withdraw_pending_for_session(
   let now_sec = now_ms / 1000L
   let res = db.tx(fn(t : sql_db::Db) -> Result[Array[(String, base_codec::Json)], sql_db::SqlError] {
     let rows = t.all(
-      "SELECT id, status, body FROM password_requests WHERE session = ?1 AND status IN ('pending', 'withdrawn')",
+      "SELECT id, status, body FROM password_requests WHERE session = ?1 AND (status = 'pending' OR (status = 'withdrawn' AND json_extract(body, '$.archivePendingNotify') = 1))",
       [base_codec::json_str(session)],
     )?
     let out : Array[(String, base_codec::Json)] = []
@@ -200,9 +201,25 @@ fn withdraw_pending_for_session(
           out.push((id, updated))
         }
       } else {
-        // Already marked `withdrawn` atomically by `archive_session`/`autoarchive_pass`: ensure card is closed and box dropped.
-        close_password_card_in_tx(t, req, now_ms)?
-        out.push((id, req))
+        // Marked `withdrawn` atomically by `archive_session`/`autoarchive_pass`: consume marker once.
+        let n = t.run(
+          "UPDATE password_requests SET body = json_remove(body, '$.archivePendingNotify') WHERE id = ?1 AND json_extract(body, '$.archivePendingNotify') = 1",
+          [base_codec::json_str(id)],
+        )?
+        if n == 1 {
+          let cleaned = match req {
+            Obj(xs) => {
+              let fs : Array[(String, base_codec::Json)] = []
+              for kv in xs {
+                if kv.0 != "archivePendingNotify" { fs.push(kv) }
+              }
+              base_codec::json_obj(fs)
+            }
+            _ => req
+          }
+          close_password_card_in_tx(t, cleaned, now_ms)?
+          out.push((id, cleaned))
+        }
       }
     }
     let _ = t.run(
@@ -217,23 +234,26 @@ fn withdraw_pending_for_session(
   }
 }
 
-/// P1-2: Filter handover `boxes` and `held` grants against SQLite authoritative state so any
-/// request withdrawn or grant revoked/archived by the predecessor can NEVER be resurrected.
+/// P1-2 & P2-1 (R5): Fail-closed handover filtering against SQLite authoritative state,
+/// strictly symmetric with Node `Passwords.carry()`: only boxes whose row exists in
+/// `password_requests` with `status == 'pending'` (live session) and held grants whose row
+/// exists with `status == 'granted'` and `revokedAt IS NULL` (live session) are imported.
 fn filter_carried_against_db(db_path : String, j : base_codec::Json) -> base_codec::Json {
+  let empty = base_codec::json_obj([("boxes", base_codec::json_arr([])), ("held", base_codec::json_arr([]))])
   if db_path == "" {
-    return j
+    return empty
   }
   let db = match sql_db::Db::attach(db_path, wait_ms=2000) {
     Ok(d) => d
-    Err(_) => return base_codec::json_obj([("boxes", base_codec::json_arr([])), ("held", base_codec::json_arr([]))])
+    Err(_) => return empty
   }
   let has_pw = match db.first("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'password_requests'", []) {
     Ok(Some(_)) => true
-    Ok(None) => false
-    Err(_) => {
-      db.close()
-      return base_codec::json_obj([("boxes", base_codec::json_arr([])), ("held", base_codec::json_arr([]))])
-    }
+    _ => false
+  }
+  if !has_pw {
+    db.close()
+    return empty
   }
   let kept_boxes : Array[base_codec::Json] = []
   match base_codec::json_get(j, "boxes") {
@@ -242,19 +262,14 @@ fn filter_carried_against_db(db_path : String, j : base_codec::Json) -> base_cod
         match p {
           Arr(xs) if xs.length() == 2 => match xs[0] {
             Str(id) if id != "" => {
-              let ok = if !has_pw {
-                true
-              } else {
-                match db.first("SELECT status, session FROM password_requests WHERE id = ?1", [base_codec::json_str(id)]) {
-                  Ok(Some(row)) => {
-                    row_text(row, "status") == "pending" && match session_is_ended(db, row_text(row, "session")) {
-                      Ok(false) => true
-                      _ => false
-                    }
+              let ok = match db.first("SELECT status, session FROM password_requests WHERE id = ?1", [base_codec::json_str(id)]) {
+                Ok(Some(row)) => {
+                  row_text(row, "status") == "pending" && match session_is_ended(db, row_text(row, "session")) {
+                    Ok(false) => true
+                    _ => false
                   }
-                  Ok(None) => true
-                  Err(_) => false
                 }
+                _ => false
               }
               if ok { kept_boxes.push(p) }
             }
@@ -279,14 +294,12 @@ fn filter_carried_against_db(db_path : String, j : base_codec::Json) -> base_cod
           _ => false
         }
         if !sess_ok { continue }
-        let row_ok = if !has_pw {
-          true
-        } else {
-          match db.first("SELECT status, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?1", [base_codec::json_str(id)]) {
-            Ok(Some(row)) => row_text(row, "status") == "granted" && row_i64(row, "revoked_at").is_none()
-            Ok(None) => true
-            Err(_) => false
-          }
+        let row_ok = match db.first(
+          "SELECT status, session, json_extract(body, '$.revokedAt') AS revoked_at FROM password_requests WHERE id = ?1",
+          [base_codec::json_str(id)],
+        ) {
+          Ok(Some(row)) => row_text(row, "session") == sess && row_text(row, "status") == "granted" && row_i64(row, "revoked_at").is_none()
+          _ => false
         }
         if row_ok { kept_held.push(item) }
       }

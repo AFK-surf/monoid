@@ -317,6 +317,33 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
     assert.equal(h3.uses[0].host, "environment");
     assert.equal(histJson.history.find((h: any) => h.id === a1.request)?.status, "denied");
     assert.equal(histJson.history.find((h: any) => h.id === a2.request)?.status, "withdrawn");
+
+    // R5 P1: Node carry() and run() enforce SQLite revokedAt & row existence (fail-closed)
+    const carried3 = pw2.carried();
+    db.prepare("UPDATE password_requests SET body = json_set(body, '$.revokedAt', ?) WHERE id = ?").run(at + 20, req3.id);
+    // Even while pw2 holds req3 in memory and session is unarchived, run() MUST refuse once revokedAt is set in SQLite
+    await assert.rejects(
+      pw2.run("chat:c-3", { grant: req3.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+    // And a successor Passwords.carry() MUST drop req3 (even though session is unarchived)
+    const pw3 = new Passwords({ db, data: dir, home: () => ws, now: () => now, proxy, hub });
+    pw3.carry(carried3);
+    await assert.rejects(
+      pw3.run("chat:c-3", { grant: req3.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+    await pw3.close();
+    // Missing DB row is also fail-closed on carry()
+    db.prepare("DELETE FROM password_requests WHERE id = ?").run(req3.id);
+    const pw4 = new Passwords({ db, data: dir, home: () => ws, now: () => now, proxy, hub });
+    pw4.carry(carried3);
+    await assert.rejects(
+      pw4.run("chat:c-3", { grant: req3.id, command: "echo hi", workspace: dir }),
+      /no active password grant/,
+    );
+    await pw4.close();
+
     await pw2.close();
   } finally {
     await pw.close();
