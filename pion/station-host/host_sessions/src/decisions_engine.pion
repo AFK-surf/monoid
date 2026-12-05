@@ -580,7 +580,8 @@ let DEC_SYSTEM_CARD_SQL : String =
 fn dec_pending_card(db : sql_db::Db, tid : Int64) -> Option[(String, String)] {
   let tid_j = sql_db::int64_to_json(tid)
   let sys_sql =
-  "SELECT e.ts, e.text FROM entries e WHERE e.thread = ?1 AND e.kind = 'message' AND " +
+  "SELECT e.ts, COALESCE(m.text, e.text) AS text FROM entries e LEFT JOIN merged m ON m.thread = e.thread AND m.n = e.n" +
+  " WHERE e.thread = ?1 AND e.kind = 'message' AND " +
   DEC_SYSTEM_CARD_SQL +
   " = 1 AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = e.thread AND c.n = e.n)" +
   " ORDER BY e.n DESC LIMIT 1"
@@ -589,7 +590,8 @@ fn dec_pending_card(db : sql_db::Db, tid : Int64) -> Option[(String, String)] {
     _ => ()
   }
   let conv_sql =
-  "SELECT e.n, e.ts, e.text FROM entries e WHERE e.thread = ?1 AND e.kind = 'message'" +
+  "SELECT e.n, e.ts, COALESCE(m.text, e.text) AS text FROM entries e LEFT JOIN merged m ON m.thread = e.thread AND m.n = e.n" +
+  " WHERE e.thread = ?1 AND e.kind = 'message'" +
   " AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND " +
   DEC_SYSTEM_CARD_SQL + " = 0 ORDER BY e.n DESC LIMIT 1"
   let row = match db.first(conv_sql, [tid_j]) { Ok(Some(r)) => r; _ => return None }
@@ -626,7 +628,7 @@ fn dec_build_thread_evidence(db : sql_db::Db, tid : Int64) -> (Int64, base_codec
   let mut omitted = false
   let mut older = 0
   match db.all(
-    "SELECT author_kind, author, text, ts, attachments FROM entries WHERE thread = ?1 AND kind = 'message' ORDER BY n DESC LIMIT " +
+    "SELECT author_kind, author, text, ts, attachments FROM merged WHERE thread = ?1 ORDER BY n DESC LIMIT " +
     (DEC_ARCHIVE_REVIEW_MESSAGES + 1).to_string(),
     [tid_j],
   ) {
@@ -665,4 +667,51 @@ fn dec_build_thread_evidence(db : sql_db::Db, tid : Int64) -> (Int64, base_codec
     ("pendingCard", pending_json),
   ])
   (last_id, conv)
+}
+
+/// Single-flight + dirty (`again`) coordinator for background automatic-decisions review sweeps (`review.ts:206-237`).
+pub struct ReviewSweep {
+  state : Mutex[Array[(Bool, Bool)]]
+}
+
+pub fn ReviewSweep::new() -> ReviewSweep { ReviewSweep::{ state: Mutex::new([(false, false)]) } }
+
+/// Returns `true` if the caller owns a new sweep; `false` if one is already running (marking `again = true`).
+pub fn ReviewSweep::try_begin(self : ReviewSweep) -> Bool {
+  let cell = self.state.lock()
+  let (running, _) = cell[0]
+  if running {
+    cell[0] = (true, true)
+    self.state.unlock()
+    return false
+  }
+  cell[0] = (true, false)
+  self.state.unlock()
+  true
+}
+
+/// Completes one pass; returns `true` if another trigger arrived meanwhile (caller should run one coalesced pass).
+pub fn ReviewSweep::finish(self : ReviewSweep) -> Bool {
+  let cell = self.state.lock()
+  let (_, again) = cell[0]
+  if again {
+    cell[0] = (true, false)
+    self.state.unlock()
+    return true
+  }
+  cell[0] = (false, false)
+  self.state.unlock()
+  false
+}
+
+fn dec_gather_undecided_page(db : sql_db::Db, has_cursor : Bool, cur_at : Int64, cur_key : String) -> Result[Array[Map[String, base_codec::Json]], String] {
+  let res = if !has_cursor {
+    db.all("SELECT key, ws, last_active_at FROM sessions WHERE archived_at IS NULL AND running = 0 ORDER BY last_active_at DESC, key DESC LIMIT 200", [])
+  } else {
+    db.all(
+      "SELECT key, ws, last_active_at FROM sessions WHERE archived_at IS NULL AND running = 0 AND (last_active_at < ?1 OR (last_active_at = ?1 AND key < ?2)) ORDER BY last_active_at DESC, key DESC LIMIT 200",
+      [sql_db::int64_to_json(cur_at), base_codec::json_str(cur_key)],
+    )
+  }
+  match res { Ok(rs) => Ok(rs); Err(e) => Err("failed to read sessions: " + e.message) }
 }

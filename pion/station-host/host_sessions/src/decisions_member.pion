@@ -57,7 +57,7 @@ pub struct ReviewOutcome {
 /// Completed off-thread decision work returned to the sessions actor (`Request::Decisions`).
 pub enum DecisionsDone {
   Refreshed(host_mesh::MemberAsk, ImmArray[(String, String)])
-  ReviewQueued(host_mesh::MemberAsk, Int)
+  ReviewQueued(host_mesh::MemberAsk, Result[Int, String])
   Reviewed(ImmArray[ReviewOutcome])
 }
 
@@ -412,64 +412,72 @@ fn dec_policy_ws(w : World, data : String, ws_raw : String) -> Option[String] {
   match home_workspace(w, data) { Some(h) if h == ws_raw => None; _ => Some(ws_raw) }
 }
 
-fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : String, candidates : ImmArray[(String, DecisionConfig)]) -> Array[ReviewTask] {
+fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : String, candidates : ImmArray[(String, DecisionConfig)]) -> Result[Array[ReviewTask], String] {
   let tasks : Array[ReviewTask] = []
-  let rows = match db.all("SELECT key, ws FROM sessions WHERE archived_at IS NULL AND running = 0 ORDER BY last_active_at DESC LIMIT 200", []) {
-    Ok(rs) => rs
-    Err(_) => return tasks
-  }
-  for r in rows {
-    let key = text_column(r, "key")
-    let ws = dec_policy_ws(w, data, text_column(r, "ws"))
-    // Last turn must have ended all_done with no undelivered messages.
-    let turn = match db.first("SELECT ended_at, declared FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
-      Ok(Some(t)) => t
-      _ => continue
-    }
-    if text_column(turn, "declared") != "all_done" || sql_db::row_val(turn, "ended_at") is Null { continue }
-    let undel = match db.first("SELECT 1 AS x FROM deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
-      Ok(Some(_)) => true
-      _ => false
-    }
-    if undel { continue }
-    let (policy_at, pol, _) = dec_read_policy_row(w, db, data, ws)
-    let threads = match db.all("SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY thread DESC LIMIT 16", [base_codec::json_str(key)]) {
-      Ok(ts) => ts
-      Err(_) => continue
-    }
-    if threads.length() == 0 { continue }
-    let versions : Array[(Int64, Int64)] = []
-    let convs : Array[base_codec::Json] = []
-    for tr in threads {
-      let tid = match sql_db::row_val(tr, "thread") { Num(v, _) => v.to_int64(); _ => 0L }
-      if tid <= 0L { continue }
-      let (last_id, conv) = dec_build_thread_evidence(db, tid)
-      versions.push((tid, last_id))
-      convs.push(conv)
-    }
-    if versions.length() == 0 { continue }
-    // Skip if already decided cleanly under this policy and exact thread versions.
-    let skip = match db.first("SELECT result FROM decision_checks WHERE session = ?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)]) {
-      Ok(Some(dr)) => match base_codec::json_parse(text_column(dr, "result")) {
-        Ok(dec) => {
-          let p_at = match base_codec::json_get(dec, "policyAt") { Some(Num(v, _)) => v.to_int64(); _ => 0L }
-          let has_res = !(prop(dec, "result") is Null)
-          let no_err = prop(dec, "error") is Null
-          p_at == policy_at && has_res && no_err && dec_threads_match(prop(dec, "threads"), versions)
-        }
-        Err(_) => false
+  let mut has_cursor = false
+  let mut cur_at = 0L
+  let mut cur_key = ""
+  while true {
+    let rows = dec_gather_undecided_page(db, has_cursor, cur_at, cur_key)?
+    if rows.length() == 0 { break }
+    for r in rows {
+      let key = text_column(r, "key")
+      let last_at = match sql_db::row_val(r, "last_active_at") { Num(v, _) => v.to_int64(); _ => 0L }
+      has_cursor = true
+      cur_at = last_at
+      cur_key = key
+      let ws = dec_policy_ws(w, data, text_column(r, "ws"))
+      // Last turn must have ended all_done with no undelivered messages.
+      let turn = match db.first("SELECT ended_at, declared FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
+        Ok(Some(t)) => t
+        _ => continue
       }
-      _ => false
+      if text_column(turn, "declared") != "all_done" || sql_db::row_val(turn, "ended_at") is Null { continue }
+      let undel = match db.first("SELECT 1 AS x FROM deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
+        Ok(Some(_)) => true
+        _ => false
+      }
+      if undel { continue }
+      let (policy_at, pol, _) = dec_read_policy_row(w, db, data, ws)
+      let threads = match db.all("SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY thread DESC LIMIT 16", [base_codec::json_str(key)]) {
+        Ok(ts) => ts
+        Err(_) => continue
+      }
+      if threads.length() == 0 { continue }
+      let versions : Array[(Int64, Int64)] = []
+      let convs : Array[base_codec::Json] = []
+      for tr in threads {
+        let tid = match sql_db::row_val(tr, "thread") { Num(v, _) => v.to_int64(); _ => 0L }
+        if tid <= 0L { continue }
+        let (last_id, conv) = dec_build_thread_evidence(db, tid)
+        versions.push((tid, last_id))
+        convs.push(conv)
+      }
+      if versions.length() == 0 { continue }
+      // Skip if already decided cleanly under this policy and exact thread versions.
+      let skip = match db.first("SELECT result FROM decision_checks WHERE session = ?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)]) {
+        Ok(Some(dr)) => match base_codec::json_parse(text_column(dr, "result")) {
+          Ok(dec) => {
+            let p_at = match base_codec::json_get(dec, "policyAt") { Some(Num(v, _)) => v.to_int64(); _ => 0L }
+            let has_res = !(prop(dec, "result") is Null)
+            let no_err = prop(dec, "error") is Null
+            p_at == policy_at && has_res && no_err && dec_threads_match(prop(dec, "threads"), versions)
+          }
+          Err(_) => false
+        }
+        _ => false
+      }
+      if skip { continue }
+      let state = base_codec::json_obj([
+        ("agent", base_codec::json_str(key)),
+        ("conversations", base_codec::json_arr(convs)),
+        ("attachmentContentsAvailable", base_codec::json_bool(false)),
+      ])
+      tasks.push(ReviewTask::{ session: key, policy_at: policy_at, policy: pol, rule_model: rule_model, candidates: candidates, versions: versions.to_imm(), state_json: base_codec::json_stringify(state) })
     }
-    if skip { continue }
-    let state = base_codec::json_obj([
-      ("agent", base_codec::json_str(key)),
-      ("conversations", base_codec::json_arr(convs)),
-      ("attachmentContentsAvailable", base_codec::json_bool(false)),
-    ])
-    tasks.push(ReviewTask::{ session: key, policy_at: policy_at, policy: pol, rule_model: rule_model, candidates: candidates, versions: versions.to_imm(), state_json: base_codec::json_stringify(state) })
+    if rows.length() < 200 { break }
   }
-  tasks
+  Ok(tasks)
 }
 
 fn dec_threads_match(saved : base_codec::Json, versions : Array[(Int64, Int64)]) -> Bool {
@@ -638,11 +646,14 @@ fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : Decisi
       ask.answer(200, "application/json", base_codec::json_stringify(overview_for(Some(ask.viewer))))
       true
     }
-    ReviewQueued(ask, queued) => {
-      ask.answer(200, "application/json", base_codec::json_stringify(base_codec::json_obj([
-        ("queued", base_codec::json_int(queued)),
-        ("overview", overview_for(Some(ask.viewer))),
-      ])))
+    ReviewQueued(ask, res) => {
+      match res {
+        Ok(queued) => ask.answer(200, "application/json", base_codec::json_stringify(base_codec::json_obj([
+          ("queued", base_codec::json_int(queued)),
+          ("overview", overview_for(Some(ask.viewer))),
+        ])))
+        Err(why) => ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))])))
+      }
       false
     }
     Reviewed(outcomes) => {
@@ -661,6 +672,21 @@ fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : Decisi
   }
 }
 
+/// Starts a single-flight background review sweep if automatic decisions are enabled and a verified model is available
+/// (matching Node `reviewUndecided` on startup and `PUT /automatic-decisions` enable/model change).
+fn maybe_trigger_decisions_sweep(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, sweep : ReviewSweep) -> Unit {
+  let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
+  let comp = prop(prop(cfg, "automaticDecisions"), "completion")
+  if !(prop(comp, "enabled") is Bool(true)) { return }
+  let model = field(comp, "model")
+  let cands = dec_candidates(w, db, owner.data, model)
+  if cands.length() == 0 { return }
+  if !sweep.try_begin() { return }
+  if !pool.submit(OpsSweep(OpsSweepJob::{ data: owner.data, stop: owner.stop, model: model, candidates: cands.to_imm(), sweep: sweep, box: owner.box })) {
+    let _ = sweep.finish()
+  }
+}
+
 // ---- Member route dispatch ----
 
 fn decisions_route(
@@ -668,6 +694,7 @@ fn decisions_route(
   db : sql_db::Db,
   owner : TurnOwner,
   pool : WaitPool,
+  sweep : ReviewSweep,
   ask : host_mesh::MemberAsk,
   path : String,
   overview : () -> base_codec::Json,
@@ -696,13 +723,21 @@ fn decisions_route(
       for m in dec_models_list(w, db, owner.data) { if field(m, "id") == chosen { found = true } }
       if !found { return Some(Some(said(400, words.tr("station.decisions.pickVerified", [])))) }
     }
+    let prev_cfg = base_codec::json_obj(read_config_obj(w, owner.data))
+    let prev_comp = prop(prop(prev_cfg, "automaticDecisions"), "completion")
+    let was_enabled = prop(prev_comp, "enabled") is Bool(true)
+    let prev_model = field(prev_comp, "model")
     let cfg_val = base_codec::json_obj([
       ("completion", base_codec::json_obj([
         ("enabled", base_codec::json_bool(enabled)),
         ("model", match model { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
       ])),
     ])
-    return Some(Some(saved_view(w, owner, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "automaticDecisions", cfg_val) }, overview, changed)))
+    let ans = saved_view(w, owner, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "automaticDecisions", cfg_val) }, overview, changed)
+    if ans.status == 200 && enabled && (!was_enabled || prev_model != model.unwrap_or("")) {
+      maybe_trigger_decisions_sweep(w, db, owner, pool, sweep)
+    }
+    return Some(Some(ans))
   }
   if ask.method == "PUT" && (path == "/automatic-decisions/policy" || loose_path(path, ["automatic-decisions", "policy"])) {
     if !ask.viewer.manages() { return Some(Some(said(403, words.tr("station.decisions.managersOnlyPolicy", [])))) }
@@ -732,7 +767,7 @@ fn decisions_route(
     let model = field(comp, "model")
     let cands = dec_candidates(w, db, owner.data, model)
     if cands.length() == 0 { return Some(Some(said(409, words.tr("station.decisions.modelUnavailable", [])))) }
-    return submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: ReviewDecisionsGather(model, cands.to_imm(), owner.box) })
+    return submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: ReviewDecisionsGather(model, cands.to_imm(), sweep, owner.box) })
   }
   if ask.method == "POST" && (path == "/automatic-decisions/refresh" || loose_path(path, ["automatic-decisions", "refresh"])) {
     if !ask.viewer.manages() { return Some(Some(said(403, words.tr("station.decisions.managersOnlyRefresh", [])))) }

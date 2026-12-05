@@ -287,3 +287,74 @@ test "WaitPool::submit returns false when pool is full or stopped" {
   pool.stop()
   debug_assert(!pool.submit(mk()), "submit rejected when pool is stopped")
 }
+
+test "dec_build_thread_evidence reads merged view so edited text and attachments replace draft" {
+  let path = "/tmp/stillfail-dec-merged-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  match sql_db::Db::create(path) {
+    Ok(db) => {
+      let _ = station_store::init_schema(db)
+      let _ = db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(30, 'chat', 'CHAT', '30.1', 100)", [])
+      let _ = db.run(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, at) VALUES(30, 1, 'message', '30.1', 'agent', 'bot', 'draft', NULL, 100)",
+        [],
+      )
+      let _ = db.run(
+        "INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, attachments, at) VALUES(30, 2, 'edit', 1, '30.2', 'agent', 'bot', 'corrected', '[{\"name\":\"v2.png\"}]', 110)",
+        [],
+      )
+      let (last_id, conv) = dec_build_thread_evidence(db, 30L)
+      debug_assert(last_id == 2L, "last_id reflects edit entry n=2")
+      match prop(conv, "messages") {
+        Arr(ms) if ms.length() == 1 => {
+          debug_assert(field(ms[0], "text") == "corrected", "merged view returns edited text, never draft")
+          debug_assert(prop(ms[0], "hasAttachments") is Bool(true), "merged view reflects edited attachments")
+        }
+        _ => debug_assert(false, "expected 1 merged message")
+      }
+      db.close()
+    }
+    Err(_) => debug_assert(false, "db open")
+  }
+  let _ = station_sys::unlink(path)
+}
+
+test "ReviewSweep coalesces overlapping triggers into single-flight + one follow-up pass" {
+  let sweep = ReviewSweep::new()
+  debug_assert(sweep.try_begin(), "first trigger owns sweep")
+  debug_assert(!sweep.try_begin(), "overlapping trigger coalesced")
+  debug_assert(!sweep.try_begin(), "second overlapping trigger still coalesced")
+  debug_assert(sweep.finish(), "first finish requests one coalesced follow-up pass")
+  debug_assert(!sweep.finish(), "second finish ends sweep")
+  debug_assert(sweep.try_begin(), "new trigger after idle starts cleanly")
+  debug_assert(!sweep.finish(), "clean finish with no overlap")
+}
+
+test "dec_gather_undecided_page paginates past 200 sessions and propagates SQL errors" {
+  let path = "/tmp/stillfail-dec-page-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  match sql_db::Db::create(path) {
+    Ok(db) => {
+      // Uninitialized DB (no sessions table) must return Err, never silent Ok([]).
+      debug_assert(dec_gather_undecided_page(db, false, 0L, "").is_err(), "query error propagated")
+      let _ = station_store::init_schema(db)
+      for i in 0..<205 {
+        let key = "sess-" + (1000 + i).to_string()
+        let at = 10000L - i.to_int64()
+        let _ = db.run(
+          "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES(?1, 'chat', 's', 'claude', 'p1', '/tmp', ?2, 100, ?3)",
+          [base_codec::json_str(key), base_codec::json_str("tok-" + key), sql_db::int64_to_json(at)],
+        )
+      }
+      let p1 = match dec_gather_undecided_page(db, false, 0L, "") { Ok(rs) => rs; Err(e) => { debug_assert(false, e); [] } }
+      debug_assert(p1.length() == 200, "page 1 has 200 rows")
+      let last1 = p1[199]
+      let cur_key = text_column(last1, "key")
+      let cur_at = match sql_db::row_val(last1, "last_active_at") { Num(v, _) => v.to_int64(); _ => 0L }
+      let p2 = match dec_gather_undecided_page(db, true, cur_at, cur_key) { Ok(rs) => rs; Err(e) => { debug_assert(false, e); [] } }
+      debug_assert(p2.length() == 5, "page 2 reaches remaining 5 sessions past 200")
+      debug_assert(text_column(p2[4], "key") == "sess-1204", "oldest 205th session reached")
+      db.close()
+    }
+    Err(_) => debug_assert(false, "db open")
+  }
+  let _ = station_sys::unlink(path)
+}

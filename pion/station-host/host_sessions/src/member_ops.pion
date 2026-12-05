@@ -29,9 +29,11 @@ pub struct MemberOps {
   workload : Option[WorkloadSampler]
   // Windows elevation controller (`host_upkeep/src/elevation.pion`): Some on Windows, None elsewhere.
   elevation : Option[host_upkeep::ElevationDoor]
+  // Single-flight coordinator for automatic-decisions review sweeps.
+  decisions_sweep : ReviewSweep
 }
 
-pub fn MemberOps::none() -> MemberOps { MemberOps::{ resources: None, updates: None, workload: None, elevation: None } }
+pub fn MemberOps::none() -> MemberOps { MemberOps::{ resources: None, updates: None, workload: None, elevation: None, decisions_sweep: ReviewSweep::new() } }
 
 pub fn MemberOps::new(
   resources : host_upkeep::ProcessWatchHandle,
@@ -39,7 +41,7 @@ pub fn MemberOps::new(
   workload : Option[WorkloadSampler] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> MemberOps {
-  MemberOps::{ resources: Some(resources), updates: Some(updates), workload: workload, elevation: elevation }
+  MemberOps::{ resources: Some(resources), updates: Some(updates), workload: workload, elevation: elevation, decisions_sweep: ReviewSweep::new() }
 }
 
 // Who asks' words (request.ts `langOfCore`: `stillfail-lang`, else Chinese), with the plane's brand.
@@ -92,7 +94,7 @@ fn ops_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, pla
       None => return None
     }
   }
-  match decisions_route(w, db, owner, pool, ask, path, overview, changed) {
+  match decisions_route(w, db, owner, pool, ops.decisions_sweep, ask, path, overview, changed) {
     Some(r) => return Some(r)
     None => ()
   }
@@ -363,7 +365,7 @@ enum OpsWork {
   // POST /automatic-decisions/refresh: probe enabled profiles and report back to actor.
   RefreshDecisions(ImmArray[String], host_runtime::Mailbox[Request])
   // POST /automatic-decisions/review: gather undecided sessions and review them off-thread, reporting back to actor.
-  ReviewDecisionsGather(String, ImmArray[(String, DecisionConfig)], host_runtime::Mailbox[Request])
+  ReviewDecisionsGather(String, ImmArray[(String, DecisionConfig)], ReviewSweep, host_runtime::Mailbox[Request])
   // PUT /elevation: run UAC prompt and follow run/elevation.json off-thread.
   ElevationFinish(host_upkeep::ElevationDoor, Bool, String, Bool, host_runtime::Mailbox[Request])
 }
@@ -396,21 +398,39 @@ fn OpsJob::run(self : OpsJob, w : World) -> Unit {
       if box.send(Request::Decisions(DecisionsDone::Refreshed(self.ask, results))) { wake() }
       return
     }
-    ReviewDecisionsGather(model, cands, box) => {
-      let tasks : Array[ReviewTask] = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
+    ReviewDecisionsGather(model, cands, sweep, box) => {
+      let gathered : Result[Array[ReviewTask], String] = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
         Ok(rdb) => {
-          let ts = dec_gather_undecided(w, rdb, self.data, model, cands)
+          let res = dec_gather_undecided(w, rdb, self.data, model, cands)
           rdb.close()
-          ts
+          res
         }
-        Err(_) => []
+        Err(e) => Err("cannot open database: " + e.message)
       }
-      if box.send(Request::Decisions(DecisionsDone::ReviewQueued(self.ask, tasks.length()))) { wake() }
-      if tasks.length() > 0 && !host_runtime::cancelled(self.stop) {
-        let outcomes = run_review_tasks(w, self.stop, tasks.to_imm())
-        if box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes))) { wake() }
+      match gathered {
+        Err(why) => {
+          if box.send(Request::Decisions(DecisionsDone::ReviewQueued(self.ask, Err(why)))) { wake() }
+          return
+        }
+        Ok(tasks) => {
+          if box.send(Request::Decisions(DecisionsDone::ReviewQueued(self.ask, Ok(tasks.length())))) { wake() }
+          if tasks.length() > 0 && !host_runtime::cancelled(self.stop) && sweep.try_begin() {
+            let mut cur_tasks = tasks
+            while !host_runtime::cancelled(self.stop) {
+              if cur_tasks.length() > 0 {
+                let outcomes = run_review_tasks(w, self.stop, cur_tasks.to_imm())
+                if box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes))) { wake() }
+              }
+              if !sweep.finish() || host_runtime::cancelled(self.stop) { break }
+              cur_tasks = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
+                Ok(rdb) => { let r = dec_gather_undecided(w, rdb, self.data, model, cands).unwrap_or([]); rdb.close(); r }
+                Err(_) => []
+              }
+            }
+          }
+          return
+        }
       }
-      return
     }
     ElevationFinish(elev, on, apply_path, elevate_uac, box) => {
       elev.finish_change(w, self.stop, on, apply_path, elevate_uac, fn() -> Unit {
@@ -420,4 +440,27 @@ fn OpsJob::run(self : OpsJob, w : World) -> Unit {
     }
   }
   self.ask.answer(r.status, "application/json", r.body)
+}
+
+struct OpsSweepJob {
+  data : String
+  stop : host_runtime::CancelToken
+  model : String
+  candidates : ImmArray[(String, DecisionConfig)]
+  sweep : ReviewSweep
+  box : host_runtime::Mailbox[Request]
+}
+
+fn OpsSweepJob::run(self : OpsSweepJob, w : World) -> Unit {
+  while !host_runtime::cancelled(self.stop) {
+    let tasks = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
+      Ok(rdb) => { let r = dec_gather_undecided(w, rdb, self.data, self.model, self.candidates).unwrap_or([]); rdb.close(); r }
+      Err(_) => []
+    }
+    if tasks.length() > 0 && !host_runtime::cancelled(self.stop) {
+      let outcomes = run_review_tasks(w, self.stop, tasks.to_imm())
+      if self.box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes))) { wake() }
+    }
+    if !self.sweep.finish() { break }
+  }
 }
