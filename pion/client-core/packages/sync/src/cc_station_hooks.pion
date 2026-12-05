@@ -24,6 +24,8 @@ fn ClientCore::wire_station_hooks(
   let rt = self.rt
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
+  let pages = self.chat_pages
+  events.on_entry_written = fn(th : Int, n : Int) -> Unit { invalidate_chat_entry(pages, station, th, n) }
   events.log_indices = Some(self.log_indices)
   events.shared_lang = self.lang
   // Wire acyclic bounded `/events` stream open span collection on every station (never captures `ClientCore`).

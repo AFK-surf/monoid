@@ -151,7 +151,7 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
       lib, rt, "-lpthread", "-lm", "-o", bin], { cwd: repoRoot });
   }
   const requests = Array.isArray(request) ? request : [request];
-  const proc = spawn(bin, [storageDir, JSON.stringify(accounts), ...requests.map(r => JSON.stringify(r))], { stdio: ["pipe", "pipe", "inherit"] });
+  const proc = spawn(bin, [storageDir, JSON.stringify(accounts), ...requests.map(r => r === "wake" ? "--wake" : JSON.stringify(r))], { stdio: ["pipe", "pipe", "inherit"] });
   const exited = once(proc, "exit");
   const handles = new Map();
   const opens = [], reads = [], writes = [], frames = [];

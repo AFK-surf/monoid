@@ -133,13 +133,6 @@ pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
   true
 }
 
-fn ClientCore::cancel_cache_usage(self : ClientCore) -> Unit {
-  for req in self.cache_usage_requests {
-    self.reply_later(protocol::CoreEvent::Err(req.0, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
-  }
-  self.cache_usage_requests.clear()
-}
-
 /// `cache.clear {station, thread}` (`cacheClear`, `forgetChat`): what is kept of a chat forgotten, its entries, its
 /// sessions' transcripts and what it shows small (read again from its station when it is opened), in one transaction;
 /// then its sessions' files kept. What waits to be sent, drafts and the chat's row stay.

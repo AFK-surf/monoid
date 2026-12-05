@@ -428,6 +428,7 @@ pub fn StationEvents::apply_thread_entries(
         }
         _ => ()
       }
+      for item in entries { (self.on_entry_written)(expected_thread, j_int(item, "n")) }
       self.dirty_threads.remove(expected_thread)
       if !quiet {
         for i in 0..<added_entries.length() {
@@ -674,6 +675,7 @@ pub fn StationEvents::apply_snapshot(
       self.take_rows_told(first[0])
       for i in 0..<added_entries.length() {
         let (th, entry, ck) = added_entries[i]
+        (self.on_entry_written)(th, entry.n)
         self.outbox.tell(CoreEvent::EntryAdded(self.station, th, entry, ck))
       }
       for i in 0..<snap_events.length() {

@@ -79,6 +79,7 @@ fn ClientCore::publish_listed(self : ClientCore, st : String, th : Int, entries 
   }
   let host = self.own_topic_host()
   let part = self.chat_overview(st)
+  let profile = self.chat_profile_reader(st, part)
   match views::project_chat(
     self.db,
     self.md_store_for(st),
@@ -89,8 +90,8 @@ fn ClientCore::publish_listed(self : ClientCore, st : String, th : Int, entries 
     utc_offset_min=host.utc_offset_min,
     lang=host.lang,
     chat_meta=meta,
-    notices=Some(self.notice_context(st, part)),
-    reads=self.chat_reads(st, host, part),
+    notices=Some(self.notice_context(st, part, profile)),
+    reads=self.chat_reads(st, host, part, profile),
     given=Some(given),
   ) {
     sql::SqlResult::Ok(j) =>

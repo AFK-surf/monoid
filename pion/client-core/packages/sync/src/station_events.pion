@@ -866,6 +866,7 @@ pub struct StationEvents {
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
   // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
+  mut on_entry_written : (Int, Int) -> Unit
   mut log_indices : Option[LogIndices]
   mut on_overview_written : (String, Bool) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
@@ -932,6 +933,7 @@ pub fn StationEvents::new(
   transport : StationTransport,
 ) -> StationEvents {
   StationEvents::{
+    on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
     log_indices: None,
     workspace: workspace,
     station: station,
@@ -1264,6 +1266,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _origin : Bool) -> Unit { }
+  self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
   self.admitted_gate = None

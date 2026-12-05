@@ -88,7 +88,8 @@ int main(int argc, char **argv) {
     for (int i = 3; i < argc; ++i) {
         printf("{\"requestIndex\":%d}\n", i - 3);
         fflush(stdout);
-        pion_core_runtime_send(argv[i], (int64_t)strlen(argv[i]), NULL, 0);
+        if (strcmp(argv[i], "--wake") == 0) (void)pion_core_runtime_on_wake();
+        else pion_core_runtime_send(argv[i], (int64_t)strlen(argv[i]), NULL, 0);
     }
     for (int i = 0; i < 100 && pion_core_runtime_on_wake() == 0; ++i) {}
     fputs(pion_rt_test_emitted_data(), stdout);

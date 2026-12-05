@@ -152,6 +152,7 @@ test "4H-18 cache.*, drive.kept.clear: refused signed out or of a station not re
   ww_later(core, "{\"id\":2,\"call\":\"drive.kept.clear\",\"params\":{}}")
   ww_later(core, "{\"id\":4,\"call\":\"cache.usage\",\"params\":{}}")
   let _ = rt.run_ready()
+  core.purge_workspace_memory("other-workspace", [])
   while core.cache_usage_turn() {}
   let f = ops_frames(core)
   for i in [1, 2] {

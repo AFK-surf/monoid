@@ -23,6 +23,12 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   }
   if op == "budget.viewWork" { return budget_view_work(args, sess) }
   if op == "budget.replay" { return budget_replay(args, sess) }
+  if op == "budget.entries" {
+    return match sess.core.events.apply_thread_entries(j_i(args, "thread"), args, quiet=true) {
+      sql::SqlResult::Ok(n) => ok_resp(base_codec::json_int(n))
+      sql::SqlResult::Err(e) => err_resp(e.message)
+    }
+  }
   if op == "budget.live" {
     sess.core.transcript_live_told(j_s(args, "station"), get_json(args, "event"))
     return ok_resp(base_codec::json_bool(true))

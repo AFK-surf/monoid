@@ -133,80 +133,57 @@ fn preload_chat_markdown(store : MdStore, entries : Array[Entry]) -> Array[Strin
   keys
 }
 
-/// Parsed entries of one subscribed thread, valid only on the SQLite generation
-/// that supplied them. Owned by the open page and released along with it.
-pub struct OpenEntries {
-  pub mut raw : Array[(Int, base_codec::Json)]
-  mut epoch : Int64
-  mut station : String
-  mut thread : Int
-  mut rows : Int
-  mut at : Option[Int]
-  mut weighted : Bool
-}
-
-pub fn OpenEntries::new() -> OpenEntries {
-  OpenEntries::{ raw: [], station: "", thread: -1, epoch: -1L, rows: 0, at: None, weighted: true }
-}
-
-pub fn OpenEntries::valid(self : OpenEntries, db : sql::Sql) -> Bool {
-  self.raw.length() > 0 && self.epoch == db.write_generation()
-}
-
-/// Prepend only the part of the previous page still outside the window.
-pub fn OpenEntries::grow(self : OpenEntries, store : MdStore, thread : Int, asked : Option[Int], page_size : Int) -> Option[Int] {
-  if !self.valid(store.db) || self.station != store.station || self.thread != thread || self.at.is_some() { return None }
-  let before = self.raw[0].0
-  if before <= 1 { return Some(before) }
-  let rows = asked.unwrap_or(page_size)
-  if rows < 1 { return None }
-  match chat_window(store, thread, rows, None, before=Some(before), limit=page_size, weighted=asked.is_some()) {
-    sql::SqlResult::Ok((entries, raw)) if raw.length() > 0 => {
+/// Read the consecutive entries from an explicit boundary. A missing entry ends the page.
+pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+  match store.db.all(sql_window_at(), params=[base_codec::json_str(store.station), base_codec::json_int(thread), base_codec::json_int(first), base_codec::json_int(last)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => {
+      let raw : Array[(Int, base_codec::Json)] = []
+      let entries : Array[Entry] = []
+      for r in rs {
+        let n = sql::col_int(r, 0)
+        if n != first + raw.length() { break }
+        let item = match base_codec::json_parse(sql::col_text(r, 1)) {
+          base_codec::JsonParseResult::Ok(j) => j
+          _ => base_codec::json_null()
+        }
+        raw.push((n, item))
+        entries.push(Entry::of_json(n, item))
+      }
       let _ = preload_chat_markdown(store, entries)
-      let first = raw[0].0
-      for old in self.raw { raw.push(old) }
-      self.raw = raw
-      self.rows += rows_from_entries(entries)
-      self.weighted = true
-      Some(first)
+      sql::SqlResult::Ok(raw)
     }
-    _ => None
   }
 }
 
-fn rows_from_entries(entries : Array[Entry]) -> Int {
-  let mut n = 0
-  for e in entries { if e.shown() { n += entry_min_rows(e) } }
-  n
+pub fn older_chat_entries(store : MdStore, thread : Int, before : Int, rows : Option[Int]) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
+  let size = rows.unwrap_or(50)
+  let limit = if rows.is_some() { 150 } else { 50 }
+  match chat_window(store, thread, size, None, before=Some(before), limit=limit, weighted=rows.is_some()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((entries, raw)) => {
+      let _ = preload_chat_markdown(store, entries)
+      let mut shown = 0
+      for e in entries { if e.shown() { shown += 1 } }
+      sql::SqlResult::Ok((raw, raw.length() == before - 1 || raw.length() >= limit || (rows.is_some() && shown >= size)))
+    }
+  }
 }
 
-pub fn OpenEntries::row_count(self : OpenEntries) -> Int { self.rows }
-
-/// Open the entries a chat topic renders. The renderer reads the preloaded Markdown as it builds the value.
 pub fn read_chat_entries(
   store : MdStore,
   thread : Int,
   now : Int64,
   rows : Int = 30,
   at : Option[Int] = None,
-  kept : Option[OpenEntries] = None,
   weighted : Bool = true,
 ) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
-  match kept {
-    Some(k) if k.valid(store.db) && k.station == store.station && k.thread == thread && k.rows == rows && k.at == at && k.weighted == weighted => return sql::SqlResult::Ok(k.raw)
-    _ => ()
-  }
-  let limit = if rows > 150 { rows } else { 150 }
-  match chat_window(store, thread, rows, at, limit=limit, weighted=weighted) {
+  match chat_window(store, thread, rows, at, limit=if rows > 150 { rows } else { 150 }, weighted=weighted) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok((entries, raw_entries)) => {
+    sql::SqlResult::Ok((entries, raw)) => {
       let _ = preload_chat_markdown(store, entries)
       store.note_opened("entry", thread.to_string(), now)
-      match kept {
-        Some(k) => { k.station = store.station; k.thread = thread; k.epoch = store.db.write_generation(); k.raw = raw_entries; k.rows = rows; k.at = at; k.weighted = weighted }
-        None => ()
-      }
-      sql::SqlResult::Ok(raw_entries)
+      sql::SqlResult::Ok(raw)
     }
   }
 }

@@ -593,6 +593,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       let mut origin_changed = false
       for i in 0..<pending_events.length() {
         match pending_events[i] {
+          CoreEvent::EntryAdded(_, th, entry, _) => (self.on_entry_written)(th, entry.n)
           CoreEvent::OverviewChanged(_, cols) => {
             overview_written = true
             for col in cols { if col == "origin" { origin_changed = true } }

@@ -272,8 +272,8 @@ test "chat pages: older reads the page before the window, around the page about 
   let _ = ops_frames(core)
   let (first2, _) = core.chat_window_bounds(station, 7, base)
   cc_calls_chat_write_must(first2 == first1 - 5, "5 more shown: " + first2.to_string() + " from " + first1.to_string() + " base " + first0.to_string())
-  let (rows2, at2) = core.chat_page_window(station, Some(7), base)
-  let shown = match views::project_chat_by_params(core.db, station, Some(7), None, false, "", 0L, rows=rows2, at=at2) {
+  let page = core.open_chat_page(station, 7, false)
+  let shown = match views::project_chat_by_params(core.db, station, Some(7), None, false, "", 0L, page_entries=page.entries) {
     sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
     sql::SqlResult::Err(_) => ""
   }
@@ -290,14 +290,14 @@ test "chat pages: older reads the page before the window, around the page about 
     None => cc_calls_chat_write_must(false, "around answered")
   }
   let (first3, last3) = core.chat_window_bounds(station, 7, base)
-  cc_calls_chat_write_must(first3 == 1 && last3 == Some(70), "1 to 69 shown (70 the window's end): " + first3.to_string())
-  // newer: the page after held already (71..120 read going back): moved to it here, the station not asked
+  cc_calls_chat_write_must(first3 == 1 && last3 == Some(69), "1 to 69 shown: " + first3.to_string())
+  // newer: the page after held already (70..119 read going back): moved to it here, the station not asked
   let seen_before_newer = st.seen.length()
   let newer_now = cw_now(core, 6, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}")
   cc_calls_chat_write_must(newer_now.contains("\"more\":true"), "more after: " + newer_now)
   cc_calls_chat_write_must(st.seen.length() == seen_before_newer, "nothing read for a page held")
   let (first5, last5) = core.chat_window_bounds(station, 7, base)
-  cc_calls_chat_write_must(first5 <= 1 && last5 == Some(120), "to 120: " + last5.unwrap_or(0).to_string())
+  cc_calls_chat_write_must(first5 <= 1 && last5 == Some(119), "to 119: " + last5.unwrap_or(0).to_string())
   // latest: back to the end
   let held_8 = cw_call(core, 7, "chat.latest", "{\"station\":\"" + station + "\",\"thread\":7}").is_none()
   cc_calls_chat_write_must(held_8, "latest read")
@@ -306,7 +306,7 @@ test "chat pages: older reads the page before the window, around the page about 
   st.answer(200, cw_entries(station, 7, 151, 200))
   let _ = rt.run_ready()
   let (_, last4) = core.chat_window_bounds(station, 7, base)
-  cc_calls_chat_write_must(last4.is_none() && core.chat_page_window(station, Some(7), base).1.is_none(), "following the end again")
+  cc_calls_chat_write_must(last4.is_none(), "following the end again")
   // an entry the chat has not: null, the window as it was
   let held_9 = cw_now(core, 8, "chat.around", "{\"station\":\"" + station + "\",\"thread\":7,\"seq\":900}").contains("\"seq\":null")
   cc_calls_chat_write_must(held_9, "past its end")
@@ -351,16 +351,16 @@ test "chat pages: newer past the chat's end follows it again without a read; pag
   let station = OPS_WS + "/st1"
   cw_seed(sim_db, station, 7, 150, 200)
   // a window about 195, its end (204) past the chat's (200)
-  core.chat_page_moved(station, 7, 10, Some(195))
+  core.chat_page_moved(station, 7, 185, Some(204))
   let past = cw_now(core, 1, "chat.newer", "{\"station\":\"" + station + "\",\"thread\":7}")
   cc_calls_chat_write_must(past.contains("\"more\":false"), "no newer: " + past)
   cc_calls_chat_write_must(st.seen.length() == 0, "no read, none from past the end")
   let (_, last) = core.chat_window_bounds(station, 7, 30)
-  cc_calls_chat_write_must(last.is_none() && core.chat_page_window(station, Some(7), 30).1.is_none(), "following the end again")
+  cc_calls_chat_write_must(last.is_none(), "following the end again")
   // a station not reached, the page after held: moved to it all the same
   let st9 = OPS_WS + "/st9"
   cw_seed(sim_db, st9, 3, 1, 120)
-  core.chat_page_moved(st9, 3, 10, Some(20))
+  core.chat_page_moved(st9, 3, 10, Some(29))
   let offline = cw_now(core, 2, "chat.newer", "{\"station\":\"" + st9 + "\",\"thread\":3}")
   cc_calls_chat_write_must(offline.contains("\"more\":true") && !offline.contains("offline"), "held: moved offline: " + offline)
   let (_, last9) = core.chat_window_bounds(st9, 3, 30)
@@ -380,4 +380,31 @@ fn cc_calls_chat_write_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)
   }
+}
+
+test "chat pages: older fills a hole from the first entry actually shown" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  cw_seed(sim_db, station, 7, 1, 389)
+  cw_seed(sim_db, station, 7, 391, 400)
+  let _ = cw_now(core, 1, "chat.window", "{\"thread\":7,\"rows\":30}")
+  let sub = fn(id : Int) -> String {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}") {
+      Some((txt, _)) => txt
+      None => ""
+    }
+  }
+  let initial = sub(2)
+  cc_calls_chat_write_must(initial.contains("\"firstEntry\":391") && initial.contains("\"lastEntry\":400"), "initial window")
+  cc_calls_chat_write_must(cw_call(core, 3, "chat.older", "{\"thread\":7,\"rows\":5}").is_none(), "ask for missing entry")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(st.seen.contains("GET /threads/7/entries?before=391&limit=50"), "page before the hole")
+  st.answer(200, cw_entries(station, 7, 341, 390))
+  let _ = rt.run_ready()
+  let after = sub(4)
+  cc_calls_chat_write_must(after.contains("\"firstEntry\":386") && after.contains("\"lastEntry\":400") && after.contains("\"text\":\"m390\""), "five older messages including the hole")
 }

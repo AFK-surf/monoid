@@ -180,6 +180,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
     protocol::CoreRequest::Unsubscribe(id, _, _) => sess.core.router.active_sub_topic(id)
     _ => None
   }
+  let previous_lang = sess.core.lang
   match sess.core.handle_request(req) {
     Some(ev) => {
       let (out_j, out_b) = match sub_topic_opt {
@@ -219,10 +220,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
       emit_topic_refresh(sess, tname, changed_keys=ck)
       let followers = call_refresh_followers(tname)
       for i in 0..<followers.length() {
-        // A chat whose station is explicit does not depend on the selected workspace.
+        // views.ts chatPrefsIn: only these device preferences enter the chat projection.
         if followers[i] == "chat" {
           match req {
-            protocol::CoreRequest::Call(_, "prefs.set", base_codec::Json::Obj(fs), _) if fs.length() == 1 && fs[0].0 == "workspace" => continue
+            protocol::CoreRequest::Call(_, "prefs.set", patch, _) if sess.core.lang == previous_lang && base_codec::json_get(patch, "chatTabs").is_none() && base_codec::json_get(patch, "stationUpdatesDismissed").is_none() && base_codec::json_get(patch, "lang").is_none() => continue
             _ => ()
           }
         }

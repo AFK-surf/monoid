@@ -603,7 +603,10 @@ pub fn project_station_updates(
     }
     let channel = j_str(sw, "channel")
     let latest = j_str(sw, "latest")
-    let dismissed = j_opt_str(doc, "dismissedUpdate")
+    let dismissed = match j_opt_str(doc, "dismissedUpdate") {
+      Some(s) => Some(s)
+      None => j_opt_str(base_codec::json_get(doc, "overview").unwrap_or(base_codec::Json::Null), "dismissedUpdate")
+    }
     if state == "offered" && !stale {
       match dismissed {
         Some(d) => if d == channel + ":" + latest { continue }
