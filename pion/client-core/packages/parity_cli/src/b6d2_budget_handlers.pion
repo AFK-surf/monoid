@@ -105,40 +105,48 @@ fn budget_replay(args : base_codec::Json, sess : ParityCoreSession) -> String {
 fn budget_view_work(args : base_codec::Json, sess : ParityCoreSession) -> String {
   let core = sess.core
   let topic = match protocol::parse_topic(get_json(args, "topic")) { Some(t) => t; None => return err_resp("invalid topic") }
+  let own = core.own_topic_host()
+  let host = sync::TopicHost::{ now_ms: j_i64(args, "now"), utc_offset_min: 0, lang: own.lang, viewer_email: own.viewer_email, is_online: own.is_online }
   let project = fn(keys : Option[Array[(String, String)]]) -> base_codec::Json {
-    match core.answer_chats_topic(1L, topic, core.own_topic_host(), changed_keys=keys) {
+    match core.answer_chats_topic(1L, topic, host, changed_keys=keys) {
       Some(protocol::CoreEvent::Value(_, value, _)) => value
       _ => base_codec::Json::Null
     }
   }
   let old = project(None)
   let _ = core.outbox.take()
-  let row = get_json(args, "row")
-  let result = if j_b(args, "shared") {
-    core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(row) }])
-  } else {
-    core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
-  }
-  match result { sql::SqlResult::Err(e) => return err_resp(e.to_string()); _ => () }
-  let keys : Array[(String, String)] = []
-  for ev in core.outbox.take() {
-    match ev {
-      sync::CoreEvent::ChatsChanged(st, ids) => { for id in ids { keys.push((st, id)) } }
-      _ => ()
-    }
-  }
-  core.rows_memo.reset_counters()
-  let next = project(Some(keys))
+  let samples : Array[base_codec::Json] = []
   let spec = protocol::spec_for_topic("chats")
-  let sharing = protocol::ShareWork::new()
-  let held = protocol::SharedValue::{ source: old, value: old }.next(next, spec, sharing)
   let diff = protocol::DiffWork::new()
-  let ops = diff.changes(old, held.value, spec)
-  if !protocol::json_equal(protocol::apply_keyed(old, ops), next) { return err_resp("delta lost rows") }
-  return ok_resp(base_codec::json_obj([
-    ("keys", base_codec::json_int(keys.length())), ("ops", base_codec::json_arr(ops)),
-    ("made", base_codec::json_int(core.rows_memo.rows_made)), ("reused", base_codec::json_int(core.rows_memo.rows_reused)),
-    ("read", base_codec::json_int(core.rows_memo.json_reads)), ("same", base_codec::json_int(sharing.same)),
-    ("shared", base_codec::json_int(sharing.shared)), ("diffed", base_codec::json_int(diff.diffed)),
-  ]))
+  let mut held = protocol::SharedValue::{ source: old, value: old }
+  for row in get_arr(args, "rows") {
+    let result = if j_b(args, "shared") {
+      core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(row) }])
+    } else {
+      core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+    }
+    match result { sql::SqlResult::Err(e) => return err_resp(e.to_string()); _ => () }
+    let keys : Array[(String, String)] = []
+    for ev in core.outbox.take() {
+      match ev {
+        sync::CoreEvent::ChatsChanged(st, ids) => { for id in ids { keys.push((st, id)) } }
+        _ => ()
+      }
+    }
+    core.rows_memo.reset_counters()
+    let next = project(Some(keys))
+    let sharing = protocol::ShareWork::new()
+    let previous = held.value
+    held = held.next(next, spec, sharing)
+    let ops = diff.changes(previous, held.value, spec)
+    if !protocol::json_equal(protocol::apply_keyed(previous, ops), next) { return err_resp("delta lost rows") }
+    samples.push(base_codec::json_obj([
+      ("keys", base_codec::json_int(keys.length())), ("ops", base_codec::json_arr(ops)),
+      ("made", base_codec::json_int(core.rows_memo.rows_made)), ("reused", base_codec::json_int(core.rows_memo.rows_reused)),
+      ("read", base_codec::json_int(core.rows_memo.json_reads)), ("same", base_codec::json_int(sharing.same)),
+      ("shared", base_codec::json_int(sharing.shared)), ("diffed", base_codec::json_int(diff.diffed)),
+      ("indexed", base_codec::json_int(diff.indexed)),
+    ]))
+  }
+  ok_resp(base_codec::json_arr(samples))
 }

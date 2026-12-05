@@ -13,7 +13,7 @@ fn Mesh::open_k(
   k : (effect::Exit[Link]) -> Unit,
   on : Option[(String, base_codec::Json)] = None,
   traceparent : String = "",
-  relay_ready : Option[effect::Deferred[Unit]] = None,
+  dial_started : Option[effect::Deferred[Unit]] = None,
 ) -> Unit {
   // (a program's admission to further transports first, on the endpoint dialled from: `MeshEnv.prepare`; its
   // failure the dial's)
@@ -28,12 +28,12 @@ fn Mesh::open_k(
     self.hot_before_main_k(place, fn(hex : effect::Exit[Unit]) -> Unit {
       match hex {
         effect::Exit::Interrupted => done(effect::Exit::Interrupted)
-        _ => self.open_prepared_k(place, credentials, fresh, done, on, traceparent, relay_ready)
+        _ => self.open_prepared_k(place, credentials, fresh, done, on, traceparent, dial_started)
       }
     })
     return
   }
-  self.open_prepared_k(place, credentials, fresh, k, on, traceparent, relay_ready)
+  self.open_prepared_k(place, credentials, fresh, k, on, traceparent, dial_started)
 }
 
 fn Mesh::open_prepared_k(
@@ -44,13 +44,13 @@ fn Mesh::open_prepared_k(
   k : (effect::Exit[Link]) -> Unit,
   on : Option[(String, base_codec::Json)],
   traceparent : String,
-  relay_ready : Option[effect::Deferred[Unit]],
+  dial_started : Option[effect::Deferred[Unit]],
 ) -> Unit {
   match self.options.prepare {
-    None => self.open_in_k(place, credentials, fresh, k, on, traceparent, None, relay_ready)
+    None => self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started)
     Some(prepare) => {
       if !is_id(place.peer) {
-        self.open_in_k(place, credentials, fresh, k, on, traceparent, None, relay_ready)
+        self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started)
         return
       }
       let endpoint = match on {
@@ -59,7 +59,7 @@ fn Mesh::open_prepared_k(
       }
       prepare(place.key(), endpoint, fn(pex : effect::Exit[Option[String]]) -> Unit {
         match pex {
-          effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc, relay_ready)
+          effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc, dial_started)
           effect::Exit::Failed(e) => {
             self.record("conn dial", fn() -> String { peer_tag(place) + " prepare -> " + text_of(e) })
             k(effect::Exit::Failed(e))
@@ -80,7 +80,7 @@ fn Mesh::open_in_k(
   on : Option[(String, base_codec::Json)],
   traceparent : String,
   mesh_scope : Option[String],
-  relay_ready : Option[effect::Deferred[Unit]],
+  dial_started : Option[effect::Deferred[Unit]],
 ) -> Unit {
   let peer = place.peer
   self.dials_n += 1
@@ -171,6 +171,12 @@ fn Mesh::open_in_k(
     if st.abandoned {
       fk(effect::Exit::Succeeded(()))
       return
+    }
+    // Start the hedge grace when the prepared main endpoint actually dials. A
+    // disconnected main relay cannot signal readiness for reachable alternatives.
+    match dial_started {
+      Some(d) => { let _ = d.succeed(()) }
+      None => ()
     }
     self.window.dials += 1
     sh.call_k(
@@ -320,10 +326,6 @@ fn Mesh::open_in_k(
           effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
           effect::Exit::Succeeded(_) => {
             stages.onto = since()
-            match relay_ready {
-              Some(d) => if self.on_a_relay(endpoint) { let _ = d.succeed(()) }
-              None => ()
-            }
             effect::sleep_k(connect_timeout_ms, fn(sex : effect::Exit[Unit]) -> Unit {
               match sex {
                 effect::Exit::Interrupted => rk(effect::Exit::Interrupted)

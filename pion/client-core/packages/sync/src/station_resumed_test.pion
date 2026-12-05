@@ -71,6 +71,8 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
       }
       let body = if p.starts_with("/chats?marks=1") {
         self.marks_json
+      } else if p == "/passwords/requests" {
+        "{\"requests\":[{\"id\":\"before-cursor\",\"status\":\"pending\",\"at\":1}],\"history\":[]}"
       } else if p == "/chats?shared=1" {
         self.shared_json
       } else if p == "/threads" || p == "/sessions" {
@@ -236,6 +238,8 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   (sr.on_headers)([("Stillfail-Resumed", "1")])
   (sr.on_chunk)(": keepalive\n\n".to_bytes())
   let _ = rt.run_ready()
+  rs_must(rs_count(st2, "GET /passwords/requests") == 1, "cold resumed must restore earlier pending password requests")
+  rs_must(base_codec::json_stringify(core2.passwords_view(OPS_WS)).contains("before-cursor"), "pending request visible after restart")
   rs_must(!core2.events.heard_restored(), "restored flag cleared after resumed stream open")
   rs_must(rs_count(st2, "GET /chats?shared=1") == 0, "cold resumed skipped GET /chats")
   rs_must(rs_count(st2, "GET /threads") == 0, "cold resumed skipped GET /threads")

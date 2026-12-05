@@ -92,7 +92,7 @@ fn Slice1Router::gens(self : Slice1Router, topic : Topic) -> (Int64, Int64) {
 /// Note `value` as what went to `sub` last, under the generations now.
 fn Slice1Router::note_sent(self : Slice1Router, sub : ActiveSub, value : Option[base_codec::Json]) -> Unit {
   sub.last_value = value
-  sub.walks.lists.clear()
+  sub.walks.clear()
   sub.last_source = value
   let (ag, vg) = self.gens(sub.topic)
   sub.auth_gen = ag
@@ -136,7 +136,7 @@ pub fn Slice1Router::switch_db(self : Slice1Router, new_db : sql::Sql) -> Unit {
     match self.subs.get(self.sub_ids[i]) {
       Some(sub) => {
         sub.last_value = None
-        sub.walks.lists.clear()
+        sub.walks.clear()
         sub.last_source = None
         sub.asked = None
       }
@@ -218,7 +218,7 @@ pub fn Slice1Router::invalidate_sub_cache_by_id(self : Slice1Router, id : Int64)
   match self.subs.get(id) {
     Some(sub) => {
       sub.last_value = None
-      sub.walks.lists.clear()
+      sub.walks.clear()
       sub.last_source = None
       sub.asked = None
     }
@@ -234,7 +234,7 @@ pub fn Slice1Router::invalidate_sub_cache_where(self : Slice1Router, pred : (Top
       Some(sub) =>
       if pred(sub.topic) {
         sub.last_value = None
-        sub.walks.lists.clear()
+        sub.walks.clear()
         sub.last_source = None
         sub.asked = None
       }

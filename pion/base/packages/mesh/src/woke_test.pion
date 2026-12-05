@@ -95,9 +95,17 @@ test "woke: a short wake's links that do not answer are raced, the endpoint told
   woke_close(net, client, server)
 }
 
-test "woke: a wake-triggered race is hedged onto other pinned relays after wake_hedge_dial_ms" {
+test "woke: a main relay reporting disconnected can hedge onto another relay" {
+  woke_hedge_offline(false)
+}
+
+test "woke: a main relay reporting connected but blackholing traffic can hedge onto another relay" {
+  woke_hedge_offline(true)
+}
+
+fn woke_hedge_offline(blackhole : Bool) -> Unit {
   let net = SimNet::new()
-  b6_blackhole_ready(net)
+  if blackhole { b6_blackhole_ready(net) }
   let r1 = net.relay(sim_r1, 20)
   let _ = net.relay(sim_r2, 20)
   let _ = net.relay(woke_r3, 20)
@@ -187,7 +195,7 @@ test "woke: hedge relays go away from the suspect relay's host and /16 subnet fi
   woke_close(net, client, server)
 }
 
-test "woke: a wake during a hedge's grace leaves the hedge to the dials it begins" {
+fn woke_grace_invalidated(network_only : Bool) -> Unit {
   let net = SimNet::new()
   b6_blackhole_ready(net)
   let r1 = net.relay(sim_r1, 20)
@@ -199,14 +207,22 @@ test "woke: a wake during a hedge's grace leaves the hedge to the dials it begin
   r1.down = true
   client.wake(away_ms=60000L)
   net.rt.advance(wake_hedge_dial_ms / 2)
-  // another wake before the hedge's grace ended: what the first dial waited on is stale, its hedge not sent
-  client.wake(away_ms=5000L, checks=true)
+  // A wake or a network change during the grace invalidates the pending hedge.
+  if network_only { client.network_generation += 1 } else { client.wake(away_ms=5000L, checks=true) }
   net.rt.advance(wake_hedge_dial_ms + 500)
   match client.current(peer) {
     Some(cur) => woke_must(cur.uid == old.uid, "the stale hedge not sent")
     None => ()
   }
   woke_close(net, client, server)
+}
+
+test "woke: a wake during the grace cancels a stale hedge" {
+  woke_grace_invalidated(false)
+}
+
+test "woke: a different network generation during the grace cancels a stale hedge" {
+  woke_grace_invalidated(true)
 }
 
 fn woke_usable(client : Mesh) -> Int {

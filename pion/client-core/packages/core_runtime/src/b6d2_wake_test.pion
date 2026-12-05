@@ -24,6 +24,7 @@ test "load.wake_http_fanout: a resumed stream only requests visible data after f
       paths.push(path)
       let body = if path.starts_with("/chats?marks") { "{\"reads\":{},\"pins\":{}}" }
       else if path.starts_with("/chats?shared") || path == "/threads" || path == "/sessions" { "[]" }
+      else if path == "/passwords/requests" { "{\"requests\":[],\"history\":[]}" }
       else if path == "/vault/plain" { "{\"items\":[{\"id\":\"sample\"}]}" }
       else if path.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else if path == "/git-identities" { "{\"me\":{}}" }
@@ -66,6 +67,8 @@ test "load.wake_http_fanout: a resumed stream only requests visible data after f
   rgn_settle(h, sess)
   let forbidden = ["/rigs", "/devices", "/screens", "/terminals", "/drive/transfers", "/machine-logins"]
   for p in paths { rw_must(!forbidden.contains(p.split("?")[0]), "unshown resource: " + p) }
+  rw_must(paths.contains("/passwords/requests"), "initial password snapshot read")
+  for i in after..<paths.length() { rw_must(paths[i] != "/passwords/requests", "password snapshot already loaded") }
   rw_must(paths.length() - after <= 2, "station fanout: " + paths.join(","))
   let mut cloud = 0
   for i in cloud_from..<h.held.length() {

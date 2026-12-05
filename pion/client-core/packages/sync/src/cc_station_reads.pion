@@ -299,9 +299,7 @@ fn ClientCore::station_stream_opened(
   } else {
     self.vault_station_opened(st)
   }
-  if !resumed {
-    self.passwords_station_opened(st)
-  }
+  self.passwords_station_opened(st, resumed=resumed)
   self.ws_settings_opened(st)
   self.ways_opened(st)
   // (the person's Git commit identity carried to it: `git-identity.ts` `install`'s `read`)

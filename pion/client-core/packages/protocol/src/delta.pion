@@ -647,7 +647,7 @@ fn diff_keyed_list(
   spec : KeyedSpec,
   ops : Array[base_codec::Json],
   work : DiffWork,
-  parent : String,
+  node : DiffIndex,
 ) -> Bool {
   let fields = spec.key
   let mut start = 0
@@ -662,8 +662,7 @@ fn diff_keyed_list(
   }
   work.same += start + next_arr.length() - next_end
   if start == old_end && start == next_end { return true }
-  let slot = parent + key_text(base_codec::json_arr(path)) + key_text(fields_json(fields))
-  let keys = work.list(slot, old_arr, fields)
+  let keys = work.list(node, old_arr, fields)
   let had_duplicates = keys.duplicates > 0
   let old_keys : Array[String] = []
   let was : Map[String, Int] = Map::new()
@@ -684,12 +683,15 @@ fn diff_keyed_list(
     work.diffed += 1
   }
   keys.rows = next_arr
-  work.next_lists.set(slot, keys)
-  if had_duplicates || keys.duplicates > 0 { return false }
+  if had_duplicates || keys.duplicates > 0 {
+    node.children.clear()
+    return false
+  }
   let kj = fields_json(fields)
   let out : Array[base_codec::Json] = []
   for i in start..<old_end {
     if now_set.get(old_keys[i - start]).is_none() {
+      node.children.remove(old_keys[i - start])
       out.push(base_codec::json_obj([
         ("path", base_codec::json_arr(copy_path(path))),
         ("key", kj),
@@ -709,6 +711,7 @@ fn diff_keyed_list(
     }
   }
   if fresh > 256 && fresh * 2 > next_arr.length() {
+    node.children.clear()
     ops.push(base_codec::json_obj([
       ("path", base_codec::json_arr(copy_path(path))),
       ("set", base_codec::json_arr(next_arr)),
@@ -743,7 +746,7 @@ fn diff_keyed_list(
       }
       let item_changes : Array[base_codec::Json] = []
       if !physical_equal(old_arr[from], next_arr[i]) {
-        diff_at([], old_arr[from], next_arr[i], spec.item, item_changes, work, slot + key_text(base_codec::json_str(next_keys[j])))
+        diff_at([], old_arr[from], next_arr[i], spec.item, item_changes, work, node.child(next_keys[j], spec.item))
       }
       if item_changes.length() > 0 {
         let use_put = !sets_long_list(item_changes) && larger_than(item_changes, next_arr[i])
@@ -785,7 +788,7 @@ fn diff_at(
   spec : Option[KeyedSpec],
   ops : Array[base_codec::Json],
   work : DiffWork,
-  parent : String,
+  node : DiffIndex,
 ) -> Unit {
   if json_equal(old, next) {
     return
@@ -794,20 +797,28 @@ fn diff_at(
     (base_codec::Json::Arr(oa), base_codec::Json::Arr(na)) => {
       match spec {
         Some(sp) => {
-          if sp.key.length() > 0 && diff_keyed_list(path, oa, na, sp, ops, work, parent) {
+          if sp.key.length() > 0 && diff_keyed_list(path, oa, na, sp, ops, work, node) {
             return
           }
         }
         None => ()
       }
       if oa.length() == na.length() {
+        // Duplicate keys fall back to positions for this diff only. A positional
+        // index cannot identify the same item when the keys become unique again.
+        let positions = match spec {
+          Some(sp) => if sp.key.length() > 0 { DiffIndex::new() } else { node }
+          None => node
+        }
         let item_spec = match spec {
           Some(sp) => sp.item
           None => None
         }
         for i in 0..<oa.length() {
           path.push(base_codec::json_int(i))
-          diff_at(path, oa[i], na[i], item_spec, ops, work, parent)
+          if !physical_equal(oa[i], na[i]) {
+            diff_at(path, oa[i], na[i], item_spec, ops, work, positions.child(i.to_string(), item_spec))
+          }
           let _ = path.pop()
         }
         return
@@ -832,6 +843,7 @@ fn diff_at(
           return
         }
       }
+      if spec.is_some() { node.children.clear(); node.list = None }
       ops.push(base_codec::json_obj([
         ("path", base_codec::json_arr(copy_path(path))),
         ("set", next),
@@ -862,7 +874,7 @@ fn diff_at(
               Some(sp) => spec_field_get(sp, k)
               None => None
             }
-            diff_at(path, ov, nv, child_spec, ops, work, parent)
+            diff_at(path, ov, nv, child_spec, ops, work, node.child(k, child_spec))
           }
           None => {
             ops.push(base_codec::json_obj([
@@ -885,6 +897,7 @@ fn diff_at(
       }
       for i in 0..<gone.length() {
         let k = gone[i]
+        if spec.is_some() { node.children.remove(k) }
         path.push(base_codec::json_str(k))
         ops.push(base_codec::json_obj([
           ("path", base_codec::json_arr(copy_path(path))),
@@ -894,6 +907,7 @@ fn diff_at(
       }
     }
     _ => {
+      if spec.is_some() { node.children.clear(); node.list = None }
       ops.push(base_codec::json_obj([
         ("path", base_codec::json_arr(copy_path(path))),
         ("set", next),

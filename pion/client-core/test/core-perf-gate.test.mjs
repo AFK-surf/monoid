@@ -5,7 +5,7 @@
 // 1. Plans. Every statement `packages/store/src` writes out whole (its string literals, joined where `+` joins them) is
 //    asked `EXPLAIN QUERY PLAN` on a real database both cores made (`client/core-ts/src/db/schema.ts` `migrate`, then
 //    `store::open_account_db`), and so is every statement the store's reads below ran (those built of parts). A plan
-//    that reads a table whole (`SCAN <table>` with no index) or sorts in a temporary B-tree is a gap: never one of
+//    that reads a table whole (`SCAN <table>`, including full index scans) or sorts in a temporary B-tree is a gap: never one of
 //    `chat`'s, and the rest only those `KNOWN_PLAN_GAPS` names (which only falls: a gap gone is taken off it, a new one
 //    fails). A statement that does not prepare on that database is a gap of its own (`KNOWN_UNPREPARED`).
 // 2. Work at 1× and 3× the workspace (`SIZES`: chats, a chat's messages, stations). The store's reads a page asks
@@ -45,12 +45,23 @@ const KNOWN_PLAN_GAPS = {
   "cache_usage.pion:SELECT tbl, station, id, bytes FROM log_bytes #d0e53c": "SCAN log_bytes",
   "cache_usage.pion:SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY s #e50a21": "SCAN entry",
   "cache_usage.pion:SELECT 'transcript', station, session, sum(length(json)) FROM transcript #a63b4e": "SCAN transcript",
+  "cache_usage.pion:SELECT station, session, thread FROM thread_member ORDER BY station, ses #9b7858": "SCAN thread_member USING COVERING INDEX sqlite_autoindex_thread_member_1",
+  "cache_usage.pion:SELECT station, session, sum(size) FROM file_kept GROUP BY station, sess #5ce83b": "SCAN file_kept USING INDEX sqlite_autoindex_file_kept_1",
+  "cache_usage.pion:SELECT station, of, sum(size) FROM md_kept GROUP BY station, of #1920b2": "SCAN md_kept USING INDEX md_kept_of",
   "chat_held.pion:SELECT n, json FROM entry INDEXED BY entry_person WHERE station = ?1 AND #fa30e9": "USE TEMP B-TREE FOR ORDER BY",
+  "chat_list.pion:SELECT station, thread, json FROM outbox ORDER BY station, thread #baa373": "SCAN outbox USING INDEX sqlite_autoindex_outbox_1",
+  "chat_list.pion:SELECT key, station, json FROM pending ORDER BY station, key #ac1f3a": "SCAN pending USING INDEX pending_station",
+  "chat_list.pion:SELECT station, id, json FROM changing ORDER BY station, id #4943c2": "SCAN changing USING INDEX sqlite_autoindex_changing_1",
+  "chat_list.pion:SELECT id, json, confirmed FROM workspace ORDER BY id #9997cc": "SCAN workspace USING INDEX sqlite_autoindex_workspace_1",
   "jobs_kept.pion:SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIM #ee2177": "SCAN job",
   "md.pion:SELECT coalesce(sum(size), 0) FROM md_kept #e1a0e9": "SCAN md_kept",
+  "md.pion:SELECT station, key, size FROM md_kept ORDER BY used #d9b30e": "SCAN md_kept USING INDEX md_kept_used",
+  "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex #c082b3": "SCAN said USING INDEX said_at",
+  "slack_said.pion:SELECT DISTINCT station, session FROM transcript #d3f073": "SCAN transcript USING COVERING INDEX transcript_n",
   "slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633": "USE TEMP B-TREE FOR ORDER BY",
   "transcript.pion:SELECT t.json FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.stat #7c62c1": "USE TEMP B-TREE FOR ORDER BY",
-  "transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe": "SCAN x; SCAN x; SCAN x; USE TEMP B-TREE FOR ORDER BY",
+  "transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe": "SCAN transcript USING COVERING INDEX transcript_n; SCAN x; SCAN x; SCAN x; USE TEMP B-TREE FOR ORDER BY",
+  "transcript_room.pion:SELECT kind, station, id FROM log_use WHERE evicted = 1 #37cccb": "SCAN log_use USING COVERING INDEX log_use_evicted"
 };
 /// (every one but `chat_tag.pion`'s fill of `chat_agent`, which runs once as the columns come, sorts as the TypeScript
 /// core's own declarations do on this database: `chat-reads.ts`' `window*` the stations' order after the index's,
@@ -148,19 +159,26 @@ function storeStatements() {
 /// characters are two keys.
 const keyOf = (file, sql) => `${file}:${spaced(sql).slice(0, 72)} #${createHash("sha1").update(spaced(sql)).digest("hex").slice(0, 6)}`;
 
-/// What a plan says it does badly: tables read whole (`SCAN t`, not through an index; a table-valued function's or a
+/// What a plan says it does badly: tables read whole (`SCAN t` including full index scans; a table-valued function's or a
 /// subquery's own rows are not tables) and sorts in a temporary B-tree.
+const fullScan = /^SCAN (\w+)(?: AS (\w+))?(?: USING (?:COVERING )?INDEX .+)?$/i;
 function badOf(planRows) {
   const bad = [];
   for (const r of planRows) {
     const d = String(r.detail);
-    const scan = /^SCAN (\w+)(?: AS \w+)?$/.exec(d);
+    const scan = fullScan.exec(d);
     // (`sqlite_master`: the schema's own few rows, read as a table is made)
     if (scan && !/^(json_each|json_tree|pragma_\w+|sqlite_master)$/i.test(scan[1])) bad.push(d);
     if (/USE TEMP B-TREE/.test(d)) bad.push(d);
   }
   return bad;
 }
+test("indexed full scans remain visible in SQLite plans", () => {
+  const plans = ["SCAN said USING INDEX said_at", "SCAN c USING COVERING INDEX chat_listed"];
+  assert.deepEqual(badOf([...plans, "SEARCH said USING INDEX said_at (at>?)"].map(detail => ({ detail }))), plans);
+  assert.ok(readsChat("SELECT id FROM chat AS c", plans));
+});
+
 /// The names `chat` goes by in `sql`: itself and each alias it is given (`FROM chat AS c`, `JOIN chat c`; `chat_tag`
 /// and `chat_agent` are other tables).
 function chatNames(sql) {
@@ -175,7 +193,7 @@ function chatNames(sql) {
 const readsChat = (sql, bad) => {
   const names = chatNames(sql);
   return bad.some((d) => {
-    const m = /^SCAN (\w+)(?: AS (\w+))?$/.exec(d);
+    const m = fullScan.exec(d);
     return !!m && (names.has(m[1]) || (m[2] !== undefined && names.has(m[2])));
   });
 };

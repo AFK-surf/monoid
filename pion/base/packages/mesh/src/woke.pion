@@ -333,6 +333,7 @@ fn Mesh::dial_hedged_k(
   traceparent : String = "",
 ) -> Unit {
   let gen = self.woke.gen
+  let network_gen = self.network_generation
   let ready : effect::Deferred[Unit] = effect::Deferred::new()
   let st = WakeHedge::{ main_done: false, settled: false, cancelled: false, fibers: [] }
   let won : effect::Deferred[Link] = effect::Deferred::new()
@@ -374,7 +375,7 @@ fn Mesh::dial_hedged_k(
         }
         fk(effect::Exit::Succeeded(()))
       },
-      traceparent=traceparent, relay_ready=Some(ready),
+      traceparent=traceparent, dial_started=Some(ready),
     )
   })
   st.fibers.push(main)
@@ -416,7 +417,7 @@ fn Mesh::dial_hedged_k(
           effect::Exit::Failed(_) => true
         }
         let frozen = self.now_ms() - started[0] > (grace_ms + wake_hedge_frozen_ms).to_int64()
-        if aborted || frozen || st.main_done || st.settled || st.cancelled || self.closed || self.woke.gen != gen {
+        if aborted || frozen || st.main_done || st.settled || st.cancelled || self.closed || self.woke.gen != gen || self.network_generation != network_gen {
           fk(effect::Exit::Succeeded(()))
           return
         }

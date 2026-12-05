@@ -90,17 +90,40 @@ test("outline search returns the newest fifty and counts every omitted hit", asy
   }
 });
 
-test("opening a current account issues no DDL or transaction and restores missing indexes on upgrade", async () => {
-  const open = () => pion.call(db, "l5real.initPionDb", {}, true);
-  const warm = await open();
-  assert.equal(warm.ok.readOnly, false);
-  assert.equal(warm.count.transactions, 0);
-  assert.equal(warm.count.writes, 0, JSON.stringify(warm.count.by));
-  db.exec("DROP INDEX said_station_at");
-  const upgraded = await open();
-  assert.ok(upgraded.count.writes > 0);
-  assert.equal(db.all("SELECT count(*) FROM sqlite_master WHERE name='said_station_at'")[0][0], 1);
-  assert.equal((await open()).count.writes, 0);
+// Empty database made by open_account_db at 12f2dbd4ce4e, plus one synthetic account_doc.
+test("a parent-revision account upgrades all six indexes and the next cold open writes nothing", async () => {
+  const fixture = new URL("./parity-b6d2-budgets-parent.sqlite.gz", import.meta.url);
+  const file = path.join(dir, "parent.sqlite");
+  fs.writeFileSync(file, gunzipSync(fs.readFileSync(fixture)));
+  const indexes = ["chat_session_order", "log_use_evicted", "said_at", "said_station_at", "session_active_list", "station_kind_address"];
+  const found = sql => sql.all("SELECT name FROM sqlite_master WHERE type='index' ORDER BY name")
+    .flat().filter(name => indexes.includes(name));
+  const open = sql => pion.call(sql, "l5real.initPionDb", {});
+  let sql = nodeSql(file);
+  try {
+    assert.deepEqual(found(sql), []);
+    sql.exec("PRAGMA query_only=ON");
+    await assert.rejects(open(sql), /readonly database/);
+    assert.deepEqual(found(sql), []);
+    sql.exec("PRAGMA query_only=OFF");
+    const upgraded = await open(sql);
+    assert.equal(upgraded.ok.readOnly, false);
+    assert.ok(upgraded.count.writes > 0);
+    assert.deepEqual(found(sql), indexes);
+  } finally { sql.close(); }
+
+  sql = nodeSql(file);
+  try {
+    const warm = await open(sql);
+    assert.equal(warm.count.writes, 0);
+    assert.equal(warm.count.transactions, 0);
+    assert.deepEqual(sql.all("SELECT json FROM account_doc WHERE name='migration-test'"), [['{"kept":true}']]);
+    sql.exec("DROP INDEX said_at; PRAGMA user_version=1000; PRAGMA query_only=ON");
+    const future = await open(sql);
+    assert.equal(future.ok.readOnly, true);
+    assert.equal(future.count.writes, 0);
+    assert.deepEqual(found(sql), indexes.filter(name => name !== "said_at"));
+  } finally { sql.close(); }
 });
 
 test("a second changelog page appends thirty entries by key within 32 KiB", async () => {
@@ -387,35 +410,40 @@ test("load.cold_start_multi_account opens only the active database and serves it
 
 test("a station shared delta and a renamed chat rebuild one visible row at three workspace and window sizes", async () => {
   const topic = { topic: "chats", scope: workspace };
-  for (const [total, shown] of [[300, 30], [900, 30], [300, 90]]) {
+  for (const [total, shown, twoDays] of [[300, 30, false], [900, 30, false], [300, 90, false], [300, 30, true]]) {
     const work = [];
     for (const shared of [false, true]) {
       await rpc("budget.open", { workspace, station, sub: "s1", email });
       db.exec("DELETE FROM chat");
       const insert = db.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,last_active,title,json) VALUES (?,0,?,?,?,?,?,?,?)");
-      let target;
+      const targets = [];
       db.exec("BEGIN");
       for (let i = 0; i < total; i++) {
-        const id = "row-" + i, last = now - i * 60000;
+        const id = "row-" + i, last = now - i * 60000 - (twoDays && i >= shown / 2 ? 86400000 : 0);
         const row = { id, session: id, thread: i + 1, title: "Chat " + i, lastActiveAt: last, agents: [] };
         insert.run(station, id, i, i + 1, id, last, row.title, JSON.stringify(row));
-        if (i === 4) target = { ...row, title: "Changed title" };
+        if (i === 4 || (twoDays && i === shown / 2 + 4)) targets.push(row);
       }
       db.exec("COMMIT");
       await wire({ id: 89, call: "chats.window", params: { rows: shown, scope: workspace } });
-      const out = await rpc("budget.viewWork", { topic, row: target, shared });
-      if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ viewWork: { total, shown, via: shared ? "sharedDelta" : "rename", ...out } }));
-      assert.equal(out.keys, 1);
-      assert.equal(out.made, 1);
-      assert.equal(out.read, 1);
-      assert.equal(out.reused, shown - 1);
-      assert.ok(out.shared <= 15 && out.diffed <= 4, JSON.stringify(out));
-      assert.deepEqual(out.ops, [{ path: ["days"], key: ["daysAgo"], patch: 0, ops: [
-        { path: ["items"], key: ["station", "id"], patch: [station, target.id], ops: [
-          { path: ["title"], set: target.title },
-        ] },
-      ] }]);
-      work.push(out);
+      const rows = (twoDays ? [...targets, ...targets] : targets).map((row, i) => ({ ...row, title: "Changed title " + i }));
+      const samples = await rpc("budget.viewWork", { topic, rows, shared, now });
+      assert.deepEqual(samples.map(s => s.indexed), twoDays ? [2 + shown / 2, shown / 2, 0, 0] : [1 + shown]);
+      for (const [i, out] of samples.entries()) {
+        const target = rows[i];
+        if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ viewWork: { total, shown, via: shared ? "sharedDelta" : "rename", ...out } }));
+        assert.equal(out.keys, 1);
+        assert.equal(out.made, 1);
+        assert.equal(out.read, 1);
+        assert.equal(out.reused, shown - 1);
+        assert.ok(out.shared <= (twoDays ? 19 : 15) && out.diffed <= 4, JSON.stringify(out));
+        assert.deepEqual(out.ops, [{ path: ["days"], key: ["daysAgo"], patch: twoDays ? i % 2 : 0, ops: [
+          { path: ["items"], key: ["station", "id"], patch: [station, target.id], ops: [
+            { path: ["title"], set: target.title },
+          ] },
+        ] }]);
+        if (i === 0) work.push(out);
+      }
     }
     for (const field of ["read", "made", "shared", "diffed"]) assert.ok(work[1][field] <= work[0][field], field);
   }
