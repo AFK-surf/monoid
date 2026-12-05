@@ -71,6 +71,7 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
       const before = s.takenOver().at(-1)!;
       const seen = s.takenOver().length;
       const seenMesh = s.meshPorts().length;
+      const seenServing = s.memberDoorServing();
       const lastId = stream.ids().at(-1)!;
       Twins.layOut(s.app, hop.to);
       s.child.kill("SIGUSR2");
@@ -79,6 +80,7 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
       await until(`${hop.name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
       // (no front here: each process binds a mesh of its own, on a port of the system's)
       await until(`${hop.name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      if (hop.to === "pion") await until(`${hop.name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
       const failed = s.said.split("\n").filter((l) => /memory is not carried over|carried over is not taken up/.test(l));
       assert.deepEqual(failed, [], `${hop.name}: every part's memory carried over and taken up: ${failed.join("\n")}`);
       const cmd = commandOf(next);
@@ -169,12 +171,14 @@ test("a turn under way handed over by the launcher to the same engine, the other
       const before = s.takenOver().at(-1)!;
       const seen = s.takenOver().length;
       const seenMesh = s.meshPorts().length;
+      const seenServing = s.memberDoorServing();
       Twins.layOut(s.app, hop.to);
       s.child.kill("SIGUSR2");
       at = `${hop.name}: handover`;
       await until(`${hop.name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
       await until(`${hop.name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
       await until(`${hop.name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      if (hop.to === "pion") await until(`${hop.name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
       await twins.connect(s);
       const mid = s.db();
       try {
@@ -227,12 +231,14 @@ test("a wait handed over by the launcher from this host to Node: Node asks the a
       const before = s.takenOver().at(-1)!;
       const seen = s.takenOver().length;
       const seenMesh = s.meshPorts().length;
+      const seenServing = s.memberDoorServing();
       Twins.layOut(s.app, to);
       s.child.kill("SIGUSR2");
       at = `${name}: handover`;
       await until(`${name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
       await until(`${name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
       await until(`${name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      if (to === "pion") await until(`${name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
       await twins.connect(s);
     };
     await hop("pion", "Node → Pion");
@@ -458,6 +464,7 @@ test("simulated un-renewed old launcher hot-upgrade: config.json engine=pion + t
     s.logs = first.logs;
     twins.stations = [s];
     await until("first mesh listening", () => s.meshPorts()[0], s.tail, 30_000, s.exited);
+    await until("first member door serving", () => s.memberDoorServing() > 0, s.tail, 30_000, s.exited);
     await twins.connect(s);
 
     const created = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
@@ -501,6 +508,7 @@ test("simulated un-renewed old launcher hot-upgrade: config.json engine=pion + t
     s.ended = second.ended;
     s.logs = second.logs;
     await until("second mesh listening", () => s.meshPorts()[0], s.tail, 30_000, s.exited);
+    await until("second member door serving", () => s.memberDoorServing() > 0, s.tail, 30_000, s.exited);
     await twins.connect(s);
     const streamAfter = await events(s, lastId);
     await until("resumed event stream first id", () => streamAfter.ids().length > 0, () => streamAfter.text().slice(0, 400), 10_000);
