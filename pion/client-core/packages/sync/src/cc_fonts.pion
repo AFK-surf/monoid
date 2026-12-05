@@ -43,14 +43,15 @@ struct FontsState {
   /// What is kept, by file's hash, in its order (`gz` as fetched, `ttf` as the app checked it); `None` till read.
   mut kept : Option[Array[(String, String)]]
   mut index_reading : Bool
-  index_waiters : Array[() -> Unit]
+  // The draining core is a parameter so a queued continuation need not retain the core or this state.
+  index_waiters : Array[(ClientCore) -> Unit]
   /// A face being fetched: how far, 0 to 1; one whose fetch failed: why; those waiting on a fetch under way.
   fetching : Array[(String, Double)]
   failed : Array[(String, String)]
   fetch_waiters : Map[String, Array[(Result[Unit, protocol::CoreError]) -> Unit]]
   /// Each file's writes counted, and the writes waiting on one under way, by hash (`#gen`, `#writing`).
   gen : Map[String, Int]
-  writing : Map[String, Array[() -> Unit]]
+  writing : Map[String, Array[(ClientCore) -> Unit]]
   /// A share file being fetched: its bytes here; one whose fetch failed: why.
   sharing : Array[(String, Int64)]
   share_failed : Array[(String, String)]
@@ -171,7 +172,7 @@ fn ClientCore::evaluate_fonts_topic(self : ClientCore, id : Int64, topic : proto
   let _ = topic
   let st = self.device_pages.fonts
   if st.kept.is_none() {
-    self.fonts_index(fn() { self.fonts_changed() })
+    self.fonts_index(fn(core : ClientCore) { core.fonts_changed() })
   }
   let whole : Array[base_codec::Json] = []
   match st.kept {
@@ -225,10 +226,10 @@ fn ClientCore::evaluate_fonts_topic(self : ClientCore, id : Int64, topic : proto
 
 /// `#index`: what is kept, read once of the host's storage (a read that fails, or none: nothing kept), those asking
 /// meanwhile waiting on the one read.
-fn ClientCore::fonts_index(self : ClientCore, k : () -> Unit) -> Unit {
+fn ClientCore::fonts_index(self : ClientCore, k : (ClientCore) -> Unit) -> Unit {
   let st = self.device_pages.fonts
   if st.kept.is_some() {
-    k()
+    k(self)
     return
   }
   st.index_waiters.push(k)
@@ -268,7 +269,7 @@ fn ClientCore::fonts_index(self : ClientCore, k : () -> Unit) -> Unit {
     let ws = st.index_waiters.copy()
     st.index_waiters.clear()
     for w in ws {
-      w()
+      w(self)
     }
   })
 }
@@ -310,72 +311,72 @@ fn ClientCore::fonts_bump(self : ClientCore, sha256 : String) -> Int {
 }
 
 /// `#withShaWrite`: `body` run once no other write of the same file is under way, the next let go as it says it is done.
-fn ClientCore::fonts_sha_write(self : ClientCore, sha256 : String, body : (() -> Unit) -> Unit) -> Unit {
+fn ClientCore::fonts_sha_write(self : ClientCore, sha256 : String, body : (ClientCore, () -> Unit) -> Unit) -> Unit {
   let st = self.device_pages.fonts
   match st.writing.get(sha256) {
     Some(waiting) => {
-      waiting.push(fn() { self.fonts_sha_write(sha256, body) })
+      waiting.push(fn(core : ClientCore) { core.fonts_sha_write(sha256, body) })
       return
     }
     None => ()
   }
   st.writing.set(sha256, [])
-  body(fn() {
+  body(self, fn() {
     let waiting = match st.writing.get(sha256) {
       Some(w) => w
       None => []
     }
     st.writing.remove(sha256)
     for w in waiting {
-      w()
+      w(self)
     }
   })
 }
 
 /// Runs `k` once no write of `sha256` is under way.
-fn ClientCore::fonts_after_writes(self : ClientCore, sha256 : String, k : () -> Unit) -> Unit {
+fn ClientCore::fonts_after_writes(self : ClientCore, sha256 : String, k : (ClientCore) -> Unit) -> Unit {
   match self.device_pages.fonts.writing.get(sha256) {
-    Some(waiting) => waiting.push(fn() { self.fonts_after_writes(sha256, k) })
-    None => k()
+    Some(waiting) => waiting.push(fn(core : ClientCore) { core.fonts_after_writes(sha256, k) })
+    None => k(self)
   }
 }
 
 /// `#clearEntry`: a stale or damaged entry (and its file where `delete_file`) let go of, only where no newer write came
 /// since `expected`; the record written before the file goes. `Ok(false)`: another write raced it.
-fn ClientCore::fonts_clear_entry(self : ClientCore, sha256 : String, how : String, expected : Int, delete_file : Bool, k : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
-  self.fonts_sha_write(sha256, fn(done : () -> Unit) {
-    let kept = match self.device_pages.fonts.kept {
+fn ClientCore::fonts_clear_entry(self : ClientCore, sha256 : String, how : String, expected : Int, delete_file : Bool, k : (ClientCore, Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
+  self.fonts_sha_write(sha256, fn(core : ClientCore, done : () -> Unit) {
+    let kept = match core.device_pages.fonts.kept {
       Some(x) => x
       None => {
         done()
-        k(Ok(false))
+        k(core, Ok(false))
         return
       }
     }
-    if self.fonts_gen(sha256) != expected || pairs_get_str(kept, sha256) != Some(how) {
+    if core.fonts_gen(sha256) != expected || pairs_get_str(kept, sha256) != Some(how) {
       done()
-      k(Ok(false))
+      k(core, Ok(false))
       return
     }
-    let clean = self.fonts_bump(sha256)
+    let clean = core.fonts_bump(sha256)
     pairs_drop_str(kept, sha256)
-    self.fonts_save(fn(saved : Result[Unit, protocol::CoreError]) {
+    core.fonts_save(fn(saved : Result[Unit, protocol::CoreError]) {
       match saved {
         Err(e) => {
-          if self.fonts_gen(sha256) == clean {
+          if core.fonts_gen(sha256) == clean {
             pairs_put_str(kept, sha256, how)
           }
           done()
-          k(Err(e))
+          k(core, Err(e))
         }
         Ok(_) => {
           let finish = fn() -> Unit {
-            self.fonts_changed()
+            core.fonts_changed()
             done()
-            k(Ok(true))
+            k(core, Ok(true))
           }
           if delete_file {
-            match self.asks.host {
+            match core.asks.host {
               Some(h) => {
                 (h.kept.delete_k)(present::font_file_key(sha256), fn(_r : Result[Unit, String]) { finish() })
                 return
@@ -517,15 +518,16 @@ fn ClientCore::fonts_fetch(self : ClientCore, id : String, k : (Result[Unit, pro
     None => ()
   }
   st.fetch_waiters.set(id, [k])
-  self.fonts_index(fn() {
+  self.fonts_index(fn(core : ClientCore) {
+    let st = core.device_pages.fonts
     fetching_put(st.fetching, id, 0.0)
     pairs_drop_str(st.failed, id)
-    self.fonts_changed()
+    core.fonts_changed()
     let mut total = 0L
     for f in e.files {
       total = total + f.bytes
     }
-    self.fonts_fetch_file(e, 0, 0L, total)
+    core.fonts_fetch_file(e, 0, 0L, total)
   })
 }
 
@@ -576,25 +578,26 @@ fn ClientCore::fonts_fetch_file(self : ClientCore, e : store::FontEntry, i : Int
       self.fonts_fetched(e.id, Err(fonts_status_err(lang, r.status)))
       return
     }
-    self.fonts_sha_write(f.sha256, fn(written : () -> Unit) {
-      let _ = self.fonts_bump(f.sha256)
+    self.fonts_sha_write(f.sha256, fn(core : ClientCore, written : () -> Unit) {
+      let st = core.device_pages.fonts
+      let _ = core.fonts_bump(f.sha256)
       (host.kept.set_k)(present::font_file_key(f.sha256), r.body, fn(set : Result[Unit, String]) {
         match set {
           Err(said) => {
             written()
-            self.fonts_fetched(e.id, Err(fonts_err(lang, said)))
+            core.fonts_fetched(e.id, Err(fonts_err(lang, said)))
           }
           Ok(_) => {
             match st.kept {
               Some(kept) => pairs_put_str(kept, f.sha256, "gz")
               None => st.kept = Some([(f.sha256, "gz")])
             }
-            let _ = self.fonts_bump(f.sha256)
-            self.fonts_save(fn(saved : Result[Unit, protocol::CoreError]) {
+            let _ = core.fonts_bump(f.sha256)
+            core.fonts_save(fn(saved : Result[Unit, protocol::CoreError]) {
               written()
               match saved {
-                Err(err) => self.fonts_fetched(e.id, Err(err))
-                Ok(_) => self.fonts_fetch_file(e, i + 1, done + f.bytes, total)
+                Err(err) => core.fonts_fetched(e.id, Err(err))
+                Ok(_) => core.fonts_fetch_file(e, i + 1, done + f.bytes, total)
               }
             })
           }
@@ -631,9 +634,9 @@ fn ClientCore::fonts_file(self : ClientCore, sha256 : String, attempt : Int, k :
     k(Err(fonts_not_found(lang, sha256)))
     return
   }
-  self.fonts_index(fn() {
-    self.fonts_after_writes(sha256, fn() {
-      let how = match self.device_pages.fonts.kept {
+  self.fonts_index(fn(core : ClientCore) {
+    core.fonts_after_writes(sha256, fn(core : ClientCore) {
+      let how = match core.device_pages.fonts.kept {
         Some(kept) => pairs_get_str(kept, sha256)
         None => None
       }
@@ -644,8 +647,8 @@ fn ClientCore::fonts_file(self : ClientCore, sha256 : String, attempt : Int, k :
           return
         }
       }
-      let gen = self.fonts_gen(sha256)
-      let host = match self.asks.host {
+      let gen = core.fonts_gen(sha256)
+      let host = match core.asks.host {
         Some(h) => h
         None => {
           k(Err(no_asks_host(lang)))
@@ -658,17 +661,17 @@ fn ClientCore::fonts_file(self : ClientCore, sha256 : String, attempt : Int, k :
           Err(_) => k(Err(fonts_not_found(lang, sha256)))
           Ok(FontRead::Missing) | Ok(FontRead::Damaged) => {
             let damaged = match got { Ok(FontRead::Damaged) => true; _ => false }
-            self.fonts_clear_entry(sha256, how, gen, damaged, fn(state : Result[Bool, protocol::CoreError]) {
+            core.fonts_clear_entry(sha256, how, gen, damaged, fn(owner : ClientCore, state : Result[Bool, protocol::CoreError]) {
               match state {
-                Ok(false) => self.fonts_file(sha256, attempt + 1, k)
+                Ok(false) => owner.fonts_file(sha256, attempt + 1, k)
                 Ok(true) => k(Err(fonts_not_found(lang, sha256)))
                 Err(e) => k(Err(e))
               }
             })
           }
           Ok(FontRead::BytesRead(b, verified)) =>
-          if self.fonts_gen(sha256) != gen || self.device_pages.fonts.writing.get(sha256).is_some() {
-            self.fonts_file(sha256, attempt + 1, k)
+          if core.fonts_gen(sha256) != gen || core.device_pages.fonts.writing.get(sha256).is_some() {
+            core.fonts_file(sha256, attempt + 1, k)
           } else {
             let fields = [("zipped", base_codec::json_bool(how == "gz"))]
             if verified {
@@ -678,7 +681,7 @@ fn ClientCore::fonts_file(self : ClientCore, sha256 : String, attempt : Int, k :
           }
         }
       }
-      match self.device_pages.fonts.storage {
+      match core.device_pages.fonts.storage {
         Some(storage) if how == "ttf" => (storage.read_verified_k)(path, sha256, accept)
         _ => (host.kept.get_k)(path, fn(got : Result[Option[Bytes], String]) {
           accept(match got {
@@ -695,9 +698,9 @@ fn ClientCore::fonts_file(self : ClientCore, sha256 : String, attempt : Int, k :
 /// `keep`: a file as the app unzipped and checked it, kept instead of what was fetched.
 fn ClientCore::fonts_keep(self : ClientCore, sha256 : String, given : Bytes, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
   let lang = self.lang
-  self.fonts_index(fn() {
-    self.fonts_sha_write(sha256, fn(done : () -> Unit) {
-      let kept = match self.device_pages.fonts.kept {
+  self.fonts_index(fn(core : ClientCore) {
+    core.fonts_sha_write(sha256, fn(core : ClientCore, done : () -> Unit) {
+      let kept = match core.device_pages.fonts.kept {
         Some(x) => x
         None => []
       }
@@ -706,7 +709,7 @@ fn ClientCore::fonts_keep(self : ClientCore, sha256 : String, given : Bytes, k :
         k(Err(fonts_not_found(lang, sha256)))
         return
       }
-      let host = match self.asks.host {
+      let host = match core.asks.host {
         Some(h) => h
         None => {
           done()
@@ -714,7 +717,7 @@ fn ClientCore::fonts_keep(self : ClientCore, sha256 : String, given : Bytes, k :
           return
         }
       }
-      let _ = self.fonts_bump(sha256)
+      let _ = core.fonts_bump(sha256)
       (host.kept.set_k)(present::font_file_key(sha256), given, fn(set : Result[Unit, String]) {
         match set {
           Err(said) => {
@@ -723,8 +726,8 @@ fn ClientCore::fonts_keep(self : ClientCore, sha256 : String, given : Bytes, k :
           }
           Ok(_) => {
             pairs_put_str(kept, sha256, "ttf")
-            let _ = self.fonts_bump(sha256)
-            self.fonts_save(fn(saved : Result[Unit, protocol::CoreError]) {
+            let _ = core.fonts_bump(sha256)
+            core.fonts_save(fn(saved : Result[Unit, protocol::CoreError]) {
               done()
               k(saved)
             })
