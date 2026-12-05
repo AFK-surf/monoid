@@ -64,6 +64,7 @@ jobs:
       station: ${{ steps.plan.outputs.station }}
       android_beta: ${{ steps.plan.outputs.android_beta }}
       mac_beta: ${{ steps.plan.outputs.mac_beta }}
+      mac_updater: ${{ steps.plan.outputs.mac_updater }}
       win_beta: ${{ steps.plan.outputs.win_beta }}
       natives_mac: ${{ steps.natives.outputs.natives_mac }}
       natives_mac_reader: ${{ steps.natives.outputs.natives_mac_reader }}
@@ -1891,7 +1892,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check, check-mac, check-linux, check-station, check-core, station-host-macos, bundle, mac-build, mbui-web, static, desktop-build, desktop, check-cold-start]
+    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check, check-mac, check-linux, check-station, check-core, station-host-macos, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
     if: always() && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -2528,10 +2529,68 @@ jobs:
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
           sh scripts/release-put.sh --drop "$HANDED"
 
+  # Prebuild the macOS Pion updater helper (`stillfail-updater`) in its own job ONLY when its inputs or
+  # `pion/station/TOOLCHAIN` changed (`plan.outputs.mac_updater == 'true'`, <1% of commits), so a cold ~76 s
+  # toolchain bootstrap + compile never eats `desktop-build`'s tight 5-minute (`JOB_END - 40`) bundling budget.
+  # On the other ~99% of runs this job is skipped (saving a hosted `macos-26` slot and serial hop) and `desktop-build`
+  # restores `mbui-mac-updater-v2-*` inline from cache in ~2 s.
+  desktop-updater-mac:
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') && needs.plan.outputs.mac_updater == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 3
+    steps:
+      - run: |
+          sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+          git config --global http.lowSpeedLimit 1024
+          git config --global http.lowSpeedTime 20
+      - uses: actions/checkout@v5
+      - id: updater-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            pion/app/out/mac/stillfail-updater-darwin-arm64
+            ~/.cache/pion-station-toolchain
+          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          restore-keys: mbui-mac-updater-v2-
+      - if: steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+      - name: Build stillfail-updater (darwin-arm64)
+        run: |
+          set -eu
+          mkdir -p pion/app/out/mac
+          out=pion/app/out/mac/stillfail-updater-darwin-arm64
+          if [ -f "$out" ]; then chmod +x "$out"; fi
+          if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -x "$out" ]; then
+            MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$out.tmp"
+            strip -S -x "$out.tmp"
+            mv "$out.tmp" "$out"
+          fi
+          minos=$(otool -l "$out" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
+          [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
+      - if: github.ref == 'refs/heads/main' && steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: |
+            pion/app/out/mac/stillfail-updater-darwin-arm64
+            ~/.cache/pion-station-toolchain
+          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-updater-mac-${{ github.sha }}
+          path: pion/app/out/mac/stillfail-updater-darwin-arm64
+          if-no-files-found: error
+          retention-days: 1
+
   desktop-build:
     # (the Apple parts alone: shell-apple for darwin-arm64, natives-mac's, never natives' slower Linux build)
-    needs: [plan, natives-mac]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
+    needs: [plan, natives-mac, desktop-updater-mac]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: macos-26
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
@@ -2646,9 +2705,18 @@ jobs:
         with:
           path: pion/app/out/mac/AppIcon-*
           key: mbui-mac-icon-beta-${{ hashFiles('pion/app/scripts/mac-icon.swift') }}
-      # Restore the macOS Pion updater helper inline (avoiding a separate serial `macos-26` job and artifact hop);
-      # build and immediately cache on main only on a cold miss.
+      # Take the prebuilt helper from `desktop-updater-mac` when updater/toolchain inputs changed; on the other ~99% of
+      # runs restore `mbui-mac-updater-v2-*` inline from cache (falling back to the prebuilt station toolchain cache if
+      # evicted so an inline rebuild only compiles `pion/updater` in ~10 s).
+      - if: needs.desktop-updater-mac.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-updater-mac-${{ github.sha }}
+          path: pion/app/out/mac
+      - if: needs.desktop-updater-mac.result == 'success'
+        run: chmod +x pion/app/out/mac/stillfail-updater-darwin-arm64
       - id: updater-cache
+        if: needs.desktop-updater-mac.result != 'success'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -2656,7 +2724,13 @@ jobs:
             ~/.cache/pion-station-toolchain
           key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
           restore-keys: mbui-mac-updater-v2-
+      - if: needs.desktop-updater-mac.result != 'success' && steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
       - name: Ensure stillfail-updater (darwin-arm64)
+        if: needs.desktop-updater-mac.result != 'success'
         run: |
           set -eu
           mkdir -p pion/app/out/mac
@@ -2669,9 +2743,9 @@ jobs:
           fi
           minos=$(otool -l "$out" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
           [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
-      # Keep this save BEFORE bundling so a cold `pion/station/TOOLCHAIN` bump still persists the rebuilt updater and
-      # toolchain even if the subsequent app bundle step is cut at `JOB_END - 40`.
-      - if: github.ref == 'refs/heads/main' && steps.updater-cache.outputs.cache-hit != 'true'
+      # Keep this save BEFORE bundling so an eviction-triggered inline rebuild still persists the updater and toolchain
+      # even if the subsequent app bundle step is cut at `JOB_END - 40`.
+      - if: needs.desktop-updater-mac.result != 'success' && github.ref == 'refs/heads/main' && steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
@@ -3855,8 +3929,8 @@ jobs:
   # main, once all of it is out and every main check passed: the tag the next run's range starts from, so a red check
   # holds deployed/beta back and the next run re-plans and re-runs it until forward-fixed.
   done:
-    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, api, static, monoid-api, monoid-static, station, android, desktop-build, desktop, desktop-win, desktop-win-arm64, put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.put.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result)
+    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, api, static, monoid-api, monoid-static, station, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.put.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result)
     runs-on: [self-hosted, quick]
     timeout-minutes: 5
     permissions:
@@ -3917,7 +3991,7 @@ jobs:
   # How long this run took against its budget (scripts/ci-time.ts): in the run's summary, and a warning when over. A
   # station's watch reads the same of every run and has an agent find why one went over.
   timing:
-    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop, monoid-desktop-put, station, station-update, android, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done]
+    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -3940,7 +4014,7 @@ jobs:
       # main: every part the plan said changed went out, or this run fails (a job skipped where it should have run went
       # unnoticed for a day: the API, 2026-10-04 to 05). Skipped is right only for a part the plan left alone, or when an
       # upstream build/native prerequisite failed (the run has failed then anyway).
-      - if: github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
+      - if: github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
         run: |
           missed=""
           planned() { [ "$1" = true ] && [ "$2" = skipped ] && missed="$missed $3"; return 0; }
