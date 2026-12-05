@@ -354,13 +354,17 @@ test("automatic decisions refresh, settings, policy, review and host_15m workloa
     // Seed one finished all_done session into the station's initialized SQLite store so review has real work.
     const now = Date.now();
     const db = new DatabaseSync(join(a.data, "stillfail.db"));
-    db.prepare("INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('s-done','web','web','Finished task','codex','p-dec',?,'tok-dec-1',0,?,?,NULL)").run(profHome, now - 60_000, now - 5_000);
-    db.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(101,'web','CHAT','101','Finished task',?)").run(now - 60_000);
-    db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(101,'s-done','web',?,NULL)").run(now - 60_000);
-    db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared) VALUES('t-1','s-done','message',?,?,'all_done')").run(now - 50_000, now - 5_000);
-    db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,1,'message','1','person','lin@example.com','All good?',?)").run(now - 50_000);
-    db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,2,'message','2','agent','s-done','Done and verified.',?)").run(now - 5_000);
-    db.close();
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.prepare("INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('s-done','web','web','Finished task','codex','p-dec',?,'tok-dec-1',0,?,?,NULL)").run(profHome, now - 60_000, now - 5_000);
+      db.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(101,'web','CHAT','101','Finished task',?)").run(now - 60_000);
+      db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(101,'s-done','web',?,NULL)").run(now - 60_000);
+      db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared) VALUES('t-1','s-done','message',?,?,'all_done')").run(now - 50_000, now - 5_000);
+      db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,1,'message','1','person','lin@example.com','All good?',?)").run(now - 50_000);
+      db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,2,'message','2','agent','s-done','Done and verified.',?)").run(now - 5_000);
+    } finally {
+      db.close();
+    }
 
     const at = `127.0.0.1:${port}`;
     const owner = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id()));

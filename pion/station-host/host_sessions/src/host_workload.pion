@@ -141,33 +141,53 @@ fn WorkloadSampler::note_sample(
 }
 
 fn WorkloadSampler::drain_to_db(self : WorkloadSampler, db : sql_db::Db, now_ms : Int64) -> Bool {
-  let st_arr = self.st.lock()
   let cpu_arr = self.cpus.lock()
   let mem_arr = self.mems.lock()
   if cpu_arr.length() == 0 && mem_arr.length() == 0 {
     self.mems.unlock()
     self.cpus.unlock()
-    self.st.unlock()
     return false
   }
+  let taken_cpus : Array[PendingCpu] = []
   let c_segs : Array[station_store::CpuSegment] = []
-  for c in cpu_arr { c_segs.push(station_store::CpuSegment::{ start_ms: c.start_ms, end_ms: c.end_ms, busy_ratio: c.busy_ratio, peak_milli: c.peak_milli, cpus: c.cpus }) }
-  let m_segs : Array[station_store::MemSegment] = []
-  for m in mem_arr { m_segs.push(station_store::MemSegment::{ start_ms: m.start_ms, end_ms: m.end_ms, used_kib: m.used_kib, total_kib: m.total_kib }) }
-  let cur_q = station_store::floor_quarter(now_ms)
-  let ok = match station_store::flush_host_15m(db, c_segs, m_segs, now_ms) {
-    Ok(wrote) => {
-      cpu_arr.clear()
-      mem_arr.clear()
-      st_arr[0] = WorkloadState::{ ..st_arr[0], last_flush_at: now_ms, last_flushed_q: cur_q, has_flushed_q: true }
-      wrote
-    }
-    Err(_) => false
+  for c in cpu_arr {
+    taken_cpus.push(c)
+    c_segs.push(station_store::CpuSegment::{ start_ms: c.start_ms, end_ms: c.end_ms, busy_ratio: c.busy_ratio, peak_milli: c.peak_milli, cpus: c.cpus })
   }
+  let taken_mems : Array[PendingMem] = []
+  let m_segs : Array[station_store::MemSegment] = []
+  for m in mem_arr {
+    taken_mems.push(m)
+    m_segs.push(station_store::MemSegment::{ start_ms: m.start_ms, end_ms: m.end_ms, used_kib: m.used_kib, total_kib: m.total_kib })
+  }
+  cpu_arr.clear()
+  mem_arr.clear()
   self.mems.unlock()
   self.cpus.unlock()
-  self.st.unlock()
-  ok
+  // Perform SQLite write without holding any WorkloadSampler mutex.
+  let cur_q = station_store::floor_quarter(now_ms)
+  match station_store::flush_host_15m(db, c_segs, m_segs, now_ms) {
+    Ok(wrote) => {
+      let st_arr = self.st.lock()
+      st_arr[0] = WorkloadState::{ ..st_arr[0], last_flush_at: now_ms, last_flushed_q: cur_q, has_flushed_q: true }
+      self.st.unlock()
+      wrote
+    }
+    Err(_) => {
+      // Restore unsent segments in front of any newly sampled ones.
+      let c2 = self.cpus.lock()
+      let m2 = self.mems.lock()
+      for c in c2 { taken_cpus.push(c) }
+      c2.clear()
+      for c in taken_cpus { c2.push(c) }
+      for m in m2 { taken_mems.push(m) }
+      m2.clear()
+      for m in taken_mems { m2.push(m) }
+      self.mems.unlock()
+      self.cpus.unlock()
+      false
+    }
+  }
 }
 
 /// Records one host load beat (from `run_host_load`) and flushes into `host_15m` when due.

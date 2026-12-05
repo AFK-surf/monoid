@@ -397,7 +397,7 @@ fn OpsJob::run(self : OpsJob, w : World) -> Unit {
       return
     }
     ReviewDecisionsGather(model, cands, box) => {
-      let tasks : Array[ReviewTask] = match sql_db::Db::attach(self.data + "/stillfail.db") {
+      let tasks : Array[ReviewTask] = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
         Ok(rdb) => {
           let ts = dec_gather_undecided(w, rdb, self.data, model, cands)
           rdb.close()
