@@ -5,6 +5,8 @@ import "base_codec"
 import "form"
 import "host_runtime"
 import "rig_proto"
+import "rig_signed_proto"
+import "rig_use_proto"
 import "station_rig"
 
 pub enum RigHostOp {
@@ -95,6 +97,89 @@ fn sync_local_decide_to_rig_grants(
       }
     }
   }
+}
+
+fn with_rig_request_delivered(rec : rig_use_proto::StationUseRecord) -> rig_use_proto::StationUseRecord {
+  rig_use_proto::StationUseRecord::{
+    id: rec.id,
+    ws: rec.ws,
+    session: rec.session,
+    chat: rec.chat,
+    station: rec.station,
+    rig: rec.rig,
+    rig_name: rec.rig_name,
+    owner: rec.owner,
+    owner_email: rec.owner_email,
+    reason: rec.reason,
+    timeout: rec.timeout,
+    status: rec.status,
+    at: rec.at,
+    exp: rec.exp,
+    until: rec.until,
+    delivered: Some(true),
+    device: rec.device,
+    why: rec.why,
+    signed: rec.signed,
+    chain: rec.chain,
+  }
+}
+
+fn recover_undelivered_local_rig_grants(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  now_ms : Int64,
+  now_secs : Int64,
+) -> Result[Int, String] {
+  let mut recovered = 0
+  let mut first_err = ""
+  for k in rigs.keys() {
+    let rig = match rigs.get(k) { Some(r) => r; None => continue }
+    let rows = match store.load_live_rig_grants(rig.workspace, now_secs) {
+      Ok(rs) => rs
+      Err(e) => { if first_err == "" { first_err = e }; continue }
+    }
+    let auth_keys : Array[String] = match store.load_verified_person_chain(rig.person, rig.owner) {
+      Ok(Some(vc)) => vc.keys
+      Ok(None) => []
+      Err(e) => { if first_err == "" { first_err = e }; continue }
+    }
+    for r in rows {
+      if r.rig != rig.rig_id || r.delivered == Some(true) { continue }
+      let sg_json = match r.signed {
+        Some(v) => v
+        None => { if first_err == "" { first_err = "undelivered granted rig_request missing signed grant: " + r.id }; continue }
+      }
+      let sg = match rig_signed_proto::SignedRigGrant::from_json_value(sg_json) {
+        Ok(s) => s
+        Err(e) => { if first_err == "" { first_err = "undelivered grant decode failed for " + r.id + ": " + e }; continue }
+      }
+      let peer_station = r.station.unwrap_or(sg.body.station)
+      match rig.apply_signed_grant(peer_station, sg, auth_keys, now_secs) {
+        Ok(_) => ()
+        Err(e) => {
+          if !is_skippable_reload_grant_err(e) && first_err == "" { first_err = "undelivered grant verify failed for " + r.id + ": " + e }
+          continue
+        }
+      }
+      match sync_local_decide_to_rig_grants(cfg, store, rigs, rig_mod, event_subs, rig, r, peer_station, sg_json, now_ms) {
+        Ok(_) => {
+          let delivered_rec = with_rig_request_delivered(r)
+          match store.end_rig_request_atomic(delivered_rec) {
+            Ok(_) => recovered = recovered + 1
+            Err(e) => if first_err == "" { first_err = e }
+          }
+        }
+        Err(e) => {
+          let _ = rig.verified_grants.remove(r.id)
+          if first_err == "" { first_err = e }
+        }
+      }
+    }
+  }
+  if first_err != "" { Err(first_err) } else { Ok(recovered) }
 }
 
 fn find_rig_for_workspace(rigs : Map[String, RigState], workspace : String) -> Option[RigState] {

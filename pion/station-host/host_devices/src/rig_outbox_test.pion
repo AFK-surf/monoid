@@ -266,3 +266,152 @@ test "P1-4c: local decide_station_use on mixed-mode rig persists to rig/grants.j
   let _ = rig_reqs
   store.close()
 }
+
+test "R3 P1: rig/grants.json write failure leaves Granted+delivered=false and recovers via both retry and restart" {
+  let genesis = "d1cc09f921474491e58a19f853db7f3bc6e6a857bb251d57d7667c66bbc84283"
+  let chain_json = "[{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"device\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"id\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"label\":\"Lin Device\"}},\"sig\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"alg\":\"Ed25519\",\"sig\":\"21e1042f8237f983afd7908c49104be1bfd57200c6779e1bfb293f5a3eafd300d46d7e3592b619c6cb2c892dbb9897fbdb07ecd18b806914533638004da68c0c\"}}]"
+  let grant_json = "{\"body\":{\"v\":1,\"sub\":\"user-lin\",\"ws\":\"ws-mixed\",\"rig\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"station\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"session\":\"sess-mixed\",\"chat\":\"CHAT/mixed\",\"request\":\"rigreq-mixed-1\",\"title\":\"Mixed test\",\"by\":\"lin@example.com\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":3600},\"at\":1700000300,\"exp\":1700003900},\"sig\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"sig\":\"b245f763264448b94955c2ec49cf27c26a5d64a62d958cf4e0328006ab0012764918d8e4ac3020cc3dafcde0d0c06ef0a6e8709b74759f2a2385761679789d07\"}}"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_st = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let now_secs = 1700000350L
+  let now_ms = now_secs * 1000L
+  let sg_val = match base_codec::json_parse(grant_json) { Ok(v) => v; Err(e) => panic(e) }
+  let cfg = DevicesConfig::{ db_path: "/tmp/r3-p1-unused/stillfail.db", home_workspace: "ws-mixed", self_pid: 1 }
+
+  let make_rig_mod = fn(rigs : Map[String, RigState], grants_buf : Array[String], fail_flag : Array[Bool], event_subs : Array[DeviceEventsQueue]) -> station_rig::Rig {
+    let gdeps = station_rig::GrantsDeps::{
+      read_text: fn() -> Option[String] { if grants_buf[0] == "" { None } else { Some(grants_buf[0]) } },
+      write_text: fn(text : String) -> Result[Unit, String] {
+        if fail_flag[0] { return Err("injected disk full on grants.json") }
+        grants_buf[0] = text
+        Ok(())
+      },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+        match find_rig_for_workspace(rigs, ws) {
+          Some(r) => Some(station_rig::RigWs::{ id: r.rig_id, workspace: r.workspace, owner: r.owner, person: r.person })
+          None => None
+        }
+      },
+      workspaces: fn() -> Array[station_rig::RigWs] {
+        [station_rig::RigWs::{ id: rig_id, workspace: "ws-mixed", owner: "user-lin", person: genesis }]
+      },
+      busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
+      stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+      running: fn() -> Array[station_rig::RunningChat] { [] },
+      ended: fn(_ev : station_rig::Ended) -> Unit { () },
+      cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
+      changed: fn(ws : String) -> Unit { push_rig_device_event(event_subs, ws, "rig.changed", now_ms) },
+      held: false,
+      crypto: station_rig::default_rig_crypto(),
+    }
+    let log_backend = station_rig::LogBackend::{
+      ensure_dir: fn(_p : String) -> Bool { true },
+      stat_size: fn(_p : String) -> Int64 { 0L },
+      rename: fn(_a : String, _b : String) -> Bool { true },
+      append: fn(_p : String, _d : Bytes) -> Bool { true },
+      read_tail: fn(_p : String, _m : Int64) -> Option[(Bytes, Int64)] { None },
+    }
+    let mdeps = station_rig::RigModuleDeps::{
+      boot: "b-r3",
+      now_ms: fn() -> Int64 { now_ms },
+      is_rig_workspace: fn(ws : String) -> Bool { ws == "ws-mixed" },
+      owner_meta: fn(_ws : String) -> Option[station_rig::RigOwnerMeta] { None },
+      on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
+      on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
+      reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
+      stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+      running: fn() -> Array[station_rig::RunningChat] { [] },
+    }
+    station_rig::Rig::new(station_rig::RigGrants::new(gdeps), station_rig::CommandLog::new("/tmp/unused.log", log_backend), mdeps)
+  }
+
+  let mk_pending = fn() -> rig_use_proto::StationUseRecord {
+    rig_use_proto::StationUseRecord::{
+      id: "rigreq-mixed-1", ws: "ws-mixed", session: "sess-mixed", chat: Some("CHAT/mixed"),
+      station: Some(peer_st), rig: rig_id, rig_name: Some("Mixed Rig"), owner: "user-lin",
+      owner_email: Some("lin@example.com"), reason: "r3 test",
+      timeout: Some(rig_use_proto::UseTimeout::{ kind: "fixed", seconds: 3600L }),
+      status: rig_use_proto::UseStatus::Pending, at: 1700000300L, exp: Some(1700003900L),
+      until: None, delivered: Some(false), device: None, why: None, signed: None, chain: None,
+    }
+  }
+
+  // Case 1: Fail first `grants.json` write -> returns Err, SQLite has Granted+delivered=false, grants.json/describe clean -> retry same request succeeds!
+  let store1 = match DevicesStore::open(":memory:", "ws-mixed", station_id=rig_id) { Ok(s) => s; Err(e) => panic(e) }
+  let rigs1 : Map[String, RigState] = Map::new()
+  rigs1.set(rig_map_key("ws-mixed", rig_id), RigState::new(rig_id, "ws-mixed", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  let reqs1 = build_host_rig_requests(store1, fn() -> Int64 { now_ms }, [0L])
+  let ev1 = DeviceEventsQueue::new()
+  let subs1 : Array[DeviceEventsQueue] = [ev1]
+  let buf1 : Array[String] = [""]
+  let fail1 : Array[Bool] = [false]
+  let mod1 = make_rig_mod(rigs1, buf1, fail1, subs1)
+  debug_assert(store1.advance_person_chain(genesis, "user-lin", chain_json, now_secs).is_ok(), "seed chain1")
+  debug_assert(store1.create_rig_request(mk_pending()).is_ok(), "create pending1")
+  fail1[0] = true
+  let dec = rig_use_proto::StationUseDecision::{
+    request_id: "rigreq-mixed-1", workspace: "ws-mixed", approve: true, exp: None, thread: None, card_n: None,
+    viewer: "user-lin", signed_grant: Some(sg_val), chain_json: None,
+  }
+  let r1 : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store1, rigs1, reqs1, mod1, subs1, now_ms, now_secs, dec, "user-lin", r1)
+  match r1.recv() { Some(Err(e)) => debug_assert(e.contains("injected disk full"), "expected write err: " + e); _ => panic("expected Err on first grants.json write") }
+  match store1.get_rig_request("rigreq-mixed-1") {
+    Ok(Some(rec)) => debug_assert((rec.status is rig_use_proto::UseStatus::Granted) && rec.delivered == Some(false), "SQLite must be Granted+delivered=false after write failure")
+    _ => panic("missing rigreq-mixed-1 in SQLite")
+  }
+  debug_assert(!buf1[0].contains("rigreq-mixed-1"), "grants.json must not contain failed write")
+  debug_assert(!form::json_stringify(mod1.described("ws-mixed")).contains("rigreq-mixed-1"), "rig.describe must not expose failed write")
+  // Restore write capability -> retry exact same approval request succeeds and marks delivered=true!
+  fail1[0] = false
+  let r2 : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store1, rigs1, reqs1, mod1, subs1, now_ms, now_secs, dec, "user-lin", r2)
+  match r2.recv() {
+    Some(Ok(body)) => debug_assert(body.contains("\"status\":\"granted\"") && body.contains("\"delivered\":true"), "retry succeeded with delivered=true: " + body)
+    Some(Err(e)) => panic("retry must succeed after disk recovers, got Err: " + e)
+    None => panic("retry returned None")
+  }
+  match store1.get_rig_request("rigreq-mixed-1") {
+    Ok(Some(rec)) => debug_assert(rec.delivered == Some(true), "SQLite marked delivered=true after retry")
+    _ => panic("missing row")
+  }
+  debug_assert(buf1[0].contains("rigreq-mixed-1"), "grants.json persisted on retry")
+  debug_assert(form::json_stringify(mod1.described("ws-mixed")).contains("rigreq-mixed-1"), "rig.describe updated on retry")
+  store1.close()
+
+  // Case 2: Fail `grants.json` write -> simulate restart with fresh RigState + RigGrants -> `recover_undelivered_local_rig_grants` auto-recovers!
+  let store2 = match DevicesStore::open(":memory:", "ws-mixed", station_id=rig_id) { Ok(s) => s; Err(e) => panic(e) }
+  let rigs2 : Map[String, RigState] = Map::new()
+  rigs2.set(rig_map_key("ws-mixed", rig_id), RigState::new(rig_id, "ws-mixed", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  let reqs2 = build_host_rig_requests(store2, fn() -> Int64 { now_ms }, [0L])
+  let ev2 = DeviceEventsQueue::new()
+  let subs2 : Array[DeviceEventsQueue] = [ev2]
+  let buf2 : Array[String] = [""]
+  let fail2 : Array[Bool] = [true]
+  let mod2 = make_rig_mod(rigs2, buf2, fail2, subs2)
+  debug_assert(store2.advance_person_chain(genesis, "user-lin", chain_json, now_secs).is_ok(), "seed chain2")
+  debug_assert(store2.create_rig_request(mk_pending()).is_ok(), "create pending2")
+  let rf : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store2, rigs2, reqs2, mod2, subs2, now_ms, now_secs, dec, "user-lin", rf)
+  match rf.recv() { Some(Err(_)) => (); _ => panic("expected write failure") }
+  // Simulated restart: fresh rigs map + fresh RigGrants with write restored.
+  fail2[0] = false
+  let rigs2_boot : Map[String, RigState] = Map::new()
+  rigs2_boot.set(rig_map_key("ws-mixed", rig_id), RigState::new(rig_id, "ws-mixed", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  let ev2_boot = DeviceEventsQueue::new()
+  let subs2_boot : Array[DeviceEventsQueue] = [ev2_boot]
+  let mod2_boot = make_rig_mod(rigs2_boot, buf2, fail2, subs2_boot)
+  match recover_undelivered_local_rig_grants(cfg, store2, rigs2_boot, mod2_boot, subs2_boot, now_ms, now_secs) {
+    Ok(n) => debug_assert(n == 1, "expected 1 recovered grant, got " + n.to_string())
+    Err(e) => panic("restart recovery failed: " + e)
+  }
+  match store2.get_rig_request("rigreq-mixed-1") {
+    Ok(Some(rec)) => debug_assert(rec.delivered == Some(true), "SQLite marked delivered=true after restart recovery")
+    _ => panic("missing row after restart recovery")
+  }
+  debug_assert(buf2[0].contains("rigreq-mixed-1"), "grants.json persisted on restart recovery")
+  debug_assert(form::json_stringify(mod2_boot.described("ws-mixed")).contains("rigreq-mixed-1"), "rig.describe updated on restart recovery")
+  store2.close()
+}

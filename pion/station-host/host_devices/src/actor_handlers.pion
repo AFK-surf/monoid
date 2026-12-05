@@ -258,10 +258,18 @@ fn handle_command(
     DeviceCommand::ReloadRigGrants(ws_opt, rig_id, reply) => {
       handle_reload_rig_grants(w, cfg, store, rigs, rig_tunnels, now_secs, ws_opt, rig_id, reply)
       rig_mod.grants.reload()
+      match recover_undelivered_local_rig_grants(cfg, store, rigs, rig_mod, event_subs, now_ms, now_secs) {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
+      }
     }
     DeviceCommand::SyncRigsFromCloud(data_dir, reply) => {
       handle_sync_rigs_from_cloud(w, cfg, store, rigs, rig_tunnels, now_secs, data_dir, reply)
       rig_mod.grants.reload()
+      match recover_undelivered_local_rig_grants(cfg, store, rigs, rig_mod, event_subs, now_ms, now_secs) {
+        Ok(_) => ()
+        Err(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
+      }
     }
     DeviceCommand::ClearRigWorkspace(workspace, reply) => {
       handle_clear_rig_workspace(rigs, rig_tunnels, workspace, reply)

@@ -122,8 +122,7 @@ fn RigTell::on_reply(self : RigTell, reply : Option[host_mesh::PeerReply], now :
         self.dirty = false
         self.delay = RIG_TELL_AGAIN_MS
         self.due = now
-        self.until = now + RIG_TELL_AGAIN_FOR_MS
-        return true
+        return now < self.until
       }
       // Explicit peer refusal (`!unreached`, 1:1 with Node `error instanceof Refused`) stops immediately.
       if r.result.is_ok() || !r.unreached { false } else { self.retry(now) }

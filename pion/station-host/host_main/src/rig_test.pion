@@ -150,22 +150,29 @@ test "RigTell stops immediately on explicit Refused (!unreached) and caps transi
   let t3 = RigTell::new("ws1", "peer1", None, 50000L)
   debug_assert(!t3.on_reply(None, 50100L), "closed reply queue stops retrying")
 
-  // 4. Dirty flag on in-flight refusal resets window for the newer change.
+  // 4. Dirty flag on in-flight refusal preserves `mark_dirty`'s exact 1h deadline (never stretched by reply latency).
   let t4 = RigTell::new("ws1", "peer1", None, 10000L)
-  t4.dirty = true
+  t4.answer = Some(host_mesh::ReplyQueue::new(1))
+  t4.mark_dirty(15000L)
   debug_assert(t4.on_reply(Some(refused), 20000L), "dirty entry reschedules once for newer change")
-  debug_assert(!t4.dirty && t4.delay == 1000L && t4.due == 20000L && t4.until == 20000L + 3600000L, "dirty reset refreshes 1h window")
+  debug_assert(!t4.dirty && t4.delay == 1000L && t4.due == 20000L && t4.until == 15000L + 3600000L, "dirty reset keeps exact mark_dirty + 1h window")
 
   // 5. P1-4a: Failure just before 1h deadline (`3_599_999 ms`) whose next `due` would overshoot `until` MUST NOT schedule past 1h.
   let t5 = RigTell::new("ws1", "peer1", None, 10000L)
   t5.delay = 60000L
   debug_assert(!t5.on_reply(Some(unreached), 10000L + 3599999L), "overshooting next_due >= until must stop instead of scheduling at +3659999ms")
 
-  // 6. P1-4b: New event arriving while an old request is in-flight refreshes `until` and survives an old `unreached` reply past the original 1h deadline.
+  // 6. P1-4b: New event arriving while an old request is in-flight refreshes `until` and survives an old `unreached` reply past the original 1h deadline,
+  //    keeping `until` pinned to `mark_dirty` time + 1h (and stopping if the reply itself arrives at/after that deadline).
   let t6 = RigTell::new("ws1", "peer1", None, 10000L)
   t6.answer = Some(host_mesh::ReplyQueue::new(1))
-  t6.mark_dirty(10000L + 3599500L)
-  debug_assert(t6.dirty && t6.until == 10000L + 3599500L + 3600000L, "mark_dirty refreshes until while in-flight")
+  let dirty_at = 10000L + 3599500L
+  t6.mark_dirty(dirty_at)
+  debug_assert(t6.dirty && t6.until == dirty_at + 3600000L, "mark_dirty refreshes until while in-flight")
   debug_assert(t6.on_reply(Some(unreached), 10000L + 3600500L), "old unreached reply must not drop dirty entry")
-  debug_assert(!t6.dirty && t6.delay == 1000L && t6.due == 10000L + 3600500L && t6.until == 10000L + 3600500L + 3600000L, "dirty entry resends immediately with fresh 1h window")
+  debug_assert(!t6.dirty && t6.delay == 1000L && t6.due == 10000L + 3600500L && t6.until == dirty_at + 3600000L, "dirty entry resends immediately with exact mark_dirty + 1h window")
+  let t7 = RigTell::new("ws1", "peer1", None, 10000L)
+  t7.answer = Some(host_mesh::ReplyQueue::new(1))
+  t7.mark_dirty(20000L)
+  debug_assert(!t7.on_reply(Some(unreached), 20000L + 3600000L), "dirty entry stops if reply arrives at or after mark_dirty + 1h")
 }
