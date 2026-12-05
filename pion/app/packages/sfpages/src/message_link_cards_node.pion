@@ -171,11 +171,12 @@ fn chat_link_card(l : sf::LinkOf, src : sfbase::Source, here : String, href : St
 }
 
 ///|
-/// A web service's hover card of link `l` to `href`: shows its live service status card (`service_link_card_node`)
-/// without misidentifying it as a chat or triggering an external linkPreview request.
+/// A web service's hover card of link `l` to `href`: laid out as a web page's tile (@sfbase.peek_page_tile_node: the
+/// globe in its thumb, its title over its station and port and how it stands, 复制链接 at its foot), flat on the hover
+/// card's panel; never the capsule a link alone in a paragraph draws (service_link_card_node), which there is a card in
+/// a card. Its title the link's own words without its status (`:8080`, 已停止), else the service's name; how it stands
+/// as the core says it (the `job` topic) as that changes. Never a chat's card, and no linkPreview asked for it.
 fn service_link_hover_card(l : sf::LinkOf, src : sfbase::Source, href : String, to : sf::LinkTo) -> sf::LinkCard {
-  // (the link's words are all its capsule's runs, its status (`:8080`, 已停止) after its title: the title alone, the
-  // card saying how it stands under it)
   let words = signals::untracked(l.words)
   let status = match signals::untracked(fn() { sfbase::service_inline_of(src, to) }) {
     Some(s) => s.status
@@ -189,9 +190,16 @@ fn service_link_hover_card(l : sf::LinkOf, src : sfbase::Source, href : String, 
   let title = title.trim()
   let label = if title == "" || title.starts_with("http://") || title.starts_with("https://") { None } else { Some(title) }
   sf::LinkCard::{
-    tile: false,
+    tile: true,
     body: fn(b) {
-      sfbase::service_link_card_node(b, src, href, to, label)
+      let said = fn() { sfbase::service_card_of(src, to) }
+      sf::style_node(b, fn() { sfbase::peek_card_part })
+      sfbase::peek_page_tile_node(b, fn() {
+        match label {
+          Some(t) => t
+          Option::None => said().0
+        }
+      }, fn() { said().1 }, fn() { "" }, fn() { false }, fn() { "" }, fn(at) { link_copy_node(at, fn() { href }) })
     },
   }
 }
