@@ -1855,15 +1855,57 @@ const UPLOAD_RETRY_MS = (() => {
 })();
 // A file put on the release, tried again twice when GitHub's answer does not get through (EOF from the CI Mac,
 // mbui-media-runtime 41766375019, 2026-11-04) or a stalled TCP connection hangs `gh release upload` until the 5-minute
-// job limit (#45638035846, #45639766227), over what a broken try left of it (--clobber: the same name, the same key).
-function upload(file: string): void {
+// job limit (#45638035846, #45639766227). Never pass `--clobber`: deleting an already-uploaded asset before re-uploading
+// creates a 404 window for concurrent downloaders. On failure, verify whether a complete asset is already published (same
+// content-addressed key); only delete confirmed incomplete/starter assets by asset ID before retrying.
+async function deleteBrokenReleaseAssets(name: string): Promise<boolean> {
+  const assets = await listReleaseAssets();
+  if (!assets) return false;
+  const matching = assets.filter((a) => a.name === name);
+  if (matching.some(isPublishedAsset)) return true;
+  const broken = matching.filter((a) => !isPublishedAsset(a));
+  if (broken.length === 0) return false;
+  const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+  for (const a of broken) {
+    if (token) {
+      try {
+        const r = await fetch(`${GITHUB_API}/repos/${REPO}/releases/assets/${a.id}`, {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
+          signal: AbortSignal.timeout(30_000),
+        });
+        await r.body?.cancel().catch(() => {});
+      } catch {
+        // Leave cleanup to the next attempt or prune.
+      }
+    } else {
+      spawnSync("gh", ["api", "-X", "DELETE", `repos/${REPO}/releases/assets/${a.id}`], {
+        encoding: "utf8",
+        timeout: 30_000,
+        killSignal: "SIGKILL",
+      });
+    }
+  }
+  return false;
+}
+async function upload(file: string): Promise<"uploaded" | "already_published"> {
+  const name = basename(file);
   for (let attempt = 1; ; attempt++) {
     try {
-      gh(["release", "upload", RELEASE, file, "-R", REPO, ...(attempt > 1 ? ["--clobber"] : [])], { timeout: UPLOAD_TIMEOUT_MS });
-      return;
+      gh(["release", "upload", RELEASE, file, "-R", REPO], { timeout: UPLOAD_TIMEOUT_MS });
+      return "uploaded";
     } catch (e) {
+      const already = await publishedNames([name]);
+      if (already?.has(name)) {
+        console.error(`${name}: already published on ${RELEASE}; skipping duplicate upload`);
+        return "already_published";
+      }
+      if (await deleteBrokenReleaseAssets(name)) {
+        console.error(`${name}: already published on ${RELEASE}; skipping duplicate upload`);
+        return "already_published";
+      }
       if (attempt === 3) throw e;
-      console.error(`${basename(file)}: not uploaded (try ${attempt}), trying again: ${String(e).trim()}`);
+      console.error(`${name}: not uploaded (try ${attempt}), trying again: ${String(e).trim()}`);
       if (UPLOAD_RETRY_MS > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, UPLOAD_RETRY_MS);
     }
   }
@@ -1878,7 +1920,10 @@ function upload(file: string): void {
 const KEEP = 10;
 const RELEASE_ASSET_CAP = 800;
 const MIN_KEEP_UNDER_CAP = 2;
-export interface ReleaseAsset { id: number; name: string; created_at: string }
+export interface ReleaseAsset { id: number; name: string; created_at: string; size?: number; state?: string }
+function isPublishedAsset(a: { name?: string; size?: number; state?: string }): boolean {
+  return typeof a.name === "string" && (a.state === undefined || a.state === "uploaded") && (a.size === undefined || a.size > 0);
+}
 
 function nextPageUrl(link: string | null, expectedOrigin: string): string | null {
   if (!link) return null;
@@ -1984,7 +2029,7 @@ async function listReleaseAssets(): Promise<ReleaseAsset[] | null> {
   // Emit one JSON object per line (NDJSON): `gh api --paginate` does not allow `--slurp` together with `--jq`.
   const done = spawnSync(
     "gh",
-    ["api", "--paginate", `repos/${REPO}/releases/${relId}/assets?per_page=100`, "--jq", ".[] | {id, name, created_at}"],
+    ["api", "--paginate", `repos/${REPO}/releases/${relId}/assets?per_page=100`, "--jq", ".[] | {id, name, created_at, size, state}"],
     { encoding: "utf8", maxBuffer: 64 << 20, timeout: 30_000, killSignal: "SIGKILL" },
   );
   if (done.error || done.status !== 0) return null;
@@ -2042,7 +2087,7 @@ async function prune(keep: number, only?: Set<string>): Promise<void> {
 async function published(): Promise<Set<string> | null> {
   // Paginated /releases/<id>/assets via fetch (with gh fallback), since /releases/tags/<tag> truncates inline assets.
   const assets = await listReleaseAssets();
-  return assets ? new Set(assets.map((a) => a.name)) : null;
+  return assets ? new Set(assets.filter(isPublishedAsset).map((a) => a.name)) : null;
 }
 /** Look up a specific set of release asset names via one GraphQL request per 40 names (0 REST quota), falling back to
  * paginated REST `published()` when no token is present or GraphQL is unavailable. */
@@ -2372,9 +2417,13 @@ async function main(argv: string[]) {
               note = ", published already";
             } else {
               const file = pack(dir, name, work);
-              upload(file);
-              publishedNow.add(`${p}-${t}`);
-              note = " → published";
+              const result = await upload(file);
+              if (result === "uploaded") {
+                publishedNow.add(`${p}-${t}`);
+                note = " → published";
+              } else {
+                note = ", published already";
+              }
             }
           } else if (!there && publishStore) {
             mkdirSync(join(work, "natives"), { recursive: true });
@@ -2416,7 +2465,7 @@ async function main(argv: string[]) {
       }
       try {
         if (any && toRelease) {
-          for (const f of readdirSync(join(work, "natives"))) upload(join(work, "natives", f));
+          for (const f of readdirSync(join(work, "natives"))) await upload(join(work, "natives", f));
           await prune(KEEP, new Set(wanted.map(([p, t]) => `${p}-${t}`)));
         }
         else if (any) run("sh", [join(ROOT, "scripts/release-put.sh"), "--files", work], { stdio: "inherit" });
