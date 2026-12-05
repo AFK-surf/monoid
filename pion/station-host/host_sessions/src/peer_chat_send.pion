@@ -102,7 +102,7 @@ fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox
   let row = source?
   let preset = field(args,"preset").trim()
   let copy = if preset=="" { base_codec::json_null() } else {
-    match find_preset_by_name_or_id(w,call.data,preset) { Some(p) => peer_preset_copy(p,field(cloud,"station")); None => return Err("unknown preset: "+preset) }
+    match find_preset_by_name_or_id(w,call.data,preset,ws=Some(ws)) { Some(p) => peer_preset_copy(p,field(cloud,"station")); None => return Err("unknown preset: "+preset) }
   }
   let speed = field(args,"speed")
   let method = if copy is Null {

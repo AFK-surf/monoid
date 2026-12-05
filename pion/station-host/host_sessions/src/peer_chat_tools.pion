@@ -122,7 +122,7 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
   ]
   if method == "session.configure" {
     // (asked as this station reads it, a preset by its own: chat-configure.ts `parseChange` before the call)
-    match parse_change(args,fn() -> Array[base_codec::Json] { load_presets_list(w,call.data) }) {
+    match parse_change(args,fn() -> Array[base_codec::Json] { workspace_presets(w,call.data,call.workspace) }) {
       Ok(Some(change)) => fields.push(("change",change))
       Ok(None) => ()
       Err(e) => return Err(e.message)
