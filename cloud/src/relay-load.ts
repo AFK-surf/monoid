@@ -9,7 +9,8 @@ import { bearerToken, digest, nowSeconds, reply } from "./auth";
 import type { Directory, DirectoryLoad } from "./directory";
 import type { Env } from "./env";
 import type { HubLoad } from "./hub-load";
-import { HUB_DAY, HUB_FRESH, hubLoadView, type HubLoadView } from "./hub-load-view";
+import { initHubLoad, nextHubRefresh, pruneHubLoad, putHubLoad, readHubLoad } from "./hub-load-store";
+import { HUB_SLOT, hubSlot, type HubLoadView } from "./hub-load-view";
 import { LIMITS } from "./limits";
 import type { BudgetStanding, RelayBudget } from "./relay";
 import { relayConns, relayLoad, type Load } from "./relay-metrics";
@@ -27,38 +28,31 @@ export class RelayLoad extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS hub_samples (pod TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (pod, at))");
-    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS hub_samples_at ON hub_samples (at)");
+    initHubLoad(ctx.storage.sql);
     // What the latest probes from China's carriers and Hong Kong found of each relay (probes.ts, index.ts probeAndSay).
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS probes (relay TEXT PRIMARY KEY, at INTEGER NOT NULL, lines TEXT NOT NULL)");
   }
 
   async recordHubLoad(load: HubLoad): Promise<void> {
     const now = nowSeconds();
-    const at = Math.min(load.time, now);
-    if (at >= now - KEEP) {
-      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO hub_samples (pod, at, load) VALUES (?, ?, ?)", load.hub_id, at, JSON.stringify(load));
-      // Reports arriving in the same minute share a refresh.
-      await this.#scheduleHubAlarm((Math.floor(now / 60) + 1) * 60);
-    }
-    this.ctx.storage.sql.exec("DELETE FROM hub_samples WHERE at < ?", now - KEEP);
+    const { sql } = this.ctx.storage;
+    const accepted = this.ctx.storage.transactionSync(() => {
+      pruneHubLoad(sql, now);
+      return putHubLoad(sql, load, now);
+    });
+    // Reports arriving in the same minute share a refresh. Midnight is also a minute boundary.
+    if (accepted) await this.#scheduleHubAlarm(hubSlot(now) + HUB_SLOT);
   }
 
   hubView(): HubLoadView {
-    const now = nowSeconds();
-    const rows = this.ctx.storage.sql.exec<{ at: number; load: string }>("SELECT at, load FROM hub_samples WHERE at >= ?", now - KEEP);
-    return hubLoadView(rows.toArray().map((r) => ({ at: r.at, load: JSON.parse(r.load) as HubLoad })), now);
+    return readHubLoad(this.ctx.storage.sql, nowSeconds());
   }
 
   async alarm(): Promise<void> {
     const now = nowSeconds();
-    this.ctx.storage.sql.exec("DELETE FROM hub_samples WHERE at < ?", now - KEEP);
-    const latest = this.ctx.storage.sql.exec<{ at: number }>("SELECT MAX(at) AS at FROM hub_samples GROUP BY pod").toArray();
-    const transitions = [HUB_FRESH, HUB_DAY].flatMap((age) => latest.map(({ at }) => at + age + 1));
-    const oldest = this.ctx.storage.sql.exec<{ at: number }>("SELECT at FROM hub_samples ORDER BY at LIMIT 1").toArray()[0]?.at;
-    if (oldest !== undefined) transitions.push((Math.floor((oldest + KEEP) / 3600) + 1) * 3600);
-    // Wake again when a pod goes stale or drops from the list, even if it sends no more reports.
-    const next = transitions.reduce((first, at) => at > now ? Math.min(first, at) : first, Infinity);
+    const { sql } = this.ctx.storage;
+    pruneHubLoad(sql, now);
+    const next = nextHubRefresh(sql, now);
     if (Number.isFinite(next)) await this.#scheduleHubAlarm(next);
     await this.env.DIRECTORY.getByName("primary").tellAdmins({ type: "admin", lists: ["hub/load"] });
   }

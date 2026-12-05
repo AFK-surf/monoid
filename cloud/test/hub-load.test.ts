@@ -1,71 +1,207 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { hubReportTokenHash, HUB_METRICS, type HubLoad } from "../src/hub-load.ts";
-import { HUB_DAY, hubLoadView, type HubLoadView } from "../src/hub-load-view.ts";
+import { HUB_DAY, hubMidnight, hubSlot, type HubLoadView } from "../src/hub-load-view.ts";
 import type { AdminHubConfig, AdminHubReportToken } from "../src/types.ts";
 import { harness } from "./harness.ts";
 
-const midnight = Date.UTC(2026, 10, 20) / 1000;
-const now = midnight + 180;
-
-function sample(hub_id: string, time: number, data: Partial<HubLoad> = {}, at = time) {
+function loadOf(hub_id: string, time: number, data: Partial<HubLoad> = {}): HubLoad {
   const zeros = Object.fromEntries(HUB_METRICS.map((key) => [key, 0])) as Record<(typeof HUB_METRICS)[number], number>;
-  return { at, load: { ...zeros, hub_id, time, nats_connected: true, ...data } };
+  return { ...zeros, hub_id, time, nats_connected: true, ...data };
 }
 
-test("Hub load uses each pod's clock, sums fresh pods, and handles resets and UTC midnight", () => {
-  const a = "hub-a", b = "hub-b";
-  const view = hubLoadView([
-    sample(a, midnight + 30, { bytes_in: 610, bytes_out: 1300, streams_opened: 8, messages_routed: 12, streams_rst: 3, outbox_overflows: 2 }),
-    sample(a, midnight - 30, { bytes_in: 10, bytes_out: 100, streams_opened: 2, messages_routed: 3, streams_rst: 2, outbox_overflows: 2 }, midnight + 3),
-    sample(a, midnight + 90, { bytes_in: 120, bytes_out: 600, streams_opened: 3, messages_routed: 3, streams_rst: 2, outbox_overflows: 1, active_stations: 4, active_clients: 5, active_streams: 7, active_workspaces: 2, active_wakers: 3, streams_mdata_fanned: 6 }, midnight + 150),
-    sample(b, midnight + 60, { active_stations: 6, bytes_out: 55 }),
-    sample(b, midnight + 120, { nats_connected: false, active_stations: 8, bytes_out: 355 }),
-    sample("hub-stale", now - 301, { active_stations: 10 }),
-    sample("hub-gone", now - HUB_DAY - 1, { active_stations: 16 }),
-  ], now);
+type Harness = Awaited<ReturnType<typeof harness>>;
+type LoadObject = {
+  recordHubLoad(load: HubLoad): Promise<void>;
+  hubView(): Promise<HubLoadView>;
+  hubRows(): Promise<{ pods: number; slots: number }>;
+  hubAlarmAt(): Promise<number | null>;
+  runHubAlarm(): Promise<void>;
+};
+const object = async (h: Harness): Promise<LoadObject> => h.object("RELAY_LOAD", "primary");
+const at = (series: HubLoadView["day"], time: number) => Math.floor((time - series.start) / series.step);
 
-  assert.equal(view.at, midnight + 120);
-  assert.deepEqual(view.pods.map((pod) => [pod.id, pod.online, pod.nats_connected]), [
-    [a, true, true], [b, false, false], ["hub-stale", false, true],
-  ]);
-  assert.deepEqual(view.pods[0]?.now, { bytes_in: 6, bytes_out: 15, streams_opened: 4.5, streams_rst: 1.5, outbox_overflows: 0.5 });
-  assert.deepEqual(view.now, {
-    pods_online: 1, pods_total: 3, active_stations: 12, active_clients: 5, active_streams: 7, active_workspaces: 2,
-    active_wakers: 3, bytes_in: 6, bytes_out: 20, streams_opened: 4.5, streams_mdata_fanned: 3, streams_rst: 1.5, outbox_overflows: 0.5,
+async function later(h: Harness, seconds: number) {
+  const answer = await h.fetch("/__test/later", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }),
   });
-  assert.deepEqual(view.today, { bytes_in: 720, bytes_out: 2100, streams_opened: 9, messages_routed: 12, streams_rst: 3, outbox_overflows: 1 });
-  for (const [series, step, count] of [[view.day, 300, 288], [view.week, 3600, 168]] as const) {
-    assert.equal(series.start + step * (count - 1), midnight);
-    assert.equal(series.step, step);
-    assert.equal(series.bytes_out.length, count);
-    assert.equal(series.bytes_out[0], null);
-    assert.equal(series.active_stations.at(-1), 12);
-    assert.equal(series.active_clients.at(-1), 5);
-    assert.equal(series.active_streams.at(-1), 7);
-    assert.equal(series.bytes_out.at(-1), 18);
-    assert.equal(series.errors.at(-1), 2);
+  assert.equal(answer.status, 200);
+  return (await answer.json() as { now: number }).now;
+}
+
+test("Five-second reports share one row per pod and minute and duplicates or late samples leave totals intact", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const db = await object(h);
+  const start = hubSlot(h.now()) - 180;
+  const step = 5;
+  for (const id of ["hub-c", "hub-b", "hub-a"]) {
+    for (let elapsed = 0; elapsed < 180; elapsed += step) {
+      await db.recordHubLoad(loadOf(id, start + elapsed, {
+        active_stations: 1, active_clients: 2, active_streams: 3, active_wakers: 1,
+        active_workspaces: 2, bytes_out: elapsed * 100, streams_opened: elapsed,
+        nats_connected: id !== "hub-b",
+      }));
+    }
   }
+  const last = start + 175;
+  await db.recordHubLoad(loadOf("hub-a", last, { active_stations: 50 }));
+  await db.recordHubLoad(loadOf("hub-a", last - 1, { active_stations: 40 }));
+  const view = await db.hubView();
+  const rows = await db.hubRows();
+  assert.deepEqual([rows.pods, rows.slots], [3, 9]);
+  assert.equal(view.at, last);
+  assert.deepEqual(view.pods.map((p) => [p.id, p.online, p.active_stations]), [
+    ["hub-a", true, 1], ["hub-c", true, 1], ["hub-b", false, 1],
+  ]);
+  assert.deepEqual({ ...view.now }, {
+    pods_online: 2, pods_total: 3, active_stations: 3, active_clients: 6, active_streams: 9, active_workspaces: 6,
+    active_wakers: 3, bytes_in: 0, bytes_out: 300, streams_opened: 180, streams_mdata_fanned: 0, streams_rst: 0, outbox_overflows: 0,
+  });
+  assert.equal(view.today.bytes_out, 52_500);
+  assert.equal(view.day.step, 600);
+  assert.equal(view.day.bytes_out.length, 144);
+  assert.equal(view.week.step, 3600);
+  assert.equal(view.week.bytes_out.length, 168);
+  assert.equal(view.day.bytes_out[at(view.day, last)], 300);
+  assert.equal(view.week.active_clients[at(view.week, last)], 6);
+  assert.equal(view.week.bytes_out[0], null);
+
+  await later(h, 8 * HUB_DAY + 60);
+  await db.runHubAlarm();
+  const pruned = await db.hubRows();
+  assert.deepEqual([pruned.pods, pruned.slots], [0, 0]);
+  assert.equal((await db.hubView()).at, null);
 });
 
-test("Hub load leaves gaps in rate charts and retains the last gauge for a bucket", () => {
-  const view = hubLoadView([
-    sample("quiet", now - 601, { bytes_in: 100 }),
-    sample("quiet", now, { bytes_in: 1000, active_clients: 4 }),
-    sample("steady", now - 240, { bytes_out: 10 }),
-    sample("steady", now - 120, { bytes_out: 1210, active_clients: 3 }),
-    sample("steady", now - 60, { bytes_out: 1210, active_clients: 2 }),
-  ], now);
-  assert.equal(view.pods[0]?.now, null);
-  assert.equal(view.today.bytes_in, 900);
-  assert.equal(view.day.bytes_in.at(-1), 0);
-  assert.equal(view.day.bytes_out.at(-2), 10);
-  assert.equal(view.day.bytes_out.at(-1), 5);
-  assert.equal(view.day.active_clients.at(-1), 6);
-  assert.equal(hubLoadView([sample("quiet", now - 601), sample("quiet", now)], now).week.bytes_in.at(-1), null);
-  const edge = hubLoadView([sample("quiet", now - 600), sample("quiet", now, { bytes_in: 600 })], now);
-  assert.equal(edge.day.bytes_in.at(-1), 1);
-  assert.equal(edge.now.bytes_in, 1);
+test("Hub history combines pod rates on shared minutes before averaging the hour", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const db = await object(h);
+  const start = Math.floor(h.now() / 3600) * 3600 - 4 * 3600;
+  const report = async (id: string, begin: number, end: number, step: number, inactiveAtEnd = false) => {
+    for (let time = begin; time <= end; time += step) {
+      await db.recordHubLoad(loadOf(id, time, {
+        active_stations: inactiveAtEnd && time === end ? 0 : 1, bytes_out: 100 * (time - begin),
+      }));
+    }
+  };
+  // One pod stops halfway through the hour and the other takes over.
+  await report("roll-a", start, start + 1800, 300, true);
+  await report("roll-b", start + 1800, start + 3600, 300, true);
+  const concurrent = start + 3600;
+  await report("both-a", concurrent, concurrent + 3600, 300, true);
+  await report("both-b", concurrent, concurrent + 3600, 300, true);
+  const sameMinute = start + 7200;
+  await report("half-a", sameMinute, sameMinute + 30, 30, true);
+  await report("half-b", sameMinute + 30, sameMinute + 60, 30, true);
+  const sharedHalf = start + 10800;
+  await report("overlap-a", sharedHalf, sharedHalf + 30, 30);
+  await report("overlap-b", sharedHalf, sharedHalf + 30, 30);
+
+  const { week } = await db.hubView();
+  assert.equal(week.active_stations[at(week, start)], 1);
+  assert.equal(week.bytes_out[at(week, start)], 100);
+  assert.equal(week.active_stations[at(week, concurrent)], 2);
+  assert.equal(week.bytes_out[at(week, concurrent)], 200);
+  assert.equal(week.bytes_out[at(week, sameMinute)], 100);
+  // Two half-minute intervals that coincide cover 30 seconds in total.
+  assert.equal(week.bytes_out[at(week, sharedHalf)], 200);
+});
+
+test("Any counter reset restarts the whole sample, while a gap over 600 seconds contributes no deltas", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const db = await object(h);
+  const now = h.now();
+  await db.recordHubLoad(loadOf("restarted", now - 60, { streams_opened: 20, bytes_out: 100, messages_routed: 9 }));
+  await db.recordHubLoad(loadOf("restarted", now, { streams_opened: 1, bytes_out: 150, messages_routed: 12 }));
+  await db.recordHubLoad(loadOf("quiet", now - 601, { bytes_in: 100 }));
+  await db.recordHubLoad(loadOf("quiet", now, { bytes_in: 1000, active_clients: 4 }));
+  await db.recordHubLoad(loadOf("edge", now - 600));
+  await db.recordHubLoad(loadOf("edge", now, { bytes_in: 600 }));
+  // A counter used only to detect restarts also resets the displayed counters.
+  await db.recordHubLoad(loadOf("wake", now - 60, { wake_failed: 4, bytes_out: 10 }));
+  await db.recordHubLoad(loadOf("wake", now, { wake_failed: 1, bytes_out: 100 }));
+  const view = await db.hubView();
+  assert.equal(view.today.bytes_out, 250);
+  assert.equal(view.today.streams_opened, 1);
+  assert.equal(view.today.messages_routed, 12);
+  assert.equal(view.today.bytes_in, 600);
+  assert.equal(view.pods.find((p) => p.id === "restarted")?.now?.bytes_out, 2.5);
+  assert.equal(view.pods.find((p) => p.id === "quiet")?.now, null);
+  assert.equal(view.pods.find((p) => p.id === "edge")?.now?.bytes_in, 1);
+  assert.equal(view.now.active_clients, 4);
+  assert.equal(view.day.bytes_in[at(view.day, now)], 1);
+  assert.equal(view.week.bytes_in.at(-2), 1);
+  assert.ok(view.week.bytes_in.slice(0, -2).every((value) => value === null));
+});
+
+test("Hub totals split a report at UTC midnight and stale pods keep their last health for 24 hours", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const db = await object(h);
+  const midnight = hubMidnight(h.now());
+  await db.recordHubLoad(loadOf("hub-midnight", midnight - 30, { bytes_in: 200 }));
+  await db.recordHubLoad(loadOf("hub-midnight", midnight + 30, { bytes_in: 6200, streams_opened: 2, active_stations: 3 }));
+  await db.recordHubLoad(loadOf("hub-gone", h.now() - HUB_DAY - 1, { active_stations: 80 }));
+  const view = await db.hubView();
+  assert.equal(view.today.bytes_in, 3000);
+  assert.equal(view.today.streams_opened, 1);
+  assert.equal(view.now.active_stations, 0);
+  assert.deepEqual(view.pods.map(({ id, online, active_stations }) => ({ id, online, active_stations })), [
+    { id: "hub-midnight", online: false, active_stations: 3 },
+  ]);
+  assert.equal(view.day.bytes_in[at(view.day, midnight - 1)], 100);
+  assert.equal(view.day.bytes_in[at(view.day, midnight)], 100);
+});
+
+test("Hub wakes an open admin page at UTC midnight when every pod has stopped reporting", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const login = await h.login("alice");
+  const admin = h.as(login, "admin");
+  const connection = await h.fetchAdmin("/v1/events", {
+    headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${login.access_token}` },
+  });
+  assert.equal(connection.status, 101);
+  const ws = connection.webSocket!;
+  ws.accept();
+  let refreshes = 0;
+  ws.addEventListener("message", ({ data }) => {
+    if (data === "pong") return;
+    const event = JSON.parse(String(data));
+    if (event.type === "admin" && event.lists?.includes("hub/load")) refreshes++;
+  });
+  assert.equal((await admin("GET", "/v1/admin/me")).status, 200);
+  const db = await object(h);
+  const midnight = hubMidnight(h.now()) + HUB_DAY;
+  const sent = midnight - 2 * 3600;
+  const minute = sent + 60;
+  const stale = sent + 301;
+  assert.equal(await later(h, sent - h.now()), sent);
+  await db.recordHubLoad(loadOf("hub-a", sent - 60, { bytes_out: 100 }));
+  await db.recordHubLoad(loadOf("hub-a", sent, { bytes_out: 6100 }));
+  assert.equal((await db.hubView()).today.bytes_out, 6000);
+  assert.equal(await db.hubAlarmAt(), minute * 1000);
+
+  await later(h, minute - sent);
+  await db.runHubAlarm();
+  assert.equal(await db.hubAlarmAt(), stale * 1000);
+  await later(h, stale - minute);
+  await db.runHubAlarm();
+  assert.equal(await db.hubAlarmAt(), midnight * 1000);
+  await h.heard(ws);
+  assert.equal(refreshes, 2);
+  assert.equal((await db.hubView()).today.bytes_out, 6000);
+
+  await later(h, midnight - stale);
+  await db.runHubAlarm();
+  await h.heard(ws);
+  assert.equal(refreshes, 3);
+  const refreshed = await db.hubView();
+  assert.equal(refreshed.today.bytes_out, 0);
+  assert.equal(refreshed.pods[0]?.online, false);
 });
 
 test("Hub report ingress requires the current token and only admins can read or rotate it", async (t) => {
@@ -75,7 +211,7 @@ test("Hub report ingress requires the current token and only admins can read or 
   const other = h.as(await h.login("bob"), "admin");
   const path = "/v1/admin/hub";
   const rotate = () => admin("POST", path + "/rotate-report-token");
-  const load = { hub_id: "hub-a", time: h.now(), nats_connected: true };
+  const load = loadOf("hub-a", h.now());
   const post = (token: string | null, body: string) => h.fetch("/v1/hub/load", {
     method: "POST", body,
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
@@ -120,6 +256,9 @@ test("Hub report ingress requires the current token and only admins can read or 
     { ...load, bytes_in: -1 }, { ...load, bytes_in: null }, { ...load, bytes_in: 1.25 }, { ...load, streams_opened: "1" },
   ]) {
     assert.equal((await post(first.report_token, JSON.stringify(input))).status, 400, JSON.stringify(input));
+  }
+  for (const field of HUB_METRICS) {
+    assert.equal((await post(first.report_token, JSON.stringify({ ...load, [field]: undefined }))).status, 400, `required ${field}`);
   }
   assert.equal((await post(first.report_token, "{")).status, 400);
   assert.equal((await post(first.report_token, JSON.stringify({ ...load, padding: "é".repeat(32 * 1024) }))).status, 413);

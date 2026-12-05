@@ -1,10 +1,14 @@
 import { bearerToken, readJson, reply } from "./auth";
 import type { Env } from "./env";
 
-export const HUB_METRICS = [
-  "connections", "active_stations", "active_clients", "active_wakers", "active_workspaces", "active_streams",
+export const HUB_COUNTERS = [
   "bytes_in", "bytes_out", "messages_routed", "inbox_delivered", "fanout_frames", "client_life_fanned",
   "streams_opened", "streams_mdata_fanned", "streams_rst", "outbox_overflows", "wake_dispatched", "wake_failed",
+] as const;
+
+export const HUB_METRICS = [
+  "connections", "active_stations", "active_clients", "active_wakers", "active_workspaces", "active_streams",
+  ...HUB_COUNTERS,
 ] as const;
 
 export type HubLoad = { hub_id: string; time: number; nats_connected: boolean } & Record<(typeof HUB_METRICS)[number], number>;
@@ -24,7 +28,7 @@ function parseHubLoad(input: Record<string, unknown>): HubLoad | null {
   if (typeof time !== "number" || !Number.isSafeInteger(time) || typeof nats_connected !== "boolean") return null;
   const metrics = {} as Record<(typeof HUB_METRICS)[number], number>;
   for (const key of HUB_METRICS) {
-    const value = input[key] === undefined ? 0 : input[key];
+    const value = input[key];
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return null;
     metrics[key] = value;
   }
