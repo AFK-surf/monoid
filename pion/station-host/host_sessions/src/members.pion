@@ -140,7 +140,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       reply(200,"{\"ok\":true,\"dismissed\":" + dismissed.to_string() + "}")
     }
     // (any other action of a chat there is none: sessions.ts, its read said first where it is not one)
-    ("GET",_) if thread != "" && n >= 4 && parts[3] != "" && !["entries","letters","relay"].contains(parts[3]) => match chat_named(db,thread) {
+    ("GET",_) if thread != "" && n >= 4 && parts[3] != "" && !["entries","letters","relay"].contains(parts[3]) => match thread_named(db,thread) {
       Ok((id,_)) => {
         let r = thread_view(w,db,owner,ask,id)
         if r.status != 200 { r } else { said(404,"no route GET " + path) }
