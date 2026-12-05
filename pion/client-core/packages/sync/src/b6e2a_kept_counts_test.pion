@@ -5,7 +5,7 @@ import "sql"
 
 test "B6e-2a drive-kept: part counts migrate once and a failed refill uses the old database" {
   let rt = effect::Runtime::new()
-  let schema : Array[Array[base_codec::Json]] = []
+  let schema : Array[Array[base_codec::Json]] = [[kj_str(KEPT_SAVED_MTIME_COLUMN), kj_str("")]]
   let seen : Array[String] = []
   let fail_refill = [true]
   let host = shell::Shell::stood_in(rt, fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {}, fn(op : String, args : base_codec::Json) -> shell::AskResult {
@@ -26,16 +26,18 @@ test "B6e-2a drive-kept: part counts migrate once and a failed refill uses the o
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("open the test database")
   }
-  dl_must(!ensure_kept_part_bytes(db), "a failed refill does not enable the count")
+  let now = fn() -> Int64 { rt.now() }
+  let kept_host = DriveKept::none(now).host
+  dl_must(!DriveKept::new(Some(db), kept_host, now).part_bytes, "a failed refill does not enable the count")
   dl_must(seen.contains("BEGIN IMMEDIATE") && seen.contains("ROLLBACK") && !seen.contains("COMMIT"), "schema and refill roll back together")
   fail_refill[0] = false
   seen.clear()
-  dl_must(ensure_kept_part_bytes(db), "reopen and backfill the old parts")
+  dl_must(DriveKept::new(Some(db), kept_host, now).part_bytes, "reopen and backfill the old parts")
   dl_must(seen.contains(KEPT_COUNT_REFILL) && seen[seen.length() - 1] == "COMMIT", "counts installed at commit")
   schema.push([kj_str("part_bytes"), kj_str(KEPT_COUNT_TABLE)])
   for trigger in kept_part_triggers() {
     schema.push([kj_str(trigger.0), kj_str(trigger.1)])
   }
   seen.clear()
-  dl_must(ensure_kept_part_bytes(db) && seen == [KEPT_PART_SCHEMA], "an up-to-date database writes nothing")
+  dl_must(DriveKept::new(Some(db), kept_host, now).part_bytes && seen == [KEPT_DDL, KEPT_PART_SCHEMA], "both schema checks use one read and do not rebuild counts")
 }

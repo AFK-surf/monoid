@@ -56,7 +56,6 @@ pub struct KeptBytes {
 }
 
 let KEPT_DDL : String = "CREATE TABLE IF NOT EXISTS kept (id TEXT PRIMARY KEY, kind TEXT NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL, type TEXT NOT NULL, used INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS part (id TEXT NOT NULL, at INTEGER NOT NULL, length INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY (id, at, length)); CREATE TABLE IF NOT EXISTS download (id TEXT PRIMARY KEY, json TEXT NOT NULL); CREATE TABLE IF NOT EXISTS saved (id TEXT PRIMARY KEY, at TEXT NOT NULL, size INTEGER NOT NULL, type TEXT NOT NULL, mtime INTEGER); CREATE TABLE IF NOT EXISTS upload (id TEXT PRIMARY KEY, json TEXT NOT NULL, at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS origin (id TEXT PRIMARY KEY, json TEXT NOT NULL); CREATE TABLE IF NOT EXISTS wanted (id TEXT PRIMARY KEY, kind TEXT NOT NULL, size INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS kept_read ON kept (kind, used);"
-let KEPT_SAVED_COLUMNS : String = "PRAGMA table_info(saved)"
 let KEPT_SAVED_MTIME : String = "ALTER TABLE saved ADD COLUMN mtime INTEGER"
 pub let KEPT_ROW : String = "SELECT kind, mtime, size, type, used FROM kept WHERE id = ?"
 pub let KEPT_PART_KEYS : String = "SELECT key FROM part WHERE id = ?"
@@ -127,37 +126,29 @@ pub struct DriveKept {
 /// What is kept in `db` (the device's `drive-kept` database; None where the host has none), its tables made where
 /// missing (`#db`). A database whose tables cannot be made keeps nothing.
 pub fn DriveKept::new(db : Option[sql::Sql], host : KeptHost, now : () -> Int64) -> DriveKept {
-  let opened = match db {
-    None => None
+  let (opened, part_bytes) = match db {
+    None => (None, false)
     Some(s) =>
     match s.exec(KEPT_DDL) {
-      sql::SqlResult::Err(_) => None
-      sql::SqlResult::Ok(_) => {
-        // (a database from before `saved` said the version it was saved as)
-        let has_mtime = match s.all(KEPT_SAVED_COLUMNS, []) {
-          sql::SqlResult::Ok(rows) => {
-            let mut found = false
-            for i in 0..<rows.length() {
-              if sql::col_text(rows[i], 1) == "mtime" {
-                found = true
-              }
-            }
-            found
+      sql::SqlResult::Err(_) => (None, false)
+      sql::SqlResult::Ok(_) =>
+      // Inspect the saved-file version column and the part-count triggers in one call.
+      match s.all(KEPT_PART_SCHEMA, []) {
+        sql::SqlResult::Err(_) => (Some(s), false)
+        sql::SqlResult::Ok(rows) => {
+          let had : Map[String, String] = Map::new()
+          for row in rows {
+            had.set(sql::col_text(row, 0), sql::col_text(row, 1))
           }
-          sql::SqlResult::Err(_) => true
-        }
-        if has_mtime {
-          Some(s)
-        } else {
-          match s.exec(KEPT_SAVED_MTIME) {
-            sql::SqlResult::Ok(_) => Some(s)
-            sql::SqlResult::Err(_) => None
+          if had.get(KEPT_SAVED_MTIME_COLUMN).is_none() && !(s.exec(KEPT_SAVED_MTIME) is sql::SqlResult::Ok(_)) {
+            (None, false)
+          } else {
+            (Some(s), ensure_kept_part_bytes(s, had))
           }
         }
       }
     }
   }
-  let part_bytes = match opened { Some(s) => ensure_kept_part_bytes(s); None => false }
   DriveKept::{ sql: opened, part_bytes, host: host, now: now, writing: Map::new(), putting: Map::new() }
 }
 

@@ -4,7 +4,8 @@ import "base_codec"
 import "sql"
 import "store"
 
-let KEPT_PART_SCHEMA : String = "SELECT name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'part') OR name = 'part_bytes'"
+let KEPT_SAVED_MTIME_COLUMN : String = "saved.mtime"
+let KEPT_PART_SCHEMA : String = "SELECT name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'part') OR name = 'part_bytes' UNION ALL SELECT 'saved.mtime', '' FROM pragma_table_info('saved') WHERE name = 'mtime'"
 let KEPT_COUNT_TABLE : String = "CREATE TABLE IF NOT EXISTS part_bytes (id TEXT PRIMARY KEY, bytes INTEGER NOT NULL) WITHOUT ROWID"
 let KEPT_COUNT_RESET : String = "DELETE FROM part_bytes"
 let KEPT_COUNT_REFILL : String = "INSERT INTO part_bytes (id, bytes) SELECT id, sum(length) FROM part GROUP BY id HAVING sum(length) <> 0"
@@ -49,15 +50,7 @@ fn kept_part_triggers() -> Array[(String, String)] {
 }
 
 /// Count older databases once. Use sums of the parts if SQLite cannot commit the count.
-fn ensure_kept_part_bytes(db : sql::Sql) -> Bool {
-  let rows = match db.all(KEPT_PART_SCHEMA, []) {
-    sql::SqlResult::Ok(r) => r
-    sql::SqlResult::Err(_) => return false
-  }
-  let had : Map[String, String] = Map::new()
-  for row in rows {
-    had.set(sql::col_text(row, 0), sql::col_text(row, 1))
-  }
+fn ensure_kept_part_bytes(db : sql::Sql, had : Map[String, String]) -> Bool {
   let changed : Array[(String, String)] = []
   for trigger in kept_part_triggers() {
     let (name, statement) = trigger

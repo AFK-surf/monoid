@@ -187,9 +187,6 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
   if q == KEPT_PART_SCHEMA {
     return shell::AskResult::Err(shell::ShellError::{ message: "part_bytes unavailable on this stand-in database" })
   }
-  if q == KEPT_SAVED_COLUMNS {
-    return kj_rows([[base_codec::json_int(4), base_codec::json_str("mtime")]])
-  }
   if q.starts_with("SELECT k.id, k.size, k.used, coalesce(sum(p.length), 0)") {
     let rows : Array[Array[base_codec::Json]] = []
     for id in self.kept.keys() {
