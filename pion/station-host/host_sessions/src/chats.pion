@@ -22,11 +22,11 @@ fn latest_turn_person(db : sql_db::Db, session : String) -> Result[Option[String
 
 fn caller_thread_id(db : sql_db::Db, caller : String) -> Result[Option[Int64],sql_db::SqlError] {
   let anchor = station_store::conversation_of(db, caller)?
-  match db.first("SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.home=?1 AND m.session=?2 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",[base_codec::json_str(anchor),base_codec::json_str(caller)])? {
+  match db.first("SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.home=?1 AND m.session=?2 ORDER BY t.id DESC LIMIT 1",[base_codec::json_str(anchor),base_codec::json_str(caller)])? {
     Some(r) => return Ok(Some(row_id(r,"id")?))
     None => ()
   }
-  match db.first("SELECT m.thread AS id FROM thread_sessions m WHERE m.session=?1 AND m.left_at IS NULL ORDER BY COALESCE((SELECT d.rowid FROM deliveries d WHERE d.session=m.session AND d.thread=m.thread ORDER BY d.rowid DESC LIMIT 1),-1) DESC, m.joined_at DESC, m.rowid DESC LIMIT 1",[base_codec::json_str(caller)])? {
+  match db.first("SELECT m.thread AS id FROM thread_sessions m WHERE m.session=?1 ORDER BY COALESCE((SELECT d.rowid FROM deliveries d WHERE d.session=m.session AND d.thread=m.thread ORDER BY d.rowid DESC LIMIT 1),-1) DESC, m.joined_at DESC, m.rowid DESC LIMIT 1",[base_codec::json_str(caller)])? {
     Some(r) => Ok(Some(row_id(r,"id")?))
     None => Ok(None)
   }
@@ -293,34 +293,59 @@ fn archive_chat_tool_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner 
     Some(r) => optional(text_column(r,"ws")).unwrap_or(field(cloud,"workspace"))
     None => field(cloud,"workspace")
   }
-  let mut row = match peer_thread(db,cloud,caller_ws,raw) {
-    Ok(r) => r
+  let stripped_target = raw.split("?")[0]
+  let linked_target = match peer_link_key(cloud,caller_ws,stripped_target) {
+    Ok(v) => v
     Err(e) if e.message == "unknown chat in this workspace" => {
-      let stripped = raw.split("?")[0]
-      let key = match peer_chat_location(stripped) { Some((_,_,k)) => k; None => stripped }
+      let key = match peer_chat_location(stripped_target) { Some((_,_,k)) => k; None => stripped_target }
       if db.first("SELECT 1 FROM sessions WHERE key=?1",[base_codec::json_str(key)])?.is_some() {
         return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
-      }
-      let slash = stripped.index_of("/")
-      if slash > 0 && slash < stripped.length() - 1 && !stripped.contains("://") {
-        if db.first("SELECT 1 FROM threads WHERE channel=substr(?1,1,instr(?1,'/')-1) AND thread_ts=substr(?1,instr(?1,'/')+1) LIMIT 1",[base_codec::json_str(stripped)])?.is_some() {
-          return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
-        }
       }
       return Err(reject("unknown chat"))
     }
     Err(e) => return Err(e)
   }
-  let stripped_target = raw.split("?")[0]
-  let linked_target = peer_link_key(cloud,caller_ws,stripped_target)?
-  if linked_target.is_some() || !stripped_target.contains("/") {
+  let home_ws = field(cloud,"workspace")
+  let row = if linked_target.is_some() || !stripped_target.contains("/") {
     let target_key = linked_target.unwrap_or(stripped_target)
-    match caller_thread_id(db,target_key)? {
-      Some(tid) => match db.first("SELECT t.* FROM threads t WHERE t.id=?1 AND (t.home IS NULL OR EXISTS (SELECT 1 FROM sessions h WHERE h.key=t.home AND COALESCE(h.ws,?2)=?3))",[sql_db::int64_to_json(tid),base_codec::json_str(field(cloud,"workspace")),base_codec::json_str(caller_ws)])? {
-        Some(latest_row) => row = latest_row
-        None => ()
+    match db.first("SELECT ws FROM sessions WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)",[base_codec::json_str(target_key)])? {
+      Some(sr) => {
+        let target_ws = optional(text_column(sr,"ws")).unwrap_or(home_ws)
+        if target_ws != caller_ws {
+          return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
+        }
+        match caller_thread_id(db,target_key)? {
+          Some(tid) => match db.first("SELECT * FROM threads WHERE id=?1",[sql_db::int64_to_json(tid)])? {
+            Some(tr) => {
+              let th_home = text_column(tr,"home")
+              if th_home != "" {
+                let in_ws = db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(th_home),base_codec::json_str(home_ws),base_codec::json_str(caller_ws)])?.is_some()
+                if !in_ws {
+                  return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
+                }
+              }
+              tr
+            }
+            None => return Err(reject("unknown chat"))
+          }
+          None => return Err(reject("unknown chat"))
+        }
       }
-      None => ()
+      None => return Err(reject("unknown chat"))
+    }
+  } else {
+    match peer_thread(db,cloud,caller_ws,raw) {
+      Ok(r) => r
+      Err(e) if e.message == "unknown chat in this workspace" => {
+        let slash = stripped_target.index_of("/")
+        if slash > 0 && slash < stripped_target.length() - 1 && !stripped_target.contains("://") {
+          if db.first("SELECT 1 FROM threads WHERE channel=substr(?1,1,instr(?1,'/')-1) AND thread_ts=substr(?1,instr(?1,'/')+1) LIMIT 1",[base_codec::json_str(stripped_target)])?.is_some() {
+            return Err(reject("that chat is in another workspace: only this workspace's chats can be archived"))
+          }
+        }
+        return Err(reject("unknown chat"))
+      }
+      Err(e) => return Err(e)
     }
   }
   if text_column(row,"surface") != "chat" { return Err(reject("only still.fail chats can be archived with chat_archive")) }

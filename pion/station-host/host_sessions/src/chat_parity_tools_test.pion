@@ -410,3 +410,47 @@ test "parity(r2-probe): peer_letter_thread surface, first-person platform attrib
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   db.close()
 }
+
+test "parity(r3-probe): first person follows delivery order at equal timestamps" {
+  let db = conv_db()
+  mk_sess(db, "agent", "cl", 1L, ws=Some("home"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'slack:T','C','a',1),(20,'slack:T','C','b',2);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'agent','cl',1),(20,'agent','cl',2);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,100,'message','a','person','U1','first',1000),(20,1,'message','b','person','U2','second',1000);" +
+      "INSERT INTO deliveries(session,thread,n) VALUES('agent',10,100),('agent',20,1);",
+    ).is_ok(),
+    "fixture",
+  )
+  let b = match pending_batches(db, InboxNotices::new()) { Ok(x) => x; Err(e) => panic(e.message) }
+  let person = b[0].person.unwrap_or("")
+  let thread = base_codec::json_stringify(b[0].trigger)
+  db.close()
+  debug_assert(person == "slack:cl:U1" && thread == "10", "actual=" + person + ", thread=" + thread)
+}
+
+test "parity(r3-probe): archive by session retains last heard thread after leaving" {
+  let db = conv_db()
+  mk_sess(db, "caller", "ember", 1L, ws=Some("home"))
+  mk_sess(db, "target", "cl", 1L, ws=Some("home"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'chat','CHAT','a',1),(20,'slack:T','C','b',2),(30,'chat','CHAT','caller',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'target','ember',1),(20,'target','cl',2),(30,'caller','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(20,1,'message','2','person','U2','latest',2);" +
+      "INSERT INTO deliveries(session,thread,n,delivered_at) VALUES('target',20,1,2); UPDATE thread_sessions SET left_at=3 WHERE thread=20;",
+    ).is_ok(),
+    "fixture",
+  )
+  let dir = "/tmp/10360-r3-review-" + station_sys::random_hex(6).unwrap_or("x")
+  let _ = station_sys::mkdir_p(dir)
+  let result = match archive_chat_tool_at(db, parity_jobs(dir), tar_owner(dir), parity_cloud("home", "st"), "caller", "target", 5000L) {
+    Ok(v) => v
+    Err(e) => e.message
+  }
+  let hidden = match db.first("SELECT hidden_by FROM threads WHERE id=10", []) { Ok(Some(r)) => text_column(r, "hidden_by"); _ => panic("missing thread") }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(result.contains("only still.fail chats") && hidden == "", "result=" + result + ", thread 10 hidden_by=" + hidden)
+}
