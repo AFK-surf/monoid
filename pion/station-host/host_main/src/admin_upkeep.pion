@@ -180,9 +180,9 @@ fn register_admin_upkeep(
   }))
 
   routes.add("POST", "/parts/ask/jobs.stop", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let id = arg_str(body, 0)
-      host_sessions::ask_stop_job(sessions, id)
+      host_sessions::ask_stop_job(sessions, id, done)
     })
   }))
 

@@ -41,7 +41,7 @@ fn rig_short_code(id : String) -> String {
 }
 
 fn roster_of_plane(plane : host_mesh::PlaneInbox, ws : String) -> base_codec::Json {
-  let q : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let q = host_mesh::ReplyQueue::new(1)
   let _ = plane.roster_to(Some(ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
   match q.recv_timeout(5000L) {
     Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
@@ -423,7 +423,7 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
                         for st in sts {
                           let sid = field(st, "id")
                           if sid != "" {
-                            let _ = p.ask_to(Some(ws), sid, peer_add_j, None, host_mesh::Reply::{ queue: Channel::new(1), token: 0L, wake: 0L })
+                            let _ = p.ask_to(Some(ws), sid, peer_add_j, None, host_mesh::Reply::{ queue: host_mesh::ReplyQueue::new(1), token: 0L, wake: 0L })
                           }
                         }
                       }

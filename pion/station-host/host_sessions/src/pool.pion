@@ -243,26 +243,40 @@ struct ConnectFetchJob {
 struct WaitPool {
   queue : Channel[Job]
   held : AtomicInt
+  stopped : AtomicInt
   threads : Int
   most : Int
   upload_parts : UploadPartsBook
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),threads:threads,most:most,upload_parts:UploadPartsBook::new()} }
+fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),threads:threads,most:most,upload_parts:UploadPartsBook::new()} }
 
 fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for _ in 0..<self.threads {
     let queue = self.queue
     let held = self.held
+    let stopped = self.stopped
     let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
     spawn(s,fn() -> Unit {
       let dev_worker = move dev_clone
       while true {
         match queue.recv() {
           None => break
+          Some(job) if stopped.load() != 0 => {
+            refuse_wait_job(job)
+            let _ = held.fetch_add(-1)
+            continue
+          }
           Some(Waited(job)) => {
-            let found = job.pending.recv().unwrap_or(Err("upkeep stopped"))
+            let mut found : Result[String,String] = Err("upkeep stopped")
+            while stopped.load() == 0 {
+              match job.pending.recv_timeout(200L) {
+                Ok(Some(v)) => { found = v; break }
+                Ok(None) => break
+                Err(_) => ()
+              }
+            }
             let formatted = match found {
               Ok(v) => Ok(if job.query != "" { format_search_mcp(job.query, v) } else { v })
               Err(e) => Err(e)
@@ -290,15 +304,39 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
   }
 }
 
-// Whether `job` was taken: false when as many are held as the pool takes.
+// Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping.
 fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
+  if self.stopped.load() != 0 { return false }
   if self.held.fetch_add(1) >= self.most { let _ = self.held.fetch_add(-1); return false }
   if self.queue.send(job) { return true }
   let _ = self.held.fetch_add(-1)
   false
 }
 
-fn WaitPool::stop(self : WaitPool) -> Unit { self.queue.close() }
+fn WaitPool::stop(self : WaitPool) -> Unit {
+  self.stopped.store(1)
+  self.queue.close()
+}
+
+fn refuse_wait_job(job : Job) -> Unit {
+  match job {
+    Waited(j) => answer(j.id, Err("station stopping"), j.done)
+    Tool(c) => answer(c.id, Err("station stopping"), c.done)
+    Grant(j) => j.refuse("station stopping")
+    ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
+    ConnectPost(j) => answer(j.rid, Err("station stopping"), j.done)
+    ConnectFetch(j) => answer(j.rid, Err("station stopping"), j.done)
+    MoveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    RigAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    DriveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    SessionFileAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    ArchiveReadAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    UploadAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    UploadPartAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    SlackPress(_) => ()
+    Profile(_) => ()
+  }
+}
 
 // The tool's text as its JSON-RPC answer.
 fn answer(rid : String, value : Result[String,String], done : host_http::Pending) -> Unit {

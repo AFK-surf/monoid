@@ -96,15 +96,15 @@ fn register_admin_handover(
   if !parts { return }
   let kept_sends : Mutex[Array[String]] = Mutex::new([])
   routes.add("POST", "/parts/ask/jobs.sessionEnded", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
       let j = parse_jval(body)
       let sess = match j {
         Arr(xs) if xs.length() > 0 => match xs[0] { Str(s) => s; _ => "" }
         Obj(_) => station_common::json_str_field(j, "session").unwrap_or("")
         _ => ""
       }
-      if sess == "" { return host_http::Reply::{ status: 400, body: "{\"error\":\"missing session\"}" } }
-      host_sessions::ask_stop_session_jobs(sessions, sess)
+      if sess == "" { let _ = done.send(host_http::Reply::{ status: 400, body: "{\"error\":\"missing session\"}" }); return }
+      host_sessions::ask_stop_session_jobs(sessions, sess, done)
     })
   }))
   routes.add("POST", "/parts/peer/$admin.keepSends", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {

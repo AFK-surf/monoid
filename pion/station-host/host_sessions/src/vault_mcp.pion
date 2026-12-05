@@ -201,7 +201,7 @@ fn VaultRuns::archived(self : VaultRuns, session : String) -> Unit {
   self.away.unlock()
   for t in told {
     let (ws,station,id) = t
-    let _ = plane.ask_to(Some(ws),station,base_codec::json_obj([("method",base_codec::json_str("vault.revoke")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None,host_mesh::Reply::{queue:Channel::new(1),token:0L,wake:0L})
+    let _ = plane.ask_to(Some(ws),station,base_codec::json_obj([("method",base_codec::json_str("vault.revoke")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None,host_mesh::Reply::{queue:host_mesh::ReplyQueue::new(1),token:0L,wake:0L})
   }
 }
 

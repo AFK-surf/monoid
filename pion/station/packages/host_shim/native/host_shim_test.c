@@ -524,11 +524,41 @@ static void test_sha256_hex(void) {
     free(buf);
 }
 
+// Shell completions in the side lane's range wait there alone: one waiting on the main queue never sees them, and
+// one waiting on the side never sees another's; closing the lane hands what it held to the main queue in order.
+static void test_side_lane(void) {
+    assert(sth_start("/tmp/fake-shell-side", 0) == 1);
+    sth_set_side_range(-1000, -1);
+    sth_shell_call(-5, "echo", (const uint8_t *)"{}", 2, NULL, 0, 0);
+    sth_shell_call(7, "echo", (const uint8_t *)"{}", 2, NULL, 0, 0);
+    int64_t len = 0;
+    uint8_t *side = (uint8_t *)sth_wait_side(2000, &len);
+    assert(side != NULL && side[0] == STH_EV_SHELL_DONE);
+    assert((int64_t)read_u64_le(side + 1) == -5);
+    sth_free(side);
+    uint8_t *main_ev = (uint8_t *)sth_wait(2000, &len);
+    assert(main_ev != NULL && read_u64_le(main_ev + 1) == 7);
+    sth_free(main_ev);
+    assert(sth_wait(0, &len) == NULL);
+    assert(sth_wait_side(0, &len) == NULL);
+    // (held in the side lane as it closes: moved to the main queue)
+    sth_shell_call(-6, "echo", (const uint8_t *)"{}", 2, NULL, 0, 0);
+    stub_wait_all_workers_done();
+    sth_set_side_range(1, 0);
+    uint8_t *moved = (uint8_t *)sth_wait(2000, &len);
+    assert(moved != NULL && (int64_t)read_u64_le(moved + 1) == -6);
+    sth_free(moved);
+    assert(sth_wait_side(0, &len) == NULL);
+    sth_stop();
+    stub_wait_all_workers_done();
+}
+
 int main(void) {
     test_stdin_backpressure_strict_cap();
     test_sth_stop_preserves_stdin_and_eof();
     test_sth_stop_wakes_indefinite_wait_on_empty_queue();
     test_shell_lifecycle_and_foreign_thread_race();
+    test_side_lane();
     test_mt_sys_queue();
     test_process_utils();
     sth_disable_thp();

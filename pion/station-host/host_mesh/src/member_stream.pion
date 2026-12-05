@@ -132,7 +132,7 @@ fn Plane::stream_gone(self : Plane, token : Int64) -> Unit {
   match self.members.sink {
     Some((queue, wake)) => {
       let note = MemberNote::Gone(token)
-      if queue.send(move note) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+      if queue.put(note) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
     }
     None => ()
   }
