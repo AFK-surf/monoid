@@ -17,7 +17,7 @@ import { FrameReader, ServiceSocket, SocketRefused, openSocket, proxyPreview, pu
 import { wall } from "../ops/fibers.ts";
 import { stationLang } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import { ownPorts } from "../ops/own.ts";
+import { isOwnPort } from "../ops/own.ts";
 import { type PeerRoute, type PeerTarget, refuseUpgrade } from "../tools/http.ts";
 import type { Addr, Connection, Endpoint, Stream } from "./native.ts";
 import { PEER_ALPN, member } from "./peer.ts";
@@ -539,7 +539,7 @@ async function answer(cloud: Cloud, peer: string, stream: Stream, local: HereLoc
   const port = head.port;
   if (!Number.isInteger(port) || port < 1 || port > 65535) return refuse(400, "port: 1 to 65535");
   // The station's own (its agents' door would carry the request on to a third).
-  if (ownPorts.has(port)) return refuse(403, `port ${port} is the station's own there, not a service's`);
+  if (isOwnPort(port)) return refuse(403, `port ${port} is the station's own there, not a service's`);
   if (local.forwarded?.(port) === true) return refuse(403, `port ${port} there is a port that station forwards from another (peer_forward), not a service's: reach that one directly`);
   // A forwarded connection: its bytes as they are, to the port as a program on this machine reaches it.
   if (head.tcp === true) {

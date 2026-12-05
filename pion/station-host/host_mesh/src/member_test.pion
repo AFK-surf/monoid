@@ -116,6 +116,26 @@ test "loopback device dials share station, gateway and forwarded port reservatio
   debug_assert(plane.device_port_revision(5000, Some(before)).is_err(), "a forward opened and closed during the dial")
   debug_assert(plane.device_port_revision(5000, None).is_ok(), "a fresh dial sees the forward is gone")
   debug_assert(plane.device_port_revision(8080, None).is_ok(), "an ordinary device service")
+  plane.reserve_own_port("agy:owner-a", 49200)
+  debug_assert(plane.device_port_revision(49200, None).is_err(), "ephemeral agy proxy port reserved")
+  plane.set_own_ports([4100, 4200])
+  debug_assert(plane.device_port_revision(49200, None).is_err(), "set_own_ports preserves ephemeral reservations")
+  // Ephemeral owner claiming a permanent own port then releasing leaves the permanent port protected.
+  plane.reserve_own_port("agy:collide-perm", 4100)
+  plane.release_own_port("agy:collide-perm")
+  debug_assert(plane.device_port_revision(4100, None).is_err(), "ephemeral release keeps permanent own port protected")
+  // Two ephemeral owners on the same port: releasing either leaves the other protected.
+  plane.reserve_own_port("agy:owner-b", 49200)
+  plane.release_own_port("agy:owner-a")
+  debug_assert(plane.device_port_revision(49200, None).is_err(), "releasing owner-a leaves owner-b protected")
+  plane.release_own_port("agy:owner-b")
+  debug_assert(plane.device_port_revision(49200, None).is_ok(), "released ephemeral port is free once both owners release")
+  plane.reserve_own_port("agy:owner-a", 49201)
+  plane.reserve_own_port("agy:owner-b", 49201)
+  plane.release_own_port("agy:owner-b")
+  debug_assert(plane.device_port_revision(49201, None).is_err(), "releasing owner-b leaves owner-a protected")
+  plane.release_own_port("agy:owner-a")
+  debug_assert(plane.device_port_revision(49201, None).is_ok(), "port free once owner-a also releases")
 }
 
 test "a pending lock file that cannot be read, or does not read as one, still lets nobody in by the control plane's word" {

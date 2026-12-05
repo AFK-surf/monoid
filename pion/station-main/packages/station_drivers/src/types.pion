@@ -297,6 +297,8 @@ pub struct OpenOptions {
   pub model_output : Option[Int]
   pub model_sees_images : Option[Bool]
   pub git_identity : Option[SessionGitIdentity]
+  /// Wrap consumer `agy` subscriptions with the per-process loopback upstream proxy (`agy-upstream-proxy.mjs`).
+  pub agy_upstream_proxy : Bool
 }
 
 /// Format 16 bytes as an RFC 4122 UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).
@@ -404,6 +406,7 @@ pub fn OpenOptions::new(
     model_output: None,
     model_sees_images: None,
     git_identity: None,
+    agy_upstream_proxy: false,
   }
 }
 

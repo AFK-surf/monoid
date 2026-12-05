@@ -39,6 +39,7 @@ fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunch
   let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?)
   let result = acp_exchange(Some(w),p,spec,prompt,input,stop)
   match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop),e); Ok(_) => () }
+  p.state.release_proxy_port(input)
   p.state.close(w)
   result
 }
@@ -147,10 +148,14 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   // host_sessions has no stall reopen loop yet; keep the 15-minute ceiling here until it does.
   let stall = station_drivers::AcpTurnGuard::with_stall_ms(spec.runtime, station_drivers::ACP_STALL_MS)
   stall.stop.busy = true
+  state.seed_proxy_reset()
+  state.sync_proxy_port(input)
   let _ = stall.arm_stall(clock_monotonic_us()/1000L)
   while true {
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
+      state.sync_proxy_port(input)
+      if state.check_proxy_reset() { let _ = stall.arm_stall(clock_monotonic_us()/1000L) }
     }
     if stall.tick(clock_monotonic_us()/1000L).is_some() { return Err("agent stalled while waiting for model output") }
     match (p.io.read)()? {
@@ -163,6 +168,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           let pid = o.prompt_id
           let sid = o.session
           kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) })
+          state.reset_proxy_rearms()
           acp_stall_on_frame(stall,frame,o.session,o.stage,o.waiting.id,clock_monotonic_us()/1000L)
           if method != "" {
             if method == "session/update" {
