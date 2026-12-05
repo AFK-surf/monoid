@@ -451,7 +451,12 @@ fn refuse_wait_job(job : Job) -> Unit {
     MemberMachineProfile(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     CmftMcp(j) => j.refuse()
     CopiesAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
-    MachineAsked(j) => match j.step { Listed(ask) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}"); Shown(ask, _, _, _) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}"); _ => () }
+    MachineAsked(j) => match j.step {
+      Listed(ask) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+      Shown(ask, _, _, _) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+      CleanupAgy(staged, discard) => if discard { let _ = agy_import_discard(staged) } else { agy_cleanup_staging(staged) }
+      _ => ()
+    }
   }
 }
 

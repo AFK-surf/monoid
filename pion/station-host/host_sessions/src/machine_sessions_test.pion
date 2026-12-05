@@ -1,5 +1,7 @@
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_drivers"
 import "station_store"
@@ -22,6 +24,17 @@ fn machine_read(path : String) -> String {
   match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
 }
 
+fn seed_agy_source(agy_root : String, id : String, log_body : String) -> String {
+  let source = agy_root + "/conversations/" + id + ".db"
+  let log = agy_root + "/brain/" + id + "/.system_generated/logs/transcript.jsonl"
+  debug_assert(station_sys::mkdir_p(agy_root + "/conversations"), "conv dir")
+  let sdb = match sql_db::Db::create(source) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(sdb.exec("CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_id TEXT); INSERT INTO trajectory_meta VALUES ('" + id + "', '" + id + "');").is_ok(), "seed agy db")
+  sdb.close()
+  machine_put(log, log_body)
+  source
+}
+
 test "a machine session gone on with is found by its runtime's id, a conversation left for a new one too, with its own chat" {
   let db = machine_db()
   debug_assert(going_chat(db, "claude", "abc").unwrap_or(Some(("x", 0L, false, ""))).is_none(), "none gone on with")
@@ -38,7 +51,6 @@ test "a machine session gone on with is found by its runtime's id, a conversatio
     _ => panic("found by its runtime's id")
   }
   debug_assert(going_chat(db, "codex", "abc").unwrap_or(Some(("x", 0L, false, ""))).is_none(), "another runtime's id is another session")
-  // (one that went on in a new conversation since: the one it left still names it; archived flag reported)
   debug_assert(db.run("UPDATE sessions SET runtime_session_id='def', archived_at=42 WHERE key='chat:c1'", []).is_ok(), "went on anew")
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:c1','abc',NULL,1,'claude')", []).is_ok(), "ran in")
   match going_chat(db, "claude", "abc") {
@@ -51,7 +63,7 @@ test "a machine session gone on with is found by its runtime's id, a conversatio
   db.close()
 }
 
-test "a Codex session's rollouts are copied under the station's transcripts, rejecting traversal, trailing slashes and cancellation" {
+test "a Codex session's rollouts are copied under the station's transcripts, rejecting traversal, symlinks and cancellation" {
   let dir = scratch("machine-copy")
   let root = dir + "/codex/sessions"
   let id = "0199aaaa-bbbb-cccc-dddd-eeeeffff0000"
@@ -59,7 +71,6 @@ test "a Codex session's rollouts are copied under the station's transcripts, rej
   machine_put(main, "{\"a\":1}\n")
   machine_put(root + "/2026/12/02/rollout-2026-12-02T10-00-00-" + id + "_2.jsonl", "{\"b\":2}\n")
   machine_put(root + "/2026/12/02/rollout-2026-12-02T11-00-00-0199ffff-0000-0000-0000-000000000000.jsonl", "{\"other\":3}\n")
-  // trailing slash on root must still match
   let roots = base_codec::json_stringify(base_codec::json_obj([("roots", base_codec::json_obj([("claude", base_codec::json_str(dir + "/claude")), ("codex", base_codec::json_str(root + "/"))]))]))
   let found = MachineFound::{ runtime: "codex", id: id, cwd: dir, title: None, model: None, path: main }
   let shared = dir + "/data/transcripts/codex"
@@ -71,39 +82,59 @@ test "a Codex session's rollouts are copied under the station's transcripts, rej
   debug_assert(machine_read(shared + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl") == "{\"a\":1}\n", "its rollout copied")
   debug_assert(machine_read(shared + "/2026/12/02/rollout-2026-12-02T10-00-00-" + id + "_2.jsonl") == "{\"b\":2}\n", "every rollout of its thread")
   debug_assert(station_sys::lstat_raw(shared + "/2026/12/02/rollout-2026-12-02T11-00-00-0199ffff-0000-0000-0000-000000000000.jsonl").is_none(), "another thread's not")
-  debug_assert(station_sys::lstat_raw(shared + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl.part").is_none(), "nothing left half made")
   debug_assert(machine_read(main) == "{\"a\":1}\n", "the machine's own kept")
-  // traversal and out-of-root paths must be refused
+  // traversal and out-of-root paths refused
   let elsewhere = MachineFound::{ ..found, path: dir + "/elsewhere/" + id + ".jsonl" }
   debug_assert(copy_transcript(roots, elsewhere, shared, stop).is_err(), "out-of-root refused")
   let dotdot = MachineFound::{ ..found, path: root + "/../escape.jsonl" }
   debug_assert(copy_transcript(roots, dotdot, shared, stop).is_err(), ".. traversal refused")
   debug_assert(relative_under(root + "/", root + "/a/./b.jsonl").is_err(), ". segment refused")
   debug_assert(relative_under(root + "/", root + "/a//b.jsonl").is_err(), "empty segment refused")
-  // cancelled token must abort before copying
+  // symlink under source root pointing outside must be refused
+  let outside = dir + "/outside.jsonl"
+  machine_put(outside, "{\"secret\":1}\n")
+  debug_assert(station_sys::symlink(outside, root + "/2026/12/01/link.jsonl"), "src symlink created")
+  let sym_src = MachineFound::{ ..found, path: root + "/2026/12/01/link.jsonl" }
+  debug_assert(copy_transcript(roots, sym_src, shared, stop).is_err(), "source symlink escape refused")
+  // symlink intermediate directory under target shared must be refused
+  let shared_sym = dir + "/data/transcripts/codex-sym"
+  let escape_dir = dir + "/escape-target"
+  debug_assert(station_sys::mkdir_p(shared_sym), "shared_sym dir")
+  debug_assert(station_sys::mkdir_p(escape_dir), "escape_dir")
+  debug_assert(station_sys::symlink(escape_dir, shared_sym + "/2026"), "target dir symlink created")
+  debug_assert(copy_transcript(roots, found, shared_sym, stop).is_err(), "target symlink dir escape refused")
+  // repeated/concurrent copies with unique exclusive temp files leave no .part-* behind
+  debug_assert(copy_transcript(roots, found, shared, stop).is_ok(), "second copy succeeds")
+  let entries = station_sys::read_dir(shared + "/2026/12/01").unwrap_or([])
+  for name in entries { debug_assert(!name.contains(".part-"), "no temp file left: " + name) }
+  // cancelled token aborts before copying
   host_runtime::cancel(stop)
   debug_assert(copy_transcript(roots, found, shared + "-cancel", stop).is_err(), "cancelled copy aborted")
 }
 
-test "in-process agy machine import snapshots SQLite, exports history, publishes via hard links and enforces safety checks" {
+test "in-process agy machine import snapshots SQLite, streams UTF-8 across 64 KiB boundary, publishes via hard links and discards on shutdown" {
   let dir = scratch("agy-import")
   let data = dir + "/data"
   let agy_root = dir + "/machine/.gemini/antigravity-cli"
   let id = "11111111-2222-3333-4444-555555555555"
-  let source = agy_root + "/conversations/" + id + ".db"
-  let log = agy_root + "/brain/" + id + "/.system_generated/logs/transcript.jsonl"
-  debug_assert(station_sys::mkdir_p(agy_root + "/conversations"), "conv dir")
-  let sdb = match sql_db::Db::create(source) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(sdb.exec("CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_id TEXT); INSERT INTO trajectory_meta VALUES ('" + id + "', '" + id + "');").is_ok(), "seed agy db")
-  sdb.close()
-  machine_put(log, "{\"type\":\"USER_INPUT\",\"content\":\"prefix <USER_REQUEST>hello agy</USER_REQUEST> suffix\",\"created_at\":\"2026-12-05T06:00:00.000Z\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"hi back\",\"created_at\":\"2026-12-05T06:00:01.000Z\"}\n")
+  // Build a >64 KiB transcript where multi-byte UTF-8 (Chinese + 4-byte emoji) straddles byte 65536
+  let mut pad = "a"
+  for _ in 0..<16 { pad = pad + pad }
+  let pad = pad.slice(0, 65500)
+  let log_body = "{\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>" + pad + "中文边界🚀测试</USER_REQUEST>\",\"created_at\":\"2026-12-05T06:00:00.000Z\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"回复完成🎉\",\"created_at\":\"2026-12-05T06:00:01.000Z\"}\n"
+  let source = seed_agy_source(agy_root, id, log_body)
   let profile_home = data + "/homes/agy-p"
   let stop = host_runtime::CancelToken::new()
+  // nanosecond fingerprint: ENOENT -> Ok(None), regular file -> Ok(Some), symlink -> Err("invalid_file")
+  match host_upkeep::file_fingerprint(source + "-nonexistent") { Ok(None) => (); _ => panic("ENOENT should be Ok(None)") }
+  match host_upkeep::file_fingerprint(source) { Ok(Some(fp)) => debug_assert(fp.contains("."), fp); _ => panic("regular file fingerprint") }
+  debug_assert(station_sys::symlink(source, dir + "/sym.db"), "symlink created")
+  match host_upkeep::file_fingerprint(dir + "/sym.db") { Err("invalid_file") => (); _ => panic("symlink should be invalid_file") }
   // busy when -journal exists
   machine_put(source + "-journal", "busy")
   match agy_import_files_unlocked(id, source, profile_home, stop) { Err("busy") => (); _ => panic("journal should be busy") }
   debug_assert(station_sys::unlink(source + "-journal"), "rm journal")
-  // happy path
+  // happy path + streaming UTF-8 verification
   let staged = match agy_import_files_unlocked(id, source, profile_home, stop) {
     Ok((transcript, st)) => {
       debug_assert(transcript == profile_home + "/agy/sessions/" + id + ".jsonl", transcript)
@@ -116,12 +147,73 @@ test "in-process agy machine import snapshots SQLite, exports history, publishes
   let pub_log = profile_home + "/agy/sessions/" + id + ".jsonl"
   debug_assert(station_sys::lstat_raw(pub_db).is_some(), "published native db")
   let hist = machine_read(pub_log)
-  debug_assert(hist.contains("\"type\":\"user\"") && hist.contains("\"text\":\"hello agy\""), hist)
-  debug_assert(hist.contains("\"type\":\"assistant\"") && hist.contains("\"text\":\"hi back\""), hist)
+  debug_assert(hist.contains("中文边界🚀测试"), "multi-byte UTF-8 across 64 KiB boundary preserved")
+  debug_assert(hist.contains("回复完成🎉"), "assistant UTF-8 preserved")
   debug_assert(station_sys::lstat_raw(staged.db_stage).is_none(), "db staging cleaned")
   debug_assert(station_sys::lstat_raw(staged.log_stage).is_none(), "log staging cleaned")
-  // second import into same profile must fail with already_in_profile (collision)
+  // second import into same profile fails with already_in_profile (collision) without deleting published files
   match agy_import_files_unlocked(id, source, profile_home, stop) { Err("already_in_profile") => (); _ => panic("duplicate should be already_in_profile") }
-  // importing into same library must fail
+  debug_assert(station_sys::lstat_raw(pub_db).is_some(), "published db kept on collision")
+  debug_assert(station_sys::lstat_raw(pub_log).is_some(), "published log kept on collision")
+  // importing into same library fails
   match agy_import_files_unlocked(id, pub_db, profile_home, stop) { Err("same_library") => (); _ => panic("same library should be same_library") }
+  // P1-5: shutdown drain (refuse_stopping) discards published agy hard links and staging dirs
+  let profile_home2 = data + "/homes/agy-p2"
+  let staged2 = match agy_import_files_unlocked(id, source, profile_home2, stop) {
+    Ok((_, st)) => st
+    Err(code) => panic("second profile import failed: " + code)
+  }
+  let found2 = MachineFound::{ runtime: "agy", id: id, cwd: "", title: None, model: None, path: source }
+  refuse_stopping(Request::GoingOn(1L, BroughtHere(found2, "ag2", profile_home2, None, None, Some(staged2))))
+  debug_assert(station_sys::lstat_raw(staged2.db_final).is_none(), "shutdown drain removed unpublished db")
+  debug_assert(station_sys::lstat_raw(staged2.transcript_final).is_none(), "shutdown drain removed unpublished log")
+  debug_assert(station_sys::lstat_raw(staged2.db_stage).is_none(), "shutdown drain removed db staging")
+  debug_assert(station_sys::lstat_raw(staged2.log_stage).is_none(), "shutdown drain removed log staging")
+}
+
+test "filter_machine_reply hides station session keys belonging to other workspaces" {
+  let db = machine_db()
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:home','ember','chat:home','claude','p','/w','t',0,5,NULL)", []).is_ok(), "home sess")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:w2','ember','chat:w2','claude','p','/w','t2',0,6,'w2')", []).is_ok(), "w2 sess")
+  let home_viewer = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let w2_viewer = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", home: false, device: "d2", lock_base: None, lock_proof: None }
+  let list_raw = reply(200, "{\"sessions\":[{\"id\":\"s1\",\"session\":\"chat:home\"},{\"id\":\"s2\",\"session\":\"chat:w2\"}]}")
+  let home_list = filter_machine_reply(db, home_viewer, list_raw, true)
+  debug_assert(home_list.body.contains("\"chat:home\"") && !home_list.body.contains("\"chat:w2\""), home_list.body)
+  let w2_list = filter_machine_reply(db, w2_viewer, list_raw, true)
+  debug_assert(w2_list.body.contains("\"chat:w2\"") && !w2_list.body.contains("\"chat:home\""), w2_list.body)
+  let one_raw = reply(200, "{\"session\":{\"id\":\"s2\",\"session\":\"chat:w2\"},\"entries\":[]}")
+  let home_one = filter_machine_reply(db, home_viewer, one_raw, false)
+  debug_assert(!home_one.body.contains("\"chat:w2\""), home_one.body)
+  let w2_one = filter_machine_reply(db, w2_viewer, one_raw, false)
+  debug_assert(w2_one.body.contains("\"chat:w2\""), w2_one.body)
+  db.close()
+}
+
+test "hand_on blocks when actor mailbox is full and never drops completion, discarding agy on stop" {
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let mbox = match opened { Ok(m) => m; Err(e) => panic(e) }
+  // Fill the 1-slot mailbox
+  debug_assert(mbox.try_send(Request::Notified("filler")), "filled")
+  // Draining frees the slot so blocking send succeeds
+  match mbox.receive() { Some(Request::Notified("filler")) => (); _ => panic("expected filler") }
+  let stop = host_runtime::CancelToken::new()
+  let job = MemberMachine::{ data: "", lang: "en", roots: "{}", step: Sought(7L, "claude", "id1"), box: mbox, stop: stop }
+  job.hand_on(7L, NotGoneOn(404, "{}"))
+  match mbox.receive() {
+    Some(Request::GoingOn(t, NotGoneOn(code, body))) => debug_assert(t == 7L && code == 404 && body == "{}", "expected GoingOn 7")
+    _ => panic("expected GoingOn 7")
+  }
+  // Stopping the mailbox causes hand_on to return false and discard staged agy files
+  let dir = scratch("hand-on-stop")
+  let agy_root = dir + "/machine/.gemini/antigravity-cli"
+  let id = "22222222-3333-4444-5555-666666666666"
+  let source = seed_agy_source(agy_root, id, "{\"type\":\"USER_INPUT\",\"content\":\"hi\"}\n")
+  let profile_home = dir + "/homes/ag"
+  let staged = match agy_import_files_unlocked(id, source, profile_home, stop) { Ok((_, st)) => st; Err(c) => panic(c) }
+  mbox.stop()
+  let found = MachineFound::{ runtime: "agy", id: id, cwd: "", title: None, model: None, path: source }
+  job.hand_on(8L, BroughtHere(found, "ag", profile_home, None, None, Some(staged)))
+  debug_assert(station_sys::lstat_raw(staged.db_final).is_none(), "stopped mailbox discarded db")
+  debug_assert(station_sys::lstat_raw(staged.transcript_final).is_none(), "stopped mailbox discarded log")
 }

@@ -57,16 +57,16 @@ fn agy_file_dev_ino(raw : String) -> Option[(String, String)] {
   Some((parts[4], parts[5]))
 }
 
+// Nanosecond fingerprint matching agy-machine-snapshot.mjs:20-28:
+// optional files treat ONLY ENOENT as missing; any other lstat error or non-regular/symlink file fails closed.
 fn agy_fingerprint(file : String, optional : Bool) -> Result[Option[String], String] {
-  match station_sys::lstat_raw(file) {
-    None => if optional { Ok(None) } else { Err("unreadable") }
-    Some(raw) => {
-      if !raw.starts_with("file|") { return Err("invalid_file") }
-      match station_sys::realpath(file) {
-        Some(real) if real == file => Ok(Some(raw))
-        _ => Err("invalid_file")
-      }
+  match host_upkeep::file_fingerprint(file) {
+    Ok(None) => if optional { Ok(None) } else { Err("unreadable") }
+    Ok(Some(fp)) => match station_sys::realpath(file) {
+      Some(real) if real == file => Ok(Some(fp))
+      _ => Err("invalid_file")
     }
+    Err(code) => Err(code)
   }
 }
 
@@ -109,6 +109,23 @@ fn agy_import_discard(staged : AgyStaged) -> Bool {
 fn agy_cleanup_staging(staged : AgyStaged) -> Unit {
   let _ = host_upkeep::remove_tree_under_root(staged.conversations, staged.db_stage)
   let _ = host_upkeep::remove_tree_under_root(staged.history, staged.log_stage)
+}
+
+// Run staging cleanup or full discard on a worker thread under `.machine-import.lock`.
+fn agy_cleanup_locked(w : World, data : String, staged : AgyStaged, discard : Bool, stop : host_runtime::CancelToken) -> Unit {
+  let lock_dir = data + "/transcripts/agy"
+  let run = fn() -> Result[Unit, String] {
+    if discard { let _ = agy_import_discard(staged) } else { agy_cleanup_staging(staged) }
+    Ok(())
+  }
+  if station_sys::mkdir_p(lock_dir) {
+    match host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, run) {
+      Ok(_) => ()
+      Err(_) => { let _ = run() }
+    }
+  } else {
+    let _ = run()
+  }
 }
 
 fn agy_extract_user_request(content : String) -> String {
@@ -162,18 +179,35 @@ fn agy_snapshot_sqlite(db_stage : String, source : String, has_wal : Bool, id : 
   ok
 }
 
-fn agy_export_history(log_path : String, out_path : String, stop : host_runtime::CancelToken) -> Result[Unit, String] {
+fn agy_bytes_to_line_string(buf : Array[Byte]) -> String {
+  let mut n = buf.length()
+  if n > 0 && (buf[n - 1].to_int() & 0xFF) == 13 { n = n - 1 }
+  if n == 0 { return "" }
+  let raw = Bytes::new(n)
+  for i in 0..<n { raw[i] = buf[i] }
+  sql_db::decode_utf8_lossy_bytes(raw)
+}
+
+// Stream `log_path` line-by-line on raw UTF-8 byte boundaries (never splitting a multi-byte character across 64 KiB
+// read chunks) and write each exported JSONL line directly to `log_stage/history.jsonl` (0600, O_CREAT|O_EXCL|O_NOFOLLOW).
+fn agy_export_history(log_path : String, log_stage : String, stop : host_runtime::CancelToken) -> Result[Unit, String] {
   let f = match station_sys::file_open_ro(log_path) {
     Ok(handle) => handle
     Err(_) => return Err("unreadable")
   }
-  let out : Array[String] = []
+  let out_h = match station_sys::create_excl_open_under_nofollow(log_stage, "history.jsonl", 384) {
+    Ok(h) => h
+    Err(_) => { let _ = f.close(); return Err("unreadable") }
+  }
   let mut users = 0
-  let mut offset = 0L
-  let mut carry = ""
+  let mut in_offset = 0L
+  let mut out_offset = 0L
+  let line_buf : Array[Byte] = []
   let mut err : Option[String] = None
-  let process_line = fn(raw_line : String) -> Unit {
-    let line = if raw_line.ends_with("\r") { raw_line.slice(0, raw_line.length() - 1) } else { raw_line }
+  let flush_line = fn() -> Unit {
+    if err.is_some() { line_buf.clear(); return }
+    let line = agy_bytes_to_line_string(line_buf)
+    line_buf.clear()
     if line.trim() == "" { return }
     let msg = match base_codec::json_parse(line) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return }
     let typ = field(msg, "type")
@@ -193,33 +227,40 @@ fn agy_export_history(log_path : String, out_path : String, stop : host_runtime:
       }
       _ => ()
     }
-    out.push(base_codec::json_stringify(base_codec::json_obj(fields)) + "\n")
-    if user { users = users + 1 }
+    let encoded = (base_codec::json_stringify(base_codec::json_obj(fields)) + "\n").to_bytes()
+    match station_sys::file_pwrite(out_h, out_offset, encoded) {
+      Ok(_) => {
+        out_offset = out_offset + encoded.length().to_int64()
+        if user { users = users + 1 }
+      }
+      Err(_) => err = Some("unreadable")
+    }
   }
-  while true {
+  while err.is_none() {
     if host_runtime::cancelled(stop) { err = Some("cancelled"); break }
-    match f.pread(offset, 65536L) {
+    match f.pread(in_offset, 65536L) {
       Ok(chunk) => {
         if chunk.length() == 0 { break }
-        offset = offset + chunk.length().to_int64()
-        let combined = carry + sql_db::decode_utf8_lossy_bytes(chunk)
-        let lines = combined.split("\n")
-        if lines.length() > 1 {
-          for i in 0..<(lines.length() - 1) { process_line(lines[i]) }
-          carry = lines[lines.length() - 1]
-        } else {
-          carry = combined
+        in_offset = in_offset + chunk.length().to_int64()
+        for i in 0..<chunk.length() {
+          let b = chunk[i]
+          if (b.to_int() & 0xFF) == 10 {
+            flush_line()
+            if err.is_some() { break }
+          } else {
+            line_buf.push(b)
+          }
         }
       }
       Err(_) => { err = Some("unreadable"); break }
     }
   }
   let _ = f.close()
+  if err.is_none() && line_buf.length() > 0 { flush_line() }
+  let closed = station_sys::file_rw_close(out_h)
   match err { Some(code) => return Err(code); None => () }
-  if carry != "" { process_line(carry) }
+  if !closed { return Err("unreadable") }
   if users == 0 { return Err("empty") }
-  let body = out.join("")
-  if !station_sys::write_file_mode(out_path, body.to_bytes(), 384, true) { return Err("unreadable") }
   Ok(())
 }
 
@@ -277,7 +318,7 @@ fn agy_import_files_unlocked(id : String, source : String, profile_home : String
     if before[3].is_some() { return Err("busy") }
     if host_runtime::cancelled(stop) { return Err("cancelled") }
     agy_snapshot_sqlite(staged.db_stage, source, before[2].is_some(), id)?
-    agy_export_history(log, staged.log_stage + "/history.jsonl", stop)?
+    agy_export_history(log, staged.log_stage, stop)?
     let after = agy_stamps(source, log)?
     for i in 0..<4 { if before[i] != after[i] { return Err("changed") } }
     if host_runtime::cancelled(stop) { return Err("cancelled") }
@@ -304,8 +345,8 @@ fn agy_import_files_unlocked(id : String, source : String, profile_home : String
 }
 
 // Stage, snapshot and publish an Antigravity CLI conversation into `profile_home`.
-// On Ok, the caller must either call `agy_cleanup_staging` after committing the session row in SQLite,
-// or `agy_import_discard` if the commit fails or is abandoned.
+// On Ok, the caller must either call `agy_cleanup_locked(..., false)` after committing the session row in SQLite,
+// or `agy_cleanup_locked(..., true)` / `agy_import_discard` if the commit fails or is abandoned.
 fn agy_import_prepare(w : World, data : String, id : String, source : String, profile_home : String, lang : String, stop : host_runtime::CancelToken) -> Result[(String, AgyStaged), (Int, String)] {
   if host_runtime::cancelled(stop) { return Err((503, said(503, "station is stopping").body)) }
   if !agy_uuid_valid(id) || agy_basename(source) != id + ".db" { return Err(agy_error_reply(w, data, lang, "unreadable")) }

@@ -236,6 +236,12 @@ test("machine-sessions enforces read-only and workspace boundaries, copies Codex
     const joinedKey = joinedMade.json.key as string;
     assert.equal(one<{ ws: string }>("SELECT ws FROM sessions WHERE key = ?", joinedKey)?.ws, "w2");
 
+    // 2b. Cross-workspace GET list and detail must NOT leak another workspace's station session key.
+    assert.equal((await askJoined("GET", "/machine-sessions")).json.sessions.find((s: any) => s.id === claudeId)?.session, joinedKey);
+    assert.equal((await askJoined("GET", `/machine-sessions/claude/${claudeId}`)).json.session.session, joinedKey);
+    assert.equal((await askOwner("GET", "/machine-sessions")).json.sessions.find((s: any) => s.id === claudeId)?.session, null);
+    assert.equal((await askOwner("GET", `/machine-sessions/claude/${claudeId}`)).json.session.session, null);
+
     // 3. Archiving the continued session and calling POST /machine-sessions again unarchives it.
     assert.equal((await askJoined("POST", `/sessions/${encodeURIComponent(joinedKey)}/archive`)).status, 200);
     assert.ok(one<{ archived_at: number | null }>("SELECT archived_at FROM sessions WHERE key = ?", joinedKey)?.archived_at !== null);
@@ -256,13 +262,19 @@ test("machine-sessions enforces read-only and workspace boundaries, copies Codex
     assert.ok(existsSync(join(a.data, "transcripts", "codex", "2026", "12", "02", `rollout-2026-12-02T00-00-00-${codexId}_2.jsonl`)));
     assert.ok(!existsSync(join(a.data, "transcripts", "codex", "2026", "12", "02", `rollout-2026-12-02T01-00-00-${otherCodexId}.jsonl`)));
 
-    // 5. Home workspace owner lists, previews and imports Antigravity CLI conversation in-process (zero 501).
+    // 5. Home workspace owner lists, previews and concurrently imports Antigravity CLI conversation in-process (zero 501).
     const ownerList = await askOwner("GET", "/machine-sessions");
     assert.equal(ownerList.status, 200);
     assert.ok(ownerList.json.sessions.some((s: any) => s.runtime === "agy" && s.id === agyId), "home owner sees agy session");
     assert.equal((await askOwner("GET", `/machine-sessions/agy/${agyId}`)).status, 200);
-    const agyMade = await askOwner("POST", "/machine-sessions", { runtime: "agy", id: agyId });
+    const [agyMade, agyConcurrent] = await Promise.all([
+      askOwner("POST", "/machine-sessions", { runtime: "agy", id: agyId }),
+      askOwner("POST", "/machine-sessions", { runtime: "agy", id: agyId }),
+    ]);
     assert.equal(agyMade.status, 200, agyMade.text);
+    assert.equal(agyConcurrent.status, 200, agyConcurrent.text);
+    assert.equal(agyConcurrent.json.key, agyMade.json.key);
+    assert.equal(agyConcurrent.json.thread.id, agyMade.json.thread.id);
     const agyKey = agyMade.json.key as string;
     const agyThread = agyMade.json.thread.id as number;
     const agyNotice = one<{ notice: string }>("SELECT notice FROM entries WHERE thread = ? AND author_kind = 'station'", agyThread)!;
@@ -272,8 +284,11 @@ test("machine-sessions enforces read-only and workspace boundaries, copies Codex
     assert.ok(existsSync(pubDb), "agy native db published");
     assert.ok(existsSync(pubLog), "agy history jsonl published");
     assert.ok(readFileSync(pubLog, "utf8").includes("import me from agy"));
-    assert.ok(!existsSync(join(a.data, "homes", "ag", "agy", ".gemini", "antigravity-cli", "conversations", `.machine-import-${agyId}`)));
-    assert.ok(!existsSync(join(a.data, "homes", "ag", "agy", "sessions", `.machine-import-${agyId}`)));
+    await given("agy staging dirs cleaned on worker", () =>
+      !existsSync(join(a.data, "homes", "ag", "agy", ".gemini", "antigravity-cli", "conversations", `.machine-import-${agyId}`)) &&
+      !existsSync(join(a.data, "homes", "ag", "agy", "sessions", `.machine-import-${agyId}`)),
+      station.err,
+    );
     const agyAgain = await askOwner("POST", "/machine-sessions", { runtime: "agy", id: agyId });
     assert.deepEqual([agyAgain.status, agyAgain.json.key, agyAgain.json.thread.id], [200, agyKey, agyThread]);
   } finally {

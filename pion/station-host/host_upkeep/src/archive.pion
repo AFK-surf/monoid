@@ -7,6 +7,7 @@ import "station_sys"
 extern "C" fn upkeep_sync(path : Ptr) -> Int
 extern "C" fn upkeep_lock_marker(path : Ptr, marker : Ptr) -> Int
 extern "C" fn upkeep_link(old : Ptr,new : Ptr) -> Int
+extern "C" fn upkeep_file_fingerprint(path : Ptr, buf : Ptr, cap : Int) -> Int
 extern "C" fn rename(old : Ptr,new : Ptr) -> Int
 
 // Hard link `from` to `to`, failing if `to` already exists (POSIX link / Win32 CreateHardLinkW).
@@ -15,6 +16,26 @@ pub fn hard_link(from : String, to : String) -> Int {
   let _ = from.length()
   let _ = to.length()
   rc
+}
+
+// Nanosecond-resolution regular-file fingerprint: Ok(Some(fp)) for a regular file, Ok(None) ONLY on ENOENT,
+// Err("invalid_file") for symlink/dir/special, Err("unreadable") for other lstat errors (e.g. EACCES/ENOTDIR).
+pub fn file_fingerprint(path : String) -> Result[Option[String], String] {
+  let cap = 256
+  let buf = ptr_alloc(cap.to_int64())
+  let n = upkeep_file_fingerprint(path.as_cstr(), buf, cap)
+  let _ = path.length()
+  let res : Result[Option[String], String] = if n == 0 {
+    Ok(None)
+  } else if n == -2 {
+    Err("invalid_file")
+  } else if n < 0 {
+    Err("unreadable")
+  } else {
+    Ok(Some(bytes_from_ptr(buf, n).to_string()))
+  }
+  ptr_free(buf)
+  res
 }
 
 // Resolve the configured data prefix only. Links below sessions still have

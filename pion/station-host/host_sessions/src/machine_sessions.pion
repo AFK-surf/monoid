@@ -30,6 +30,8 @@ enum MachineStep {
   // the ask's ticket at the actor, runtime, id
   Sought(Int64, String, String)
   Copied(Int64, MachineGoOn)
+  // Offload agy staging cleanup (discard=false) or full rollback (discard=true) onto the wait pool.
+  CleanupAgy(AgyStaged, Bool)
 }
 
 // A session of the machine's found to go on with (read/machine.ts `MachineSession`, its `path` too).
@@ -65,13 +67,19 @@ struct MemberMachine {
 }
 
 // The asks going on with a machine session (each with its language and roots), kept by the sessions actor while the
-// pool works for them.
+// pool works for them, plus exclusive per-id in-flight ownership for `agy` imports through commit/rollback.
 struct MachineDoor {
   asks : Map[Int64, (host_mesh::MemberAsk, String, String)]
+  // agy id -> (owner ticket, queued waiting (ticket, found))
+  agy_inflight : Map[String, (Int64, Array[(Int64, MachineFound)])]
+  // ticket -> agy id owned by this ticket (for release on NotGoneOn / commit / error)
+  agy_owner : Map[Int64, String]
   mut next : Int64
 }
 
-fn MachineDoor::new() -> MachineDoor { MachineDoor::{ asks: Map::new(), next: 0L } }
+fn MachineDoor::new() -> MachineDoor {
+  MachineDoor::{ asks: Map::new(), agy_inflight: Map::new(), agy_owner: Map::new(), next: 0L }
+}
 
 // Where the machine's runtimes keep their sessions (read/machine.ts `roots`): Claude Code's projects/, Codex's
 // sessions/; and Antigravity's library, which only the owner of the station's home workspace may browse
@@ -132,6 +140,13 @@ fn MachineDoor::route(self : MachineDoor, w : World, owner : TurnOwner, pool : W
 }
 
 fn MemberMachine::run(self : MemberMachine, w : World) -> Unit {
+  match self.step {
+    CleanupAgy(staged, discard) => {
+      agy_cleanup_locked(w, self.data, staged, discard, self.stop)
+      return
+    }
+    _ => ()
+  }
   if host_runtime::cancelled(self.stop) { self.answer(said(503, "station is stopping")); return }
   if !host_native::acquire_shell(self.data + "/shell") { self.answer(said(503, "this station's shell is not available")); return }
   match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) {
@@ -151,15 +166,18 @@ fn MemberMachine::answer(self : MemberMachine, r : host_http::Reply) -> Unit {
     Shown(ask, _, _, _) => ask.answer(r.status, "application/json", r.body)
     Sought(t, _, _) => self.hand_on(t, NotGoneOn(r.status, r.body))
     Copied(t, _) => self.hand_on(t, NotGoneOn(r.status, r.body))
+    CleanupAgy(_, _) => ()
   }
 }
 
+// Blocking send into the actor's mailbox so a temporarily full queue never drops a ticket's completion.
+// Returns false only when the mailbox is closed on shutdown, in which case any staged agy files are discarded.
 fn MemberMachine::hand_on(self : MemberMachine, ticket : Int64, going : MachineGoOn) -> Unit {
-  // (a mailbox that refuses it is the actor stopping: its asks are answered as it stops, `MachineDoor::stop`)
-  if self.box.try_send(Request::GoingOn(ticket, going)) {
+  let staged_opt = match going { BroughtHere(_, _, _, _, _, st) => st; _ => None }
+  if self.box.send(Request::GoingOn(ticket, going)) {
     wake()
   } else {
-    match going { BroughtHere(_, _, _, _, _, Some(staged)) => { let _ = agy_import_discard(staged) }; _ => () }
+    match staged_opt { Some(staged) => { let _ = agy_import_discard(staged) }; None => () }
   }
 }
 
@@ -169,15 +187,68 @@ fn MemberMachine::fields(self : MemberMachine, more : Array[(String, base_codec:
   out
 }
 
+// Strip station session keys belonging to other workspaces from GET /machine-sessions and GET /machine-sessions/:r/:id.
+fn filter_machine_obj(db : sql_db::Db, viewer : host_mesh::Viewer, obj : base_codec::Json) -> base_codec::Json {
+  match obj {
+    Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if f.0 == "session" {
+          match f.1 {
+            Str(k) if !session_seen(db, viewer, k, here=true) => out.push(("session", base_codec::json_null()))
+            v => out.push(("session", v))
+          }
+        } else {
+          out.push(f)
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
+fn filter_machine_reply(db : sql_db::Db, viewer : host_mesh::Viewer, r : host_http::Reply, is_list : Bool) -> host_http::Reply {
+  if r.status != 200 { return r }
+  let parsed = match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => return r }
+  match parsed {
+    Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if is_list && f.0 == "sessions" {
+          match f.1 {
+            Arr(items) => {
+              let filtered : Array[base_codec::Json] = []
+              for item in items { filtered.push(filter_machine_obj(db, viewer, item)) }
+              out.push(("sessions", base_codec::json_arr(filtered)))
+            }
+            v => out.push(("sessions", v))
+          }
+        } else if !is_list && f.0 == "session" {
+          out.push(("session", filter_machine_obj(db, viewer, f.1)))
+        } else {
+          out.push(f)
+        }
+      }
+      reply(200, base_codec::json_stringify(base_codec::json_obj(out)))
+    }
+    _ => r
+  }
+}
+
 fn MemberMachine::step_on(self : MemberMachine, w : World, db : sql_db::Db) -> Unit {
   if host_runtime::cancelled(self.stop) { self.answer(said(503, "station is stopping")); return }
   let none : Map[String, String] = Map::new()
   match self.step {
-    Listed(_) => self.answer(answer_read(w, db, self.data, none, self.lang, "machineSessions", self.fields([])))
-    Shown(_, runtime, id, limit) => {
+    Listed(ask) => {
+      let r = answer_read(w, db, self.data, none, self.lang, "machineSessions", self.fields([]))
+      self.answer(filter_machine_reply(db, ask.viewer, r, true))
+    }
+    Shown(ask, runtime, id, limit) => {
       let more = [("lang", base_codec::json_str(self.lang)), ("runtime", base_codec::json_str(runtime)), ("id", base_codec::json_str(id))]
       match limit { Some(l) => more.push(("limit", base_codec::json_str(l))); None => () }
-      self.answer(answer_read(w, db, self.data, none, self.lang, "machineSession", self.fields(more)))
+      let r = answer_read(w, db, self.data, none, self.lang, "machineSession", self.fields(more))
+      self.answer(filter_machine_reply(db, ask.viewer, r, false))
     }
     Sought(t, runtime, id) => self.hand_on(t, self.sought(w, db, runtime, id))
     Copied(t, BroughtHere(found, profile, profile_home, model, _, _)) => {
@@ -208,6 +279,7 @@ fn MemberMachine::step_on(self : MemberMachine, w : World, db : sql_db::Db) -> U
       }
     }
     Copied(t, other) => self.hand_on(t, other)
+    CleanupAgy(_, _) => ()
   }
 }
 
@@ -282,45 +354,110 @@ fn relative_under(root : String, path : String) -> Result[String, String] {
   Ok(rel)
 }
 
+fn copy_one_transcript_nofollow(real_from : String, real_shared : String, rel : String, stop : host_runtime::CancelToken) -> Result[Unit, String] {
+  let parts = rel.split("/")
+  if parts.length() > 1 {
+    parts.truncate(parts.length() - 1)
+    let parent_rel = parts.join("/")
+    match station_sys::ensure_dir_mode_under_nofollow(real_shared, parent_rel, 448) {
+      Ok(_) => ()
+      Err(_) => return Err("cannot make " + parent_rel)
+    }
+  }
+  let nonce = match station_sys::random_hex(8) { Ok(h) => h; Err(_) => "0" }
+  let base = if rel.ends_with(".jsonl") { rel.slice(0, rel.length() - 6) } else { rel }
+  let tmp_rel = base + ".jsonl.part-" + nonce
+  let src = match station_sys::file_open_ro(real_from) {
+    Ok(h) => h
+    Err(code) => return Err("cannot read " + real_from + " (" + code.to_string() + ")")
+  }
+  let dst = match station_sys::create_excl_open_under_nofollow(real_shared, tmp_rel, 384) {
+    Ok(h) => h
+    Err(code) => { let _ = src.close(); return Err("cannot create temp copy (" + code.to_string() + ")") }
+  }
+  let mut offset = 0L
+  let mut err : Option[String] = None
+  while err.is_none() {
+    if host_runtime::cancelled(stop) { err = Some("station is stopping"); break }
+    match src.pread(offset, 65536L) {
+      Ok(chunk) => {
+        if chunk.length() == 0 { break }
+        match station_sys::file_pwrite(dst, offset, chunk) {
+          Ok(_) => offset = offset + chunk.length().to_int64()
+          Err(code) => err = Some("cannot write copy (" + code.to_string() + ")")
+        }
+      }
+      Err(code) => err = Some("cannot read " + real_from + " (" + code.to_string() + ")")
+    }
+  }
+  let _ = src.close()
+  let closed = station_sys::file_rw_close(dst)
+  match err {
+    Some(e) => { let _ = station_sys::unlink_under_nofollow(real_shared, tmp_rel); return Err(e) }
+    None => ()
+  }
+  if !closed {
+    let _ = station_sys::unlink_under_nofollow(real_shared, tmp_rel)
+    return Err("cannot close temp copy")
+  }
+  match station_sys::publish_replace_under_nofollow(real_shared, tmp_rel, rel) {
+    Ok(_) => Ok(())
+    Err(_) => {
+      let _ = station_sys::unlink_under_nofollow(real_shared, tmp_rel)
+      Err("cannot put " + real_shared + "/" + rel + " in place")
+    }
+  }
+}
+
 // A machine session's transcript copied to where the station's runtimes keep theirs (`shared`:
 // <data>/transcripts/<runtime>), at the same place under it, so a profile resumes it there: for Codex every rollout it
 // keeps the thread in, walked as read/machine.ts `transcriptOf` walks them (lifecycle.ts `copyTranscript`). The
-// originals are not touched; each copy is made beside as `.jsonl.part` and put in place by a rename. Where the
-// transcript read is.
+// originals are not touched; both source and target boundaries are verified via realpath/O_NOFOLLOW, and each copy
+// uses a unique exclusive `.jsonl.part-<nonce>` temp file published atomically via `publish_replace_under_nofollow`.
 fn copy_transcript(roots : String, found : MachineFound, shared : String, stop : host_runtime::CancelToken) -> Result[String, String] {
   if host_runtime::cancelled(stop) { return Err("station is stopping") }
   let mut root = ""
   for f in roots_fields(roots) { if f.0 == "roots" { root = field(f.1, found.runtime) } }
   if root == "" { return Err("no root for " + found.runtime + " sessions") }
+  let real_root = match station_sys::realpath(trim_trailing_slash(root)) {
+    Some(r) => r
+    None => return Err(found.path + " is not the machine's")
+  }
   let files = [found.path]
   if found.runtime == "codex" {
     let opts = station_jobs::WalkOptions::{ same_device: true, max_entries: 100000, max_depth: 8, max_duration_ms: 15000L, yield_every: 256, need_stat: false, follow_root: true, follow_links: false }
-    let _ = station_jobs::walk_bounded(station_jobs::sys_fs(), [root], opts, fn(e : station_jobs::WalkEntry) -> station_jobs::VisitAction {
+    let walk_res = station_jobs::walk_bounded(station_jobs::sys_fs(), [real_root], opts, fn(e : station_jobs::WalkEntry) -> station_jobs::VisitAction {
       if host_runtime::cancelled(stop) { return station_jobs::VisitAction::Stop }
       if e.file && e.depth > 0 && e.name.starts_with("rollout-") && e.name.ends_with(".jsonl") && e.path != found.path && (e.name.ends_with("-" + found.id + ".jsonl") || e.name.contains("-" + found.id + "_")) { files.push(e.path) }
       station_jobs::VisitAction::Continue
     })
+    if host_runtime::cancelled(stop) { return Err("station is stopping") }
+    if walk_res.truncated { return Err("codex session walk truncated") }
   }
   if host_runtime::cancelled(stop) { return Err("station is stopping") }
-  for from in files {
-    if host_runtime::cancelled(stop) { return Err("station is stopping") }
-    let rel = relative_under(root, from)?
-    let to = shared + "/" + rel
-    let dirs = to.split("/")
-    dirs.truncate(dirs.length() - 1)
-    let dir = dirs.join("/")
-    if !station_sys::mkdir_p(dir) { return Err("cannot make " + dir) }
-    let partial = (if to.ends_with(".jsonl") { to.slice(0, to.length() - 6) } else { to }) + ".jsonl.part"
-    match station_sys::clone_file(from, partial, false) {
-      Ok(_) => ()
-      Err(code) => { let _ = station_sys::unlink(partial); return Err("cannot copy " + from + " (" + code.to_string() + ")") }
-    }
-    if !station_sys::rename(partial, to) {
-      let _ = station_sys::unlink(partial)
-      return Err("cannot put " + to + " in place")
-    }
+  if !station_sys::mkdir_p(shared) { return Err("cannot make " + shared) }
+  let real_shared = match station_sys::realpath(trim_trailing_slash(shared)) {
+    Some(r) => r
+    None => return Err("cannot resolve " + shared)
   }
-  Ok(shared + "/" + relative_under(root, found.path)?)
+  let mut primary_rel = ""
+  for i in 0..<files.length() {
+    if host_runtime::cancelled(stop) { return Err("station is stopping") }
+    let from = files[i]
+    let _ = relative_under(root, from)?
+    match station_sys::lstat_raw(from) {
+      Some(raw) if raw.starts_with("file|") => ()
+      _ => return Err(from + " is not the machine's")
+    }
+    let real_from = match station_sys::realpath(from) {
+      Some(r) => r
+      None => return Err(from + " is not the machine's")
+    }
+    let rel = relative_under(real_root, real_from)?
+    if i == 0 { primary_rel = rel }
+    copy_one_transcript_nofollow(real_from, real_shared, rel, stop)?
+  }
+  Ok(trim_trailing_slash(shared) + "/" + primary_rel)
 }
 
 // All profiles configured for `runtime` that are allowed in `ws` (lifecycle.ts `hub.profilesIn(ws).filter(...)`).
@@ -342,6 +479,26 @@ fn workspace_runtime_profiles(w : World, owner : TurnOwner, runtime : String, ws
   out
 }
 
+fn MachineDoor::schedule_agy_cleanup(owner : TurnOwner, pool : WaitPool, staged : AgyStaged, discard : Bool) -> Unit {
+  let job = MachineAsked(MemberMachine::{ data: owner.data, lang: "en", roots: "{}", step: CleanupAgy(staged, discard), box: owner.box, stop: owner.stop })
+  if !pool.submit(job) {
+    if discard { let _ = agy_import_discard(staged) } else { agy_cleanup_staging(staged) }
+  }
+}
+
+// Release exclusive agy ownership held by `ticket` and resume any queued concurrent requests for the same agy id.
+fn MachineDoor::release_agy_owner(self : MachineDoor, w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, events : MemberEvents, ticket : Int64) -> Unit {
+  let id = match self.agy_owner.get(ticket) { Some(v) => v; None => return }
+  let _ = self.agy_owner.remove(ticket)
+  let waiters = match self.agy_inflight.get(id) { Some((_, ws)) => ws; None => return }
+  let _ = self.agy_inflight.remove(id)
+  for i in 0..<waiters.length() {
+    let (wt, wfound) = waiters[i]
+    if !self.asks.contains(wt) { continue }
+    self.going_on(w, s, db, owner, pool, events, wt, FoundHere(wfound, None))
+  }
+}
+
 // The actor's part of going on with a machine session (lifecycle.ts `continueFound`): one gone on with before (or
 // meanwhile) is answered with its chat (and unarchived if archived in the viewer's workspace); else, found, its profile
 // chosen and its transcript handed to the pool to copy; brought, its chat made.
@@ -349,57 +506,76 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
   let staged_opt = match going { BroughtHere(_, _, _, _, _, st) => st; _ => None }
   let (ask, lang, roots) = match self.asks.get(ticket) {
     Some(a) => a
-    None => { match staged_opt { Some(st) => { let _ = agy_import_discard(st) }; None => () }; return }
+    None => {
+      match staged_opt { Some(st) => MachineDoor::schedule_agy_cleanup(owner, pool, st, true); None => () }
+      self.release_agy_owner(w, s, db, owner, pool, events, ticket)
+      return
+    }
   }
-  let answer = fn(r : host_http::Reply) -> Unit { let _ = self.asks.remove(ticket); ask.answer(r.status, "application/json", r.body) }
+  let finish = fn(r : host_http::Reply) -> Unit {
+    let _ = self.asks.remove(ticket)
+    ask.answer(r.status, "application/json", r.body)
+    self.release_agy_owner(w, s, db, owner, pool, events, ticket)
+  }
   let found = match going {
-    NotGoneOn(status, body) => { answer(reply(status, body)); return }
+    NotGoneOn(status, body) => { finish(reply(status, body)); return }
     FoundHere(f, _) => f
     BroughtHere(f, _, _, _, _, _) => f
   }
   let viewer = ask.viewer
   let words = host_upkeep::config_lang(w, owner.data).in_lang(lang)
   if found.runtime == "agy" && !viewer.home {
-    match staged_opt { Some(st) => { let _ = agy_import_discard(st) }; None => () }
-    answer(said(400, words.tr("station.session.agyHomeOnly", [])))
+    match staged_opt { Some(st) => MachineDoor::schedule_agy_cleanup(owner, pool, st, true); None => () }
+    finish(said(400, words.tr("station.session.agyHomeOnly", [])))
     return
   }
   match going_chat(db, found.runtime, found.id) {
     Err(e) => {
-      match staged_opt { Some(st) => { let _ = agy_import_discard(st) }; None => () }
-      answer(said(500, e))
+      match staged_opt { Some(st) => MachineDoor::schedule_agy_cleanup(owner, pool, st, true); None => () }
+      finish(said(500, e))
       return
     }
     Ok(Some((key, thread, archived, sess_ws))) => {
-      // (already registered: clean up staging dirs if any, never discard another's published files)
-      match staged_opt { Some(st) => agy_cleanup_staging(st); None => () }
+      match staged_opt { Some(st) => MachineDoor::schedule_agy_cleanup(owner, pool, st, false); None => () }
       if found.runtime == "agy" && sess_ws != "" {
-        answer(said(400, words.tr("station.session.agyInUse", [])))
+        finish(said(400, words.tr("station.session.agyInUse", [])))
         return
       }
       if !session_seen(db, viewer, key, here=true) {
-        answer(said(404, "no such chat in this workspace"))
+        finish(said(404, "no such chat in this workspace"))
         return
       }
       if archived {
         match show_again(w, s, db, owner, events, key) {
           Ok(_) => ()
-          Err(e) => io_eprintln(w, "archived machine session not shown again: " + key + ": " + e)
+          Err(e) => { finish(said(500, e)); return }
         }
       }
-      answer(session_made(w, db, owner.data, ask, key, thread))
+      finish(session_made(w, db, owner.data, ask, key, thread))
       return
     }
     Ok(None) => ()
   }
   match going {
-    FoundHere(_, Some((status, body))) => answer(reply(status, body))
+    FoundHere(_, Some((status, body))) => finish(reply(status, body))
     FoundHere(_, None) => {
+      if found.runtime == "agy" {
+        match self.agy_inflight.get(found.id) {
+          Some((owner_ticket, waiters)) if owner_ticket != ticket => {
+            waiters.push((ticket, found))
+            return
+          }
+          _ => {
+            self.agy_inflight.set(found.id, (ticket, []))
+            self.agy_owner.set(ticket, found.id)
+          }
+        }
+      }
       let ws : Option[String] = if viewer.home { None } else { Some(viewer.workspace) }
       let profiles = workspace_runtime_profiles(w, owner, found.runtime, ws)
       if profiles.length() == 0 {
         let title = match station_drivers::runtime_kind_from_str(found.runtime) { Some(k) => station_drivers::runtime_label(k); None => found.runtime }
-        answer(said(400, words.tr("station.session.noProfile", [("runtime", title)])))
+        finish(said(400, words.tr("station.session.noProfile", [("runtime", title)])))
         return
       }
       // (the model it ran, where a profile of the workspace runs it; else the one picked runs its own)
@@ -423,18 +599,18 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
         None => match profile.model { Some(m) => Some(m); None => if profile.models.length() > 0 { Some(profile.models[0]) } else { None } }
       }
       let job = MachineAsked(MemberMachine::{ data: owner.data, lang: lang, roots: roots, step: Copied(ticket, BroughtHere(found, profile.id, profile.home, model, None, None)), box: owner.box, stop: owner.stop })
-      if !pool.submit(job) { answer(said(503, "the station is busy; try again shortly")) }
+      if !pool.submit(job) { finish(said(503, "the station is busy; try again shortly")) }
     }
     BroughtHere(_, profile, _, model, last, staged) => match continued(w, db, owner, viewer, lang, found, profile, model, last) {
       Err(e) => {
         match staged { Some(st) => { let _ = agy_import_discard(st) }; None => () }
-        answer(said(500, e.message))
+        finish(said(500, e.message))
       }
       Ok((key, thread, n)) => {
-        match staged { Some(st) => agy_cleanup_staging(st); None => () }
+        match staged { Some(st) => MachineDoor::schedule_agy_cleanup(owner, pool, st, false); None => () }
         told_session(owner, key)
         events.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(thread))]), base_codec::json_obj([("type", base_codec::json_str("read")), ("viewer", base_codec::json_str(viewer.email)), ("thread", sql_db::int64_to_json(thread)), ("n", sql_db::int64_to_json(n))])])
-        answer(session_made(w, db, owner.data, ask, key, thread))
+        finish(session_made(w, db, owner.data, ask, key, thread))
       }
     }
     NotGoneOn(_, _) => ()
@@ -445,6 +621,8 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
 fn MachineDoor::stop(self : MachineDoor) -> Unit {
   for t in self.asks.keys() { match self.asks.get(t) { Some((ask, _, _)) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}"); None => () } }
   self.asks.clear()
+  self.agy_inflight.clear()
+  self.agy_owner.clear()
 }
 
 // Its chat made (lifecycle.ts `imported`): a session of the runtime's own conversation in its own folder, on the
