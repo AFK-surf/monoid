@@ -26,7 +26,7 @@ import {
   passwordAccountOf,
   passwordValueOf,
 } from "./crypto.ts";
-import { type CarriedPasswords, PasswordKeeper } from "./keeper.ts";
+import { type CarriedPasswords, type HeldPassword, PasswordKeeper } from "./keeper.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS password_requests (
   id TEXT PRIMARY KEY,
@@ -245,9 +245,8 @@ export class Passwords {
       if (nowSec - r.at > PENDING_SECS) {
         r.status = "expired";
         r.decidedAt = nowSec;
+        this.#closeCard(r, true, () => this.#save(r));
         this.#keeper.dropBox(r.id);
-        this.#save(r);
-        this.#closeCard(r, true);
         continue;
       }
       if (!this.#keeper.hasBox(r.id)) {
@@ -442,19 +441,22 @@ export class Passwords {
     const nowSec = Math.floor(this.#d.now() / 1000);
     if (req.status === "pending" && nowSec - req.at > PENDING_SECS) {
       const expired: PasswordRequest = { ...req, status: "expired", decidedAt: nowSec };
+      this.#closeCard(expired, true, () => this.#save(expired));
       this.#keeper.dropBox(req.id);
-      this.#save(expired);
-      this.#closeCard(expired, true);
       this.#emit(expired);
       return "the request is expired";
     }
     const prepared = this.#keeper.prepareAccept(lock, req, grant, viewerSub);
     if (typeof prepared === "string") return prepared;
-    const committed = prepared();
+    let committed!: { error: string | null; held?: HeldPassword };
+    let updated!: PasswordRequest;
+    this.#keeper.rollbackOnError(req.id, () => {
+      committed = prepared();
+      if (committed.error !== null || !committed.held) return;
+      updated = { ...committed.held.request, decidedAt: nowSec };
+      this.#closeCard(updated, true, () => this.#save(updated));
+    });
     if (committed.error !== null || !committed.held) return committed.error ?? "failed to hold grant";
-    const updated: PasswordRequest = { ...committed.held.request, decidedAt: nowSec };
-    this.#save(updated);
-    this.#closeCard(updated, true);
     this.#emit(updated);
     const account = passwordAccountOf(committed.held.secret);
     const details = [
@@ -475,10 +477,9 @@ export class Passwords {
     if (req.owner !== viewerEmail.trim().toLowerCase()) return "only the requested person can deny this password request";
     const err = this.#keeper.verifyDeny(lock, req, deny, viewerSub);
     if (err !== null) return err;
-    this.#keeper.dropBox(req.id);
     const updated: PasswordRequest = { ...req, status: "denied", decidedAt: Math.floor(this.#d.now() / 1000) };
-    this.#save(updated);
-    this.#closeCard(updated, true);
+    this.#closeCard(updated, true, () => this.#save(updated));
+    this.#keeper.dropBox(req.id);
     this.#emit(updated);
     const reason = typeof deny.reason === "string" && deny.reason.trim() ? `: ${deny.reason.trim()}` : "";
     this.#d.hub.notify(updated.session, `Password manager request ${updated.id} (${updated.query}) was denied${reason}.`);
@@ -490,10 +491,9 @@ export class Passwords {
     const req = this.#get(requestId);
     if (req === null || req.session !== session) throw new Error(`no such password request ${requestId} for this chat`);
     if (req.status !== "pending") throw new Error(`password request ${requestId} is already ${req.status}`);
-    this.#keeper.dropBox(req.id);
     const updated: PasswordRequest = { ...req, status: "withdrawn", decidedAt: Math.floor(this.#d.now() / 1000) };
-    this.#save(updated);
-    this.#closeCard(updated, true);
+    this.#closeCard(updated, true, () => this.#save(updated));
+    this.#keeper.dropBox(req.id);
     this.#emit(updated);
     return JSON.stringify({ request: req.id, status: "withdrawn" });
   }
@@ -555,16 +555,22 @@ export class Passwords {
     return s !== null && (s.archivedAt === null || s.archivedAt === undefined);
   }
 
-  #closeCard(req: PasswordRequest, close: boolean): void {
-    if (req.thread === undefined || req.cardTs === undefined) return;
+  #closeCard(req: PasswordRequest, close: boolean, save?: () => void): void {
+    if (req.thread === undefined || req.cardTs === undefined) {
+      save?.();
+      return;
+    }
     const outcome: Record<string, unknown> = {
       status: req.status,
       ...(req.matched ? { matched: req.matched } : {}),
     };
     if (this.#d.cardOutcomes) {
-      this.#d.cardOutcomes.save({ thread: req.thread, ts: req.cardTs, agent: req.session, field: "password", close, outcome }, () => {});
-    } else if (close) {
-      this.#d.hub.store.withdrawCard(req.session, req.thread, req.cardTs);
+      this.#d.cardOutcomes.save({ thread: req.thread, ts: req.cardTs, agent: req.session, field: "password", close, outcome }, () => {
+        save?.();
+      });
+    } else {
+      save?.();
+      if (close) this.#d.hub.store.withdrawCard(req.session, req.thread, req.cardTs);
     }
   }
 

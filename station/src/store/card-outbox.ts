@@ -130,7 +130,7 @@ export function saveWithCardOutcome(db: DatabaseSync, item: Omit<CardOutcome, "i
   db.exec("SAVEPOINT card_outbox_save");
   try {
     if (!hasCardOutbox(db)) installCardOutbox(db);
-    if (item.field === "rig") takeRigOutcomes(db);
+    if (item.field === "rig" || item.field === "password") takeRigOutcomes(db);
     save();
     const id = enqueueCardOutcome(db, item);
     db.exec("RELEASE card_outbox_save");
