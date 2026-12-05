@@ -87,6 +87,14 @@ _PION_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*')
 _BLANK_CACHE: dict[tuple[str, bool], str] = {}
 
 
+_PION_STRING = re.compile(r'"(?:\\.|[^"\\\n])*"')
+
+
+def blank_strings(text: str) -> str:
+    """Replace the interior of every double-quoted Pion string literal with spaces, preserving offsets and newlines."""
+    return _PION_STRING.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', text)
+
+
 def _pion_blank(m: re.Match[str]) -> str:
     t = m.group(0)
     return t if t[0] == '"' else " " * len(t)

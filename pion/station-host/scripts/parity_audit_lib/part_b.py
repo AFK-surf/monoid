@@ -149,21 +149,103 @@ def discover_ledger_files(repo: Path) -> list[Path]:
     for d in LEDGER_DIRS:
         base = repo / d
         if base.is_dir():
-            out.extend(sorted(base.glob("test_coverage_*.json"), key=lambda p: p.as_posix()))
+            out.extend(sorted(base.rglob("test_coverage_*.json"), key=lambda p: p.as_posix()))
     return out
 
 
 def _extract_ledger_entries(data: Any, fname: str, errors: list[str]) -> list[dict[str, Any]]:
+    raw: Any = None
     if isinstance(data, list):
-        return [x for x in data if isinstance(x, dict)]
-    if isinstance(data, dict):
+        raw = data
+    elif isinstance(data, dict):
         raw = data.get("entries")
         if raw is None:
             raw = data.get("files")
-        if isinstance(raw, list):
-            return [x for x in raw if isinstance(x, dict)]
-    errors.append(f"{fname}: expected top-level list or dict with 'entries'/'files' list")
-    return []
+    if not isinstance(raw, list):
+        errors.append(f"{fname}: expected top-level list or dict with 'entries'/'files' list")
+        return []
+    out: list[dict[str, Any]] = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            errors.append(f"{fname}[{i}]: expected entry object, got {type(item).__name__}")
+            continue
+        out.append(item)
+    return out
+
+
+def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
+    """Lexically extract declared test names (`test "..."` in Pion, `test("...")`/`it("...")`/`describe("...")` in TS),
+    skipping comments and string literals so a docstring like `'test("imaginary", () => {})'` never matches."""
+    clean = blank_comments(text, ts=is_ts)
+    names: set[str] = set()
+    i, n = 0, len(clean)
+    quotes = "\"'`" if is_ts else "\""
+    while i < n:
+        ch = clean[i]
+        if ch in quotes:
+            q = ch
+            i += 1
+            while i < n and clean[i] != q:
+                if clean[i] == "\\":
+                    i += 2
+                    continue
+                i += 1
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            start = i
+            while i < n and (clean[i].isalnum() or clean[i] == "_"):
+                i += 1
+            ident = clean[start:i]
+            # Must not be a member access like `foo.test(...)`
+            prev_ch = clean[start - 1] if start > 0 else ""
+            if prev_ch == ".":
+                continue
+            if not is_ts and ident == "test":
+                j = i
+                while j < n and clean[j] in " \t":
+                    j += 1
+                if j < n and clean[j] == '"':
+                    k = j + 1
+                    buf: list[str] = []
+                    while k < n and clean[k] != '"':
+                        if clean[k] == "\\" and k + 1 < n:
+                            buf.append(clean[k:k + 2])
+                            k += 2
+                            continue
+                        buf.append(clean[k])
+                        k += 1
+                    names.add("".join(buf))
+                    i = k + 1
+            elif is_ts and ident in ("test", "it", "describe"):
+                j = i
+                # Optional `.only` / `.skip` / `.todo`
+                if j < n and clean[j] == ".":
+                    j += 1
+                    while j < n and (clean[j].isalnum() or clean[j] == "_"):
+                        j += 1
+                while j < n and clean[j] in " \t\r\n":
+                    j += 1
+                if j < n and clean[j] == "(":
+                    j += 1
+                    while j < n and clean[j] in " \t\r\n":
+                        j += 1
+                    if j < n and clean[j] in quotes:
+                        q = clean[j]
+                        k = j + 1
+                        buf = []
+                        while k < n and clean[k] != q:
+                            if clean[k] == "\\" and k + 1 < n:
+                                buf.append(clean[k:k + 2])
+                                k += 2
+                                continue
+                            buf.append(clean[k])
+                            k += 1
+                        names.add("".join(buf))
+                        i = k + 1
+            continue
+        i += 1
+    return names
 
 
 def _parse_pion_ref(item: Any) -> tuple[str | None, str | None]:
@@ -185,14 +267,14 @@ def validate_ledgers(repo: Path, valid_node_tests: set[str], ledger_files: list[
     seen_tests: dict[str, str] = {}
     entries_by_test: dict[str, dict[str, Any]] = {}
     file_summaries: list[dict[str, Any]] = []
-    clean_cache: dict[Path, str] = {}
+    names_cache: dict[Path, set[str]] = {}
 
-    def _clean_text(p: Path) -> str:
-        got = clean_cache.get(p)
+    def _declared_names(p: Path) -> set[str]:
+        got = names_cache.get(p)
         if got is None:
             is_ts = p.suffix in (".ts", ".mjs", ".js")
-            got = blank_comments(read_text(p), ts=is_ts)
-            clean_cache[p] = got
+            got = _find_declared_test_names(read_text(p), is_ts=is_ts)
+            names_cache[p] = got
         return got
 
     for p in files:
@@ -239,8 +321,7 @@ def validate_ledgers(repo: Path, valid_node_tests: set[str], ledger_files: list[
                     errors.append(f"{fname}: {ts_path} cites missing pion_ref file {pf}")
                     continue
                 if tn:
-                    pat = re.compile(r'(?:\b(?:test|it|describe)(?:\.\w+)?\s*\(\s*|\btest\s+)["\']' + re.escape(tn) + r'["\']')
-                    if not pat.search(_clean_text(target)):
+                    if tn not in _declared_names(target):
                         errors.append(f"{fname}: {ts_path} cites missing test {tn!r} in {pf}")
             if ts_path not in entries_by_test and status in LEDGER_STATUSES:
                 entries_by_test[ts_path] = {"status": status, "ledger": fname, "pion_refs_count": len(refs)}

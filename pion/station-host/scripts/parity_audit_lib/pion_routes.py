@@ -17,18 +17,19 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import PionFn, blank_comments, line_of, match_close, pion_functions, pion_prod_files, read_text, rel
+from .common import PionFn, blank_comments, blank_strings, line_of, match_close, pion_functions, pion_prod_files, read_text, rel
 from .pion_calls import CALL_RE, JOB_CTOR_RE, PionIndex, call_args
 from .pion_cond import Cons, Scope, _split_top, _strip_parens, and_all, cons_of, is_excluded, resolve_path, split_segs
 from .regex_paths import canonical
 
-# Async job/queue hops where an enum variant (rather than a direct call or `JobStruct::{...}` with `JobStruct::run`)
-# connects the member door to a cross-package worker. Verified against the caller's code and invoked at that branch.
+# Async job/queue hop where `Grant(Member(...))` is dispatched by the wait pool to `VaultRuns::run` (which then calls
+# `self.door.member(...)` -> `VaultDoor::member_with` -> `VaultDoor::route_with` -> `plain_route`). Verified against
+# the caller's code and invoked at that branch; never bypasses `VaultRuns::run`.
 MOUNTS: list[dict[str, Any]] = [
     {
-        "fn": "VaultDoor::route_with",
-        "pkg": "host_vault",
-        "file": "pion/station-host/host_vault/src/member_routes.pion",
+        "fn": "VaultRuns::run",
+        "pkg": "host_sessions",
+        "file": "pion/station-host/host_sessions/src/vault_mcp.pion",
         "prefix": "/vault",
         "methods": None,
         "strip": "",
@@ -43,13 +44,15 @@ _REFUSAL = re.compile(
     r"^\s*(?:return\s+)?(?:None|Some\(\s*None\s*\)|(?:Some\(\s*)*(?:said|said_json|no|json_error|refuse|lock_said)\(\s*4\d\d"
     r"|(?:Some\(\s*)*host_http::Reply::\{\s*status\s*:\s*4\d\d|(?:Some\(\s*)*\(\s*4\d\d\s*,|Route::(?:Not|Missing|Refuse)\b)"
 )
+_DIRECT_ANSWER = re.compile(r"\b(?:reply|said|answer|answer_headers|stream|pool\.submit|Ok|Some|Route::)\s*\(")
+_QUEUE_PUT_RE = re.compile(r"\bqueue\.put\s*\(")
 
 _REG = re.compile(r'\broutes\.(add|pattern|get|post|put|delete|prefix|prefix_any)\(\s*(?:"([A-Z]+)"\s*,\s*)?"([^"]+)"')
 PION_DOORS = {"Agents": "agents", "Admin": "loopback", "LocalStatus": "status_socket"}
 
 _REAL_MESH_ENTRY = "pion/station-host/host_mesh/src/member.pion"
+_REAL_HUB_ENTRY = "pion/station-host/host_mesh/src/hub_member.pion"
 _REAL_ACTOR_ENTRY = "pion/station-host/host_sessions/src/actor.pion"
-_REAL_MEMBERS_ENTRY = "pion/station-host/host_sessions/src/members.pion"
 
 
 def _route(door: str, method: str, path: str, file: str, line: int, how: str, stub: bool) -> dict[str, Any]:
@@ -179,13 +182,16 @@ def _scope_of(fn: PionFn, predicates: dict[str, tuple[list[str], str]], prefix: 
     return sc
 
 
-def _delegation_adjust(args: str, ctx: list[Cons], cur_strip: str) -> tuple[str, str]:
-    """Infer path prefix or strip transformation from a call's arguments (never hardcoded route names)."""
+def _delegation_adjust(args: str, ctx: list[Cons], cur_prefix: str, cur_strip: str) -> tuple[str, str, bool]:
+    """Infer path prefix or strip transformation from a call's arguments (never hardcoded route names).
+    Returns `(prefix, strip, reset_rel_path)`."""
     strip = cur_strip
-    prefix = ""
+    prefix = cur_prefix
+    reset = False
     am = re.search(r'"(/[a-z0-9/_-]+)"\s*\+\s*(?:path|api|route|rest)\b', args)
     if am:
         strip = am.group(1)
+        reset = True
     sm = re.search(r"\b(?:path|api|route|rest)\.slice\(\s*(\d+)\s*,", args)
     if sm:
         n = int(sm.group(1))
@@ -194,8 +200,9 @@ def _delegation_adjust(args: str, ctx: list[Cons], cur_strip: str) -> tuple[str,
                 joined = "/" + "/".join(c.prefix)
                 if len(joined) == n or len(joined) + 1 == n:
                     prefix = joined
+                    reset = True
                     break
-    return prefix, strip
+    return prefix, strip, reset
 
 
 def _apply_early_return(ctx: list[Cons], cond: str, scope: Scope) -> list[Cons]:
@@ -204,10 +211,12 @@ def _apply_early_return(ctx: list[Cons], cond: str, scope: Scope) -> list[Cons]:
     `excluded` so unconditional refusals dominate downstream helpers while narrow refusals preserve wildcard siblings."""
     pos = cons_of(cond, scope)
     neg = cons_of(cond, scope, neg=True)
+    if not neg:
+        return []
     ex = tuple(p for p in pos if not p.opaque)
     if len(neg) == 1 and not neg[0].opaque:
         out = and_all(ctx, neg)
-    elif neg and len(neg) <= 4 and all(
+    elif len(neg) <= 4 and all(
         not nc.opaque and (
             nc.path is not None or nc.prefix or nc.suffix or nc.segs or nc.length is not None
             or (nc.methods is not None and len(nc.methods) <= 3)
@@ -221,20 +230,23 @@ def _apply_early_return(ctx: list[Cons], cond: str, scope: Scope) -> list[Cons]:
 
 
 class _Walker:
-    def __init__(self, idx: PionIndex, fn: PionFn, scope: Scope, vtypes: dict[str, tuple[str, str]],
-                 strip: str, emit, delegate, route_count, mounts_by_trigger: dict[str, dict[str, Any]],
+    def __init__(self, idx: PionIndex, fn: PionFn, scope: Scope, strip: str,
+                 emit, emit_unk, delegate, deliver_queue, counts,
+                 mounts_by_trigger: dict[str, dict[str, Any]],
                  stack: frozenset[tuple[str, str]]) -> None:
         self.idx = idx
         self.pkg = idx.pkg_of_file[fn.file]
         self.fn = fn
         self.scope = scope
-        self.vtypes = vtypes
         self.strip = strip
         self.emit = emit
+        self.emit_unk = emit_unk
         self.delegate = delegate
-        self.route_count = route_count
+        self.deliver_queue = deliver_queue
+        self.counts = counts
         self.mounts_by_trigger = mounts_by_trigger
         self.stack = stack
+        self._has_member_note = "MemberNote::Asked" in fn.body
 
     def statements(self, text: str):
         i, n = 0, len(text)
@@ -262,45 +274,67 @@ class _Walker:
             yield i, j
             i = j + 1
 
-    def walk(self, text: str, base: int, ctx: list[Cons]) -> list[Cons]:
+    def walk(self, text: str, base: int, ctx: list[Cons], vtypes: dict[str, tuple[str, str]]) -> list[Cons]:
+        local_vt = dict(vtypes)
         for s, e in self.statements(text):
             if not ctx:
                 return ctx
             stmt = text[s:e]
             st = stmt.lstrip()
             if st.startswith("if "):
-                ctx = self.if_chain(stmt, base + s, ctx)
+                ctx = self.if_chain(stmt, base + s, ctx, local_vt)
             elif _match_head(st):
-                ctx = self.match_stmt(stmt, base + s, ctx)
+                ctx = self.match_stmt(stmt, base + s, ctx, local_vt)
             else:
-                self._trace_calls(stmt, ctx)
+                self._trace_calls(stmt, base + s, ctx, local_vt)
+                local_vt = self.idx.update_vtypes_for_stmt(self.pkg, stmt, local_vt)
         return ctx
 
-    def _trace_calls(self, text: str, ctx: list[Cons]) -> int:
-        """Follow direct fully-qualified calls, async job constructors (`JobType::{...}` -> `JobType::run`), and
-        verified async-job mounts in `text`; returns routes emitted."""
+    def _trace_calls(self, text: str, at: int, ctx: list[Cons], vtypes: dict[str, tuple[str, str]]) -> int:
+        """Follow direct fully-qualified calls, async job constructors (`JobType::{...}` -> `JobType::run`),
+        verified mounts, and `MemberNote::Asked` queue edges on string-stripped code tokens."""
+        code = blank_strings(text)
         emitted = 0
+        if self._has_member_note and _QUEUE_PUT_RE.search(code):
+            self.deliver_queue(ctx)
         for trig, m in self.mounts_by_trigger.items():
-            if trig in text:
-                emitted += self.delegate((m["pkg"], m["fn"]), ctx, m["prefix"], m["strip"], m["methods"], self.stack)
-        for jm in JOB_CTOR_RE.finditer(text):
+            if trig in code:
+                emitted += self.delegate((m["pkg"], m["fn"]), ctx, m["prefix"], m["strip"], True, m["methods"], self.stack)
+        for jm in JOB_CTOR_RE.finditer(code):
             jpkg = jm.group(1) or self.pkg
             jkey = (jpkg, f"{jm.group(2)}::run")
             if jkey in self.idx.by_qname and jkey not in self.stack:
-                emitted += self.delegate(jkey, ctx, "", self.strip, None, self.stack)
-        for cm in CALL_RE.finditer(text):
-            key = self.idx.resolve_call(self.pkg, self.vtypes, cm)
-            if key is None or key in self.stack:
+                emitted += self.delegate(jkey, ctx, self.scope.path_prefix, self.strip, False, None, self.stack)
+        for cm in CALL_RE.finditer(code):
+            qpkg, qfn, recv, meth, bare = cm.group(1), cm.group(2), cm.group(3), cm.group(4), cm.group(5)
+            key = self.idx.resolve_call(self.pkg, vtypes, cm)
+            if key in self.stack:
                 continue
             args = call_args(text, cm.end() - 1)
-            if not re.search(r"\b(?:ask|path|api|route|rest|parts|method|viewer|call|m)\b", args):
+            if not re.search(r"\b(?:ask|path|api|route|rest|parts|method|viewer|call|m)\b", blank_strings(args)):
                 continue
-            prefix, strip = _delegation_adjust(args, ctx, self.strip)
-            emitted += self.delegate(key, ctx, prefix, strip, None, self.stack)
+            if key is None:
+                cname = f"{qpkg}::{qfn}" if qpkg else (f"{recv}.{meth}" if recv else (bare or ""))
+                # Ignore known non-dispatch helpers/constructors/methods on primitive or std types.
+                if bare and bare in ("path_of", "host_http", "reply", "said", "said_json", "no", "json_error", "refuse", "lock_said", "answered_now", "member_refused", "reads_posted", "unseen", "own_mark", "url_decode", "split_ascii", "hub_route_path", "member_path_allowed", "member_batch_read", "decides_request"):
+                    continue
+                if recv and (recv in ("path", "api", "route", "rest", "ask", "self.members", "queue", "door", "frame", "stream", "parts", "pool", "self.pool") or meth in ("answer", "answer_headers", "stream", "more", "told", "submit", "put", "try_take", "try_send", "send", "member_reply", "member_once", "member_gone", "hub_reset", "hub_result", "hub_send_frame", "read_only", "manages", "token", "json", "open", "gone", "tell", "changed")):
+                    continue
+                if qpkg in ("base_codec", "http", "sql_db", "host_http", "host_mesh", "host_upkeep", "host_connects", "host_runtime", "station_common", "station_mesh", "station_ops", "station_sys", "crypto", "json"):
+                    continue
+                if not cname:
+                    continue
+                # Fail-closed: an unresolvable handler call taking routing args is recorded in `unresolved`.
+                paths = [self._finish_path(p) for c in ctx for one in split_segs(c) for p in [resolve_path(one)] if p is not None]
+                self.emit_unk(self.fn, at + cm.start(), paths[0] if paths else "*", f"unresolved call {cname}")
+                continue
+            prefix, strip, reset = _delegation_adjust(args, ctx, self.scope.path_prefix, self.strip)
+            emitted += self.delegate(key, ctx, prefix, strip, reset, None, self.stack)
         return emitted
 
-    def if_chain(self, stmt: str, at: int, ctx: list[Cons]) -> list[Cons]:
+    def if_chain(self, stmt: str, at: int, ctx: list[Cons], vtypes: dict[str, tuple[str, str]]) -> list[Cons]:
         pos = 0
+        rem = ctx
         conds: list[str] = []
         last_block = ""
         while True:
@@ -316,40 +350,40 @@ class _Walker:
             block = stmt[brace + 1:end - 1]
             last_block = block
             if cond.lstrip().startswith("let "):
-                self._trace_calls(cond, ctx)
-                self.walk(block, at + brace + 1, ctx)
+                self._trace_calls(cond, at + cstart, rem, vtypes)
+                child_vt = dict(vtypes)
+                lm = re.match(r"\s*let\s+Some\(\s*([a-z_]\w*)\s*\)\s*=\s*([a-z_]\w*)", cond)
+                if lm and lm.group(2) in vtypes:
+                    child_vt[lm.group(1)] = vtypes[lm.group(2)]
+                self.walk(block, at + brace + 1, rem, child_vt)
                 pos = end
                 if not re.match(r"\s*else\b", stmt[pos:]):
                     break
                 continue
-            # Also trace calls inside the condition (e.g. `if answered_now(ask, profiles.route(...)) { continue }`).
-            self._trace_calls(cond, ctx)
-            branch = and_all(ctx, cons_of(cond, self.scope))
-            self.branch(branch, block, at + brace + 1, "if")
+            self._trace_calls(cond, at + cstart, rem, vtypes)
+            branch = and_all(rem, cons_of(cond, self.scope))
+            self.branch(branch, block, at + brace + 1, "if", dict(vtypes))
+            rem = _apply_early_return(rem, cond, self.scope)
             conds.append(cond)
             pos = end
             em = re.match(r"\s*else\s*\{", stmt[pos:])
             if em:
                 b2 = pos + em.end() - 1
-                rest = ctx
-                for c in conds:
-                    rest = _apply_early_return(rest, c, self.scope)
-                self.branch(rest, stmt[b2 + 1:match_close(stmt, b2) - 1], at + b2 + 1, "else")
+                self.branch(rem, stmt[b2 + 1:match_close(stmt, b2) - 1], at + b2 + 1, "else", dict(vtypes))
                 return ctx
             if not re.match(r"\s*else\s+if\b", stmt[pos:]):
                 break
         if len(conds) == 1 and _returns_or_continues(last_block):
-            return _apply_early_return(ctx, conds[0], self.scope)
+            return rem
         return ctx
 
-    def match_stmt(self, stmt: str, at: int, ctx: list[Cons]) -> list[Cons]:
+    def match_stmt(self, stmt: str, at: int, ctx: list[Cons], vtypes: dict[str, tuple[str, str]]) -> list[Cons]:
         mm = re.search(r"\bmatch\s+", stmt)
         brace = _open_brace(stmt, mm.end())
         if brace < 0:
             return ctx
         subject = stmt[mm.end():brace].strip()
-        # Trace calls in match subject (e.g. `match session_files_route(...) { Some(r) => return r; None => () }`).
-        self._trace_calls(subject, ctx)
+        self._trace_calls(subject, at + mm.end(), ctx, vtypes)
         body_end = match_close(stmt, brace)
         arms = _arms(stmt[brace + 1:body_end - 1])
         binding = bool(re.match(r"\s*let\b", stmt))
@@ -360,12 +394,11 @@ class _Walker:
                 if binding and _returns_or_continues(arm_body):
                     continue
                 rest = [c.with_excluded(tuple(t for t in taken if not t.opaque)) for c in ctx] if taken else ctx
-                self.branch(rest, arm_body, at + brace + 1 + off, "match_default")
+                self.branch(rest, arm_body, at + brace + 1 + off, "match_default", dict(vtypes))
                 continue
             pc = self.pattern_cons(subject, pat)
             if pc is None:
-                # Non-path/method match (e.g. `match Some(x)`): still walk arm bodies for nested dispatches/calls.
-                self.walk(arm_body, at + brace + 1 + off, ctx)
+                self.walk(arm_body, at + brace + 1 + off, ctx, dict(vtypes))
                 continue
             branch = and_all(ctx, pc)
             if guard:
@@ -374,9 +407,9 @@ class _Walker:
             if binding:
                 if not _returns_or_continues(arm_body):
                     kept.extend(branch)
-                self.branch(branch, arm_body, at + brace + 1 + off, "match_binding")
+                self.branch(branch, arm_body, at + brace + 1 + off, "match_binding", dict(vtypes))
             else:
-                self.branch(branch, arm_body, at + brace + 1 + off, "match")
+                self.branch(branch, arm_body, at + brace + 1 + off, "match", dict(vtypes))
         if binding and kept and any(p.strip() == "_" and _returns_or_continues(b) for p, _, b, _ in arms):
             return kept
         return ctx
@@ -433,15 +466,18 @@ class _Walker:
                         continue
                     self.emit(m, path, self.fn, at, how, False)
 
-    def branch(self, ctx: list[Cons], block: str, at: int, how: str) -> None:
+    def branch(self, ctx: list[Cons], block: str, at: int, how: str, vtypes: dict[str, tuple[str, str]]) -> None:
         if not ctx:
             return
         refusal = self.refuses(block)
-        stub = bool(re.search(r"\b501\b", block))
-        before = self.route_count()
-        end = self.walk(block, at, ctx) if not refusal else ctx
-        delegated = self.route_count() - before
+        stub = bool(re.search(r"\b501\b", blank_strings(block)))
+        before_r, before_u = self.counts()
+        end = self.walk(block, at, ctx, vtypes) if not refusal else ctx
+        after_r, after_u = self.counts()
+        delegated = after_r - before_r
+        new_unk = after_u - before_u
         if not refusal:
+            has_answer = bool(_DIRECT_ANSWER.search(blank_strings(block)))
             for c in ctx:
                 for one in split_segs(c):
                     path = resolve_path(one)
@@ -450,9 +486,11 @@ class _Walker:
                     path = self._finish_path(path)
                     methods = one.methods
                     if methods is None:
-                        if delegated > 0:
+                        if delegated > 0 or new_unk > 0:
                             continue
                         self.emit(None, path, self.fn, at, how, stub)
+                        continue
+                    if new_unk > 0 and delegated == 0 and not has_answer:
                         continue
                     for m in sorted(methods):
                         probe = Cons(methods=frozenset({m}), path=path if ":p" not in path else None,
@@ -628,11 +666,12 @@ def _actor_member_loop(fn: PionFn) -> tuple[str, int] | None:
 
 
 def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The member door's routes traced strictly from its true top-level entry points."""
+    """The member door's routes traced strictly from its true top-level ingress entry points."""
     idx = PionIndex(files)
     routes: list[dict[str, Any]] = []
     unresolved: list[dict[str, Any]] = []
     mounts_by_trigger = {m["trigger"]: m for m in mounts if "trigger" in m}
+    delivered_actor_ctxs: set[tuple[Cons, ...]] = set()
 
     def emit(method: str | None, path: str, fn: PionFn, at: int, how: str, stub: bool) -> None:
         line = line_of(fn.text, fn.body_at + at)
@@ -641,8 +680,12 @@ def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]])
             return
         routes.append(_route("member", method, path, fn.file, line, how, stub))
 
+    def emit_unk(fn: PionFn, at: int, path: str, why: str) -> None:
+        unresolved.append({"file": fn.file, "line": line_of(fn.text, fn.body_at + at), "fn": fn.name, "path": path, "why": why})
+
     def walk_fn(fn: PionFn, ctx: list[Cons], prefix: str, strip: str, stack: frozenset[tuple[str, str]],
-                body_override: tuple[str, int] | None = None) -> int:
+                body_override: tuple[str, int] | None = None,
+                vtypes_override: dict[str, tuple[str, str]] | None = None) -> int:
         pkg = idx.pkg_of_file[fn.file]
         key = (pkg, fn.name)
         if key in stack:
@@ -651,23 +694,39 @@ def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]])
         before = len(routes)
         preds = idx.predicates_by_pkg.get(pkg, {})
         scope = _scope_of(fn, preds, prefix)
-        vtypes = idx.var_types(fn)
-        walker = _Walker(idx, fn, scope, vtypes, strip, emit, delegate, lambda: len(routes), mounts_by_trigger, next_stack)
+        vtypes = dict(vtypes_override) if vtypes_override is not None else idx.param_types(fn)
+        walker = _Walker(idx, fn, scope, strip, emit, emit_unk, delegate, deliver_queue,
+                         lambda: (len(routes), len(unresolved)), mounts_by_trigger, next_stack)
         text, base = body_override if body_override is not None else (fn.body, 0)
-        end = walker.walk(text, base, ctx)
+        end = walker.walk(text, base, ctx, vtypes)
         stmts = list(walker.statements(text))
         last = text[stmts[-1][0]:stmts[-1][1]].lstrip() if stmts else ""
         if end != ctx and not _match_head(last) and not last.startswith("if "):
             walker.emit_only(end, base + len(text), "fallthrough")
         return len(routes) - before
 
-    def delegate(key: tuple[str, str], ctx: list[Cons], prefix: str, strip: str,
+    def deliver_queue(ctx: list[Cons]) -> None:
+        """Follow the real `MemberNote::Asked` queue edge from mesh/hub ingress into the sessions actor loop."""
+        sig = tuple(ctx)
+        if not sig or sig in delivered_actor_ctxs:
+            return
+        delivered_actor_ctxs.add(sig)
+        for fn in idx.by_file.get(_REAL_ACTOR_ENTRY, []):
+            loop = _actor_member_loop(fn)
+            if loop is None:
+                continue
+            pkg = idx.pkg_of_file[fn.file]
+            vt = idx.param_types(fn)
+            pre = fn.body[:loop[1]]
+            for lm in re.finditer(r"^\s*let\s+(?:mut\s+)?([a-z_]\w*)\s*(?::\s*([^=\n]+))?=\s*([^\n;]+)", pre, re.M):
+                vt = idx.update_vtypes_for_stmt(pkg, lm.group(0), vt)
+            walk_fn(fn, ctx, "", "", frozenset(), body_override=loop, vtypes_override=vt)
+
+    def delegate(key: tuple[str, str], ctx: list[Cons], prefix: str, strip: str, reset_rel: bool,
                  fixed_methods: frozenset[str] | None, stack: frozenset[tuple[str, str]]) -> int:
         if key in stack or key not in idx.by_qname:
             return 0
-        # When crossing into a prefix-stripped helper (e.g. `/vault` or `/devices/pair`), carry methods & excluded
-        # while resetting the relative path constraint so the callee's local path checks don't contradict the full path.
-        if prefix or strip:
+        if reset_rel:
             sub_ctx = [Cons(methods=fixed_methods or c.methods, excluded=c.excluded) for c in ctx]
         else:
             sub_ctx = [Cons(methods=fixed_methods, excluded=c.excluded) for c in ctx] if fixed_methods else ctx
@@ -676,22 +735,14 @@ def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]])
             total += walk_fn(callee, sub_ctx, prefix, strip, stack)
         return total
 
-    # Determine true entry points: in the real station repo, ONLY `Plane::member_ask` and the sessions actor's
-    # `members_in.try_take()` loop (or `member_request` if `actor.pion` is absent) are roots. In synthetic fixtures
-    # without those files, ONLY in-degree-0 answering functions taking MemberAsk/Viewer are roots.
+    # True top-level ingress entry points: ONLY `Plane::member_ask` and `Plane::hub_use_body` when mesh/hub ingress
+    # files are present (the sessions actor is reached strictly through their `MemberNote::Asked` queue edges).
+    # In synthetic fixtures without those files, ONLY in-degree-0 answering functions taking MemberAsk/Viewer are roots.
     file_set = set(idx.by_file)
-    real_mode = bool({_REAL_MESH_ENTRY, _REAL_ACTOR_ENTRY, _REAL_MEMBERS_ENTRY} & file_set)
+    real_mode = bool({_REAL_MESH_ENTRY, _REAL_HUB_ENTRY} & file_set)
     if real_mode:
-        for fn in idx.by_qname.get(("host_mesh", "Plane::member_ask"), []):
-            walk_fn(fn, [Cons()], "", "", frozenset())
-        actor_walked = False
-        for fn in idx.by_file.get(_REAL_ACTOR_ENTRY, []):
-            loop = _actor_member_loop(fn)
-            if loop is not None:
-                walk_fn(fn, [Cons()], "", "", frozenset(), body_override=loop)
-                actor_walked = True
-        if not actor_walked:
-            for fn in idx.by_qname.get(("host_sessions", "member_request"), []):
+        for qkey in (("host_mesh", "Plane::member_ask"), ("host_mesh", "Plane::hub_use_body")):
+            for fn in idx.by_qname.get(qkey, []):
                 walk_fn(fn, [Cons()], "", "", frozenset())
     else:
         called: set[tuple[str, str]] = set()
@@ -699,7 +750,7 @@ def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]])
             pkg = idx.pkg_of_file[f]
             for fn in fns:
                 vt = idx.var_types(fn)
-                for cm in CALL_RE.finditer(fn.body):
+                for cm in CALL_RE.finditer(blank_strings(fn.body)):
                     tgt = idx.resolve_call(pkg, vt, cm)
                     if tgt is not None:
                         called.add(tgt)

@@ -19,16 +19,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import blank_comments, pion_prod_files, read_text, rel
+from .common import blank_comments, blank_strings, pion_prod_files, read_text, rel
 
 TIERS = ("stub", "needs_review", "runtime_guard")
-
-_PION_STRING = re.compile(r'"(?:\\.|[^"\\\n])*"')
-
-
-def blank_strings(text: str) -> str:
-    """Replace the interior of every double-quoted Pion string literal with spaces, preserving offsets and newlines."""
-    return _PION_STRING.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', text)
 
 
 # Code-level patterns scanned on comment-stripped AND string-stripped source (zero i18n/log string false positives).
@@ -73,9 +66,36 @@ _STUB_KINDS = frozenset({"http_501", "not_implemented", "not_supported_yet", "he
 _GUARD_KINDS = frozenset({"http_503_stub", "not_lent", "unsupported_words", "unsupported_reply"})
 
 
-def tier_of(kind: str) -> str:
+_GUARD_CONTEXT = re.compile(r"\b(?:if|match|else)\b|=>")
+
+
+def _has_503_guard_context(code_lines: list[str], idx: int) -> bool:
+    """Whether a 503 reply at 1-based line `idx` sits inside a conditional/match guard rather than an unconditional
+    direct return from the function body."""
+    cur = code_lines[idx - 1] if 0 < idx <= len(code_lines) else ""
+    if _GUARD_CONTEXT.search(cur):
+        return True
+    # Check enclosing lines back to the opening `fn` header for a conditional/match branch.
+    for j in range(idx - 2, max(-1, idx - 8), -1):
+        ln = code_lines[j]
+        if re.match(r"^\s*(?:pub(?:\([a-z]+\))?\s+)?fn\b", ln):
+            return False
+        if _GUARD_CONTEXT.search(ln):
+            return True
+    return False
+
+
+def _stmt_window(code_lines: list[str], idx: int) -> str:
+    """Up to 4 lines ending at 1-based `idx`, so multiline calls like `Err(\\n  \"not implemented\"\\n)` match."""
+    lo = max(0, idx - 4)
+    return "\n".join(code_lines[lo:idx])
+
+
+def tier_of(kind: str, guarded: bool = True) -> str:
     if kind in _STUB_KINDS:
         return "stub"
+    if kind == "http_503_stub" and not guarded:
+        return "needs_review"
     if kind in _GUARD_KINDS:
         return "runtime_guard"
     return "needs_review"
@@ -85,11 +105,11 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
     findings: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str]] = set()
 
-    def add(f: str, line: int, kind: str, snippet: str) -> None:
+    def add(f: str, line: int, kind: str, snippet: str, guarded: bool = True) -> None:
         if (f, line, kind) in seen:
             return
         seen.add((f, line, kind))
-        findings.append({"file": f, "line": line, "kind": kind, "tier": tier_of(kind), "snippet": snippet[:180]})
+        findings.append({"file": f, "line": line, "kind": kind, "tier": tier_of(kind, guarded), "snippet": snippet[:180]})
 
     msg_needles = {
         "not_implemented": "implemented",
@@ -121,7 +141,7 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
             for m in pat.finditer(code_only):
                 hits.add((line_at(m.start()), kind))
 
-        # 2. Refusal/error-message patterns (only when the line is an error/reply constructor, never a log call).
+        # 2. Refusal/error-message patterns (multiline-aware: checks enclosing call window, excludes pure log calls).
         low = clean.lower()
         for kind, pat in MSG_PATTERNS:
             if msg_needles[kind] not in low:
@@ -129,9 +149,10 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
             for m in pat.finditer(clean):
                 idx = line_at(m.start())
                 cln = code_lines[idx - 1] if idx - 1 < len(code_lines) else ""
-                if LOG_CALL.search(cln) and not ERROR_CONSTRUCTOR.search(cln):
+                win = _stmt_window(code_lines, idx)
+                if LOG_CALL.search(cln) and not ERROR_CONSTRUCTOR.search(win):
                     continue
-                if ERROR_CONSTRUCTOR.search(cln) or kind in ("not_implemented", "headless_unavailable") and "return" in cln:
+                if ERROR_CONSTRUCTOR.search(win) or (kind in ("not_implemented", "headless_unavailable") and "return" in win):
                     hits.add((idx, kind))
 
         if "503" in code_only:
@@ -162,7 +183,8 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
             st = lines[idx - 1].strip()
             if STATUS_TABLE.match(st):
                 continue
-            add(f, idx, kind, st)
+            guarded = _has_503_guard_context(code_lines, idx) if kind == "http_503_stub" else True
+            add(f, idx, kind, st, guarded=guarded)
 
         for m in EMPTY_FN.finditer(clean) if (empties or '"{}"' in clean or '"[]"' in clean) else ():
             add(f, line_at(m.start()), "hardcoded_empty_fn", f"fn {m.group(1)}: {m.group(2).strip()}")

@@ -82,10 +82,11 @@ class PionIndex:
                             params = re.findall(r"(\w+)\s*:", fn.sig[fn.sig.index("("):])
                             self.predicates_by_pkg[pkg][fn.short] = (params, body)
 
-    def var_types(self, fn: PionFn) -> dict[str, tuple[str, str]]:
+    def param_types(self, fn: PionFn) -> dict[str, tuple[str, str]]:
+        """Parameter & `self` types for `fn` (block-scoped locals are updated statement-by-statement in `_Walker`)."""
         cached = self._vtypes_cache.get(id(fn))
         if cached is not None:
-            return cached
+            return dict(cached)
         pkg = self.pkg_of_file[fn.file]
         out: dict[str, tuple[str, str]] = {}
         if "::" in fn.name:
@@ -99,27 +100,39 @@ class PionIndex:
                     t = unwrap_type(pm.group(2), pkg)
                     if t is not None:
                         out[pm.group(1)] = t
-        body = fn.body
-        for lm in re.finditer(r"\blet\s+(?:mut\s+)?([a-z_]\w*)\s*(?::\s*([^=\n]+))?=\s*([^\n;]+)", body):
-            var, ann, rhs = lm.group(1), lm.group(2), lm.group(3).strip()
-            if ann:
-                t = unwrap_type(ann, pkg)
-                if t is not None:
-                    out[var] = t
-                    continue
+        self._vtypes_cache[id(fn)] = out
+        return dict(out)
+
+    def update_vtypes_for_stmt(self, pkg: str, stmt: str, vtypes: dict[str, tuple[str, str]]) -> dict[str, tuple[str, str]]:
+        """Return updated `vtypes` after a single top-level `let` binding statement (never mutating caller's dict)."""
+        st = stmt.lstrip()
+        lm = re.match(r"let\s+(?:mut\s+)?([a-z_]\w*)\s*(?::\s*([^=\n]+))?=\s*(.+)", st, re.S)
+        if not lm:
+            return vtypes
+        var, ann, rhs = lm.group(1), lm.group(2), lm.group(3).strip()
+        inferred: tuple[str, str] | None = None
+        if ann:
+            inferred = unwrap_type(ann, pkg)
+        if inferred is None:
             tm = re.match(r"(?:([a-z_]\w*)::)?([A-Z]\w*)::(?:new\(|new\b|\{)", rhs)
             if tm:
-                out[var] = (tm.group(1) or pkg, tm.group(2))
-                continue
+                inferred = (tm.group(1) or pkg, tm.group(2))
+        if inferred is None:
             cm = re.match(r"(?:([a-z_]\w*)::)?([a-z_]\w*)\(", rhs)
             if cm:
-                rt = self.fn_returns.get((cm.group(1) or pkg, cm.group(2)))
-                if rt is not None:
-                    out[var] = rt
-        for lm in re.finditer(r"\bif\s+let\s+Some\(\s*([a-z_]\w*)\s*\)\s*=\s*([a-z_]\w*)", body):
-            if lm.group(2) in out:
-                out[lm.group(1)] = out[lm.group(2)]
-        self._vtypes_cache[id(fn)] = out
+                inferred = self.fn_returns.get((cm.group(1) or pkg, cm.group(2)))
+        if inferred is None:
+            return vtypes
+        nxt = dict(vtypes)
+        nxt[var] = inferred
+        return nxt
+
+    def var_types(self, fn: PionFn) -> dict[str, tuple[str, str]]:
+        """Parameter types plus top-level let bindings (used for synthetic fixture call-graph in-degree)."""
+        pkg = self.pkg_of_file[fn.file]
+        out = self.param_types(fn)
+        for lm in re.finditer(r"^\s*let\s+(?:mut\s+)?([a-z_]\w*)\s*(?::\s*([^=\n]+))?=\s*([^\n;]+)", fn.body, re.M):
+            out = self.update_vtypes_for_stmt(pkg, lm.group(0), out)
         return out
 
     def resolve_expr_type(self, expr: str, vtypes: dict[str, tuple[str, str]]) -> tuple[str, str] | None:

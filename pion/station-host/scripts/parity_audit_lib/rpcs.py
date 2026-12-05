@@ -24,10 +24,14 @@ from typing import Any, Iterable
 from .common import blank_comments, pion_prod_files, read_text, rel, ts_prod_files
 
 _NAME = r"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*[A-Za-z0-9_]"
+_RPC_LITERAL = r"[a-z][A-Za-z0-9_.-]*[A-Za-z0-9_]"
 _TS_SERVED = re.compile(r'(?:\bcase\s+"(' + _NAME + r')"\s*:|\b(?:\w+\??\.)?(method|type|kind|op)\s*[!=]==\s*"(' + _NAME + r')")')
+_TS_BUS_ON = re.compile(r'\bbus\.on\(\s*(?:"(' + _RPC_LITERAL + r'\.?)"|\[([^\]]*)\]|([A-Z][A-Z0-9_]*))\s*,')
+_TS_CONST_STR = re.compile(r'\b(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*"(' + _RPC_LITERAL + r'\.?)"')
 _PION_ARM = re.compile(r'"(' + _NAME + r')"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"(' + _NAME + r')"\s*(?:=>|\|(?!\|))')
 _PION_EQ = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m)(?:\(\))?\s*==\s*"(' + _NAME + r')"')
-_BUS_ON = re.compile(r'\bbus\.on\(\s*"(' + _NAME + r'|[a-z][A-Za-z0-9_-]*\.)"')
+_PION_WORD_DISP = re.compile(r'(?:\b(?:method|req\.method\(\))\s*==\s*"([a-z][a-z0-9_-]*)"|"([a-z][a-z0-9_-]*)"\s*=>)')
+_BUS_ON = re.compile(r'\bbus\.on\(\s*"(' + _RPC_LITERAL + r'\.?)"')
 # A hub frame's type, dotted or not, dispatched on in a hub file.
 _HUB_ARM = re.compile(r'"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|==\s*"([a-z][a-z.]*)"')
 _DOTTED = re.compile(r'"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*"')
@@ -44,7 +48,7 @@ NOT_METHOD = re.compile(r"^(?:e\.g|i\.e|v\d|node\.|[a-z]+\.(?:ts|js|mjs|json|md|
 HUB_PROTOCOL = "station/src/mesh/hub-protocol.ts"
 
 
-NON_RPC_KINDS = frozenset({"lock_chain_event", "sessions_program"})
+NON_RPC_KINDS = frozenset({"lock_chain_event", "sessions_program", "platform_api"})
 
 
 def _kind_of(source: str, name: str, field: str | None = None) -> str:
@@ -66,22 +70,47 @@ def _kind_of(source: str, name: str, field: str | None = None) -> str:
 
 
 def node_served(files: Iterable[tuple[str, str]]) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
-    for source, raw in files:
+    file_list = list(files)
+    # Resolve `const READ = "outflow.read"` per directory so `bus.on(READ, ...)` extracts exact registered names.
+    consts_by_dir: dict[str, dict[str, str]] = collections.defaultdict(dict)
+    cleaned: list[tuple[str, str]] = []
+    for source, raw in file_list:
         if PLATFORM_FILES.search(source):
             continue
         text = blank_comments(raw, ts=True)
+        cleaned.append((source, text))
+        d = source.rsplit("/", 1)[0] if "/" in source else ""
+        for cm in _TS_CONST_STR.finditer(text):
+            consts_by_dir[d][cm.group(1)] = cm.group(2)
+
+    out: dict[str, dict[str, Any]] = {}
+
+    def record(source: str, name: str, field: str | None) -> None:
+        if not name or name.endswith(".") or NOT_METHOD.search(name):
+            return
+        kind = _kind_of(source, name, field)
+        row = out.setdefault(name, {"method": name, "kind": kind, "sources": []})
+        if row["kind"] in NON_RPC_KINDS and kind not in NON_RPC_KINDS:
+            row["kind"] = kind
+        if source not in row["sources"]:
+            row["sources"].append(source)
+
+    for source, text in cleaned:
+        d = source.rsplit("/", 1)[0] if "/" in source else ""
         for m in _TS_SERVED.finditer(text):
-            field = m.group(2)
-            name = m.group(1) or m.group(3)
-            if NOT_METHOD.search(name):
-                continue
-            kind = _kind_of(source, name, field)
-            row = out.setdefault(name, {"method": name, "kind": kind, "sources": []})
-            if row["kind"] in NON_RPC_KINDS and kind not in NON_RPC_KINDS:
-                row["kind"] = kind
-            if source not in row["sources"]:
-                row["sources"].append(source)
+            record(source, m.group(1) or m.group(3), m.group(2))
+        if "bus.on(" in text:
+            for m in _TS_BUS_ON.finditer(text):
+                lit, arr, ident = m.group(1), m.group(2), m.group(3)
+                if lit:
+                    record(source, lit, None)
+                elif arr:
+                    for item in re.findall(r'"(' + _RPC_LITERAL + r'\.?)"', arr):
+                        record(source, item, None)
+                elif ident:
+                    val = consts_by_dir.get(d, {}).get(ident)
+                    if val:
+                        record(source, val, None)
     return out
 
 
@@ -137,6 +166,10 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
             _taken(exact, parsed, m.group(1) or m.group(2), f, clean, m.end())
         for m in _PION_EQ.finditer(clean):
             _taken(exact, parsed, m.group(1), f, clean, m.end())
+        for m in _PION_WORD_DISP.finditer(clean):
+            w = m.group(1) or m.group(2)
+            if w:
+                exact[w].append(f)
         for m in _BUS_ON.finditer(clean):
             n = m.group(1)
             if n.endswith("."):

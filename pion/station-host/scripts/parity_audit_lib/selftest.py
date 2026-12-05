@@ -238,7 +238,7 @@ fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply]
          '  io_eprintln(w, "upstream returned 501 not implemented")\n'
          '  let msg = "501 not implemented in docs"\n'
          '  return reply(501, "{}")\n'
-         '  return said(503, "service temporarily unavailable")\n'
+         '  if !ready { return said(503, "service temporarily unavailable") }\n'
          '  let x = ("gpus", base_codec::json_arr([]))\n'
          '}\n'),
     ])
@@ -272,7 +272,58 @@ fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply]
         _check("does not exist in station/test" in errs, f"ledger catches missing node_test: {v['errors']}", failures)
         _check("missing test" in errs and "missing pion_ref file" in errs, f"ledger catches ghost pion_ref: {v['errors']}", failures)
         _check("exceeds limit 800" in errs, f"ledger catches >800-line JSON: {v['errors']}", failures)
-        n += 4
+        # TS docstring literal `test("imaginary")` must not pass; non-dict row must fail; nested subdirs discovered.
+        ts_lit = tmp / "example.test.ts"
+        ts_lit.write_text('const doc = \'test("imaginary", () => {})\';\n', encoding="utf-8")
+        led_lit = tmp / "test_coverage_lit.json"
+        led_lit.write_text(json.dumps({"files": [{"ts_file": "a.test.ts", "status": "ported_new", "pion_refs": [{"file": ts_lit.name, "test": "imaginary"}]}]}), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_lit])["errors"]),
+               "ledger rejects ghost test name inside TS string literal", failures)
+        led_bad = tmp / "test_coverage_bad.json"
+        led_bad.write_text(json.dumps({"entries": ["corrupted-row"]}), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, set(), [led_bad])["errors"]),
+               "ledger rejects non-dict corrupted entry row", failures)
+        nested = tmp / "pion" / "station-host" / "tests" / "matrix"
+        nested.mkdir(parents=True)
+        (nested / "test_coverage_extra.json").write_text(json.dumps([{"ts_file": "ghost.test.ts", "status": "partial"}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, set())["errors"]),
+               "ledger discovery recurses into nested subdirectories", failures)
+        n += 7
+
+    # Part C: R2 adversarial checks (else-if refusal dominance, unresolved handlers, string-not-call, block-scoped receiver).
+    mesh_f = "pion/station-host/host_mesh/src/member.pion"
+
+    def _mesh_routes(body: str, others: str = "") -> tuple[set[str], list[dict[str, Any]]]:
+        s = "fn Plane::member_ask(self : Plane, method : String, path : String) -> Unit {\n" + body + "\n}\n" + others
+        rs, us = pion_routes.member_routes_of([(mesh_f, s)], [])
+        return {r["canonical"] for r in rs}, us
+
+    got_u1, unk_u1 = _mesh_routes('  if method == "GET" && path == "/sample" { dynamic_dispatch(method,path) }')
+    _check("GET /sample" not in got_u1 and bool(unk_u1), f"unknown handler is unresolved, not covered: {(got_u1, unk_u1)}", failures)
+    got_u2, unk_u2 = _mesh_routes('  if path == "/sample" {\n    if method == "GET" { return reply(200,"{}") }\n    dynamic_dispatch(method,path)\n  }')
+    _check("GET /sample" in got_u2 and bool(unk_u2), f"narrow unknown remainder keeps GET and records unresolved: {(got_u2, unk_u2)}", failures)
+    got_e, _ = _mesh_routes('  if path == "/example" { return said(405,"unavailable") } else if method == "GET" && path == "/example" { return reply(200,"{}") }')
+    _check("GET /example" not in got_e, f"else-if after path refusal is not covered: {got_e}", failures)
+    got_s, _ = _mesh_routes('  let doc = "helper(method,path)"', 'fn helper(method : String,path : String) -> Unit {\n  if method == "GET" && path == "/unused" { return reply(200,"{}") }\n}')
+    _check("GET /unused" not in got_s, f"string literal never creates a call edge: {got_s}", failures)
+    recv_src = (
+        'struct Live {}\nstruct Unused {}\n'
+        'fn Plane::member_ask(self : Plane, receiver : Live, method : String, path : String) -> Reply {\n'
+        '  let answer = receiver.dispatch(method,path)\n'
+        '  if method == "TRACE" {\n    let receiver = Unused::{}\n    log_it(receiver)\n  }\n  answer\n}\n'
+        'fn Live::dispatch(self : Live, method : String, path : String) -> Reply {\n  if method == "GET" && path == "/live" { return reply(200,"{}") }\n  said(405,"unsupported")\n}\n'
+        'fn Unused::dispatch(self : Unused, method : String, path : String) -> Reply {\n  if method == "GET" && path == "/dead" { return reply(200,"{}") }\n  said(405,"unsupported")\n}\n'
+    )
+    rows_rv, _ = pion_routes.member_routes_of([(mesh_f, recv_src)], [])
+    _check({r["canonical"] for r in rows_rv} == {"GET /live"}, f"block-scoped receiver binding keeps GET /live, got {rows_rv}", failures)
+    n += 5
+
+    # Part F: multiline stub and unconditional 503 -> needs_review (not runtime_guard).
+    _check(stubs.scan_stubs_of([("x.pion", 'fn f() -> Result[Unit,String] {\n  Err(\n    "not implemented"\n  )\n}')])["by_tier"]["stub"] == 1,
+           "multiline Err(\"not implemented\") is classified as stub", failures)
+    u503 = stubs.scan_stubs_of([("x.pion", 'fn handle() -> Reply {\n  return said(503,"feature unavailable")\n}')])["findings"]
+    _check(bool(u503) and all(x["tier"] != "runtime_guard" for x in u503), f"unconditional 503 is not runtime_guard: {u503}", failures)
+    n += 2
     return n
 
 
@@ -346,7 +397,41 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
         patched_c = part_c.audit_http_routes(repo)
     _check(route_status(patched_c, "POST", "/uploads") != "covered",
            f"front-door refusal dominates session_files_route for POST /uploads, got {route_status(patched_c, 'POST', '/uploads')}", failures)
-    n += 5
+
+    # Disconnecting both MemberNote::Asked queue edges must prevent downstream sessions routes from being covered.
+    mesh_path = repo / "pion/station-host/host_mesh/src/member.pion"
+    hub_path = repo / "pion/station-host/host_mesh/src/hub_member.pion"
+    vault_path = repo / "pion/station-host/host_sessions/src/vault_mcp.pion"
+
+    def _cut_queues(p: Path) -> str:
+        txt = orig_read(p)
+        if p == mesh_path:
+            return txt.replace("if queue.put(note) {", "if false {", 1)
+        if p == hub_path:
+            return txt.replace("if !queue.put(note) {", "if true {", 1)
+        return txt
+
+    with patch.object(pion_routes, "read_text", _cut_queues):
+        cut_c = part_c.audit_http_routes(repo)
+    _check(route_status(cut_c, "POST", "/uploads") != "covered",
+           f"cutting both ingress queue edges removes POST /uploads coverage, got {route_status(cut_c, 'POST', '/uploads')}", failures)
+
+    # Disconnecting VaultRuns::run -> self.door.member must remove all /vault/* coverage.
+    def _cut_vault(p: Path) -> str:
+        txt = orig_read(p)
+        if p == vault_path:
+            return txt.replace("let (status,body) = self.door.member(w,m,ask.method,rest,query,ask.body,told=Some(told))", 'let (status,body) = (405,"{}")', 1)
+        return txt
+
+    with patch.object(pion_routes, "read_text", _cut_vault):
+        vcut_c = part_c.audit_http_routes(repo)
+    v_cov = [r["canonical"] for r in vcut_c["routes"] if r["door"] == "member" and " /vault/" in r["canonical"] and r["status"] == "covered"]
+    _check(v_cov == [], f"disconnecting VaultRuns::run leaves 0 /vault/ routes covered, got {v_cov}", failures)
+
+    # Nested Vault plain_route inherits /vault prefix: all 4 routes covered.
+    for meth, pth in (("GET", "/vault/plain"), ("GET", "/vault/plain/item"), ("PUT", "/vault/plain"), ("PUT", "/vault/plain/lasts")):
+        _check(route_status(c, meth, pth) == "covered", f"nested vault route {meth} {pth} is covered, got {route_status(c, meth, pth)}", failures)
+    n += 11
     listeners = set(node_routes.listener_files(repo))
     unclassified = sorted(listeners - set(node_routes.DOORS) - set(node_routes.NOT_ROUTED))
     _check(not unclassified, f"every Node listener file is a door or says why not: {unclassified}", failures)
