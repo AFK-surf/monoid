@@ -98,7 +98,10 @@ fn subchats_search_topic(station : String, q : String) -> protocol::Topic {
 
 /// A parent's latest reads keep their searches alive, even when no UI subscribes to a search directly.
 fn ClientCore::subchats_watch(self : ClientCore, topic : protocol::Topic, next : Array[protocol::Topic]) -> Unit {
-  let parent = protocol::topic_key(topic)
+  self.replace_subchat_searches(protocol::topic_key(topic), next)
+}
+
+fn ClientCore::replace_subchat_searches(self : ClientCore, parent : String, next : Array[protocol::Topic]) -> Unit {
   let searches = self.station_searches
   let old = searches.subchats.get(parent).unwrap_or([])
   if next.length() == 0 { searches.subchats.remove(parent) }

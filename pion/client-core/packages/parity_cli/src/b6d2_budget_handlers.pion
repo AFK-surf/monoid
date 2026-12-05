@@ -209,6 +209,7 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     sql::SqlResult::Err(e) => return err_resp(e.to_string())
   } }
   sess.core = sync::ClientCore::new(j_s(args, "workspace"), j_s(args, "station"), sess.rt, sess.db, make_noop_transport(), fn() -> Unit {})
+  sess.core.utc_offset_min = j_i(args, "offsetMin")
   sess.core.set_viewer(j_s(args, "email"), sub=j_s(args, "sub"), role="owner")
   sess.core.note_station_link(sess.core.station, sync::ConnectionState::Connected)
   return ok_resp(base_codec::json_bool(true))

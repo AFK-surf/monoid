@@ -19,13 +19,14 @@ struct SearchItemTime {
 struct SearchStamps {
   items : Map[Int64, Map[Int64, Array[SearchItemTime]]]
   times : Map[Int64, SearchStamp]
+  profiles : Map[String, Bool]
   mut offset : Int
   mut now : Int64
   mut wake : Option[effect::Fiber[Unit]]
 }
 
 fn SearchStamps::new() -> SearchStamps {
-  SearchStamps::{ items: Map::new(), times: Map::new(), offset: 0, now: 0L, wake: None }
+  SearchStamps::{ items: Map::new(), times: Map::new(), profiles: Map::new(), offset: 0, now: 0L, wake: None }
 }
 
 fn SearchStamps::clear(self : SearchStamps) -> Unit {
@@ -44,7 +45,7 @@ fn SearchStamps::cancel_wake(self : SearchStamps) -> Unit {
 }
 
 fn topic_has_minute_words(t : protocol::Topic) -> Bool {
-  t.name == "search" || t.name == "chatSearch" || t.name == "profiles" || t.name == "profilesOverview" ||
+  t.name == "search" || t.name == "chatSearch" || t.name == "profilesOverview" ||
   t.name == "linkPreview" || t.name == "filePeek"
 }
 
@@ -60,8 +61,20 @@ fn ClientCore::topic_clock_follow(self : ClientCore, showing : Bool = false) -> 
     }
     for id in gone { self.search_stamps.items.remove(id) }
     let mut active = false
+    let profiles_shown : Map[String, Bool] = Map::new()
     for t in self.all_active_topics() {
-      if topic_has_minute_words(t) { active = true; break }
+      if t.name == "profiles" {
+        let key = protocol::topic_key(t)
+        if self.search_stamps.profiles.get(key).is_some() {
+          profiles_shown.set(key, true)
+          active = true
+        }
+      } else if topic_has_minute_words(t) {
+        active = true
+      }
+    }
+    for key in self.search_stamps.profiles.keys() {
+      if profiles_shown.get(key).is_none() { self.search_stamps.profiles.remove(key) }
     }
     if !active {
       self.search_stamps.cancel_wake()
@@ -83,9 +96,13 @@ fn ClientCore::topic_clock_follow(self : ClientCore, showing : Bool = false) -> 
             self.emit_wire_out(json, bytes=bytes)
           }
         }
-        for name in ["profiles", "profilesOverview"] {
-          self.push_topic_changes(name)
+        for pair in self.refresh_topic_with_topics("profiles", include=fn(t : protocol::Topic) -> Bool {
+          self.search_stamps.profiles.get(protocol::topic_key(t)).is_some()
+        }) {
+          let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
+          self.emit_wire_out(json, bytes=bytes)
         }
+        self.push_topic_changes("profilesOverview")
         self.topic_clock_follow()
       }
       done(slept)
@@ -93,12 +110,15 @@ fn ClientCore::topic_clock_follow(self : ClientCore, showing : Bool = false) -> 
   }))
 }
 
-fn SearchStamps::at(self : SearchStamps, at : Int64, c : present::PresentClock) -> SearchStamp {
+fn SearchStamps::note_clock(self : SearchStamps, c : present::PresentClock) -> Unit {
   if self.offset != c.offset_min || c.now < self.now {
     self.times.clear()
     self.offset = c.offset_min
   }
   self.now = c.now
+}
+
+fn SearchStamps::at(self : SearchStamps, at : Int64, c : present::PresentClock) -> SearchStamp {
   match self.times.get(at) {
     Some(kept) if c.now < kept.until => return kept
     _ => ()
@@ -183,6 +203,7 @@ fn ClientCore::search_time_edits(self : ClientCore, id : Int64, topic : protocol
       schedule_search_time(timed, stamp.until, slot)
     }
   }
+  stamps.note_clock(c)
   Some(match changed {
     Some(next) => Some(present::cj_with(value, "items", base_codec::json_arr(next)))
     None => None
@@ -195,6 +216,7 @@ fn with_search_stamp(item : base_codec::Json, stamp : SearchStamp) -> base_codec
 
 fn ClientCore::search_chat_output(self : ClientCore, id : Int64) -> (store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json {
   let c = self.station_clock()
+  self.search_stamps.note_clock(c)
   let timed : Map[Int64, Array[SearchItemTime]] = Map::new()
   self.search_stamps.items.set(id, timed)
   let index = [0]
@@ -210,18 +232,22 @@ fn ClientCore::search_chat_output(self : ClientCore, id : Int64) -> (store::Sear
       schedule_search_time(timed, stamp.until, SearchItemTime::{ index: i, at: hit.last_active })
       with_search_stamp(item, stamp)
     } else { item }
-    if hit.archived != 0 || present::cj_true(raw, "pending") { return time }
+    if hit.archived != 0 || present::cj_true(raw, "pending") {
+      return present::as_shaped("ChatItem", time, tolerant=true)
+    }
     let ws = self.resolve_station_workspace(hit.station)
     let role = self.membership.role_of(ws).unwrap_or("")
     let admin = role == "owner" || role == "admin"
     let email = self.viewer_marks.me
-    let starter = email.length() > 0 && present::cj_string(present::cj_at(raw, "creator"), "id") == Some(email)
+    let creator = present::cj_at(raw, "creator")
+    let starter = email.length() > 0 &&
+    (present::cj_string(creator, "id") == Some(email) || present::cj_string(creator, "email") == Some(email))
     let mut out = time
     if (admin || starter) && workspaces.length() > 1 {
       out = present::cj_with(out, "mayShare", base_codec::json_bool(true))
     }
     if hit.thread.is_some() && role != "viewer" { out = present::cj_with(out, "mayPublish", base_codec::json_bool(true)) }
     if admin { out = present::cj_with(out, "mayMove", base_codec::json_bool(true)) }
-    out
+    present::as_shaped("ChatItem", out, tolerant=true)
   }
 }

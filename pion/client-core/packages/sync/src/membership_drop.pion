@@ -141,7 +141,10 @@ fn append_station_drop(plan : Array[(String, Array[base_codec::Json])], station 
 fn forget_stations_in_burst(b : sql::Burst, stations : Array[String], optional_tables : Array[String]) -> sql::SqlResult[Unit] {
   let plan : Array[(String, Array[base_codec::Json])] = []
   let tables = drop_workspace_station_tables()
-  for station in stations { append_station_drop(plan, station, tables, optional_tables) }
+  // A moved chat's old link still needs its redirect after the source station is gone.
+  let kept : Array[String] = []
+  for table in optional_tables { if table != "moved" { kept.push(table) } }
+  for station in stations { append_station_drop(plan, station, tables, kept) }
   run_drop_plan_in_burst(b, plan)
 }
 

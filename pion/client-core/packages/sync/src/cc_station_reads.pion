@@ -68,6 +68,7 @@ fn ClientCore::station_get_k(
   may : () -> Bool = fn() -> Bool { true },
   require_json : Bool = false,
   bounded : Bool = false,
+  on_request : Option[(RequestHandle) -> Unit] = None,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -126,7 +127,10 @@ fn ClientCore::station_get_k(
     if bounded {
       read_json_reply_k(self.station_streams_of(st).unwrap_or(streams_over(tr)), "GET", path, headers, Bytes::new(0), answer, may)
     } else {
-      (tr.request_k)("GET", path, headers, Bytes::new(0), answer)
+      match on_request {
+        Some(started) => started(tr.request_cancelable_k(self.rt, label + ":http", "GET", path, headers, Bytes::new(0), answer, before=may))
+        None => (tr.request_k)("GET", path, headers, Bytes::new(0), answer)
+      }
     }
   })
   true
@@ -503,7 +507,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
-  if topic_has_minute_words(topic) { self.topic_clock_follow() }
+  if topic_has_minute_words(topic) || topic.name == "profiles" { self.topic_clock_follow() }
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
   } else if topic.name == "chatSubchats" && !self.topic_held_now(protocol::topic_key(topic)) {

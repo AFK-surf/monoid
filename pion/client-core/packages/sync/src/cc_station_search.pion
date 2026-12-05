@@ -21,6 +21,7 @@ struct SearchHeld {
   mut refused : Option[(Int, protocol::CoreError)]
   /// The ask on its way (its number), 0 where none is.
   mut asking : Int64
+  mut request : Option[RequestHandle]
   /// The `authGen` of its station's workspace what it holds was asked in.
   mut gen : Int
 }
@@ -37,10 +38,46 @@ fn StationSearches::new() -> StationSearches {
   StationSearches::{ held: Map::new(), subchats: Map::new(), readers: Map::new(), next: 0L }
 }
 
+fn SearchHeld::cancel(self : SearchHeld) -> Unit {
+  self.asking = 0L
+  let request = self.request
+  self.request = None
+  match request { Some(h) => h.cancel(); None => () }
+}
+
+fn StationSearches::forget(self : StationSearches, key : String) -> Unit {
+  let held = self.held.get(key)
+  self.held.remove(key)
+  match held { Some(h) => h.cancel(); None => () }
+}
+
 fn StationSearches::clear(self : StationSearches) -> Unit {
-  self.held.clear()
+  for key in self.held.keys() { self.forget(key) }
   self.subchats.clear()
   self.readers.clear()
+}
+
+/// Forget the result and its dependent readers before any late station reply can be taken.
+fn ClientCore::drop_station_searches(self : ClientCore, owns : (String) -> Bool) -> Array[String] {
+  let affected : Array[String] = []
+  for parent in self.station_searches.subchats.keys() {
+    let old = self.station_searches.subchats.get(parent).unwrap_or([])
+    let next : Array[protocol::Topic] = []
+    for child in old {
+      if !owns(topic_text(child, "station")) { next.push(child) }
+    }
+    if old.length() != next.length() {
+      affected.push(parent)
+      self.replace_subchat_searches(parent, next)
+    }
+  }
+  for key in self.station_searches.held.keys() {
+    match self.station_searches.held.get(key) {
+      Some(held) if owns(held.station) => self.station_searches.forget(key)
+      _ => ()
+    }
+  }
+  affected
 }
 
 /// What a station is asked for a search (`#search`): `GET /search?q=&kinds=&limit=&archived=1&again=1`.
@@ -73,7 +110,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   for i in 0..<keys.length() {
     match self.station_searches.held.get(keys[i]) {
       Some(h) => if h.station == st && keys[i] != key && !self.topic_held_now(keys[i]) {
-        self.station_searches.held.remove(keys[i])
+        self.station_searches.forget(keys[i])
       }
       None => ()
     }
@@ -81,7 +118,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let h = match self.station_searches.held.get(key) {
     Some(h) => h
     None => {
-      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st) }
+      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, request: None, gen: self.station_gen(st) }
       self.station_searches.held.set(key, h)
       h
     }
@@ -91,7 +128,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   if h.gen != gen {
     h.found = None
     h.refused = None
-    h.asking = 0L
+    h.cancel()
     h.gen = gen
   }
   match h.refused {
@@ -102,15 +139,16 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
     None => ()
   }
   // (one not answered is asked again: what it said goes meanwhile)
+  h.cancel()
   h.refused = None
   self.station_searches.next += 1L
   let n = self.station_searches.next
   h.asking = n
   let _ = self.rt.fork_quiet_named("search-settle:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: debounce search typing (`SEARCH_SETTLE_MS`)
-    effect::sleep_k(SEARCH_SETTLE_MS, fn(_ex : effect::Exit[Unit]) -> Unit {
-      self.search_ask(key, n, again)
-      fk(effect::Exit::Succeeded(()))
+    effect::sleep_k(SEARCH_SETTLE_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) { self.search_ask(key, n, again) }
+      fk(ex)
     })
   })
 }
@@ -126,13 +164,14 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
     return
   }
   if !self.topic_held_now(key) {
-    self.station_searches.held.remove(key)
+    self.station_searches.forget(key)
     return
   }
   let sent = self.station_get_k(h.station, station_search_path(h.topic, again), "search", fn(got : StationGot) -> Unit {
     match self.station_searches.held.get(key) {
       Some(now) => if now.asking == n && now.gen == self.station_gen(now.station) && self.topic_held_now(key) {
         now.asking = 0L
+        now.request = None
         match got {
           StationGot::Answered(status, said) =>
           if status >= 200 && status < 300 {
@@ -154,7 +193,15 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
       }
       None => ()
     }
-  })
+  }, on_drop=fn() -> Unit {
+    if h.asking == n {
+      h.asking = 0L
+      h.request = None
+    }
+  }, may=fn() -> Bool { h.asking == n }, on_request=Some(fn(request : RequestHandle) -> Unit {
+    if h.asking == n && !request.is_over() { h.request = Some(request) }
+    else { request.cancel() }
+  }))
   if !sent {
     h.asking = 0L
   }
@@ -164,7 +211,7 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
 fn ClientCore::search_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   let key = protocol::topic_key(topic)
   if !self.topic_held_now(key) {
-    self.station_searches.held.remove(key)
+    self.station_searches.forget(key)
   }
 }
 

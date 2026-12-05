@@ -132,13 +132,86 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.deepEqual(sql.all("SELECT station FROM thread ORDER BY station").map(row => row[0]), [st, sibling]);
       assert.deepEqual(await pion.call(sql, "budget.advance", { ms: 0 }), []);
       sql.exec("DROP TRIGGER prevent_entry_forget");
+      const redirects = [[st, "chat:c-old", sibling, 1, 2], [sibling, "chat:c-middle", sibling, 2, 3]];
+      for (const row of redirects) sql.run("INSERT INTO moved(station,session,there_station,thread,there) VALUES (?,?,?,?,?)", row);
       const frames = await pion.call(sql, "budget.cloudWorkspace", { value: view(2, ["oak"]) });
       assert.deepEqual(frames.filter(frame => frame.id > 0).map(frame => frame.id).sort(), [11, 12]);
       assert.deepEqual(sql.all("SELECT station FROM thread ORDER BY station").map(row => row[0]), [sibling]);
       assert.deepEqual(sql.all("SELECT station FROM entry ORDER BY station").map(row => row[0]), [sibling]);
+      assert.deepEqual(sql.all("SELECT station,session,there_station,thread,there FROM moved ORDER BY station"), redirects);
     } finally {
       sql.close();
     }
+  });
+
+  test("a cloud roster forgets actual SQLite inventory and aborts if it cannot read it", async () => {
+    const sql = openDb("forgotten-station-inventory.db");
+    const pion = getPion();
+    const workspace = "01J5N8Y2R4N7SZ6EM8KJQRXDC8";
+    const station = workspace + "/oak";
+    const stale = workspace + "/unlisted";
+    const other = workspace + "0/elsewhere";
+    const email = "lin@example.com";
+    const roster = rev => ({ id: workspace, role: "owner", rev, stations: [{ id: "oak" }] });
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+        user: { sub: "s1", email }, workspaces: [{ id: workspace, role: "owner" }],
+      })]);
+      sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify(roster(1))]);
+      for (const addr of [station, stale, other]) {
+        sql.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,1,1,0,?)", [
+          addr, JSON.stringify({ id: 1, title: "Stored", last: 0 }),
+        ]);
+      }
+      await pion.call(sql, "budget.open", { workspace, station, sub: "s1", email, openAccount: true, startMs: 60_000 });
+      const observed = { ...sql, all(query, params) {
+        if (query.includes("WITH RECURSIVE station_inventory") && query.includes("FROM thread ")) throw new Error("inventory read failed");
+        return sql.all(query, params);
+      } };
+      const commit = db => pion.call(db, "budget.cloudWorkspace", { value: roster(2) });
+      await assert.rejects(commit(observed), /inventory read failed/);
+      assert.equal(JSON.parse(sql.all("SELECT json FROM workspace WHERE id=?", [workspace])[0][0]).rev, 1);
+      assert.deepEqual(sql.all("SELECT station FROM thread ORDER BY station"), [[station], [stale], [other]]);
+      await commit(sql);
+      assert.deepEqual(sql.all("SELECT station FROM thread ORDER BY station"), [[station], [other]]);
+    } finally { sql.close(); }
+  });
+
+  test("a cloud station removal clears active station search results without touching the sibling", async () => {
+    const sql = openDb("forgotten-station-search.db");
+    const pion = getPion();
+    const workspace = "01J5N8Y2R4N7SZ6EM8KJQRXDC8";
+    const station = workspace + "/maple";
+    const sibling = workspace + "/oak";
+    const email = "lin@example.com";
+    const roster = (rev, ids) => ({ id: workspace, role: "owner", rev, stations: ids.map(id => ({ id })) });
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+        user: { sub: "s1", email }, workspaces: [{ id: workspace, role: "owner" }],
+      })]);
+      sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify(roster(1, ["maple", "oak"]))]);
+      for (const addr of [station, sibling]) {
+        sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview','{}')", [addr]);
+      }
+      await pion.call(sql, "budget.open", { workspace, station, sub: "s1", email, openAccount: true, startMs: 60_000 });
+      for (const [index, addr] of [station, sibling].entries()) {
+        await pion.call(sql, "budget.stationReplies", { station: addr, workspace, replies: [
+          { path: "/search?q=example", body: { items: [addr] } },
+        ] });
+        assert.equal((await pion.call(sql, "core.wire", { msg: {
+          id: 31 + index, subscribe: { topic: "stationSearch", station: addr, q: "example" },
+        } })).waiting, true);
+      }
+      const initial = await pion.call(sql, "budget.advance", { ms: 150 });
+      assert.deepEqual(initial.filter(f => f.id >= 31).map(f => [f.id, f.value.items]).sort(), [[31, [station]], [32, [sibling]]]);
+      const removed = await pion.call(sql, "budget.cloudWorkspace", { value: roster(2, ["oak"]) });
+      const cleared = removed.filter(f => f.id === 31 || f.id === 32);
+      assert.deepEqual(cleared.map(f => f.id), [31], "the removed station's active search clears");
+      assert.ok(cleared[0].waiting || cleared[0].error || cleared[0].value === null, JSON.stringify(cleared[0]));
+      assert.equal((await pion.call(sql, "budget.advance", { ms: 150 })).some(f => f.id === 31), false);
+    } finally { sql.close(); }
   });
 
   test("a station deleting a thread tells its active outline without reading another thread", async () => {
@@ -312,6 +385,30 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
     }
   });
 
+  test("choosing another language immediately updates the active workspace marks subscription", async () => {
+    const sql = openDb("marks-language.db");
+    const pion = getPion();
+    const station = "ws/st";
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({
+        id: "ws", name: "Example", role: "owner", stations: [{ id: "st", name: "Studio" }],
+      })]);
+      await pion.call(sql, "budget.open", { workspace: "ws", station, sub: "s1", email: "lin@example.com", openAccount: true });
+      const wire = msg => pion.call(sql, "core.wire", { msg });
+      assert.ok("ok" in await wire({ id: 10, call: "prefs.set", params: { language: "en" } }));
+      await pion.call(sql, "budget.snapshot", { chats: [{ id: "run", session: "run", title: "Example", mine: true, unread: true, agents: [] }] });
+      const first = (await wire({ id: 1, subscribe: { topic: "workspaceMarks" } })).value;
+      assert.equal(typeof first.workspaces.ws.label, "string");
+      assert.ok("ok" in await wire({ id: 11, call: "prefs.set", params: { language: "zh" } }));
+      const frame = (await pion.call(sql, "budget.advance", { ms: 0 })).find(item => item.id === 1);
+      assert.ok(frame, "changing language pushes to the original marks subscription");
+      const value = frame.value ?? await pion.call(sql, "collections.applyKeyed", { value: first, ops: frame.delta });
+      assert.notEqual(value.workspaces.ws.label, first.workspaces.ws.label);
+      assert.equal(value.workspaces.ws.items[0].session, first.workspaces.ws.items[0].session);
+    } finally { sql.close(); }
+  });
+
   test("profiles and profilesOverview share the same kept station rows", async () => {
     const sql = openDb("profile-rows.db");
     try {
@@ -361,9 +458,11 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       const marks = async id => (await pion.call(sql, "core.wire", { msg: { id, subscribe: { topic: "workspaceMarks" } } })).value.workspaces[workspace];
       assert.equal((await marks(4)).items[0].stationName, "Studio");
       pion.ran = [];
-      await pion.call(sql, "budget.cloudWorkspace", { value: roster(2, "Renamed Studio") });
-      const renamed = await pion.call(sql, "core.wire", { msg: { id: 3, subscribe: { topic: "profiles", scope: workspace } } });
-      assert.equal(renamed.value.items[0].where, "Renamed Studio");
+      const frames = await pion.call(sql, "budget.cloudWorkspace", { value: roster(2, "Renamed Studio") });
+      const renamed = frames.find(f => f.id === 1);
+      assert.ok(renamed, "the original profile subscription receives the rename");
+      const renamedValue = renamed.value ?? await pion.call(sql, "collections.applyKeyed", { value: first.value, ops: renamed.delta });
+      assert.equal(renamedValue.items[0].where, "Renamed Studio");
       assert.equal((await marks(5)).items[0].stationName, "Renamed Studio");
       assert.ok(pion.ran.every(q => !/tone IS NOT NULL OR .*asks = 1/.test(q)), "renaming a station reads no marked rows");
       assert.ok(writes(pion.ran).every(q => !/\bprofile_row\b/.test(q)), "renaming a station changes only the merge");
@@ -610,20 +709,24 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       const email = "lin@example.com";
       for (const workspace of ["ws", "other"]) {
         sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({
-          id: workspace, role: "owner", stations: workspace === "ws" ? [{ id: "st", name: "Studio" }] : [],
+          id: workspace, role: "member", stations: workspace === "ws" ? [{ id: "st", name: "Studio" }] : [],
         })]);
       }
       sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
         user: { sub: "s1", email },
-        workspaces: ["ws", "other"].map(id => ({ id, name: id, role: "owner" })),
+        workspaces: ["ws", "other"].map(id => ({ id, name: id, role: "member" })),
       })]);
-      putChat(sql, "run", { session: "run", title: "Example", creator: { id: email }, agents: [] });
+      putChat(sql, "run", { session: "run", title: "Example", creator: { id: "person-id", email }, agents: [{ runtime: "codex", agentText: "Codex", key: "test-session" }] });
       await pion.call(sql, "budget.open", { workspace: "ws", station, email, sub: "s1", openAccount: true });
       const ask = (id, subscribe) => pion.call(sql, "core.wire", { msg: { id, subscribe: { scope: "ws", ...subscribe } } });
       for (let i = 0; i < 2; i++) {
         const searched = (await ask(i * 2 + 1, { topic: "chatSearch", query: "Example" })).value.items;
         const listed = (await ask(i * 2 + 2, { topic: "chats" })).value.days.flatMap(day => day.items);
         assert.equal(searched.find(row => row.id === "run").mayShare, true);
+        const searchAll = (await ask(i + 5, { topic: "search", query: "Example" })).value.items;
+        for (const rows of [searched, searchAll]) {
+          assert.deepEqual(rows.find(row => row.id === "run").agents, [{ runtime: "codex", agentText: "Codex" }]);
+        }
         assert.equal("mayShare" in listed.find(row => row.id === "run"), false);
         putChat(sql, "another", { session: "another", title: "Example too", agents: [] });
       }
@@ -743,4 +846,100 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
     }
   });
 
+  test("an empty search in a non-UTC zone does not reread SQLite at the minute", async () => {
+    const sql = openDb("empty-search-clock.db");
+    const pion = getPion();
+    const station = "ws/st";
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({
+        id: "ws", name: "Example", role: "owner", stations: [{ id: "st" }],
+      })]);
+      await pion.call(sql, "budget.open", {
+        workspace: "ws", station, sub: "s1", email: "lin@example.com", openAccount: true,
+        startMs: Date.UTC(2026, 9, 6, 12), offsetMin: 540,
+      });
+      const first = await pion.call(sql, "core.wire", { msg: {
+        id: 1, subscribe: { topic: "chatSearch", scope: "ws", query: "absent" },
+      } });
+      assert.deepEqual(first.value.items, []);
+      const reads = [];
+      const observed = { ...sql, all(q, params) { reads.push(q); return sql.all(q, params); } };
+      assert.deepEqual(await pion.call(observed, "budget.advance", { ms: 120_000 }), []);
+      assert.deepEqual(reads, [], "clock-only work is independent of empty SQLite result sets");
+    } finally { sql.close(); }
+  });
+
+  test("an unchanged accounts page without a refill has no minute reads", async () => {
+    const sql = openDb("static-profile-clock.db");
+    try {
+      const pion = getPion();
+      await pion.open(sql);
+      const workspace = "01J5N8Y2R4N7SZ6EM8KJQRXDC8";
+      const station = workspace + "/st";
+      const roster = (rev, name) => ({ id: workspace, rev, name: "Example", role: "owner", stations: [{ id: "st", name }] });
+      sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+        user: { sub: "s1", email: "lin@example.com" }, workspaces: [{ id: workspace, role: "owner" }],
+      })]);
+      sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [
+        workspace, JSON.stringify(roster(1, "Studio")),
+      ]);
+      sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [station, JSON.stringify({
+        id: "st", name: "Studio", online: true, profiles: [{
+          id: "c1", name: "Claude", runtime: "claude", access: { kind: "subscription" }, enabled: true,
+          quota: { state: "ok", windows: [{ label: "Weekly", kind: "weekly", minutes: 10080, usedPercent: 40 }] },
+        }],
+      })]);
+      await pion.call(sql, "budget.open", { workspace, station, email: "lin@example.com", sub: "s1", openAccount: true });
+      const first = await pion.call(sql, "core.wire", { msg: { id: 1, subscribe: { topic: "profiles", scope: workspace } } });
+      assert.equal(first.value.items[0].profile.id, "c1");
+      assert.equal(first.value.items[0].profile.quota.windows[0].minutes, undefined);
+      assert.equal(first.value.items[0].profile.quota.windows[0].kind, undefined);
+      const reads = [];
+      const observed = { ...sql, all(q, params) { reads.push(q); return sql.all(q, params); } };
+      await pion.call(observed, "budget.advance", { ms: 60000 });
+      const rowReads = reads.filter(q => q.includes("JOIN profile_row"));
+      assert.equal(rowReads.length, 0, "unchanged no-refill page reread station profile rows");
+    } finally { sql.close(); }
+  });
+  test("forward read-only account answers profiles and marks without write attempts", async () => {
+    const sql = openDb("forward-current-views.db");
+    try {
+      const pion = getPion();
+      await pion.open(sql);
+      const workspace = "01J5N8Y2R4N7SZ6EM8KJQRXDC8";
+      const station = workspace + "/st";
+      const roster = (rev, name) => ({ id: workspace, rev, name: "Example", role: "owner", stations: [{ id: "st", name }] });
+      sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+        user: { sub: "s1", email: "lin@example.com" }, workspaces: [{ id: workspace, role: "owner" }],
+      })]);
+      sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [
+        workspace, JSON.stringify(roster(1, "Studio")),
+      ]);
+      sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [station, JSON.stringify({
+        id: "st", name: "Studio", online: true, profiles: [{
+          id: "c1", name: "Claude", runtime: "claude", access: { kind: "subscription" }, enabled: true,
+          quota: { state: "ok", windows: [{ label: "Weekly", kind: "weekly", minutes: 10080, usedPercent: 40 }] },
+        }],
+      })]);
+      sql.run("INSERT INTO profile_row(address,key,rows) VALUES (?,'pion/1/ja/accounts','[]')", [station]);
+      sql.exec("PRAGMA user_version = 1000; PRAGMA query_only = ON");
+      pion.ran = [];
+      await pion.call(sql, "budget.open", { workspace, station, email: "lin@example.com", sub: "s1", openAccount: true });
+      const first = await pion.call(sql, "core.wire", { msg: { id: 1, subscribe: { topic: "profiles", scope: workspace } } });
+      assert.equal(first.value.items[0].profile.id, "c1");
+      assert.equal(first.value.items[0].profile.quota.windows[0].minutes, undefined);
+      assert.equal(first.value.items[0].profile.quota.windows[0].kind, undefined);
+      const m = await pion.call(sql, "core.wire", { msg: { id: 5, subscribe: { topic: "workspaceMarks" } } });
+      assert.equal(m.value.workspaces[workspace].items.length, 0);
+      const o = await pion.call(sql, "core.wire", { msg: { id: 6, subscribe: { topic: "profilesOverview", scope: workspace } } });
+      assert.equal(o.value.pools[0].title, "Claude");
+      const reads = [];
+      const observed = { ...sql, all(q, params) { reads.push(q); return sql.all(q, params); } };
+      assert.ok("ok" in await pion.call(observed, "core.wire", { msg: { id: 7, call: "client.device", params: { app: "web", locale: "en-US" } } }));
+      assert.deepEqual(writes(pion.ran), []);
+      assert.ok(!reads.some(q => q.includes("SELECT 1 FROM profile_row") || q.includes("SELECT 1 FROM chat_row")),
+        "a language change does not look for writable cache keys in a forward read-only account");
+    } finally { sql.close(); }
+  });
 }
