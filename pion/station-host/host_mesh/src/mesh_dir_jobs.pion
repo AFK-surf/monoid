@@ -226,7 +226,8 @@ fn MeshDir::exchange_failed(self : MeshDir, j : DirJob, why : String, peer_faile
     return
   }
   if peer_failed {
-    self.said.push("a station's mesh directory was not brought level (" + j.peer.slice(0, 12) + ", " + j.workspace + "): " + why)
+    let peer_tag = if j.peer.length() > 12 { j.peer.slice(0, 12) } else { j.peer }
+    self.said.push("a station's mesh directory was not brought level (" + peer_tag + ", " + j.workspace + "): " + why)
     j.wait = if j.wait == 0L { PEER_RETRY_MS } else if j.wait * 2L > PEER_RETRY_MOST_MS { PEER_RETRY_MOST_MS } else { j.wait * 2L }
   } else {
     self.said.push("mesh directory update failed: " + why)
