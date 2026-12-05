@@ -310,7 +310,7 @@ test "parity(vault-uses-title-bounded): use_page resolves chatTitle boundedly vi
   let _ = db.run("INSERT INTO thread_sessions(thread,session,joined_at) VALUES(11,'s_auto',1)", [])
   up_put_req(db, "w", "r_auto", "granted", "{\"ws\":\"w\",\"id\":\"r_auto\",\"vault\":\"v1\",\"item\":\"i_auto\",\"session\":\"s_auto\",\"at\":101,\"mode\":\"env\",\"status\":\"granted\"}")
   // 3. Non-home multi-thread session with 400 historical memberships + prepared latest_thread_rows:
-  //    home query MUST start at threads_home with ZERO TEMP B-TREE, and latest picks "old-0"
+  //    home query MUST start at threads_home without scanning thread_sessions_session, and latest picks "old-0"
   let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,title,conv) VALUES('s_multi','w','t2','a@x','Session Multi','')", [])
   let _ = db.run("INSERT INTO threads(id,surface,title,auto_title,home) VALUES(20,'slack','first',NULL,NULL)", [])
   let _ = db.run("INSERT INTO threads(id,surface,title,auto_title,home) VALUES(21,'slack','old-0',NULL,NULL)", [])
@@ -325,7 +325,16 @@ test "parity(vault-uses-title-bounded): use_page resolves chatTitle boundedly vi
   let _ = db.run("INSERT INTO latest_thread_rows(session,has_last,last_delivery,joined_at,member_rowid,thread) VALUES('s_multi',1,1,1,1,20)", [])
   let _ = db.run("INSERT INTO latest_thread_rows(session,has_last,last_delivery,joined_at,member_rowid,thread) VALUES('s_multi',1,2,2,2,21)", [])
   up_put_req(db, "w", "r_multi", "granted", "{\"ws\":\"w\",\"id\":\"r_multi\",\"vault\":\"v1\",\"item\":\"i3\",\"session\":\"s_multi\",\"at\":102,\"mode\":\"env\",\"status\":\"granted\"}")
-  // 4. Removed session -> chatTitle: null
+  // 4. Unprepared session with 1 live thread + 400 dangling thread_sessions rows pointing to missing threads:
+  //    MUST NOT scan all 400 rows or misclassify as single-member; falls back to sessions.title ("Dangling Fallback")
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,title,conv) VALUES('s_dangling','w','t_dang','a@x','Dangling Fallback','')", [])
+  let _ = db.run("INSERT INTO threads(id,surface,title,auto_title,home) VALUES(30,'slack','Live Only',NULL,NULL)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,joined_at) VALUES(30,'s_dangling',1)", [])
+  for n in 0..<400 {
+    let _ = db.run("INSERT INTO thread_sessions(thread,session,joined_at) VALUES(?,'s_dangling',?)", [base_codec::json_int(9000 + n), base_codec::json_int(2 + n)])
+  }
+  up_put_req(db, "w", "r_dangling", "granted", "{\"ws\":\"w\",\"id\":\"r_dangling\",\"vault\":\"v1\",\"item\":\"i_dangling\",\"session\":\"s_dangling\",\"at\":102,\"mode\":\"env\",\"status\":\"granted\"}")
+  // 5. Removed session -> chatTitle: null
   up_put_req(db, "w", "r_gone", "granted", "{\"ws\":\"w\",\"id\":\"r_gone\",\"vault\":\"v1\",\"item\":\"i4\",\"session\":\"s_removed\",\"at\":103,\"mode\":\"env\",\"status\":\"granted\"}")
   let rows = up_read_uses(db, "w", "v1", None, 10)
   let page = use_page(db, rows, "v1", "")
@@ -341,6 +350,7 @@ test "parity(vault-uses-title-bounded): use_page resolves chatTitle boundedly vi
   debug_assert(by_item.get("i2") == Some(Some("Own chat")), "i2 exact chatTitle")
   debug_assert(by_item.get("i_auto") == Some(Some("Agent title")), "auto_title beats sessions.title")
   debug_assert(by_item.get("i3") == Some(Some("old-0")), "i3 exact chatTitle")
+  debug_assert(by_item.get("i_dangling") == Some(Some("Dangling Fallback")), "dangling memberships do not misclassify as single-member")
   debug_assert(by_item.get("i4") == Some(None), "removed session chatTitle is null")
   // 5. Incompatible latest_thread_meta version=2 keeps session title without sorting memberships
   let _ = db.run("UPDATE latest_thread_meta SET version=2 WHERE id=1", [])
@@ -371,5 +381,13 @@ test "parity(vault-uses-title-bounded): use_page resolves chatTitle boundedly vi
   let mut p_txt = ""
   for r in plan { p_txt = p_txt + row_text(r, "detail") + "\n" }
   debug_assert(p_txt.contains("SEARCH r USING PRIMARY KEY") && !p_txt.contains("TEMP B-TREE"), p_txt)
+  // 8. Production EXPLAIN QUERY PLAN on SINGLE_MEMBERSHIP_SQL uses thread_sessions_session index without TEMP B-TREE
+  let sm_plan = match db.all("EXPLAIN QUERY PLAN " + SINGLE_MEMBERSHIP_SQL, [text("s_dangling")]) {
+    Ok(rs) => rs
+    Err(e) => panic(e.message)
+  }
+  let mut sm_txt = ""
+  for r in sm_plan { sm_txt = sm_txt + row_text(r, "detail") + "\n" }
+  debug_assert(sm_txt.contains("thread_sessions_session") && !sm_txt.contains("TEMP B-TREE"), sm_txt)
   db.close()
 }

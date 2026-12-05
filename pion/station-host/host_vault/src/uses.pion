@@ -54,11 +54,14 @@ fn thread_given_title(row : Map[String, base_codec::Json]) -> Option[String] {
 let HOME_THREAD_TITLE_SQL : String =
 "SELECT t.title, t.auto_title FROM threads t INDEXED BY threads_home CROSS JOIN thread_sessions ts WHERE t.home = ?1 AND ts.thread = t.id AND ts.session = ?2 ORDER BY ts.joined_at DESC, ts.rowid DESC LIMIT 1"
 
+let SINGLE_MEMBERSHIP_SQL : String =
+"SELECT thread FROM thread_sessions WHERE session = ?1 LIMIT 2"
+
 // Resolve a session's chat title boundedly without scanning/sorting old memberships
 // (aligned with `senderTitleIfReady` + `given(thread)` in `station/src/sessions/messages.ts`):
-// 1) session's own home thread via `INDEXED BY threads_home CROSS JOIN thread_sessions` (O(1), no TEMP B-TREE),
+// 1) session's own home thread via `INDEXED BY threads_home CROSS JOIN thread_sessions` (starts at threads_home index, never scans historical thread_sessions_session),
 // 2) indexed `latest_thread_rows` when `latest_thread_meta.version = 1` and `latest_thread_scopes.complete = 1`,
-// 3) single-membership fast path (`LIMIT 2`),
+// 3) single-membership fast path (`SELECT thread FROM thread_sessions WHERE session = ?1 LIMIT 2`, then PK lookup on `threads` only when `length == 1`),
 // 4) title precedence: `threads.title` -> `threads.auto_title` -> `sessions.title` -> `session` key.
 // Returns `None` when the session does not exist (removed session).
 fn session_chat_title(db : sql_db::Db, session : String) -> Option[String] {
@@ -102,9 +105,15 @@ fn session_chat_title(db : sql_db::Db, session : String) -> Option[String] {
               _ => ()
             }
           } else {
-            // Bounded <= 1 membership check without sorting old memberships.
-            match db.all("SELECT t.title, t.auto_title FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 LIMIT 2", [text(session)]) {
-              Ok(rs) if rs.length() == 1 => thread_title = thread_given_title(rs[0])
+            // Bounded <= 1 raw membership check before touching `threads` so dangling rows neither scan nor misclassify as single-member.
+            match db.all(SINGLE_MEMBERSHIP_SQL, [text(session)]) {
+              Ok(rs) if rs.length() == 1 => match rs[0].get("thread") {
+                Some(tid) => match db.first("SELECT title, auto_title FROM threads WHERE id = ?1", [tid]) {
+                  Ok(Some(row)) => thread_title = thread_given_title(row)
+                  _ => ()
+                }
+                None => ()
+              }
               _ => ()
             }
           }

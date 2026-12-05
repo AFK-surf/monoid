@@ -33,7 +33,7 @@
       "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_store_test.pion", "test": "parity(vault-boxes-growth): GET /vault/boxes filters 120 removed devices, preserves order/lock checks, boundary 31..33, empty lock, corrupt removed cert"}],
       "bugs_fixed": [],
       "missing_assertions": ["exact two-cert sort order assertion, inspected row count bound, and per-field revocation checks"],
-      "notes": "Covers 120 removed device certs filtered out, sorted active results, small-lock boundary 31..33, empty lock, and corrupt removed certificate isolation."
+      "notes": "Covers 120 removed device certs filtered out, active cert filtering and count, small-lock boundary 31..33, empty lock, and corrupt removed certificate isolation."
     },
     {
       "ts_file": "station/test/vault-cross-workspace.test.ts",
@@ -289,7 +289,7 @@
       "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_lifecycle_test.pion", "test": "parity(vault-core-personal-lock-recovery): seal/open context binding, no-lock 409 vault_needs_lock, workspace_check_lock, and recovery convergence"}],
       "bugs_fixed": [],
       "missing_assertions": ["personal lock recovery root chosen() graph, immutable recovery_pub, and dual-station recovery"],
-      "notes": "Covers concurrent dual-station recovery convergence via ?copy=1 and deterministic vault_supersedes winner."
+      "notes": "Covers same-store ?copy=1 sibling comparison via vault_supersedes."
     },
     {
       "ts_file": "station/test/vault-restore-startup.test.ts",
@@ -367,9 +367,9 @@
       "ts_file": "station/test/vault-uses-title-bounded.test.ts",
       "status": "partial",
       "pion_tests": [{"file": "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion", "test": "parity(vault-uses-title-bounded): use_page resolves chatTitle boundedly via home thread, latest_thread_rows, incompatible meta fallback, removed session, and per-page cache"}],
-      "bugs_fixed": ["pion/station-host/host_vault/src/uses.pion: bounded session_chat_title() with INDEXED BY threads_home CROSS JOIN (O(1), zero TEMP B-TREE), threads.title -> threads.auto_title -> sessions.title precedence, and per-page title_cache."],
+      "bugs_fixed": ["pion/station-host/host_vault/src/uses.pion: bounded session_chat_title() starts at threads_home index without scanning thread_sessions_session, uses raw LIMIT 2 membership probe before threads PK lookup, enforces threads.title -> threads.auto_title -> sessions.title precedence, and caches titles per page."],
       "missing_assertions": ["unprepared multi-thread session waiting for async prepareLatestThreads and re-checking vault membership before returning chatTitle"],
-      "notes": "Fixed real chatTitle gap in host_vault/src/uses.pion and ported regression test verifying home thread, latest_thread_rows EXPLAIN QUERY PLAN (no TEMP B-TREE), incompatible latest_thread_meta fallback, removed session, and per-page deduplication."
+      "notes": "Fixed real chatTitle gap in host_vault/src/uses.pion and ported regression test verifying home thread, dangling-membership single-member guard, latest_thread_rows EXPLAIN QUERY PLAN (no TEMP B-TREE), incompatible latest_thread_meta fallback, removed session, and exact per-row (item, chatTitle) pairing."
     },
     {
       "ts_file": "station/test/vault-version-race.test.ts",
