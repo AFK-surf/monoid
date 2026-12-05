@@ -126,3 +126,157 @@ test("a member lists the machine's own sessions, reads one and goes on with it i
     ep.close();
   }
 });
+
+test("machine-sessions enforces read-only and workspace boundaries, copies Codex rollouts, unarchives continued chats and imports agy in-process", { skip, timeout: 60000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({
+    language: "en", maxNudges: 0,
+    profiles: [
+      { id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] },
+      { id: "cx", name: "cx", runtime: "codex", home: "homes/cx", access: { kind: "openai-api", key: "sk-openai-fixture-key" }, models: ["gpt-6.2-astra"] },
+      { id: "ag", name: "ag", runtime: "agy", home: "homes/ag", access: { kind: "subscription" }, models: ["gemini-4-neon"] },
+    ],
+  });
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+  const membership = {
+    workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys,
+    joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers, revocations: [] }],
+  };
+  const p = await plane(() => ({ ...membership, workspaces: membership.joined }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+
+  const home = fresh("home2");
+  const project = fresh("project2");
+  const claudeId = "33333333-aaaa-bbbb-cccc-000000000003";
+  const codexId = "0199bbbb-bbbb-cccc-dddd-eeeeffff0001";
+  const otherCodexId = "0199cccc-bbbb-cccc-dddd-eeeeffff0002";
+  const agyId = "44444444-5555-6666-7777-888888888888";
+  const lines = (records: object[]) => records.map((r) => JSON.stringify(r)).join("\n") + "\n";
+
+  // Claude session
+  const projects = join(home, ".claude", "projects", "-project2");
+  mkdirSync(projects, { recursive: true });
+  writeFileSync(join(projects, `${claudeId}.jsonl`), lines([
+    { type: "user", cwd: project, timestamp: "2026-12-01T00:00:02.000Z", message: { content: "joined chat" } },
+    { type: "assistant", cwd: project, timestamp: "2026-12-01T00:00:06.000Z", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "Done." }] } },
+  ]));
+
+  // Codex multi-rollout session + unrelated rollout
+  const r1 = join(home, ".codex", "sessions", "2026", "12", "01");
+  const r2 = join(home, ".codex", "sessions", "2026", "12", "02");
+  mkdirSync(r1, { recursive: true });
+  mkdirSync(r2, { recursive: true });
+  writeFileSync(join(r1, `rollout-2026-12-01T00-00-00-${codexId}.jsonl`), lines([
+    { type: "session_meta", payload: { id: codexId, cwd: project } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "codex primary" }] } },
+  ]));
+  writeFileSync(join(r2, `rollout-2026-12-02T00-00-00-${codexId}_2.jsonl`), lines([
+    { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "codex sibling" }] } },
+  ]));
+  writeFileSync(join(r2, `rollout-2026-12-02T01-00-00-${otherCodexId}.jsonl`), lines([
+    { type: "session_meta", payload: { id: otherCodexId, cwd: project } },
+  ]));
+
+  // Antigravity CLI native SQLite DB + transcript.jsonl
+  const agyCli = join(home, ".gemini", "antigravity-cli");
+  mkdirSync(join(agyCli, "conversations"), { recursive: true });
+  const agyDb = new DatabaseSync(join(agyCli, "conversations", `${agyId}.db`));
+  agyDb.exec(`CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_id TEXT, title TEXT, created_at TEXT, updated_at TEXT);
+    INSERT INTO trajectory_meta VALUES ('${agyId}', '${agyId}', 'agy local chat', '2026-12-05T05:00:00.000Z', '2026-12-05T05:01:00.000Z');`);
+  agyDb.close();
+  const agyLogDir = join(agyCli, "brain", agyId, ".system_generated", "logs");
+  mkdirSync(agyLogDir, { recursive: true });
+  writeFileSync(join(agyLogDir, "transcript.jsonl"), lines([
+    { type: "USER_INPUT", content: "<USER_REQUEST>import me from agy</USER_REQUEST>", created_at: "2026-12-05T05:00:00.000Z" },
+    { type: "PLANNER_RESPONSE", content: "imported ok", created_at: "2026-12-05T05:00:05.000Z" },
+  ]));
+
+  const out = fresh("out2");
+  const station = await launch(a.data, a.app, { HOME: home, PATH: binOf("machine"), FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const eps = [await bound(), await bound(), await bound()];
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const openAs = async (ep: any, ws: string, role: string, email: string) => {
+      const opened = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt(ws, ep.id(), role, { sub: `user-${role}-${ws}`, email }));
+      assert.ok(opened.helloReply.ok, JSON.stringify(opened.helloReply));
+      const conn = opened.conn;
+      return async (method: string, path: string, body?: unknown) => {
+        const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+        const r = await adminRaw(conn, method, path, { "content-type": "application/json", "stillfail-lang": "en", ...(bytes ? { "content-length": String(bytes.length) } : {}) }, bytes);
+        const text = r.body.toString("utf8");
+        let json: any = null;
+        try { json = JSON.parse(text); } catch {}
+        return { status: r.status, text, json };
+      };
+    };
+    const one = <T>(sql: string, ...args: (string | number)[]): T | undefined => {
+      const d = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+      try { return d.prepare(sql).get(...args) as T | undefined; } finally { d.close(); }
+    };
+
+    const askOwner = await openAs(eps[0]!, "w1", "owner", "owner@example.com");
+    const askReadOnly = await openAs(eps[1]!, "w1", "viewer", "ro@example.com");
+    const askJoined = await openAs(eps[2]!, "w2", "owner", "joined@example.com");
+
+    // 1. Read-only member can list (200) but cannot continue (403).
+    assert.equal((await askReadOnly("GET", "/machine-sessions")).status, 200);
+    assert.equal((await askReadOnly("POST", "/machine-sessions", { runtime: "claude", id: claudeId })).status, 403);
+
+    // 2. Joined workspace owner cannot see or import agy, and continuing Claude stores ws = 'w2'.
+    const joinedList = await askJoined("GET", "/machine-sessions");
+    assert.equal(joinedList.status, 200);
+    assert.ok(!joinedList.json.sessions.some((s: any) => s.runtime === "agy"), "agy hidden from non-home owner");
+    assert.equal((await askJoined("POST", "/machine-sessions", { runtime: "agy", id: agyId })).status, 404);
+    const joinedMade = await askJoined("POST", "/machine-sessions", { runtime: "claude", id: claudeId });
+    assert.equal(joinedMade.status, 200, joinedMade.text);
+    const joinedKey = joinedMade.json.key as string;
+    assert.equal(one<{ ws: string }>("SELECT ws FROM sessions WHERE key = ?", joinedKey)?.ws, "w2");
+
+    // 3. Archiving the continued session and calling POST /machine-sessions again unarchives it.
+    assert.equal((await askJoined("POST", `/sessions/${encodeURIComponent(joinedKey)}/archive`)).status, 200);
+    assert.ok(one<{ archived_at: number | null }>("SELECT archived_at FROM sessions WHERE key = ?", joinedKey)?.archived_at !== null);
+    // Home owner must NOT unarchive w2's session.
+    const crossRetry = await askOwner("POST", "/machine-sessions", { runtime: "claude", id: claudeId });
+    assert.equal(crossRetry.status, 404);
+    assert.ok(one<{ archived_at: number | null }>("SELECT archived_at FROM sessions WHERE key = ?", joinedKey)?.archived_at !== null);
+    // Joined workspace owner unarchives it on repeat POST.
+    const joinedAgain = await askJoined("POST", "/machine-sessions", { runtime: "claude", id: claudeId });
+    assert.equal(joinedAgain.status, 200, joinedAgain.text);
+    assert.equal(joinedAgain.json.key, joinedKey);
+    assert.equal(one<{ archived_at: number | null }>("SELECT archived_at FROM sessions WHERE key = ?", joinedKey)?.archived_at, null);
+
+    // 4. Codex multi-rollout E2E copy.
+    const codexMade = await askOwner("POST", "/machine-sessions", { runtime: "codex", id: codexId });
+    assert.equal(codexMade.status, 200, codexMade.text);
+    assert.ok(existsSync(join(a.data, "transcripts", "codex", "2026", "12", "01", `rollout-2026-12-01T00-00-00-${codexId}.jsonl`)));
+    assert.ok(existsSync(join(a.data, "transcripts", "codex", "2026", "12", "02", `rollout-2026-12-02T00-00-00-${codexId}_2.jsonl`)));
+    assert.ok(!existsSync(join(a.data, "transcripts", "codex", "2026", "12", "02", `rollout-2026-12-02T01-00-00-${otherCodexId}.jsonl`)));
+
+    // 5. Home workspace owner lists, previews and imports Antigravity CLI conversation in-process (zero 501).
+    const ownerList = await askOwner("GET", "/machine-sessions");
+    assert.equal(ownerList.status, 200);
+    assert.ok(ownerList.json.sessions.some((s: any) => s.runtime === "agy" && s.id === agyId), "home owner sees agy session");
+    assert.equal((await askOwner("GET", `/machine-sessions/agy/${agyId}`)).status, 200);
+    const agyMade = await askOwner("POST", "/machine-sessions", { runtime: "agy", id: agyId });
+    assert.equal(agyMade.status, 200, agyMade.text);
+    const agyKey = agyMade.json.key as string;
+    const agyThread = agyMade.json.thread.id as number;
+    const agyNotice = one<{ notice: string }>("SELECT notice FROM entries WHERE thread = ? AND author_kind = 'station'", agyThread)!;
+    assert.equal(JSON.parse(agyNotice.notice).key, "station.session.imported");
+    const pubDb = join(a.data, "homes", "ag", "agy", ".gemini", "antigravity-cli", "conversations", `${agyId}.db`);
+    const pubLog = join(a.data, "homes", "ag", "agy", "sessions", `${agyId}.jsonl`);
+    assert.ok(existsSync(pubDb), "agy native db published");
+    assert.ok(existsSync(pubLog), "agy history jsonl published");
+    assert.ok(readFileSync(pubLog, "utf8").includes("import me from agy"));
+    assert.ok(!existsSync(join(a.data, "homes", "ag", "agy", ".gemini", "antigravity-cli", "conversations", `.machine-import-${agyId}`)));
+    assert.ok(!existsSync(join(a.data, "homes", "ag", "agy", "sessions", `.machine-import-${agyId}`)));
+    const agyAgain = await askOwner("POST", "/machine-sessions", { runtime: "agy", id: agyId });
+    assert.deepEqual([agyAgain.status, agyAgain.json.key, agyAgain.json.thread.id], [200, agyKey, agyThread]);
+  } finally {
+    for (const e of eps) e.close();
+  }
+});

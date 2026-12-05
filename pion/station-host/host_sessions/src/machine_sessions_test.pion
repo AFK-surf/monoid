@@ -1,5 +1,7 @@
 import "base_codec"
+import "host_runtime"
 import "sql_db"
+import "station_drivers"
 import "station_store"
 import "station_sys"
 
@@ -22,26 +24,34 @@ fn machine_read(path : String) -> String {
 
 test "a machine session gone on with is found by its runtime's id, a conversation left for a new one too, with its own chat" {
   let db = machine_db()
-  debug_assert(going_chat(db, "claude", "abc").unwrap_or(Some(("x", 0L))).is_none(), "none gone on with")
+  debug_assert(going_chat(db, "claude", "abc").unwrap_or(Some(("x", 0L, false, ""))).is_none(), "none gone on with")
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES('chat:c1','ember','chat:c1','claude','p','/w','t',0,5,'abc')", []).is_ok(), "session")
-  debug_assert(going_chat(db, "claude", "abc").unwrap_or(Some(("x", 0L))).is_none(), "no chat of its own yet: none")
+  debug_assert(going_chat(db, "claude", "abc").unwrap_or(Some(("x", 0L, false, ""))).is_none(), "no chat of its own yet: none")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(7,'chat','CHAT','100.000001',0,'chat:c1')", []).is_ok(), "its chat")
   match going_chat(db, "claude", "abc") {
-    Ok(Some((key, thread))) => { debug_assert(key == "chat:c1", key); debug_assert(thread == 7L, thread.to_string()) }
+    Ok(Some((key, thread, archived, ws))) => {
+      debug_assert(key == "chat:c1", key)
+      debug_assert(thread == 7L, thread.to_string())
+      debug_assert(!archived, "not archived")
+      debug_assert(ws == "", ws)
+    }
     _ => panic("found by its runtime's id")
   }
-  debug_assert(going_chat(db, "codex", "abc").unwrap_or(Some(("x", 0L))).is_none(), "another runtime's id is another session")
-  // (one that went on in a new conversation since: the one it left still names it)
-  debug_assert(db.run("UPDATE sessions SET runtime_session_id='def' WHERE key='chat:c1'", []).is_ok(), "went on anew")
+  debug_assert(going_chat(db, "codex", "abc").unwrap_or(Some(("x", 0L, false, ""))).is_none(), "another runtime's id is another session")
+  // (one that went on in a new conversation since: the one it left still names it; archived flag reported)
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='def', archived_at=42 WHERE key='chat:c1'", []).is_ok(), "went on anew")
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:c1','abc',NULL,1,'claude')", []).is_ok(), "ran in")
   match going_chat(db, "claude", "abc") {
-    Ok(Some((key, _))) => debug_assert(key == "chat:c1", key)
+    Ok(Some((key, _, archived, _))) => {
+      debug_assert(key == "chat:c1", key)
+      debug_assert(archived, "archived flag reported")
+    }
     _ => panic("found by a conversation it left")
   }
   db.close()
 }
 
-test "a Codex session's rollouts are copied under the station's transcripts as they lie under the machine's, the originals kept" {
+test "a Codex session's rollouts are copied under the station's transcripts, rejecting traversal, trailing slashes and cancellation" {
   let dir = scratch("machine-copy")
   let root = dir + "/codex/sessions"
   let id = "0199aaaa-bbbb-cccc-dddd-eeeeffff0000"
@@ -49,10 +59,12 @@ test "a Codex session's rollouts are copied under the station's transcripts as t
   machine_put(main, "{\"a\":1}\n")
   machine_put(root + "/2026/12/02/rollout-2026-12-02T10-00-00-" + id + "_2.jsonl", "{\"b\":2}\n")
   machine_put(root + "/2026/12/02/rollout-2026-12-02T11-00-00-0199ffff-0000-0000-0000-000000000000.jsonl", "{\"other\":3}\n")
-  let roots = base_codec::json_stringify(base_codec::json_obj([("roots", base_codec::json_obj([("claude", base_codec::json_str(dir + "/claude")), ("codex", base_codec::json_str(root))]))]))
+  // trailing slash on root must still match
+  let roots = base_codec::json_stringify(base_codec::json_obj([("roots", base_codec::json_obj([("claude", base_codec::json_str(dir + "/claude")), ("codex", base_codec::json_str(root + "/"))]))]))
   let found = MachineFound::{ runtime: "codex", id: id, cwd: dir, title: None, model: None, path: main }
   let shared = dir + "/data/transcripts/codex"
-  match copy_transcript(roots, found, shared) {
+  let stop = host_runtime::CancelToken::new()
+  match copy_transcript(roots, found, shared, stop) {
     Ok(copy) => debug_assert(copy == shared + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl", copy)
     Err(e) => panic(e)
   }
@@ -61,6 +73,55 @@ test "a Codex session's rollouts are copied under the station's transcripts as t
   debug_assert(station_sys::lstat_raw(shared + "/2026/12/02/rollout-2026-12-02T11-00-00-0199ffff-0000-0000-0000-000000000000.jsonl").is_none(), "another thread's not")
   debug_assert(station_sys::lstat_raw(shared + "/2026/12/01/rollout-2026-12-01T10-00-00-" + id + ".jsonl.part").is_none(), "nothing left half made")
   debug_assert(machine_read(main) == "{\"a\":1}\n", "the machine's own kept")
+  // traversal and out-of-root paths must be refused
   let elsewhere = MachineFound::{ ..found, path: dir + "/elsewhere/" + id + ".jsonl" }
-  debug_assert(copy_transcript(roots, elsewhere, shared).is_err(), "a transcript not under the machine's root is refused")
+  debug_assert(copy_transcript(roots, elsewhere, shared, stop).is_err(), "out-of-root refused")
+  let dotdot = MachineFound::{ ..found, path: root + "/../escape.jsonl" }
+  debug_assert(copy_transcript(roots, dotdot, shared, stop).is_err(), ".. traversal refused")
+  debug_assert(relative_under(root + "/", root + "/a/./b.jsonl").is_err(), ". segment refused")
+  debug_assert(relative_under(root + "/", root + "/a//b.jsonl").is_err(), "empty segment refused")
+  // cancelled token must abort before copying
+  host_runtime::cancel(stop)
+  debug_assert(copy_transcript(roots, found, shared + "-cancel", stop).is_err(), "cancelled copy aborted")
+}
+
+test "in-process agy machine import snapshots SQLite, exports history, publishes via hard links and enforces safety checks" {
+  let dir = scratch("agy-import")
+  let data = dir + "/data"
+  let agy_root = dir + "/machine/.gemini/antigravity-cli"
+  let id = "11111111-2222-3333-4444-555555555555"
+  let source = agy_root + "/conversations/" + id + ".db"
+  let log = agy_root + "/brain/" + id + "/.system_generated/logs/transcript.jsonl"
+  debug_assert(station_sys::mkdir_p(agy_root + "/conversations"), "conv dir")
+  let sdb = match sql_db::Db::create(source) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(sdb.exec("CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_id TEXT); INSERT INTO trajectory_meta VALUES ('" + id + "', '" + id + "');").is_ok(), "seed agy db")
+  sdb.close()
+  machine_put(log, "{\"type\":\"USER_INPUT\",\"content\":\"prefix <USER_REQUEST>hello agy</USER_REQUEST> suffix\",\"created_at\":\"2026-12-05T06:00:00.000Z\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"hi back\",\"created_at\":\"2026-12-05T06:00:01.000Z\"}\n")
+  let profile_home = data + "/homes/agy-p"
+  let stop = host_runtime::CancelToken::new()
+  // busy when -journal exists
+  machine_put(source + "-journal", "busy")
+  match agy_import_files_unlocked(id, source, profile_home, stop) { Err("busy") => (); _ => panic("journal should be busy") }
+  debug_assert(station_sys::unlink(source + "-journal"), "rm journal")
+  // happy path
+  let staged = match agy_import_files_unlocked(id, source, profile_home, stop) {
+    Ok((transcript, st)) => {
+      debug_assert(transcript == profile_home + "/agy/sessions/" + id + ".jsonl", transcript)
+      st
+    }
+    Err(code) => panic("agy import failed: " + code)
+  }
+  agy_cleanup_staging(staged)
+  let pub_db = station_drivers::agy_gemini_dir(profile_home, "/") + "/antigravity-cli/conversations/" + id + ".db"
+  let pub_log = profile_home + "/agy/sessions/" + id + ".jsonl"
+  debug_assert(station_sys::lstat_raw(pub_db).is_some(), "published native db")
+  let hist = machine_read(pub_log)
+  debug_assert(hist.contains("\"type\":\"user\"") && hist.contains("\"text\":\"hello agy\""), hist)
+  debug_assert(hist.contains("\"type\":\"assistant\"") && hist.contains("\"text\":\"hi back\""), hist)
+  debug_assert(station_sys::lstat_raw(staged.db_stage).is_none(), "db staging cleaned")
+  debug_assert(station_sys::lstat_raw(staged.log_stage).is_none(), "log staging cleaned")
+  // second import into same profile must fail with already_in_profile (collision)
+  match agy_import_files_unlocked(id, source, profile_home, stop) { Err("already_in_profile") => (); _ => panic("duplicate should be already_in_profile") }
+  // importing into same library must fail
+  match agy_import_files_unlocked(id, pub_db, profile_home, stop) { Err("same_library") => (); _ => panic("same library should be same_library") }
 }

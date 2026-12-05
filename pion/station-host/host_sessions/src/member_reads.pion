@@ -77,7 +77,6 @@ fn answer_read(w : World, db : sql_db::Db, data : String, names : Map[String, St
     Err(readops_core::ReadError::Refused(status, m)) => said(status, m)
     Err(e) => said(500, readops_core::read_error_message(e))
   }
-<<<<<<< HEAD
 }
 
 // What a member asks in: their `stillfail-lang` header, English where none.
