@@ -24,9 +24,10 @@ from typing import Any, Iterable
 from .common import blank_comments, pion_prod_files, read_text, rel, ts_prod_files
 
 _NAME = r"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*[A-Za-z0-9_]"
-_TS_SERVED = re.compile(r'(?:\bcase\s+"(' + _NAME + r')"\s*:|\b(?:\w+\.)?(?:method|type|kind|op)\s*[!=]==\s*"(' + _NAME + r')")')
+_TS_SERVED = re.compile(r'(?:\bcase\s+"(' + _NAME + r')"\s*:|\b(?:\w+\??\.)?(method|type|kind|op)\s*[!=]==\s*"(' + _NAME + r')")')
 _PION_ARM = re.compile(r'"(' + _NAME + r')"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"(' + _NAME + r')"\s*(?:=>|\|(?!\|))')
-_PION_EQ = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m)\s*==\s*"(' + _NAME + r')"')
+_PION_EQ = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m)(?:\(\))?\s*==\s*"(' + _NAME + r')"')
+_BUS_ON = re.compile(r'\bbus\.on\(\s*"(' + _NAME + r'|[a-z][A-Za-z0-9_-]*\.)"')
 # A hub frame's type, dotted or not, dispatched on in a hub file.
 _HUB_ARM = re.compile(r'"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|==\s*"([a-z][a-z.]*)"')
 _DOTTED = re.compile(r'"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*"')
@@ -43,9 +44,14 @@ NOT_METHOD = re.compile(r"^(?:e\.g|i\.e|v\d|node\.|[a-z]+\.(?:ts|js|mjs|json|md|
 HUB_PROTOCOL = "station/src/mesh/hub-protocol.ts"
 
 
-def _kind_of(source: str, name: str) -> str:
+NON_RPC_KINDS = frozenset({"lock_chain_event", "sessions_program"})
+
+
+def _kind_of(source: str, name: str, field: str | None = None) -> str:
     if re.match(r"^station/src/(?:sessions|agents|jobs)/mb-[\w-]+\.ts$", source):
-        return "sessions_program"  # (what the Pion sessions program asks of Node: the in-process host answers it)
+        return "sessions_program"  # (internal Node<->Pion sessions program bridge, not a peer/hub RPC)
+    if field == "kind" and source.startswith("station/src/cloud/"):
+        return "lock_chain_event"  # (lock-chain entry .kind discriminator, not a peer/hub RPC)
     if SLACK_API.match(name):
         return "platform_api"
     if source.startswith("station/src/group/"):
@@ -66,10 +72,14 @@ def node_served(files: Iterable[tuple[str, str]]) -> dict[str, dict[str, Any]]:
             continue
         text = blank_comments(raw, ts=True)
         for m in _TS_SERVED.finditer(text):
-            name = m.group(1) or m.group(2)
+            field = m.group(2)
+            name = m.group(1) or m.group(3)
             if NOT_METHOD.search(name):
                 continue
-            row = out.setdefault(name, {"method": name, "kind": _kind_of(source, name), "sources": []})
+            kind = _kind_of(source, name, field)
+            row = out.setdefault(name, {"method": name, "kind": kind, "sources": []})
+            if row["kind"] in NON_RPC_KINDS and kind not in NON_RPC_KINDS:
+                row["kind"] = kind
             if source not in row["sources"]:
                 row["sources"].append(source)
     return out
@@ -127,6 +137,12 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
             _taken(exact, parsed, m.group(1) or m.group(2), f, clean, m.end())
         for m in _PION_EQ.finditer(clean):
             _taken(exact, parsed, m.group(1), f, clean, m.end())
+        for m in _BUS_ON.finditer(clean):
+            n = m.group(1)
+            if n.endswith("."):
+                prefixes.append((n, f))
+            else:
+                exact[n].append(f)
         for m in _SERVE.finditer(clean):
             names = _array_names(clean, m.group(1)) or _array_names(by_pkg.get(f.split("/src/")[0], ""), m.group(1))
             if names is None:
@@ -182,6 +198,9 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
         r = node[name]
         if name in frames:
             continue
+        if r["kind"] in NON_RPC_KINDS:
+            rows.append({**r, "status": "non_rpc", "pion_handlers": [], "prefix_served_by": [], "parsed_not_consumed": []})
+            continue
         handlers = sorted(set(pion["exact"].get(name, []) + pion["listed"].get(name, [])))
         via = sorted({f for p, f in pion["prefixes"] if name.startswith(p)})
         rows.append({**r, "status": "covered" if handlers else "missing", "pion_handlers": handlers, "prefix_served_by": via,
@@ -203,13 +222,16 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
     rows.sort(key=lambda x: (x["kind"], x["method"]))
     missing = [x for x in rows if x["status"] == "missing"]
     other = [x for x in rows if x["status"] == "other_role"]
+    non_rpc = [x for x in rows if x["status"] == "non_rpc"]
     unhandled_prefix = sorted({x["method"] for x in missing if x["prefix_served_by"]})
+    real_rows = [x for x in rows if x["status"] not in ("other_role", "non_rpc")]
     return {
-        "total_node_rpcs": len(rows) - len(other),
-        "covered_count": len(rows) - len(missing) - len(other),
+        "total_node_rpcs": len(real_rows),
+        "covered_count": len(real_rows) - len(missing),
         "other_role": [x["method"] for x in other],
+        "non_rpc": [{"method": x["method"], "kind": x["kind"], "sources": x["sources"]} for x in non_rpc],
         "missing_count": len(missing),
-        "by_kind": {k: {"total": sum(1 for x in rows if x["kind"] == k), "missing": sum(1 for x in missing if x["kind"] == k)} for k in sorted({x["kind"] for x in rows if x["status"] != "other_role"})},
+        "by_kind": {k: {"total": sum(1 for x in real_rows if x["kind"] == k), "missing": sum(1 for x in missing if x["kind"] == k)} for k in sorted({x["kind"] for x in real_rows})},
         "prefix_served_without_handler": unhandled_prefix,
         "rpcs": rows,
     }

@@ -12,11 +12,20 @@ import of Node's `read`/`store` is never evidence."""
 from __future__ import annotations
 
 import collections
+import json
 import re
 from pathlib import Path
 from typing import Any
 
-from .common import blank_comments, read_text, walk_files
+from .common import blank_comments, read_text, rel, walk_files
+
+LEDGER_STATUSES = ("ported_new", "covered_existing", "partial", "deferred_gap", "deferred_parity4", "node_only")
+BURNDOWN_BUCKETS = (*LEDGER_STATUSES, "unmapped")
+MAX_LEDGER_LINES = 800
+LEDGER_DIRS = (
+    "pion/station-host/scripts/parity_audit_lib",
+    "pion/station-host/tests",
+)
 
 _NOT_LAUNCH = re.compile(r"^(?:assert\w*|ok|equal|notEqual|strictEqual|deepEqual|notStrictEqual|existsSync|statSync|String|skip|log|warn|error|basename|dirname|join|resolve|t\.skip|JSON\.stringify)$")
 
@@ -135,19 +144,155 @@ def classify(name: str, txt: str, resolvers: dict[str, str], e2e: dict[str, str]
     return {"path": f"station/test/{name}", "imports": imports, "test_type": test_type, "pion_status": status, "sub_status": sub, "criterion": crit}
 
 
+def discover_ledger_files(repo: Path) -> list[Path]:
+    out: list[Path] = []
+    for d in LEDGER_DIRS:
+        base = repo / d
+        if base.is_dir():
+            out.extend(sorted(base.glob("test_coverage_*.json"), key=lambda p: p.as_posix()))
+    return out
+
+
+def _extract_ledger_entries(data: Any, fname: str, errors: list[str]) -> list[dict[str, Any]]:
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if isinstance(data, dict):
+        raw = data.get("entries")
+        if raw is None:
+            raw = data.get("files")
+        if isinstance(raw, list):
+            return [x for x in raw if isinstance(x, dict)]
+    errors.append(f"{fname}: expected top-level list or dict with 'entries'/'files' list")
+    return []
+
+
+def _parse_pion_ref(item: Any) -> tuple[str | None, str | None]:
+    if isinstance(item, dict):
+        return item.get("file"), item.get("test")
+    if isinstance(item, str):
+        if "::" in item:
+            f, t = item.split("::", 1)
+            return f.strip(), t.strip()
+        return item.strip(), None
+    return None, None
+
+
+def validate_ledgers(repo: Path, valid_node_tests: set[str], ledger_files: list[Path] | None = None) -> dict[str, Any]:
+    """Machine-check all `test_coverage_*.json` ledgers: <= 800 lines, no duplicate node_test, every node_test exists
+    in `station/test/*.test.ts`, and every cited `pion_ref` (file + test name) exists in the repo."""
+    files = discover_ledger_files(repo) if ledger_files is None else ledger_files
+    errors: list[str] = []
+    seen_tests: dict[str, str] = {}
+    entries_by_test: dict[str, dict[str, Any]] = {}
+    file_summaries: list[dict[str, Any]] = []
+    clean_cache: dict[Path, str] = {}
+
+    def _clean_text(p: Path) -> str:
+        got = clean_cache.get(p)
+        if got is None:
+            is_ts = p.suffix in (".ts", ".mjs", ".js")
+            got = blank_comments(read_text(p), ts=is_ts)
+            clean_cache[p] = got
+        return got
+
+    for p in files:
+        fname = rel(repo, p)
+        raw = read_text(p)
+        line_count = len(raw.splitlines())
+        if line_count > MAX_LEDGER_LINES:
+            errors.append(f"{fname}: {line_count} lines exceeds limit {MAX_LEDGER_LINES}")
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            errors.append(f"{fname}: invalid JSON ({exc})")
+            continue
+        entries = _extract_ledger_entries(data, fname, errors)
+        file_summaries.append({"file": fname, "lines": line_count, "entries": len(entries)})
+        for idx, e in enumerate(entries):
+            ts_raw = e.get("ts_file") or e.get("node_test") or e.get("file") or ""
+            if not isinstance(ts_raw, str) or not ts_raw.strip():
+                errors.append(f"{fname}[{idx}]: missing ts_file/node_test")
+                continue
+            ts_path = ts_raw if ts_raw.startswith("station/test/") else f"station/test/{ts_raw}"
+            if ts_path in seen_tests:
+                errors.append(f"{fname}: duplicate node_test {ts_path} (already in {seen_tests[ts_path]})")
+            else:
+                seen_tests[ts_path] = fname
+            if ts_path not in valid_node_tests:
+                errors.append(f"{fname}: node_test {ts_path} does not exist in station/test/*.test.ts")
+            status = e.get("status", "")
+            if status not in LEDGER_STATUSES:
+                errors.append(f"{fname}: {ts_path} has invalid status {status!r}")
+            refs = e.get("pion_tests")
+            if refs is None:
+                refs = e.get("pion_refs") or []
+            if not isinstance(refs, list):
+                errors.append(f"{fname}: {ts_path} pion_tests/pion_refs must be a list")
+                refs = []
+            for ref in refs:
+                pf, tn = _parse_pion_ref(ref)
+                if not pf:
+                    errors.append(f"{fname}: {ts_path} has empty pion_ref")
+                    continue
+                target = repo / pf
+                if not target.is_file():
+                    errors.append(f"{fname}: {ts_path} cites missing pion_ref file {pf}")
+                    continue
+                if tn:
+                    pat = re.compile(r'(?:\b(?:test|it|describe)(?:\.\w+)?\s*\(\s*|\btest\s+)["\']' + re.escape(tn) + r'["\']')
+                    if not pat.search(_clean_text(target)):
+                        errors.append(f"{fname}: {ts_path} cites missing test {tn!r} in {pf}")
+            if ts_path not in entries_by_test and status in LEDGER_STATUSES:
+                entries_by_test[ts_path] = {"status": status, "ledger": fname, "pion_refs_count": len(refs)}
+
+    by_status = {st: sum(1 for v in entries_by_test.values() if v["status"] == st) for st in LEDGER_STATUSES}
+    return {
+        "files": file_summaries,
+        "total_entries": len(entries_by_test),
+        "by_status": by_status,
+        "errors": errors,
+        "entries_by_test": entries_by_test,
+    }
+
+
 def audit_station_tests(repo: Path) -> dict[str, Any]:
     resolvers = binary_resolvers(repo)
     e2e_dir = repo / "pion" / "station-host" / "tests" / "e2e"
     e2e = {p.name: read_text(p) for p in walk_files(e2e_dir, (".test.ts",))}
     tests = sorted((repo / "station" / "test").glob("*.test.ts"), key=lambda p: p.name)
     rows = [classify(p.name, read_text(p), resolvers, e2e) for p in tests]
+    valid_paths = {r["path"] for r in rows}
+    ledger = validate_ledgers(repo, valid_paths)
+    by_test = ledger.pop("entries_by_test")
+    bucket_counts: dict[str, int] = {b: 0 for b in BURNDOWN_BUCKETS}
+    for r in rows:
+        le = by_test.get(r["path"])
+        if le is not None:
+            bucket = le["status"]
+            r["ledger_status"] = le["status"]
+            r["ledger_file"] = le["ledger"]
+        elif r["pion_status"] == "ALREADY_COVERED_ON_PION":
+            bucket = "covered_existing"
+        elif r["pion_status"] == "NODE_ONLY":
+            bucket = "node_only"
+        else:
+            bucket = "unmapped"
+        r["burndown_bucket"] = bucket
+        bucket_counts[bucket] += 1
+    total = len(rows)
+    burndown = {
+        b: {"count": bucket_counts[b], "pct": round(100.0 * bucket_counts[b] / total, 2) if total else 0.0}
+        for b in BURNDOWN_BUCKETS
+    }
     return {
-        "total_tests": len(rows),
+        "total_tests": total,
         "binary_resolvers": dict(sorted(resolvers.items())),
         "by_test_type": dict(sorted(collections.Counter(r["test_type"] for r in rows).items())),
         "by_pion_status": dict(sorted(collections.Counter(r["pion_status"] for r in rows).items())),
         "by_sub_status": dict(sorted(collections.Counter(r["sub_status"] for r in rows).items())),
         "pion_host_e2e_count": len(e2e),
+        "ledger": ledger,
+        "burndown": burndown,
         "tests": rows,
     }
 

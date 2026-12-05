@@ -22,10 +22,13 @@ class Cons:
     methods: frozenset[str] | None = None
     path: str | None = None
     prefix: tuple[str, ...] = ()
+    suffix: tuple[str, ...] = ()
     length: int | None = None
     min_length: int = 0
     segs: tuple[tuple[int, frozenset[str]], ...] = ()
     not_paths: frozenset[str] = frozenset()
+    opaque: bool = False
+    excluded: tuple["Cons", ...] = ()
 
     def seg_map(self) -> dict[int, frozenset[str]]:
         return dict(self.segs)
@@ -38,6 +41,15 @@ class Cons:
             return None
         m[i] = new
         return _check(replace(self, segs=tuple(sorted(m.items()))))
+
+    def with_excluded(self, more: tuple["Cons", ...]) -> "Cons":
+        if not more:
+            return self
+        cur = list(self.excluded)
+        for item in more:
+            if not item.opaque and item not in cur:
+                cur.append(item)
+        return replace(self, excluded=tuple(cur))
 
     def and_(self, o: "Cons") -> "Cons | None":
         c: Cons | None = self
@@ -57,13 +69,22 @@ class Cons:
                 c = replace(c, prefix=o.prefix)
             elif c.prefix[: len(o.prefix)] != o.prefix:
                 return None
+        if o.suffix:
+            if len(o.suffix) >= len(c.suffix):
+                if c.suffix and o.suffix[-len(c.suffix):] != c.suffix:
+                    return None
+                c = replace(c, suffix=o.suffix)
+            elif c.suffix[-len(o.suffix):] != o.suffix:
+                return None
         if o.not_paths:
             c = replace(c, not_paths=c.not_paths | o.not_paths)
         if o.length is not None:
             if c.length is not None and c.length != o.length:
                 return None
             c = replace(c, length=o.length)
-        c = replace(c, min_length=max(c.min_length, o.min_length))
+        c = replace(c, min_length=max(c.min_length, o.min_length), opaque=c.opaque or o.opaque)
+        if o.excluded:
+            c = c.with_excluded(o.excluded)
         for i, v in o.segs:
             c = c.with_seg(i, v) if c is not None else None
             if c is None:
@@ -75,6 +96,8 @@ def _check(c: Cons) -> Cons | None:
     """None when the constraints cannot all hold."""
     if c.length is not None and c.length < c.min_length:
         return None
+    if c.length is not None and c.suffix and c.length < len(c.suffix):
+        return None
     if c.path is not None and c.path in c.not_paths:
         return None
     if c.path is not None:
@@ -85,6 +108,8 @@ def _check(c: Cons) -> Cons | None:
             return None
         if tuple(segs[: len(c.prefix)]) != c.prefix:
             return None
+        if c.suffix and (len(segs) < len(c.suffix) or tuple(segs[-len(c.suffix):]) != c.suffix):
+            return None
         for i, v in c.segs:
             if i >= len(segs) or (segs[i] not in v and PARAM not in v):
                 return None
@@ -93,9 +118,18 @@ def _check(c: Cons) -> Cons | None:
             if j == i and lit not in v:
                 return None
     if c.length is not None:
+        m = c.seg_map()
         for i, _ in c.segs:
             if i >= c.length:
                 return None
+        if c.suffix:
+            base = c.length - len(c.suffix)
+            for k, lit in enumerate(c.suffix):
+                idx = base + k
+                if idx < len(c.prefix) and c.prefix[idx] != lit:
+                    return None
+                if idx in m and lit not in m[idx]:
+                    return None
     return c
 
 
@@ -107,10 +141,13 @@ def resolve_path(c: Cons) -> str | None:
     if c.length is None:
         return None
     m = c.seg_map()
+    suf_start = c.length - len(c.suffix) if c.suffix else c.length
     segs: list[str] = []
     for i in range(c.length):
         if i < len(c.prefix):
             segs.append(c.prefix[i])
+        elif i >= suf_start:
+            segs.append(c.suffix[i - suf_start])
         elif i in m and len(m[i]) == 1:
             segs.append(next(iter(m[i])))
         elif i in m:
@@ -120,6 +157,52 @@ def resolve_path(c: Cons) -> str | None:
     if not segs or segs[0] == PARAM:
         return None if segs else "/"
     return "/" + "/".join(segs)
+
+
+def subsumes(ex: Cons, target: Cons) -> bool:
+    """Whether every concrete (method, path) satisfying `target` also satisfies `ex` (so an earlier unconditional
+    refusal or return on `ex` dominates `target`)."""
+    if ex.opaque:
+        return False
+    if (ex.methods is None and ex.path is None and not ex.prefix and not ex.suffix
+            and ex.length is None and ex.min_length == 0 and not ex.segs):
+        return False
+    if ex.methods is not None:
+        if target.methods is None or not (target.methods <= ex.methods):
+            return False
+    t_resolved = resolve_path(target)
+    if t_resolved is None:
+        return False
+    t_segs = [s for s in t_resolved.split("/") if s]
+    is_exact = PARAM not in t_segs
+    if ex.path is not None:
+        return is_exact and t_resolved == ex.path
+    if is_exact and t_resolved in ex.not_paths:
+        return False
+    if ex.prefix:
+        if len(t_segs) < len(ex.prefix):
+            return False
+        if any(t_segs[i] != lit for i, lit in enumerate(ex.prefix)):
+            return False
+    if ex.suffix:
+        if len(t_segs) < len(ex.suffix):
+            return False
+        base = len(t_segs) - len(ex.suffix)
+        if any(t_segs[base + i] != lit for i, lit in enumerate(ex.suffix)):
+            return False
+    if ex.length is not None and len(t_segs) != ex.length:
+        return False
+    if len(t_segs) < ex.min_length:
+        return False
+    for i, vals in ex.segs:
+        if i >= len(t_segs) or t_segs[i] == PARAM or t_segs[i] not in vals:
+            return False
+    return True
+
+
+def is_excluded(c: Cons) -> bool:
+    """Whether `c` is completely dominated by an earlier unconditional guard/refusal in `c.excluded`."""
+    return any(subsumes(ex, c) for ex in c.excluded)
 
 
 def split_segs(c: Cons) -> list[Cons]:
@@ -235,6 +318,7 @@ _PATH_V = r"(?:(?:[a-z_]+\.)*(?:path|api|route|rest)|path_of\(\s*\w+\s*\))"
 _ATOM_METHOD = re.compile(r"^" + _METHOD_V + r"\s*(==|!=)\s*" + _STR + r"$")
 _ATOM_PATH = re.compile(r"^" + _PATH_V + r"\s*(==|!=)\s*" + _STR + r"$")
 _ATOM_PREFIX = re.compile(r"^" + _PATH_V + r"\.starts_with\(\s*" + _STR + r"\s*\)$")
+_ATOM_SUFFIX = re.compile(r"^" + _PATH_V + r"\.ends_with\(\s*" + _STR + r"\s*\)$")
 _ATOM_SEG = re.compile(r"^(\w+)\[(\d+)\]\s*(==|!=)\s*" + _STR + r"$")
 _ATOM_LEN = re.compile(r"^(\w+)(\.length\(\))?\s*(==|!=|>=|>|<=|<)\s*(\d+)$")
 _ATOM_CONTAINS = re.compile(r"^\[([^\]]*)\]\.contains\(\s*(\w+)\[(\d+)\]\s*\)$")
@@ -265,9 +349,16 @@ def atom_cons(atom: str, neg: bool, scope: Scope, depth: int = 0) -> list[Cons] 
     m = _ATOM_PREFIX.match(a)
     if m:
         if neg or "?" in m.group(1):
-            return [Cons()]
+            return [Cons(opaque=True)]
         segs = tuple(s for s in (scope.path_prefix + m.group(1)).split("/") if s)
         return [Cons(prefix=segs, min_length=len(segs))]
+    m = _ATOM_SUFFIX.match(a)
+    if m:
+        val = m.group(1)
+        if neg or "?" in val or not val.startswith("/") or val.endswith("/"):
+            return [Cons(opaque=True)]
+        segs = tuple(s for s in val.split("/") if s)
+        return [Cons(suffix=segs, min_length=len(segs))] if segs else [Cons(opaque=True)]
     m = _ATOM_SEG.match(a)
     if m and m.group(1) in scope.parts:
         idx = int(m.group(2)) - scope.parts[m.group(1)]
@@ -280,7 +371,7 @@ def atom_cons(atom: str, neg: bool, scope: Scope, depth: int = 0) -> list[Cons] 
             return [Cons(segs=((idx, frozenset({lit})),), min_length=idx + 1)]
         if lit == "":
             return [Cons(min_length=idx + 1)]
-        return [Cons()]
+        return [Cons(opaque=True)]
     m = _ATOM_CONTAINS.match(a)
     if m and m.group(2) in scope.parts and not neg:
         idx = int(m.group(3)) - scope.parts[m.group(2)]
@@ -300,7 +391,7 @@ def atom_cons(atom: str, neg: bool, scope: Scope, depth: int = 0) -> list[Cons] 
                 return [Cons(min_length=n)]
             if op == ">":
                 return [Cons(min_length=n + 1)]
-            return [Cons()]
+            return [Cons(opaque=True)]
     m = _ATOM_ALIAS.match(a)
     if m and m.group(1) in scope.aliases:
         arr, i = scope.aliases[m.group(1)]
@@ -317,7 +408,9 @@ def atom_cons(atom: str, neg: bool, scope: Scope, depth: int = 0) -> list[Cons] 
             for p, v in zip(params, args):
                 text = re.sub(r"\b" + re.escape(p) + r"\b", v, text)
             return cons_of(text, scope, neg=neg, depth=depth + 1)
-    return [Cons()]
+    if a in ("true", "false"):
+        return [Cons()] if (a == "true") != neg else []
+    return [Cons(opaque=True)]
 
 
 def cons_of(expr: str, scope: Scope, neg: bool = False, depth: int = 0) -> list[Cons]:

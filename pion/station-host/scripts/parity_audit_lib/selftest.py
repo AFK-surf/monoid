@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
-from . import mcp, node_routes, part_b, pion_routes, rpcs
+from . import mcp, node_routes, part_b, part_c, pion_routes, rpcs, stubs
 from .common import pion_prod_files, read_text, rel, walk_files
 from .part_c import route_status
 from .regex_paths import expand
@@ -173,7 +175,104 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     _check("GET /sessions/:p/uses" not in got_c, "a branch that only refuses is no route", failures)
     _check("GET /drive/deny" not in got_c, "a refusal spanning lines is no route", failures)
     _check(not any(k.startswith("GET /profiles") for k in got_c), "a method guard holds after it (no GET under POST-only)", failures)
-    n += len(want) + 2
+    n += len(want) + 3
+
+    # Part C: narrow refusal (`parts[2] == "special"`) must preserve wildcard route `POST /tasks/:p/end`.
+    narrow_hdr = 'fn member_entry(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {\n  let parts = path.split("/")\n'
+    narrow_ref = '  if ask.method == "POST" && path.starts_with("/tasks/") && path.ends_with("/end") && parts[2] == "special" { return Some(said(405,"unsupported")) }\n'
+    narrow_ok = '  if ask.method == "POST" && path.starts_with("/tasks/") && path.ends_with("/end") && parts.length() == 4 { return Some(reply(200,"{}")) }\n  None\n}\n'
+    for prefix in ("", narrow_ref):
+        rows_nr, unk_nr = pion_routes.member_routes_of([("pion/station-host/host_sessions/src/entry.pion", narrow_hdr + prefix + narrow_ok)], [])
+        _check(any(r["canonical"] == "POST /tasks/:p/end" for r in rows_nr) or bool(unk_nr),
+               f"narrow refusal (has_refusal={bool(prefix)}) preserves POST /tasks/:p/end, got {(rows_nr, unk_nr)}", failures)
+        n += 1
+
+    # Part C: fully-qualified call resolution must not leak unqualified short names (`submit`) across packages.
+    pkg_a_src = '''fn member_entry(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+  submit(ask, path)
+}
+fn submit(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+  if ask.method == "POST" && path == "/alpha" { return Some(reply(200, "{}")) }
+  None
+}
+'''
+    pkg_b_src = '''fn submit(method : String, path : String) -> Option[host_http::Reply] {
+  if method == "POST" && path == "/beta-unrelated" { return Some(reply(200, "{}")) }
+  None
+}
+'''
+    rows_fq, _ = pion_routes.member_routes_of([
+        ("pion/station-host/pkg_a/src/a.pion", pkg_a_src),
+        ("pion/station-host/pkg_b/src/b.pion", pkg_b_src),
+    ], [])
+    fq_paths = {r["canonical"] for r in rows_fq}
+    _check("POST /alpha" in fq_paths and "POST /beta-unrelated" not in fq_paths,
+           f"qualified call resolution keeps pkg_a::submit and never leaks pkg_b::submit, got {sorted(fq_paths)}", failures)
+    n += 1
+
+    # Part D: `req.method()` and `bus.on(...)` recognized; lock-chain `.kind` and `mb-*.ts` separated as `non_rpc`.
+    pion_d2 = rpcs.pion_served([
+        ("pion/station-host/host_sessions/src/r.pion",
+         'fn h(req : Req) -> Unit {\n  if req.method() == "rig.add" { return }\n  bus.on("custom.ping", f)\n}\n'),
+    ])
+    node_d2 = rpcs.node_served([
+        ("station/src/rig/x.ts", 'switch (r.method) { case "rig.add": return 1; case "custom.ping": return 2; }\n'),
+        ("station/src/cloud/state.ts", 'const s = b?.kind === "member.remove" ? 1 : b?.kind === "station.remove" ? 2 : 0;\n'),
+        ("station/src/cloud/vault-lock.ts", 'if (e?.kind !== "device.remove") return;\n'),
+        ("station/src/sessions/mb-actor.ts", 'switch (msg.method) { case "chat.standsAt": return; }\n'),
+    ])
+    cmp_d2 = rpcs.compare(node_d2, pion_d2, [], set())
+    st_d2 = {x["method"]: x["status"] for x in cmp_d2["rpcs"]}
+    _check(st_d2.get("rig.add") == "covered" and st_d2.get("custom.ping") == "covered",
+           f"req.method() and bus.on() are recognized, got {st_d2}", failures)
+    _check(all(st_d2.get(m) == "non_rpc" for m in ("member.remove", "station.remove", "device.remove", "chat.standsAt")),
+           f"lock-chain .kind and mb-*.ts bridge messages are separated as non_rpc, got {st_d2}", failures)
+    _check(cmp_d2["missing_count"] == 0 and cmp_d2["total_node_rpcs"] == 2,
+           f"non_rpc excluded from real RPC counts, got {cmp_d2}", failures)
+    n += 3
+
+    # Part F: string literals stripped before scanning code tokens; 3-tier classification (`stub`/`needs_review`/`runtime_guard`).
+    stub_fx = stubs.scan_stubs_of([
+        ("pion/station-host/host_sessions/src/fx.pion",
+         'fn f() -> Unit {\n'
+         '  io_eprintln(w, "upstream returned 501 not implemented")\n'
+         '  let msg = "501 not implemented in docs"\n'
+         '  return reply(501, "{}")\n'
+         '  return said(503, "service temporarily unavailable")\n'
+         '  let x = ("gpus", base_codec::json_arr([]))\n'
+         '}\n'),
+    ])
+    _check(stub_fx["by_tier"] == {"stub": 1, "needs_review": 1, "runtime_guard": 1},
+           f"Part F strips string/log false positives and classifies 3 tiers, got {stub_fx}", failures)
+    n += 1
+
+    # Part B: ledger validation catches duplicates, missing node_test, ghost pion_ref, and >800-line files.
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        (tmp / "station" / "test").mkdir(parents=True)
+        (tmp / "pion" / "t").mkdir(parents=True)
+        (tmp / "pion" / "t" / "real_test.pion").write_text('test "real case" { () }\n', encoding="utf-8")
+        led1 = tmp / "test_coverage_a.json"
+        led2 = tmp / "test_coverage_b.json"
+        led_big = tmp / "test_coverage_big.json"
+        led1.write_text(json.dumps([
+            {"ts_file": "station/test/a.test.ts", "status": "ported_new",
+             "pion_tests": [{"file": "pion/t/real_test.pion", "test": "real case"}]},
+            {"ts_file": "station/test/ghost.test.ts", "status": "partial",
+             "pion_tests": [{"file": "pion/t/real_test.pion", "test": "nonexistent test"}]},
+        ]), encoding="utf-8")
+        led2.write_text(json.dumps({"entries": [
+            {"ts_file": "station/test/a.test.ts", "status": "partial",
+             "pion_tests": [{"file": "pion/t/missing_file.pion", "test": "x"}]},
+        ]}), encoding="utf-8")
+        led_big.write_text("[\n" + "\n" * 805 + "]\n", encoding="utf-8")
+        v = part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led1, led2, led_big])
+        errs = "\n".join(v["errors"])
+        _check("duplicate node_test" in errs, f"ledger catches duplicate node_test: {v['errors']}", failures)
+        _check("does not exist in station/test" in errs, f"ledger catches missing node_test: {v['errors']}", failures)
+        _check("missing test" in errs and "missing pion_ref file" in errs, f"ledger catches ghost pion_ref: {v['errors']}", failures)
+        _check("exceeds limit 800" in errs, f"ledger catches >800-line JSON: {v['errors']}", failures)
+        n += 4
     return n
 
 
@@ -228,7 +327,26 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
         if x["door"] != "member" and any(h["door"] != x["door"] for h in x["pion_handlers"]):
             failures.append(f"{x['door']} {x['canonical']} matched by another door's route: {x['pion_handlers']}")
     _check(route_status(c, "POST", "/batch") is not None, "Node's POST /batch (admin.ts) is extracted", failures)
-    n += 2
+    for op in ("cancel", "retry"):
+        _check(route_status(c, "POST", f"/drive/transfers/:p/{op}") == "covered",
+               f"real drive transfer route POST /drive/transfers/:p/{op} is covered, got {route_status(c, 'POST', f'/drive/transfers/:p/{op}')}", failures)
+    # Front-door refusal in members.pion must dominate downstream helper `session_files_route`.
+    members_path = repo / "pion/station-host/host_sessions/src/members.pion"
+    orig_read = pion_routes.read_text
+
+    def _patched_read(p: Path) -> str:
+        content = orig_read(p)
+        if p == members_path:
+            call = "  match session_files_route(w,s,db,owner,pool,ask,path,query)"
+            refuse = '  if ask.method == "POST" && path == "/uploads" { return Some(said(405,"unsupported")) }\n'
+            return content.replace(call, refuse + call, 1)
+        return content
+
+    with patch.object(pion_routes, "read_text", _patched_read):
+        patched_c = part_c.audit_http_routes(repo)
+    _check(route_status(patched_c, "POST", "/uploads") != "covered",
+           f"front-door refusal dominates session_files_route for POST /uploads, got {route_status(patched_c, 'POST', '/uploads')}", failures)
+    n += 5
     listeners = set(node_routes.listener_files(repo))
     unclassified = sorted(listeners - set(node_routes.DOORS) - set(node_routes.NOT_ROUTED))
     _check(not unclassified, f"every Node listener file is a door or says why not: {unclassified}", failures)
@@ -248,7 +366,7 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     for x in d["rpcs"]:
         if x["status"] == "covered" and x["kind"] not in ("hub_frame_out",):
             q = re.escape(x["method"])
-            if not any(re.search(r'(?:==\s*"' + q + r'"|"' + q + r'"\s*(?:=>|\|)|serve\(|SERVED)', pion_txt.get(h, "")) for h in x["pion_handlers"]):
+            if not any(re.search(r'(?:==\s*"' + q + r'"|"' + q + r'"\s*(?:=>|\|)|serve\(|SERVED|bus\.on\()', pion_txt.get(h, "")) for h in x["pion_handlers"]):
                 failures.append(f"rpc {x['method']} covered without a dispatch in {x['pion_handlers']}")
     n += 1
 
@@ -301,15 +419,17 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     n += 2
 
     # Sums and serialization.
+    _check(b["ledger"]["errors"] == [], f"Part B test coverage ledgers have zero errors: {b['ledger']['errors'][:5]}", failures)
+    _check(sum(v["count"] for v in b["burndown"].values()) == b["total_tests"], "Part B burndown sums", failures)
     _check(sum(a["status_counts"].values()) == a["total_files"] == len(a["files"]), "Part A sums", failures)
     _check(sum(b["by_pion_status"].values()) == b["total_tests"] == len(b["tests"]), "Part B sums", failures)
     _check(c["covered_count"] + c["stub_501_count"] + c["missing_count"] == c["total_node_routes"] == len(c["routes"]), "Part C sums", failures)
-    _check(d["covered_count"] + d["missing_count"] == d["total_node_rpcs"] == len(d["rpcs"]) - len(d.get("other_role", [])), "Part D sums", failures)
+    _check(d["covered_count"] + d["missing_count"] == d["total_node_rpcs"] == len(d["rpcs"]) - len(d.get("other_role", [])) - len(d.get("non_rpc", [])), "Part D sums", failures)
     _check(sum(e[f"{k}_count"] for k in mcp.STATUSES) == e["total_node_tools"], "Part E sums", failures)
-    _check(f["total_findings"] == len(f["findings"]), "Part F sums", failures)
+    _check(f["total_findings"] == len(f["findings"]) == sum(f["by_tier"].values()), "Part F sums", failures)
     _check(json.dumps(report, sort_keys=True) == json.dumps(json.loads(json.dumps(report)), sort_keys=True), "report round-trips as JSON", failures)
     _check("## A." in format_summary(report) and "## F." in format_summary(report), "summary renders", failures)
-    n += 8
+    n += 10
     return n
 
 

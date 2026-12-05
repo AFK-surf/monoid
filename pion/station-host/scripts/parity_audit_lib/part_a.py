@@ -36,6 +36,8 @@ def _issues_by_file(c: dict[str, Any], d: dict[str, Any], e: dict[str, Any]) -> 
         if r["status"] != "covered":
             issues[r["source"]].append(f"route {r['status']}: {r['door']} {r['canonical']}")
     for r in d["rpcs"]:
+        if r["status"] in ("other_role", "non_rpc"):
+            continue
         for s in r["sources"]:
             total[s] += 1
             if r["status"] != "covered":
@@ -50,7 +52,7 @@ def _issues_by_file(c: dict[str, Any], d: dict[str, Any], e: dict[str, Any]) -> 
 
 def audit_station_src(repo: Path, c: dict[str, Any], d: dict[str, Any], e: dict[str, Any], f: dict[str, Any]) -> dict[str, Any]:
     issues, total = _issues_by_file(c, d, e)
-    stub_files = collections.Counter(x["file"] for x in f["findings"])
+    stub_files = collections.Counter(x["file"] for x in f["findings"] if x.get("tier") != "runtime_guard")
     src_root = repo / "station" / "src"
 
     subdir_issue_count: dict[str, int] = collections.Counter()

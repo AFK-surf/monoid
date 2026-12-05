@@ -4,12 +4,11 @@ Registered doors: `routes.add/pattern("M", "/p", …)`, `routes.get/post/put/del
 any production file. `/admin-api/…` is the local admin door (Node has none: its loopback refuses the admin API),
 `/parts/…` the launcher's, anything else the agents', status and loopback doors.
 
-Member door (`stillfail/admin/1`): no table names its routes. Each function that answers a member (its signature takes a
-`MemberAsk` or `Viewer`, or it runs a member's job, and it returns an answer) is walked statement by statement:
-`if COND { … }` branches and early returns, `match` arms on the method, the path, a segment count or a segment alias,
-and the `let` bindings that name parts of the path (`pion_cond`). A branch whose constraints name a method and a whole
-path, and whose body is not only a refusal, is a route; one whose body says 501 is a stub. A function handed a path
-relative to a mount (`MOUNTS`) is read under that mount, which is checked against its caller's code."""
+Member door (`stillfail/admin/1`): traced strictly from the true member-door entry points (`Plane::member_ask` in
+`host_mesh/src/member.pion` and the `members_in.try_take()` loop in `host_sessions/src/actor.pion`), never by
+treating arbitrary helpers accepting `MemberAsk` or `Viewer` as independent roots. Statements are walked in order so
+front-door refusals dominate downstream helpers while narrow refusals preserve wildcard siblings; calls resolve by
+fully-qualified `(package, fn_or_Type::method)` only, never by unqualified short name across unrelated modules."""
 
 from __future__ import annotations
 
@@ -18,63 +17,39 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import PionFn, match_close, pion_functions, pion_prod_files, read_text, rel, blank_comments, line_of
-from .pion_cond import Cons, Scope, and_all, cons_of, resolve_path, split_segs, _split_top, _strip_parens
+from .common import PionFn, blank_comments, line_of, match_close, pion_functions, pion_prod_files, read_text, rel
+from .pion_calls import CALL_RE, JOB_CTOR_RE, PionIndex, call_args
+from .pion_cond import Cons, Scope, _split_top, _strip_parens, and_all, cons_of, is_excluded, resolve_path, split_segs
 from .regex_paths import canonical
 
-# A dispatcher reached with a path its caller cut, or a method its caller fixed: where it is read from, and what in the
-# caller says so (every string must be in the caller's file, else the audit stops: a mount never stands unchecked).
+# Async job/queue hops where an enum variant (rather than a direct call or `JobStruct::{...}` with `JobStruct::run`)
+# connects the member door to a cross-package worker. Verified against the caller's code and invoked at that branch.
 MOUNTS: list[dict[str, Any]] = [
     {
         "fn": "VaultDoor::route_with",
+        "pkg": "host_vault",
         "file": "pion/station-host/host_vault/src/member_routes.pion",
         "prefix": "/vault",
         "methods": None,
         "strip": "",
+        "trigger": "Grant(Member(",
         "evidence": ("pion/station-host/host_sessions/src/members.pion", ['if path.starts_with("/vault/")', "path.slice(6,path.length())"]),
-    },
-    {
-        "fn": "route_read",
-        "file": "pion/station/packages/reader_serve/src/proto.pion",
-        "prefix": "",
-        "methods": frozenset({"GET"}),
-        "strip": "/admin/api",
-        "evidence": ("pion/station-host/host_sessions/src/member_reads.pion", ['if ask.method != "GET" && !changed { return None }', 'reader_serve::route_read("/admin/api" + path']),
-    },
-    {
-        "fn": "presets_route",
-        "file": "pion/station-host/host_sessions/src/presets_routes.pion",
-        "prefix": "",
-        "methods": None,
-        "strip": "",
-        "evidence": ("pion/station-host/host_sessions/src/members.pion", ['if path == "/presets" || path.starts_with("/presets/")', "presets_route(at,owner.data,ask.method,path"]),
-    },
-    {
-        "fn": "projects_route",
-        "file": "pion/station-host/host_sessions/src/projects_routes.pion",
-        "prefix": "",
-        "methods": None,
-        "strip": "",
-        "evidence": ("pion/station-host/host_sessions/src/members.pion", ['(path.starts_with("/threads/") && path.ends_with("/classification"))', "projects_route(db,remoting.events,at.home,ws,ask.method,path"]),
-    },
-    {
-        "fn": "changed_read",
-        "file": "pion/station/packages/reader_serve/src/proto.pion",
-        "prefix": "",
-        "methods": frozenset({"POST"}),
-        "strip": "/admin/api",
-        "evidence": ("pion/station-host/host_sessions/src/member_reads.pion", ['let changed = ask.method == "POST" && path.starts_with("/changed/")', 'reader_serve::changed_read("/admin/api" + path']),
     },
 ]
 
-_ANSWERING = re.compile(r"->\s*(?:Option\[)*\s*(?:host_http::Reply|\(Int,\s*String\)|Route|Unit)(?!\w)")
+_ANSWERING = re.compile(r"->\s*(?:Option\[)*\s*(?:host_http::Reply|\(Int,\s*String\)|Route|SettingsResult|Unit)(?!\w)")
 _MEMBER_SIG = re.compile(r"\bMemberAsk\b|\bViewer\b")
-_MEMBER_RUN = re.compile(r"^Member\w+::run$")
 _REFUSAL = re.compile(
     r"^\s*(?:return\s+)?(?:None|Some\(\s*None\s*\)|(?:Some\(\s*)*(?:said|said_json|no|json_error|refuse|lock_said)\(\s*4\d\d"
     r"|(?:Some\(\s*)*host_http::Reply::\{\s*status\s*:\s*4\d\d|(?:Some\(\s*)*\(\s*4\d\d\s*,|Route::(?:Not|Missing|Refuse)\b)"
 )
-_INLINE_ASK = re.compile(r"^[ \t]*if\s+(ask\.method\s*==\s*\"[A-Z]+\"\s*&&\s*.*?(?:ask\.path|path_of\(ask\)).*?)\s*\{\s*$", re.M)
+
+_REG = re.compile(r'\broutes\.(add|pattern|get|post|put|delete|prefix|prefix_any)\(\s*(?:"([A-Z]+)"\s*,\s*)?"([^"]+)"')
+PION_DOORS = {"Agents": "agents", "Admin": "loopback", "LocalStatus": "status_socket"}
+
+_REAL_MESH_ENTRY = "pion/station-host/host_mesh/src/member.pion"
+_REAL_ACTOR_ENTRY = "pion/station-host/host_sessions/src/actor.pion"
+_REAL_MEMBERS_ENTRY = "pion/station-host/host_sessions/src/members.pion"
 
 
 def _route(door: str, method: str, path: str, file: str, line: int, how: str, stub: bool) -> dict[str, Any]:
@@ -85,16 +60,7 @@ def _route(door: str, method: str, path: str, file: str, line: int, how: str, st
 # Registrations
 # ---------------------------------------------------------------------------------------------------------------------
 
-_REG = re.compile(r'\broutes\.(add|pattern|get|post|put|delete|prefix|prefix_any)\(\s*(?:"([A-Z]+)"\s*,\s*)?"([^"]+)"')
-# The station's listeners as host_main serves them (`host_http::Door`), by the name of the Node door each stands for.
-PION_DOORS = {"Agents": "agents", "Admin": "loopback", "LocalStatus": "status_socket"}
-
-
 def _wiring(files: list[tuple[str, str]]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """Which doors each registering function's routes are on: read from the loop that serves the doors
-    (`let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } …`, the `if i == N { register_x(…routes…) }` blocks
-    in it) and from `serve_routes`' own (`routes.get("/healthz", …)` on all, `match door { LocalStatus => … }`).
-    Returns (function -> doors, "serve_routes:<door>" pseudo-entries for what serve_routes adds per door)."""
     fn_doors: dict[str, set[str]] = collections.defaultdict(set)
     common: dict[str, set[str]] = collections.defaultdict(set)
     for f, raw in files:
@@ -121,13 +87,12 @@ def _wiring(files: list[tuple[str, str]]) -> tuple[dict[str, set[str]], dict[str
                     expr = re.sub(r"\bi\s*==\s*(\d+)", lambda x: "True" if int(x.group(1)) == i else "False", cond)
                     expr = re.sub(r"\b(?!True\b|False\b)[a-z_]\w*\b", "True", expr).replace("&&", " and ").replace("||", " or ").replace("!", " not ")
                     try:
-                        if eval(expr, {"__builtins__": {}}):  # noqa: S307 (only True/False/and/or/not remain)
+                        if eval(expr, {"__builtins__": {}}):  # noqa: S307
                             which.add(PION_DOORS.get(doors[i], doors[i]))
                     except SyntaxError:
                         which |= {PION_DOORS.get(d, d) for d in doors}
                 for cm in re.finditer(r"(?:\b[\w]+::)?(\w+)\([^()]*\broutes\b", block):
                     fn_doors[cm.group(1)] |= which
-        # what serve_routes itself adds
     for f, raw in files:
         if "pub fn serve_routes(" not in raw:
             continue
@@ -150,7 +115,6 @@ def _wiring(files: list[tuple[str, str]]) -> tuple[dict[str, set[str]], dict[str
 def registered_routes(repo: Path) -> list[dict[str, Any]]:
     files = [(rel(repo, p), read_text(p)) for p in pion_prod_files(repo)]
     fn_doors, common = _wiring(files)
-    # a register function's doors reach the functions it hands its `routes` to
     calls: dict[str, set[str]] = collections.defaultdict(set)
     reg_fns: dict[str, list[tuple[str, PionFn]]] = collections.defaultdict(list)
     for f, raw in files:
@@ -191,7 +155,7 @@ def registered_routes(repo: Path) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The member door's dispatch
+# The member door's dispatch walker
 # ---------------------------------------------------------------------------------------------------------------------
 
 def _scope_of(fn: PionFn, predicates: dict[str, tuple[list[str], str]], prefix: str) -> Scope:
@@ -203,7 +167,6 @@ def _scope_of(fn: PionFn, predicates: dict[str, tuple[list[str], str]], prefix: 
         sc.parts[m.group(1)] = 1
     for m in re.finditer(r"\bfor\s+(\w+)\s+in\s+[\w.]+\.split\(\s*\"/\"\s*\)\s*\{\s*if\s+\1\s*!=\s*\"\"\s*\{\s*(\w+)\.push\(\s*\1\s*\)", body):
         sc.parts[m.group(2)] = 0
-    # (a parameter named `parts` is the caller's raw split: `personal_thread_mark(method, parts)`)
     if "parts : Array[String]" in fn.sig and "parts" not in sc.parts:
         sc.parts["parts"] = 1
     for m in re.finditer(r"\blet\s+(\w+)\s*=\s*(\w+)\[(\d+)\]\s*$", body, re.M):
@@ -216,30 +179,64 @@ def _scope_of(fn: PionFn, predicates: dict[str, tuple[list[str], str]], prefix: 
     return sc
 
 
-def _predicates(fns: list[PionFn]) -> dict[str, tuple[list[str], str]]:
-    """Boolean helpers whose body is one expression: inlined where a condition calls them."""
-    out: dict[str, tuple[list[str], str]] = {}
-    for fn in fns:
-        if not re.search(r"->\s*Bool\s*$", fn.sig.strip()):
-            continue
-        body = fn.body.strip()
-        if "\n" in body.strip() and len([ln for ln in body.splitlines() if ln.strip()]) > 1:
-            continue
-        params = re.findall(r"(\w+)\s*:", fn.sig[fn.sig.index("("):])
-        out[fn.short] = (params, body)
-    return out
+def _delegation_adjust(args: str, ctx: list[Cons], cur_strip: str) -> tuple[str, str]:
+    """Infer path prefix or strip transformation from a call's arguments (never hardcoded route names)."""
+    strip = cur_strip
+    prefix = ""
+    am = re.search(r'"(/[a-z0-9/_-]+)"\s*\+\s*(?:path|api|route|rest)\b', args)
+    if am:
+        strip = am.group(1)
+    sm = re.search(r"\b(?:path|api|route|rest)\.slice\(\s*(\d+)\s*,", args)
+    if sm:
+        n = int(sm.group(1))
+        for c in ctx:
+            if c.prefix:
+                joined = "/" + "/".join(c.prefix)
+                if len(joined) == n or len(joined) + 1 == n:
+                    prefix = joined
+                    break
+    return prefix, strip
+
+
+def _apply_early_return(ctx: list[Cons], cond: str, scope: Scope) -> list[Cons]:
+    """Update `ctx` after an early-return `if cond { return ... }` without DNF blowup:
+    narrow directly on single-conjunction or positive-constraint negations, and attach non-opaque positive guards to
+    `excluded` so unconditional refusals dominate downstream helpers while narrow refusals preserve wildcard siblings."""
+    pos = cons_of(cond, scope)
+    neg = cons_of(cond, scope, neg=True)
+    ex = tuple(p for p in pos if not p.opaque)
+    if len(neg) == 1 and not neg[0].opaque:
+        out = and_all(ctx, neg)
+    elif neg and len(neg) <= 4 and all(
+        not nc.opaque and (
+            nc.path is not None or nc.prefix or nc.suffix or nc.segs or nc.length is not None
+            or (nc.methods is not None and len(nc.methods) <= 3)
+        )
+        for nc in neg
+    ) and len(ctx) * len(neg) <= 64:
+        out = and_all(ctx, neg)
+    else:
+        out = ctx
+    return [c.with_excluded(ex) for c in out] if ex else out
 
 
 class _Walker:
-    def __init__(self, fn: PionFn, scope: Scope, strip: str, emit, callee_methods) -> None:
+    def __init__(self, idx: PionIndex, fn: PionFn, scope: Scope, vtypes: dict[str, tuple[str, str]],
+                 strip: str, emit, delegate, route_count, mounts_by_trigger: dict[str, dict[str, Any]],
+                 stack: frozenset[tuple[str, str]]) -> None:
+        self.idx = idx
+        self.pkg = idx.pkg_of_file[fn.file]
         self.fn = fn
         self.scope = scope
+        self.vtypes = vtypes
         self.strip = strip
         self.emit = emit
-        self.callee_methods = callee_methods
+        self.delegate = delegate
+        self.route_count = route_count
+        self.mounts_by_trigger = mounts_by_trigger
+        self.stack = stack
 
     def statements(self, text: str):
-        """Top-level statements of a block: (start, end) offsets, a statement ending at a newline at depth 0."""
         i, n = 0, len(text)
         while i < n:
             while i < n and text[i] in " \t\r\n;":
@@ -266,7 +263,6 @@ class _Walker:
             i = j + 1
 
     def walk(self, text: str, base: int, ctx: list[Cons]) -> list[Cons]:
-        """Walks a block's statements; what holds at its end (its early returns ruled out)."""
         for s, e in self.statements(text):
             if not ctx:
                 return ctx
@@ -276,11 +272,37 @@ class _Walker:
                 ctx = self.if_chain(stmt, base + s, ctx)
             elif _match_head(st):
                 ctx = self.match_stmt(stmt, base + s, ctx)
+            else:
+                self._trace_calls(stmt, ctx)
         return ctx
+
+    def _trace_calls(self, text: str, ctx: list[Cons]) -> int:
+        """Follow direct fully-qualified calls, async job constructors (`JobType::{...}` -> `JobType::run`), and
+        verified async-job mounts in `text`; returns routes emitted."""
+        emitted = 0
+        for trig, m in self.mounts_by_trigger.items():
+            if trig in text:
+                emitted += self.delegate((m["pkg"], m["fn"]), ctx, m["prefix"], m["strip"], m["methods"], self.stack)
+        for jm in JOB_CTOR_RE.finditer(text):
+            jpkg = jm.group(1) or self.pkg
+            jkey = (jpkg, f"{jm.group(2)}::run")
+            if jkey in self.idx.by_qname and jkey not in self.stack:
+                emitted += self.delegate(jkey, ctx, "", self.strip, None, self.stack)
+        for cm in CALL_RE.finditer(text):
+            key = self.idx.resolve_call(self.pkg, self.vtypes, cm)
+            if key is None or key in self.stack:
+                continue
+            args = call_args(text, cm.end() - 1)
+            if not re.search(r"\b(?:ask|path|api|route|rest|parts|method|viewer|call|m)\b", args):
+                continue
+            prefix, strip = _delegation_adjust(args, ctx, self.strip)
+            emitted += self.delegate(key, ctx, prefix, strip, None, self.stack)
+        return emitted
 
     def if_chain(self, stmt: str, at: int, ctx: list[Cons]) -> list[Cons]:
         pos = 0
         conds: list[str] = []
+        last_block = ""
         while True:
             m = re.match(r"\s*(?:else\s+)?if\s+", stmt[pos:])
             if not m:
@@ -292,6 +314,16 @@ class _Walker:
             cond = stmt[cstart:brace]
             end = match_close(stmt, brace)
             block = stmt[brace + 1:end - 1]
+            last_block = block
+            if cond.lstrip().startswith("let "):
+                self._trace_calls(cond, ctx)
+                self.walk(block, at + brace + 1, ctx)
+                pos = end
+                if not re.match(r"\s*else\b", stmt[pos:]):
+                    break
+                continue
+            # Also trace calls inside the condition (e.g. `if answered_now(ask, profiles.route(...)) { continue }`).
+            self._trace_calls(cond, ctx)
             branch = and_all(ctx, cons_of(cond, self.scope))
             self.branch(branch, block, at + brace + 1, "if")
             conds.append(cond)
@@ -301,14 +333,13 @@ class _Walker:
                 b2 = pos + em.end() - 1
                 rest = ctx
                 for c in conds:
-                    rest = and_all(rest, cons_of(c, self.scope, neg=True))
+                    rest = _apply_early_return(rest, c, self.scope)
                 self.branch(rest, stmt[b2 + 1:match_close(stmt, b2) - 1], at + b2 + 1, "else")
                 return ctx
             if not re.match(r"\s*else\s+if\b", stmt[pos:]):
                 break
-        # An early return: what follows holds only where none of the conditions did.
-        if len(conds) == 1 and _returns(block):
-            return and_all(ctx, cons_of(conds[0], self.scope, neg=True))
+        if len(conds) == 1 and _returns_or_continues(last_block):
+            return _apply_early_return(ctx, conds[0], self.scope)
         return ctx
 
     def match_stmt(self, stmt: str, at: int, ctx: list[Cons]) -> list[Cons]:
@@ -317,6 +348,8 @@ class _Walker:
         if brace < 0:
             return ctx
         subject = stmt[mm.end():brace].strip()
+        # Trace calls in match subject (e.g. `match session_files_route(...) { Some(r) => return r; None => () }`).
+        self._trace_calls(subject, ctx)
         body_end = match_close(stmt, brace)
         arms = _arms(stmt[brace + 1:body_end - 1])
         binding = bool(re.match(r"\s*let\b", stmt))
@@ -324,25 +357,27 @@ class _Walker:
         taken: list[Cons] = []
         for pat, guard, arm_body, off in arms:
             if pat.strip() == "_":
-                if binding and _returns(arm_body):
+                if binding and _returns_or_continues(arm_body):
                     continue
-                rest = [c for c in ctx if not any(t.and_(c) == c for t in taken)] if taken else ctx
+                rest = [c.with_excluded(tuple(t for t in taken if not t.opaque)) for c in ctx] if taken else ctx
                 self.branch(rest, arm_body, at + brace + 1 + off, "match_default")
                 continue
             pc = self.pattern_cons(subject, pat)
             if pc is None:
+                # Non-path/method match (e.g. `match Some(x)`): still walk arm bodies for nested dispatches/calls.
+                self.walk(arm_body, at + brace + 1 + off, ctx)
                 continue
             branch = and_all(ctx, pc)
             if guard:
                 branch = and_all(branch, cons_of(guard, self.scope))
-            taken.extend(pc)
+            taken.extend(branch)
             if binding:
-                if not _returns(arm_body):
+                if not _returns_or_continues(arm_body):
                     kept.extend(branch)
                 self.branch(branch, arm_body, at + brace + 1 + off, "match_binding")
             else:
                 self.branch(branch, arm_body, at + brace + 1 + off, "match")
-        if binding and kept and any(p.strip() == "_" and _returns(b) for p, _, b, _ in arms):
+        if binding and kept and any(p.strip() == "_" and _returns_or_continues(b) for p, _, b, _ in arms):
             return kept
         return ctx
 
@@ -358,9 +393,7 @@ class _Walker:
             for sub, val in zip(subs, vals):
                 if val == "_":
                     continue
-                if re.fullmatch(r"-?\d+", val):
-                    expr.append(f"{sub} == {val}")
-                elif re.fullmatch(r'"(?:\\.|[^"\\])*"', val):
+                if re.fullmatch(r"-?\d+", val) or re.fullmatch(r'"(?:\\.|[^"\\])*"', val):
                     expr.append(f"{sub} == {val}")
                 else:
                     return None
@@ -368,8 +401,6 @@ class _Walker:
         return out
 
     def refuses(self, block: str) -> bool:
-        """Whether every way out of a block is a refusal (None, a 4xx, `Route::Not`): its last statement and each
-        `return` in it, however many lines it spans."""
         stmts = list(self.statements(block))
         if not stmts:
             return False
@@ -378,18 +409,28 @@ class _Walker:
             return False
         return all(_REFUSAL.match(_expr_at(block, m.start())) for m in re.finditer(r"\breturn\b", block))
 
+    def _finish_path(self, path: str) -> str:
+        if self.strip and (path == self.strip or path.startswith(self.strip + "/")):
+            path = path[len(self.strip):] or "/"
+        if self.scope.path_prefix and not (path == self.scope.path_prefix or path.startswith(self.scope.path_prefix + "/")):
+            path = (self.scope.path_prefix + (path if path.startswith("/") else "/" + path)).rstrip("/") or "/"
+        return path
+
     def emit_only(self, ctx: list[Cons], at: int, how: str) -> None:
         for c in ctx:
-            # (a method named by a guard's `!= "A" && != "B"`, never the rest of all methods `!= "GET"` leaves)
             if c.methods is None or len(c.methods) > 3:
                 continue
             for one in split_segs(c):
                 path = resolve_path(one)
                 if path is None:
                     continue
-                if self.strip and (path == self.strip or path.startswith(self.strip + "/")):
-                    path = path[len(self.strip):] or "/"
+                path = self._finish_path(path)
                 for m in sorted(c.methods):
+                    probe = Cons(methods=frozenset({m}), path=path if ":p" not in path else None,
+                                 prefix=one.prefix, suffix=one.suffix, length=one.length,
+                                 min_length=one.min_length, segs=one.segs, excluded=one.excluded)
+                    if is_excluded(probe):
+                        continue
                     self.emit(m, path, self.fn, at, how, False)
 
     def branch(self, ctx: list[Cons], block: str, at: int, how: str) -> None:
@@ -397,25 +438,29 @@ class _Walker:
             return
         refusal = self.refuses(block)
         stub = bool(re.search(r"\b501\b", block))
+        before = self.route_count()
+        end = self.walk(block, at, ctx) if not refusal else ctx
+        delegated = self.route_count() - before
         if not refusal:
             for c in ctx:
                 for one in split_segs(c):
                     path = resolve_path(one)
                     if path is None:
                         continue
-                    if self.strip and (path == self.strip or path.startswith(self.strip + "/")):
-                        path = path[len(self.strip):] or "/"
+                    path = self._finish_path(path)
                     methods = one.methods
                     if methods is None:
-                        methods = self.callee_methods(block)
-                    if methods is None:
+                        if delegated > 0:
+                            continue
                         self.emit(None, path, self.fn, at, how, stub)
                         continue
                     for m in sorted(methods):
+                        probe = Cons(methods=frozenset({m}), path=path if ":p" not in path else None,
+                                     prefix=one.prefix, suffix=one.suffix, length=one.length,
+                                     min_length=one.min_length, segs=one.segs, excluded=one.excluded)
+                        if is_excluded(probe):
+                            continue
                         self.emit(m, path, self.fn, at, how, stub)
-        end = self.walk(block, at, ctx)
-        # What reaches the block's end past its own guards is answered there (`if path == "/station-marks" { if method
-        # != "GET" { return 405 } … }`).
         if end != ctx and not refusal:
             stmts = list(self.statements(block))
             last = block[stmts[-1][0]:stmts[-1][1]].lstrip() if stmts else ""
@@ -424,7 +469,6 @@ class _Walker:
 
 
 def _expr_at(text: str, at: int) -> str:
-    """The statement starting at `at`, to its newline at bracket depth 0 (a `return Some(` spanning lines whole)."""
     depth, i = 0, at
     while i < len(text):
         ch = text[i]
@@ -449,7 +493,6 @@ def _match_head(st: str) -> bool:
 
 
 def _open_brace(s: str, start: int) -> int:
-    """The `{` opening the block after a condition starting at `start` (not one inside its own parentheses)."""
     depth, i = 0, start
     while i < len(s):
         ch = s[i]
@@ -462,7 +505,6 @@ def _open_brace(s: str, start: int) -> int:
         elif ch in ")]":
             depth -= 1
         elif ch == "{" and depth == 0:
-            # `Struct::{…}` or `fn(…) {` inside the condition are not its block.
             if s[i - 2:i] == "::":
                 i = match_close(s, i)
                 continue
@@ -471,8 +513,7 @@ def _open_brace(s: str, start: int) -> int:
     return -1
 
 
-def _returns(block: str) -> bool:
-    """Whether a block's last statement (however many lines it spans) is a `return`."""
+def _returns_or_continues(block: str) -> bool:
     text = block.strip()
     starts = [0]
     depth, i = 0, 0
@@ -490,11 +531,10 @@ def _returns(block: str) -> bool:
             starts.append(i + 1)
         i += 1
     last = next((text[k:].lstrip() for k in reversed(starts) if text[k:].strip()), "")
-    return last.startswith("return")
+    return last.startswith("return") or last == "continue" or last.startswith("continue ")
 
 
 def _arms(body: str) -> list[tuple[str, str | None, str, int]]:
-    """A match's arms: (pattern, guard, body, offset of body)."""
     out = []
     i, n = 0, len(body)
     while i < n:
@@ -505,9 +545,7 @@ def _arms(body: str) -> list[tuple[str, str | None, str, int]]:
         arrow = _find_top(body, "=>", i)
         if arrow < 0:
             break
-        head = body[i:arrow]
-        gm = _split_top_if(head)
-        pat, guard = gm
+        pat, guard = _split_top_if(body[i:arrow])
         j = arrow + 2
         while j < n and body[j] in " \t":
             j += 1
@@ -556,14 +594,10 @@ def _find_top(s: str, tok: str, start: int) -> int:
 
 def _split_top_if(head: str) -> tuple[str, str | None]:
     k = _find_top(head, " if ", 0)
-    if k < 0:
-        return head, None
-    return head[:k], head[k + 4:]
+    return (head, None) if k < 0 else (head[:k], head[k + 4:])
 
 
 def _loose(needle: str) -> re.Pattern[str]:
-    """`needle` as code whatever its spacing (`pionc fmt` may space `slice(6,path.length())` out): its tokens in order,
-    any whitespace between them, strings as written."""
     toks = re.findall(r'"(?:\\.|[^"\\])*"|\w+|[^\w\s]', needle)
     return re.compile(r"\s*".join(re.escape(t) for t in toks))
 
@@ -578,103 +612,106 @@ def member_routes(repo: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]
     return member_routes_of([(rel(repo, p), read_text(p)) for p in pion_prod_files(repo)], MOUNTS)
 
 
-def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The member door's routes in these Pion sources (what the self-test feeds its fixtures to)."""
-    all_fns: list[PionFn] = []
-    by_file: dict[str, list[PionFn]] = {}
-    for f, raw in files:
-        fns = pion_functions(f, raw)
-        by_file[f] = fns
-        all_fns.extend(fns)
-    by_short: dict[str, list[PionFn]] = {}
-    for fn in all_fns:
-        by_short.setdefault(fn.short, []).append(fn)
+def _actor_member_loop(fn: PionFn) -> tuple[str, int] | None:
+    """Locate the `while true { ... members_in.try_take() ... }` block inside the sessions actor."""
+    pos = fn.body.find("members_in.try_take()")
+    if pos < 0:
+        return None
+    wpos = fn.body.rfind("while true", 0, pos)
+    if wpos < 0:
+        return None
+    brace = fn.body.find("{", wpos)
+    if brace < 0:
+        return None
+    end = match_close(fn.body, brace)
+    return fn.body[brace + 1:end - 1], brace + 1
 
+
+def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The member door's routes traced strictly from its true top-level entry points."""
+    idx = PionIndex(files)
     routes: list[dict[str, Any]] = []
     unresolved: list[dict[str, Any]] = []
+    mounts_by_trigger = {m["trigger"]: m for m in mounts if "trigger" in m}
 
-    def callee_methods(block: str) -> frozenset[str] | None:
-        for cm in re.finditer(r"(?:\.|\b)(\w+_route)\(", block):
-            got: set[str] = set()
-            for fn in by_short.get(cm.group(1), []):
-                # (one that tells paths apart itself is walked as a dispatcher of its own, its routes its own)
-                if re.search(r'\b(?:path|api|route)\s*[!=]=\s*"/', fn.body):
+    def emit(method: str | None, path: str, fn: PionFn, at: int, how: str, stub: bool) -> None:
+        line = line_of(fn.text, fn.body_at + at)
+        if method is None:
+            unresolved.append({"file": fn.file, "line": line, "fn": fn.name, "path": path, "why": "no method named"})
+            return
+        routes.append(_route("member", method, path, fn.file, line, how, stub))
+
+    def walk_fn(fn: PionFn, ctx: list[Cons], prefix: str, strip: str, stack: frozenset[tuple[str, str]],
+                body_override: tuple[str, int] | None = None) -> int:
+        pkg = idx.pkg_of_file[fn.file]
+        key = (pkg, fn.name)
+        if key in stack:
+            return 0
+        next_stack = stack | {key}
+        before = len(routes)
+        preds = idx.predicates_by_pkg.get(pkg, {})
+        scope = _scope_of(fn, preds, prefix)
+        vtypes = idx.var_types(fn)
+        walker = _Walker(idx, fn, scope, vtypes, strip, emit, delegate, lambda: len(routes), mounts_by_trigger, next_stack)
+        text, base = body_override if body_override is not None else (fn.body, 0)
+        end = walker.walk(text, base, ctx)
+        stmts = list(walker.statements(text))
+        last = text[stmts[-1][0]:stmts[-1][1]].lstrip() if stmts else ""
+        if end != ctx and not _match_head(last) and not last.startswith("if "):
+            walker.emit_only(end, base + len(text), "fallthrough")
+        return len(routes) - before
+
+    def delegate(key: tuple[str, str], ctx: list[Cons], prefix: str, strip: str,
+                 fixed_methods: frozenset[str] | None, stack: frozenset[tuple[str, str]]) -> int:
+        if key in stack or key not in idx.by_qname:
+            return 0
+        # When crossing into a prefix-stripped helper (e.g. `/vault` or `/devices/pair`), carry methods & excluded
+        # while resetting the relative path constraint so the callee's local path checks don't contradict the full path.
+        if prefix or strip:
+            sub_ctx = [Cons(methods=fixed_methods or c.methods, excluded=c.excluded) for c in ctx]
+        else:
+            sub_ctx = [Cons(methods=fixed_methods, excluded=c.excluded) for c in ctx] if fixed_methods else ctx
+        total = 0
+        for callee in idx.by_qname[key]:
+            total += walk_fn(callee, sub_ctx, prefix, strip, stack)
+        return total
+
+    # Determine true entry points: in the real station repo, ONLY `Plane::member_ask` and the sessions actor's
+    # `members_in.try_take()` loop (or `member_request` if `actor.pion` is absent) are roots. In synthetic fixtures
+    # without those files, ONLY in-degree-0 answering functions taking MemberAsk/Viewer are roots.
+    file_set = set(idx.by_file)
+    real_mode = bool({_REAL_MESH_ENTRY, _REAL_ACTOR_ENTRY, _REAL_MEMBERS_ENTRY} & file_set)
+    if real_mode:
+        for fn in idx.by_qname.get(("host_mesh", "Plane::member_ask"), []):
+            walk_fn(fn, [Cons()], "", "", frozenset())
+        actor_walked = False
+        for fn in idx.by_file.get(_REAL_ACTOR_ENTRY, []):
+            loop = _actor_member_loop(fn)
+            if loop is not None:
+                walk_fn(fn, [Cons()], "", "", frozenset(), body_override=loop)
+                actor_walked = True
+        if not actor_walked:
+            for fn in idx.by_qname.get(("host_sessions", "member_request"), []):
+                walk_fn(fn, [Cons()], "", "", frozenset())
+    else:
+        called: set[tuple[str, str]] = set()
+        for f, fns in idx.by_file.items():
+            pkg = idx.pkg_of_file[f]
+            for fn in fns:
+                vt = idx.var_types(fn)
+                for cm in CALL_RE.finditer(fn.body):
+                    tgt = idx.resolve_call(pkg, vt, cm)
+                    if tgt is not None:
+                        called.add(tgt)
+        for f in sorted(idx.by_file):
+            pkg = idx.pkg_of_file[f]
+            for fn in idx.by_file[f]:
+                if (pkg, fn.name) in called:
                     continue
-                got |= set(re.findall(r'\bmethod\s*[!=]=\s*"([A-Z]+)"', fn.body))
-            if got:
-                return frozenset(got)
-        return None
+                if _MEMBER_SIG.search(fn.sig) and _ANSWERING.search(fn.sig):
+                    walk_fn(fn, [Cons()], "", "", frozenset())
 
-    def emitter(door_fn_strip: str):
-        def emit(method, path, fn: PionFn, at: int, how: str, stub: bool) -> None:
-            line = line_of(fn.text, fn.body_at + at)
-            if method is None:
-                unresolved.append({"file": fn.file, "line": line, "fn": fn.name, "path": path, "why": "no method named"})
-                return
-            routes.append(_route("member", method, path, fn.file, line, how, stub))
-        return emit
-
-    mounted = {(m["file"], m["fn"]): m for m in mounts}
-    # A member's ask answered in place in a loop of its own (the sessions actor's `/events`, `/batch`).
-    for f in sorted(by_file):
-        fns = by_file[f]
-        if not fns or "ask.method" not in fns[0]._clean:
-            continue
-        clean = fns[0]._clean
-        for im in _INLINE_ASK.finditer(clean):
-            for c in cons_of(im.group(1), Scope()):
-                path = resolve_path(c)
-                if path is not None and c.methods is not None and len(c.methods) <= 3:
-                    for meth in sorted(c.methods):
-                        routes.append(_route("member", meth, path, f, line_of(clean, im.start()), "inline_ask", False))
-    guarded = _guarded_calls(by_file)
-    for f in sorted(by_file):
-        fns = by_file[f]
-        preds = _predicates(fns)
-        for fn in fns:
-            mount = mounted.get((f, fn.name))
-            if mount is None:
-                is_member = (_MEMBER_SIG.search(fn.sig) or "member" in fn.short.lower() or _MEMBER_RUN.match(fn.name)) and _ANSWERING.search(fn.sig)
-                if not is_member:
-                    continue
-            scope = _scope_of(fn, preds, mount["prefix"] if mount else "")
-            ctx = [Cons(methods=mount["methods"])] if mount and mount["methods"] else [Cons()]
-            guard = guarded.get(fn.short)
-            if guard is not None and re.search(r"\b(?:path|api|route)\b", guard):
-                ctx = and_all(ctx, cons_of(guard, Scope(path_prefix=scope.path_prefix))) or ctx
-            walker = _Walker(fn, scope, mount["strip"] if mount else "", emitter(""), callee_methods)
-            end = walker.walk(fn.body, 0, ctx)
-            # What reaches the function's end past every guard is answered there (`personal_records`: GET and PUT of
-            # `/stars` once the method was checked): a route when its path and method are both named by then.
-            stmts = list(walker.statements(fn.body))
-            last = fn.body[stmts[-1][0]:stmts[-1][1]].lstrip() if stmts else ""
-            if end != ctx and not _match_head(last) and not last.startswith("if "):
-                walker.emit_only(end, len(fn.body), "fallthrough")
     return routes, unresolved
-
-
-_GUARD_IF = re.compile(r"^[ \t]*if\s+(.+?)\s*\{", re.M)
-_CALLED = re.compile(r"(?:\.|(?<![\w:]))(\w+)\(")
-
-
-def _guarded_calls(by_file: dict[str, list[PionFn]]) -> dict[str, str]:
-    """For each function a guarded block hands the member's ask (`if path == "/rigs" || path.starts_with("/rigs/") {
-    return rig_route(…) }`), the path guard of the first such block."""
-    out: dict[str, str] = {}
-    for f in sorted(by_file):
-        fns = by_file[f]
-        if not fns:
-            continue
-        clean = fns[0]._clean
-        for m in _GUARD_IF.finditer(clean):
-            cond = m.group(1)
-            if not re.search(r"\b(?:path|api|route)\s*==\s*\"/|\.starts_with\(\s*\"/", cond):
-                continue
-            brace = m.end() - 1
-            block = clean[brace:min(match_close(clean, brace), brace + 600)]
-            for c in _CALLED.finditer(block):
-                out.setdefault(c.group(1), cond)
-    return out
 
 
 def extract_pion_routes(repo: Path) -> dict[str, Any]:
