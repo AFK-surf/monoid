@@ -560,11 +560,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     }
                   }
                 }
-                ListPresets => admin_list_presets(w,data)
                 GitIdentities(m,q,b) => match git_identities_route(data,None,home_workspace(w,data),m,"/git-identities",q,b,clock_now_ms(w)) { Some(r) => r; None => reply(405,"{\"error\":\"method not allowed\"}") }
-                CreatePreset(body) => admin_create_preset(w,data,body)
-                UpdatePreset(pid, body) => admin_update_preset(w,data,pid,body)
-                DeletePreset(pid) => admin_delete_preset(w,data,pid)
+                ListPresets => admin_presets(w,data,remoting.events,"GET","/presets","")
+                CreatePreset(body) => admin_presets(w,data,remoting.events,"POST","/presets",body)
+                UpdatePreset(pid, body) => admin_presets(w,data,remoting.events,"PUT","/presets/" + pid,body)
+                DeletePreset(pid) => admin_presets(w,data,remoting.events,"DELETE","/presets/" + pid,"")
                 GetUsage => admin_get_usage(w,db,data)
                 GetSessionDetail(skey) => admin_get_session_detail(w,db,data,skey)
                 DeleteSession(key) => {

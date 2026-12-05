@@ -434,99 +434,23 @@ fn admin_delete_connect_begin(
   Ok(grp_ended)
 }
 
-// ── Presets CRUD ──
+// ── Presets on the station's own door (api/routes/presets.ts for the home workspace) ──
 
-fn presets_path(data : String) -> String { data + "/presets.json" }
+fn find_preset_by_name_or_id(w : World, data : String, wanted : String, ws : Option[String] = None) -> Option[base_codec::Json] {
+  match presets_at(w,data,ws) { Ok(at) => preset_named(at,wanted); Err(_) => None }
+}
 
-fn load_presets_list(w : World, data : String) -> Array[base_codec::Json] {
-  match fs_read(w, presets_path(data)) {
-    Ok(text) => match base_codec::json_parse(text) {
-      Ok(Arr(xs)) => xs
-      _ => []
-    }
-    Err(_) => []
+fn admin_presets(w : World, data : String, events : MemberEvents, method : String, path : String, body : String) -> host_http::Reply {
+  let at = match presets_at(w,data,None) { Ok(a) => a; Err(e) => return presets_error(503,e) }
+  let home_dir = env_get(w,"HOME").unwrap_or("")
+  match presets_route(at,data,method,path,body,"","",false,clock_now_ms(w),home_dir) {
+    Some((r,changed)) => { if changed { tell_presets(events) }; r }
+    None => presets_error(404,"no route " + method + " " + path)
   }
 }
 
-fn save_presets_list(data : String, items : Array[base_codec::Json]) -> Bool {
-  station_sys::write_file_atomic(presets_path(data), (base_codec::json_stringify(base_codec::json_arr(items)) + "\n").to_bytes())
-}
-
-fn find_preset_by_name_or_id(w : World, data : String, wanted : String) -> Option[base_codec::Json] {
-  let w_trim = wanted.trim()
-  if w_trim == "" { return None }
-  for p in load_presets_list(w, data) {
-    if field(p, "id") == w_trim || field(p, "name") == w_trim { return Some(p) }
-  }
-  None
-}
-
-fn admin_list_presets(w : World, data : String) -> host_http::Reply {
-  reply(200, base_codec::json_stringify(base_codec::json_obj([
-    ("presets", base_codec::json_arr(load_presets_list(w, data))),
-    ("candidates", base_codec::json_arr([])),
-    ("clones", base_codec::json_arr([])),
-  ])))
-}
-
-fn build_preset_record(id : String, body : base_codec::Json) -> Result[base_codec::Json, String] {
-  let name = field(body, "name").trim()
-  if name == "" { return Err("preset name is required") }
-  let dirs = match base_codec::json_get(body, "dirs") { Some(Arr(xs)) => base_codec::json_arr(xs); _ => base_codec::json_arr([]) }
-  let instructions = field(body, "instructions")
-  let fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(id)),
-    ("name", base_codec::json_str(name)),
-    ("dirs", dirs),
-    ("instructions", base_codec::json_str(instructions)),
-  ]
-  match base_codec::json_get(body, "model") {
-    Some(Obj(mfs)) => fields.push(("model", base_codec::json_obj(mfs)))
-    _ => ()
-  }
-  Ok(base_codec::json_obj(fields))
-}
-
-fn admin_create_preset(w : World, data : String, body : String) -> host_http::Reply {
-  let j = match base_codec::json_parse(body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return reply(400, "{\"error\":\"invalid JSON\"}") }
-  let id = "p-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
-  let rec = match build_preset_record(id, j) { Ok(r) => r; Err(e) => return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))) }
-  let items = load_presets_list(w, data)
-  items.push(rec)
-  if !save_presets_list(data, items) { return reply(500, "{\"error\":\"cannot save presets\"}") }
-  reply(200, base_codec::json_stringify(rec))
-}
-
-fn admin_update_preset(w : World, data : String, id : String, body : String) -> host_http::Reply {
-  let j = match base_codec::json_parse(body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return reply(400, "{\"error\":\"invalid JSON\"}") }
-  let rec = match build_preset_record(id, j) { Ok(r) => r; Err(e) => return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))) }
-  let items = load_presets_list(w, data)
-  let mut found = false
-  let next : Array[base_codec::Json] = []
-  for item in items {
-    if field(item, "id") == id {
-      found = true
-      next.push(rec)
-    } else {
-      next.push(item)
-    }
-  }
-  if !found { return reply(404, "{\"error\":\"unknown preset\"}") }
-  if !save_presets_list(data, next) { return reply(500, "{\"error\":\"cannot save presets\"}") }
-  reply(200, base_codec::json_stringify(rec))
-}
-
-fn admin_delete_preset(w : World, data : String, id : String) -> host_http::Reply {
-  let items = load_presets_list(w, data)
-  let mut found = false
-  let next : Array[base_codec::Json] = []
-  for item in items {
-    if field(item, "id") == id { found = true } else { next.push(item) }
-  }
-  if !found { return reply(404, "{\"error\":\"unknown preset\"}") }
-  if !save_presets_list(data, next) { return reply(500, "{\"error\":\"cannot save presets\"}") }
-  reply(200, "{\"ok\":true}")
-}
+// The presets changed: every device reads them again (events.ts `presetsChanged`).
+fn tell_presets(events : MemberEvents) -> Unit { events.tell("presets",base_codec::json_obj([]),base_codec::json_obj([]),Some("presets")) }
 
 // ── Usage & Session Detail ──
 

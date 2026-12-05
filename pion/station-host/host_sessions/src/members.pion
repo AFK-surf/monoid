@@ -84,6 +84,27 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
   match session_files_route(w,s,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
   match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w)) { Some(r) => return Some(r); None => () }
+  if path == "/projects/info" || path == "/preset-projects" || (path.starts_with("/threads/") && path.ends_with("/classification")) {
+    match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
+      Ok(at) => {
+        let ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { at.address.split("/")[0] }
+        let answered = if path == "/preset-projects" {
+          preset_projects_route(db,remoting.events,at.home,home_workspace(w,owner.data),ask.viewer,ask.method,ask.body)
+        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w)) }
+        match answered { Some(r) => return Some(r); None => () }
+      }
+      Err(e) => return Some(said(503,e))
+    }
+  }
+  if path == "/presets" || path.starts_with("/presets/") {
+    match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
+      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or("")) {
+        Some((r,changed)) => { if changed { tell_presets(remoting.events) }; return Some(r) }
+        None => ()
+      }
+      Err(e) => return Some(said(503,e))
+    }
+  }
   Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query))
 }
 

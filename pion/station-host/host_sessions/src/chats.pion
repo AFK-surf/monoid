@@ -32,7 +32,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
     }
     let src = match t.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL",[caller])? { Some(r) => r; None => return Err(reject("unknown chat")) }
     let preset_name = field(args,"preset").trim()
-    let preset_opt = if preset_name != "" { find_preset_by_name_or_id(w, data, preset_name) } else { None }
+    let preset_opt = if preset_name != "" { find_preset_by_name_or_id(w, data, preset_name, ws=optional(text_column(src,"ws"))) } else { None }
     if preset_name != "" && preset_opt.is_none() { return Err(reject("unknown preset: " + preset_name)) }
     let mut use_rt = sql_db::row_val(src,"runtime")
     let mut use_prof = sql_db::row_val(src,"profile")
