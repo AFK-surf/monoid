@@ -347,8 +347,14 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
     }
     let token = hub_text(answer, "token")
     let expires = hub_number(answer, "expires_at")
+    let target_matches = match h.settings {
+      Some(cfg) => station_mesh::hub_url(hub_text(answer, "hub_url")) == Some(cfg.url)
+      None => false
+    }
     if token == "" || expires <= secs {
       self.hub_disconnect(now, secs, "Hub token request failed")
+    } else if !target_matches {
+      self.hub_disconnect(now, secs, "Station Hub token is for a different Hub")
     } else {
       let allowed = hub_words(answer, "workspaces")
       h.token = Some(HubToken::{ token, expires, workspaces: allowed })

@@ -30,6 +30,22 @@ fn hub_test_last(p : Plane) -> station_mesh::HubFrame {
   }
 }
 
+test "Hub token response must name the active Hub" {
+  let p = hub_test_plane()
+  p.hub.handle = None
+  p.hub.cloud_managed = true
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub-a.example/v1/hub/ws", mode: "resident", token: None, fallback: true })
+  let cases = [("https://hub-b.example", false), ("https://hub-a.example", true)]
+  for entry in cases {
+    let (url, accepted) = entry
+    p.hub.obtaining = -100L
+    let answer = "{\"hub_url\":\"" + url + "\",\"token\":\"test-token\",\"expires_at\":3600}"
+    let done = host_shim::ShellDone::{ id: -100L, error: "", json: "{\"status\":200}", bytes: Some(answer.to_bytes()) }
+    if !p.hub_completed(done, 0L, 1L) { panic("expected Hub token response to be handled") }
+    if p.hub.token.is_some() != accepted { panic("Hub token accepted for the wrong URL") }
+  }
+}
+
 test "Hub mailbox sends the workspace and its own message ID" {
   let p = hub_test_plane()
   let request = base_codec::json_obj([("method", base_codec::json_str("ways.put"))])
