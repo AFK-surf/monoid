@@ -142,11 +142,16 @@ jobs:
             # the STILLFAIL_CORE=pion apps' zero-Hermes gate, fail-closed, on this runner's own ELF programs
             sh pion/app/scripts/check-zero-hermes-test.sh
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
-            # what the hosts hand the station's installer, and Windows' uninstall command (bin/stillfail.ps1's, word for word)
+            # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
+            # monoid->stillfail station home resolution, and Windows setup.c's station_with_app decision
             cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
             "$RUNNER_TEMP/station_install_test"
             cc -Wall -Werror -Ipion/app/native pion/app/native/station_uninstall_test.c -o "$RUNNER_TEMP/station_uninstall_test"
             (cd pion/app && "$RUNNER_TEMP/station_uninstall_test")
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_home_test.c -o "$RUNNER_TEMP/station_home_test"
+            "$RUNNER_TEMP/station_home_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
+            "$RUNNER_TEMP/station_with_app_test"
           ) &
           PID_STATIC=$!
           (
