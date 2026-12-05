@@ -1,0 +1,97 @@
+// Parity tests for `station/test/zip-time.test.ts` on `drive_zip.pion` + `hc_zip_dos_time`.
+
+fn read_u16_le(b : Bytes, off : Int) -> Int {
+  (b[off].to_int() & 0xFF) | ((b[off + 1].to_int() & 0xFF) << 8)
+}
+
+fn read_u32_le(b : Bytes, off : Int) -> Int {
+  (b[off].to_int() & 0xFF) |
+  ((b[off + 1].to_int() & 0xFF) << 8) |
+  ((b[off + 2].to_int() & 0xFF) << 16) |
+  ((b[off + 3].to_int() & 0xFF) << 24)
+}
+
+fn check_zip_entry_dos(
+  zip : Bytes,
+  want_y : Int,
+  want_m : Int,
+  want_d : Int,
+  want_h : Int,
+  want_min : Int,
+  want_s : Int,
+  label : String,
+) -> Unit {
+  let end = zip.length() - 22
+  debug_assert(read_u32_le(zip, end) == 0x06054B50, label + ": EOCD signature")
+  debug_assert(read_u16_le(zip, end + 10) == 2, label + ": 2 entries")
+  let mut at = read_u32_le(zip, end + 16)
+  for _ in 0..<2 {
+    debug_assert(read_u32_le(zip, at) == 0x02014B50, label + ": CD signature")
+    let local = read_u32_le(zip, at + 42)
+    let time = read_u16_le(zip, at + 12)
+    let date = read_u16_le(zip, at + 14)
+    let y = 1980 + (date >> 9)
+    let mo = (date >> 5) & 15
+    let day = date & 31
+    let h = time >> 11
+    let mi = (time >> 5) & 63
+    let sec = (time & 31) * 2
+    debug_assert(
+      y == want_y && mo == want_m && day == want_d,
+      label + ": date mismatch got " + y.to_string() + "-" + mo.to_string() + "-" + day.to_string(),
+    )
+    debug_assert(
+      h == want_h && mi == want_min && sec == want_s,
+      label + ": time mismatch got " + h.to_string() + ":" + mi.to_string() + ":" + sec.to_string(),
+    )
+    debug_assert(read_u16_le(zip, local + 10) == time, label + ": local header time matches CD")
+    debug_assert(read_u16_le(zip, local + 12) == date, label + ": local header date matches CD")
+    at = at + 46 + read_u16_le(zip, at + 28) + read_u16_le(zip, at + 30) + read_u16_le(zip, at + 32)
+  }
+}
+
+fn parse_dec_slice(s : String, start : Int, end : Int) -> Int {
+  let mut n = 0
+  let b = s.to_bytes()
+  for i in start..<end {
+    n = n * 10 + ((b[i].to_int() & 0xFF) - 48)
+  }
+  n
+}
+
+test "parity(zip-time): build_zip_bytes encodes clamped local DOS date/time in both headers" {
+  // 1. Pre-1980 timestamps clamp to 1980-01-01 00:00:00.
+  for ms in [0L, -86400000L, 315359999000L] {
+    let zip = build_zip_bytes([
+      ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: ms },
+      ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: ms },
+    ])
+    check_zip_entry_dos(zip, 1980, 1, 1, 0, 0, 0, "pre-1980 ms=" + ms.to_string())
+  }
+
+  // 2. Post-2107 timestamps clamp to 2107-12-31 23:59:58.
+  for ms in [4355078400000L, 7258118400000L] {
+    let zip = build_zip_bytes([
+      ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: ms },
+      ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: ms },
+    ])
+    check_zip_entry_dos(zip, 2107, 12, 31, 23, 59, 58, "post-2107 ms=" + ms.to_string())
+  }
+
+  // 3. Mid-range timestamp with odd seconds (2024-06-07T13:14:15Z) encodes local time with 2-second floor.
+  let sample_ms = 1717766055000L
+  let local_iso = trash_date(sample_ms)
+  debug_assert(local_iso.length() == 19, "local iso length: " + local_iso)
+  let wy = parse_dec_slice(local_iso, 0, 4)
+  let wm = parse_dec_slice(local_iso, 5, 7)
+  let wd = parse_dec_slice(local_iso, 8, 10)
+  let wh = parse_dec_slice(local_iso, 11, 13)
+  let wmi = parse_dec_slice(local_iso, 14, 16)
+  let ws = (parse_dec_slice(local_iso, 17, 19) / 2) * 2
+  debug_assert(ws == 14, "odd second 15 floors to 14")
+  let zip = build_zip_bytes([
+    ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: sample_ms },
+    ZipEntry::{ name: "folder/file.txt", data: "contents".to_bytes(), mtime_ms: sample_ms },
+  ])
+  check_zip_entry_dos(zip, wy, wm, wd, wh, wmi, ws, "2024-06-07 odd second")
+}

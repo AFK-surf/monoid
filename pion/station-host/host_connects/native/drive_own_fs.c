@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
 
 int hc_path_write_atomic(const char *path, const char *data, int32_t len);
 int hc_mkdir_p(const char *path);
@@ -20,6 +21,25 @@ int hc_path_create_excl(const char *path, const char *data, int32_t len) { (void
 long long hc_uid(void) { return -1; }
 int hc_trash_kind(void) { return 0; }
 char *hc_trash_date(long long ms) { (void)ms; return NULL; }
+
+int64_t hc_zip_dos_time(int64_t ms) {
+  const int64_t MIN_DOS = ((int64_t)0x0021 << 16) | 0x0000;
+  const int64_t MAX_DOS = ((int64_t)0xFF9F << 16) | 0xBF7D;
+  if (ms < 315360000000LL) return MIN_DOS;
+  if (ms >= 4355078400000LL) return MAX_DOS;
+  __time64_t t = (__time64_t)(ms / 1000LL);
+  struct tm tm;
+  if (_localtime64_s(&tm, &t) != 0) return MIN_DOS;
+  int year = tm.tm_year + 1900;
+  if (year < 1980) return MIN_DOS;
+  if (year > 2107) return MAX_DOS;
+  int sec = tm.tm_sec;
+  if (sec < 0) sec = 0;
+  if (sec > 59) sec = 59;
+  uint32_t dos_time = ((uint32_t)tm.tm_hour << 11) | ((uint32_t)tm.tm_min << 5) | (uint32_t)(sec / 2);
+  uint32_t dos_date = ((uint32_t)(year - 1980) << 9) | ((uint32_t)(tm.tm_mon + 1) << 5) | (uint32_t)tm.tm_mday;
+  return ((int64_t)dos_date << 16) | (int64_t)dos_time;
+}
 #else
 #define _GNU_SOURCE
 #include <errno.h>
@@ -122,5 +142,25 @@ char *hc_trash_date(long long ms) {
   if (!out) return NULL;
   snprintf(out, 32, "%04d-%02d-%02dT%02d:%02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
   return out;
+}
+
+// Local DOS date/time packed as (dos_date << 16) | dos_time, clamped to 1980-01-01..2107-12-31 23:59:58 (zip.ts `dos`).
+int64_t hc_zip_dos_time(int64_t ms) {
+  const int64_t MIN_DOS = ((int64_t)0x0021 << 16) | 0x0000;
+  const int64_t MAX_DOS = ((int64_t)0xFF9F << 16) | 0xBF7D;
+  if (ms < 315360000000LL) return MIN_DOS;
+  if (ms >= 4355078400000LL) return MAX_DOS;
+  time_t t = (time_t)(ms / 1000LL);
+  struct tm tm;
+  if (!localtime_r(&t, &tm)) return MIN_DOS;
+  int year = tm.tm_year + 1900;
+  if (year < 1980) return MIN_DOS;
+  if (year > 2107) return MAX_DOS;
+  int sec = tm.tm_sec;
+  if (sec < 0) sec = 0;
+  if (sec > 59) sec = 59;
+  uint32_t dos_time = ((uint32_t)tm.tm_hour << 11) | ((uint32_t)tm.tm_min << 5) | (uint32_t)(sec / 2);
+  uint32_t dos_date = ((uint32_t)(year - 1980) << 9) | ((uint32_t)(tm.tm_mon + 1) << 5) | (uint32_t)tm.tm_mday;
+  return ((int64_t)dos_date << 16) | (int64_t)dos_time;
 }
 #endif

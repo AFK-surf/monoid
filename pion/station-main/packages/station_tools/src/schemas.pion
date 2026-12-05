@@ -219,9 +219,9 @@ fn chat_post_decl() -> ToolDecl {
     "Post a message to one of your conversations, in Markdown (Formatting in your instructions says what differs by platform). kind ends your turn with it; card carries what people answer by choosing or typing (skill stillfail-chats: cards, held posts). With only to and title it names the conversation, nothing posted or ended.",
     s_obj(
       [
-        ("to", s_str("CHANNEL/THREAD_TS: the thread attribute of the message you are answering; or a Feishu chat_id (oc_…) to begin a conversation there.")),
-        ("send", s_str("The id of a post held back (its chat_post answered it): sends it as written. Give only to, send and the state the turn now ends with.")),
-        ("withdraw", s_str("The message ts of your own answer card to withdraw, its question resolved or obsolete. With to alone: nothing is sent and no turn ends.")),
+        ("to", s_str("CHANNEL/THREAD_TS of the message you answer; or a Feishu chat_id (oc_…), open_id (ou_…) or email.")),
+        ("send", s_str("A held post's id (its chat_post answered it): sends it as written. Give only to, send and the turn's state.")),
+        ("withdraw", s_str("The message ts of your own answer card to withdraw, once resolved or obsolete. With to alone: nothing sent, no turn ended.")),
         ("text", s_str("The message, formatted for where it goes (posted as written). With a card: what it asks and the facts it turns on, answerable from this message alone.")),
         (
           "kind",
@@ -237,7 +237,7 @@ fn chat_post_decl() -> ToolDecl {
         ("about", s_str("With kind: the ts of the message here the state is about (all_done: the result's; need_human: the one that asks, by default the card still waiting there, or this post's own). People's lists jump to it.")),
         ("done", s_str("For all_done (required): why nothing in the chat is left, in their language: what was finished and where it landed or how it was confirmed, naming the evidence (已合进 main 82f108a5，测试版 1389 已发). Not just 做完了 or done: that is refused.")),
         ("files", s_str_arr("Absolute paths of files on this machine to attach (up to 10, 50 MB each), shown below the text unless it places one by name (Formatting in your instructions).")),
-        ("title", s_str("The conversation's name in still.fail lists (nothing is renamed in Slack): a few words on what it is about, in their language, at most 30 characters. Another only when the chat has moved to something else, not to reword it; never over a name people gave.")),
+        ("title", s_str("The conversation's name in still.fail lists (not Slack's): a few words on what it is about, in their language, at most 30 characters. Another only when the chat has moved to something else, not to reword it; never over a name people gave.")),
         ("reply_to", s_str("Feishu: a message ts to answer in its thread.")),
         ("card", card_prop),
       ],
