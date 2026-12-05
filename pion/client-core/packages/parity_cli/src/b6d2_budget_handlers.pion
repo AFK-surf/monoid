@@ -26,6 +26,13 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     sess.core.keep_file(sess.core.station, j_s(args, "session"), j_s(args, "name"), j_s(args, "kind"), "image/png", "AAAA")
     return ok_resp(base_codec::json_bool(true))
   }
+  if op == "budget.stationEvent" {
+    let event = wire::Event::{ id: None, name: j_s(args, "event"), data: base_codec::json_stringify(get_json(args, "body")) }
+    return match sess.core.events.apply_sse_batch([event]) {
+      sql::SqlResult::Ok(_) => budget_pending_wire(sess)
+      sql::SqlResult::Err(e) => err_resp(e.to_string())
+    }
+  }
   if op == "budget.snapshot" {
     return match sess.core.events.apply_snapshot(args) {
       sql::SqlResult::Ok(n) => ok_resp(base_codec::json_int(n))

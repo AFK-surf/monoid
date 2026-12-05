@@ -115,6 +115,45 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
     }
   });
 
+  test("a station deleting a thread tells its active outline without reading another thread", async () => {
+    const sql = openDb("removed-thread-outline.db");
+    const pion = getPion();
+    const station = "ws/st";
+    const email = "lin@example.com";
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [
+        JSON.stringify({ id: "ws", role: "owner", stations: [{ id: "st" }] }),
+      ]);
+      for (const thread of [1, 2]) {
+        sql.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,1,?)", [
+          station, thread, JSON.stringify({ id: thread, title: "Outline " + thread, last: 1 }),
+        ]);
+        sql.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,1,?)", [station, thread, JSON.stringify({
+          n: 1, kind: "message", authorKind: "person", author: email, text: "Message " + thread, at: 1,
+        })]);
+      }
+      await pion.call(sql, "budget.open", { workspace: "ws", station, sub: "s1", email, openAccount: true });
+      for (const thread of [1, 2]) {
+        const sub = await pion.call(sql, "core.wire", { msg: {
+          id: thread, subscribe: { topic: "chatOutline", station, thread },
+        } });
+        assert.equal(sub.value.held, 1);
+      }
+      const reads = [];
+      const observed = { ...sql, all(query, params) {
+        if (/FROM (?:entry|thread)\b/i.test(query) && params[0] === station) reads.push(params[1]);
+        return sql.all(query, params);
+      } };
+      const frames = await pion.call(observed, "budget.stationEvent", { event: "thread-removed", body: { id: 1 } });
+      assert.deepEqual(frames.map(f => [f.id, f.error?.code]), [[1, "http_404"]]);
+      assert.ok(!reads.includes(2));
+      assert.deepEqual(sql.all("SELECT thread FROM entry ORDER BY thread"), [[2]]);
+    } finally {
+      sql.close();
+    }
+  });
+
   test("workspace marks read only the changed chat at both database sizes", async () => {
     for (const count of [40, 120]) {
       const sql = openDb("marks-" + count + ".db");

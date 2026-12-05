@@ -160,6 +160,7 @@ fn ClientCore::wire_station_hooks(
       }
     }
     self.handle_chat_peek_sse_invalidate(station, sessions, threads, is_removal)
+    if is_removal && threads.length() > 0 { self.refresh_removed_chat_pages(station, threads) }
   })
   events.set_marks_applied_hook(fn(
     payload : base_codec::Json,
