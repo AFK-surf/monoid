@@ -142,7 +142,7 @@ let DEFAULT_APP_NAME : String = "still.fail"
 let NEW_CHAT_COMMAND : String = "/sf"
 
 fn uniq(xs : Array[String]) -> Array[String] { let out : Array[String] = []; for x in xs { if !out.contains(x) { out.push(x) } }; out }
-fn strs(xs : Array[String]) -> base_codec::Json { station_common::json_str_arr(xs) }
+fn slack_apps_strs(xs : Array[String]) -> base_codec::Json { station_common::json_str_arr(xs) }
 fn at_path(v : base_codec::Json, path : Array[String]) -> base_codec::Json { let mut cur = v; for k in path { cur = prop(cur,k) }; cur }
 // `v` with `key` set to `value` (an object made of whatever is not one).
 fn with_key(v : base_codec::Json, key : String, value : base_codec::Json) -> base_codec::Json { let fs = json_fields(v); base_codec::json_obj_set(fs,key,value); base_codec::json_obj(fs) }
@@ -226,8 +226,8 @@ fn apply_slack_settings(manifest : base_codec::Json, edit : base_codec::Json) ->
   let events : Array[String] = []
   for e in string_items(at_path(next,["settings","event_subscriptions","bot_events"])) { if !events_known.contains(e) || keep_events.contains(e) { events.push(e) } }
   for e in keep_events { events.push(e) }
-  next = with_at(next,["oauth_config","scopes"],fn(s : base_codec::Json) -> base_codec::Json { with_key(s,"bot",strs(uniq(scopes))) })
-  next = with_at(next,["settings","event_subscriptions"],fn(s : base_codec::Json) -> base_codec::Json { with_key(s,"bot_events",strs(uniq(events))) })
+  next = with_at(next,["oauth_config","scopes"],fn(s : base_codec::Json) -> base_codec::Json { with_key(s,"bot",slack_apps_strs(uniq(scopes))) })
+  next = with_at(next,["settings","event_subscriptions"],fn(s : base_codec::Json) -> base_codec::Json { with_key(s,"bot_events",slack_apps_strs(uniq(events))) })
   if at_path(next,["settings","socket_mode_enabled"]) is Bool(true) { next = with_at(next,["settings","interactivity"],fn(s : base_codec::Json) -> base_codec::Json { with_key(s,"is_enabled",base_codec::json_bool(true)) }) }
   with_command(next)
 }
@@ -246,13 +246,13 @@ fn with_socket_mode(manifest : base_codec::Json, on : Bool) -> base_codec::Json 
   for e in string_items(at_path(next,["settings","event_subscriptions","bot_events"])) { if !known.contains(e) { events.push(e) } }
   let groups = slack_groups()
   for i in 0..<groups.length() { if groups[i].0 == "base" || on_groups[i].1 { for e in groups[i].2 { events.push(e) } } }
-  with_command(with_at(next,["settings","event_subscriptions"],fn(s : base_codec::Json) -> base_codec::Json { with_key(s,"bot_events",strs(uniq(events))) }))
+  with_command(with_at(next,["settings","event_subscriptions"],fn(s : base_codec::Json) -> base_codec::Json { with_key(s,"bot_events",slack_apps_strs(uniq(events))) }))
 }
 
 // The manifest of a still.fail connect's app, every group on (`slackManifest`).
 fn slack_manifest(name : String, redirect : Option[String]) -> base_codec::Json {
-  let oauth : Array[(String,base_codec::Json)] = [("scopes",base_codec::json_obj([("bot",strs(uniq(known_scopes())))]))]
-  match redirect { Some(r) => oauth.push(("redirect_urls",strs([r]))); None => () }
+  let oauth : Array[(String,base_codec::Json)] = [("scopes",base_codec::json_obj([("bot",slack_apps_strs(uniq(known_scopes())))]))]
+  match redirect { Some(r) => oauth.push(("redirect_urls",slack_apps_strs([r]))); None => () }
   with_command(base_codec::json_obj([
     ("display_information",base_codec::json_obj([("name",base_codec::json_str(name)),("description",base_codec::json_str("Coding agent in your threads (still.fail)")),("background_color",base_codec::json_str("#7a2e0e"))])),
     ("features",base_codec::json_obj([
@@ -262,7 +262,7 @@ fn slack_manifest(name : String, redirect : Option[String]) -> base_codec::Json 
     ])),
     ("oauth_config",base_codec::json_obj(oauth)),
     ("settings",base_codec::json_obj([
-      ("event_subscriptions",base_codec::json_obj([("bot_events",strs(uniq(known_events())))])),
+      ("event_subscriptions",base_codec::json_obj([("bot_events",slack_apps_strs(uniq(known_events())))])),
       ("interactivity",base_codec::json_obj([("is_enabled",base_codec::json_bool(true))])),
       ("org_deploy_enabled",base_codec::json_bool(false)),
       ("socket_mode_enabled",base_codec::json_bool(true)),
