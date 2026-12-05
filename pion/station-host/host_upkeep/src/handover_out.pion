@@ -22,6 +22,8 @@ pub struct HandOut {
   pub ws : String
   pub keys : Array[String]
   pub lang : Words
+  // What the chats wait for where they go, as JSON (`{module, id, label}`; "": nothing), handover.ts `stoppedFor`.
+  pub stopped_for : String
 }
 
 pub fn why_in(lang : Words, key : String, args : Array[(String,String)]) -> String {
@@ -285,7 +287,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     let begun = match ask(base_codec::json_obj([
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
       ("dataDir",base_codec::json_str(o.data)),("accounts",accounts),("nowhere",station_common::json_str_arr(nowhere)),("machines",machines),
-      ("connects",match connects_there(db,o.keys,o.here,o.to) { Ok(c) => c; Err(e) => return undo(e,false) }),("described",base_codec::json_arr([])),("stoppedFor",base_codec::json_null()),("bindings",base_codec::json_obj([])),
+      ("connects",match connects_there(db,o.keys,o.here,o.to) { Ok(c) => c; Err(e) => return undo(e,false) }),("described",base_codec::json_arr([])),("stoppedFor",match base_codec::json_parse(o.stopped_for) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }),("bindings",base_codec::json_obj([])),
       ("runtimeSessions",match runtime_sessions_of(db,o.keys) { Ok(r) => r; Err(e) => return undo(e,false) }),
     ]),None) { Ok(b) => b; Err(e) => return undo(e,true) }
     // (the first pass, the chat working: what changes meanwhile is left for the second)
@@ -414,7 +416,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
     let step = jstr(meta,"step")
     let owed = station_common::json_bool_field(meta,"dropOwed").unwrap_or(false)
     if (!owed && step != "gone" && step != "deciding" && step != "held" && step != "files") || (only != "" && jstr(meta,"to") != only) { continue }
-    let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:jstr(meta,"to"),ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data)}
+    let o = HandOut::{data:data,here:here,home:"",id:id,to:jstr(meta,"to"),to_name:jstr(meta,"to"),ws:jstr(meta,"ws"),keys:strs(jget(meta,"keys")),lang:config_lang(w,data),stopped_for:""}
     let ask0 = ask_for(o.to,o.ws)
     let ask = fn(req : base_codec::Json) -> Result[base_codec::Json,String] {
       let fields : Array[(String,base_codec::Json)] = match req { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; c }; _ => [] }

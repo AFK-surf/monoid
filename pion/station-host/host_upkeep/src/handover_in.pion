@@ -404,7 +404,17 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
     } }
     _ => ()
   }
-  if missing.length() > 0 { return Err(why_in(self.lang,"accountsMissing",[("names",missing.join(", "))])) }
+  // (one arriving stopped, waiting for what it needs, comes without it: handover.ts `stoppedFor`)
+  let stopped_for = match jget(request,"stoppedFor") {
+    Obj(_) if jstr(jget(request,"stoppedFor"),"module") != "" && jstr(jget(request,"stoppedFor"),"id") != "" => {
+      let sf = jget(request,"stoppedFor")
+      let fs : Array[(String,base_codec::Json)] = [("module",base_codec::json_str(jstr(sf,"module"))),("id",base_codec::json_str(jstr(sf,"id")))]
+      match jget(sf,"label") { Str(l) => fs.push(("label",base_codec::json_str(l))); _ => () }
+      base_codec::json_obj(fs)
+    }
+    _ => base_codec::json_null()
+  }
+  if missing.length() > 0 && stopped_for is Null { return Err(why_in(self.lang,"accountsMissing",[("names",missing.join(", "))])) }
   let runtime_sessions : Array[base_codec::Json] = []
   match jget(request,"runtimeSessions") {
     Arr(xs) => { for rs in xs { if keys.contains(jstr(rs,"key")) && jstr(rs,"runtime") != "" && jstr(rs,"id") != "" { runtime_sessions.push(rs) } } }
@@ -415,6 +425,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
     ("v",base_codec::json_int(1)),("id",base_codec::json_str(id)),("origin",base_codec::json_str(req.peer)),("ws",base_codec::json_str(req.workspace)),
     ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
     ("connects",jget(request,"connects")),("profiles",base_codec::json_obj(mapped)),("runtimeSessions",base_codec::json_arr(runtime_sessions)),
+    ("stoppedFor",stopped_for),
   ])
   // (begun here for these chats, every check passed: what earlier hand-overs of them here kept let go)
   self.recycle(w,keys)
@@ -590,6 +601,17 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
       d.close()
     }
     Err(_) => ()
+  }
+  // (one that arrived stopped kept so, waiting for what it needs, before it is shown: move_arrive.pion)
+  match jget(meta,"stoppedFor") {
+    Obj(sf) => {
+      let waits : Array[(String,base_codec::Json)] = []
+      for x in sf { waits.push(x) }
+      waits.push(("at",base_codec::json_str(jstr(meta,"origin"))))
+      waits.push(("ws",base_codec::json_str(ws)))
+      note_arrived_stopped(self.data,keys,base_codec::json_obj(waits))?
+    }
+    _ => ()
   }
   let shown = match with_step(meta,"shown") { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; base_codec::json_obj_set(c,"shownAt",base_codec::json_int64(clock_now_ms(w))); base_codec::json_obj(c) }; o => o }
   save_meta(self.data,id,shown)?

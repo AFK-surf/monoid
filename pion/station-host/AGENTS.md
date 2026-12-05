@@ -303,7 +303,10 @@ it runs on lent for that workspace where it goes, never moved (`move_lend.pion` 
 `share_move.pion`: `share.borrow`), one login to one station at a time; kept in `<data>/move/accounts-lent.log` in Node's
 `LentLog` format as the one record of it (a begun lend noted first, put right at start), and taken back only once its
 last chat is home by any way and `move.uses` there says none runs on it, looked at again as stations are settled with
-and on `move.unused`. Logins are known across stations by one rule for plan and hand-over (`accounts_of.pion`, Node's
+and on `move.unused`. A chat moved without what it needs whose login the other station lacks is refused in Node's
+words (`needsFirst`) unless asked to go ahead (`arriveStopped`, `move_arrive.pion` both sides): it goes saying what it
+waits for (`stoppedFor`), and the station taking it holds it (`<data>/move/arrived-stopped.json`, held again as it starts)
+till `move.arrived` says that login came, which a whole move tells as it moves each login's host. Logins are known across stations by one rule for plan and hand-over (`accounts_of.pion`, Node's
 `accountOf`). A chat is held through the sessions
 actor's lease (`Request::Hold`) and never runs while `handed_over` names it. The receiver admits only the station and
 workspace the mesh authenticated, rows of its own sessions and their threads, and keeps what it put in with each

@@ -926,3 +926,32 @@ test("a chat's calls go with it to another station and back, its agent working t
   await beta.stop();
   await alpha.stop();
 });
+
+test("a chat moved without the login it runs on: refused, it needs it there first; asked to go ahead (arriveStopped), it goes and is kept stopped there waiting for it", { skip, timeout: 180_000 }, async () => {
+  const MAX = { id: "max", name: "Claude Max", runtime: "claude", access: { kind: "subscription" }, home: "homes/max", models: ["claude-opus-5-5"] };
+  const w = await twoStations([MAX], [], { claude: fakeClaude }, (a) => {
+    mkdirSync(join(a, "homes", "max"), { recursive: true });
+    writeFileSync(join(a, "homes", "max", ".credentials.json"), claudeLogin(7 * 24 * 3_600_000), { mode: 0o600 });
+  });
+  const { a, b, alpha, both } = w;
+  const one = await chatOn(alpha.door, "claude", "max");
+  await send(alpha.door, one.thread, "a chat on alpha's own login");
+  await given("answered on alpha", async () => (await said(alpha.door, one.thread)).includes("alpha-reply-1"), both);
+  await idle(a.data, one.key);
+  await given("the chat movable to beta", async () => itemOf(await w.page(), "chats", one.key)?.state === "here", async () => JSON.stringify(await w.page()));
+  const account = `own:max@${a.id}`;
+
+  // ── without what it needs: refused in words, nothing went ──
+  const refused = await moved(w, "move", { module: "chats", item: one.key });
+  assert.deepEqual(refused.done, [], JSON.stringify(refused));
+  assert.equal(refused.failed?.error, "it needs account “Claude Max” there first: move that first, or move it together with what it needs (or let it go ahead and wait there for it)", JSON.stringify(refused));
+  assert.equal(handedTo(a.data, one.key), null, "still here");
+
+  // ── gone ahead: there, kept stopped, waiting for the login ──
+  const ahead = await moved(w, "move", { module: "chats", item: one.key, arriveStopped: true });
+  assert.equal(ahead.failed, null, JSON.stringify(ahead));
+  assert.deepEqual(ahead.done, [`chats ${one.key}`], JSON.stringify(ahead));
+  assert.equal(handedTo(a.data, one.key)?.station, b.id);
+  const stopped = await given("kept stopped on beta", () => readJson(join(b.data, "move", "arrived-stopped.json"))?.[one.key] ?? null, both);
+  assert.deepEqual(stopped, { module: "accounts", id: account, label: "Claude Max", at: a.id, ws: "w1" });
+});

@@ -1,0 +1,74 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+// A chat that goes where what it needs is not usable yet arrives there stopped, waiting for it (station/src/move/
+// scheduler.ts `arriveStopped`, `noteStopped`, `arrived`; replica/handover.ts `stoppedFor`). The sender asks whether the
+// login the chat runs on is there (`move.accounts`); the station taking it keeps it stopped, held like a chat handed over
+// (no turn starts, what is said waits), in `<data>/move/arrived-stopped.json` till the station that has its need moves
+// it there and says so (`move.arrived`), and holds it again as it starts.
+
+fn arrived_file(data : String) -> String { data + "/move/arrived-stopped.json" }
+
+// The login chat `key` runs on where station `to` has none of it (`move.accounts`, asked by `ask`): its item and name
+// (scheduler.ts `waits`), None where it needs none there (none, this machine's own, one that does not serve `ws`, or
+// one `to` has already).
+pub fn chat_need_there(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, key : String, ask : (base_codec::Json) -> Result[base_codec::Json,String]) -> Result[Option[(String,String)],String] {
+  let pid = match db.first("SELECT profile FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r,"profile") { Str(p) if p != "" => p; _ => return Ok(None) }
+    Ok(None) => return Ok(None)
+    Err(e) => return Err(e.message)
+  }
+  let cfg = read_json(w,data + "/config.json")?
+  let p = match profile_in(match jget(cfg,"profiles") { Arr(a) => a; _ => [] },pid) { Some(p) => p; None => return Ok(None) }
+  let a = match account_of(p,here) { Some(a) => a; None => return Ok(None) }
+  if !share_allowed_in(p,ws,home) { return Ok(None) }
+  let item = account_item_of(p,pid,here)
+  let answer = ask(base_codec::json_obj([("method",base_codec::json_str("move.accounts")),("accounts",base_codec::json_obj([(item,a)])),("machines",base_codec::json_obj([]))]))?
+  match jget(jget(answer,"here"),item) {
+    Str(_) => Ok(None)
+    _ => Ok(Some((item,if jstr(a,"name") != "" { jstr(a,"name") } else { pid })))
+  }
+}
+
+fn arrived_entries(data : String) -> Array[(String,base_codec::Json)] {
+  match station_sys::read_file_strict(arrived_file(data)) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(Obj(fs)) => fs; _ => [] }
+    Err(_) => []
+  }
+}
+
+fn save_arrived(data : String, entries : Array[(String,base_codec::Json)]) -> Result[Unit,String] {
+  if !station_sys::mkdir_p(data + "/move") { return Err("cannot make " + data + "/move") }
+  if station_sys::write_file_atomic(arrived_file(data),base_codec::json_stringify(base_codec::json_obj(entries)).to_bytes()) { Ok(()) } else { Err("cannot write " + arrived_file(data)) }
+}
+
+// The chats kept stopped here, each with what it waits for (`{module, id, label, at, ws}`).
+pub fn arrived_stopped(data : String) -> Array[(String,base_codec::Json)] { arrived_entries(data) }
+
+// Chats `keys` arrived stopped, waiting for `waits` (handover.ts `arrivedStopped`).
+pub fn note_arrived_stopped(data : String, keys : Array[String], waits : base_codec::Json) -> Result[Unit,String] {
+  let entries : Array[(String,base_codec::Json)] = []
+  for kv in arrived_entries(data) { if !keys.contains(kv.0) { entries.push(kv) } }
+  for k in keys { entries.push((k,waits)) }
+  save_arrived(data,entries)
+}
+
+// What arrived here (scheduler.ts `arrived`): the chats waiting for item `module`/`id`, no longer kept stopped.
+pub fn take_arrived(data : String, module : String, id : String) -> Result[Array[String],String] {
+  let kept : Array[(String,base_codec::Json)] = []
+  let going : Array[String] = []
+  for kv in arrived_entries(data) {
+    if jstr(kv.1,"module") == module && jstr(kv.1,"id") == id { going.push(kv.0) } else { kept.push(kv) }
+  }
+  if going.length() > 0 { save_arrived(data,kept)? }
+  Ok(going)
+}
+
+// A chat gone from here again (handed on, or back): no longer kept stopped here.
+pub fn forget_arrived(data : String, keys : Array[String]) -> Unit {
+  let entries = arrived_entries(data)
+  let kept : Array[(String,base_codec::Json)] = []
+  for kv in entries { if !keys.contains(kv.0) { kept.push(kv) } }
+  if kept.length() != entries.length() { let _ = save_arrived(data,kept) }
+}

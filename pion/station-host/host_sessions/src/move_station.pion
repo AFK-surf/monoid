@@ -76,7 +76,11 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
         let ch : Channel[Result[(String,String),String]] = Channel::new(1)
         if !share.send(host_upkeep::ShareMsg::MoveHost(pid,to,ws,ch)) { return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[])) }
         match ch.recv_timeout(120000L) {
-          Ok(Some(Ok(_))) => done.push(base_codec::json_str("accounts " + item))
+          Ok(Some(Ok(_))) => {
+            done.push(base_codec::json_str("accounts " + item))
+            // (what waited there for it goes on: scheduler.ts `tellArrived`, whatever that station answers)
+            let _ = ask_station(lang,plane,ws,to,base_codec::json_obj([("method",base_codec::json_str("move.arrived")),("workspace",base_codec::json_str(ws)),("item",base_codec::json_obj([("module",base_codec::json_str("accounts")),("id",base_codec::json_str(item))]))]),None)
+          }
           Ok(Some(Err(e))) => return failed_item("accounts",item,e)
           Ok(None) => return failed_item("accounts",item,move_words(lang,"station.move.why.stopping",[]))
           Err(_) => return failed_item("accounts",item,move_words(lang,"station.move.why.unanswered",[]))

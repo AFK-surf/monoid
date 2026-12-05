@@ -36,8 +36,9 @@ pub enum MoveAsk {
 
 pub enum MoveTurn {
   // Hand chats to a station: it, what it is called, the workspace, the chats ("": every one here), who asked, whether
-  // what they need goes first (`withNeeds`: a login they run on lent there).
-  Go(String,String,String,String,String,Bool)
+  // what they need goes first (`withNeeds`: a login they run on lent there), whether one goes ahead without it,
+  // arriving stopped (`arriveStopped`).
+  Go(String,String,String,String,String,Bool,Bool)
   // Ask a station to hand a chat back: it, what it is called, the workspace, the chat, who asked.
   Back(String,String,String,String,String)
   // Another station asking this one to hand a chat back to it.
@@ -175,7 +176,12 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
   spawn(s,fn() -> Unit {
     let changed = fn(keys : Array[String]) -> Unit { if box.send(Request::Moved(keys.join("\n"))) { wake() } }
     // (a chat shown here, come by any way: what was lent for it looked at by the turns' thread)
-    let shown = fn(keys : Array[String]) -> Unit { changed(keys); for k in keys { h.note("home:" + k,"") } }
+    let shown = fn(keys : Array[String]) -> Unit {
+      changed(keys)
+      for k in keys { h.note("home:" + k,"") }
+      // (one that arrived stopped held so, waiting for what it needs: move_arrive.pion)
+      hold_arrived(data,box,Some(keys))
+    }
     let ins = host_upkeep::HandIns::{data:data,here:"",home:"",lang:host_upkeep::config_lang(w,data),shown:shown,machines:fn() -> Map[String,Bool] { h.logins.snapshot(w) }}
     ins.settle(w)
     gate.reset(host_upkeep::hand_ins_taking(w,data))
@@ -208,8 +214,8 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
       } else if method == "move.open" {
         req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("on",base_codec::json_bool(true))]),None)))
       } else if method == "move.arrived" {
-        // (what came there told: nothing here waits stopped for an item, so nothing goes on by it)
-        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true)),("resumed",base_codec::json_arr([]))]),None)))
+        // (what came here told: the chats that arrived stopped waiting for it go on, move_arrive.pion)
+        match arrived_here(data,box,req) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "move.accounts" || method == "move.uses" || method == "move.setting.values" || method == "move.chats.live" {
         match peer_accounts(w,data,plane,req,method,h.logins) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
       } else if method == "move.back" {
@@ -286,7 +292,7 @@ fn MoveHandle::tool(self : MoveHandle, w : World, lang : host_upkeep::Words, dat
   let all = match base_codec::json_get(args,"all") { Some(Bool(true)) => true; _ => false }
   if action == "move" || action == "back" {
     if all { return Err("moving all of a station is confirmed by an owner or admin in the app's move page; ask one of them to move it there") }
-    let fields : Array[(String,base_codec::Json)] = [(if action == "back" { "from" } else { "to" },base_codec::json_str(to)),("module",base_codec::json_str(if field(args,"module") == "" { "chats" } else { field(args,"module") })),("item",base_codec::json_str(field(args,"item"))),("withNeeds",base_codec::json_get(args,"withNeeds").unwrap_or(base_codec::json_bool(false)))]
+    let fields : Array[(String,base_codec::Json)] = [(if action == "back" { "from" } else { "to" },base_codec::json_str(to)),("module",base_codec::json_str(if field(args,"module") == "" { "chats" } else { field(args,"module") })),("item",base_codec::json_str(field(args,"item"))),("withNeeds",base_codec::json_get(args,"withNeeds").unwrap_or(base_codec::json_bool(false))),("arriveStopped",base_codec::json_get(args,"arriveStopped").unwrap_or(base_codec::json_bool(false)))]
     let r = self.begin(lang,plane,ws,action == "back",base_codec::json_stringify(base_codec::json_obj(fields)),session)
     return if r.status == 202 { Ok(base_codec::json_stringify(base_codec::json_obj([("underWay",base_codec::json_bool(true)),("say",base_codec::json_str("station_move " + action + " is under way: station_move status shows where each item stands, and its last says what came of it."))]))) } else { match base_codec::json_parse(r.body) { Ok(j) => Err(field(j,"error")); Err(_) => Err(r.body) } }
   }
@@ -348,7 +354,9 @@ fn MoveHandle::begin(self : MoveHandle, lang : host_upkeep::Words, plane : host_
   let with_needs = match base_codec::json_get(b,"withNeeds") { Some(Bool(true)) => true; _ => false }
   if !self.take() { return move_error(409,move_words(lang,"station.move.why.handingAlready",[])) }
   let sent = if back { self.turns.send(Back(to,name,home,item,by)) } else {
-    self.turns.send(Go(to,name,home,if all { "" } else { item },by,with_needs))
+    // (a move back brings an item stopped where what it needs stays there by itself: routes.ts)
+    let arrive_stopped = match base_codec::json_get(b,"arriveStopped") { Some(Bool(true)) => true; _ => false }
+    self.turns.send(Go(to,name,home,if all { "" } else { item },by,with_needs,arrive_stopped))
   }
   if !sent { return move_error(503,"station is stopping") }
   move_reply(202,base_codec::json_obj([("ok",base_codec::json_bool(true))]))
@@ -392,7 +400,7 @@ fn hooks_for(data : String, box : host_runtime::Mailbox[Request]) -> host_upkeep
   }
 }
 
-fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, name : String, ws : String, key : String) -> Result[Unit,String] {
+fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, name : String, ws : String, key : String, stopped_for : String = "") -> Result[Unit,String] {
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   self.set("moving",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("label",base_codec::json_str(key)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
@@ -414,8 +422,13 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     Ok(db) => { let needs = host_upkeep::chat_needs(db,ws,key); db.close(); let wanted = needs?; if wanted.length() > 0 { return Err(host_upkeep::needs_refusal(lang,wanted)) } }
     Err(e) => return Err(e.message)
   }
-  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:[key],lang:lang}
-  host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { ask_station_file(lang,plane,ws,to,req,file) })
+  // (one that arrived here stopped goes on its way: no longer kept stopped here once gone)
+  let was_stopped = { let mut on = false; for kv in host_upkeep::arrived_stopped(data) { if kv.0 == key { on = true } }; on }
+  if was_stopped { (hooks_for(data,box).release)(key) }
+  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:[key],lang:lang,stopped_for:stopped_for}
+  let r = host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { ask_station_file(lang,plane,ws,to,req,file) })
+  match r { Ok(_) if was_stopped => host_upkeep::forget_arrived(data,[key]); Err(_) if was_stopped => { let _ = (hooks_for(data,box).hold)(key) }; _ => () }
+  r
 }
 
 // What hand-overs from here still owe the other stations (host_upkeep `settle_outs`), at start and before each turn.
@@ -445,6 +458,8 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
   let (here,_) = here_of(plane)
   let _ = here
   self.settle_all(w,data,plane,box,"")
+  // (the chats that arrived stopped held again, waiting for what they need)
+  hold_arrived(data,box,None)
   // timer: what a hand-over still owes a station that did not answer is asked again with a backoff, as it comes back
   let mut wait = 60000L
   while true {
@@ -455,13 +470,13 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
     wait = 60000L
     let lang = host_upkeep::config_lang(w,data)
     match next {
-      Some(Go(to,_,_,_,_,_)) | Some(Back(to,_,_,_,_)) => self.settle_all(w,data,plane,box,to)
+      Some(Go(to,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_)) => self.settle_all(w,data,plane,box,to)
       Some(Asked(req)) => self.settle_all(w,data,plane,box,req.peer)
       Some(Pending) | None => ()
     }
     match next {
       None => break
-      Some(Go(to,name,ws,item,by,with_needs)) => {
+      Some(Go(to,name,ws,item,by,with_needs,arrive_stopped)) => {
         match turn_begun(data,ws,"move",to,by,item) { Err(e) => io_eprintln(w,"move: " + e); Ok(_) => () }
         let (_,home) = here_of(plane)
         // (a whole move: what its chats need lent first, the logins' hosts moved after them)
@@ -489,7 +504,9 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             Ok(_) => match if with_needs { self.lend_needs(w,data,plane,home,ws,to,key) } else { Ok(host_upkeep::ChatLend::{names:[],fresh:[],added:[]}) } {
               Err(e) => Err(e)
               Ok(l) => {
-                let r = match self.hand(w,data,plane,box,to,name,ws,key) {
+                // (without what it needs: refused, or going ahead to wait there for it)
+                let waits = if with_needs { Ok("") } else { self.waits_there(w,data,plane,home,ws,to,key,arrive_stopped) }
+                let r = match waits { Err(e) => Err(e); Ok(stopped_for) => match self.hand(w,data,plane,box,to,name,ws,key,stopped_for=stopped_for) {
                   Ok(_) => Ok(())
                   // (gone, only its answer lost: it is there, what was lent for it stays; surely not gone: what this turn
                   // lent for it undone; not known: kept, put right as the stations are settled with)
@@ -498,7 +515,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
                     host_upkeep::HandEnd::NotGone => { self.lent_undo(w,data,plane,ws,key,l); Err(e) }
                     host_upkeep::HandEnd::Unsure => Err(e)
                   }
-                }
+                } }
                 if r.is_ok() { for n in l.names { if !lent.contains(n) { lent.push(n) } } }
                 r
               }
