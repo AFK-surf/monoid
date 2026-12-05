@@ -30,9 +30,9 @@ import type { StationAddr } from "../src/station/addr.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { hex, utf8 } from "../src/util.ts";
 import {
-  type Item, type Vault, TAG, decrypt, fromWords, itemContext, keyContext, openSeal, recoveryPair, recoverySignPair, recoveryWsTag, sealWith, sign, signPersonRecoveryPub, toWords,
+  type Item, type Vault, TAG, boxPublic, decrypt, fromWords, itemContext, keyContext, openSeal, recoveryPair, recoverySignPair, recoveryWsTag, sealWith, sign, signPersonRecoveryPub, toWords,
 } from "../src/vault/crypto.ts";
-import { vaultCome, vaultsView } from "../src/views/vault.ts";
+import { UNLOCK_MS, handedNow, spread, vaultCome, vaultsView } from "../src/views/vault.ts";
 import { signerKnown } from "../src/views/lock.ts";
 import { account, call } from "./helpers.ts";
 import { withoutMesh } from "./lock-rig.ts";
@@ -41,7 +41,7 @@ import {
   personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock, type PersonalSources, type VaultsHeld,
 } from "../../../station/src/cloud/vault-lock.ts";
 import { routes as vaultRoutes } from "../../../station/src/api/routes/vault.ts";
-import { certOk } from "../../../station/src/vault/crypto.ts";
+import { certOk, vaultOk } from "../../../station/src/vault/crypto.ts";
 import { VaultStore } from "../../../station/src/vault/store.ts";
 import type { Request as StationRequest } from "../../../station/src/api/request.ts";
 import type { Viewer } from "../../../station/src/mesh/credential.ts";
@@ -115,6 +115,11 @@ function makeRealNodeStation(ws: string, sub: string, extraMembers: [string, str
   let failGetItems = false;
   let overridePutItemBody: ((it: Item) => unknown | null) | null = null;
   let dropPersonPost = false;
+  /// Every vault body that reached this station, as it came (`PUT /vault/vaults`, a copy, or shown in `POST
+  /// /vault/vaults/latest`): what left the device.
+  const vaultPuts: { copy: boolean; shown?: boolean; vault: Vault }[] = [];
+  /// The next direct `PUT /vault/vaults` told here and never answered (a station that took the body and went quiet).
+  let holdPut: ((v: Vault) => void) | null = null;
 
   const callRoute = async (method: string, pathWithQuery: string, bodyBytes?: Uint8Array, device = "", viewerSub = sub): Promise<{ status: number; body: string }> => {
     const [path, queryStr] = pathWithQuery.split("?");
@@ -182,6 +187,18 @@ function makeRealNodeStation(ws: string, sub: string, extraMembers: [string, str
       })();
     }
     if (!urlPath.startsWith("/vault/")) return undefined;
+    if (req.method === "PUT" && urlPath.startsWith("/vault/vaults") && req.body) {
+      vaultPuts.push({ copy: urlPath.includes("copy=1"), vault: JSON.parse(new TextDecoder().decode(req.body)) as Vault });
+    }
+    if (req.method === "POST" && urlPath.startsWith("/vault/vaults/latest") && req.body) {
+      for (const v of (JSON.parse(new TextDecoder().decode(req.body)) as { held?: Vault[] }).held ?? []) vaultPuts.push({ copy: false, shown: true, vault: v });
+    }
+    if (holdPut !== null && req.method === "PUT" && /^\/vault\/vaults$/.test(urlPath) && req.body) {
+      const hold = holdPut;
+      holdPut = null;
+      hold(JSON.parse(new TextDecoder().decode(req.body)) as Vault);
+      return new Promise<HttpResponse>(() => {});
+    }
     return (async () => {
       if (req.method === "GET" && urlPath.startsWith("/vault/items") && failGetItems) {
         return { status: 503, headers: [["content-type", "application/json"]], body: utf8(JSON.stringify({ error: "secondary station read failure" })) };
@@ -223,10 +240,15 @@ function makeRealNodeStation(ws: string, sub: string, extraMembers: [string, str
 
   return {
     vaults,
+    vaultPuts,
     getLock: () => getLock(ws),
     getChain: (gen: string) => chainsByGen.get(gen),
     addChain(gen: string, entries: Entry[]) {
       chainsByGen.set(gen, [...entries]);
+      chainsVer++;
+    },
+    dropChain(gen: string) {
+      chainsByGen.delete(gen);
       chainsVer++;
     },
     callRoute,
@@ -246,6 +268,9 @@ function makeRealNodeStation(ws: string, sub: string, extraMembers: [string, str
     },
     setOverridePutItemBody(fn: ((it: Item) => unknown | null) | null) {
       overridePutItemBody = fn;
+    },
+    holdNextPut(fn: (v: Vault) => void) {
+      holdPut = fn;
     },
   };
 }
@@ -268,10 +293,24 @@ async function bootDevice(opts: {
   persistItems?: { vaultId: string; items: unknown };
   persistTook?: unknown;
   failCloudPersonLock?: () => boolean;
+  /// Told of each station request as the wire is about to send it (its guard checked after).
+  beforeSend?: (head: RequestHead) => void;
 }) {
   const signer = edKey(opts.signerSeed);
   let cloudChain = [...opts.chain];
-  const wire = opts.extraStations !== undefined
+  const before = opts.beforeSend;
+  const wire = before !== undefined
+    ? (host: FakeHost) => {
+        const inner = new HostWire(host);
+        return {
+          request: (station: StationAddr, head: RequestHead, body: Uint8Array, wrote?: (n: number) => void, guard?: () => boolean) => {
+            before(head);
+            const tagged = opts.extraStations !== undefined ? { ...head, headers: [...head.headers, ["x-test-station", station.station]] as [string, string][] } : head;
+            return inner.request(station, tagged, body, wrote, guard);
+          },
+        } as StationWire;
+      }
+    : opts.extraStations !== undefined
     ? (host: FakeHost) => {
         const inner = new HostWire(host);
         return {
@@ -351,12 +390,12 @@ async function bootDevice(opts: {
   vaultCome(s.core.inner, "ws");
   const ui = s.core.connect();
   let nextId = 100;
-  const askRaw = async (name: string, params: Record<string, unknown> = {}) => {
+  const askRaw = async (name: string, params: Record<string, unknown> = {}, rounds = 80) => {
     const id = ++nextId;
     s.host.takeEmitted();
     call(s.core, ui, id, name, { workspace: "ws", ...params });
     let found: any;
-    for (let i = 0; i < 80 && found === undefined; i++) {
+    for (let i = 0; i < rounds && found === undefined; i++) {
       await s.host.time.pass(50);
       for (const [, m] of s.host.takeEmitted()) {
         const r = m as any;
@@ -1926,5 +1965,376 @@ test("Wave 6C-2 E2E (Astra R13 P1 #2): verified old-root envelope sealed under l
     assert.equal(st2.vaults.items("ws", vaultId).find((i) => i.id === itemIdSt2)!.epoch, 0);
   } finally {
     peer.s.core.close();
+  }
+});
+
+
+// ── Wraps checked as a vault write leaves the device ──────────────────────────────────────────────────────────────
+// Alice's personal vault (root A) is shared with Bob; her root-B device recovers it with 24 words. What a test changes
+// lands either inside the durable write recovery awaits after sealing the new epoch key (`durable`), or as the wire is
+// about to send the recovery's `PUT /vault/vaults` (`wire`, before its guard). Every `PUT /vault/vaults` body that
+// reached the station is kept (`vaultPuts`), so each test says what left the device, not only what was committed.
+
+type Shared = {
+  st: ReturnType<typeof makeRealNodeStation>;
+  alice: Awaited<ReturnType<typeof bootDevice>>;
+  bobDevId: string;
+  bobSigner: Uint8Array;
+  bobPersonal: Uint8Array;
+  bobRoot: { genesis: string; entries: Entry[] };
+  bobOldBox: string;
+};
+
+async function shareAndRecover(seed: number, change: { durable?: (c: Shared) => void; wire?: (c: Shared) => void; before?: (c: Shared & { st2?: ReturnType<typeof makeRealNodeStation> }) => void; second?: boolean }) {
+  const aliceSub = "alice";
+  const bobSub = "bob";
+  const aOldDevId = edKey(fill(seed)).hex;
+  const aOldSigner = fill(seed + 1);
+  const aOldPersonal = fill(seed + 2);
+  const rootA = makePersonalChain(aliceSub, aOldDevId, aOldPersonal, edKey(aOldSigner).id, 1000);
+  const aNewDevId = edKey(fill(seed + 3)).hex;
+  const aNewSigner = fill(seed + 4);
+  const aNewPersonal = fill(seed + 5);
+  const rootB = makePersonalChain(aliceSub, aNewDevId, aNewPersonal, edKey(aNewSigner).id, 2000);
+  const bobDevId = edKey(fill(seed + 6)).hex;
+  const bobSigner = fill(seed + 7);
+  const bobPersonal = fill(seed + 8);
+  const bobRoot = makePersonalChain(bobSub, bobDevId, bobPersonal, edKey(bobSigner).id, 1005);
+  const members = [
+    { sub: aliceSub, email: "alice@example.com", name: "Alice", role: "owner" },
+    { sub: bobSub, email: "bob@example.com", name: "Bob", role: "member" },
+  ];
+  const st = makeRealNodeStation("ws", aliceSub);
+  st.addChain(rootA.genesis, rootA.entries);
+  st.addChain(bobRoot.genesis, bobRoot.entries);
+
+  const dBob = await bootDevice({
+    sub: bobSub, email: "bob@example.com", role: "member", devId: bobDevId, signerSeed: bobSigner, personalSeed: bobPersonal, chain: bobRoot.entries, st, members,
+  });
+  try {
+    await dBob.sync();
+    await dBob.ask("vault.setup");
+  } finally {
+    dBob.s.core.close();
+  }
+  const bobCert = st.vaults.boxes("ws").find((c) => c.device === bobDevId);
+  assert.ok(bobCert, "Bob's box certificate is on the station");
+
+  const dOld = await bootDevice({
+    sub: aliceSub, email: "alice@example.com", devId: aOldDevId, signerSeed: aOldSigner, personalSeed: aOldPersonal, chain: rootA.entries, st, members,
+  });
+  let vaultId = "";
+  let words = "";
+  try {
+    await dOld.sync();
+    const setupRes = await dOld.ask("vault.setup");
+    vaultId = setupRes.made;
+    words = setupRes.words;
+  } finally {
+    dOld.s.core.close();
+  }
+  // Alice's root-A device shares the personal vault with Bob: the next version, Bob a member with a key of his own.
+  const v0 = st.vaults.vault("ws", vaultId)!;
+  const dek = openSeal(recoveryPair(fromWords(words)).priv, v0.recovery!, keyContext("ws", vaultId, v0.epoch));
+  const { sig: _s, ...rest0 } = v0;
+  const shared = sign(
+    {
+      ...rest0,
+      seq: v0.seq + 1,
+      members: [aliceSub, bobSub],
+      keys: [...v0.keys, { cert: bobCert!, wrapped: sealWith(bobCert!.box, dek, keyContext("ws", vaultId, v0.epoch), fill(seed + 9)) }],
+      at: v0.at + 1,
+    },
+    TAG.vault,
+    edKey(aOldSigner),
+  );
+  const sharedPut = await st.callRoute("PUT", "/vault/vaults", utf8(JSON.stringify(shared)), aOldDevId);
+  assert.equal(sharedPut.status, 200, sharedPut.body);
+  const prev = st.vaults.vault("ws", vaultId)!;
+  // (a second station holding the vault too, written after the first: `writeHosts`)
+  const st2 = change.second === true ? makeRealNodeStation("ws", aliceSub) : undefined;
+  if (st2 !== undefined) {
+    st2.addChain(rootA.genesis, st.getChain(rootA.genesis)!);
+    st2.addChain(bobRoot.genesis, bobRoot.entries);
+    for (const b of st.vaults.boxes("ws")) {
+      const bob = b.device === bobDevId;
+      const put = await st2.callRoute("PUT", "/vault/boxes", utf8(JSON.stringify(b)), bob ? bobDevId : aOldDevId, bob ? bobSub : aliceSub);
+      assert.equal(put.status, 200, put.body);
+    }
+    for (const v of st.vaults.vaults("ws")) assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v)), aOldDevId)).status, 200);
+  }
+
+  let armed = false;
+  let ctx!: Shared;
+  const alice = await bootDevice({
+    sub: aliceSub, email: "alice@example.com", devId: aNewDevId, signerSeed: aNewSigner, personalSeed: aNewPersonal, chain: rootB.entries, st, members,
+    ...(st2 !== undefined ? { extraStations: [{ id: "st2", st: st2 }] } : {}),
+    beforeSend: (head) => {
+      if (armed && change.wire !== undefined && head.method === "PUT" && /\/vault\/vaults$/.test(head.path)) {
+        armed = false;
+        change.wire(ctx);
+      }
+    },
+  });
+  ctx = { st, alice, bobDevId, bobSigner, bobPersonal, bobRoot, bobOldBox: bobCert!.box };
+  try {
+    await alice.sync();
+    const data = alice.s.core.inner.data;
+    const durable = data.writtenDurableForWorkspace.bind(data);
+    let ran = 0;
+    data.writtenDurableForWorkspace = (ws: string) =>
+      Effect.tap(durable(ws), () =>
+        Effect.sync(() => {
+          if (ran++ === 0) change.durable?.(ctx);
+        }),
+      );
+    armed = true;
+    st.vaultPuts.length = 0;
+    change.before?.({ ...ctx, ...(st2 !== undefined ? { st2 } : {}) });
+    const rec = await alice.askRaw("vault.recover", { words }, 200);
+    data.writtenDurableForWorkspace = durable;
+    assert.equal(ran > 0, true, "the recovery awaited its durable write");
+    assert.equal(armed, change.wire === undefined, "the wire change ran where asked for");
+    return { rec, st, st2, alice, prev, vaultId, words, aNewDevId, bobDevId, bobOldBox: bobCert!.box, bobSigner, bobPersonal, bobRoot };
+  } catch (e) {
+    alice.s.core.close();
+    throw e;
+  }
+}
+
+/// Bob's device's box certificate as `signerSeed` signs it anew, put in Alice's device's held record (as a read would).
+function renewedBox(c: Shared, box: string, signerSeed: Uint8Array) {
+  const h = c.alice.s.core.inner.data.record("vault", "ws") as { boxes: Record<string, any>; extraBoxes?: Record<string, Record<string, any>> };
+  const had = h.boxes[c.bobDevId];
+  const renewed = sign({ v: 1 as const, ws: "ws", device: c.bobDevId, box, at: had.at + 10 }, TAG.box, edKey(signerSeed));
+  const sameSigner = had.sig.key === renewed.sig.key;
+  c.alice.s.core.inner.data.put("vault", "ws", sameSigner
+    ? { ...h, boxes: { ...h.boxes, [c.bobDevId]: renewed } }
+    : { ...h, extraBoxes: { ...h.extraBoxes, [c.bobDevId]: { ...h.extraBoxes?.[c.bobDevId], [renewed.sig.key]: renewed } } });
+  return renewed;
+}
+
+/// No `PUT /vault/vaults` of the new epoch left Alice's device with Bob's key sealed to `box`.
+function noneSealedTo(st: ReturnType<typeof makeRealNodeStation>, vaultId: string, epoch: number, bobDevId: string, box: string) {
+  const sent = st.vaultPuts.filter((p) => p.vault.id === vaultId && p.vault.epoch >= epoch);
+  assert.ok(sent.length > 0, "the new epoch was sent");
+  for (const p of sent) {
+    assert.equal(p.vault.keys.some((k) => k.cert.device === bobDevId && k.cert.box === box), false, `nothing sent sealed the new epoch key to ${box.slice(0, 16)}…`);
+  }
+}
+
+test("vault wraps at the send: a recipient's box replaced while 24-word recovery awaits its durable write is sealed to anew", async () => {
+  const bobNewPriv = fill(201);
+  const bobNewBox = boxPublic(bobNewPriv);
+  const r = await shareAndRecover(170, { durable: (c) => void renewedBox(c, bobNewBox, c.bobSigner) });
+  try {
+    assert.equal(r.rec.error, undefined, JSON.stringify(r.rec.error));
+    assert.equal(r.rec.ok.recovered, 1, "Alice's recovery is not failed by Bob's box moving");
+    const committed = r.st.vaults.vault("ws", r.vaultId)!;
+    assert.equal(committed.seq, r.prev.seq + 1, "the recovery's own PUT carries the fresh wrap (no later healing version)");
+    assert.equal(vaultOk(r.st.getLock(), r.prev, committed), null, "production vault_ok takes the version sent");
+    noneSealedTo(r.st, r.vaultId, r.prev.epoch + 1, r.bobDevId, r.bobOldBox);
+    const bobKey = committed.keys.find((k) => k.cert.device === r.bobDevId)!;
+    assert.equal(bobKey.cert.box, bobNewBox);
+    const ctx = keyContext("ws", r.vaultId, committed.epoch);
+    assert.deepEqual(openSeal(bobNewPriv, bobKey.wrapped, ctx), openSeal(recoveryPair(fromWords(r.words)).priv, committed.recovery!, ctx), "Bob opens the new epoch key with his current box key");
+    assert.ok(committed.keys.some((k) => k.cert.device === r.aNewDevId), "Alice's own device keeps its key");
+
+    // A later write of the same epoch carries Bob's wrap on (`setLasts`): with the key in hand it is sealed to his box
+    // as it is now, never sent to the one he moved on from.
+    const bobLaterPriv = fill(202);
+    const bobLaterBox = boxPublic(bobLaterPriv);
+    renewedBox({ alice: r.alice, bobDevId: r.bobDevId } as Shared, bobLaterBox, r.bobSigner);
+    r.st.vaultPuts.length = 0;
+    await r.alice.ask("vault.setLasts", { vault: r.vaultId, lasts: "hour" });
+    const lasted = r.st.vaults.vault("ws", r.vaultId)!;
+    assert.equal(lasted.seq, committed.seq + 1);
+    assert.equal(lasted.keys.find((k) => k.cert.device === r.bobDevId)!.cert.box, bobLaterBox, "setLasts reseals with the key in hand");
+    openSeal(bobLaterPriv, lasted.keys.find((k) => k.cert.device === r.bobDevId)!.wrapped, ctx);
+    assert.equal(vaultOk(r.st.getLock(), committed, lasted), null);
+    assert.equal(r.st.vaultPuts.some((p) => p.vault.keys.some((k) => k.cert.device === r.bobDevId && k.cert.box === bobNewBox)), false, "the wrap Bob moved on from was not sent");
+
+    // The key no longer in hand: refused before anything is sent, saying what to do.
+    await r.alice.s.host.time.pass(UNLOCK_MS + 1000);
+    renewedBox({ alice: r.alice, bobDevId: r.bobDevId } as Shared, boxPublic(fill(203)), r.bobSigner);
+    r.st.vaultPuts.length = 0;
+    const refused = await r.alice.askRaw("vault.setLasts", { vault: r.vaultId, lasts: "chat" });
+    assert.equal(refused.error?.code, "vault_wraps_moved", JSON.stringify(refused));
+    assert.equal(r.st.vaultPuts.length, 0, "nothing left the device");
+    assert.equal(r.st.vaults.vault("ws", r.vaultId)!.seq, lasted.seq);
+  } finally {
+    r.alice.s.core.close();
+  }
+});
+
+test("vault wraps at the send: a box replaced as the wire is about to send is caught by its guard, the station read, and the version made anew", async () => {
+  const bobNewPriv = fill(211);
+  const bobNewBox = boxPublic(bobNewPriv);
+  const r = await shareAndRecover(180, { wire: (c) => void renewedBox(c, bobNewBox, c.bobSigner) });
+  try {
+    assert.equal(r.rec.error, undefined, JSON.stringify(r.rec.error));
+    assert.equal(r.rec.ok.recovered, 1);
+    const committed = r.st.vaults.vault("ws", r.vaultId)!;
+    assert.equal(committed.seq, r.prev.seq + 1);
+    assert.equal(vaultOk(r.st.getLock(), r.prev, committed), null);
+    noneSealedTo(r.st, r.vaultId, r.prev.epoch + 1, r.bobDevId, r.bobOldBox);
+    assert.equal(committed.keys.find((k) => k.cert.device === r.bobDevId)!.cert.box, bobNewBox);
+    const ctx = keyContext("ws", r.vaultId, committed.epoch);
+    openSeal(bobNewPriv, committed.keys.find((k) => k.cert.device === r.bobDevId)!.wrapped, ctx);
+  } finally {
+    r.alice.s.core.close();
+  }
+});
+
+test("vault wraps at the send: a recipient's retired signer never releases the new epoch key to its old box", async () => {
+  const bobNewSigner = fill(222);
+  const bobNewPriv = fill(223);
+  const bobNewBox = boxPublic(bobNewPriv);
+  const r = await shareAndRecover(190, {
+    durable: (c) => {
+      // Bob's device says a new signer on his log (the old one kept as said before), and certifies a new box with it.
+      const pk = edKey(c.bobPersonal);
+      const head = { seq: 0, hash: c.bobRoot.genesis, genesis: c.bobRoot.genesis };
+      const e = next("person:bob", head, 1500, "device", { key: pk.id, id: c.bobDevId, label: "bob-1500", sign_key: edKey(bobNewSigner).id });
+      const h = entryHash(e);
+      const signed: Entry = { ...e, sig: { key: pk.id, alg: "Ed25519", sig: pk.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(h)])) } };
+      const chain = [...c.bobRoot.entries, signed];
+      c.st.addChain(c.bobRoot.genesis, chain);
+      const held = c.alice.s.core.inner.data.record("vault", "ws") as { memberChains?: Record<string, Entry[]> };
+      c.alice.s.core.inner.data.put("vault", "ws", { ...held, memberChains: { ...held.memberChains, bob: chain } });
+      renewedBox(c, bobNewBox, bobNewSigner);
+    },
+  });
+  try {
+    assert.equal(r.rec.error, undefined, JSON.stringify(r.rec.error));
+    assert.equal(r.rec.ok.recovered, 1);
+    const committed = r.st.vaults.vault("ws", r.vaultId)!;
+    assert.equal(vaultOk(r.st.getLock(), r.prev, committed), null);
+    noneSealedTo(r.st, r.vaultId, r.prev.epoch + 1, r.bobDevId, r.bobOldBox);
+    const bobKey = committed.keys.find((k) => k.cert.device === r.bobDevId)!;
+    assert.equal(bobKey.cert.sig.key, edKey(bobNewSigner).id, "sealed by the device's current signer's certificate");
+    assert.equal(bobKey.cert.box, bobNewBox);
+  } finally {
+    r.alice.s.core.close();
+  }
+});
+
+test("vault wraps at the send: a recipient's signed box that takes no seal drops its wrap at the new epoch, never keeping the retired one", async () => {
+  const r = await shareAndRecover(240, { durable: (c) => void renewedBox(c, `x25519:${"00".repeat(32)}`, c.bobSigner) });
+  try {
+    assert.equal(r.rec.error, undefined, JSON.stringify(r.rec.error));
+    assert.equal(r.rec.ok.recovered, 1, "the owner's recovery goes on");
+    const committed = r.st.vaults.vault("ws", r.vaultId)!;
+    assert.equal(committed.epoch, r.prev.epoch + 1);
+    assert.equal(vaultOk(r.st.getLock(), r.prev, committed), null);
+    noneSealedTo(r.st, r.vaultId, r.prev.epoch + 1, r.bobDevId, r.bobOldBox);
+    assert.equal(committed.keys.some((k) => k.cert.device === r.bobDevId), false);
+  } finally {
+    r.alice.s.core.close();
+  }
+});
+
+test("vault wraps at the send: a recipient device gone from the lock while 24-word recovery awaits its durable write is dropped, not failing the owner's recovery", async () => {
+  const bobDev2 = edKey(fill(230)).hex;
+  const r = await shareAndRecover(210, {
+    durable: ({ st, alice, bobRoot }) => {
+      // Bob began his lock anew on another device: his old device is in no lock either side now holds.
+      const bobNew = makePersonalChain("bob", bobDev2, fill(231), edKey(fill(232)).id, 3000);
+      st.dropChain(bobRoot.genesis);
+      st.addChain(bobNew.genesis, bobNew.entries);
+      const h = alice.s.core.inner.data.record("vault", "ws") as { memberChains?: Record<string, Entry[]> };
+      alice.s.core.inner.data.put("vault", "ws", { ...h, memberChains: { ...h.memberChains, bob: bobNew.entries } });
+    },
+  });
+  try {
+    assert.equal(r.rec.error, undefined, JSON.stringify(r.rec.error));
+    assert.equal(r.rec.ok.recovered, 1, "Alice's recovery is not failed by Bob's device leaving");
+    const committed = r.st.vaults.vault("ws", r.vaultId)!;
+    assert.equal(committed.seq, r.prev.seq + 1);
+    assert.equal(committed.epoch, r.prev.epoch + 1, "the dropped key goes with a new epoch, as vault_ok asks");
+    assert.equal(vaultOk(r.st.getLock(), r.prev, committed), null, "production vault_ok takes the version sent");
+    noneSealedTo(r.st, r.vaultId, r.prev.epoch + 1, r.bobDevId, r.bobOldBox);
+    assert.equal(committed.keys.some((k) => k.cert.device === r.bobDevId), false);
+    assert.ok(committed.keys.some((k) => k.cert.device === r.aNewDevId), "Alice's own device keeps its key");
+    const stale = { ...committed, keys: [...committed.keys, r.prev.keys.find((k) => k.cert.device === r.bobDevId)!] };
+    assert.match(vaultOk(r.st.getLock(), r.prev, stale) ?? "", /not an app device in the lock/, "a key for the gone device is refused by vault_ok");
+  } finally {
+    r.alice.s.core.close();
+  }
+});
+
+test("vault wraps at the send: a copy held here alone whose wraps no longer fit is not brought to a station; the version made anew is", async () => {
+  const bobNewPriv = fill(251);
+  const bobNewBox = boxPublic(bobNewPriv);
+  const r = await shareAndRecover(250, {});
+  try {
+    assert.equal(r.rec.error, undefined, JSON.stringify(r.rec.error));
+    const committed = r.st.vaults.vault("ws", r.vaultId)!;
+    // As if no station had taken it (written while none could): held here alone, then Bob's box moves.
+    const inner = r.alice.s.core.inner;
+    const h = inner.data.record("vault", "ws") as { on: Record<string, unknown> };
+    inner.data.put("vault", "ws", { ...h, on: { ...h.on, [r.vaultId]: {} } });
+    renewedBox({ alice: r.alice, bobDevId: r.bobDevId } as Shared, bobNewBox, r.bobSigner);
+    r.st.vaultPuts.length = 0;
+    inner.runner.fork(spread(inner, "ws/st", { vaultId: r.vaultId }));
+    await r.alice.s.host.time.pass(400);
+    assert.equal(r.st.vaultPuts.some((p) => p.copy && p.vault.seq === committed.seq), false, "the stale copy was not sent");
+    // The key in hand, the vault is given on anew (`giveKept`): that version went, sealed to Bob's box as it is.
+    const now = r.st.vaults.vault("ws", r.vaultId)!;
+    assert.equal(now.seq, committed.seq + 1);
+    assert.equal(now.keys.find((k) => k.cert.device === r.bobDevId)!.cert.box, bobNewBox);
+    assert.equal(vaultOk(r.st.getLock(), committed, now), null);
+  } finally {
+    r.alice.s.core.close();
+  }
+});
+
+test("vault wraps at the send: a box replaced between two stations' attempts is caught, the quiet station read again, and the next sent the version made anew", async () => {
+  const bobNewPriv = fill(261);
+  const bobNewBox = boxPublic(bobNewPriv);
+  const r = await shareAndRecover(260, {
+    second: true,
+    before: (c) => {
+      // `st` takes the recovery's PUT and never answers; Bob's box moves while it waits.
+      c.st.holdNextPut(() => void renewedBox(c, bobNewBox, c.bobSigner));
+    },
+  });
+  try {
+    assert.equal(r.rec.error, undefined, JSON.stringify(r.rec.error));
+    assert.equal(r.rec.ok.recovered, 1);
+    const onSt2 = r.st2!.vaults.vault("ws", r.vaultId)!;
+    assert.equal(onSt2.seq, r.prev.seq + 1, "the second station took the recovery's version");
+    assert.equal(vaultOk(r.st2!.getLock(), r.prev, onSt2), null, "production vault_ok takes it");
+    assert.equal(onSt2.keys.find((k) => k.cert.device === r.bobDevId)!.cert.box, bobNewBox, "made anew to Bob's box as it was by then");
+    openSeal(bobNewPriv, onSt2.keys.find((k) => k.cert.device === r.bobDevId)!.wrapped, keyContext("ws", r.vaultId, onSt2.epoch));
+    for (const p of r.st2!.vaultPuts.filter((p) => p.vault.id === r.vaultId && p.vault.epoch > r.prev.epoch)) {
+      assert.equal(p.vault.keys.some((k) => k.cert.device === r.bobDevId && k.cert.box === r.bobOldBox), false, "no attempt after the move carried the old wrap");
+    }
+  } finally {
+    r.alice.s.core.close();
+  }
+});
+
+test("vault wraps at the send: versions shown in POST /vault/vaults/latest and handed over the pairing link are only those whose wraps fit", async () => {
+  const r = await shareAndRecover(270, {});
+  try {
+    assert.equal(r.rec.error, undefined, JSON.stringify(r.rec.error));
+    const committed = r.st.vaults.vault("ws", r.vaultId)!;
+    const inner = r.alice.s.core.inner;
+    const cert = committed.keys.find((k) => k.cert.device === r.aNewDevId)!.cert;
+    assert.equal(handedNow(inner, [{ ws: "ws", cert, vault: committed }])[0]!.vault?.sig.sig, committed.sig.sig, "a version that fits is handed");
+    // Bob's box moves; the key no longer in hand, nothing can make the version anew yet.
+    await r.alice.s.host.time.pass(UNLOCK_MS + 1000);
+    renewedBox({ alice: r.alice, bobDevId: r.bobDevId } as Shared, boxPublic(fill(271)), r.bobSigner);
+    assert.deepEqual(handedNow(inner, [{ ws: "ws", cert, vault: committed }]), [{ ws: "ws", cert }], "the pairing link hands the certificate, not the stale version");
+    // The station lists the vault no more for Alice: she shows what she holds (`POST /vault/vaults/latest`).
+    r.st.setOverride((vs) => vs.filter((v) => v.id !== r.vaultId), null);
+    r.st.vaultPuts.length = 0;
+    await r.alice.sync();
+    await r.alice.s.host.time.pass(400);
+    assert.equal(r.st.vaultPuts.some((p) => p.shown && p.vault.keys.some((k) => k.cert.device === r.bobDevId && k.cert.box === r.bobOldBox)), false, "no stale version shown");
+    assert.ok(inner.data.record("vault", "ws") !== null && (inner.data.record("vault", "ws") as { vaults: Record<string, Vault> }).vaults[r.vaultId], "nothing let go of it meanwhile");
+  } finally {
+    r.alice.s.core.close();
   }
 });
