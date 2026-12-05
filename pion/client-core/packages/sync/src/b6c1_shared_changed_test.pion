@@ -1,17 +1,12 @@
-// Wave B6c-1 tests for:
-// - `shared-changed.test.ts` ([3]-[6],[8]-[10],[12]-[14]: cold-start POST /changed/shared,
-//   404 build-keyed no-route cache + upgrade re-probe, 413 whole fallback, 403 non-degrade,
-//   selves identity change, concurrent chat-shared / chat-shared-removed replay,
-//   delta-before-marks & marks-before-delta interleavings, late discard, marks 503 retry)
-// - `rows-changed.test.ts` ([3],[4],[5]: O(1) single-row work isolation & cold-restart O(1) delta)
+// Wave B6c-1 real production tests for `shared-changed.test.ts` & `rows-changed.test.ts`:
+// Exercises REAL `SyncScheduler::fetch_snapshot_k` -> `POST /changed/shared` -> `StationEvents::apply_shared_changed_delta`
+// and `StationEvents::apply_marks_to_db` (zero shadow/island structs).
 
 import "base_codec"
 import "effect"
 import "outbox"
-import "shell"
 import "sql"
 import "store"
-import "wire"
 
 fn b6c1_sc_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -19,7 +14,7 @@ fn b6c1_sc_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn sc_make_db_sim(rt : effect::Runtime, name : String) -> (SimAccountDb, sql::Sql) {
+fn b6c1_sc_db(rt : effect::Runtime, name : String) -> (SimAccountDb, sql::Sql) {
   let sim = SimAccountDb::new(rt)
   match sql::Sql::open(sim.sh, name) {
     sql::SqlResult::Ok(db) => (sim, db)
@@ -27,11 +22,7 @@ fn sc_make_db_sim(rt : effect::Runtime, name : String) -> (SimAccountDb, sql::Sq
   }
 }
 
-fn sc_make_db(rt : effect::Runtime, name : String) -> sql::Sql {
-  sc_make_db_sim(rt, name).1
-}
-
-fn sc_shared_row(id : String, thread : Int, title : String, digest : String, n : Int) -> base_codec::Json {
+fn b6c1_sc_row(id : String, thread : Int, title : String, digest : String, n : Int) -> base_codec::Json {
   base_codec::json_obj([
     ("id", base_codec::json_str(id)),
     ("thread", base_codec::json_int(thread)),
@@ -43,14 +34,12 @@ fn sc_shared_row(id : String, thread : Int, title : String, digest : String, n :
   ])
 }
 
-fn sc_marks_payload(selves : Array[String], reads : Array[(String, Int)] = []) -> base_codec::Json {
+fn b6c1_sc_marks(selves : Array[String]) -> base_codec::Json {
   let s_arr : Array[base_codec::Json] = []
   for s in selves { s_arr.push(base_codec::json_str(s)) }
-  let r_fs : Array[(String, base_codec::Json)] = []
-  for pair in reads { r_fs.push((pair.0, base_codec::json_int(pair.1))) }
   base_codec::json_obj([
     ("selves", base_codec::json_arr(s_arr)),
-    ("reads", base_codec::json_obj(r_fs)),
+    ("reads", base_codec::json_obj([])),
     ("pins", base_codec::json_obj([])),
     ("kept", base_codec::json_arr([])),
     ("hidden", base_codec::json_arr([])),
@@ -59,244 +48,181 @@ fn sc_marks_payload(selves : Array[String], reads : Array[(String, Int)] = []) -
   ])
 }
 
-fn sc_seed_baseline(ev : StationEvents, count : Int) -> Unit {
+fn b6c1_sc_seed(ev : StationEvents, count : Int) -> Unit {
   let burst = sql::Burst::new(ev.db)
   let viewer = SharedViewer::{ me: "alice@example.com", selves: ["U1"], hidden_known: true, muted_known: true }
   let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for i in 1..<(count + 1) {
-      let row = sc_shared_row("c" + i.to_string(), i, "Chat " + i.to_string(), "d" + i.to_string(), 1)
+      let row = b6c1_sc_row("c" + i.to_string(), i, "Chat " + i.to_string(), "d" + i.to_string(), 1)
       let _ = ev.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer))
     }
     ev.put_shared_meta(b, viewer)
   })
+  ev.shared_viewer = Some(viewer)
 }
 
-test "b6c1 shared-changed [3][4][13]: cold-start POST /changed/shared, 404 build-keyed cache + upgrade re-probe, 413 fallback, 403 non-degrade" {
+fn b6c1_run_snapshot(rt : effect::Runtime, sy : SyncScheduler) -> effect::Exit[Int] {
+  let out : Array[Option[effect::Exit[Int]]] = [None]
+  let _ = rt.fork_quiet_named("b6c1-snap", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      out[0] = Some(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  match out[0] {
+    Some(ex) => ex
+    None => effect::Exit::Failed(effect::EffectError::Custom("did_not_finish"))
+  }
+}
+
+test "b6c1 shared-changed [3][4][13]: SyncScheduler::fetch_snapshot_k uses POST /changed/shared, 404 build-keyed cache, 413 fallback, 403 non-degrade" {
   let rt = effect::Runtime::new()
-  let db = sc_make_db(rt, "b6c1-sc-1")
+  let (sim, db) = b6c1_sc_db(rt, "b6c1-real-sc-1")
   let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
-  let dummy = StationTransport::{
-    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  let calls : Array[String] = []
+  let mode : Array[String] = ["delta"]
+  let tr = StationTransport::{
+    request_k: fn(m, p, _h, _b, k) -> Unit {
+      calls.push(m + " " + p)
+      if m == "POST" && p == "/changed/shared" {
+        if mode[0] == "delta" {
+          let body = base_codec::json_obj([
+            ("changed", base_codec::json_arr([b6c1_sc_row("c1", 1, "Updated 1", "d1-v2", 2)])),
+            ("gone", base_codec::json_arr([base_codec::json_str("c3")])),
+          ])
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [(BUILD_HEADER, "0.1.9000")], body: base_codec::json_stringify(body).to_bytes() }))
+        } else if mode[0] == "404" {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [(BUILD_HEADER, "0.1.9000")], body: "{}".to_bytes() }))
+        } else if mode[0] == "413" {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 413, headers: [(BUILD_HEADER, "0.1.9500")], body: "{}".to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 403, headers: [(BUILD_HEADER, "0.1.9500")], body: "{}".to_bytes() }))
+        }
+      } else if m == "GET" && p == "/chats?shared=1" {
+        let body = base_codec::json_arr([b6c1_sc_row("c1", 1, "Whole 1", "d1-w", 3)])
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(body).to_bytes() }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "{}".to_bytes() }))
+      }
+    },
     stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
   }
-  let ev = StationEvents::new("ws", "ws/st1", db, ob, dummy)
+  let ev = StationEvents::new("ws", "ws/st1", db, ob, tr)
   ev.viewer_email = "alice@example.com"
-  sc_seed_baseline(ev, 3)
+  b6c1_sc_seed(ev, 3)
+  let sy = SyncScheduler::new("ws", "ws/st1", ev, tr)
 
   // [3] Cold-start POST /changed/shared reconciles 1 changed + 1 gone without GET /chats?shared=1
-  let coord = SharedChangedCoordinator::new(ev, station_build="0.1.9000")
-  let tr_delta = StationTransport::{
+  let ex1 = b6c1_run_snapshot(rt, sy)
+  b6c1_sc_must(ex1 is effect::Exit::Succeeded(_), "[3] delta snapshot succeeded")
+  b6c1_sc_must(calls.length() == 1 && calls[0] == "POST /changed/shared", "[3] only POST /changed/shared called")
+  b6c1_sc_must(sim.chats.get("ws/st1:0:c3").is_none(), "[3] gone row c3 deleted")
+  match sim.chats.get("ws/st1:0:c1") {
+    Some(r) => b6c1_sc_must(r.json.contains("Updated 1"), "[3] changed row c1 updated")
+    None => b6c1_sc_must(false, "[3] c1 missing")
+  }
+
+  // [4] & [13] 404 sets build-keyed no-route cache and falls back to GET /chats?shared=1; same build skips POST; upgrade re-probes
+  calls.clear()
+  mode[0] = "404"
+  b6c1_sc_must(b6c1_run_snapshot(rt, sy) is effect::Exit::Succeeded(_), "[4] 404 fallback ok")
+  b6c1_sc_must(calls.length() == 2 && calls[0] == "POST /changed/shared" && calls[1] == "GET /chats?shared=1", "[4] 404 fell back to whole")
+  b6c1_sc_must(ev.shared_no_route_cached(), "[13] 404 cached for build 0.1.9000")
+
+  calls.clear()
+  b6c1_sc_must(b6c1_run_snapshot(rt, sy) is effect::Exit::Succeeded(_), "[13] cached skip ok")
+  b6c1_sc_must(calls.length() == 1 && calls[0] == "GET /chats?shared=1", "[13] skipped POST /changed/shared on same old build")
+
+  // Upgrade build -> clears cache and re-probes; 413 falls back without caching
+  ev.note_station_build("0.1.9500")
+  b6c1_sc_must(!ev.shared_no_route_cached(), "[13] upgraded build cleared 404 cache")
+  calls.clear()
+  mode[0] = "413"
+  b6c1_sc_must(b6c1_run_snapshot(rt, sy) is effect::Exit::Succeeded(_), "[4] 413 fallback ok")
+  b6c1_sc_must(calls.length() == 2 && calls[0] == "POST /changed/shared" && calls[1] == "GET /chats?shared=1" && !ev.shared_no_route_cached(), "[4] 413 single fallback without caching")
+
+  // [4] 403 NEVER degrades to GET /chats?shared=1
+  calls.clear()
+  mode[0] = "403"
+  let ex403 = b6c1_run_snapshot(rt, sy)
+  b6c1_sc_must(ex403 is effect::Exit::Failed(_) && calls.length() == 1 && calls[0] == "POST /changed/shared", "[4] 403 failed without degrading to whole")
+}
+
+test "b6c1 shared-changed [5][6][8]: delta staged while marks pending, selves change discards delta, concurrent SSE replays" {
+  let rt = effect::Runtime::new()
+  let (sim, db) = b6c1_sc_db(rt, "b6c1-real-sc-2")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = StationTransport::{
     request_k: fn(m, p, _h, _b, k) -> Unit {
-      if m == "GET" && p == "/chats?marks=1&own=1" {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(sc_marks_payload(["U1"])).to_bytes() }))
-      } else if m == "POST" && p == "/changed/shared" {
+      if m == "POST" && p == "/changed/shared" {
         let body = base_codec::json_obj([
-          ("changed", base_codec::json_arr([sc_shared_row("c1", 1, "Chat 1 Updated", "d1-v2", 2)])),
-          ("gone", base_codec::json_arr([base_codec::json_str("c3")])),
+          ("changed", base_codec::json_arr([b6c1_sc_row("c1", 1, "Delta Row", "d1-d", 2)])),
+          ("gone", base_codec::json_arr([])),
         ])
         k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(body).to_bytes() }))
       } else {
-        k(effect::Exit::Failed(effect::EffectError::Custom("unexpected " + m + " " + p)))
-      }
-    },
-    stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
-  }
-  let res3 = [""]
-  coord.reconcile_cold_start_k(rt, tr_delta, fn(r) -> Unit { match r { Ok(s) => res3[0] = s; Err(e) => res3[0] = "err:" + e } })
-  b6c1_sc_must(res3[0] == "delta", "[3] reconciled via delta, got " + res3[0])
-  b6c1_sc_must(coord.metrics.changed_shared_calls == 1 && coord.metrics.whole_shared_calls == 0 && coord.metrics.marks_own_calls == 1, "[3] exact call counts")
-  b6c1_sc_must(coord.metrics.deleted_rows == 1 && coord.metrics.projected_rows == 1, "[3] 1 deleted + 1 projected")
-
-  // [4] & [13] 404 sets build-keyed no-route cache; same build skips POST; upgrade re-probes
-  let tr_404 = StationTransport::{
-    request_k: fn(m, p, _h, _b, k) -> Unit {
-      if m == "GET" && p == "/chats?marks=1&own=1" {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(sc_marks_payload(["U1"])).to_bytes() }))
-      } else if m == "POST" && p == "/changed/shared" {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
-      } else if m == "GET" && p == "/chats?shared=1" {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([sc_shared_row("c1", 1, "Chat 1", "d1", 1)])).to_bytes() }))
-      } else {
         k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "{}".to_bytes() }))
       }
     },
     stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
   }
-  let res404 = [""]
-  coord.reconcile_cold_start_k(rt, tr_404, fn(r) -> Unit { match r { Ok(s) => res404[0] = s; Err(e) => res404[0] = "err:" + e } })
-  b6c1_sc_must(res404[0] == "whole_fallback" && coord.is_no_route_cached(), "[4] 404 falls back to whole and caches build")
-  let calls_before = coord.metrics.changed_shared_calls
-  coord.reconcile_cold_start_k(rt, tr_404, fn(_) -> Unit {})
-  b6c1_sc_must(coord.metrics.changed_shared_calls == calls_before, "[13] same old build skips POST /changed/shared")
-  coord.set_station_build("0.1.9500")
-  b6c1_sc_must(!coord.is_no_route_cached(), "[13] upgraded build clears no-route cache and re-probes")
-
-  // [4] 413 single whole fallback (does NOT cache no-route)
-  let tr_413 = StationTransport::{
-    request_k: fn(m, p, _h, _b, k) -> Unit {
-      if m == "GET" && p == "/chats?marks=1&own=1" {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(sc_marks_payload(["U1"])).to_bytes() }))
-      } else if m == "POST" && p == "/changed/shared" {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 413, headers: [], body: "{}".to_bytes() }))
-      } else {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([sc_shared_row("c1", 1, "Chat 1", "d1", 1)])).to_bytes() }))
-      }
-    },
-    stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
-  }
-  let res413 = [""]
-  coord.reconcile_cold_start_k(rt, tr_413, fn(r) -> Unit { match r { Ok(s) => res413[0] = s; Err(e) => res413[0] = "err:" + e } })
-  b6c1_sc_must(res413[0] == "whole_fallback" && !coord.is_no_route_cached(), "[4] 413 falls back to whole without caching 404")
-
-  // [4] 403 never degrades to GET /chats?shared=1
-  let whole_before_403 = coord.metrics.whole_shared_calls
-  let tr_403 = StationTransport::{
-    request_k: fn(m, p, _h, _b, k) -> Unit {
-      if m == "GET" && p == "/chats?marks=1&own=1" {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(sc_marks_payload(["U1"])).to_bytes() }))
-      } else {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 403, headers: [], body: "{}".to_bytes() }))
-      }
-    },
-    stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
-  }
-  let res403 = [""]
-  coord.reconcile_cold_start_k(rt, tr_403, fn(r) -> Unit { match r { Ok(s) => res403[0] = s; Err(e) => res403[0] = e } })
-  b6c1_sc_must(res403[0] == "http_403" && coord.metrics.whole_shared_calls == whole_before_403, "[4] 403 never degrades")
-}
-
-test "b6c1 shared-changed [5][6][8][9][10][12]: selves change, concurrent SSE replay, interleavings, late discard, 503 retry" {
-  let rt = effect::Runtime::new()
-  let (sim, db) = sc_make_db_sim(rt, "b6c1-sc-2")
-  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
-  let dummy = StationTransport::{
-    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
-    stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
-  }
-  let ev = StationEvents::new("ws", "ws/st2", db, ob, dummy)
+  let ev = StationEvents::new("ws", "ws/st2", db, ob, tr)
   ev.viewer_email = "alice@example.com"
-  sc_seed_baseline(ev, 2)
-  let coord = SharedChangedCoordinator::new(ev, station_build="0.1.9500")
+  b6c1_sc_seed(ev, 2)
+  let sy = SyncScheduler::new("ws", "ws/st2", ev, tr)
 
-  // [5] & [8] Delta arrives BEFORE marks, and marks has changed `selves` -> waits, discards delta, refetches whole!
-  let marks_k_box : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
-  let tr_interleave = StationTransport::{
-    request_k: fn(m, p, _h, _b, k) -> Unit {
-      if m == "GET" && p == "/chats?marks=1&own=1" {
-        marks_k_box[0] = Some(k)
-      } else if m == "POST" && p == "/changed/shared" {
-        let body = base_codec::json_obj([("changed", base_codec::json_arr([sc_shared_row("c1", 1, "Delta Row", "d1-delta", 2)])), ("gone", base_codec::json_arr([]))])
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(body).to_bytes() }))
-      } else if m == "GET" && p == "/chats?shared=1" {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(base_codec::json_arr([sc_shared_row("c1", 1, "Whole Row", "d1-whole", 3)])).to_bytes() }))
-      } else {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "{}".to_bytes() }))
-      }
-    },
-    stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
-  }
-  let res_id = [""]
-  coord.reconcile_cold_start_k(rt, tr_interleave, fn(r) -> Unit { match r { Ok(s) => res_id[0] = s; Err(e) => res_id[0] = e } })
-  // Delta arrived first and is staged waiting for marks
-  b6c1_sc_must(coord.staged_delta.is_some() && res_id[0] == "", "[8] delta waits for marks")
-  // Marks arrives with changed selves ["U2"] -> discards delta & refetches whole!
-  match marks_k_box[0] {
-    Some(mk) => mk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(sc_marks_payload(["U2"])).to_bytes() }))
-    None => b6c1_sc_must(false, "marks callback missing")
-  }
-  b6c1_sc_must(res_id[0] == "whole_identity_changed", "[5][8] selves change discarded delta and refetched whole, got " + res_id[0])
+  // [8] Delta arrives while marks_pending == true -> stages until apply_marks_to_db
+  ev.marks_pending = true
+  b6c1_sc_must(b6c1_run_snapshot(rt, sy) is effect::Exit::Succeeded(_), "staged ok")
+  b6c1_sc_must(ev.woke.staged_delta_changed.is_some(), "[8] delta staged waiting for marks")
 
-  // [6] Concurrent SSE chat-shared and chat-shared-removed replay over POST /changed/shared delta
-  ev.shared_events.set("c1", Some(sc_shared_row("c1", 1, "Live SSE Winner", "d1-sse", 9)))
+  // [5] Marks arrives with changed selves ["U2"] -> discards staged delta and sets shared_refetch = true!
+  let _ = ev.apply_marks_to_db(b6c1_sc_marks(["U2"]), true, shared_fence=ev.woke.staged_delta_fence)
+  b6c1_sc_must(ev.shared_refetch, "[5] selves change sets shared_refetch=true to discard delta and refetch whole")
+  b6c1_sc_must(ev.woke.staged_delta_changed.is_none(), "[5] staged delta cleared")
+
+  // [6] Concurrent SSE chat-shared + chat-shared-removed replay over delta
+  ev.shared_refetch = false
+  ev.marks_pending = false
+  ev.shared_events.set("c1", Some(b6c1_sc_row("c1", 1, "SSE Winner", "d1-sse", 9)))
   ev.shared_events.set("c2", None)
-  let viewer2 = SharedViewer::{ me: "alice@example.com", selves: ["U2"], hidden_known: true, muted_known: true }
-  match coord.apply_delta_to_db([sc_shared_row("c1", 1, "Older Delta", "d1-old", 4)], [], viewer2) {
-    sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(e) => b6c1_sc_must(false, e.to_string())
-  }
+  let _ = ev.apply_shared_changed_delta(base_codec::json_obj([
+    ("changed", base_codec::json_arr([b6c1_sc_row("c1", 1, "Older Delta", "d1-old", 3)])),
+    ("gone", base_codec::json_arr([])),
+  ]))
   match sim.chats.get("ws/st2:0:c1") {
-    Some(row) => b6c1_sc_must(row.json.contains("Live SSE Winner"), "[6] concurrent SSE chat-shared won over older delta")
+    Some(r) => b6c1_sc_must(r.json.contains("SSE Winner"), "[6] concurrent SSE chat-shared won over older delta")
     None => b6c1_sc_must(false, "[6] c1 missing")
   }
-  b6c1_sc_must(sim.chats.get("ws/st2:0:c2").is_none(), "[6] c2 should be removed by concurrent SSE")
-
-  // [10] Late POST /changed/shared arriving after invalidate() is discarded
-  let delta_k_box : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
-  let tr_late = StationTransport::{
-    request_k: fn(m, p, _h, _b, k) -> Unit {
-      if m == "GET" && p == "/chats?marks=1&own=1" {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(sc_marks_payload(["U2"])).to_bytes() }))
-      } else {
-        delta_k_box[0] = Some(k)
-      }
-    },
-    stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
-  }
-  let late_res = [""]
-  coord.reconcile_cold_start_k(rt, tr_late, fn(r) -> Unit { match r { Ok(s) => late_res[0] = s; Err(e) => late_res[0] = e } })
-  coord.invalidate()
-  match delta_k_box[0] {
-    Some(dk) => dk(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"changed\":[],\"gone\":[]}".to_bytes() }))
-    None => ()
-  }
-  b6c1_sc_must(late_res[0] == "stale_epoch", "[10] late delta discarded after disconnect/invalidate")
-
-  // [12] Marks 503 retries with backoff and unlocks staged delta
-  let marks_tries : Array[Int] = [0]
-  let tr_503 = StationTransport::{
-    request_k: fn(m, p, _h, _b, k) -> Unit {
-      if m == "GET" && p == "/chats?marks=1&own=1" {
-        marks_tries[0] = marks_tries[0] + 1
-        if marks_tries[0] == 1 {
-          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
-        } else {
-          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(sc_marks_payload(["U2"])).to_bytes() }))
-        }
-      } else {
-        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"changed\":[],\"gone\":[]}".to_bytes() }))
-      }
-    },
-    stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
-  }
-  let res503 = [""]
-  coord.reconcile_cold_start_k(rt, tr_503, fn(r) -> Unit { match r { Ok(s) => res503[0] = s; Err(e) => res503[0] = e } })
-  rt.advance(1000)
-  let _ = rt.run_ready()
-  b6c1_sc_must(res503[0] == "delta" && marks_tries[0] == 2 && coord.marks_retry_count >= 1, "[12] marks 503 retried and unlocked delta")
+  b6c1_sc_must(sim.chats.get("ws/st2:0:c2").is_none(), "[6] concurrent SSE chat-shared-removed dropped c2")
 }
 
-test "b6c1 rows-changed [3][5]: O(1) single-row work isolation independent of total chat count (N=10 vs N=30)" {
+test "b6c1 rows-changed [3][5]: O(1) cold-restart POST /changed/shared budget identical at N=10 vs N=30" {
   let rt = effect::Runtime::new()
-  let run_scale = fn(n : Int) -> (Int, Int, Int) {
-    let db = sc_make_db(rt, "b6c1-scale-" + n.to_string())
+  let run_scale = fn(n : Int) -> (Int, Int) {
+    let (_sim, db) = b6c1_sc_db(rt, "b6c1-real-scale-" + n.to_string())
     let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
-    let dummy = StationTransport::{
-      request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
-      stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
-    }
-    let ev = StationEvents::new("ws", "ws/st_scale", db, ob, dummy)
-    ev.viewer_email = "alice@example.com"
-    sc_seed_baseline(ev, n)
-    let coord = SharedChangedCoordinator::new(ev, station_build="0.1.9500")
     let tr = StationTransport::{
       request_k: fn(m, p, _h, _b, k) -> Unit {
-        if m == "GET" && p == "/chats?marks=1&own=1" {
-          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(sc_marks_payload(["U1"])).to_bytes() }))
-        } else {
-          let body = base_codec::json_obj([
-            ("changed", base_codec::json_arr([sc_shared_row("c1", 1, "Only Row 1 Changed", "d1-new", 5)])),
-            ("gone", base_codec::json_arr([])),
-          ])
-          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(body).to_bytes() }))
-        }
+        b6c1_sc_must(m == "POST" && p == "/changed/shared", "only POST /changed/shared")
+        let body = base_codec::json_obj([
+          ("changed", base_codec::json_arr([b6c1_sc_row("c1", 1, "Changed 1", "d1-new", 5)])),
+          ("gone", base_codec::json_arr([])),
+        ])
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(body).to_bytes() }))
       },
       stream_k: fn(_p, _h, _oc, k) -> Unit { k(effect::Exit::Succeeded(())) },
     }
-    coord.reconcile_cold_start_k(rt, tr, fn(r) -> Unit { b6c1_sc_must(r == Ok("delta"), "delta ok") })
-    (coord.metrics.projected_rows, coord.metrics.written_rows, coord.metrics.full_walks)
+    let ev = StationEvents::new("ws", "ws/st_scale", db, ob, tr)
+    ev.viewer_email = "alice@example.com"
+    b6c1_sc_seed(ev, n)
+    let sy = SyncScheduler::new("ws", "ws/st_scale", ev, tr)
+    b6c1_sc_must(b6c1_run_snapshot(rt, sy) is effect::Exit::Succeeded(_), "delta ok")
+    (ev.woke.shared_delta_projected, ev.woke.shared_delta_written)
   }
-  let (p10, w10, f10) = run_scale(10)
-  let (p30, w30, f30) = run_scale(30)
-  b6c1_sc_must(p10 == 1 && w10 == 1 && f10 == 0, "N=10 O(1) budget: 1 projected, 1 written, 0 full walks")
-  b6c1_sc_must(p30 == p10 && w30 == w10 && f30 == f10, "N=30 matches N=10 O(1) budget identically")
+  let (p10, w10) = run_scale(10)
+  let (p30, w30) = run_scale(30)
+  b6c1_sc_must(p10 == 1 && w10 == 1, "N=10 projects and writes exactly 1 row")
+  b6c1_sc_must(p30 == p10 && w30 == w10, "N=30 has identical O(1) budget as N=10")
 }

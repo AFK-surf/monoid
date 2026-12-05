@@ -36,6 +36,7 @@ pub fn StationEvents::apply_marks_to_db(
     Some(snapshot) if snapshot.fence == shared_fence => Some(snapshot)
     _ => None
   }
+  let ready_delta = if is_whole && self.woke.staged_delta_fence == shared_fence { self.woke.staged_delta_changed } else { None }
   let incoming_selves : Array[String] = []
   for value in shared_items(payload, "selves") {
     match value {
@@ -309,10 +310,20 @@ pub fn StationEvents::apply_marks_to_db(
         if changed || staged.is_some() {
           return sql::SqlResult::Ok((viewer, true))
         }
-        if is_whole && !self.shared_list_read {
-          match self.apply_retold_shared_rows(b, viewer, staged_ids) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => ()
+        match ready_delta {
+          Some(delta_rows) => {
+            match self.apply_shared_delta_in_burst(b, delta_rows, self.woke.staged_delta_gone, viewer, staged_ids) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+          }
+          None => {
+            if is_whole && !self.shared_list_read {
+              match self.apply_retold_shared_rows(b, viewer, staged_ids) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
+              }
+            }
           }
         }
         match self.reproject_shared_marks_in_burst(b, is_whole, scoped_sessions, scoped_threads, selves, viewer.hidden_known, viewer.muted_known, affected, seen) {
@@ -337,6 +348,9 @@ pub fn StationEvents::apply_marks_to_db(
       if is_whole {
         self.marks_pending = false
         self.staged_shared = None
+        self.woke.staged_delta_changed = None
+        self.woke.staged_delta_gone = []
+        self.woke.staged_delta_fence = ""
       }
       for id in staged_ids { push_unique_str(affected, seen, id) }
       let cb = self.on_marks_applied
@@ -754,6 +768,42 @@ fn StationEvents::process_sse_chunk_with_cap(
       segment.clear()
       return Ok(())
     }
+    let slice_lim = self.woke.burst_slice_limit
+    if slice_lim > 0 && segment.length() > slice_lim {
+      let mut idx = 0
+      let mut total = 0
+      while idx < segment.length() {
+        if is_stale() {
+          need_reconnect = true
+          break
+        }
+        let end = if idx + slice_lim < segment.length() { idx + slice_lim } else { segment.length() }
+        let chunk_seg : Array[wire::Event] = []
+        for si in idx..<end {
+          chunk_seg.push(segment[si])
+        }
+        match self.apply_sse_batch(chunk_seg) {
+          sql::SqlResult::Ok(n) => total += n
+          sql::SqlResult::Err(e) => {
+            segment.clear()
+            return Err(e.to_string())
+          }
+        }
+        idx = end
+        if idx < segment.length() {
+          match self.woke.on_burst_yield {
+            Some(cb) => cb(total, store::heard_read(self.db, self.workspace, self.heard_address()))
+            None => ()
+          }
+          if is_stale() {
+            need_reconnect = true
+            break
+          }
+        }
+      }
+      segment.clear()
+      return Ok(())
+    }
     match self.apply_sse_batch(segment) {
       sql::SqlResult::Ok(_) => {
         segment.clear()
@@ -859,6 +909,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     let on_headers = fn(resp_headers : Array[(String, String)]) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
         return
+      }
+      match header_said(resp_headers, BUILD_HEADER) {
+        Some(b) => self.note_station_build(b)
+        None => ()
       }
       stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }

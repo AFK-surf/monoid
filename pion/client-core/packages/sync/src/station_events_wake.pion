@@ -4,6 +4,7 @@
 // open) from before a wake that breaks within `POST_WAKE_HURRY_MS` of it is opened again at once, once a wake; and a
 // wake takes a reconnect out of its wait (`#noteWake`, `#wakeAge`, `#mayPostWakeHurry`, `#followBacks`).
 
+import "base_codec"
 import "effect"
 
 /// A station's streams carry a keepalive every 25 s; one silent this long is on a link that is gone.
@@ -53,6 +54,17 @@ struct StreamWoke {
   mut mesh_health_k : Option[(Bool, (effect::Exit[Bool]) -> Unit) -> Unit]
   // optional stream open span sink (`stream-span.test.ts`)
   mut on_stream_span : Option[(StreamSpanRecord) -> Unit]
+  // station build seen on `/events` response headers and build-keyed 404 cache for `POST /changed/shared`
+  mut station_build : String
+  mut shared_no_route_build : Option[String]
+  mut staged_delta_changed : Option[Array[base_codec::Json]]
+  mut staged_delta_gone : Array[String]
+  mut staged_delta_fence : String
+  mut shared_delta_projected : Int
+  mut shared_delta_written : Int
+  // burst slicing for yield-boundary cursor flush + stale check (`event-burst.test.ts` [3])
+  mut burst_slice_limit : Int
+  mut on_burst_yield : Option[(Int, Option[String]) -> Unit]
   // its latest stream's number, handed over or not (`Link.stream`, of `g_streams_opened`); 0 until one opens
   mut stream : Int
   // a stream of a workspace not in view opened again after a wake waits behind the one in view (`link.ts`
@@ -69,7 +81,36 @@ struct StreamWoke {
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, on_stream_span: None, stream: 0, behind_in_view: None, told_head: None, again_now: false }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, on_stream_span: None, station_build: "", shared_no_route_build: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: 0, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false }
+}
+
+/// Configure burst slicing + yield callback on `StationEvents::process_sse_chunk_with_cap`.
+pub fn StationEvents::set_burst_slice(self : StationEvents, limit : Int, on_yield : (Int, Option[String]) -> Unit) -> Unit {
+  self.woke.burst_slice_limit = limit
+  self.woke.on_burst_yield = Some(on_yield)
+}
+
+/// Update station build seen on stream/response headers; clears build-keyed `POST /changed/shared` 404 cache on upgrade.
+pub fn StationEvents::note_station_build(self : StationEvents, build : String) -> Unit {
+  if build.length() == 0 || self.woke.station_build == build {
+    return
+  }
+  self.woke.station_build = build
+  match self.woke.shared_no_route_build {
+    Some(rb) if rb != build => self.woke.shared_no_route_build = None
+    _ => ()
+  }
+}
+
+pub fn StationEvents::shared_no_route_cached(self : StationEvents) -> Bool {
+  match self.woke.shared_no_route_build {
+    Some(rb) => rb == self.woke.station_build
+    None => false
+  }
+}
+
+pub fn StationEvents::mark_shared_no_route(self : StationEvents) -> Unit {
+  self.woke.shared_no_route_build = Some(self.woke.station_build)
 }
 
 /// Register a mesh `healthChange(up)` hook (`link.ts:1044`); disabled when the stream opens via Hub (`#10279`).

@@ -571,6 +571,42 @@ fn StationEvents::apply_one_sse_event(
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
     }
   }
+  if ev_name == "chat-moved" {
+    let from_s = j_str(payload, "session", fallback=j_str(payload, "fromSession"))
+    let to_st = j_str(payload, "toStation", fallback=j_str(payload, "station"))
+    let to_s = j_str(payload, "toSession", fallback=from_s)
+    if from_s.length() == 0 || to_st.length() == 0 {
+      return sql::SqlResult::Ok(0)
+    }
+    let at = j_int64(payload, "at", fallback=1L)
+    match b.run(store::sql_moved_delete(), params=[base_codec::json_str(to_st), base_codec::json_str(to_s)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match b.run(store::sql_moved_put(), params=[
+      base_codec::json_str(self.station),
+      base_codec::json_str(from_s),
+      base_codec::json_str(to_st),
+      base_codec::json_null(),
+      base_codec::json_null(),
+      base_codec::json_int64(at),
+      base_codec::json_int(0),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match b.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[
+      base_codec::json_str(self.station),
+      base_codec::json_int(0),
+      base_codec::json_str(from_s),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        changed_chats.push(from_s)
+        return sql::SqlResult::Ok(1)
+      }
+    }
+  }
   if ev_name == "missed" {
     missed_flag[0] = true
     return sql::SqlResult::Ok(1)

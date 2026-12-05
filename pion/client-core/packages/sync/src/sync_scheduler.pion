@@ -818,6 +818,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
         let start_link_uid_box : Array[Int] = [0]
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
+        let is_delta_reply : Array[Bool] = [false]
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
           if self.transport_epoch != enqueue_epoch {
             fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -835,31 +836,90 @@ pub fn SyncScheduler::fetch_snapshot_k(
           // The fresh response supersedes events told before this request began.
           self.events.shared_events.clear()
           self.events.shared_list_read = true
+          is_delta_reply[0] = false
           let req_fn = self.transport.request_k
-          req_fn("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-            if self.transport_epoch != enqueue_epoch {
-              fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-              return
-            }
-            if self.current_cred_epoch() != enqueue_cred_epoch {
-              fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
-              return
-            }
-            match ex {
-              effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => fk(effect::Exit::Failed(e))
-              effect::Exit::Succeeded(reply) => {
-                if reply.status < 200 || reply.status >= 300 {
-                  fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
-                  return
-                }
-                match base_codec::json_parse(bytes_to_str(reply.body)) {
-                  base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
-                  base_codec::JsonParseResult::Ok(j) => fk(effect::Exit::Succeeded(j))
+          let fetch_whole = fn() -> Unit {
+            is_delta_reply[0] = false
+            req_fn("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+              if self.transport_epoch != enqueue_epoch {
+                fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
+                return
+              }
+              if self.current_cred_epoch() != enqueue_cred_epoch {
+                fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+                return
+              }
+              match ex {
+                effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => fk(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(reply) => {
+                  match header_said(reply.headers, BUILD_HEADER) {
+                    Some(b) => self.events.note_station_build(b)
+                    None => ()
+                  }
+                  if reply.status < 200 || reply.status >= 300 {
+                    fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
+                    return
+                  }
+                  match base_codec::json_parse(bytes_to_str(reply.body)) {
+                    base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
+                    base_codec::JsonParseResult::Ok(j) => fk(effect::Exit::Succeeded(j))
+                  }
                 }
               }
-            }
-          })
+            })
+          }
+          let digests = self.events.read_shared_baseline_digests()
+          if digests.length() > 0 && !self.events.shared_no_route_cached() && !self.events.shared_refetch {
+            let body = base_codec::json_stringify(base_codec::json_obj([("digests", base_codec::json_obj(digests))])).to_bytes()
+            req_fn("POST", "/changed/shared", [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+              if self.transport_epoch != enqueue_epoch {
+                fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
+                return
+              }
+              if self.current_cred_epoch() != enqueue_cred_epoch {
+                fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+                return
+              }
+              match ex {
+                effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => fk(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(reply) => {
+                  match header_said(reply.headers, BUILD_HEADER) {
+                    Some(b) => self.events.note_station_build(b)
+                    None => ()
+                  }
+                  if reply.status == 404 {
+                    self.events.mark_shared_no_route()
+                    fetch_whole()
+                  } else if reply.status == 413 {
+                    fetch_whole()
+                  } else if reply.status < 200 || reply.status >= 300 {
+                    // 403 and other non-404/413 errors NEVER degrade to GET /chats?shared=1
+                    fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
+                  } else {
+                    match base_codec::json_parse(bytes_to_str(reply.body)) {
+                      base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
+                      base_codec::JsonParseResult::Ok(j) => {
+                        let valid_delta = match (base_codec::json_get(j, "changed"), base_codec::json_get(j, "gone")) {
+                          (Some(base_codec::Json::Arr(_)), Some(base_codec::Json::Arr(_))) => true
+                          _ => false
+                        }
+                        if valid_delta {
+                          is_delta_reply[0] = true
+                          fk(effect::Exit::Succeeded(j))
+                        } else {
+                          fetch_whole()
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            })
+          } else {
+            fetch_whole()
+          }
         }
         let apply_json = fn(cap_gen : Int64, j : base_codec::Json) -> Result[Int, String] {
           if self.transport_epoch != enqueue_epoch {
@@ -871,22 +931,36 @@ pub fn SyncScheduler::fetch_snapshot_k(
           if !self.is_admitted_for_commit(start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
             return Err("admitted_cred_epoch_stale")
           }
-          if !is_valid_chats_snapshot_payload(j) {
-            return Err("malformed_chats_snapshot")
-          }
           if fence[0] != self.shared_read_fence() {
             return Err("shared_read_epoch_changed")
           }
-          match self.events.apply_snapshot(j, shared_fence=Some(fence[0])) {
-            sql::SqlResult::Err(e) => Err(e.to_string())
-            sql::SqlResult::Ok(n) => {
-              self.pending_refresh.remove(key)
-              self.completed_order.push("snapshot")
-              // Confirm ONLY `chats:<station>` — NEVER confirms `chatJobs:<station>/<thread>`!
-              if self.events.staged_shared.is_none() {
-                self.notify_resource_confirmed("chats:" + self.station, cap_gen, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
+          if is_delta_reply[0] {
+            match self.events.apply_shared_changed_delta(j, shared_fence=Some(fence[0])) {
+              sql::SqlResult::Err(e) => Err(e.to_string())
+              sql::SqlResult::Ok(n) => {
+                self.pending_refresh.remove(key)
+                self.completed_order.push("snapshot")
+                if self.events.woke.staged_delta_changed.is_none() {
+                  self.notify_resource_confirmed("chats:" + self.station, cap_gen, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
+                }
+                Ok(n)
               }
-              Ok(n)
+            }
+          } else {
+            if !is_valid_chats_snapshot_payload(j) {
+              return Err("malformed_chats_snapshot")
+            }
+            match self.events.apply_snapshot(j, shared_fence=Some(fence[0])) {
+              sql::SqlResult::Err(e) => Err(e.to_string())
+              sql::SqlResult::Ok(n) => {
+                self.pending_refresh.remove(key)
+                self.completed_order.push("snapshot")
+                // Confirm ONLY `chats:<station>` — NEVER confirms `chatJobs:<station>/<thread>`!
+                if self.events.staged_shared.is_none() {
+                  self.notify_resource_confirmed("chats:" + self.station, cap_gen, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
+                }
+                Ok(n)
+              }
             }
           }
         }

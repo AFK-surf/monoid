@@ -38,6 +38,15 @@ pub struct StationHostState {
   way_readers : Map[String, () -> Option[(Option[String], Option[String])]]
   // each's sampler's turn while one runs (`#sampling`)
   samplers : Map[String, Int64]
+  // station memory cache invalidated by `keep_station_memory` (`pace-sync.test.ts`)
+  memory_cache : Map[String, base_codec::Json]
+  // latest `profiles/pace?v=2` rev per station
+  pace_revs : Map[String, String]
+  // chats marked `not_there` on a station, cleared on `GET /moved` or return (`chat-moved.test.ts`)
+  not_there : Map[String, Bool]
+  // station `lastSeen` cadence state (`station-flows.test.ts` [31]-[38])
+  last_seen_written : Map[String, Int64]
+  last_seen_pending : Map[String, Int64]
   mut turn : Int64
   // a reading, a way or a silence changed: the `host`, `station` and `way` topics are said again
   mut touched : Bool
@@ -52,6 +61,11 @@ pub fn StationHostState::new() -> StationHostState {
     ways: Map::new(),
     way_readers: Map::new(),
     samplers: Map::new(),
+    memory_cache: Map::new(),
+    pace_revs: Map::new(),
+    not_there: Map::new(),
+    last_seen_written: Map::new(),
+    last_seen_pending: Map::new(),
     turn: 0L,
     touched: false,
   }
@@ -67,6 +81,9 @@ fn StationHostState::drop_stations(self : StationHostState, stations : Array[Str
     self.silent_wakes.remove(st)
     self.ways.remove(st)
     self.samplers.remove(st)
+    self.pace_revs.remove(st)
+    self.last_seen_written.remove(st)
+    self.last_seen_pending.remove(st)
   }
 }
 
@@ -78,6 +95,11 @@ fn StationHostState::clear(self : StationHostState) -> Unit {
   self.silent_wakes.clear()
   self.ways.clear()
   self.samplers.clear()
+  self.memory_cache.clear()
+  self.pace_revs.clear()
+  self.not_there.clear()
+  self.last_seen_written.clear()
+  self.last_seen_pending.clear()
   self.turn += 1L
   self.touched = false
 }
@@ -485,4 +507,566 @@ fn ClientCore::evaluate_way_topic(self : ClientCore, id : Int64, topic : protoco
 /// A reading on its way through the effect runtime's clock (tests).
 pub fn ClientCore::host_reading(self : ClientCore, st : String) -> Option[base_codec::Json] {
   self.station_host.readings.get(st)
+}
+
+// ── station `lastSeen` cadence & flush (`station-flows.test.ts` [31]-[38]) ──
+
+pub let HEARD_CADENCE_MS : Int64 = 60000L
+
+/// Record confirmed contact for station `st`.
+/// - Idle keepalives while online do NOT commit to SQLite.
+/// - First contact, backward clock step (`now_ms < written`), or elapsed >= `HEARD_CADENCE_MS` commits immediately.
+/// - Otherwise buffers in `last_seen_pending` for `flush_station_last_seen`.
+pub fn ClientCore::note_station_contact(
+  self : ClientCore,
+  st : String,
+  now_ms : Int64,
+  is_idle_keepalive : Bool = false,
+) -> Bool {
+  if is_idle_keepalive || st.length() == 0 {
+    return false
+  }
+  let ws = present::choose_scope_of(st)
+  if ws.length() == 0 {
+    return false
+  }
+  let written = match self.station_host.last_seen_written.get(st) {
+    Some(v) => v
+    None => {
+      let stored = match store::get_workspace_pref(self.db, ws, "lastSeen:" + st) {
+        sql::SqlResult::Ok(Some(raw)) => base_codec::parse_int64_str(raw).unwrap_or(0L)
+        _ => 0L
+      }
+      if stored > 0L { self.station_host.last_seen_written.set(st, stored) }
+      stored
+    }
+  }
+  if written == 0L || now_ms < written || now_ms - written >= HEARD_CADENCE_MS {
+    match store::put_workspace_pref(self.db, ws, "lastSeen:" + st, now_ms.to_string()) {
+      sql::SqlResult::Ok(_) => {
+        self.station_host.last_seen_written.set(st, now_ms)
+        self.station_host.last_seen_pending.remove(st)
+        true
+      }
+      sql::SqlResult::Err(_) => false
+    }
+  } else {
+    self.station_host.last_seen_pending.set(st, now_ms)
+    false
+  }
+}
+
+/// Immediately flush any buffered `lastSeen` for station `st` to SQLite.
+pub fn ClientCore::flush_station_last_seen(self : ClientCore, st : String) -> Bool {
+  match self.station_host.last_seen_pending.get(st) {
+    None => true
+    Some(ts) => {
+      let ws = present::choose_scope_of(st)
+      match store::put_workspace_pref(self.db, ws, "lastSeen:" + st, ts.to_string()) {
+        sql::SqlResult::Ok(_) => {
+          self.station_host.last_seen_written.set(st, ts)
+          self.station_host.last_seen_pending.remove(st)
+          true
+        }
+        sql::SqlResult::Err(_) => false
+      }
+    }
+  }
+}
+
+/// Flush all buffered station `lastSeen` updates on `ClientCore::stop()` (`station-flows.test.ts` [33][36]).
+pub fn ClientCore::flush_all_station_last_seen(self : ClientCore) -> Unit {
+  let ks = self.station_host.last_seen_pending.keys()
+  for i in 0..<ks.length() {
+    let _ = self.flush_station_last_seen(ks[i])
+  }
+}
+
+// ── `GET /moved` sync & `not_there` clearing (`chat-moved.test.ts` [3],[20]-[25]) ──
+
+pub fn ClientCore::mark_chat_not_there(self : ClientCore, st : String, session : String) -> Unit {
+  self.station_host.not_there.set(st + ":" + session, true)
+}
+
+pub fn ClientCore::is_chat_not_there(self : ClientCore, st : String, session : String) -> Bool {
+  self.station_host.not_there.get(st + ":" + session) == Some(true)
+}
+
+/// Sync `GET /moved` from station `st` on link open / reconnect: upserts active moves and clears
+/// stale `moved` + `not_there` markers for chats that returned while the device was away.
+pub fn ClientCore::sync_station_moved(self : ClientCore, st : String) -> Unit {
+  let _ = self.station_get_k(st, "/moved", "moved", fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::Answered(status, payload) if status >= 200 && status < 300 => {
+        let items = match payload {
+          base_codec::Json::Arr(xs) => xs
+          base_codec::Json::Obj(_) => shared_items(payload, "moved")
+          _ => []
+        }
+        let current_from : Map[String, Bool] = Map::new()
+        let burst = sql::Burst::new(self.db)
+        let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+          let st_list = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(st)]))
+          let prior = match b.all(store::sql_moved_from_stations(), params=[base_codec::json_str(st_list)]) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(rs) => rs
+          }
+          let mut count = 0
+          for i in 0..<items.length() {
+            let it = items[i]
+            let from_s = j_str(it, "session", fallback=j_str(it, "fromSession"))
+            let to_st = j_str(it, "toStation", fallback=j_str(it, "station"))
+            let to_s = j_str(it, "toSession", fallback=from_s)
+            let at = j_int64(it, "at", fallback=1L)
+            if from_s.length() > 0 && to_st.length() > 0 {
+              current_from.set(from_s, true)
+              self.station_host.not_there.remove(to_st + ":" + to_s)
+              match b.run(store::sql_moved_put(), params=[
+                base_codec::json_str(st),
+                base_codec::json_str(from_s),
+                base_codec::json_str(to_st),
+                base_codec::json_null(),
+                base_codec::json_null(),
+                base_codec::json_int64(at),
+                base_codec::json_int(0),
+              ]) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => count += 1
+              }
+            }
+          }
+          for i in 0..<prior.length() {
+            let old_s = sql::col_text(prior[i], 1)
+            if current_from.get(old_s).is_none() {
+              self.station_host.not_there.remove(st + ":" + old_s)
+              match b.run(store::sql_moved_delete(), params=[base_codec::json_str(st), base_codec::json_str(old_s)]) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
+              }
+            }
+          }
+          sql::SqlResult::Ok(count)
+        })
+      }
+      _ => ()
+    }
+  })
+}
+
+// ── station marks (`GET /station-marks`, SSE `stationMarks`, `PUT /station-mark`, `station-marks.test.ts`) ──
+
+pub struct StationMarkRecord {
+  pub name : String
+  pub emoji : String
+  pub icon : String
+  pub at : Double
+}
+
+fn station_mark_of(raw : base_codec::Json) -> Option[StationMarkRecord] {
+  let name = match base_codec::json_get(raw, "name") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+    _ => return None
+  }
+  let at = match base_codec::json_get(raw, "at") {
+    Some(base_codec::Json::Num(n, _)) => n
+    _ => return None
+  }
+  let emoji = j_str(raw, "emoji")
+  let icon = j_str(raw, "icon")
+  Some(StationMarkRecord::{ name, emoji, icon, at })
+}
+
+pub fn ClientCore::kept_station_marks(self : ClientCore, ws : String) -> Map[String, StationMarkRecord] {
+  let out : Map[String, StationMarkRecord] = Map::new()
+  let raw = match store::get_workspace_pref(self.db, ws, "stationMarks") {
+    sql::SqlResult::Ok(Some(text)) => match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return out
+    }
+    _ => return out
+  }
+  match raw {
+    base_codec::Json::Obj(fields) => {
+      for i in 0..<fields.length() {
+        match station_mark_of(fields[i].1) {
+          Some(m) => out.set(fields[i].0, m)
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+pub fn overlaid_station_marks(
+  view : base_codec::Json,
+  marks : Map[String, StationMarkRecord],
+) -> (Bool, base_codec::Json) {
+  if marks.length() == 0 {
+    return (false, view)
+  }
+  let stations = match base_codec::json_get(view, "stations") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return (false, view)
+  }
+  let mut changed = false
+  let out_stations : Array[base_codec::Json] = []
+  for i in 0..<stations.length() {
+    let s = stations[i]
+    let id = j_str(s, "id")
+    match marks.get(id) {
+      None => out_stations.push(s)
+      Some(m) => {
+        if j_str(s, "name") == m.name && j_str(s, "emoji") == m.emoji && j_str(s, "icon") == m.icon {
+          out_stations.push(s)
+        } else {
+          changed = true
+          let mut row = j_without_keys(s, ["emoji", "icon"])
+          row = j_set_field(row, "name", base_codec::json_str(m.name))
+          if m.emoji.length() > 0 { row = j_set_field(row, "emoji", base_codec::json_str(m.emoji)) }
+          if m.icon.length() > 0 { row = j_set_field(row, "icon", base_codec::json_str(m.icon)) }
+          out_stations.push(row)
+        }
+      }
+    }
+  }
+  if !changed { (false, view) } else { (true, j_set_field(view, "stations", base_codec::json_arr(out_stations))) }
+}
+
+fn ClientCore::keep_station_marks(self : ClientCore, ws : String, said : Map[String, StationMarkRecord]) -> Bool {
+  let next = self.kept_station_marks(ws)
+  let mut changed = false
+  for id in said.keys() {
+    match said.get(id) {
+      Some(m) => {
+        let keep_new = match next.get(id) { Some(was) => m.at > was.at; None => true }
+        if keep_new {
+          next.set(id, m)
+          changed = true
+        }
+      }
+      None => ()
+    }
+  }
+  if !changed { return false }
+  let pairs : Array[(String, base_codec::Json)] = []
+  for id in next.keys() {
+    match next.get(id) {
+      Some(m) => pairs.push((id, base_codec::json_obj([
+        ("name", base_codec::json_str(m.name)),
+        ("emoji", base_codec::json_str(m.emoji)),
+        ("icon", base_codec::json_str(m.icon)),
+        ("at", base_codec::json_num(m.at)),
+      ])))
+      None => ()
+    }
+  }
+  let _ = store::put_workspace_pref(self.db, ws, "stationMarks", base_codec::json_stringify(base_codec::json_obj(pairs)))
+  // Overlay updated marks onto the cached workspace view if present.
+  match self.db.all("SELECT json FROM workspace WHERE id = ?", params=[base_codec::json_str(ws)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => match base_codec::json_parse(sql::col_text(rows[0], 0)) {
+      base_codec::JsonParseResult::Ok(view_j) => {
+        let (ov_changed, ov_view) = overlaid_station_marks(view_j, next)
+        if ov_changed {
+          let _ = self.db.run(
+            "UPDATE workspace SET json = ? WHERE id = ?",
+            params=[base_codec::json_str(base_codec::json_stringify(ov_view)), base_codec::json_str(ws)],
+          )
+        }
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    _ => ()
+  }
+  self.station_host.touched = true
+  true
+}
+
+/// Read `GET /station-marks` from station `st` on link open or SSE `stationMarks`.
+pub fn ClientCore::read_station_marks(self : ClientCore, st : String) -> Unit {
+  let ws = present::choose_scope_of(st)
+  if ws.length() == 0 { return }
+  let _ = self.station_get_k(st, "/station-marks", "stationMarks", fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::Answered(status, payload) if status >= 200 && status < 300 => {
+        let marks : Map[String, StationMarkRecord] = Map::new()
+        match base_codec::json_get(payload, "marks") {
+          Some(base_codec::Json::Obj(fields)) => {
+            for i in 0..<fields.length() {
+              match station_mark_of(fields[i].1) {
+                Some(m) => marks.set(fields[i].0, m)
+                None => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        let _ = self.keep_station_marks(ws, marks)
+      }
+      _ => ()
+    }
+  })
+}
+
+/// Update station `st`'s custom name/emoji/icon via `PUT /station-mark` (`station-marks.test.ts` [2]-[5]).
+pub fn ClientCore::update_station_mark_k(
+  self : ClientCore,
+  ws : String,
+  station_id : String,
+  listed_now : Option[(String, String, String)],
+  params : base_codec::Json,
+  cloud_patch_k : (base_codec::Json, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let (now_name, now_emoji, now_icon) = match listed_now {
+    Some(x) => x
+    None => {
+      k(Err(protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.call.no_chat") }))
+      return
+    }
+  }
+  let address = ws + "/" + station_id
+  let transport = match self.station_transport_of(address) {
+    Some(t) => t
+    None => {
+      k(Err(protocol::CoreError::{ code: "station_offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", now_name)]) }))
+      return
+    }
+  }
+  let name = match base_codec::json_get(params, "name") { Some(base_codec::Json::Str(s)) => s; _ => now_name }
+  let emoji = match base_codec::json_get(params, "emoji") { Some(base_codec::Json::Str(s)) => s; _ => now_emoji }
+  let icon_in = match base_codec::json_get(params, "icon") { Some(base_codec::Json::Str(s)) => s; _ => now_icon }
+  let put_on_station = fn(icon_val : String, cloud_done : Option[base_codec::Json]) -> Unit {
+    let body = base_codec::json_obj([
+      ("name", base_codec::json_str(name)),
+      ("emoji", base_codec::json_str(emoji)),
+      ("icon", base_codec::json_str(icon_val)),
+    ])
+    (transport.request_k)("PUT", "/station-mark", [("content-type", "application/json")], base_codec::json_stringify(body).to_bytes(), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(reply) => {
+          if reply.status == 404 {
+            match cloud_done {
+              Some(cd) => k(Ok(cd))
+              None => cloud_patch_k(params, k)
+            }
+          } else if reply.status < 200 || reply.status >= 300 {
+            k(Err(station_http_error(self.lang, reply.status, reply.body)))
+          } else {
+            let said = match base_codec::json_parse(bytes_to_str(reply.body)) {
+              base_codec::JsonParseResult::Ok(j) => j
+              base_codec::JsonParseResult::Err(_) => body
+            }
+            match station_mark_of(said) {
+              Some(m) => {
+                let one : Map[String, StationMarkRecord] = Map::new()
+                one.set(station_id, m)
+                let _ = self.keep_station_marks(ws, one)
+              }
+              None => ()
+            }
+            if cloud_done.is_none() {
+              let mut patch = j_set_field(params, "name", base_codec::json_str(name))
+              patch = j_set_field(patch, "emoji", base_codec::json_str(emoji))
+              patch = j_set_field(patch, "icon", base_codec::json_str(icon_val))
+              cloud_patch_k(patch, fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit {})
+            }
+            k(Ok(said))
+          }
+        }
+        effect::Exit::Failed(e) => k(Err(protocol::CoreError::{ code: "station_offline", message: effect_error_text(e) }))
+        effect::Exit::Interrupted => k(Err(protocol::CoreError::{ code: "cancelled", message: "cancelled" }))
+      }
+    })
+  }
+  if icon_in.starts_with("data:") {
+    cloud_patch_k(params, fn(cres : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match cres {
+        Err(e) => k(Err(e))
+        Ok(cloud_done) => {
+          let mut url = ""
+          match base_codec::json_get(cloud_done, "stations") {
+            Some(base_codec::Json::Arr(xs)) => {
+              for i in 0..<xs.length() {
+                if j_str(xs[i], "id") == station_id { url = j_str(xs[i], "icon") }
+              }
+            }
+            _ => ()
+          }
+          if url.length() == 0 || url.starts_with("data:") { k(Ok(cloud_done)) } else { put_on_station(url, Some(cloud_done)) }
+        }
+      }
+    })
+  } else {
+    put_on_station(icon_in, None)
+  }
+}
+
+// ── `keepStationMemory` / `stationMemory` & `GET /profiles/pace?v=2&sinceRev=` (`pace-sync.test.ts`) ──
+
+pub fn ClientCore::keep_station_memory(self : ClientCore, st : String, name : String, value : base_codec::Json) -> sql::SqlResult[Unit] {
+  let ws = present::choose_scope_of(st)
+  let key = "stationMemory:" + st + ":" + name
+  self.station_host.memory_cache.remove(key)
+  store::put_workspace_pref(self.db, if ws.length() > 0 { ws } else { "_" }, key, base_codec::json_stringify(value))
+}
+
+pub fn ClientCore::station_memory_get(self : ClientCore, st : String, name : String) -> Option[base_codec::Json] {
+  let ws = present::choose_scope_of(st)
+  let key = "stationMemory:" + st + ":" + name
+  match self.station_host.memory_cache.get(key) {
+    Some(v) => return Some(v)
+    None => ()
+  }
+  match store::get_workspace_pref(self.db, if ws.length() > 0 { ws } else { "_" }, key) {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(v) => {
+        self.station_host.memory_cache.set(key, v)
+        Some(v)
+      }
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+pub enum PaceMergeResult {
+  Unchanged(base_codec::Json, String)
+  Merged(base_codec::Json, Bool, Option[String])
+  Refetch
+}
+
+pub fn merge_pace(
+  prev : Option[base_codec::Json],
+  raw : base_codec::Json,
+  prev_rev : Option[String],
+) -> PaceMergeResult {
+  match raw { base_codec::Json::Obj(_) => (); _ => return PaceMergeResult::Refetch }
+  let raw_rev : Option[String] = match base_codec::json_get(raw, "rev") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
+  if base_codec::json_get(raw, "unchanged") is Some(base_codec::Json::Bool(true)) {
+    return match (prev, prev_rev, raw_rev) {
+      (Some(p), Some(pr), Some(rr)) if pr.length() > 0 && rr == pr => PaceMergeResult::Unchanged(p, rr)
+      _ => PaceMergeResult::Refetch
+    }
+  }
+  if base_codec::json_get(raw, "delta") is Some(base_codec::Json::Bool(true)) {
+    let prev_obj = match prev { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs); _ => return PaceMergeResult::Refetch }
+    let pr = match prev_rev { Some(s) if s.length() > 0 => s; _ => return PaceMergeResult::Refetch }
+    let base = match base_codec::json_get(raw, "base") { Some(base_codec::Json::Str(s)) => s; _ => return PaceMergeResult::Refetch }
+    let rev = match raw_rev { Some(s) if s != pr => s; _ => return PaceMergeResult::Refetch }
+    if base != pr { return PaceMergeResult::Refetch }
+    let prev_profiles = match base_codec::json_get(prev_obj, "profiles") { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs); _ => return PaceMergeResult::Refetch }
+    let prev_len = match prev_profiles { base_codec::Json::Obj(fs) => fs.length(); _ => 0 }
+    let next_profiles : Array[(String, base_codec::Json)] = []
+    let mut changed = false
+    match base_codec::json_get(raw, "keep") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(id) => match base_codec::json_get(prev_profiles, id) {
+              Some(old_v) => next_profiles.push((id, old_v))
+              None => return PaceMergeResult::Refetch
+            }
+            _ => return PaceMergeResult::Refetch
+          }
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(raw, "profiles") {
+      Some(base_codec::Json::Obj(dfs)) => {
+        for i in 0..<dfs.length() {
+          let (id, dv) = dfs[i]
+          let same = match base_codec::json_get(prev_profiles, id) { Some(ov) => protocol::json_equal(ov, dv); None => false }
+          if !same { changed = true }
+          base_codec::json_obj_set(next_profiles, id, dv)
+        }
+      }
+      _ => ()
+    }
+    if next_profiles.length() != prev_len { changed = true }
+    let prev_fh = base_codec::json_get(prev_obj, "fromHour").unwrap_or(base_codec::json_int(0))
+    let from_hour = base_codec::json_get(raw, "fromHour").unwrap_or(prev_fh)
+    if !protocol::json_equal(prev_fh, from_hour) { changed = true }
+    let prev_sh = base_codec::json_get(prev_obj, "speedHours").unwrap_or(base_codec::json_arr([]))
+    let next_sh = match base_codec::json_get(raw, "speedHours") { Some(v) => if protocol::json_equal(prev_sh, v) { prev_sh } else { changed = true; v }; None => prev_sh }
+    let prev_sq = base_codec::json_get(prev_obj, "speedQuarters").unwrap_or(base_codec::json_arr([]))
+    let next_sq = match base_codec::json_get(raw, "speedQuarters") { Some(v) => if protocol::json_equal(prev_sq, v) { prev_sq } else { changed = true; v }; None => prev_sq }
+    if !changed { return PaceMergeResult::Merged(prev_obj, false, Some(rev)) }
+    let now_at = base_codec::json_get(raw, "nowAt").unwrap_or(base_codec::json_get(prev_obj, "nowAt").unwrap_or(base_codec::json_int(0)))
+    return PaceMergeResult::Merged(base_codec::json_obj([
+      ("nowAt", now_at), ("fromHour", from_hour), ("profiles", base_codec::json_obj(next_profiles)),
+      ("speedHours", next_sh), ("speedQuarters", next_sq),
+    ]), true, Some(rev))
+  }
+  let raw_profiles = match base_codec::json_get(raw, "profiles") { Some(base_codec::Json::Obj(fs)) => fs; _ => return PaceMergeResult::Refetch }
+  match prev {
+    None => PaceMergeResult::Merged(raw, true, raw_rev)
+    Some(prev_obj) => {
+      let prev_profiles = base_codec::json_get(prev_obj, "profiles").unwrap_or(base_codec::json_obj([]))
+      let prev_len = match prev_profiles { base_codec::Json::Obj(fs) => fs.length(); _ => 0 }
+      let mut changed = raw_profiles.length() != prev_len
+      let merged_profiles : Array[(String, base_codec::Json)] = []
+      for i in 0..<raw_profiles.length() {
+        let (id, rv) = raw_profiles[i]
+        match base_codec::json_get(prev_profiles, id) {
+          Some(ov) if protocol::json_equal(ov, rv) => merged_profiles.push((id, ov))
+          _ => { changed = true; merged_profiles.push((id, rv)) }
+        }
+      }
+      let prev_fh = base_codec::json_get(prev_obj, "fromHour").unwrap_or(base_codec::json_int(0))
+      let next_fh = base_codec::json_get(raw, "fromHour").unwrap_or(prev_fh)
+      if !protocol::json_equal(prev_fh, next_fh) { changed = true }
+      let prev_sh = base_codec::json_get(prev_obj, "speedHours").unwrap_or(base_codec::json_arr([]))
+      let next_sh = match base_codec::json_get(raw, "speedHours") { Some(v) => if protocol::json_equal(prev_sh, v) { prev_sh } else { changed = true; v }; None => prev_sh }
+      let prev_sq = base_codec::json_get(prev_obj, "speedQuarters").unwrap_or(base_codec::json_arr([]))
+      let next_sq = match base_codec::json_get(raw, "speedQuarters") { Some(v) => if protocol::json_equal(prev_sq, v) { prev_sq } else { changed = true; v }; None => prev_sq }
+      if !changed { return PaceMergeResult::Merged(prev_obj, false, raw_rev) }
+      let now_at = base_codec::json_get(raw, "nowAt").unwrap_or(base_codec::json_get(prev_obj, "nowAt").unwrap_or(base_codec::json_int(0)))
+      PaceMergeResult::Merged(base_codec::json_obj([
+        ("nowAt", now_at), ("fromHour", next_fh), ("profiles", base_codec::json_obj(merged_profiles)),
+        ("speedHours", next_sh), ("speedQuarters", next_sq),
+      ]), true, raw_rev)
+    }
+  }
+}
+
+/// Fetch `GET /profiles/pace?v=2(&sinceRev=...)` from station `st`, with automatic full-refetch
+/// fallback once on base mismatch / malformed delta (`pace-sync.test.ts` [3]).
+pub fn ClientCore::fetch_station_pace(self : ClientCore, st : String, allow_fallback : Bool = true) -> Unit {
+  let prev_rev = self.station_host.pace_revs.get(st)
+  let path = match prev_rev {
+    Some(r) if r.length() > 0 => "/profiles/pace?v=2&sinceRev=" + encode_uri_component(r)
+    _ => "/profiles/pace?v=2"
+  }
+  let _ = self.station_get_k(st, path, "profilePace", fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::Answered(status, raw) if status >= 200 && status < 300 => {
+        let prev = self.station_memory_get(st, "profilePace")
+        match merge_pace(prev, raw, prev_rev) {
+          PaceMergeResult::Unchanged(_, r) => self.station_host.pace_revs.set(st, r)
+          PaceMergeResult::Merged(mv, changed, next_rev) => {
+            match next_rev {
+              Some(r) => self.station_host.pace_revs.set(st, r)
+              None => self.station_host.pace_revs.remove(st)
+            }
+            if changed {
+              let _ = self.keep_station_memory(st, "profilePace", mv)
+            }
+          }
+          PaceMergeResult::Refetch => {
+            self.station_host.pace_revs.remove(st)
+            if allow_fallback {
+              self.fetch_station_pace(st, allow_fallback=false)
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  })
 }
