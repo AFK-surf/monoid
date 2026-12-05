@@ -551,10 +551,12 @@ test "Hub pending handoff shows recovery offline for admins and a note for membe
     let t = setting_tester(.Connect("ws1/st1", "k1"), 390.0, platform=2, mode=mode)
     let note = sf::t(note_key)
     if note == note_key { panic("pending handoff note must be localized") }
-    if t.find(sf::t("web-pages.connect.hub.finish")).is_some() != admin
-    || t.find(sf::t("web-pages.connect.hub.abort")).is_some() != admin
-    || t.find(note).is_some() == admin {
-      panic("pending handoff controls must follow the workspace role")
+    let lines = mbt_compat::arr_map(t.words(), fn(word) { word.0 })
+    let visible_note = lines.join("").contains(note)
+    if lines.contains(sf::t("web-pages.connect.hub.finish")) != admin
+    || lines.contains(sf::t("web-pages.connect.hub.abort")) != admin
+    || visible_note == admin {
+      panic("pending handoff controls must follow the workspace role: " + mode + " (" + lines.join(" | ") + ")")
     }
   }
 }

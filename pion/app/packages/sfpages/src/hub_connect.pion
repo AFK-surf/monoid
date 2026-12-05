@@ -48,7 +48,7 @@ fn station_hub_move_node(b : view::View, core : settings::Core, here : () -> set
     if waiting_for_admin {
       sf::page_note_node(page, fn() { sf::t("web-pages.connect.hub.pendingForAdmin") })
     } else {
-      sf::group_node(b, fn(g) {
+      sf::group_node(page, fn(g) {
         g.pick(pending, fn(p, resume) {
           let ws = fn() { here().workspace }
           let cid = fn() { settings::text(current(), "id") }
