@@ -2,6 +2,7 @@
 // Reads release `BUILD`, `BUILT_AT`, and `CHANNEL` from `<app>` (or `--app` flag).
 
 import "base_codec"
+import "js_json"
 import "nodepath"
 import "station_common"
 
@@ -37,7 +38,7 @@ let MAX_SAFE_INTEGER_I64 : Int64 = 9007199254740991L
 
 /// Parse a `BUILT_AT` text payload as positive JS safe integer Unix ms (`1..=9007199254740991`), else `None`.
 pub fn parse_built_at(raw : String) -> Option[Int64] {
-  let trimmed = station_common::trim_ascii(raw)
+  let trimmed = js_json::trim_js(raw)
   if !is_all_ascii_digits(trimmed) {
     return None
   }

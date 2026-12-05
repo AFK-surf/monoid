@@ -231,6 +231,8 @@ test "parity(close-card-bounded): untold choices use card_choices_untold, fall b
     }
   })
   debug_assert(match read_ok { Ok(true) => true; _ => false }, "v13 read_indexes + choices succeeded under write lock")
+  // After releasing the write lock, a fresh read_indexes(rdb) must still not synchronously create card_choices_untold.
+  debug_assert(read_indexes(rdb).is_ok(), "read_indexes after write lock release ok")
   debug_assert(match wdb.has_schema("index", "card_choices_untold") { Ok(false) => true; _ => false }, "read_indexes did not synchronously build card_choices_untold")
   rdb.close()
   wdb.close()
