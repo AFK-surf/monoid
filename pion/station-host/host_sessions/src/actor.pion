@@ -73,6 +73,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let awake = AwakeHolder::new()
     let profile_logins = open_profile_logins(data, share=share)
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
+    let machine = MachineDoor::new()
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,tokens:TokenQuotas::new(),asks:Map::new(),next:0L,next_round:0L}
     // The overview as the station's own door, or a member, sees it.
     let overview_for = fn(viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
@@ -350,6 +351,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { continue }
               if answered_now(ask,ops_route(w,db,owner,waits,remoting.plane,ops,ask,view,publish)) { continue }
               if answered_now(ask,connects_door.route(w,db,owner,ask)) { continue }
+              if answered_now(ask,machine.route(w,owner,waits,ask)) { continue }
               let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
               drain_archived(w,owner,remoting,passwords)
@@ -670,6 +672,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
             Some(ProfileCreated(id,ask)) => { let ov = overview_for(Some(ask.viewer)); ask.answer(200,"application/json",base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_str(id)),("overview",ov)]))); publish() }
             Some(HandoffOpen(raw,back)) => { let _ = back.send(handoff_open(w,db,owner,remoting.events,raw)) }
+            Some(GoingOn(ticket,going)) => machine.going_on(w,s,db,owner,waits,remoting.events,ticket,going)
             Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
             Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text) }
             Some(StationNotice(key,text)) => remoting.notify(key,text)
@@ -750,6 +753,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remoting.close()
       match runs { Some(r) => r.stop(); None => () }
       waits.stop()
+      machine.stop()
       grants.stop()
       connect_pool.stop()
       for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave); host_runtime::cancel(owner.warm[key].stop) }

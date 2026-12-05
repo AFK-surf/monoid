@@ -137,6 +137,8 @@ pub enum Request {
   ProfileCreated(String, host_mesh::MemberAsk)
   // A handoff's chat to open (member_handoff.pion `handoff_open`), its answer as JSON.
   HandoffOpen(String,Channel[String])
+  // A machine session going on in a chat, as far as the wait pool took it (machine_sessions.pion).
+  GoingOn(Int64,MachineGoOn)
 }
 
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
