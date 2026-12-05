@@ -41,6 +41,8 @@ struct RelayChat {
   profile : String
   model : String
   connect : String
+  // The connect the agent takes part in the chat through (`thread_sessions.connect`): where its words there are said.
+  here : String
 }
 
 fn relay_store(data : String) -> Result[sql_db::Db,Refusal] {
@@ -51,12 +53,12 @@ fn relay_store(data : String) -> Result[sql_db::Db,Refusal] {
 fn relay_chat(db : sql_db::Db, home : String, id : String) -> Result[RelayChat,Refusal] {
   let tid = match sql_db::parse_int64_strict(id) { Some(n) if n > 0L => n; _ => return Err(refusal(404,"no thread " + id)) }
   let thread = match db.first("SELECT id, surface, channel, thread_ts, title FROM threads WHERE id = ?1",[sql_db::int64_to_json(tid)]) { Ok(Some(r)) => r; Ok(None) => return Err(refusal(404,"no thread " + id)); Err(e) => return Err(refusal(500,e.message)) }
-  let member = match db.first("SELECT m.session, s.runtime, s.profile, COALESCE(s.model,'') AS model, s.connect, COALESCE(s.ws, ?2) AS ws FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND m.left_at IS NULL ORDER BY m.joined_at, m.rowid LIMIT 1",[sql_db::int64_to_json(tid),base_codec::json_str(home)]) {
+  let member = match db.first("SELECT m.session, m.connect AS here, s.runtime, s.profile, COALESCE(s.model,'') AS model, s.connect, COALESCE(s.ws, ?2) AS ws FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND m.left_at IS NULL ORDER BY m.joined_at, m.rowid LIMIT 1",[sql_db::int64_to_json(tid),base_codec::json_str(home)]) {
     Ok(Some(r)) => r
     Ok(None) => return Err(refusal(400,"this chat has no agent to go on with"))
     Err(e) => return Err(refusal(500,e.message))
   }
-  Ok(RelayChat::{thread:thread,session:text_column(member,"session"),ws:text_column(member,"ws"),runtime:text_column(member,"runtime"),profile:text_column(member,"profile"),model:text_column(member,"model"),connect:text_column(member,"connect")})
+  Ok(RelayChat::{thread:thread,session:text_column(member,"session"),ws:text_column(member,"ws"),runtime:text_column(member,"runtime"),profile:text_column(member,"profile"),model:text_column(member,"model"),connect:text_column(member,"connect"),here:text_column(member,"here")})
 }
 
 // The connects of the chat's workspace that are on and can start a conversation (`connectsFor`).
@@ -253,7 +255,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   if existing != "" {
     // (a thread another session of the same bot takes part in is that one's)
     let db = relay_store(job.data)?
-    let members = match db.all("SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread = t.id WHERE t.surface = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 AND m.connect = ?4",[base_codec::json_str(surface),base_codec::json_str(channel),base_codec::json_str(existing),base_codec::json_str(v.id)]) { Ok(rows) => rows; Err(_) => [] }
+    let members = match db.all("SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread = t.id WHERE t.surface = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 AND m.connect = ?4 AND m.left_at IS NULL",[base_codec::json_str(surface),base_codec::json_str(channel),base_codec::json_str(existing),base_codec::json_str(v.id)]) { Ok(rows) => rows; Err(_) => [] }
     db.close()
     for m in members { if text_column(m,"session") == chat.session { return Err(fail("this chat's agent is in that thread already")) } }
     if members.length() > 0 { return Err(fail("another chat's agent is in that thread: it cannot be relayed there")) }
@@ -287,10 +289,9 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   // (said in the chat it came from, for its people: where it went on; a platform's thread there told on it too)
   let from_code = station_ops::notice_code("station.relay.relayed",args=[("who",base_codec::json_str(by)),("place",place_arg)])
   let from_text = "↗ " + station_ops::notice_words(lang,from_code)
-  let from_surface = text_column(chat.thread,"surface")
-  let from_ts = match relay_origin(vias,from_surface) {
-    Some(o) if o.kind == "slack" => match slack_post_in(w,o,text_column(chat.thread,"channel"),text_column(chat.thread,"thread_ts"),from_text) { Ok(ts) => ts; Err(_) => "" }
-    _ => ""
+  let from_ts = match relay_origin(vias,chat.here) {
+    Some(o) => match relay_post_in(w,job.groups,o,chat.ws,text_column(chat.thread,"channel"),text_column(chat.thread,"thread_ts"),from_text) { Ok(ts) => ts; Err(e) => { io_eprintln(w,"relay: not said in the chat it came from: " + e); "" } }
+    None => ""
   }
   let kind_of = field(place,"kind")
   let where_said = if existing != "" { "a Slack thread people were already talking in, in #" + field(place,"name") } else if kind_of == "channel" { "a new thread in Slack channel #" + field(place,"name") } else if kind_of == "topics" { "a new topic in Feishu topic group " + field(place,"name") } else if kind_of == "space" { "a new topic in the group space " + field(place,"name") } else { "Feishu group " + field(place,"name") + ", whose conversation is now yours" }
@@ -304,9 +305,9 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   Ok(RelayWrite::{session:chat.session,connect:v.id,surface:surface,channel:th_channel,thread_ts:th_ts,begun_ts:begun_ts,by:by,opening:opening,opening_code:base_codec::json_stringify(kept_code),from_thread:match sql_db::row_val(chat.thread,"id") { Num(n,_) => n.to_int64(); _ => 0L },from_ts:from_ts,from_text:from_text,from_code:base_codec::json_stringify(from_code),notify:notify,to:to,place:shown_place,link:link.unwrap_or("")})
 }
 
-// The connect of a platform's thread a chat came from (by its surface), where it is one of these.
-fn relay_origin(vias : Array[RelayVia], surface : String) -> Option[RelayVia] {
-  for v in vias { if relay_surface(v) == surface { return Some(v) } }
+// The connect the chat came from (the agent's there, `here`), where it is a platform's (none for still.fail's own chat).
+fn relay_origin(vias : Array[RelayVia], here : String) -> Option[RelayVia] {
+  for v in vias { if v.id == here { return Some(v) } }
   None
 }
 
