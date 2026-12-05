@@ -48,6 +48,197 @@ fn hub_extract_term_id(rx : String) -> String {
   if end < 0 { "" } else { rest.slice(0, end) }
 }
 
+// Frame-aware reader for a hijacked terminal view stream (`{"status":200,...}\n` + 5-byte framed
+// `TERM_KIND_OUT`/`TERM_KIND_STATE`/`TERM_KIND_SCREEN` records). Preserves leftover wire bytes
+// across consecutive waits and matches `TERM_KIND_OUT` payloads across frame boundaries so a
+// 5-byte binary header splitting a marker (e.g. `PASTE_` | `DONE`) never causes a false timeout.
+struct HubStream {
+  fd : Int
+  mut saw_head : Bool
+  mut wire : String
+  mut out_buf : String
+  mut state_buf : String
+  mut eof : Bool
+  mut frame_err : Bool
+  mut frames : Int
+  mut out_bytes : Int
+}
+
+fn HubStream::new(fd : Int) -> HubStream {
+  HubStream::{
+    fd: fd,
+    saw_head: false,
+    wire: "",
+    out_buf: "",
+    state_buf: "",
+    eof: false,
+    frame_err: false,
+    frames: 0,
+    out_bytes: 0,
+  }
+}
+
+fn HubStream::pump_frames(self : HubStream, keep_out : Int) -> Unit {
+  if !self.saw_head {
+    let nl = self.wire.index_of("\n")
+    if nl < 0 { return }
+    self.saw_head = true
+    self.wire = self.wire.slice(nl + 1, self.wire.length())
+  }
+  while true {
+    match host_connects::decode_terminal_frame(self.wire, max_len=16777216) {
+      Ok(Some((kind, payload, rest))) => {
+        self.wire = rest
+        self.frames += 1
+        if kind == host_connects::TERM_KIND_OUT {
+          self.out_bytes += payload.length()
+          self.out_buf = self.out_buf + payload
+          if keep_out > 0 && self.out_buf.length() > keep_out * 4 {
+            let cut = self.out_buf.length() - keep_out
+            self.out_buf = self.out_buf.slice(cut, self.out_buf.length())
+          }
+        } else if kind == host_connects::TERM_KIND_STATE {
+          self.state_buf = self.state_buf + payload + "\n"
+          if self.state_buf.length() > 32768 {
+            self.state_buf = self.state_buf.slice(self.state_buf.length() - 16384, self.state_buf.length())
+          }
+        }
+      }
+      Ok(None) => break
+      Err(_) => {
+        self.frame_err = true
+        self.eof = true
+        break
+      }
+    }
+  }
+}
+
+fn HubStream::wait_out(self : HubStream, w : World, needle : String, timeout_ms : Int) -> Bool {
+  let keep = if needle.length() + 256 > 512 { needle.length() + 256 } else { 512 }
+  self.pump_frames(0)
+  let existing = self.out_buf.index_of(needle)
+  if existing >= 0 {
+    self.out_buf = self.out_buf.slice(existing + needle.length(), self.out_buf.length())
+    return true
+  }
+  if self.out_buf.length() > keep * 4 {
+    let cut = self.out_buf.length() - keep
+    self.out_buf = self.out_buf.slice(cut, self.out_buf.length())
+  }
+  let tok = host_runtime::CancelToken::new()
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
+  let r = match opened {
+    Ok(x) => x
+    Err(_) => return false
+  }
+  if !r.add(w, self.fd, 1, net::EV_READ) { r.close(w); return false }
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut found = false
+  while !self.eof && !found && clock_monotonic_us() < deadline {
+    match r.wait(w, 100) {
+      Ok(xs) => {
+        for ev in xs {
+          match ev {
+            host_runtime::Ready::Source(1, _) => {
+              while !self.eof && !found {
+                let sb = StringBuilder()
+                let n = tcp_read_nb(w, self.fd, sb, 65536)
+                if n == 0 {
+                  self.eof = true
+                } else if n > 0 {
+                  self.wire = self.wire + sb.to_string()
+                  self.pump_frames(0)
+                  let idx = self.out_buf.index_of(needle)
+                  if idx >= 0 {
+                    self.out_buf = self.out_buf.slice(idx + needle.length(), self.out_buf.length())
+                    found = true
+                  } else if self.out_buf.length() > keep * 4 {
+                    let cut = self.out_buf.length() - keep
+                    self.out_buf = self.out_buf.slice(cut, self.out_buf.length())
+                  }
+                } else {
+                  break
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      Err(_) => break
+    }
+  }
+  r.close(w)
+  found
+}
+
+fn HubStream::wait_state(self : HubStream, w : World, needle : String, timeout_ms : Int) -> Option[String] {
+  self.pump_frames(512)
+  let existing = self.state_buf.index_of(needle)
+  if existing >= 0 {
+    let hit = self.state_buf
+    self.state_buf = self.state_buf.slice(existing + needle.length(), self.state_buf.length())
+    return Some(hit)
+  }
+  let tok = host_runtime::CancelToken::new()
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
+  let r = match opened {
+    Ok(x) => x
+    Err(_) => return None
+  }
+  if !r.add(w, self.fd, 1, net::EV_READ) { r.close(w); return None }
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut matched : Option[String] = None
+  while !self.eof && matched.is_none() && clock_monotonic_us() < deadline {
+    match r.wait(w, 100) {
+      Ok(xs) => {
+        for ev in xs {
+          match ev {
+            host_runtime::Ready::Source(1, _) => {
+              while !self.eof && matched.is_none() {
+                let sb = StringBuilder()
+                let n = tcp_read_nb(w, self.fd, sb, 65536)
+                if n == 0 {
+                  self.eof = true
+                } else if n > 0 {
+                  self.wire = self.wire + sb.to_string()
+                  self.pump_frames(512)
+                  let idx = self.state_buf.index_of(needle)
+                  if idx >= 0 {
+                    matched = Some(self.state_buf)
+                    self.state_buf = self.state_buf.slice(idx + needle.length(), self.state_buf.length())
+                  }
+                } else {
+                  break
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      Err(_) => break
+    }
+  }
+  r.close(w)
+  matched
+}
+
+fn HubStream::diag(self : HubStream) -> String {
+  let tail = if self.out_buf.length() > 120 {
+    self.out_buf.slice(self.out_buf.length() - 120, self.out_buf.length())
+  } else {
+    self.out_buf
+  }
+  "eof=" + self.eof.to_string() +
+  " frame_err=" + self.frame_err.to_string() +
+  " frames=" + self.frames.to_string() +
+  " out_bytes=" + self.out_bytes.to_string() +
+  " wire_rem=" + self.wire.length().to_string() +
+  " tail=" + tail
+}
+
 fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : String) -> Result[Unit, String] {
   let mut err_msg : Option[String] = None
   let offered_flag = AtomicInt::new(0) // starts stable (0)

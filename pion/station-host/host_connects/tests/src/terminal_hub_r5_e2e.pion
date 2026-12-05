@@ -126,10 +126,11 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       if fd_a < 0 { err_msg = Some("r5 connect fd_a failed"); host_runtime::cancel(http_tok); return }
       let _ = tcp_write(w, fd_a, req_new)
       let _ = tcp_set_nonblock(w, fd_a, true)
-      let rx_a0 = hub_read_until(w, fd_a, "\"types\":true", 30)
+      let sa = HubStream::new(fd_a)
+      let rx_a0 = sa.wait_state(w, "\"types\":true", 3000).unwrap_or("")
       live_term_id = hub_extract_term_id(rx_a0)
       if live_term_id == "" {
-        err_msg = Some("r5 did not get live_term_id: " + rx_a0)
+        err_msg = Some("r5 did not get live_term_id: " + rx_a0 + " (" + sa.diag() + ")")
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
       // R11/R12: After creating terminal, BOTH GET list and `terminals` SSE event contain
@@ -156,10 +157,9 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         err_msg = Some("R12: missing workspace-scoped terminals event on create")
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
-      let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s=[%s]\\n' MF _VAL \"$STILLFAIL_MESH_FRONT\"\n"))
-      let env_out = hub_read_until(w, fd_a, "MF_VAL=[", 30)
-      if !env_out.contains("MF_VAL=[]") {
-        err_msg = Some("P1-1: STILLFAIL_MESH_FRONT leaked into terminal: " + env_out)
+      let _ = r5_write_all_nb(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s=[%s]\\n' MF _VAL \"$STILLFAIL_MESH_FRONT\"\n"), 5000)
+      if !sa.wait_out(w, "MF_VAL=[]", 3000) {
+        err_msg = Some("P1-1: STILLFAIL_MESH_FRONT leaked into terminal (" + sa.diag() + ")")
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
 
@@ -172,17 +172,17 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
 
       // P2-1: Shell OSC 7 (split across writes, percent-encoded UTF-8) updates live `cwd`,
       // broadcasts STATE frame, updates GET /admin-api/terminals, and persists metadata on disk.
-      let _ = tcp_write(
+      let _ = r5_write_all_nb(
         w,
         fd_a,
         host_connects::encode_terminal_frame(
           host_connects::TERM_KIND_INPUT,
           "printf '\\033]7;file://mac.local/tmp/osc7-'; sleep 0.05; printf 'dir%%20%%E6%%96%%87\\007OSC7_DONE\\n'\n",
         ),
+        5000,
       )
-      let osc_out = hub_read_until(w, fd_a, "/tmp/osc7-dir 文", 30)
-      if !osc_out.contains("/tmp/osc7-dir 文") {
-        err_msg = Some("P2-1: expected STATE frame with decoded OSC 7 cwd, got: " + osc_out)
+      if sa.wait_state(w, "/tmp/osc7-dir 文", 3000).is_none() {
+        err_msg = Some("P2-1: expected STATE frame with decoded OSC 7 cwd (" + sa.diag() + ")")
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
       let meta_after = fs_read(w, data_dir + "/run/terminals/" + live_term_id + ".json").unwrap_or("")
@@ -203,50 +203,65 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       if fd_b < 0 { err_msg = Some("r5 connect fd_b failed"); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return }
       let _ = tcp_write(w, fd_b, req_new)
       let _ = tcp_set_nonblock(w, fd_b, true)
-      let rx_b0 = hub_read_until(w, fd_b, "\"types\":true", 30)
+      let sb = HubStream::new(fd_b)
+      let rx_b0 = sb.wait_state(w, "\"types\":true", 3000).unwrap_or("")
       ended_term_id = hub_extract_term_id(rx_b0)
       // Warm up Terminal B shell before measuring latency under Terminal A backpressure.
-      let _ = tcp_write(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s\\n' B_WARM\n"))
-      let _ = hub_read_until(w, fd_b, "B_WARM", 20)
-      // Start a 64 KiB paste into Terminal A (takes ~380ms in A's dedicated single-threaded IO loop).
-      let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "cat >/dev/null <<'R5_EOF'\n"))
-      let _ = hub_read_until(w, fd_a, "R5_EOF", 10)
+      let _ = r5_write_all_nb(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' B_ WARM\n"), 5000)
+      let _ = sb.wait_out(w, "B_WARM", 2000)
+      // Silence PTY echo and heredoc PS2 prompts on Terminal A so interactive macOS bash 3.2
+      // does not amplify 64 KiB / 320 KiB pastes into ~70 KiB / ~350 KiB of TTY redraws.
+      let prep_a = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "PS2=''; stty -echo; printf '%s%s\\n' R5_ RDY\n")
+      if !r5_write_all_nb(w, fd_a, prep_a, 5000) || !sa.wait_out(w, "R5_RDY", 3000) {
+        err_msg = Some("P1-2: Terminal A failed to prepare quiet heredoc (" + sa.diag() + ")")
+        tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
+      }
+      // Start a 64 KiB paste into Terminal A (paced >768ms in A's dedicated single-threaded IO loop).
       let sb64 = StringBuilder()
       for _ in 0..<1024 {
         sb64.write_string("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDE\n")
       }
       let paste64 = sb64.to_string()
+      let frame64 = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, paste64)
+      let paste_head = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "cat >/dev/null <<'R5_EOF'\n")
+      let paste_tail = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "R5_EOF\nprintf '%s%s\\n' PASTE_ DONE\n")
       let t_paste = clock_monotonic_us()
-      let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, paste64))
-      let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "R5_EOF\nprintf '%s%s\\n' PASTE_ DONE\n"))
-      // Immediately send command on Terminal B and assert it completes well before A's 380ms paste!
-      let _ = tcp_write(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' B_FAST_ OK\n"))
-      let b_out = hub_read_until(w, fd_b, "B_FAST_OK", 30)
+      if !r5_write_all_nb(w, fd_a, paste_head, 5000) || !r5_write_all_nb(w, fd_a, frame64, 5000) || !r5_write_all_nb(w, fd_a, paste_tail, 5000) {
+        err_msg = Some("P1-2: failed writing Terminal A 64KiB paste on non-blocking socket")
+        tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
+      }
+      // Immediately send command on Terminal B and assert it completes well before A's paste!
+      if !r5_write_all_nb(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' B_FAST_ OK\n"), 5000) {
+        err_msg = Some("P1-2: failed writing Terminal B command")
+        tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
+      }
+      let b_ok = sb.wait_out(w, "B_FAST_OK", 3000)
       let b_ms = (clock_monotonic_us() - t_paste) / 1000L
-      if !b_out.contains("B_FAST_OK") {
-        err_msg = Some("P1-2: Terminal B did not respond during Terminal A 64KiB paste")
+      if !b_ok {
+        err_msg = Some("P1-2: Terminal B did not respond during Terminal A 64KiB paste (" + sb.diag() + ")")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
       if b_ms > 250L {
         err_msg = Some("P1-2: Terminal B stalled for " + b_ms.to_string() + "ms during Terminal A paste")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
-      if !r4_read_until_fast(w, fd_a, "PASTE_DONE", 8000) {
-        err_msg = Some("P1-2: Terminal A 64KiB paste did not finish")
+      if !sa.wait_out(w, "PASTE_DONE", 8000) {
+        err_msg = Some("P1-2: Terminal A 64KiB paste did not finish (" + sa.diag() + ")")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
       // ── (2a) R8 P1-2 & P1-1: Strict pending_in_bytes <= 256 KiB (0 overshoot) + FIFO order
-      // of 64 KiB paste -> RESIZE(101,31) -> trailing stty size input ──
-      let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "cat >/dev/null <<'R7_EOF'\n"))
-      let _ = hub_read_until(w, fd_a, "R7_EOF", 10)
-      let frame64 = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, paste64)
+      // of 320 KiB paste -> RESIZE(101,31) -> trailing stty size input ──
+      if !r5_write_all_nb(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "cat >/dev/null <<'R7_EOF'\n"), 5000) {
+        err_msg = Some("R8 P1-2: failed writing R7 heredoc header")
+        tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
+      }
       let resize_101 = host_connects::encode_terminal_frame(
         host_connects::TERM_KIND_RESIZE,
         terminals_proto::TerminalSize::{ cols: 101, rows: 31 }.to_json(),
       )
       let tail_r7 = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "R7_EOF\n") +
       resize_101 +
-      host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf 'R7_PASTE_OK:%s\\n' \"$(stty size)\"\n")
+      host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "stty echo; printf 'R7_PASTE_OK:%s\\n' \"$(stty size)\"\n")
       let mut peak_pending = 0
       let limit_pending = host_connects::MAX_TERM_PENDING_IN_BYTES
       for _ in 0..<5 {
@@ -265,8 +280,8 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         err_msg = Some("R8 P1-1/P1-2: failed writing R7_EOF + RESIZE(101,31) + tail under backpressure")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
-      if !r4_read_until_fast(w, fd_a, "R7_PASTE_OK:31 101", 15000) {
-        err_msg = Some("R8 P1-1/P1-2: 320KiB backpressured paste + RESIZE(101,31) -> stty size order failed")
+      if !sa.wait_out(w, "R7_PASTE_OK:31 101", 15000) {
+        err_msg = Some("R8 P1-1/P1-2: 320KiB backpressured paste + RESIZE(101,31) -> stty size order failed (" + sa.diag() + ")")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
       if h.terminal_pending_in_bytes(live_term_id) != 0 {
@@ -274,8 +289,8 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
       // Exit Terminal B cleanly so after restart its ID returns 404.
-      let _ = tcp_write(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "exit 0\n"))
-      let _ = hub_read_until(w, fd_b, "\"ended\":", 30)
+      let _ = r5_write_all_nb(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "exit 0\n"), 5000)
+      let _ = sb.wait_state(w, "\"ended\":", 3000)
       tcp_close(w, fd_b)
 
       // ── (2b) R6 P1-3: Abrupt runner death / socket write failure immediately ends & reclaims terminal ──
@@ -347,9 +362,8 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         err_msg = Some("R10 P1-2: failed to write 80-frame RESIZE flood")
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
-      let flood_out = hub_read_until(w, fd_a, "R10_FLOOD_OK:33 105", 50)
-      if !flood_out.contains("R10_FLOOD_OK:33 105") {
-        err_msg = Some("R10 P1-2: view dropped or reordered during 80-frame RESIZE flood, got: " + flood_out)
+      if !sa.wait_out(w, "R10_FLOOD_OK:33 105", 5000) {
+        err_msg = Some("R10 P1-2: view dropped or reordered during 80-frame RESIZE flood (" + sa.diag() + ")")
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
 
@@ -510,6 +524,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       host_runtime::cancel(http_tok)
     })
     inbox.release(w)
+    if err_msg.is_some() { h.end_all_terminals() }
     tcp_close(w, listener)
   })
   let _ = unsetenv("STILLFAIL_MESH_FRONT".as_cstr())

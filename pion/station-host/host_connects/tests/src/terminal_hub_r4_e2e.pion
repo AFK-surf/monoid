@@ -32,53 +32,6 @@ fn r4_count_kind(frames : Array[(Int, String)], want_kind : Int) -> Int {
   n
 }
 
-fn r4_read_until_fast(w : World, fd : Int, needle : String, timeout_ms : Int) -> Bool {
-  let tok = host_runtime::CancelToken::new()
-  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
-  let r = match opened {
-    Ok(x) => x
-    Err(_) => return false
-  }
-  if !r.add(w, fd, 1, net::EV_READ) { r.close(w); return false }
-  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
-  let mut tail = ""
-  let mut found = false
-  let mut eof = false
-  while !eof && !found && clock_monotonic_us() < deadline {
-    match r.wait(w, 100) {
-      Ok(xs) => {
-        for ev in xs {
-          match ev {
-            host_runtime::Ready::Source(1, _) => {
-              while !eof && !found {
-                let sb = StringBuilder()
-                let n = tcp_read_nb(w, fd, sb, 65536)
-                if n == 0 {
-                  eof = true
-                } else if n > 0 {
-                  let chunk = tail + sb.to_string()
-                  if chunk.contains(needle) {
-                    found = true
-                  } else {
-                    let keep = if chunk.length() > 64 { chunk.length() - 64 } else { 0 }
-                    tail = chunk.slice(keep, chunk.length())
-                  }
-                } else {
-                  break
-                }
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-      Err(_) => break
-    }
-  }
-  r.close(w)
-  found
-}
-
 fn r4_read_more(w : World, fd : Int, existing : String, timeout_ms : Int, check : (String) -> Bool) -> String {
   let tok = host_runtime::CancelToken::new()
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
@@ -270,7 +223,8 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
       }
       let _ = tcp_write(w, fd_flood, req_new)
       let _ = tcp_set_nonblock(w, fd_flood, true)
-      let rx_fl = hub_read_until(w, fd_flood, "\"types\":true", 30)
+      let s_flood = HubStream::new(fd_flood)
+      let rx_fl = s_flood.wait_state(w, "\"types\":true", 3000).unwrap_or("")
       let slow_term = hub_extract_term_id(rx_fl)
       // Attach slow viewer over AF_UNIX socketpair (same transport as member_duplex_pump) and NEVER read cli_slow!
       let slow_viewer = host_connects::TerminalViewer::{ name: "slow", email: "slow@example.com", workspace: "ws-r4", read_only: true }
@@ -286,14 +240,17 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
         tcp_close(w, srv_slow)
         slow_done.store(1)
       })
-      // Give slow view time to attach without ever reading from cli_slow.
-      let _ = hub_read_until(w, fd_flood, "NEVER_MATCH_ATTACH_WAIT", 2)
+      // Wait for slow viewer to attach (STATE frame reports `"looking":["slow"]`) without ever reading cli_slow.
+      if s_flood.wait_state(w, "\"slow\"", 2000).is_none() {
+        err_msg = Some("slow viewer did not attach before flood (" + s_flood.diag() + ")")
+        tcp_close(w, fd_flood); tcp_close(w, cli_slow); host_runtime::cancel(http_tok); return
+      }
       // Flood > 1.5 MiB into slow_term (exceeding AF_UNIX buffer + 64 KiB client_overflow + 256 KiB mailbox cap)
       // while cli_slow never reads a single byte.
       let flood_cmd = "awk 'BEGIN{s=\"\"; for(j=0;j<16;j++) s=s \"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\"; for(i=0;i<1600;i++) printf \"%04d:%s\\n\", i, s}'; printf '%s%s\\n' FLOOD_ DONE_R4\n"
       let _ = tcp_write(w, fd_flood, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, flood_cmd))
-      if !r4_read_until_fast(w, fd_flood, "FLOOD_DONE_R4", 8000) {
-        err_msg = Some("flood terminal did not finish")
+      if !s_flood.wait_out(w, "FLOOD_DONE_R4", 8000) {
+        err_msg = Some("flood terminal did not finish (" + s_flood.diag() + ")")
         tcp_close(w, fd_flood); tcp_close(w, cli_slow); host_runtime::cancel(http_tok); return
       }
       // Second independent terminal must still work smoothly.
@@ -325,7 +282,7 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
       }
       // Exit slow_term and close fd_flood WITHOUT closing cli_slow yet -> list_terminals MUST also drop slow_term!
       let _ = tcp_write(w, fd_flood, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "exit 0\n"))
-      let _ = hub_read_until(w, fd_flood, "\"ended\":", 30)
+      let _ = s_flood.wait_state(w, "\"ended\":", 3000)
       tcp_close(w, fd_flood)
       let mut listed_dropped = false
       for _ in 0..<30 {
