@@ -244,6 +244,15 @@ class CommaAccounts implements AccountSessions {
   passwordSignIn(): Effect.Effect<AccountView, CoreError> {
     return Effect.fail(new CoreError("unsupported", t("core-misc.comma.sign_in")));
   }
+  beginDeviceSignIn(): Effect.Effect<{ uri: string; expires_at: number; interval: number }, CoreError> {
+    return Effect.fail(new CoreError("unsupported", t("core-misc.comma.sign_in")));
+  }
+  pollDeviceSignIn(): Effect.Effect<AccountView | null, CoreError> {
+    return Effect.fail(new CoreError("unsupported", t("core-misc.comma.sign_in")));
+  }
+  cancelDeviceSignIn(): Effect.Effect<void, CoreError> {
+    return Effect.void;
+  }
   migrate(): Effect.Effect<void, CoreError> {
     return Effect.fail(new CoreError("unsupported", t("core-misc.comma.sign_in")));
   }

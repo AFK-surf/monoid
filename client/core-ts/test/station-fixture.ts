@@ -2,7 +2,7 @@
 // ("GET /path" → JSON) over the host's fetch, its events stream fed by `push`.
 import { Effect, Queue } from "effect";
 import { zstdCompressSync } from "node:zlib";
-import { Core } from "../src/core.ts";
+import { Core, type Profile } from "../src/core.ts";
 import type { HttpRequest, HttpResponse, Pull } from "../src/host.ts";
 import { HostWire, type StationWire } from "../src/station/wire.ts";
 import { FakeHost, jsonResponse } from "../src/testing.ts";
@@ -354,10 +354,10 @@ export function base(): Answers {
   };
 }
 
-export async function started(answers = base(), sample = 0, wire?: (host: FakeHost) => StationWire, before?: (s: ReturnType<typeof stationHost>) => void) {
+export async function started(answers = base(), sample = 0, wire?: (host: FakeHost) => StationWire, before?: (s: ReturnType<typeof stationHost>) => void, profile?: Profile) {
   const s = stationHost(answers);
   before?.(s);
-  const core = await Core.create(s.host, { clock: s.host.time.clock, sample, ...(sample > 0 ? { reports: true } : {}), wire: () => (wire ? wire(s.host) : new HostWire(s.host)) });
+  const core = await Core.create(s.host, { clock: s.host.time.clock, sample, ...(sample > 0 ? { reports: true } : {}), wire: () => (wire ? wire(s.host) : new HostWire(s.host)), ...(profile !== undefined ? { profile } : {}) });
   await s.host.time.pass(500);
   return { ...s, core };
 }

@@ -6,11 +6,11 @@
 // with the shell's answers; what the core says goes out through `__native.emit`.
 import { startBridged, type Native } from "./bridge.ts";
 import type { HermesNative } from "./hermes-globals.ts";
-import type { Boot } from "../core.ts";
+import type { Boot, Profile } from "../core.ts";
 
 /// Puts `__stillfail` where the engine finds it; `os` is what the core says it runs on when the engine's `start` does
 /// not say.
-export function startEngine(os: string): void {
+export function startEngine(os: string, profile: Profile = "full"): void {
   // deno-lint-ignore no-explicit-any
   const g = globalThis as any;
   const native = g.__native as HermesNative;
@@ -35,7 +35,7 @@ export function startEngine(os: string): void {
 
   g.__stillfail = {
     start(cloudOrigin: string, beta: boolean, said?: string, boot?: string) {
-      core = startBridged(shell, cloudOrigin, beta, said ?? os, (reason) => native.fatal(reason), bootOf(boot));
+      core = startBridged(shell, cloudOrigin, beta, said ?? os, (reason) => native.fatal(reason), bootOf(boot), profile);
     },
     connect: (): number => core!.connect({ authHandshake: true, requireCallAuth: true }),
     receive: (client: number, json: string) => core!.receive(client, json),

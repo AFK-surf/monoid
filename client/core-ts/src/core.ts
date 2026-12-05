@@ -147,7 +147,15 @@ export type Options = {
   usage?: UsageSink | null;
   /// What the start spent before the core, where its host measured it.
   boot?: Boot;
+  /// How much of its stations the core keeps on the device (Profile).
+  profile?: Profile;
 };
+
+/// How much of its stations the core keeps on the device. `full`: everything, as every app has it. `watch`: what a
+/// watch shows (apps/watch): the chats, their notices, the stream of what changes and a chat's messages as it is
+/// opened; no station's history brought in the background, nor its jobs, screens, logins, footprint, usage, Slack apps
+/// or the parts the app adds (`also`: the vault, transfers).
+export type Profile = "full" | "watch";
 
 /// What the core holds: every module.
 export class Inner {
@@ -173,6 +181,7 @@ export class Inner {
   sendTrace!: SendTrace;
   /// Client errors recorded lately, by source and message, and when.
   reported = new Map<string, number>();
+  profile: Profile = "full";
   /// The control plane the accounts are with, and the accounts.
   provider!: AccountProvider;
   accounts!: AccountSessions;
@@ -334,6 +343,7 @@ export class Core {
       // Everything the core asks of the host is given up or opened again when a UI comes back (wake.ts).
       inner.host = new WakingHost(host, inner.wakes, HEDGE);
       Signer.bindRunner(inner.host, inner.runner);
+      inner.profile = options.profile ?? "full";
       inner.driveKept = new DriveKept(inner.host);
       // (the files kept for messages left behind a week)
       inner.runner.fork(inner.driveKept.dropOldUploads());

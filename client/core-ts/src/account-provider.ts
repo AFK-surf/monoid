@@ -25,6 +25,10 @@ export interface AccountSessions {
   beginSignIn(redirectUri: string, returnTo: string, deviceName: string): Effect.Effect<string, CoreError>;
   completeSignIn(query: string): Effect.Effect<[AccountView, string], CoreError>;
   passwordSignIn(email: string, password: string, deviceName: string): Effect.Effect<AccountView, CoreError>;
+  /// The device login (a device without a browser: a QR its person opens on a phone), begun, asked after, given up.
+  beginDeviceSignIn(deviceName: string): Effect.Effect<{ uri: string; expires_at: number; interval: number }, CoreError>;
+  pollDeviceSignIn(): Effect.Effect<AccountView | null, CoreError>;
+  cancelDeviceSignIn(): Effect.Effect<void, CoreError>;
   signOut(sub: string): Effect.Effect<void, CoreError>;
   /// Accounts kept before the core (a page's, a dev cloud's).
   migrate(accounts: unknown): Effect.Effect<void, CoreError>;

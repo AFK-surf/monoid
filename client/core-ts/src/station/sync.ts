@@ -663,9 +663,19 @@ export class StationsSync {
     if (how.away || how.restored) this.checkRestores(address);
     if (how.away || how.restored) this.#catchingFrom(address);
     if (how.away) this.#catchUpShown(address);
+    const link = this.#links.get(address);
+    if (how.restored && link) {
+      if (link.own === null && !this.#core.scheduler.queued(address, `${address} chats`)) {
+        link.marksPending = true;
+        this.#enqueue(address, "chats", Priority.shown, this.#marksWhole(address));
+      }
+      if (link.sharedRows === null && !this.#core.scheduler.queued(address, `${address} shared`)) {
+        this.#enqueue(address, "shared", Priority.shown, this.#sharedWhole(address));
+      }
+    }
+    if (this.#core.profile === "watch") return;
     // Its jobs' list: what the stream told since its cursor is told again (RETOLD), so a list held of before is as
     // current as a read of it once the stream goes on; read only where none was ever answered here.
-    const link = this.#links.get(address);
     if (link && !link.jobsRead) {
       if (this.#core.data.listed(address, "jobs")) {
         link.jobsRead = true;
@@ -686,15 +696,6 @@ export class StationsSync {
       for (const [i, part] of this.also.entries()) {
         if (part.resumed) this.#enqueue(address, `also/${i}`, Priority.background, part.resumed(address));
         else if (part.resume) this.#enqueue(address, `also/${i}`, Priority.background, part.read(address));
-      }
-    }
-    if (how.restored && link) {
-      if (link.own === null && !this.#core.scheduler.queued(address, `${address} chats`)) {
-        link.marksPending = true;
-        this.#enqueue(address, "chats", Priority.shown, this.#marksWhole(address));
-      }
-      if (link.sharedRows === null && !this.#core.scheduler.queued(address, `${address} shared`)) {
-        this.#enqueue(address, "shared", Priority.shown, this.#sharedWhole(address));
       }
     }
     if (how.restored) this.#historyStart(address);
@@ -725,6 +726,8 @@ export class StationsSync {
     // lists and the history behind them take a slow link a minute, and what an agent said while the stream was away
     // waited on them.
     this.#catchUpShown(address);
+    // A watch keeps the lists and the chats alone (core.ts Profile).
+    const all = this.#core.profile !== "watch";
     // What the sidebar shows first (the station, the viewer's own marks, the shared chat list — via POST /changed/shared
     // when a matching baseline is held, with stream events replayed over its answer — and open jobs), then every session
     // and thread, whose reads are the largest and start the history sweep once both arrive.
@@ -732,7 +735,7 @@ export class StationsSync {
       this.#enqueue(address, "overview", p, read({ topic: "overview", station: address }, "/overview")),
       this.#enqueue(address, "chats", p, Effect.andThen(this.#chats(address, ctx, unread("chats")), Effect.sync(() => this.openEvents(address, false)))),
       this.#enqueue(address, "shared", p, this.#sharedWhole(address, ctx, unread("shared"))),
-      this.#enqueue(address, "jobs", p, read({ topic: "jobs", station: address }, JOBS)),
+      ...(all ? [this.#enqueue(address, "jobs", p, read({ topic: "jobs", station: address }, JOBS))] : []),
     ];
     const sessions = this.#enqueue(address, "sessions", p, read({ topic: "sessions", station: address }, "/sessions"));
     const threads = this.#enqueue(address, "threads", p, read({ topic: "threads", station: address }, "/threads"));
@@ -741,15 +744,17 @@ export class StationsSync {
         if (read.some((r) => r._tag === "Success") && link !== undefined && this.#links.get(address) === link) this.#historyStart(address);
       }));
     if (link) this.#core.runner.fork(lists, link.scoped);
-    const done = [...first, sessions, threads, ...this.#archivedChanged(address, ctx), ...this.#usageChanged(address, ctx)];
+    const done = [...first, sessions, threads, ...(all ? this.#archivedChanged(address, ctx) : []), ...(all ? this.#usageChanged(address, ctx) : [])];
     // What no event of the station's log keeps current (its screens, terminals and logins in its link's memory, a Slack
     // app's, the parts' own: each read again after an absence) is read in the background, behind everything else, and
     // where the device is in the log is not held back for it: a read in sight that hangs holds the background back.
-    this.#readOrOwe(address, "screens", ctx);
-    this.#readOrOwe(address, "terminals", ctx);
-    this.#readOrOwe(address, "machineLogins", ctx);
-    for (const id of this.#slackConnects(address)) this.#enqueue(address, `slackApp/${id}`, Priority.background, this.#read(address, { topic: "slackApp", station: address, connect: id }, `/connects/${encode(id)}/slack-app`, undefined, ctx, 0, undefined, true));
-    for (const [i, part] of this.also.entries()) this.#enqueue(address, `also/${i}`, Priority.background, part.read(address));
+    if (all) {
+      this.#readOrOwe(address, "screens", ctx);
+      this.#readOrOwe(address, "terminals", ctx);
+      this.#readOrOwe(address, "machineLogins", ctx);
+      for (const id of this.#slackConnects(address)) this.#enqueue(address, `slackApp/${id}`, Priority.background, this.#read(address, { topic: "slackApp", station: address, connect: id }, `/connects/${encode(id)}/slack-app`, undefined, ctx, 0, undefined, true));
+      for (const [i, part] of this.also.entries()) this.#enqueue(address, `also/${i}`, Priority.background, part.read(address));
+    }
     // All read (what the events keep current: the lists' reads say where they could not be), where the device is.
     const kept = Effect.sync(() => {
       const keep = link?.cursor.read() ?? null;
@@ -2284,6 +2289,8 @@ export class StationsSync {
   /// a request, a new device made some 500 of them of one station, each compressed on its own. Each read is asked once
   /// a sweep: one that brought nothing new waits for the next. A station from before batches is read a request a read.
   #historyStart(address: string): void {
+    // A watch brings a chat's messages as it is opened, nothing behind (core.ts Profile).
+    if (this.#core.profile === "watch") return;
     const link = this.#links.get(address);
     if (!link) return;
     const sweep = ++link.historySweep;

@@ -4914,3 +4914,30 @@ test("the_page_before_a_history_is_read_once_at_a_time_and_a_failure_says_why_an
   assert.deepEqual([liveOf(core).older, liveOf(core).first, asked()], [undefined, 100, 2]);
   core.close();
 });
+
+test("a_watch_keeps_its_stations_chats_and_a_chat_as_it_is_opened_and_nothing_behind", async () => {
+  // core.ts Profile: a watch reads a station's lists and its chats, opens its stream, and brings a chat's messages as it
+  // is opened; no history in the background, no jobs, screens, terminals or logins.
+  const asked = (host: { requests: { url: string }[] }) => host.requests.map((r) => r.url.replace("https://stillfail.test/admin/api", "")).filter((u) => !u.startsWith("http"));
+  const full = await started(base());
+  await full.host.time.pass(60_000, 1_000);
+  const everything = asked(full.host);
+  full.core.close();
+  assert.ok(everything.some((u) => u.startsWith("/jobs")), JSON.stringify(everything));
+  assert.ok(everything.some((u) => u.startsWith("/vault/")), JSON.stringify(everything));
+  assert.ok(everything.some((u) => u === "/batch" || u.startsWith("/threads/7/entries")), JSON.stringify(everything));
+
+  const { host, core } = await started(base(), 0, undefined, undefined, "watch");
+  await host.time.pass(60_000, 1_000);
+  const watch = asked(host);
+  for (const list of ["/overview", "/sessions", "/threads", "/chats"]) assert.ok(watch.some((u) => u === list || u.startsWith(`${list}?`)), `${list}: ${JSON.stringify(watch)}`);
+  assert.ok(watch.some((u) => u.startsWith("/events")), JSON.stringify(watch));
+  assert.ok(!watch.some((u) => u.startsWith("/jobs") || u.startsWith("/vault/") || u.startsWith("/screens") || u.startsWith("/terminals") || u === "/batch" || u.startsWith("/threads/7/entries") || u.includes("/timeline")), JSON.stringify(watch));
+  // Opened: its messages are brought.
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "chat", station: ST, thread: 7 });
+  await host.settle();
+  await host.time.pass(5_000, 1_000);
+  assert.ok(asked(host).some((u) => u.startsWith("/threads/7/entries") || u === "/batch"), JSON.stringify(asked(host)));
+  core.close();
+});

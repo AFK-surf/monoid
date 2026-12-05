@@ -18,6 +18,8 @@ import { base64url, isObject, parseJson, pointer, sha256, toJsonBytes, utf8 } fr
 
 export const STORAGE_KEY = "accounts";
 export const LOGIN_KEY = "login";
+/// A device login under way (`auth.device.begin`): its id and verifier, kept until it is finished or given up.
+export const DEVICE_LOGIN_KEY = "login-device";
 /// A refresh answers one small JSON document. Its shared flight must end even when the old HTTP exchange goes
 /// silent without a network-change event. The session stays signed in; a later caller can ask again.
 const REFRESH_TIMEOUT_MS = 60_000;
@@ -249,6 +251,65 @@ export class Accounts {
       const account = yield* this.#signedIn(tokens);
       const returnTo = pending.return_to === "" || pending.return_to.startsWith("/auth/") ? "/" : pending.return_to;
       return [account, returnTo] as [AccountView, string];
+    });
+  }
+
+  /// Starts a device login (cloud/src/login.ts, the device flow): for a device without a browser of its own (a watch).
+  /// still.fail cloud answers a page's address, shown as a QR code and opened on a phone signed in to still.fail, where
+  /// the person confirms; `pollDeviceSignIn` then finds the tokens. A login is good for 10 minutes.
+  beginDeviceSignIn(deviceName: string): Effect.Effect<{ uri: string; expires_at: number; interval: number }, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const failed = () => new CoreError("login_failed", t("core-logic.accounts.login.failed"));
+      const id = this.#secret();
+      const verifier = this.#secret();
+      const response = yield* Effect.mapError(this.#post("/v1/auth/device", null, { id, code_challenge: challenge(verifier), name: deviceName.slice(0, 80) }, null), failed);
+      if (!ok(response)) return yield* Effect.fail(failed().withStatus(response.status));
+      const answer = parseJson(response.body);
+      const uri = isObject(answer) && typeof answer.verification_uri === "string" ? answer.verification_uri : null;
+      if (uri === null) return yield* Effect.fail(failed());
+      yield* Effect.mapError(this.#host.storageSet(DEVICE_LOGIN_KEY, toJsonBytes({ id, verifier })), asCoreError);
+      const expires = isObject(answer) && typeof answer.expires_at === "number" ? answer.expires_at : 0;
+      const interval = isObject(answer) && typeof answer.interval === "number" ? answer.interval : 3;
+      return { uri, expires_at: expires, interval };
+    });
+  }
+
+  /// Asks once whether the device login was confirmed: null while it waits on the person, the account once it was.
+  pollDeviceSignIn(): Effect.Effect<AccountView | null, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const pending = yield* this.#deviceLogin();
+      const expired = () => new CoreError("login_expired", t("core-logic.accounts.login.expired"));
+      if (pending === null) return yield* Effect.fail(expired());
+      const response = yield* Effect.mapError(this.#post("/v1/auth/device/token", null, { id: pending.id, code_verifier: pending.verifier }, null), (e) => asCoreError(e));
+      // waiting on the person, or asked too soon
+      if (response.status === 202 || response.status === 429) return null;
+      yield* Effect.ignore(this.#host.storageDelete(DEVICE_LOGIN_KEY), { log: "Unhandled", message: "device login removed" });
+      const code = (() => {
+        const body = parseJson(response.body);
+        return isObject(body) && typeof body.error === "string" ? body.error : "";
+      })();
+      if (code === "login_cancelled") return yield* Effect.fail(new CoreError("login_cancelled", t("core-logic.accounts.login.cancelled")).withStatus(response.status));
+      if (!ok(response)) return yield* Effect.fail(expired().withStatus(response.status));
+      const tokens = readTokens(parseJson(response.body));
+      if (!tokens) return yield* Effect.fail(expired());
+      return yield* this.#signedIn(tokens);
+    });
+  }
+
+  /// Gives up the device login under way, on still.fail cloud too (its page then says so).
+  cancelDeviceSignIn(): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const pending = yield* this.#deviceLogin();
+      yield* Effect.ignore(this.#host.storageDelete(DEVICE_LOGIN_KEY), { log: "Unhandled", message: "device login removed" });
+      if (pending === null) return;
+      yield* Effect.ignore(this.#post("/v1/auth/device/cancel", null, { id: pending.id, code_verifier: pending.verifier }, null), { log: "Unhandled", message: "device login cancelled" });
+    });
+  }
+
+  #deviceLogin(): Effect.Effect<{ id: string; verifier: string } | null> {
+    return Effect.map(Effect.orElseSucceed(this.#host.storageGet(DEVICE_LOGIN_KEY), () => null), (raw) => {
+      const v = parseJson(raw);
+      return isObject(v) && typeof v.id === "string" && typeof v.verifier === "string" ? { id: v.id, verifier: v.verifier } : null;
     });
   }
 

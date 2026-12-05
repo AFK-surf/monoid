@@ -106,6 +106,14 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
         const deviceName = call.deviceName ?? prefs.deviceName(inner.data) ?? brand.name();
         return Effect.map(inner.accounts.passwordSignIn(call.email, call.password, deviceName), (account) => ({ account }));
       }
+      case "authDeviceBegin": {
+        const deviceName = call.deviceName ?? prefs.deviceName(inner.data) ?? brand.name();
+        return inner.accounts.beginDeviceSignIn(deviceName);
+      }
+      case "authDevicePoll":
+        return Effect.map(inner.accounts.pollDeviceSignIn(), (account) => (account === null ? { pending: true } : { account }));
+      case "authDeviceCancel":
+        return Effect.as(inner.accounts.cancelDeviceSignIn(), {});
       case "authComplete":
         return Effect.map(inner.accounts.completeSignIn(call.query), ([account, returnTo]) => ({ account, return_to: returnTo }));
       case "wake": {

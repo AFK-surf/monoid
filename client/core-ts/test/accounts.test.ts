@@ -3,7 +3,7 @@ import { Deferred, Effect, Fiber } from "effect";
 import { run } from "./run.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Accounts, LOGIN_KEY, STORAGE_KEY, challenge, decodeComponent, encodeComponent, parseQuery, view, type StoredAccount } from "../src/accounts.ts";
+import { Accounts, DEVICE_LOGIN_KEY, LOGIN_KEY, STORAGE_KEY, challenge, decodeComponent, encodeComponent, parseQuery, view, type StoredAccount } from "../src/accounts.ts";
 import { stillfailAccountProvider } from "../src/account-provider.ts";
 import { HostError } from "../src/error.ts";
 import { holdLanguage } from "../src/i18n.ts";
@@ -76,6 +76,61 @@ test("password_sign_in_keeps_the_account_or_says_the_password_is_wrong", async (
   assert.deepEqual(body(host.requests[1]), { email: "a@x.com", password: "right", name: "iPhone" });
   assert.deepEqual(accounts.list(), [v]);
   assert.equal((stored(host, STORAGE_KEY) as StoredAccount[])[0].refresh, "ref");
+});
+
+test("a_device_login_waits_on_the_person_then_keeps_the_account", async () => {
+  // A watch's sign-in: still.fail cloud's device flow, a QR opened on a phone, asked after until it is confirmed.
+  const host = new FakeHost();
+  const expires = now(host) + 3600;
+  let confirmed = false;
+  host.onFetch((req) => {
+    if (req.url === "https://stillfail.test/v1/auth/device") return jsonResponse(201, { verification_uri: `https://stillfail.test/v1/auth/device/${body(req).id}`, expires_at: 1790000600, interval: 3 });
+    if (req.url === "https://stillfail.test/v1/auth/device/token") return confirmed ? jsonResponse(200, tokens("acc", "ref", expires)) : jsonResponse(202, { pending: true });
+    if (req.url === "https://stillfail.test/v1/me") return jsonResponse(200, { user: {} });
+    throw new Error(`unexpected ${req.url}`);
+  });
+  const accounts = await run(Accounts.load(host));
+  const begun = await run(accounts.beginDeviceSignIn("still.fail 手表 · OPPO OWW251"));
+  const asked = body(host.requests[0]);
+  const pending = stored(host, DEVICE_LOGIN_KEY) as { id: string; verifier: string };
+  assert.equal(pending.id, asked.id);
+  assert.equal(pending.id.length, 43);
+  assert.equal(asked.code_challenge, challenge(pending.verifier));
+  assert.equal(asked.name, "still.fail 手表 · OPPO OWW251");
+  assert.deepEqual(begun, { uri: `https://stillfail.test/v1/auth/device/${pending.id}`, expires_at: 1790000600, interval: 3 });
+  // Not confirmed yet: nothing kept, the login still under way.
+  assert.equal(await run(accounts.pollDeviceSignIn()), null);
+  assert.deepEqual(accounts.list(), []);
+  assert.deepEqual(body(host.requests[1]), { id: pending.id, code_verifier: pending.verifier });
+  confirmed = true;
+  const v = await run(accounts.pollDeviceSignIn());
+  assert.deepEqual(v, { sub: "sub1", email: "a@x.com", name: "阿一", picture: "" });
+  assert.deepEqual(accounts.list(), [v]);
+  assert.equal(host.stored(DEVICE_LOGIN_KEY), undefined);
+  // Done: asked again, there is no login under way.
+  const again = await Effect.runPromise(Effect.flip(accounts.pollDeviceSignIn()));
+  assert.equal(again.code, "login_expired");
+});
+
+test("a_device_login_cancelled_on_the_phone_or_given_up_on_the_device_ends", async () => {
+  const host = new FakeHost();
+  host.onFetch((req) => {
+    if (req.url === "https://stillfail.test/v1/auth/device") return jsonResponse(201, { verification_uri: "https://stillfail.test/v1/auth/device/x", expires_at: 1, interval: 3 });
+    if (req.url === "https://stillfail.test/v1/auth/device/token") return jsonResponse(403, { error: "login_cancelled" });
+    if (req.url === "https://stillfail.test/v1/auth/device/cancel") return jsonResponse(200, {});
+    throw new Error(`unexpected ${req.url}`);
+  });
+  const accounts = await run(Accounts.load(host));
+  await run(accounts.beginDeviceSignIn("watch"));
+  const refused = await Effect.runPromise(Effect.flip(accounts.pollDeviceSignIn()));
+  assert.equal(refused.code, "login_cancelled");
+  assert.equal(host.stored(DEVICE_LOGIN_KEY), undefined);
+  await run(accounts.beginDeviceSignIn("watch"));
+  const pending = stored(host, DEVICE_LOGIN_KEY) as { id: string; verifier: string };
+  await run(accounts.cancelDeviceSignIn());
+  const cancel = host.requests.find((r) => r.url.endsWith("/v1/auth/device/cancel"))!;
+  assert.deepEqual(body(cancel), { id: pending.id, code_verifier: pending.verifier });
+  assert.equal(host.stored(DEVICE_LOGIN_KEY), undefined);
 });
 
 test("sign_in_happy_path", async () => {

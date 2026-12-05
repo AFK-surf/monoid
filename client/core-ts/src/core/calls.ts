@@ -48,6 +48,9 @@ export type Call =
   | { kind: "authBegin"; redirectUri: string; returnTo: string; deviceName: string | null }
   | { kind: "authComplete"; query: string }
   | { kind: "authPassword"; email: string; password: string; deviceName: string | null }
+  | { kind: "authDeviceBegin"; deviceName: string | null }
+  | { kind: "authDevicePoll" }
+  | { kind: "authDeviceCancel" }
   | { kind: "signOut"; account: string }
   | { kind: "deleteAccount"; account: string }
   | { kind: "op"; op: ops.Request }
@@ -322,6 +325,7 @@ export function counts(call: Call, name: string): boolean {
     case "deleteAccount":
     case "authBegin":
     case "authPassword":
+    case "authDeviceBegin":
     case "stationMeasure":
       return true;
     case "decisionAnswer":
@@ -585,6 +589,12 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       ]);
       return { kind: "authPassword", email: p.email as string, password: p.password as string, deviceName: p.device_name as string | null };
     }
+    case "auth.device.begin":
+      return { kind: "authDeviceBegin", deviceName: read(params, [["device_name", S, "opt"]]).device_name as string | null };
+    case "auth.device.poll":
+      return { kind: "authDevicePoll" };
+    case "auth.device.cancel":
+      return { kind: "authDeviceCancel" };
     case "auth.signOut":
       return { kind: "signOut", account: read(params, [["account", S, "req"]]).account as string };
     case "auth.deleteAccount":
