@@ -150,7 +150,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
   for fd in [mcp, api, control] { let _ = host_runtime::keep_from_children(fd) }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
-  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin}
+  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
@@ -277,6 +277,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     let passwords = host_passwords::PasswordsService::new(data + "/stillfail.db", data, station_id, token)
+    control.attach_passwords(w, passwords)
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     spawn(owners, fn() -> Unit {
       match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started)) {

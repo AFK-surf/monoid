@@ -406,8 +406,58 @@ test("host_passwords E2E: password_use -> SSE event -> /passwords/requests -> gr
     assert.match(fileRun.json.result.content[0].text, /26/);
     assert.match(fileRun.json.result.content[0].text, /FILE_EXACT_OK/);
 
-    // Archive session -> revokes hour grant immediately (and token is archived)
+    // Archive session -> revokes hour grant immediately AND rejects subsequent password_run (P2-5)
     assert.equal((await ask(aliceConn, "POST", `/sessions/${encodeURIComponent(sessionKey)}/archive`)).status, 200);
+    const postArchiveRun = await mcpCall(mcpPort, sessionToken, 10, "tools/call", {
+      name: "password_run",
+      arguments: { grant: fileReqId, command: "echo should-not-run" },
+    });
+    assert.equal(postArchiveRun.status, 401, `archived session must be refused: ${postArchiveRun.raw}`);
+
+    // 11. P1-1: Real waiting agent automatically wakes up and receives approval notice via deliver_pending
+    const wakeOut = fresh("wake-out");
+    const wakeSession = await ask(aliceConn, "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Wakeup E2E" });
+    assert.equal(wakeSession.status, 200, wakeSession.text);
+    const wakeKey = wakeSession.json.key as string;
+    const wakeDb = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const wakeToken = (wakeDb.prepare("SELECT token FROM sessions WHERE key = ?").get(wakeKey) as { token: string }).token;
+    wakeDb.close();
+    const wakeAsk = await mcpCall(mcpPort, wakeToken, 11, "tools/call", {
+      name: "password_use",
+      arguments: { name: "Wakeup Token", kind: "token", reason: "verify auto wakeup", mode: "env" },
+    });
+    assert.ok(!wakeAsk.json.result.isError, wakeAsk.raw);
+    const wakeReqId = JSON.parse(wakeAsk.json.result.content[0].text).request as string;
+    const wakeList = await ask(aliceConn, "GET", "/passwords/requests");
+    const wakeReq = wakeList.json.requests.find((r: any) => r.id === wakeReqId);
+    const wakeSealed = seal(
+      wakeReq.box,
+      Buffer.from(JSON.stringify({ kind: "token", name: "Wakeup Token", provider: "typed", fields: { value: "tok_wakeup_ok" } }), "utf8"),
+      passwordGrantContext("w1", wakeReqId),
+      PASSWORD_SEAL_INFO,
+    );
+    const wakeGrant = alice.signObj(
+      { v: 1, ws: "w1", request: wakeReqId, mode: "env", hosts: [], scope: "once", exp: at + 300, provider: "typed", matchedName: "Wakeup Token", secret: wakeSealed, at },
+      PASSWORD_TAG.grant,
+    );
+    assert.equal((await ask(aliceConn, "POST", "/passwords/grants", {}, wakeGrant)).status, 200);
+    // Verify the station automatically delivered the approval notice to the waiting agent (delivered_at IS NOT NULL)
+    await given(
+      "waiting agent automatically woken with approval delivery",
+      () => {
+        const d = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+        try {
+          const row = d.prepare(
+            "SELECT d.delivered_at FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n WHERE d.session = ? AND e.author_kind = 'station' AND e.text LIKE ? LIMIT 1",
+          ).get(wakeKey, `%${wakeReqId}%`) as { delivered_at: number | null } | undefined;
+          return row !== undefined && row.delivered_at !== null;
+        } finally {
+          d.close();
+        }
+      },
+      station.err,
+    );
+    void wakeOut;
 
     aliceConn.close(0, "done");
     bobConn.close(0, "done");

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_passwords"
 import "station_sys"
 import "host_http"
 import "net"
@@ -79,6 +80,7 @@ struct Launcher {
   // so run/, the agents and a request's authority have the launcher's.
   shown_mcp : Int
   shown_admin : Int
+  mut passwords : Option[host_passwords::PasswordsService]
 }
 
 // `--launcher-ports <mcp>,<admin>`, both above 0, else none (-1, -1), as launcher.ts and station_ops read it.
@@ -117,7 +119,25 @@ fn default_carried() -> json::JsonValue {
     json::field("live.plans", json::JsonValue::JArr([])),
     json::field("live.tails", json::JsonValue::JArr([])),
     json::field("vault", obj([])),
+    json::field("passwords", obj([json::field("boxes", json::JsonValue::JArr([])), json::field("held", json::JsonValue::JArr([]))])),
   ])
+}
+
+fn apply_carried_passwords(w : World, pw : host_passwords::PasswordsService, carried : json::JsonValue) -> Unit {
+  match field_value(carried, "passwords") {
+    JObj(fs) => match base_codec::json_parse(json::stringify(obj(fs))) {
+      Ok(bj) => pw.carry_json(bj, clock_now_ms(w) / 1000L)
+      Err(_) => ()
+    }
+    _ => ()
+  }
+}
+
+fn Launcher::attach_passwords(self : Launcher, w : World, pw : host_passwords::PasswordsService) -> Unit {
+  self.passwords = Some(pw)
+  let cur = self.carried.lock()
+  apply_carried_passwords(w, pw, cur)
+  self.carried.unlock()
 }
 
 fn Launcher::announce(self : Launcher, w : World, ver : String) -> Result[Unit,String] {
@@ -146,7 +166,22 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       "hup" => if data != "" && dir != "" { answer_requests(w, data, dir) }
       "handover" => {
         let cur = self.carried.lock()
-        let out = json::stringify(obj([json::field("carry",cur)]))
+        let out_val = match (self.passwords, cur) {
+          (Some(pw), JObj(fs)) => {
+            let merged : Array[json::JsonField] = []
+            for f in fs {
+              if f.key != "passwords" { merged.push(f) }
+            }
+            let pw_raw = base_codec::json_stringify(pw.carried_json(clock_now_ms(w) / 1000L))
+            match json::parse(pw_raw) {
+              Ok(pv) => merged.push(json::field("passwords", pv))
+              Err(_) => ()
+            }
+            obj(merged)
+          }
+          _ => cur
+        }
+        let out = json::stringify(obj([json::field("carry", out_val)]))
         self.carried.unlock()
         self.say(w, out)?
         return Ok(false)
@@ -154,9 +189,14 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       "drain" => self.say(w,"{\"drained\":\"idle\"}")?
       "carried" => match field_value(m,"carried") {
         JObj(fs) => {
+          let carried_obj = obj(fs)
           let _ = self.carried.lock()
-          self.carried.set(obj(fs))
+          self.carried.set(carried_obj)
           self.carried.unlock()
+          match self.passwords {
+            Some(pw) => apply_carried_passwords(w, pw, carried_obj)
+            None => ()
+          }
         }
         _ => return Err("invalid handover data")
       }

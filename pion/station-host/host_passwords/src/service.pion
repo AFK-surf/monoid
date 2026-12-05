@@ -1,7 +1,6 @@
-// Third-party password-manager service, SQLite persistence, card lifecycle,
-// lock resolution (workspace lock + personal lock), HTTP member routes, and command execution.
-// Mirrors `station/src/passwords/passwords.ts`, `station/src/passwords/module.ts`,
-// and `station/src/api/routes/passwords.ts` 1:1.
+// Third-party password-manager service: ask, pending, history, atomic grant/deny/cancel,
+// real-time audited command execution, archive revocation, expiry sweep, and handover carry.
+// Mirrors `station/src/passwords/passwords.ts` 1:1.
 
 import "base_codec"
 import "host_native"
@@ -13,26 +12,11 @@ import "sql_db"
 import "station_cloud"
 import "station_ops"
 import "station_rules_bridge"
-import "station_store"
 import "station_sys"
 import "station_vault"
 
 let PENDING_SECS : Int64 = 86400L
-let MAX_USES_PER_REQUEST : Int = 20
-let MAX_HISTORY_ROWS : Int = 50
 let DEFAULT_RUN_SECONDS : Int64 = 600L
-
-let PASSWORD_REQUESTS_SCHEMA : String = "CREATE TABLE IF NOT EXISTS password_requests (" +
-"id TEXT PRIMARY KEY," +
-"ws TEXT NOT NULL," +
-"session TEXT NOT NULL," +
-"owner TEXT NOT NULL," +
-"status TEXT NOT NULL," +
-"at INTEGER NOT NULL," +
-"body TEXT NOT NULL);" +
-"CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner ON password_requests (ws, owner, status, at DESC);" +
-"CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner_at ON password_requests (ws, owner, at DESC);" +
-"CREATE INDEX IF NOT EXISTS password_requests_by_session ON password_requests (session, status);"
 
 pub struct PasswordsService {
   pub db_path : String
@@ -40,8 +24,9 @@ pub struct PasswordsService {
   pub station_id : String
   pub stop : host_runtime::CancelToken
   keeper : PasswordKeeper
-  in_flight_gates : Mutex[Map[Int, (String, Mutex[Int64])]]
-  next_gate_id : AtomicInt
+  /// Serializes state transitions (grant / deny / cancel / expire / pending box-reopen)
+  /// so SQLite conditional commits and in-memory box/grant publication stay strictly atomic (P1-3).
+  decision_mu : Mutex[Int]
   pub events : PasswordEventsQueue
 }
 
@@ -57,76 +42,9 @@ pub fn PasswordsService::new(
     station_id: station_id,
     stop: stop,
     keeper: PasswordKeeper::new(),
-    in_flight_gates: Mutex::new(Map::new()),
-    next_gate_id: AtomicInt::new(1),
+    decision_mu: Mutex::new(0),
     events: PasswordEventsQueue::new(),
   }
-}
-
-pub fn ensure_passwords_schema(db : sql_db::Db) -> Result[Unit, String] {
-  match db.exec(PASSWORD_REQUESTS_SCHEMA) {
-    Ok(_) => Ok(())
-    Err(e) => Err(e.message)
-  }
-}
-
-fn jstr(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(Str(s)) => s
-    _ => ""
-  }
-}
-
-fn jstr_opt(j : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(j, key) {
-    Some(Str(s)) if s != "" => Some(s)
-    _ => None
-  }
-}
-
-fn ji64_opt(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(Num(n, _)) if n == n.floor() && n >= 0.0 && n <= 9007199254740991.0 => Some(n.to_int64())
-    _ => None
-  }
-}
-
-fn jstr_arr(j : base_codec::Json, key : String) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(j, key) {
-    Some(Arr(xs)) => {
-      for x in xs {
-        match x {
-          Str(s) => out.push(s)
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
-fn row_text(row : Map[String, base_codec::Json], col : String) -> String {
-  match sql_db::row_val(row, col) {
-    Str(s) => s
-    _ => ""
-  }
-}
-
-fn row_i64(row : Map[String, base_codec::Json], col : String) -> Option[Int64] {
-  match sql_db::row_val(row, col) {
-    Num(n, _) => Some(n.to_int64())
-    _ => None
-  }
-}
-
-fn str_array_json(xs : Array[String]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for x in xs {
-    out.push(base_codec::json_str(x))
-  }
-  base_codec::json_arr(out)
 }
 
 fn config_lang(w : World, data : String) -> station_ops::Lang {
@@ -148,75 +66,6 @@ fn home_workspace_of(w : World, data : String) -> Option[String] {
   store.home()
 }
 
-fn save_request_row(db : sql_db::Db, req : base_codec::Json) -> Result[Unit, String] {
-  let id = jstr(req, "id")
-  let ws = jstr(req, "ws")
-  let session = jstr(req, "session")
-  let owner = jstr(req, "owner")
-  let status = jstr(req, "status")
-  let at = ji64_opt(req, "at").unwrap_or(0L)
-  let body = base_codec::json_stringify(req)
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run(
-      "INSERT INTO password_requests (id, ws, session, owner, status, at, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(id) DO UPDATE SET status=excluded.status, body=excluded.body",
-      [
-        base_codec::json_str(id),
-        base_codec::json_str(ws),
-        base_codec::json_str(session),
-        base_codec::json_str(owner),
-        base_codec::json_str(status),
-        sql_db::int64_to_json(at),
-        base_codec::json_str(body),
-      ],
-    )?
-    Ok(())
-  })
-  match res {
-    Ok(_) => Ok(())
-    Err(e) => Err(e.message)
-  }
-}
-
-fn load_request_row(db : sql_db::Db, id : String) -> Option[base_codec::Json] {
-  match db.first("SELECT body FROM password_requests WHERE id = ?1", [base_codec::json_str(id)]) {
-    Ok(Some(row)) => match base_codec::json_parse(row_text(row, "body")) {
-      Ok(j) => Some(j)
-      Err(_) => None
-    }
-    _ => None
-  }
-}
-
-fn request_model_of(j : base_codec::Json) -> PasswordRequest {
-  let has_timeout = match base_codec::json_get(j, "timeout") {
-    Some(Obj(_)) => true
-    _ => false
-  }
-  PasswordRequest::{
-    id: jstr(j, "id"),
-    ws: jstr(j, "ws"),
-    session: jstr(j, "session"),
-    owner: jstr(j, "owner"),
-    query: jstr(j, "query"),
-    kind: jstr_opt(j, "kind"),
-    mode: jstr(j, "mode"),
-    hosts: jstr_arr(j, "hosts"),
-    has_timeout: has_timeout,
-    status: jstr(j, "status"),
-  }
-}
-
-fn with_updated_fields(j : base_codec::Json, updates : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  let fields = match j {
-    Obj(xs) => xs.copy()
-    _ => []
-  }
-  for kv in updates {
-    base_codec::json_obj_set(fields, kv.0, kv.1)
-  }
-  base_codec::json_obj(fields)
-}
-
 fn PasswordsService::emit(self : PasswordsService, req : base_codec::Json, wake_session : String = "") -> Unit {
   let id = jstr(req, "id")
   let ws = jstr(req, "ws")
@@ -229,250 +78,6 @@ fn PasswordsService::emit(self : PasswordsService, req : base_codec::Json, wake_
     data_json: base_codec::json_stringify(req),
     wake_session: wake_session,
   })
-}
-
-fn close_password_card(db : sql_db::Db, req : base_codec::Json, now_ms : Int64) -> Unit {
-  let thread_id = match ji64_opt(req, "thread") {
-    Some(t) if t > 0L => t
-    _ => return
-  }
-  let card_ts = jstr(req, "cardTs")
-  if card_ts == "" {
-    return
-  }
-  let session = jstr(req, "session")
-  let status = jstr(req, "status")
-  let outcome_fields : Array[(String, base_codec::Json)] = [("status", base_codec::json_str(status))]
-  match base_codec::json_get(req, "matched") {
-    Some(Obj(m)) => outcome_fields.push(("matched", base_codec::json_obj(m)))
-    _ => ()
-  }
-  let outcome = base_codec::json_obj(outcome_fields)
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.first(
-      "SELECT n, card FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' AND author_kind = 'agent' AND author = ?3 LIMIT 1",
-      [sql_db::int64_to_json(thread_id), base_codec::json_str(card_ts), base_codec::json_str(session)],
-    )? {
-      Some(row) => {
-        let n = row_i64(row, "n").unwrap_or(0L)
-        if n > 0L {
-          let _ = t.run(
-            "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
-            [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n), base_codec::json_str(session), sql_db::int64_to_json(now_ms)],
-          )?
-          let raw_card = row_text(row, "card")
-          match base_codec::json_parse(raw_card) {
-            Ok(Obj(cfields)) => {
-              let pw_fields = match base_codec::json_get(base_codec::json_obj(cfields), "password") {
-                Some(Obj(pf)) => pf.copy()
-                _ => []
-              }
-              base_codec::json_obj_set(pw_fields, "outcome", outcome)
-              base_codec::json_obj_set(cfields, "password", base_codec::json_obj(pw_fields))
-              let updated_card = base_codec::json_stringify(base_codec::json_obj(cfields))
-              let _ = t.run(
-                "UPDATE entries SET card = ?1 WHERE thread = ?2 AND n = ?3",
-                [base_codec::json_str(updated_card), sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n)],
-              )?
-            }
-            _ => ()
-          }
-        }
-      }
-      None => ()
-    }
-    Ok(())
-  })
-}
-
-fn notify_session_in_db(db : sql_db::Db, session : String, text : String, now_ms : Int64) -> Unit {
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let th = match t.first(
-      "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
-      [base_codec::json_str(session)],
-    )? {
-      Some(r) => r
-      None => return Ok(())
-    }
-    let tid = match row_i64(th, "id") {
-      Some(v) => v
-      None => return Ok(())
-    }
-    let msg = station_store::NewMessage::{
-      thread: tid,
-      ts: None,
-      author_kind: "station",
-      author: "station",
-      agent_identity: None,
-      text: Some(text),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: None,
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[session])?
-    Ok(())
-  })
-}
-
-fn post_password_card(
-  db : sql_db::Db,
-  session : String,
-  title_text : String,
-  card_json : String,
-  now_ms : Int64,
-) -> Option[(Int64, String)] {
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Option[(Int64, String)], sql_db::SqlError] {
-    let th = match t.first(
-      "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
-      [base_codec::json_str(session)],
-    )? {
-      Some(r) => r
-      None => return Ok(None)
-    }
-    let tid = match row_i64(th, "id") {
-      Some(v) => v
-      None => return Ok(None)
-    }
-    let msg = station_store::NewMessage::{
-      thread: tid,
-      ts: None,
-      author_kind: "agent",
-      author: session,
-      agent_identity: None,
-      text: Some(title_text),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: Some(card_json),
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let (n, _) = station_store::insert_message_in_tx(t, msg)?
-    Ok(Some((tid, station_store::format_message_ts(now_ms, n))))
-  })
-  match res {
-    Ok(v) => v
-    Err(_) => None
-  }
-}
-
-/// Resolve the person who approves a request: `person` (email) when named and they wrote in this chat
-/// from still.fail; else whoever started the chat (`station/src/passwords/passwords.ts` `#personFor`).
-fn person_for(db : sql_db::Db, session : String, person : String) -> Result[String, String] {
-  let members_sql = " FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread JOIN threads t ON t.id = e.thread WHERE ts.session = ?1 AND t.surface = 'chat' AND e.kind = 'message' AND e.author_kind = 'person' AND e.author IS NOT NULL AND e.author <> ''"
-  let mut starter = match db.first("SELECT created_by FROM sessions WHERE key = ?1", [base_codec::json_str(session)]) {
-    Ok(Some(r)) => jscase::lower(row_text(r, "created_by").trim())
-    _ => ""
-  }
-  if starter == "" {
-    match db.first("SELECT e.author" + members_sql + " ORDER BY e.at, e.n LIMIT 1", [base_codec::json_str(session)]) {
-      Ok(Some(r)) => starter = jscase::lower(row_text(r, "author").trim())
-      _ => ()
-    }
-  }
-  let named = jscase::lower(person.trim())
-  if named == "" || (starter != "" && named == starter) {
-    if starter == "" || !starter.contains("@") {
-      return Err("cannot determine who should approve this request; pass person (their email)")
-    }
-    return Ok(starter)
-  }
-  let people : Array[String] = []
-  match db.all("SELECT DISTINCT e.author" + members_sql, [base_codec::json_str(session)]) {
-    Ok(rows) => {
-      for r in rows {
-        let p = jscase::lower(row_text(r, "author").trim())
-        if p.contains("@") && !p.contains(":") && !people.contains(p) {
-          people.push(p)
-        }
-      }
-    }
-    Err(_) => ()
-  }
-  if people.contains(named) {
-    return Ok(named)
-  }
-  let who = if people.length() > 0 {
-    "the people who wrote in it from still.fail: " + people.join(", ")
-  } else {
-    "no one has written in it from still.fail yet: ask them to write in this chat in the still.fail app, then name them"
-  }
-  Err(person + " has not written in this chat: name one of " + who + "; or leave person out for whoever started it.")
-}
-
-fn session_is_ended(db : sql_db::Db, session : String) -> Bool {
-  match db.first("SELECT 1 FROM sessions WHERE key = ?1 AND archived_at IS NULL", [base_codec::json_str(session)]) {
-    Ok(Some(_)) => false
-    _ => true
-  }
-}
-
-/// Resolve the lock for `ws`: workspace lock in safe mode, or members' personal locks outside safe mode.
-pub fn resolve_password_lock(
-  w : World,
-  data : String,
-  station_id : String,
-  ws : String,
-  viewer_sub : String,
-  viewer_email : String,
-  viewer_role : String,
-) -> Option[lock::LockState] {
-  if ws == "" {
-    return None
-  }
-  let files = host_native::cloud_files(w)
-  let store = station_cloud::CloudStore::open(data, files)
-  let now = clock_now_ms(w).to_double() / 1000.0
-  // 1. Workspace lock in safe mode
-  match store.state {
-    Some(s) if s.removed_at.is_none() && (station_id == "" || s.station == station_id) => {
-      let pending = if s.workspace == ws {
-        station_cloud::pending_lock_path(data)
-      } else {
-        station_cloud::joined_pending_path(data, ws)
-      }
-      if !(files.exists)(pending) && !s.rig_due.contains(ws) {
-        match store.locked(now, ws=Some(ws)) {
-          Some(e) if !e.waiting => match e.state {
-            Some(l) if l.ws == ws && !l.disabled && (station_id == "" || l.stations.contains(station_id)) => return Some(l)
-            _ => ()
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  // 2. Personal lock outside safe mode
-  if store.person_chains.length() == 0 {
-    return None
-  }
-  let emails : Map[String, String] = Map::new()
-  let roles : Map[String, String] = Map::new()
-  if viewer_sub != "" && viewer_email != "" {
-    emails.set(viewer_sub, jscase::lower(viewer_email.trim()))
-    if viewer_role != "" {
-      roles.set(viewer_sub, viewer_role)
-    }
-  }
-  let sources = station_cloud::PersonalLockSources::{
-    ..station_cloud::PersonalLockSources::empty(),
-    chains: store.person_chains,
-    member_emails: emails,
-    member_roles: roles,
-  }
-  let pl = station_cloud::personal_vault_lock(ws, sources)
-  if pl.devices.entries().length() == 0 && pl.extra_devices.length() == 0 {
-    return None
-  }
-  Some(pl)
 }
 
 /// Create a new `password_use` request and post its approval card in the chat.
@@ -587,8 +192,7 @@ pub fn PasswordsService::ask_with(
     Ok(b) => b
     Err(e) => { db.close(); return Err("cannot generate box key: " + e) }
   }
-  let box_res = self.keeper.open_box(id, priv_key)
-  let box_pub = match box_res {
+  let box_pub = match self.keeper.open_box(id, priv_key) {
     Ok(p) => p
     Err(e) => { db.close(); return Err(e) }
   }
@@ -646,7 +250,7 @@ pub fn PasswordsService::ask_with(
     None => ()
   }
   let req_json = base_codec::json_obj(req_fields)
-  let saved = save_request_row(db, req_json)
+  let saved = insert_new_request_row(db, req_json)
   db.close()
   match saved {
     Err(e) => {
@@ -667,7 +271,8 @@ pub fn PasswordsService::ask_with(
   ])))
 }
 
-/// Pending requests for `owner_email` in `ws` (expiring stale ones older than 24h).
+/// Pending requests for `owner_email` in `ws` (expiring stale ones older than 24h;
+/// re-opening lost boxes via targeted `$.box` update without overwriting terminal state).
 pub fn PasswordsService::pending(
   self : PasswordsService,
   ws : String,
@@ -675,12 +280,14 @@ pub fn PasswordsService::pending(
   now_ms : Int64,
 ) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
+  let _ = self.decision_mu.lock()
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
-    Err(_) => return out
+    Err(_) => { self.decision_mu.unlock(); return out }
   }
   if ensure_passwords_schema(db).is_err() {
     db.close()
+    self.decision_mu.unlock()
     return out
   }
   let owner = jscase::lower(owner_email.trim())
@@ -690,7 +297,7 @@ pub fn PasswordsService::pending(
     [base_codec::json_str(ws), base_codec::json_str(owner)],
   ) {
     Ok(rs) => rs
-    Err(_) => { db.close(); return out }
+    Err(_) => { db.close(); self.decision_mu.unlock(); return out }
   }
   for row in rows {
     let r = match base_codec::json_parse(row_text(row, "body")) {
@@ -704,30 +311,32 @@ pub fn PasswordsService::pending(
         ("status", base_codec::json_str("expired")),
         ("decidedAt", base_codec::json_int64(now_sec)),
       ])
-      self.keeper.drop_box(id)
-      let _ = save_request_row(db, expired)
-      close_password_card(db, expired, now_ms)
+      match commit_pending_decision(db, id, "expired", expired) {
+        Ok(true) => {
+          self.keeper.drop_box(id)
+          close_password_card(db, expired, now_ms)
+        }
+        _ => ()
+      }
       continue
     }
-    let has = self.keeper.has_box(id)
-    let reopened : Option[String] = if !has {
+    if !self.keeper.has_box(id) {
       match station_sys::random_bytes(32) {
-        Ok(priv_b) => match self.keeper.open_box(id, priv_b) { Ok(p) => Some(p); Err(_) => None }
-        Err(_) => None
+        Ok(priv_b) => match self.keeper.open_box(id, priv_b) {
+          Ok(new_box) => match update_pending_box(db, id, new_box) {
+            Ok(true) => out.push(with_updated_fields(r, [("box", base_codec::json_str(new_box))]))
+            _ => self.keeper.drop_box(id)
+          }
+          Err(_) => ()
+        }
+        Err(_) => ()
       }
     } else {
-      None
-    }
-    match reopened {
-      Some(new_box) => {
-        let updated = with_updated_fields(r, [("box", base_codec::json_str(new_box))])
-        let _ = save_request_row(db, updated)
-        out.push(updated)
-      }
-      None => out.push(r)
+      out.push(r)
     }
   }
   db.close()
+  self.decision_mu.unlock()
   out
 }
 
@@ -737,62 +346,21 @@ pub fn PasswordsService::history(
   ws : String,
   owner_email : String,
 ) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
-    Err(_) => return out
+    Err(_) => return []
   }
   if ensure_passwords_schema(db).is_err() {
     db.close()
-    return out
+    return []
   }
-  let owner = jscase::lower(owner_email.trim())
-  let rows = match db.all(
-    "SELECT body FROM password_requests WHERE ws = ?1 AND owner = ?2 ORDER BY at DESC LIMIT " + MAX_HISTORY_ROWS.to_string(),
-    [base_codec::json_str(ws), base_codec::json_str(owner)],
-  ) {
-    Ok(rs) => rs
-    Err(_) => { db.close(); return out }
-  }
-  for row in rows {
-    let r = match base_codec::json_parse(row_text(row, "body")) {
-      Ok(j) => j
-      Err(_) => continue
-    }
-    let fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(jstr(r, "id"))),
-      ("ws", base_codec::json_str(jstr(r, "ws"))),
-      ("session", base_codec::json_str(jstr(r, "session"))),
-      ("chat", base_codec::json_str(jstr(r, "chat"))),
-      ("query", base_codec::json_str(jstr(r, "query"))),
-    ]
-    match jstr_opt(r, "uri") { Some(u) => fields.push(("uri", base_codec::json_str(u))); None => () }
-    match jstr_opt(r, "kind") { Some(k) => fields.push(("kind", base_codec::json_str(k))); None => () }
-    fields.push(("mode", base_codec::json_str(jstr(r, "mode"))))
-    fields.push(("hosts", str_array_json(jstr_arr(r, "hosts"))))
-    fields.push(("status", base_codec::json_str(jstr(r, "status"))))
-    fields.push(("at", base_codec::json_int64(ji64_opt(r, "at").unwrap_or(0L))))
-    match ji64_opt(r, "decidedAt") { Some(d) => fields.push(("decidedAt", base_codec::json_int64(d))); None => () }
-    match base_codec::json_get(r, "matched") {
-      Some(Obj(mfields)) => {
-        let m = base_codec::json_obj(mfields)
-        match jstr_opt(m, "provider") { Some(p) => fields.push(("provider", base_codec::json_str(p))); None => () }
-        match jstr_opt(m, "name") { Some(n) => fields.push(("matchedName", base_codec::json_str(n))); None => () }
-      }
-      _ => ()
-    }
-    let uses = match base_codec::json_get(r, "uses") {
-      Some(Arr(xs)) => base_codec::json_arr(xs)
-      _ => base_codec::json_arr([])
-    }
-    fields.push(("uses", uses))
-    out.push(base_codec::json_obj(fields))
-  }
+  let out = query_history_entries(db, ws, owner_email)
   db.close()
   out
 }
 
-/// Accept a signed grant from the owner's device on `state`.
+/// P1-3: Atomically verify, commit to SQLite (`WHERE status = 'pending'`), and ONLY THEN publish
+/// the grant in memory, close its card, notify the session, and emit `password-request`.
 pub fn PasswordsService::grant_with_lock(
   self : PasswordsService,
   state : lock::LockState,
@@ -804,20 +372,23 @@ pub fn PasswordsService::grant_with_lock(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> Option[String] {
   let id = jstr(grant_json, "request")
+  let _ = self.decision_mu.lock()
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
-    Err(e) => return Some(e.message)
+    Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
   }
   if ensure_passwords_schema(db).is_err() {
     db.close()
+    self.decision_mu.unlock()
     return Some("password storage unavailable")
   }
   let req = match load_request_row(db, id) {
     Some(r) if jstr(r, "ws") == viewer_ws => r
-    _ => { db.close(); return Some("no such password request") }
+    _ => { db.close(); self.decision_mu.unlock(); return Some("no such password request") }
   }
   if jstr(req, "owner") != jscase::lower(viewer_email.trim()) {
     db.close()
+    self.decision_mu.unlock()
     return Some("only the requested person can approve this password request")
   }
   let now_sec = now_ms / 1000L
@@ -827,19 +398,33 @@ pub fn PasswordsService::grant_with_lock(
       ("status", base_codec::json_str("expired")),
       ("decidedAt", base_codec::json_int64(now_sec)),
     ])
-    self.keeper.drop_box(id)
-    let _ = save_request_row(db, expired)
-    close_password_card(db, expired, now_ms)
-    db.close()
-    self.emit(expired)
-    return Some("the request is expired")
+    match commit_pending_decision(db, id, "expired", expired) {
+      Ok(true) => {
+        self.keeper.drop_box(id)
+        close_password_card(db, expired, now_ms)
+        db.close()
+        self.decision_mu.unlock()
+        self.emit(expired)
+        return Some("the request is expired")
+      }
+      Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
+      Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
+    }
   }
   let req_model = request_model_of(req)
   let form_grant = station_rules_bridge::base_to_form(grant_json)
-  let accepted = self.keeper.accept(state, req_model, form_grant, viewer_sub, now_sec, verify_fn=verify_fn)
-  let held = match accepted {
-    Ok(h) => h
-    Err(e) => { db.close(); return Some(e) }
+  let (held, priv_hex) = match self.keeper.prepare_accept(
+    state,
+    req_model,
+    form_grant,
+    viewer_sub,
+    now_sec,
+    verify_fn=verify_fn,
+    request_json=base_codec::json_stringify(req),
+    grant_json=base_codec::json_stringify(grant_json),
+  ) {
+    Ok(pair) => pair
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
   }
   let matched = base_codec::json_obj([
     ("provider", base_codec::json_str(held.provider)),
@@ -851,7 +436,16 @@ pub fn PasswordsService::grant_with_lock(
     ("decidedAt", base_codec::json_int64(now_sec)),
     ("matched", matched),
   ])
-  let _ = save_request_row(db, updated)
+  let held_with_req = HeldPasswordGrant::{ ..held, request_json: base_codec::json_stringify(updated) }
+  match commit_pending_decision(db, id, "granted", updated) {
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist grant: " + e) }
+    Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
+    Ok(true) => ()
+  }
+  match self.keeper.commit_accept(id, priv_hex, held_with_req) {
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
+    Ok(_) => ()
+  }
   close_password_card(db, updated, now_ms)
   let lines : Array[String] = [
     "Password manager request " + id + " was approved (" + held.provider + ": " + held.matched_name + ").",
@@ -868,11 +462,12 @@ pub fn PasswordsService::grant_with_lock(
   let session = jstr(req, "session")
   notify_session_in_db(db, session, lines.join("\n"), now_ms)
   db.close()
+  self.decision_mu.unlock()
   self.emit(updated, wake_session=session)
   None
 }
 
-/// Record a signed denial from the owner's device on `state`.
+/// P1-3: Atomically verify and commit a signed denial (`WHERE status = 'pending'`).
 pub fn PasswordsService::deny_with_lock(
   self : PasswordsService,
   state : lock::LockState,
@@ -884,27 +479,29 @@ pub fn PasswordsService::deny_with_lock(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
 ) -> Option[String] {
   let id = jstr(deny_json, "request")
+  let _ = self.decision_mu.lock()
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
-    Err(e) => return Some(e.message)
+    Err(e) => { self.decision_mu.unlock(); return Some(e.message) }
   }
   if ensure_passwords_schema(db).is_err() {
     db.close()
+    self.decision_mu.unlock()
     return Some("password storage unavailable")
   }
   let req = match load_request_row(db, id) {
     Some(r) if jstr(r, "ws") == viewer_ws => r
-    _ => { db.close(); return Some("no such password request") }
+    _ => { db.close(); self.decision_mu.unlock(); return Some("no such password request") }
   }
   if jstr(req, "owner") != jscase::lower(viewer_email.trim()) {
     db.close()
+    self.decision_mu.unlock()
     return Some("only the requested person can deny this password request")
   }
   let req_model = request_model_of(req)
   let form_deny = station_rules_bridge::base_to_form(deny_json)
-  let err = self.keeper.verify_deny(state, req_model, form_deny, viewer_sub, verify_fn=verify_fn)
-  match err {
-    Some(e) => { db.close(); return Some(e) }
+  match self.keeper.check_deny(state, req_model, form_deny, viewer_sub, verify_fn=verify_fn) {
+    Some(e) => { db.close(); self.decision_mu.unlock(); return Some(e) }
     None => ()
   }
   let now_sec = now_ms / 1000L
@@ -912,7 +509,12 @@ pub fn PasswordsService::deny_with_lock(
     ("status", base_codec::json_str("denied")),
     ("decidedAt", base_codec::json_int64(now_sec)),
   ])
-  let _ = save_request_row(db, updated)
+  match commit_pending_decision(db, id, "denied", updated) {
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist denial: " + e) }
+    Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
+    Ok(true) => ()
+  }
+  self.keeper.drop_box(id)
   close_password_card(db, updated, now_ms)
   let reason_s = jstr(deny_json, "reason").trim()
   let suffix = if reason_s != "" { ": " + reason_s } else { "" }
@@ -920,11 +522,12 @@ pub fn PasswordsService::deny_with_lock(
   let query = jstr(req, "query")
   notify_session_in_db(db, session, "Password manager request " + id + " (" + query + ") was denied" + suffix + ".", now_ms)
   db.close()
+  self.decision_mu.unlock()
   self.emit(updated, wake_session=session)
   None
 }
 
-/// Withdraw an undecided request of `session`, closing its card.
+/// P1-3: Atomically withdraw an undecided request of `session`, closing its card.
 pub fn PasswordsService::cancel(
   self : PasswordsService,
   session : String,
@@ -932,32 +535,40 @@ pub fn PasswordsService::cancel(
   now_ms : Int64,
 ) -> Result[String, String] {
   let rid = request_id.trim()
+  let _ = self.decision_mu.lock()
   let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
     Ok(d) => d
-    Err(e) => return Err(e.message)
+    Err(e) => { self.decision_mu.unlock(); return Err(e.message) }
   }
   if ensure_passwords_schema(db).is_err() {
     db.close()
+    self.decision_mu.unlock()
     return Err("password storage unavailable")
   }
   let req = match load_request_row(db, rid) {
     Some(r) if jstr(r, "session") == session => r
-    _ => { db.close(); return Err("no such password request " + rid + " for this chat") }
+    _ => { db.close(); self.decision_mu.unlock(); return Err("no such password request " + rid + " for this chat") }
   }
   let status = jstr(req, "status")
   if status != "pending" {
     db.close()
+    self.decision_mu.unlock()
     return Err("password request " + rid + " is already " + status)
   }
-  self.keeper.drop_box(rid)
   let now_sec = now_ms / 1000L
   let updated = with_updated_fields(req, [
     ("status", base_codec::json_str("withdrawn")),
     ("decidedAt", base_codec::json_int64(now_sec)),
   ])
-  let _ = save_request_row(db, updated)
+  match commit_pending_decision(db, rid, "withdrawn", updated) {
+    Err(e) => { db.close(); self.decision_mu.unlock(); return Err(e) }
+    Ok(false) => { db.close(); self.decision_mu.unlock(); return Err("password request " + rid + " is already decided") }
+    Ok(true) => ()
+  }
+  self.keeper.drop_box(rid)
   close_password_card(db, updated, now_ms)
   db.close()
+  self.decision_mu.unlock()
   self.emit(updated)
   Ok(base_codec::json_stringify(base_codec::json_obj([
     ("request", base_codec::json_str(rid)),
@@ -976,41 +587,16 @@ fn PasswordsService::record_use(
     Ok(d) => d
     Err(_) => return
   }
-  let req = match load_request_row(db, id) {
-    Some(r) => r
-    None => { db.close(); return }
-  }
-  let cmd = if command.length() > 500 { command.slice(0, 500) } else { command }
-  let entry_fields : Array[(String, base_codec::Json)] = [
-    ("at", base_codec::json_int64(now_ms / 1000L)),
-    ("command", base_codec::json_str(cmd)),
-  ]
-  let h = host.trim()
-  if h != "" {
-    entry_fields.push(("host", base_codec::json_str(h)))
-  }
-  let existing : Array[base_codec::Json] = match base_codec::json_get(req, "uses") {
-    Some(Arr(xs)) => xs.copy()
-    _ => []
-  }
-  existing.push(base_codec::json_obj(entry_fields))
-  let kept : Array[base_codec::Json] = if existing.length() > MAX_USES_PER_REQUEST {
-    let start = existing.length() - MAX_USES_PER_REQUEST
-    let slice : Array[base_codec::Json] = []
-    for i in start..<existing.length() {
-      slice.push(existing[i])
-    }
-    slice
-  } else {
-    existing
-  }
-  let updated = with_updated_fields(req, [("uses", base_codec::json_arr(kept))])
-  let _ = save_request_row(db, updated)
+  let updated = append_use_entry_in_db(db, id, command, host, now_ms)
   db.close()
-  self.emit(updated)
+  match updated {
+    Some(u) => self.emit(u)
+    None => ()
+  }
 }
 
 /// Run a shell command with an active password grant via `host_vault::execute_password_grant`.
+/// Uses the grant's unified `lease` (`P1-4`) and real-time `use_ch` audit consumer (`P2-2`).
 pub fn PasswordsService::run(
   self : PasswordsService,
   w : World,
@@ -1043,8 +629,7 @@ pub fn PasswordsService::run(
     return Err("no active password grant " + grant_id + " for this chat (expired, already used, or station restarted); call password_use again")
   }
   let now_sec = clock_now_ms(w) / 1000L
-  let spent = self.keeper.spend(session, grant_id, now_sec)
-  let held = match spent {
+  let held = match self.keeper.spend(session, grant_id, now_sec) {
     Some(h) => h
     None => return Err("no active password grant " + grant_id + " for this chat (expired, already used, or station restarted); call password_use again")
   }
@@ -1068,46 +653,41 @@ pub fn PasswordsService::run(
     held.secret.value
   }
   let username = held.secret.username.unwrap_or("")
-  let active_until = Mutex::new(effective_exp(held))
-  let used_hosts : Mutex[Array[String]] = Mutex::new([])
-  let gate_id = self.next_gate_id.fetch_add(1)
-  let gates = self.in_flight_gates.lock()
-  gates.set(gate_id, (session, active_until))
-  self.in_flight_gates.unlock()
-  let ran_res = host_vault::execute_password_grant(
-    w,
-    self.stop,
-    grant_id,
-    held.mode,
-    held.hosts.to_array(),
-    delivered_value,
-    username,
-    effective_exp(held),
-    command,
-    cwd,
-    variable,
-    secs,
-    base_env,
-    active_until,
-    used_hosts,
-  )
-  let gates2 = self.in_flight_gates.lock()
-  let _ = gates2.remove(gate_id)
-  self.in_flight_gates.unlock()
+  let use_ch : Channel[String] = Channel::new(64)
+  let ran_box : Channel[Result[host_vault::Ran, String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match use_ch.recv() {
+          None => break
+          Some(host) => self.record_use(grant_id, command, host, clock_now_ms(w))
+        }
+      }
+    })
+    let res = host_vault::execute_password_grant(
+      w,
+      self.stop,
+      grant_id,
+      held.mode,
+      held.hosts.to_array(),
+      delivered_value,
+      username,
+      effective_exp(held),
+      command,
+      cwd,
+      variable,
+      secs,
+      base_env,
+      held.lease,
+      use_ch,
+    )
+    use_ch.close()
+    let _ = ran_box.send(res)
+  })
   if held.grant_scope == "once" {
     self.keeper.finish_once(grant_id)
   }
-  let uh = used_hosts.lock()
-  let recorded_hosts : Array[String] = []
-  for h in uh {
-    recorded_hosts.push(h)
-  }
-  used_hosts.unlock()
-  let use_now = clock_now_ms(w)
-  for h in recorded_hosts {
-    self.record_use(grant_id, command, h, use_now)
-  }
-  let ran = match ran_res {
+  let ran = match ran_box.recv().unwrap_or(Err("grant command stopped")) {
     Ok(r) => r
     Err(e) => return Err(e)
   }
@@ -1142,95 +722,22 @@ fn trim_end_ws(s : String) -> String {
   s.slice(0, end)
 }
 
-/// Drop all active and in-flight grants for an archived or deleted session.
+/// Drop all active and in-flight grants for an archived or deleted session (`P1-4`).
 pub fn PasswordsService::archive(self : PasswordsService, session : String) -> Unit {
   self.keeper.archive(session)
-  let gates = self.in_flight_gates.lock()
-  for gk in gates.keys() {
-    match gates.get(gk) {
-      Some((sess, until_m)) if sess == session => {
-        let _ = until_m.lock()
-        until_m.set(0L)
-        until_m.unlock()
-      }
-      _ => ()
-    }
-  }
-  self.in_flight_gates.unlock()
 }
 
-/// Member HTTP routes (`/passwords/requests`, `/passwords/grants`, `/passwords/denials`).
-/// Mirrors `station/src/api/routes/passwords.ts` 1:1.
-pub fn PasswordsService::member_http(
-  self : PasswordsService,
-  w : World,
-  viewer_ws : String,
-  viewer_sub : String,
-  viewer_email : String,
-  viewer_role : String,
-  method : String,
-  path : String,
-  body_raw : String,
-) -> (Int, String) {
-  let now_ms = clock_now_ms(w)
-  let lock_fn = fn() -> Option[lock::LockState] {
-    resolve_password_lock(w, self.data, self.station_id, viewer_ws, viewer_sub, viewer_email, viewer_role)
-  }
-  self.member_http_with(viewer_ws, viewer_sub, viewer_email, method, path, body_raw, now_ms, lock_fn)
+/// Evict expired grants from memory (`P2-1`).
+pub fn PasswordsService::sweep_expired(self : PasswordsService, now_sec : Int64) -> Unit {
+  self.keeper.sweep_expired(now_sec)
 }
 
-pub fn PasswordsService::member_http_with(
-  self : PasswordsService,
-  viewer_ws : String,
-  viewer_sub : String,
-  viewer_email : String,
-  method : String,
-  path : String,
-  body_raw : String,
-  now_ms : Int64,
-  lock_fn : () -> Option[lock::LockState],
-  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
-) -> (Int, String) {
-  let refuse = fn(status : Int, code : String, err : String) -> (Int, String) {
-    (status, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err)), ("code", base_codec::json_str(code))])))
-  }
-  match (method, path) {
-    ("GET", "/passwords/requests") => {
-      let reqs = self.pending(viewer_ws, viewer_email, now_ms)
-      let hist = self.history(viewer_ws, viewer_email)
-      (200, base_codec::json_stringify(base_codec::json_obj([
-        ("requests", base_codec::json_arr(reqs)),
-        ("history", base_codec::json_arr(hist)),
-      ])))
-    }
-    ("POST", "/passwords/grants") => {
-      let l = match lock_fn() {
-        Some(st) => st
-        None => return refuse(409, "password_needs_lock", "password grants require a lock pinned on this station; enable safe mode or set up your personal lock in Settings > Security")
-      }
-      let obj = match base_codec::json_parse(body_raw) {
-        Ok(Obj(fs)) => base_codec::json_obj(fs)
-        _ => return refuse(400, "password_invalid", "a decision, as JSON")
-      }
-      match self.grant_with_lock(l, viewer_ws, viewer_sub, viewer_email, obj, now_ms, verify_fn=verify_fn) {
-        None => (200, "{\"ok\":true}")
-        Some(why) => refuse(409, "password_refused", why)
-      }
-    }
-    ("POST", "/passwords/denials") => {
-      let l = match lock_fn() {
-        Some(st) => st
-        None => return refuse(409, "password_needs_lock", "password grants require a lock pinned on this station; enable safe mode or set up your personal lock in Settings > Security")
-      }
-      let obj = match base_codec::json_parse(body_raw) {
-        Ok(Obj(fs)) => base_codec::json_obj(fs)
-        _ => return refuse(400, "password_invalid", "a decision, as JSON")
-      }
-      match self.deny_with_lock(l, viewer_ws, viewer_sub, viewer_email, obj, now_ms, verify_fn=verify_fn) {
-        None => (200, "{\"ok\":true}")
-        Some(why) => refuse(409, "password_refused", why)
-      }
-    }
-    _ => (404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("this station does not serve " + method + " /admin/api" + path + " yet"))])))
-  }
+/// Export pending boxes and active grants for launcher memory handover (`P1-5`).
+pub fn PasswordsService::carried_json(self : PasswordsService, now_sec : Int64) -> base_codec::Json {
+  self.keeper.carried_json(now_sec)
+}
+
+/// Restore pending boxes and active grants from launcher memory handover (`P1-5`).
+pub fn PasswordsService::carry_json(self : PasswordsService, j : base_codec::Json, now_sec : Int64) -> Unit {
+  self.keeper.carry_json(j, now_sec)
 }

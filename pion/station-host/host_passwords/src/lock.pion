@@ -1,0 +1,191 @@
+// Authoritative lock selection for password-manager grants and denials (P1-2).
+// Mirrors `station/src/cloud/state.ts` (`vaultLock`) and `station/src/passwords/module.ts`:
+// - Workspace lock active & healthy -> use workspace lock.
+// - Workspace lock pending / waiting / corrupt / station not admitted / rig -> FAIL CLOSED (`None`),
+//   never silently falling back to a personal lock.
+// - Workspace lock genuinely not enabled -> use `station_cloud::personal_vault_lock` with
+//   read-only vault records and box certificates from `stillfail.db` (`cert_ok_for_lock`).
+
+import "base_codec"
+import "host_native"
+import "jscase"
+import "lock"
+import "sql_db"
+import "station_cloud"
+import "station_rules_bridge"
+import "station_vault"
+
+fn load_vault_summaries(db : sql_db::Db, ws : String) -> (Array[station_cloud::VaultRecordSummary], Array[station_cloud::BoxCertSummary]) {
+  let vaults : Array[station_cloud::VaultRecordSummary] = []
+  let boxes : Array[station_cloud::BoxCertSummary] = []
+  match db.all("SELECT body FROM vaults WHERE ws = ?1", [base_codec::json_str(ws)]) {
+    Ok(rows) => {
+      for row in rows {
+        let raw = match sql_db::row_val(row, "body") { Str(s) => s; _ => continue }
+        let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => continue }
+        let owner = jstr(j, "owner")
+        let deleted = base_codec::json_get(j, "deleted") is Some(Bool(true))
+        let sig_key = match base_codec::json_get(j, "sig") {
+          Some(s) => jstr(s, "key")
+          None => ""
+        }
+        let members = jstr_arr(j, "members")
+        vaults.push(station_cloud::VaultRecordSummary::{
+          owner: owner,
+          deleted: deleted,
+          sig_key: sig_key,
+          members: members,
+        })
+      }
+    }
+    Err(_) => ()
+  }
+  match db.all("SELECT device, body FROM vault_boxes WHERE ws = ?1", [base_codec::json_str(ws)]) {
+    Ok(rows) => {
+      for row in rows {
+        let dev = match sql_db::row_val(row, "device") { Str(s) => s; _ => continue }
+        let raw = match sql_db::row_val(row, "body") { Str(s) => s; _ => continue }
+        let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => continue }
+        let at = ji64_opt(j, "at").unwrap_or(0L)
+        boxes.push(station_cloud::BoxCertSummary::{
+          device: dev,
+          at: at,
+          raw: station_rules_bridge::base_to_form(j),
+        })
+      }
+    }
+    Err(_) => ()
+  }
+  (vaults, boxes)
+}
+
+/// Resolve the authoritative lock for `ws` with explicit `CloudFs` and `now_ms` (unit-testable).
+pub fn resolve_password_lock_with(
+  db_path : String,
+  data : String,
+  station_id : String,
+  ws : String,
+  viewer_sub : String,
+  viewer_email : String,
+  viewer_role : String,
+  files : station_cloud::CloudFs,
+  now_ms : Int64,
+) -> Option[lock::LockState] {
+  if ws == "" {
+    return None
+  }
+  let store = station_cloud::CloudStore::open(data, files)
+  let s = match store.state {
+    Some(st) if st.removed_at.is_none() && (station_id == "" || st.station == station_id) => st
+    _ => return None
+  }
+  if s.rig_due.contains(ws) {
+    return None
+  }
+  let now = now_ms.to_double() / 1000.0
+  let is_home = s.workspace == ws
+  match store.membership(ws, now) {
+    Some(m) if m.rig.is_none() => ()
+    _ => return None
+  }
+  let pending_path = if is_home {
+    station_cloud::pending_lock_path(data)
+  } else {
+    station_cloud::joined_pending_path(data, ws)
+  }
+  let lock_file = if is_home {
+    station_cloud::lock_path(data)
+  } else {
+    station_cloud::joined_lock_path(data, ws)
+  }
+  // Fail closed whenever a workspace lock is pending activation.
+  if (files.exists)(pending_path) {
+    return None
+  }
+  // Check workspace lock state. If a lock file exists or the cloud marks a joined workspace locked,
+  // NEVER fall back to a personal lock when the workspace lock is waiting, corrupt, or refuses this station.
+  let joined_claims_locked = if is_home {
+    false
+  } else {
+    let mut jl = false
+    for j in s.joined {
+      if j.workspace == ws && j.locked {
+        jl = true
+      }
+    }
+    jl
+  }
+  let has_lock_file = (files.exists)(lock_file)
+  match store.locked(now, ws=Some(ws)) {
+    Some(e) => {
+      if e.waiting {
+        return None
+      }
+      match e.state {
+        Some(l) if l.ws == ws && !l.disabled && (station_id == "" || l.stations.contains(station_id)) => return Some(l)
+        _ => return None
+      }
+    }
+    None => {
+      // If a workspace lock file exists on disk (e.g. corrupt/unreadable) or the joined workspace
+      // claims to be locked, fail closed instead of downgrading to a personal lock.
+      let off_file = station_cloud::turned_off_path(lock_file)
+      if joined_claims_locked || (has_lock_file && !(files.exists)(off_file)) {
+        return None
+      }
+    }
+  }
+  // Workspace lock is genuinely not enabled: build personal lock from kept personal chains + vault/box-cert records.
+  if store.person_chains.length() == 0 {
+    return None
+  }
+  let emails : Map[String, String] = Map::new()
+  let roles : Map[String, String] = Map::new()
+  if viewer_sub != "" && viewer_email != "" {
+    emails.set(viewer_sub, jscase::lower(viewer_email.trim()))
+    if viewer_role != "" {
+      roles.set(viewer_sub, viewer_role)
+    }
+  }
+  let mut vaults : Array[station_cloud::VaultRecordSummary] = []
+  let mut boxes : Array[station_cloud::BoxCertSummary] = []
+  if db_path != "" {
+    match sql_db::Db::attach(db_path, wait_ms=2000) {
+      Ok(db) => {
+        let (vs, bs) = load_vault_summaries(db, ws)
+        vaults = vs
+        boxes = bs
+        db.close()
+      }
+      Err(_) => ()
+    }
+  }
+  let sources = station_cloud::PersonalLockSources::{
+    chains: store.person_chains,
+    member_emails: emails,
+    member_roles: roles,
+    vaults: vaults,
+    boxes: boxes,
+    cert_ok: fn(l : lock::LockState, c : station_cloud::BoxCertSummary) -> Bool {
+      station_vault::cert_ok_for_lock(l, c.raw)
+    },
+  }
+  let pl = station_cloud::personal_vault_lock(ws, sources)
+  if pl.devices.entries().length() == 0 && pl.extra_devices.length() == 0 {
+    return None
+  }
+  Some(pl)
+}
+
+pub fn resolve_password_lock(
+  w : World,
+  db_path : String,
+  data : String,
+  station_id : String,
+  ws : String,
+  viewer_sub : String,
+  viewer_email : String,
+  viewer_role : String,
+) -> Option[lock::LockState] {
+  resolve_password_lock_with(db_path, data, station_id, ws, viewer_sub, viewer_email, viewer_role, host_native::cloud_files(w), clock_now_ms(w))
+}
