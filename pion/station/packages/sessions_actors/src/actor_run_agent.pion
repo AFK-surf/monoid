@@ -1580,6 +1580,7 @@ pub fn ActorsGen::reassign_k(
                                                       [("from", from_v), ("to", to_v)],
                                                     )
                                                     a.refill = None
+                                                    a.refill_failures = 0
                                                     self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(
                                                       ex_w : effect::Exit[String],
                                                     ) -> Unit {
@@ -1619,6 +1620,7 @@ pub fn ActorsGen::reassign_k(
                                                     effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                                                     effect::Exit::Succeeded(_) => {
                                                       a.refill = None
+                                                      a.refill_failures = 0
                                                       self.words_k(a, "GO_ON_AFTER_SPENT", [], fn(
                                                         ex_w : effect::Exit[String],
                                                       ) -> Unit {
@@ -1699,7 +1701,7 @@ pub fn ActorsGen::reassign_k(
                                                             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                                             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                                                             effect::Exit::Succeeded(at) => {
-                                                              self.await_refill(a, at)
+                                                              self.await_refill_after_failure(a, at)
                                                               k(effect::Exit::Succeeded(()))
                                                             }
                                                           }
