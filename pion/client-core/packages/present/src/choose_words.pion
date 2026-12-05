@@ -1031,17 +1031,7 @@ pub fn legacy_codex_quota(p : base_codec::Json, lang : String) -> base_codec::Js
 /// `profile-scope.ts` `profileServes`: whether a station's profile can run chats of `workspace` (what it says, else,
 /// a station from before, its joined workspaces' list; every one in its home).
 pub fn profile_serves(p : base_codec::Json, workspace : String, joined : Bool) -> Bool {
-  match cj_bool(p, "serves") {
-    Some(b) => return b
-    None => ()
-  }
-  if !joined {
-    return true
-  }
-  match cj_get(p, "workspaces") {
-    Some(base_codec::Json::Arr(xs)) => ch_has(ch_strings(xs), workspace)
-    _ => false
-  }
+  views::profile_serves(p, workspace, joined)
 }
 
 /// `station-busy.ts` `full`: a station whose CPUs are this busy (or whose load per core is this high) is chosen only

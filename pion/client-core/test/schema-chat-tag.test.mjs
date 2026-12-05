@@ -14,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { registerCoreTests } from "./b6d1b2a-core-tests.mjs";
 import { checkDeclaredReads } from "./declared-chat-reads.mjs";
 import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
@@ -64,14 +65,14 @@ function seedRows(db, fill) {
 
 // `parity_cli`, its `sql.*` asks answered by the database given to `call`.
 class Pion {
-  constructor(bin) {
-    this.proc = spawn(bin, [], { stdio: ["pipe", "pipe", "pipe"] });
+  constructor(bin, args = []) {
+    this.proc = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"] });
     this.buf = "";
     this.waiting = [];
     this.sql = null;
     this.ran = [];
-    this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+    this.proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+      this.buf += chunk;
       for (let nl; (nl = this.buf.indexOf("\n")) >= 0; ) {
         const msg = JSON.parse(this.buf.slice(0, nl));
         this.buf = this.buf.slice(nl + 1);
@@ -129,6 +130,23 @@ class Pion {
   }
 }
 
+test("parity stdout preserves a UTF-8 character split across reads", async (t) => {
+  const child = new Pion(process.execPath, ["-e", `
+    const prefix = Buffer.from('{"ok":"');
+    const word = Buffer.from('中文');
+    process.stdin.once('data', () => {
+      process.stdout.write(Buffer.concat([prefix, word.subarray(0, 1)]));
+      process.stdin.once('data', () => {
+        process.stdout.write(Buffer.concat([word.subarray(1), Buffer.from('"}\\n')]));
+      });
+    });
+  `]);
+  t.after(() => child.close());
+  // The child waits for this acknowledgement before sending the rest of the character.
+  child.proc.stdout.once("data", () => child.proc.stdin.write("continue\n"));
+  assert.equal(await child.call(null, "test", {}), "中文");
+});
+
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
@@ -161,6 +179,8 @@ after(() => {
 
 const putChat = (sql, id, json, extra = "") =>
   sql.run(`INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, mine, json${extra ? ", " + extra : ""}) VALUES ('ws/st', ?, 0, 1, 5, 1, ?${extra ? ", 3" : ""})`, [id, JSON.stringify(json)]);
+
+registerCoreTests((name) => nodeSql(path.join(dir, name)), () => pion, putChat, writes);
 
 test("chat_tag, its indexes and triggers, and chat_project are the same whichever core made them", async () => {
   const ts = nodeSql(path.join(dir, "ts.db"));

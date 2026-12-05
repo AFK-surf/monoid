@@ -188,14 +188,20 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
   None
 }
 
-/// The `profiles` topic.
-fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
+fn ClientCore::profiles_scope(self : ClientCore, t : protocol::Topic) -> String {
+  match t.param("scope") {
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
   }
+}
+
+/// The `profiles` topic.
+fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws_scope = self.profiles_scope(topic)
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_workspace(ws_scope))
-  match views::project_profiles(
+  let clock = self.station_clock()
+  let refills = [false]
+  let projected = views::project_profiles(
     self.db,
     ws_scope,
     present::fm_served,
@@ -204,7 +210,20 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     keep_rows=self.profile_models.edits.length() == 0,
     decorate=Some(self.profile_decorator()),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
-  ) {
+    refill=Some(fn(window : base_codec::Json) -> base_codec::Json {
+      if present::cj_num(window, "resetsAt").unwrap_or(0.0) > clock.now.to_double() { refills[0] = true }
+      present::kept_window_refills(window, clock)
+    }),
+    online_at=Some(fn(st : String) -> Option[Bool] { self.profile_station_link(st) }),
+  )
+  let key = protocol::topic_key(topic)
+  if refills[0] {
+    self.search_stamps.profiles.set(key, true)
+    self.topic_clock_follow(showing=true)
+  } else {
+    self.search_stamps.profiles.remove(key)
+  }
+  match projected {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -216,6 +235,28 @@ fn ClientCore::profile_decorator(self : ClientCore) -> (base_codec::Json) -> bas
   fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p, lang) }
 }
 
+fn ClientCore::profile_station_link(self : ClientCore, st : String) -> Option[Bool] {
+  match self.station_links.get(st) {
+    Some(link) => Some(link.state == "online")
+    None => None
+  }
+}
+
+/// Whole account rows used by the pools, usage and fleet. Apply pending profile edits on the live path.
+fn ClientCore::profile_items(self : ClientCore, ws_scope : String, scope_ok : Bool) -> sql::SqlResult[Array[base_codec::Json]] {
+  views::profiles_overview_items(
+    self.db,
+    ws_scope,
+    present::fm_served,
+    allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+    lang=self.lang,
+    keep_rows=self.profile_models.edits.length() == 0,
+    decorate=Some(self.profile_decorator()),
+    shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
+    online_at=Some(fn(st : String) -> Option[Bool] { self.profile_station_link(st) }),
+  )
+}
+
 /// The `profilesOverview` topic.
 fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
@@ -223,17 +264,9 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
     _ => self.workspace
   }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_workspace(ws_scope))
-  match views::profiles_overview_items(
-    self.db,
-    ws_scope,
-    present::fm_served,
-    allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
-    lang=self.lang,
-    decorate=Some(self.profile_decorator()),
-    shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
-  ) {
+  match self.profile_items(ws_scope, scope_ok) {
     sql::SqlResult::Ok(items) => {
-      let pools = present::profiles_overview(items, fn(st : String) -> base_codec::Json { self.profile_pace_value(st) }, self.rt.now(), self.utc_offset_min)
+      let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_value(st) }, self.choose_now(), self.utc_offset_min)
       return Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

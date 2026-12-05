@@ -804,32 +804,7 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
   base_codec::json_obj(out)
 }
 
-/// `profilesOverview`: the overview's pools of the workspace's accounts (`profilesWhole`'s items, each with its
-/// `members`), with their stations' hours (`pace`, by a station's address: what it said of `GET /profiles/pace`, null
-/// where nothing was said), at `now_ms` in the viewer's offset; as of the minute `now_ms` is in.
+/// Recalculate the overview from scratch at the given minute.
 pub fn profiles_overview(items : Array[base_codec::Json], pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int) -> base_codec::Json {
-  let now = (now_ms.to_double() / 60000.0).floor() * 60000.0
-  let speeds = ov_speeds_of(items, pace)
-  let h = ov_hours_by(pace)
-  let pools : Array[base_codec::Json] = []
-  for spec in ov_pool_specs(items, now, h) {
-    let pool = ov_pool_of(spec, now, offset_min)
-    match ov_speed_of(speeds, spec.title, now) {
-      Some(sp) => {
-        let fs : Array[(String, base_codec::Json)] = []
-        match pool {
-          base_codec::Json::Obj(xs) => {
-            for f in xs {
-              fs.push(f)
-            }
-          }
-          _ => ()
-        }
-        fs.push(("speed", sp))
-        pools.push(base_codec::json_obj(fs))
-      }
-      None => pools.push(pool)
-    }
-  }
-  base_codec::json_obj([("pools", base_codec::json_arr(pools))])
+  profiles_overview_of(items, pace, now_ms, offset_min, None)
 }
