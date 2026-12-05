@@ -1045,6 +1045,166 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
 
 // ── a message not gone yet: sent again, or taken back ──
 
+/// Atomically migrate all legacy unambiguous bare-station `outbox` and `pending` rows (`short` -> `canonical`)
+/// while preserving strict FIFO ordering (`short` older items placed BEFORE `canonical` items on the same thread).
+/// Fast-paths in O(0) with zero SQL statements when memory holds no `short` items and `!self.pending_load_failed`.
+pub fn LocalOutbox::migrate_bare_station(self : LocalOutbox, short : String, canonical : String) -> Unit {
+  if short.length() == 0 || canonical.length() == 0 || short == canonical || self.db.is_read_only() {
+    return
+  }
+  let mut has_short_msg = false
+  for i in 0..<self.queued_messages.length() {
+    if self.queued_messages[i].station == short {
+      has_short_msg = true
+      break
+    }
+  }
+  let mut has_short_pend = false
+  for i in 0..<self.queued_pending.length() {
+    if self.queued_pending[i].station == short {
+      has_short_pend = true
+      break
+    }
+  }
+  if !has_short_msg && !has_short_pend && !self.pending_load_failed {
+    return
+  }
+  let migrated_threads : Array[Int] = []
+  let migrated_pending : Array[PendingChatOp] = []
+  let burst = sql::Burst::new(self.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let ob_rows = match b.all(store::sql_outbox_by_station(), params=[base_codec::json_str(short)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    for i in 0..<ob_rows.length() {
+      let r = ob_rows[i]
+      let th = sql::col_int(r, 1)
+      if self.in_flight_threads.get(thread_flight_key(short, th)).is_some() {
+        continue
+      }
+      let short_items : Array[base_codec::Json] = match base_codec::json_parse(sql::col_text(r, 2)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => [base_codec::Json::Obj(fs)]
+        _ => []
+      }
+      let canon_items = match self.read_thread_outbox_items_in_burst(b, canonical, th) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(xs) => xs
+      }
+      let merged : Array[base_codec::Json] = []
+      for j in 0..<short_items.length() {
+        merged.push(short_items[j])
+      }
+      for j in 0..<canon_items.length() {
+        let ck = j_str(canon_items[j], "idem", fallback=j_str(canon_items[j], "clientKey", fallback=j_str(canon_items[j], "id")))
+        if ck.length() == 0 || !outbox_json_has_key(merged, ck) {
+          merged.push(canon_items[j])
+        }
+      }
+      if merged.length() > 0 {
+        let raw = base_codec::json_stringify(base_codec::json_arr(merged))
+        match b.run(sql_outbox_put(), params=[base_codec::json_str(canonical), base_codec::json_int(th), base_codec::json_str(raw)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      match b.run(sql_outbox_delete(), params=[base_codec::json_str(short), base_codec::json_int(th)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      migrated_threads.push(th)
+    }
+    let p_rows = match b.all(store::sql_pending_by_station(), params=[base_codec::json_str(short)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    for i in 0..<p_rows.length() {
+      let pr = p_rows[i]
+      let pkey = sql::col_text(pr, 0)
+      if self.in_flight_pending.get(station_item_key(short, pkey)).is_some() {
+        continue
+      }
+      match base_codec::json_parse(sql::col_text(pr, 2)) {
+        base_codec::JsonParseResult::Ok(pj) => {
+          let op_canon = pending_op_of_row(canonical, pkey, pj)
+          match b.run(sql_pending_delete(), params=[base_codec::json_str(pkey), base_codec::json_str(short)]) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+          match b.run(sql_pending_put(), params=[base_codec::json_str(pkey), base_codec::json_str(canonical), base_codec::json_str(pending_row_json(op_canon))]) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+          migrated_pending.push(op_canon)
+        }
+        base_codec::JsonParseResult::Err(_) => ()
+      }
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Ok(_) => ()
+  }
+  for t_idx in 0..<migrated_threads.length() {
+    let th = migrated_threads[t_idx]
+    let short_th : Array[OutboxMessage] = []
+    let canon_th : Array[OutboxMessage] = []
+    for i in 0..<self.queued_messages.length() {
+      let m = self.queued_messages[i]
+      if m.station == short && m.thread == th {
+        m.station = canonical
+        short_th.push(m)
+      } else if m.station == canonical && m.thread == th {
+        canon_th.push(m)
+      }
+    }
+    if short_th.length() > 0 {
+      let reordered : Array[OutboxMessage] = []
+      let mut inserted = false
+      for i in 0..<self.queued_messages.length() {
+        let m = self.queued_messages[i]
+        if m.station == canonical && m.thread == th {
+          if !inserted {
+            inserted = true
+            for j in 0..<short_th.length() {
+              reordered.push(short_th[j])
+            }
+            for j in 0..<canon_th.length() {
+              let mut dup = false
+              for s in 0..<short_th.length() {
+                if short_th[s].client_key == canon_th[j].client_key {
+                  dup = true
+                  break
+                }
+              }
+              if !dup {
+                reordered.push(canon_th[j])
+              }
+            }
+          }
+        } else {
+          reordered.push(m)
+        }
+      }
+      self.queued_messages.clear()
+      for i in 0..<reordered.length() {
+        self.queued_messages.push(reordered[i])
+      }
+    }
+  }
+  for i in 0..<migrated_pending.length() {
+    let mop = migrated_pending[i]
+    match self.pending_of(mop.client_key) {
+      Some(existing) =>
+      if existing.station == short {
+        existing.station = canonical
+      }
+      None => self.queued_pending.push(mop)
+    }
+  }
+}
+
 /// The outbox entry `id` (its local id or client key) of `(station, thread)`.
 fn LocalOutbox::outbox_entry(self : LocalOutbox, station : String, thread : Int, id : String) -> Option[OutboxMessage] {
   for i in 0..<self.queued_messages.length() {
@@ -1058,25 +1218,10 @@ fn LocalOutbox::outbox_entry(self : LocalOutbox, station : String, thread : Int,
 
 /// `chat.retry` (`views/calls.ts` `chatRetry`): an entry not yet the station's sent again, by the same idempotency
 /// key. `Err("no_outbox")` for none, `Err("refused_for_good")` for one its station refused for good.
-pub fn LocalOutbox::retry_message(
-  self : LocalOutbox,
-  rt : effect::Runtime,
-  station : String,
-  thread : Int,
-  id : String,
-  legacy_station : Option[String] = None,
-) -> Result[Unit, String] {
+pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, station : String, thread : Int, id : String) -> Result[Unit, String] {
   let m = match self.outbox_entry(station, thread, id) {
     Some(m) => m
-    None =>
-    match legacy_station {
-      Some(short) if short != station =>
-      match self.outbox_entry(short, thread, id) {
-        Some(m) => m
-        None => return Err("no_outbox")
-      }
-      _ => return Err("no_outbox")
-    }
+    None => return Err("no_outbox")
   }
   if m.final_failed {
     return Err("refused_for_good")
@@ -1085,30 +1230,16 @@ pub fn LocalOutbox::retry_message(
     Some(e) => return Err(OUTBOX_STORAGE + e.message)
     None => ()
   }
-  let row_st = m.station
-  let target_st = if row_st != station && self.in_flight_threads.get(thread_flight_key(row_st, thread)).is_none() {
-    station
-  } else {
-    row_st
-  }
   // (written first; what it was put back where the write fails)
-  let (was_station, was_state, was_unreached, was_error) = (m.station, m.state, m.unreached, m.error)
-  m.station = target_st
+  let (was_state, was_unreached, was_error) = (m.state, m.unreached, m.error)
   m.state = "sending"
   m.unreached = false
   m.error = None
   let burst = sql::Burst::new(self.db)
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    if was_station != target_st {
-      match self.write_thread_outbox_in_burst(b, was_station, thread) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-    }
-    self.write_thread_outbox_in_burst(b, target_st, thread)
+    self.write_thread_outbox_in_burst(b, station, thread)
   }) {
     sql::SqlResult::Err(e) => {
-      m.station = was_station
       m.state = was_state
       m.unreached = was_unreached
       m.error = was_error
@@ -1116,9 +1247,9 @@ pub fn LocalOutbox::retry_message(
     }
     sql::SqlResult::Ok(_) => ()
   }
-  self.outbox.tell(CoreEvent::OutboxQueued(target_st, thread, m.client_key, m.text))
+  self.outbox.tell(CoreEvent::OutboxQueued(station, thread, m.client_key, m.text))
   if self.online {
-    self.pump_thread(rt, target_st, thread)
+    self.pump_thread(rt, station, thread)
   }
   Ok(())
 }
@@ -1126,36 +1257,14 @@ pub fn LocalOutbox::retry_message(
 /// `chat.discard` (`views/calls.ts` `chatDiscard`): an entry taken back. Refused while its POST is out and not
 /// answered (`discard_sending`: the station may take it) and once out and never answered (`discard_unsure`,
 /// `looks.ts` `outboxUnsure`: only sent again); one not there is gone already.
-pub fn LocalOutbox::discard_message(
-  self : LocalOutbox,
-  rt : effect::Runtime,
-  station : String,
-  thread : Int,
-  id : String,
-  legacy_station : Option[String] = None,
-) -> Result[Unit, String] {
+pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, station : String, thread : Int, id : String) -> Result[Unit, String] {
   let m = match self.outbox_entry(station, thread, id) {
     Some(m) => m
-    None =>
-    match legacy_station {
-      Some(short) if short != station =>
-      match self.outbox_entry(short, thread, id) {
-        Some(m) => m
-        None => return Ok(())
-      }
-      _ => return Ok(())
-    }
+    None => return Ok(())
   }
-  let row_st = m.station
-  match self.in_flight_threads.get(thread_flight_key(row_st, thread)) {
+  match self.in_flight_threads.get(thread_flight_key(station, thread)) {
     Some(ck) => if ck == m.client_key { return Err("discard_sending") }
     None => ()
-  }
-  if row_st != station {
-    match self.in_flight_threads.get(thread_flight_key(station, thread)) {
-      Some(ck) => if ck == m.client_key { return Err("discard_sending") }
-      None => ()
-    }
   }
   // (failed as its POST got no answer: the station may have it)
   if m.state == "failed" && m.unreached && !m.final_failed && m.error == Some("network_error") {
@@ -1170,10 +1279,10 @@ pub fn LocalOutbox::discard_message(
   for q in self.queued_messages {
     before.push(q)
   }
-  let _ = self.remove_queued_message_in_thread(row_st, thread, m.client_key)
+  let _ = self.remove_queued_message_in_thread(station, thread, m.client_key)
   let burst = sql::Burst::new(self.db)
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    self.write_thread_outbox_in_burst(b, row_st, thread)
+    self.write_thread_outbox_in_burst(b, station, thread)
   }) {
     sql::SqlResult::Err(e) => {
       self.queued_messages.clear()
@@ -1189,10 +1298,7 @@ pub fn LocalOutbox::discard_message(
   self.outbox.tell(CoreEvent::OverlayRolledBack(station, m.client_key, "chat.send", "discarded", ""))
   // (what waited behind it goes now)
   if self.online {
-    self.pump_thread(rt, row_st, thread)
-    if row_st != station {
-      self.pump_thread(rt, station, thread)
-    }
+    self.pump_thread(rt, station, thread)
   }
   Ok(())
 }

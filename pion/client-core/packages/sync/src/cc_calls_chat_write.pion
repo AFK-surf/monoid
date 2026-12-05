@@ -24,17 +24,18 @@ fn ClientCore::canonical_write_station(
     return Err(self.gate_err())
   }
   if raw_station == self.station {
+    self.maybe_migrate_bare_station(raw_station)
     return Ok(raw_station)
   }
   let canon = self.membership.canonicalize(raw_station, fallback_ws=self.workspace)
   if canon.length() == 0 {
     return Err(self.gate_err())
   }
+  self.maybe_migrate_bare_station(canon)
   Ok(canon)
 }
 
-/// Unambiguous legacy bare station key (`"st1"`) for an enrolled `"ws/st1"` address, used only to
-/// retry or discard pre-upgrade SQLite `outbox` rows that were persisted under the bare station name.
+/// Unambiguous legacy bare station key (`"st1"`) for an enrolled `"ws/st1"` address.
 fn ClientCore::unambiguous_legacy_bare_station(self : ClientCore, station : String) -> Option[String] {
   match station.index_of("/") {
     idx if idx >= 0 => {
@@ -48,6 +49,15 @@ fn ClientCore::unambiguous_legacy_bare_station(self : ClientCore, station : Stri
       }
     }
     _ => None
+  }
+}
+
+/// Migrate any pre-upgrade unambiguous bare-station `outbox` and `pending` rows to canonical `station`
+/// atomically in FIFO order (zero SQL overhead on normal runs).
+fn ClientCore::maybe_migrate_bare_station(self : ClientCore, station : String) -> Unit {
+  match self.unambiguous_legacy_bare_station(station) {
+    Some(short) => self.local_outbox.migrate_bare_station(short, station)
+    None => ()
   }
 }
 
@@ -301,7 +311,6 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  let legacy_st = self.unambiguous_legacy_bare_station(station)
   let retry = call_name == "chat.retry"
   let by_session = base_codec::json_get(params, "session").is_some() && base_codec::json_get(params, "thread").is_none()
   let thread = if by_session {
@@ -347,9 +356,9 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     }
   }
   let res = if retry {
-    self.local_outbox.retry_message(self.rt, station, thread, entry, legacy_station=legacy_st)
+    self.local_outbox.retry_message(self.rt, station, thread, entry)
   } else {
-    self.local_outbox.discard_message(self.rt, station, thread, entry, legacy_station=legacy_st)
+    self.local_outbox.discard_message(self.rt, station, thread, entry)
   }
   match res {
     Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
