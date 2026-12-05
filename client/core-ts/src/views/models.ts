@@ -160,12 +160,24 @@ const CONTEXT_STEPS = [500_000, 300_000, 200_000];
 /// How much less context than its whole window model `m` (spelled as any of `ids`) can run with on `runtime`, the most
 /// first: the steps under its window as its station's model catalog says it (`contextCaps`), on a runtime that takes
 /// one. None from a station from before them, for a model whose window is not known, or one too short for any.
+/// Where its station keeps chats that chose none to less (`contextCaps.default`), the whole window is a step of its own,
+/// first, so that a chat may still run with all of it.
 export function contextSteps(overview: J, runtime: string, ids: Iterable<string>): number[] {
   const caps = get(overview, "contextCaps");
   if (!arr(get(caps, "runtimes")).includes(runtime)) return [];
   const least = typeof get(caps, "least") === "number" ? caps.least : 0;
   const window = contextWindow(overview, ids);
-  return window === null ? [] : CONTEXT_STEPS.filter((s) => s >= least && s < window);
+  if (window === null) return [];
+  const steps = CONTEXT_STEPS.filter((s) => s >= least && s < window);
+  return contextDefault(overview, ids) === null ? steps : [window, ...steps];
+}
+
+/// The most context its station keeps a chat on model `m` (spelled as any of `ids`) to where the chat chose none
+/// (`contextCaps.default`), where that is less than its whole window; null: its whole window.
+export function contextDefault(overview: J, ids: Iterable<string>): number | null {
+  const d = get(get(overview, "contextCaps"), "default");
+  const window = contextWindow(overview, ids);
+  return typeof d === "number" && window !== null && d < window ? d : null;
 }
 
 /// Model `m`'s whole context window (spelled as any of `ids`), as its station's model catalog says it; null, not said.
@@ -182,9 +194,10 @@ export function contextWindow(overview: J, ids: Iterable<string>): number | null
   return window;
 }
 
-const windowOf = (overview: J, ids: Iterable<string>): { contextWindow?: number } => {
+const windowOf = (overview: J, ids: Iterable<string>): { contextWindow?: number; contextDefault?: number } => {
   const window = contextWindow(overview, ids);
-  return window === null ? {} : { contextWindow: window };
+  const most = contextDefault(overview, ids);
+  return window === null ? {} : { contextWindow: window, ...(most === null ? {} : { contextDefault: most }) };
 };
 
 function profileEfforts(profile: J, runtime: string, m: string | null): string[] {

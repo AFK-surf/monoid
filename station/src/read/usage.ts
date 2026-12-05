@@ -107,11 +107,18 @@ type SessionCalls = {
   conversationSince(session: string): number | null;
   savedCompactContext?(session: string): { model: string | null; contextWindow: number | null; lastCallAt: number;
     contextTokens?: number; cacheMs?: number; rereadCost?: number } | null;
+  /// The session's row, for the runtime it runs on now (store.ts `getSession`).
+  getSession?(session: string): { runtime: string } | null | undefined;
 };
 
 /// How long a prompt cache keeps what was written to it: five minutes, or an hour where it was asked to.
 const CACHE_SHORT_MS = 5 * 60_000;
 const CACHE_LONG_MS = 60 * 60_000;
+
+/// How long the Antigravity CLI's prompt cache is taken to keep a conversation: Gemini's implicit cache tells no writes
+/// and keeps what it holds from minutes to about an hour, so past an hour its context is read again whole, and a
+/// session woken then goes on afresh as one on Claude whose cache is over (sessions/afresh.ts `goesAfresh`).
+const AGY_CACHE_MS = 60 * 60_000;
 
 /// The calls looked back on for what was last written to the cache (one may write nothing: all of it read).
 const CACHE_CALLS = 5;
@@ -137,6 +144,13 @@ export function usageNow(s: SessionCalls, key: string): SessionUsage | null {
       out.cacheMs = long ? CACHE_LONG_MS : CACHE_SHORT_MS;
       const p = last.model === null ? null : price(last.model);
       if (p !== null && last.context !== null) out.rereadCost = ((last.context * p.input * (long ? 2.0 : 1.25)) / 1e6) * (last.fast ? 2.0 : 1.0);
+    }
+    if (s.getSession?.(key)?.runtime === "agy") {
+      // Read again at the input's own price: Gemini writes no cache of its own to pay for.
+      out.cacheMs = AGY_CACHE_MS;
+      const p = last.model === null ? null : price(last.model);
+      if (p !== null && last.context !== null) out.rereadCost = (last.context * p.input) / 1e6;
+      else delete out.rereadCost;
     }
   }
   const saved = s.savedCompactContext?.(key) ?? null;

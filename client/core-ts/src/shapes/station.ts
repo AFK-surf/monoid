@@ -531,7 +531,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
   StationContext: struct([
     ["afreshWhenCold", "bool", { doc: "A person's message to an agent at rest whose large context's prompt cache is over starts it afresh (its\ncontext cleared, told to read back what it needs), as 换新上下文 does by hand (`context.setAfresh`)." }],
     ["afreshAbove", opt("f64"), { doc: "The estimated USD cost of rereading a cold context at or above which the station starts it afresh.\nAbsent on an older station, whose on/off setting applies regardless of cost." }],
-  ], { doc: "How a station goes on with a session whose prompt cache is over (`Overview.context`)." }),
+    ["contextDefault", opt("i64"), { client: opt("I54"), doc: "The most context, in tokens, a chat that chose none runs with on a runtime that takes one\n(`context.setAfresh` `contextDefault`, null to clear). 0: the model's whole window. Absent on an older station." }],
+  ], { doc: "How a station goes on with a session whose prompt cache is over, and the most context a chat that chose none\nruns with (`Overview.context`)." }),
   StationDiagnostics: struct([
     ["logs", "bool", { doc: "It sends its log to still.fail, scrubbed (no paths under home directories, emails, keys, quoted text or what\npeople wrote), for problems to be found from our side (`diagnostics.setLogs`)." }],
   ], { doc: "What a station sends still.fail to find its problems by (`Overview.diagnostics`)." }),

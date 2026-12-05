@@ -842,7 +842,7 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     return make_station_op(params, "POST", "/sessions/dismiss-interrupted", body, OpEffect::Overview)
   }
   if op == "context.setAfresh" {
-    return make_station_op(params, "PUT", "/context/settings", Some(p_pick(params, ["afreshWhenCold", "afreshAbove"])), OpEffect::Overview)
+    return make_station_op(params, "PUT", "/context/settings", Some(p_pick(params, ["afreshWhenCold", "afreshAbove", "contextDefault"])), OpEffect::Overview)
   }
   if op == "diagnostics.setLogs" {
     return make_station_op(params, "PUT", "/diagnostics/settings", Some(p_pick(params, ["logs"])), OpEffect::Overview)

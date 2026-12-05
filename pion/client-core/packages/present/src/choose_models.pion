@@ -133,7 +133,11 @@ fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[Stri
   match context_window(overview, ids) {
     None => []
     Some(window) => {
-      let out : Array[Double] = []
+      // `contextSteps`: where its station keeps chats that chose none to less, the whole window first, a step of its own.
+      let out : Array[Double] = match context_default(overview, ids) {
+        Some(_) => [window]
+        None => []
+      }
       for i in 0..<CONTEXT_STEPS.length() {
         let s = CONTEXT_STEPS[i]
         if s >= least && s < window {
@@ -142,6 +146,15 @@ fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[Stri
       }
       out
     }
+  }
+}
+
+/// `contextDefault`: the most context its station keeps a chat that chose none to (`contextCaps.default`), where that
+/// is less than the model's whole window.
+fn context_default(overview : base_codec::Json, ids : Array[String]) -> Option[Double] {
+  match (cj_num(cj_at(overview, "contextCaps"), "default"), context_window(overview, ids)) {
+    (Some(d), Some(w)) if d < w => Some(d)
+    _ => None
   }
 }
 
@@ -558,7 +571,13 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String) -
     fields.push(("efforts", base_codec::json_obj(efforts)))
     fields.push(("contexts", base_codec::json_obj(contexts)))
     match context_window(overview, spelled) {
-      Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
+      Some(w) => {
+        fields.push(("contextWindow", cj_opt_num(Some(w))))
+        match context_default(overview, spelled) {
+          Some(d) => fields.push(("contextDefault", cj_opt_num(Some(d))))
+          None => ()
+        }
+      }
       None => ()
     }
     fields.push(("accounts", base_codec::json_obj(accounts)))
@@ -665,7 +684,13 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
     }
     fields.push(("contexts", base_codec::json_obj([(runtime, base_codec::json_arr(cs))])))
     match context_window(overview, ids) {
-      Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
+      Some(w) => {
+        fields.push(("contextWindow", cj_opt_num(Some(w))))
+        match context_default(overview, ids) {
+          Some(d) => fields.push(("contextDefault", cj_opt_num(Some(d))))
+          None => ()
+        }
+      }
       None => ()
     }
     fields.push(("accounts", base_codec::json_obj([(runtime, base_codec::json_arr(profile_lines(offered, runtime, Some(m), current, now, lang)))])))

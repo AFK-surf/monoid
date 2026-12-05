@@ -1494,6 +1494,10 @@ test("which profiles run it, and none of the machine's Google accounts", (t) => 
   assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, undefined);
   const own = agyEnv({ ...options, profile: { ...options.profile, access: { kind: "env" }, env: {} } });
   assert.equal(own.GEMINI_API_KEY, undefined);
+  // The most context it runs with (sessions/context-cap.ts) is where it compacts, over what the profile says.
+  assert.equal(env.AGY_CLI_AUTO_COMPACT_OVERRIDE, undefined);
+  const capped = agyEnv({ ...options, context: 400_000, profile: { ...options.profile, env: { ...(options.profile.env ?? {}), AGY_CLI_AUTO_COMPACT_OVERRIDE: "90%" } } });
+  assert.equal(capped.AGY_CLI_AUTO_COMPACT_OVERRIDE, "400000");
 });
 
 test("a Google account: signed in in its terminal interface (the way chosen, Google's page relayed, the code pasted back), in the profile's files; then checked, and its sessions run on it", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {

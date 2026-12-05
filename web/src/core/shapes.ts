@@ -1343,7 +1343,10 @@ export interface StationNetwork {
 	congestion: string;
 }
 
-/** How a station goes on with a session whose prompt cache is over (`Overview.context`). */
+/**
+ * How a station goes on with a session whose prompt cache is over, and the most context a chat that chose none
+ * runs with (`Overview.context`).
+ */
 export interface StationContext {
 	/**
 	 * A person's message to an agent at rest whose large context's prompt cache is over starts it afresh (its
@@ -1355,6 +1358,11 @@ export interface StationContext {
 	 * Absent on an older station, whose on/off setting applies regardless of cost.
 	 */
 	afreshAbove?: number;
+	/**
+	 * The most context, in tokens, a chat that chose none runs with on a runtime that takes one
+	 * (`context.setAfresh` `contextDefault`, null to clear). 0: the model's whole window. Absent on an older station.
+	 */
+	contextDefault?: number;
 }
 
 /** What a station sends still.fail to find its problems by (`Overview.diagnostics`). */

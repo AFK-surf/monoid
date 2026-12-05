@@ -258,9 +258,11 @@ function boundChoice(pm: J, base: J): J {
   };
 }
 
-/// A model's whole window as a model control offers it: 完整 · 1M (just 完整 where its window is not known).
+/// What a chat that chose no most context runs with, as a model control offers it: its station's default where it has
+/// one (默认 · 400K), else the model's whole window (完整 · 1M; just 完整 where its window is not known).
 const wholeWindow = (option: J): string =>
-  typeof get(option, "contextWindow") === "number" ? t("core-logic.choose.context.whole_of", { window: format.compactNumber(option.contextWindow) }) : t("core-logic.choose.context.whole");
+  typeof get(option, "contextDefault") === "number" ? t("core-logic.choose.context.default_of", { window: format.compactNumber(option.contextDefault) })
+    : typeof get(option, "contextWindow") === "number" ? t("core-logic.choose.context.whole_of", { window: format.compactNumber(option.contextWindow) }) : t("core-logic.choose.context.whole");
 
 /// Whether `runtime` is installed on a station according to its overview's `updates` list.
 /// Older stations or unloaded overviews that omit the entry are treated as installed.

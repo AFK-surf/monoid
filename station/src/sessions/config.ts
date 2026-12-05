@@ -4,6 +4,7 @@
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
 import { afreshThreshold } from "../../../client/core-ts/src/cache-policy.ts";
+import { contextDefaultOf } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
 import { runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
@@ -113,6 +114,8 @@ export type HubConfig = {
   afreshWhenCold: boolean;
   /// Estimated USD to reread a cold cache at which the station defaults to starting afresh.
   afreshAbove: number;
+  /// The most context a chat that chose none runs with, in tokens (context-cap.ts); null: the model's whole window.
+  contextDefault: number | null;
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -322,6 +325,7 @@ export function hubConfig(
     archivedWorkspaceMs: Math.trunc(Math.max(0, typeof raw?.archivedWorkspaceDays === "number" ? raw.archivedWorkspaceDays : 7) * 86_400_000),
     afreshWhenCold: raw?.afreshWhenCold === true,
     afreshAbove: afreshThreshold(raw?.afreshAbove),
+    contextDefault: contextDefaultOf(raw),
   };
 }
 

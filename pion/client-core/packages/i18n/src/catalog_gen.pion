@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3194
+pub let CATALOG_COUNT : Int = 3195
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -199,6 +199,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.choose.borrow.sharedHere" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 Profile 已分享给此 station，但尚未收到；可重新分享。"), zh_tw: CatalogEntry::Plain("此 Profile 已分享給此 station，但尚未收到；可重新分享。"), en: CatalogEntry::Plain("This profile is shared with this station but has not arrived. You can share it again."), ja: CatalogEntry::Plain("このプロファイルはこの station に共有済みですが、まだ届いていません。再共有できます。"), ko: CatalogEntry::Plain("이 Profile은 이 station에 공유되었지만 아직 도착하지 않았습니다. 다시 공유할 수 있습니다.") })
     "core-logic.choose.borrow.subscription" => Some(LangEntries::{ zh: CatalogEntry::Plain("这是订阅账号：此 station 每次启动 agent 都需要连接 {station} 获取登录，{station} 离线时无法使用。"), zh_tw: CatalogEntry::Plain("這是訂閱帳號：此 station 每次啟動 agent 都需要連線 {station} 取得登入，{station} 離線時無法使用。"), en: CatalogEntry::Plain("This is a subscription: each agent this station starts needs {station} for sign-in, so it cannot run while {station} is offline."), ja: CatalogEntry::Plain("これはサブスクリプションアカウントです。この station で agent を起動するたびにサインインのため {station} への接続が必要となり、{station} がオフラインの間は使用できません。"), ko: CatalogEntry::Plain("구독 계정입니다. 이 station에서 agent를 시작할 때마다 로그인 정보를 받기 위해 {station}에 연결해야 하므로, {station} 오프라인 중에는 사용할 수 없습니다.") })
     "core-logic.choose.borrow.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("将账号分享至此 station"), zh_tw: CatalogEntry::Plain("將帳號分享至此 station"), en: CatalogEntry::Plain("Share an account with this station"), ja: CatalogEntry::Plain("アカウントをこの station に共有"), ko: CatalogEntry::Plain("이 station에 계정 공유") })
+    "core-logic.choose.context.default_of" => Some(LangEntries::{ zh: CatalogEntry::Plain("默认 · {window}"), zh_tw: CatalogEntry::Plain("預設 · {window}"), en: CatalogEntry::Plain("Default · {window}"), ja: CatalogEntry::Plain("デフォルト · {window}"), ko: CatalogEntry::Plain("기본 · {window}") })
     "core-logic.choose.context.whole" => Some(LangEntries::{ zh: CatalogEntry::Plain("完整"), zh_tw: CatalogEntry::Plain("完整"), en: CatalogEntry::Plain("Full"), ja: CatalogEntry::Plain("フル"), ko: CatalogEntry::Plain("전체") })
     "core-logic.choose.context.whole_of" => Some(LangEntries::{ zh: CatalogEntry::Plain("完整 · {window}"), zh_tw: CatalogEntry::Plain("完整 · {window}"), en: CatalogEntry::Plain("Full · {window}"), ja: CatalogEntry::Plain("フル · {window}"), ko: CatalogEntry::Plain("전체 · {window}") })
     "core-logic.choose.default_effort" => Some(LangEntries::{ zh: CatalogEntry::Plain("默认深度"), zh_tw: CatalogEntry::Plain("預設深度"), en: CatalogEntry::Plain("Default effort"), ja: CatalogEntry::Plain("デフォルトの思考量"), ko: CatalogEntry::Plain("기본 깊이") })
@@ -1429,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.present.models_o_series" => Some(LangEntries::{ zh: CatalogEntry::Plain("o 系列"), zh_tw: CatalogEntry::Plain("o 系列"), en: CatalogEntry::Plain("o series"), ja: CatalogEntry::Plain("o シリーズ"), ko: CatalogEntry::Plain("o 시리즈") })
     "core-views.present.models_other" => Some(LangEntries::{ zh: CatalogEntry::Plain("其他"), zh_tw: CatalogEntry::Plain("其他"), en: CatalogEntry::Plain("Other"), ja: CatalogEntry::Plain("その他"), ko: CatalogEntry::Plain("기타") })
     "core-views.present.need_help" => Some(LangEntries::{ zh: CatalogEntry::Plain("需要你处理：{need}"), zh_tw: CatalogEntry::Plain("需要你處理：{need}"), en: CatalogEntry::Plain("Needs you: {need}"), ja: CatalogEntry::Plain("要対応: {need}"), ko: CatalogEntry::Plain("처리 필요: {need}") })
-    "core-views.present.net.choosing" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在选择线路"), zh_tw: CatalogEntry::Plain("正在選擇線路"), en: CatalogEntry::Plain("Routing…"), ja: CatalogEntry::Plain("経路を選択中"), ko: CatalogEntry::Plain("경로 선택 중") })
     _ => catalog_entries_2(key)
   }
 }
