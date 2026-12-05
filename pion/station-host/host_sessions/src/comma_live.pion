@@ -516,7 +516,8 @@ fn handle_comma_rpc(
     Leave(_task, tts, cws) => handle_comma_leave(w, db, data, rpc.connect_id, tts, cws)
     VerifyTaskWorkspace(tts, cws) => handle_comma_verify_task_ws(w, db, data, rpc.connect_id, tts, cws)
     Capabilities(_cid, cws, owner_email) => {
-      let fields : Array[(String, base_codec::Json)] = [("task_models", comma_task_models_json(data))]
+      // (CMFT v2 `cmft.dispatch` served: cmft_dispatch.pion)
+      let fields : Array[(String, base_codec::Json)] = [("task_models", comma_task_models_json(data)), ("cmft_v2", base_codec::json_int(1))]
       if owner.comma_bridge.index_kept.load() > 0 { fields.push(("stats_index", base_codec::json_int(1))) }
       match comma_workspace_meta_json(w, data, cws) {
         Some(meta_j) => fields.push(("stillfail_workspace", meta_j))
@@ -536,6 +537,10 @@ fn handle_comma_rpc(
         Ok(_) => Ok("{}")
         Err(e) => Err(e)
       }
+    }
+    CmftDispatch(cws, server, params) => match verify_comma_connect_scope(w, data, rpc.connect_id, cws) {
+      Ok(_) => cmft_dispatch(w, s, engine, db, owner, rpc.connect_id, cws, server, params)
+      Err(_) => Err("cmft.dispatch is not enabled on this station or workspace is out of scope")
     }
     RouterRead(_, _, _, _) | RouterReadFile(_, _, _, _, _) | RouterSay(_, _, _, _, _, _, _, _) => Ok("{}")
   }

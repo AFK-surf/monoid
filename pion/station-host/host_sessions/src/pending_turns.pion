@@ -114,13 +114,23 @@ fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[Inpu
   Ok(ordered)
 }
 
+fn deliver_pending_cmft_prepare(db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64) -> Result[Option[CmftPrepared], String] {
+  match cmft_prepare_turn(db, owner.cmft, key) {
+    Ok(p) => Ok(p)
+    Err(err) => {
+      if !owner.cmft.has_settling(key) { owner.cmft.baseline_retry_mono = now_mono + CMFT_USAGE_RETRY_MIN_MS }
+      Err(err)
+    }
+  }
+}
+
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Result[Unit,String] {
   owner.borrow.reconcile_slots(owner)
   let batches = match pending_batches(db,owner.notices) { Ok(v) => v; Err(err) => return Err(err.message) }
   for batch in batches {
     let row = batch.session
     let key = text_column(row,"key")
-    if owner.rooms.held(key) { continue }
+    if owner.rooms.held(key) || !cmft_ready(w,db,owner,key,clock_monotonic_us()/1000L) { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
     // (a session shown again whose files are still put away: its turn waits for them, member_unarchive.pion; after
@@ -161,6 +171,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         if r.input.send(prompt) { r.pending=Some(pending); r.unread=true }
       }
       None => {
+        let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, clock_monotonic_us() / 1000L) {
+          Err(err) => { io_eprintln(w, "cmft: deferring turn start (" + key + "): " + err); continue }
+          Ok(p) => p
+        }
         let turn = new_id(w)
         if turn == "" { return Err("cannot allocate turn id") }
         let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",batch.trigger)])
@@ -169,7 +183,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         cancel_waiting(owner,key)
         e.app.gen().counters.now = clock_now_ms(w).to_double()
         e.store("startTurnFor",[base_codec::json_str(turn),keyarg,base_codec::json_str(kind),by])?
-        match (match thawing { Some(why) => Err(why); None => start_runner(w,s,e,db,owner,row,key,turn,prompt,false) }) {
+        match (match thawing { Some(why) => Err(why); None => start_runner(w,s,e,db,owner,row,key,turn,prompt,false,cmft_prepared=cmft_prep) }) {
           Err(err) => {
             owner.borrow.release_slot(key)
             owner.borrow.sync_local_active(owner)

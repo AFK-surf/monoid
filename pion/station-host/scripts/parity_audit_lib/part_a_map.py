@@ -87,9 +87,12 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_connects/src/comma_tasks.pion",
             "pion/station-host/host_connects/src/comma_worker.pion",
             "pion/station-host/host_sessions/src/comma_indexes.pion",
+            "pion/station-host/host_sessions/src/cmft_dispatch.pion",
+            "pion/station-host/host_sessions/src/cmft_mcp.pion",
+            "pion/station-host/host_sessions/src/cmft_turns.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Comma tasks & index keeper exist, but CMFT v2 (/v1/connect cmft.dispatch/usage/draft & host_isolated MCP) is missing in host_sessions (noted in mcp.pion:126).",
+        "reason": "Comma tasks, the index keeper and CMFT v2 (cmft.dispatch, session MCP over Streamable HTTP, cmft.usage/draft) exist, but a session MCP server of the legacy SSE transport is refused (cmft_mcp.pion), and a turn's usage is read without waiting for the usage counter (cmft_turns.pion).",
     },
     "connects": {
         "counterparts": [

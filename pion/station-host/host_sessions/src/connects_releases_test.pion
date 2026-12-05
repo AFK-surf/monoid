@@ -378,6 +378,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
 
   let owner = TurnOwner::{memory:None,mcp:None,
     opener: None,
+    cmft: CmftState::new(),
     site_instructions: "",
     rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,
@@ -756,22 +757,15 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   }
   let c_v = cnt("SELECT COUNT(*) AS c FROM vaults WHERE ws='w1' AND id='v1'")
   let c_i = cnt("SELECT COUNT(*) AS c FROM vault_items WHERE ws='w1' AND vault='v1'")
-  let c_a = cnt("SELECT COUNT(*) AS c FROM vault_asks WHERE ws='w1' AND vault='v1'")
-  let c_j = cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'")
-  debug_assert(c_v == 0 && c_i == 0 && c_a == 0 && c_j == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
-
+  debug_assert(cnt("SELECT COUNT(*) AS c FROM vault_asks WHERE ws='w1' AND vault='v1'") == 0 && cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'") == 0 && c_v == 0 && c_i == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
   // (3) Single-source-of-truth `move/vaults.json` (1:1 Node contract):
   // (3a) Pion `put` -> Node `back` (clears JSON) -> write v2 -> Pion `back`: missing key is no-op, v2 100% preserved!
   debug_assert(db2.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-new','alice@example.com',2,'{\"name\":\"v2-keep\"}')", []).is_ok(), "write v2 after Node back")
   db2.close()
   debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "Pion back after Node back is no-op")
   let db3 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  let v2_a = match db3.first("SELECT version FROM vault_plain WHERE ws='w1' AND id='p-new'", []) {
-    Ok(Some(r)) => match r.get("version") { Some(Num(d, _)) => d.to_int(); _ => 0 }
-    _ => 0
-  }
+  let v2_a = match db3.first("SELECT version FROM vault_plain WHERE ws='w1' AND id='p-new'", []) { Ok(Some(r)) => match r.get("version") { Some(Num(d, _)) => d.to_int(); _ => 0 }; _ => 0 }
   debug_assert(v2_a == 2, "P1-1: Pion back after Node back preserved v2")
-
   // (3b) Two consecutive Node move-in + rollback rounds with the exact same ID `p-dup`: BOTH delete `p-dup`!
   let dup_body = "{\"plain\":[\"p-dup\"],\"vaults\":[],\"items\":[]}"
   let mut round = 0
@@ -779,22 +773,17 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
     debug_assert(db3.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-dup','alice@example.com',1,'{}')", []).is_ok(), "seed p-dup round")
     let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", ("{\"w1\\u0000alice@example.com\":" + dup_body + "}").to_bytes())
     debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "round back ok")
-    let dup_cnt = match db3.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-dup'", []) {
-      Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
-      _ => -1
-    }
+    let dup_cnt = match db3.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-dup'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
     debug_assert(dup_cnt == 0, "P1-1: both Node move rounds rolled back p-dup cleanly")
     round = round + 1
   }
-
   // (3c) JSON rewrite failure on `back` MUST return Err (never swallow error!)
   let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", ("{\"w1\\u0000alice@example.com\":" + dup_body + "}").to_bytes())
-  let _ = chmod((dir + "/move").as_cstr(), 365) // 0555 read-only dir
+  let _ = chmod((dir + "/move").as_cstr(), 365)
   let ro_back = host_vault::move_vault_back_local(dir, "w1", back_req)
-  let _ = chmod((dir + "/move").as_cstr(), 493) // 0755 restore
+  let _ = chmod((dir + "/move").as_cstr(), 493)
   debug_assert(ro_back.is_err(), "P1-1: move/vaults.json rewrite failure returns Err instead of swallowing")
   db3.close()
-
   // (4) P1-5: Corrupt legacy move/vaults.json fails closed AND leaves original bytes untouched!
   let _ = station_sys::mkdir_p(dir + "/move")
   let bad_json = "{corrupt-node-manifest"
