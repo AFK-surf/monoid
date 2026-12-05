@@ -93,7 +93,7 @@ jobs:
           set -euo pipefail
           SHELL_DIR="$(node scripts/native.ts fetch shell-station linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
-          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
