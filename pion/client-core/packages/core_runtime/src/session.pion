@@ -345,7 +345,7 @@ fn new_runtime_session(
   device_writes : Option[DeviceWrites] = None,
 ) -> RuntimeSession {
   let refresh_coord = sync::AccountRefreshCoordinator::new()
-  let pool = AccountDbPool::new()
+  let pool = AccountDbPool::new(dir=dir)
   pool.adopt(core.db_account_sub, db, checked=checked_db)
   RuntimeSession::{
     device_writes: match device_writes { Some(w) => w; None => DeviceWrites::new(sh) },

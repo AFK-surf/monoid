@@ -5,8 +5,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-export function formerAccountCases(Core, Loopback, signedIn) {
-  test("former account records and Rust history chunks survive an offline migration only once", async t => {
+export function formerAccountCases(Core, Loopback, signedIn, untilFile) {
+  const imported = (dir, sub, core) => untilFile(
+    path.join(dir, encodeURIComponent("former-imported/account-" + sub)),
+    text => JSON.parse(text) === 1, core,
+  );
+  test("former account records and Rust history chunks survive an offline migration only once", { timeout: 40_000 }, async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "former-accounts-"));
     const processes = [];
     t.after(async () => {
@@ -62,6 +66,7 @@ export function formerAccountCases(Core, Loopback, signedIn) {
     };
     const p = await boot();
     await p.call(1,"account.switch",{account:"second"});
+    await Promise.all(["u-live","second"].map(sub => imported(dir,sub,p)));
     await close(p);
     check("u-live", db => {
       assert.deepEqual(db.prepare("SELECT id FROM chat ORDER BY ord").all().map(r=>r.id),["b","a"]);
@@ -80,4 +85,65 @@ export function formerAccountCases(Core, Loopback, signedIn) {
     check("u-live", db => assert.equal(db.prepare("SELECT count(*) n FROM chat").get().n,1));
     assert.ok(fs.existsSync(path.join(dir,encodeURIComponent(thread + "/0"))));
   });
+  test("sign-out, password sign-in and cold open keep a former account's records deleted", {timeout: 40_000}, async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(),"former-signed-out-"));
+    const cloud = await new Loopback().listen();
+    const account = { email:"lin@example.com", name:"Lin", password:"example-password-012345" };
+    cloud.passwordAccounts = [account];
+    const procs = [];
+    t.after(async () => {
+      await Promise.all(procs.map(p => p.stop()));
+      await cloud.close();
+      fs.rmSync(dir,{recursive:true,force:true});
+    });
+    const boot = async origin => {
+      const p = new Core(dir,origin);
+      procs.push(p);
+      assert.ok((await p.waitFor(m => m.auth || m.fatal)).auth);
+      return p;
+    };
+    const close = async p => { p.proc.stdin.end(); await p.exited; };
+    const login = p => p.call(1,"auth.password",{email:account.email,password:account.password});
+    const first = await boot(cloud.origin);
+    const sub = (await login(first)).ok.account.sub;
+    await close(first);
+    const source = new DatabaseSync(path.join(dir,"core.db"));
+    const ws = "old-workspace";
+    const st = ws + "/st";
+    try {
+      source.exec("CREATE TABLE records(tbl TEXT,key TEXT,value BLOB,PRIMARY KEY(tbl,key))");
+      const put = source.prepare("INSERT INTO records VALUES(?,?,?)");
+      for (const [tbl,key,v] of [
+        ["me",sub,{sub,workspaces:[{id:ws}]}],["workspace",ws,{id:ws,stations:[]}],
+        ["draft",st+"\x01c",{text:"former"}],["outbox",st+"\x017",{text:"former"}],
+        ["pending",st+"\x01p",{text:"former"}],
+      ]) put.run(tbl,key,Buffer.from(JSON.stringify(v)));
+    } finally { source.close(); }
+    const old = await boot("");
+    const files = fs.readdirSync(path.join(dir,"databases")).filter(f => /^account-.*\.db$/.test(f));
+    assert.equal(files.length,1);
+    const file = path.join(dir,"databases",files[0]);
+    const counts = () => {
+      const db = new DatabaseSync(file,{readOnly:true});
+      try {
+        return ["workspace","draft","outbox","pending"].map(tbl => db.prepare("SELECT count(*) n FROM " + tbl + " WHERE " + (tbl==="workspace"?"id":"station")+"=?").get(tbl==="workspace"?ws:st).n);
+      } finally { db.close(); }
+    };
+    await imported(dir,files[0].slice("account-".length,-3),old);
+    await close(old);
+    assert.deepEqual(counts(),[1,1,1,1]);
+    const signingOut = await boot(cloud.origin);
+    assert.ok(!(await signingOut.call(2,"auth.signOut",{account:sub})).error);
+    await close(signingOut);
+    const again = await boot(cloud.origin);
+    assert.equal((await login(again)).ok?.account?.sub,sub);
+    await close(again);
+    await close(await boot(""));
+    assert.ok(fs.existsSync(path.join(dir,"core.db")));
+    assert.deepEqual(counts(),[0,0,0,0]);
+    const db = new DatabaseSync(file,{readOnly:true});
+    try { assert.ok(!db.prepare("SELECT json FROM account_doc WHERE name='me'").get()?.json.includes(ws)); }
+    finally { db.close(); }
+  });
+
 }

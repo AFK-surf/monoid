@@ -3,10 +3,10 @@ import "sql"
 import "store"
 import "present"
 
-fn keep_overview_fit(db : sql::Sql, station : String, value : base_codec::Json) -> Unit {
+fn keep_overview_fit(db : sql::Sql, station : String, value : base_codec::Json) -> sql::SqlResult[Int] {
   let clock = present::PresentClock::{now: 0L, offset_min: 0, lang: "zh", origin: ""}
   let fit = present::cj_is_obj(present::overview_shown(value, clock, station))
-  let _ = db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+  db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
     params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })])
 }
 
@@ -19,7 +19,7 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
   }
   for r in rows {
     match base_codec::json_parse(sql::col_text(r,1)) {
-      base_codec::JsonParseResult::Ok(v) => keep_overview_fit(self.db,sql::col_text(r,0),v)
+      base_codec::JsonParseResult::Ok(v) => { let _ = keep_overview_fit(self.db,sql::col_text(r,0),v) }
       _ => ()
     }
   }

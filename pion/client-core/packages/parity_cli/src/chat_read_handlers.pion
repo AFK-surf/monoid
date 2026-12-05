@@ -76,8 +76,8 @@ fn declared_chat_changes(world : World, args : base_codec::Json) -> String {
 
 fn full_station_burst(world : World) -> String {
   let rt = effect::Runtime::new()
-  let db = match sql::Sql::open(make_real_sqlite_shell(rt, world), "real") {
-    sql::SqlResult::Ok(db) => db
+  let db = match store::open_account_db(make_real_sqlite_shell(rt, world), "real", slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(account) => account.db
     sql::SqlResult::Err(e) => return err_resp(e.message)
   }
   let core = sync::ClientCore::new("ws", "ws/st", rt, db, make_noop_transport(), fn() -> Unit {})
@@ -88,7 +88,7 @@ fn full_station_burst(world : World) -> String {
       _ => panic("status topic gave no value")
     }
   }
-  let batch = [wire::Event::{id: None, name: "chat-shared", data: "{\"id\":\"new-row\"}"}]
+  let batch = [wire::Event::{id: None, name: "overview", data: "{}"}, wire::Event::{id: None, name: "chat-shared", data: "{\"id\":\"new-row\"}"}]
   let first = status(1L)
   match core.events.apply_sse_batch(batch) {
     sql::SqlResult::Ok(_) => return err_resp("station commit unexpectedly succeeded")

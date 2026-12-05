@@ -70,6 +70,17 @@ fn rescue_account(sh : shell::Shell, name : String) -> Result[base_codec::Json, 
   Ok(base_codec::json_obj(tables))
 }
 
+fn valid_rescue_row(table : String, values : Array[base_codec::Json]) -> Bool {
+  if values.length() != 3 { return false }
+  match (values[0], values[1], values[2]) {
+    (base_codec::Json::Str(_), base_codec::Json::Num(n,_), base_codec::Json::Str(_)) =>
+    (table == "outbox" || table == "changing") && n == n.to_int64().to_double()
+    (base_codec::Json::Str(_), base_codec::Json::Str(_), base_codec::Json::Str(_)) =>
+    table != "outbox" && table != "changing"
+    _ => false
+  }
+}
+
 fn restore_rescued(db : sql::Sql, tables : base_codec::Json) -> Result[Unit, String] {
   for decl in rescued_tables {
     let (table, cols) = decl
@@ -78,17 +89,19 @@ fn restore_rescued(db : sql::Sql, tables : base_codec::Json) -> Result[Unit, Str
       Some(base_codec::Json::Arr(rows)) => {
         for row in rows {
           match row {
-            base_codec::Json::Arr(values) if values.length() == 3 => {
-              match db.run("INSERT INTO " + table + " (" + cols + ") VALUES (?, ?, ?)", params=values) {
+            base_codec::Json::Arr(values) if valid_rescue_row(table, values) => {
+              match db.run("INSERT OR REPLACE INTO " + table + " (" + cols + ") VALUES (?, ?, ?)", params=values) {
                 sql::SqlResult::Ok(_) => ()
+                sql::SqlResult::Err(e) if sqlite_code(e.message, "SQLITE_CONSTRAINT") || e.message.contains("constraint failed") =>
+                log_runtime_warn("skipped conflicting rescued row of " + table)
                 sql::SqlResult::Err(e) => return Err(e.message)
               }
             }
-            _ => return Err("unreadable rescued row of " + table)
+            _ => log_runtime_warn("skipped unreadable rescued row of " + table)
           }
         }
       }
-      _ => return Err("unreadable rescued rows of " + table)
+      _ => log_runtime_warn("skipped unreadable rescued rows of " + table)
     }
   }
   match store::put_meta(db, "imported", "made again") {
@@ -97,7 +110,7 @@ fn restore_rescued(db : sql::Sql, tables : base_codec::Json) -> Result[Unit, Str
   }
 }
 
-fn rebuild_account(sh : shell::Shell, name : String, marker : base_codec::Json) -> Result[(sql::Sql, Bool), String] {
+fn rebuild_account(sh : shell::Shell, name : String, dir : String, marker : base_codec::Json) -> Result[(sql::Sql, Bool), String] {
   let key = "db-damaged/" + name
   // Check on every attempt, even with a complete rescue record. Another application
   // may now own the old file or have upgraded it since the device wrote the marker.
@@ -132,29 +145,36 @@ fn rebuild_account(sh : shell::Shell, name : String, marker : base_codec::Json) 
   }
   // No caller may use the file until the new database has committed and the rescue record
   // has been cleared. A failed attempt starts again from exactly the same saved rows.
+  if sync_accounts_dir(dir) != 0 { return Err("could not sync account rescue marker directory") }
   match sql::delete_db(sh, name) { sql::SqlResult::Err(e) => return Err(e.message); _ => () }
   let (db, ro) = match open_checked_account_db(sh, name) { Ok(slot) => slot; Err(e) => return Err(e) }
   if ro { db.close(); return Err("new account database is read-only") }
+  match db.exec("PRAGMA synchronous=FULL") { sql::SqlResult::Err(e) => { db.close(); return Err(e.message) }; _ => () }
   match db.exec("BEGIN IMMEDIATE") { sql::SqlResult::Err(e) => { db.close(); return Err(e.message) }; _ => () }
   match restore_rescued(db, tables) {
     Err(e) => { let _ = db.exec("ROLLBACK"); db.close(); return Err(e) }
     Ok(_) => ()
   }
-  match db.exec("COMMIT") { sql::SqlResult::Err(e) => { db.close(); return Err(e.message) }; _ => () }
+  match db.exec("COMMIT") { sql::SqlResult::Err(e) => { let _ = db.exec("ROLLBACK"); db.close(); return Err(e.message) }; _ => () }
+  match db.all("PRAGMA wal_checkpoint(TRUNCATE)") {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 && rows[0].length() == 3 && (rows[0][0] is base_codec::Json::Num(n,_) && n == 0.0) => ()
+    sql::SqlResult::Ok(_) => { db.close(); return Err("SQLITE_BUSY: account checkpoint incomplete") }
+    sql::SqlResult::Err(e) => { db.close(); return Err(e.message) }
+  }
   match delete_storage_key(sh, key) {
     Ok(_) => Ok((db, false))
     Err(e) => { db.close(); Err(e) }
   }
 }
 
-fn open_account_db_slot(sh : shell::Shell, name : String) -> Result[(sql::Sql, Bool), String] {
+fn open_account_db_slot(sh : shell::Shell, name : String, dir : String = "") -> Result[(sql::Sql, Bool), String] {
   if !name.starts_with("account-") { return open_checked_account_db(sh, name) }
   let key = "db-damaged/" + name
   let result = match read_storage_json_state(sh, key) {
-    StorageRead::Found(marker) => rebuild_account(sh, name, marker)
+    StorageRead::Found(marker) => rebuild_account(sh, name, dir, marker)
     StorageRead::ReadError(e) => return Err(e)
     StorageRead::Absent => match open_checked_account_db(sh, name) {
-      Err(e) if corrupt_database(e) => rebuild_account(sh, name, base_codec::json_obj([]))
+      Err(e) if corrupt_database(e) => rebuild_account(sh, name, dir, base_codec::json_obj([]))
       other => other
     }
   }
@@ -169,10 +189,10 @@ fn open_account_db_slot(sh : shell::Shell, name : String) -> Result[(sql::Sql, B
       db.observe_errors(fn(e : String) -> Unit {
         if !marked[0] && corrupt_database(e) {
           marked[0] = true
-          match write_storage_json(sh, key, base_codec::json_obj([("error", base_codec::json_str(e))])) {
+          write_storage_json_k(sh, key, base_codec::json_obj([("error", base_codec::json_str(e))]), fn(r : Result[Unit, String]) -> Unit { match r {
             Err(reason) => { marked[0] = false; log_runtime_warn("could not mark account database: " + reason) }
             Ok(_) => ()
-          }
+          } })
         }
       })
       Ok((db, read_only))

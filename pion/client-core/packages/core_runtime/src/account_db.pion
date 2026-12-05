@@ -204,6 +204,7 @@ fn read_storage_json_state_k(
   sh : shell::Shell,
   key : String,
   k : (sync::HostStorageRead) -> Unit,
+  called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
 ) -> Unit {
   sh.call_k(
     "storage.get",
@@ -232,6 +233,7 @@ fn read_storage_json_state_k(
         effect::Exit::Interrupted => k(sync::HostStorageRead::ReadError("storage.get interrupted for " + key))
       }
     },
+    called=called,
   )
 }
 
@@ -243,24 +245,12 @@ fn write_storage_json_k(
   doc : base_codec::Json,
   k : (Result[Unit, String]) -> Unit,
 ) -> Unit {
-  let payload = base_codec::json_stringify(doc).to_bytes()
-  sh.call_k(
-    "storage.set",
-    base_codec::json_obj([("key", base_codec::json_str(key))]),
-    bytes=Some(payload),
-    fn(ex : effect::Exit[shell::Answer]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => k(Ok(()))
-        effect::Exit::Failed(e) => k(Err("storage.set failed for key " + key + ": " + effect_err_msg(e)))
-        effect::Exit::Interrupted => k(Err("storage.set interrupted for key " + key))
-      }
-    },
-  )
+  kept_storage_set_k(sh, key, base_codec::json_stringify(doc).to_bytes(), k)
 }
 
 /// Open and run all required schema migrations / covering indexes on an account DB (`:memory:` or `account-<sub>`).
-fn open_and_migrate_account_db(sh : shell::Shell, db_name : String) -> Result[sql::Sql, String] {
-  match open_account_db_slot(sh, db_name) {
+fn open_and_migrate_account_db(sh : shell::Shell, db_name : String, dir : String = "") -> Result[sql::Sql, String] {
+  match open_account_db_slot(sh, db_name, dir=dir) {
     Ok((db, _)) => Ok(db)
     Err(e) => Err(e)
   }

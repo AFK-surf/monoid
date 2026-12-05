@@ -404,7 +404,7 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
   }
 }
 
-fn Harness::new(hub_key : Bool = false) -> Harness {
+fn Harness::new(hub_key : Bool = false, hold_damage : Bool = false) -> Harness {
   let rt = effect::Runtime::new()
   let holder : Array[Harness] = []
   let held : Array[HeldCall] = []
@@ -413,7 +413,7 @@ fn Harness::new(hub_key : Bool = false) -> Harness {
     rt,
     fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit {
       match base_codec::json_get(args, "key") {
-        Some(base_codec::Json::Str(key)) if key.starts_with("db-damaged/") => {
+        Some(base_codec::Json::Str(key)) if key.starts_with("db-damaged/") && !(hold_damage && op == "storage.set") => {
           if op == "storage.get" {
             match marks.get(key) {
               Some(raw) => holder[0].sh.answer(id, base_codec::json_obj([]), bytes=Some(raw))
@@ -560,9 +560,9 @@ fn workspace_json(ws : String, stations : Array[String]) -> String {
 }
 
 /// A session signed in as `u-a` (`s-a`, refresh `ref-a`) on the stood-in shell, wired as `start_runtime` wires one.
-fn signed_in_session(h : Harness, adb_first : Bool = false) -> RuntimeSession {
+fn signed_in_session(h : Harness, adb_first : Bool = false, db_name : String = "account-u-a") -> RuntimeSession {
   pion_rt_test_emitted_clear()
-  let db = match sql::Sql::open(h.sh, "account-u-a") {
+  let db = match sql::Sql::open(h.sh, db_name) {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.to_string())
   }

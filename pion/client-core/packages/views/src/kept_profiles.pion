@@ -57,27 +57,30 @@ fn kept_stations_for_profiles(
     }
     let profs = j_arr(parse_json_or_null(sql::col_text(r,4)), "profiles")
     if profs.length() == 0 { continue }
-    prepared.set(address,keep_prepared_profiles(db,address,profs,lang,whole,key,r[5],served,decorate))
+    let (items, _) = keep_prepared_profiles(db,address,profs,lang,whole,key,r[5],served,decorate)
+    prepared.set(address, items)
   }
   store::list_workspace_station_documents(db, ws, overviews=Some(overviews))
 }
 
-fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,whole : Bool,key : String,revision : base_codec::Json,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json) -> Array[base_codec::Json] {
+fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_codec::Json],lang : String,whole : Bool,key : String,revision : base_codec::Json,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json) -> (Array[base_codec::Json], sql::SqlResult[Int]) {
   let items : Array[base_codec::Json] = []
   for p in profs { items.push(prepare_profile(address,decorate(p),lang,served,whole)) }
-  let _ = db.run("INSERT OR REPLACE INTO profile_row(address,key,rows) SELECT address,?,? FROM station_part_profiles WHERE address=? AND profiled_rev=?",
+  let result = db.run("INSERT OR REPLACE INTO profile_row(address,key,rows) SELECT address,?,? FROM station_part_profiles WHERE address=? AND profiled_rev=?",
     params=[base_codec::json_str(key),base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(items))),base_codec::json_str(address),revision])
-  items
+  (items, result)
 }
 
-pub fn rewrite_kept_profiles(db : sql::Sql,address : String,key : String,lang : String,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json) -> Unit {
+pub fn rewrite_kept_profiles(db : sql::Sql,address : String,key : String,lang : String,served : (String) -> Bool,decorate : (base_codec::Json) -> base_codec::Json) -> sql::SqlResult[Int] {
   let prefix = "pion/1/" + lang + "/"
-  if key != prefix + "true" && key != prefix + "false" { return }
+  if key != prefix + "true" && key != prefix + "false" { return sql::SqlResult::Ok(0) }
   match db.all("SELECT profiled,profiled_rev FROM station_part_profiles WHERE address=?",params=[base_codec::json_str(address)]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => {
       let profs = j_arr(parse_json_or_null(sql::col_text(rs[0],0)),"profiles")
-      if profs.length() > 0 { let _ = keep_prepared_profiles(db,address,profs,lang,key == prefix + "true",key,rs[0][1],served,decorate) }
+      if profs.length() > 0 { return keep_prepared_profiles(db,address,profs,lang,key == prefix + "true",key,rs[0][1],served,decorate).1 }
     }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
+  sql::SqlResult::Ok(0)
 }

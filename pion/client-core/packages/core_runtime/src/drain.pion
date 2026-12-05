@@ -108,7 +108,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
               refresh_chat = true
               refresh_chat_all = true
             }
-            if col == "row" || col == "part" { refresh_chats_head = true }
+            if col == "row" || col == "part" || col == "fit" { refresh_chats_head = true }
             if col == "connects" || col == "part" || col == "profiled" { refresh_live = true }
           }
         }

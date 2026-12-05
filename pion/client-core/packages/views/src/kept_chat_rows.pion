@@ -64,14 +64,14 @@ pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql) -> Unit {
 
 // Remake a row that a reader already kept, under the exact viewer and station
 // inputs of that key. A new viewer or station state will miss it on the read.
-pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64]) -> Unit {
-  if !key.starts_with("pion/1/") { return }
+pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64]) -> sql::SqlResult[Int] {
+  if !key.starts_with("pion/1/") { return sql::SqlResult::Ok(0) }
   let suffix = key.slice(7,key.length())
   let end = suffix.index_of("/")
-  if end < 1 { return }
+  if end < 1 { return sql::SqlResult::Ok(0) }
   let lang = suffix.slice(0,end)
   let ctx = parse_json_or_null(suffix.slice(end+1,suffix.length()))
-  if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return }
+  if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return sql::SqlResult::Ok(0) }
   let st = StationBrief::{address: station, id: station, name: j_str(ctx,"name"), online: j_bool(ctx,"online"),
     emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, offline_text: None, reconnecting_text: None, running: 0}
   let marks = ViewerMarks::new(j_str(ctx,"me"))
@@ -94,7 +94,7 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
   let (sent,eff_pin,eff_last,arch,_) = build_listed_chat(st,j_bool(ctx,"multi"),id,raw,pin,last,empty_change_overlay(),false,marks,db_unread=count,now_ms=at,lang=lang)
   let state = [("lastActive",base_codec::json_int64(eff_last)), ("archived",base_codec::json_bool(arch))]
   push_opt_int64(state,"pinnedAt",eff_pin)
-  let _ = db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES (?,?,?,?,?)",
+  db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES (?,?,?,?,?)",
     params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(key),
       base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))])
 }

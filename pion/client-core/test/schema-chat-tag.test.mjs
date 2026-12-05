@@ -1026,6 +1026,7 @@ test("overview writes tell exactly the projections that changed and retain uncha
         [...new Set(changed.map(c => profile.has(c) ? "cold" : "hot"))].sort(), column);
     }
     assert.deepEqual(await send(doc), []);
+    assert.deepEqual(await send({...doc, name:"Renamed desk", icon:"laptop"}),["fit"]);
     db.exec("DROP TRIGGER station_part_set; CREATE TRIGGER station_part_set AFTER UPDATE ON station BEGIN UPDATE station_part SET part_rev=NULL WHERE address=new.address; END");
     db.run("UPDATE station SET json=? WHERE address='w/s'", [JSON.stringify({ ...doc, counts: { running: 11 } })]);
     assert.notDeepEqual(projection(""), expectProjection());
@@ -1185,5 +1186,42 @@ test("a full disk rolls back the station burst, reports its trouble and keeps th
     assert.deepEqual(recovered, first);
     assert.deepEqual(db.all("SELECT id FROM chat"), [["new-row"]]);
     assert.match(db.all("SELECT json FROM outbox WHERE station='ws/st' AND thread=7")[0][0], /queued here/);
+  } finally { db.close(); }
+});
+
+test("SQLite rolling back a derived cache write aborts the whole station batch", async () => {
+  const db = await made("derived-full.db");
+  try {
+    db.exec("CREATE INDEX allocate_fit ON station_fit(zeroblob(4194304))");
+    const pages = db.all("PRAGMA page_count")[0][0];
+    db.exec("PRAGMA max_page_count=" + (pages + 16));
+    const run = db.run;
+    let autoRollback = false;
+    const writesAfterFull = [];
+    let inFailedBatch = false;
+    db.run = (sql, params) => {
+      if (inFailedBatch) writesAfterFull.push(sql);
+      try { return run(sql, params); }
+      catch (error) {
+        assert.equal(error.errcode, 13);
+        assert.match(sql, /INTO station_fit/i);
+        autoRollback = !db.raw.isTransaction;
+        inFailedBatch = true;
+        db.exec("PRAGMA max_page_count=1073741823");
+        db.exec("DROP INDEX allocate_fit");
+        throw error;
+      }
+    };
+    const exec = db.exec;
+    db.exec = sql => {
+      if (sql === "ROLLBACK" && inFailedBatch) inFailedBatch = false;
+      exec(sql);
+    };
+    const [first, failed, recovered] = await pion.call(db, "l5real.fullStationBurst", {});
+    assert.equal(autoRollback, true);
+    assert.deepEqual(writesAfterFull, []);
+    assert.equal(failed.items.filter(x => x.state === "trouble").length, 1);
+    assert.deepEqual(recovered, first);
+    assert.deepEqual(db.all("SELECT id FROM chat"), [["new-row"]]);
   } finally { db.close(); }
 });

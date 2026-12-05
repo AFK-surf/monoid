@@ -131,6 +131,8 @@ pub fn Shell::observe_calls(self : Shell, observer : (Int64, String, base_codec:
   self.observer = Some(observer)
 }
 
+pub fn Shell::stop_observing_calls(self : Shell) -> Unit { self.observer = None }
+
 pub fn Shell::call_k(
   self : Shell,
   op : String,

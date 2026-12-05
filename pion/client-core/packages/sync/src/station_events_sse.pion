@@ -653,14 +653,16 @@ fn StationEvents::write_overview(self : StationEvents, b : sql::Burst, value : b
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(0) => sql::SqlResult::Ok(0)
     sql::SqlResult::Ok(n) => {
-      if b.db.verified_tables.contains("station_fit") { keep_overview_fit(b.db, self.station, value) }
+      if b.db.verified_tables.contains("station_fit") {
+        match keep_overview_fit(b.db, self.station, value) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
       let after = store::station_part_revisions(b, self.station)
       if prior != "" && before.get("profiled") != after.get("profiled") {
         let parts = prior.split("/")
         if parts.length() == 4 {
           let lang = parts[2]
-          views::rewrite_kept_profiles(b.db,self.station,prior,lang,present::fm_served,
-            fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p,lang) })
+          match views::rewrite_kept_profiles(b.db,self.station,prior,lang,present::fm_served,
+            fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p,lang) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
         }
       }
       let changed = store::station_parts_changed(before, after)

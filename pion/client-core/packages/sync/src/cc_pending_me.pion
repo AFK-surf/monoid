@@ -11,11 +11,12 @@ fn choice_map_entry(doc : base_codec::Json, name : String, sub : String, value :
   }
 }
 
-fn ClientCore::save_recovery_choice(self : ClientCore, doc : base_codec::Json) -> Result[Unit, String] {
+fn ClientCore::save_recovery_choice(self : ClientCore, doc : base_codec::Json, enqueue : Option[(base_codec::Json) -> Unit] = None) -> Result[Unit, String] {
   if present::cj_eq(doc, self.choose.device) && !self.choose.device_dirty { return Ok(()) }
   self.choose.device = doc
   self.choose.device_dirty = true
   if self.choose.device_unread { return Err("device/choice not read") }
+  match enqueue { Some(save) => { save(doc); self.choose.device_dirty = false; return Ok(()) }; None => () }
   match self.choose.on_device_saved {
     Some(save) => match save(doc) { Err(e) => return Err(e); Ok(_) => () }
     None => return Err("device/choice not writable")
@@ -76,7 +77,7 @@ pub fn ClientCore::accept_account_me(self : ClientCore, me : CloudMe, sid : Stri
   for id in previous { if !seen.contains(id) { ws.push(base_codec::json_str(id)); seen.set(id, true) } }
   for w in me.workspaces { if !seen.contains(w.id) { ws.push(base_codec::json_str(w.id)); seen.set(w.id, true) } }
   if ws.length() > 0 { doc = present::cj_with(doc, key, base_codec::json_arr(ws)) }
-  match self.save_recovery_choice(doc) { Err(e) if deferred => Err(e); _ => result }
+  match self.save_recovery_choice(doc) { Err(e) if !permanent && !self.choose.device_unread => Err(e); _ => result }
 }
 
 pub fn ClientCore::replay_pending_me(self : ClientCore, sub : String, sid : String) -> Result[Bool, String] {
@@ -112,10 +113,10 @@ fn pending_deletes_in(doc : base_codec::Json, keys : Array[String]) -> base_code
   present::cj_with(doc, "pendingCredentialDeletes", base_codec::json_arr(items))
 }
 
-pub fn ClientCore::credential_deleted(self : ClientCore, key : String) -> Result[Unit, String] {
+pub fn ClientCore::credentials_deleted(self : ClientCore, keys : Array[String], enqueue : (base_codec::Json) -> Unit) -> Result[Unit, String] {
   let left : Array[String] = []
-  for k in self.queued_credential_keys() { if k != key { left.push(k) } }
-  self.save_recovery_choice(pending_deletes_in(self.choose.device, left))
+  for k in self.queued_credential_keys() { if !keys.contains(k) { left.push(k) } }
+  self.save_recovery_choice(pending_deletes_in(self.choose.device, left), enqueue=Some(enqueue))
 }
 
 pub fn ClientCore::accounts_with_credentials(self : ClientCore) -> Array[String] {
@@ -139,7 +140,7 @@ pub fn ClientCore::accounts_with_credentials(self : ClientCore) -> Array[String]
 
 // All keys and their removal from the former account's index are kept together. Each
 // individual deletion is acknowledged separately and can be repeated after a restart.
-pub fn ClientCore::forget_account_credentials(self : ClientCore, sub : String, former : Array[String]) -> Result[Unit, String] {
+pub fn ClientCore::forget_account_credentials(self : ClientCore, sub : String, former : Array[String], enqueue : Option[(base_codec::Json) -> Unit] = None) -> Result[Unit, String] {
   let mut doc = self.choose.device
   let ws : Array[String] = []
   for id in former { push_unique_str_cc(ws, id) }
@@ -161,5 +162,5 @@ pub fn ClientCore::forget_account_credentials(self : ClientCore, sub : String, f
     push_unique_str_cc(keys, k + "/others")
   }
   for name in ["pendingMe", "pendingMeSessions", "accountSessions"] { doc = choice_map_entry(doc, name, sub, None) }
-  self.save_recovery_choice(pending_deletes_in(present::cj_without(doc, index), keys))
+  self.save_recovery_choice(pending_deletes_in(present::cj_without(doc, index), keys), enqueue=enqueue)
 }

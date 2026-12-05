@@ -58,7 +58,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   let db = match if is_unauth {
     open_and_migrate_account_db(sh, ":memory:")
   } else {
-    open_and_migrate_account_db(sh, encode_account_db_name(accounts[0].sub))
+    open_and_migrate_account_db(sh, encode_account_db_name(accounts[0].sub), dir=dir)
   } {
     Ok(d) => d
     Err(msg) => {
@@ -68,7 +68,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
       return 0
     }
   }
-  if !is_unauth { import_former_account(sh,dir,db,accounts,accounts[0].sub) }
+  let history = if is_unauth { None } else { import_former_account(sh,dir,db,accounts,accounts[0].sub) }
   let prefs_map = read_device_prefs_map(sh)
   // P1-5: Resolve default workspace strictly from this account DB's own workspace list!
   let default_ws = resolve_account_default_workspace(db, prefs_map)
@@ -150,6 +150,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
     checked_db=true,
     device_writes=Some(tables),
   )
+  match history { Some(job) => sess.pool.histories.set(accounts[0].sub,job); None => () }
   wire_core_session_hooks(sess)
   pool_defer_startup(sess)
   recover_account_credentials(sess)
@@ -393,7 +394,10 @@ fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map
   // The device's `choice` record (`device/choice`, whole, as the TypeScript core keeps it): read once, written as a
   // model's choice changes it.
   wire_device_choice(core, read_storage_json_state(sh, "device/choice"), fn(doc : base_codec::Json) -> Result[Unit, String] {
-    write_storage_json(sh, "device/choice", doc)
+    tables.queue(sh,"device/choice",doc)
+    let done = shell_native::drain_until(sh,fn() -> Bool { !tables.writing.contains("device/choice") },timeout_ms=2000L)
+    if !done { return Err("device/choice write timed out") }
+    match tables.failed.get("device/choice") { Some(e) => Err(e); None => Ok(()) }
   })
   wire_places_and_prefs(core, sh, prefs_map, tables, read_storage_json_state(sh, "device/drive_place"))
   // Non-blocking single-in-flight async host purge mirror (Invariant 2: ZERO sync host reader or `drain_until` in commits!).

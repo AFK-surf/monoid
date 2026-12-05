@@ -68,3 +68,22 @@ test "closing observes every device table, reports a refused table, and flushes 
     if table != "choice" { rat_must(rv_text(kept, "device/" + table) == table, table) }
   }
 }
+
+test "close lets go of the observer and the shell waiter after a device write times out" {
+  let h = Harness::new(hold_damage=true)
+  let sess = signed_in_session(h)
+  let key = "db-damaged/account-u-a"
+  let answers : Array[Bool] = []
+  write_storage_json_k(h.sh, key, base_codec::json_int(1), fn(r : Result[Unit,String]) -> Unit { answers.push(match r { Ok(_) => true; Err(_) => false }) })
+  let ids : Array[Int64] = []
+  let errors = runtime_flush_device(sess,fn(done : () -> Bool,ms : Int64) -> Bool {
+    rat_must(ms == 2000L && !done(),"close watches the damage marker")
+    for id in sess.device_writes.pending.keys() { ids.push(id) }
+    false
+  })
+  rat_must(errors.contains(key + ": write timed out") && ids.length() == 1,errors.join(", "))
+  rat_must(answers.length() == 1 && !answers[0] && sess.device_writes.pending.length() == 0,"timed out waiter released")
+  h.sh.answer(ids[0],base_codec::json_null())
+  let _ = h.rt.run_ready()
+  rat_must(answers.length() == 1,"late completion ignored")
+}
