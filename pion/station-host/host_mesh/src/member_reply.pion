@@ -65,6 +65,7 @@ fn clock_now_ms_host() -> Int64 { host_shim::wall_ms() }
 // The cloud's state or a lock changed: each door's member as they are now, the gone ones closed (serve.ts `gone`).
 fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
   self.hub_recheck(secs)
+  self.rescue_trust_changed(clock_monotonic_us() / 1000L)
   for conn in self.members.doors.keys() {
     let door = match self.members.doors.get(conn) { Some(d) => d; None => continue }
     if door.viewer.is_none() { continue }

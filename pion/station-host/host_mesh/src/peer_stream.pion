@@ -485,6 +485,8 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     MeshRosters(reply) => reply.tell(gone)
     MeshOp(_,_,reply) => reply.tell(gone)
     WaysRelays(_,_,_,_,reply) => reply.tell(gone)
+    RescueTarget(_,_,reply) => reply.tell(gone)
+    RescueDial(_,_,_,reply) => reply.tell(gone)
     Forward(_,reply) => reply.tell(gone)
     Roster(_,reply) => reply.tell(gone)
     Rosters(reply) => reply.tell(gone)

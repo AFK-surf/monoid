@@ -11,20 +11,20 @@ let WR_OWN : String = "https://own.example"
 let WR_SECS : Int64 = 1700000000L
 let WR_RIG : String = "abababababababababababababababababababababababababababababababab"
 
-fn wr_plane(cloud_json : String, front : Option[FrontLink] = None, key : Option[station_cloud::StationKey] = None) -> Plane {
+fn wr_plane(cloud_json : String, front : Option[FrontLink] = None, key : Option[station_cloud::StationKey] = None, data_dir : String = "") -> Plane {
   let fs = FaultFs::new()
   fs.files.set("/d/mesh/cloud.json", cloud_json)
   let store = station_cloud::CloudStore::open("/d", fs.as_fs())
   store.peers_current = true
   let p = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None,
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
     net: PeerTransport::new(), front: front, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, key.unwrap_or(station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-a" })),
     version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
     said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
     person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
-    ways: load_ways_store("/d", "st-a", store, WR_SECS, fs.as_fs()), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
+    ways: load_ways_store("/d", "st-a", store, WR_SECS, fs.as_fs()), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(data_dir), cloud_entry: CloudEntryWatch::new(""),
   }
   p
 }

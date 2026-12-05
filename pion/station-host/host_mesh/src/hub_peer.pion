@@ -386,6 +386,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
     let result = base_codec::json_get(frame, "result").unwrap_or(base_codec::json_null())
     match ask.listed {
       Some(text) => {
+        self.rescue_heard(ask.ws, ask.peer, hub_text(decoded(text), "name"), result, secs)
         ask.answer.tell(Ok(PeerAnswer::of(described_station(decoded(text),result), None)))
       }
       None => ask.answer.tell(Ok(PeerAnswer::of(result, None)))

@@ -31,10 +31,10 @@ static char *answer(hn_response *rs, int ok, int32_t *out_status, int32_t *out_l
   return body;
 }
 
-// A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over 16 MiB.
-char *hc_http_request(const char *method, const char *url, const char *headers_nl, const char *body, int32_t body_len,
-                      int32_t timeout_ms, int32_t cancel_fd, int32_t *out_status, int32_t *out_len, char *out_etag,
-                      int32_t out_etag_cap) {
+// A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over max_bytes.
+char *hc_http_request_most(const char *method, const char *url, const char *headers_nl, const char *body,
+                           int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                           int32_t *out_status, int32_t *out_len, char *out_etag, int32_t out_etag_cap) {
   if (out_status) *out_status = 0;
   if (out_len) *out_len = 0;
   if (out_etag && out_etag_cap > 0) out_etag[0] = '\0';
@@ -42,7 +42,7 @@ char *hc_http_request(const char *method, const char *url, const char *headers_n
   hn_request rq = {
     .method = method && method[0] ? method : "GET", .url = url, .headers = headers_nl, .body = body,
     .body_len = body && body_len > 0 ? (size_t)body_len : 0, .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
-    .wake = cancel_fd, .most = 16 * 1024 * 1024,
+    .wake = cancel_fd, .most = max_bytes > 0 ? (int64_t)max_bytes : 16 * 1024 * 1024,
   };
   hn_response rs;
   int ok = hn_http(&rq, &rs);
@@ -63,6 +63,14 @@ char *hc_http_request(const char *method, const char *url, const char *headers_n
     }
   }
   return answer(&rs, ok, out_status, out_len);
+}
+
+// A request; malloc'd body (caller frees), or NULL on a transport error, cancellation or a body over 16 MiB.
+char *hc_http_request(const char *method, const char *url, const char *headers_nl, const char *body, int32_t body_len,
+                      int32_t timeout_ms, int32_t cancel_fd, int32_t *out_status, int32_t *out_len, char *out_etag,
+                      int32_t out_etag_cap) {
+  return hc_http_request_most(method, url, headers_nl, body, body_len, timeout_ms, cancel_fd, 16 * 1024 * 1024,
+                              out_status, out_len, out_etag, out_etag_cap);
 }
 
 static void part_name(hn_buf *b, const char *name, const char *filename) {
