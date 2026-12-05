@@ -166,6 +166,15 @@ test "parity(inbound-existing-lookup): Store::insert_message read-only fast path
     Ok((n, fresh)) => debug_assert(n == 1L && fresh, "initial insert")
     Err(e) => panic("initial insert failed: " + e.message)
   }
+  // Exact ts matching without trim (P2-1): " 1.1 " is distinct from "1.1", and redelivering " 1.1 " deduplicates to n=2.
+  match store_a.insert_message(sb_msg(tid, " 1.1 ", "padded", 11L)) {
+    Ok((n, fresh)) => debug_assert(n == 2L && fresh, "padded ts is distinct: n=2, fresh=true")
+    Err(e) => panic("padded ts insert failed: " + e.message)
+  }
+  match store_a.insert_message(sb_msg(tid, " 1.1 ", "padded-dup", 12L)) {
+    Ok((n, fresh)) => debug_assert(n == 2L && !fresh, "padded ts redelivery deduplicates to n=2")
+    Err(e) => panic("padded ts dedup failed: " + e.message)
+  }
   let conn_b = match sql_db::Db::attach(path, wait_ms=0) {
     Ok(d) => d
     Err(e) => panic("open conn_b failed: " + e.message)
@@ -243,7 +252,16 @@ test "parity(last-known-read-bounded): 40 viewers x 1000 threads, negative numbe
     }
   }
 
-  // Must use per-viewer PK index seeks on reads (if mutated back to full-table scan, this fails red).
+  // Prove last_known_in_tx actually executed the exact production LAST_READ_N_SQL (Mutation A):
+  // after insert_message ran last_known_in_tx, running LAST_READ_N_SQL must be a statement-cache HIT (kept_len unchanged).
+  let kept_after_insert = db.kept_len()
+  debug_assert(db.first(station_store::LAST_READ_N_SQL, [sql_db::int64_to_json(with_read)]).is_ok(), "re-run LAST_READ_N_SQL")
+  debug_assert(
+    db.kept_len() == kept_after_insert,
+    "last_known_in_tx must execute LAST_READ_N_SQL directly (cache miss indicates mutated/different SQL)",
+  )
+
+  // Must use per-viewer PK index seeks on reads.
   let plan = sb_explain(db, station_store::LAST_READ_N_SQL, [sql_db::int64_to_json(with_read)])
   debug_assert(plan.contains("SEARCH reads USING INDEX sqlite_autoindex_reads_1 (viewer=? AND thread=?)"), plan)
   debug_assert(plan.contains("CORRELATED SCALAR SUBQUERY"), plan)
@@ -287,22 +305,39 @@ test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, end_left_b
   debug_assert(station_store::update_job_state(db, "j-p5000", "stopped", None, None, Some(20000L)).is_ok(), "stop +5000")
   debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20004", []) is Ok(Some(_)), "+5000ms retained")
 
-  // end_left_behind_job safety guard: 0 signals for other runtime or reused PGID; 1 SIGTERM for matching job.
+  // end_left_behind_job safety guard + group.ts escalation (4 scenarios + other runtime).
   let signals : Array[(Int, Int)] = []
   let unfollowed : Array[String] = []
   let rec_sig = fn(g : Int, s : Int) { signals.push((g, s)) }
   let rec_unf = fn(jid : String) { unfollowed.push(jid) }
-  // 1) Other runtime (codex) at 987654321 -> 0 signals, record untouched.
-  let s1 = end_left_behind_job(db, 987654321, "old-job", [], rec_unf, fn(_) { Some(10000L) }, rec_sig)
-  debug_assert(!s1 && signals.length() == 0, "0 signals to non-job runtime")
+  let no_sleep = fn() { () }
+  // 0) Other runtime (codex) at 987654321 -> 0 signals, record untouched.
+  let s0 = end_left_behind_job(db, 987654321, "old-job", [], true, 2, rec_unf, fn(_) { Some(10000L) }, fn(_) { true }, rec_sig, no_sleep)
+  debug_assert(!s0 && signals.length() == 0, "0 signals to non-job runtime")
   debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 987654321", []) is Ok(Some(_)), "codex record still present")
-  // 2) Reused PGID at 20003 (recorded started_at=5000, actual=10000 -> diff=5000) -> 0 signals.
-  let s2 = end_left_behind_job(db, 20003, "j-m5000", [], rec_unf, fn(_) { Some(10000L) }, rec_sig)
-  debug_assert(!s2 && signals.length() == 0, "0 signals to reused PGID at 5000ms boundary")
-  // 3) Matching job at 20004 (recorded started_at=15000, actual=19999 -> diff=4999) -> 1 SIGTERM.
-  let s3 = end_left_behind_job(db, 20004, "j-p5000", [], rec_unf, fn(_) { Some(19999L) }, rec_sig)
-  debug_assert(s3 && signals.length() == 1 && signals[0].0 == 20004 && signals[0].1 == station_sys::SIG_TERM, "1 SIGTERM to matching job")
+  // 1) Reused PGID at 20003 (recorded started_at=5000, actual=10000 -> diff=5000) -> 0 signals.
+  let s1 = end_left_behind_job(db, 20003, "j-m5000", [], true, 2, rec_unf, fn(_) { Some(10000L) }, fn(_) { true }, rec_sig, no_sleep)
+  debug_assert(!s1 && signals.length() == 0, "0 signals to reused PGID at 5000ms boundary")
+  // 2) Leader alive & matching at 20004 (diff=4999) + group stays alive after TERM -> SIGTERM then SIGKILL escalation.
+  let s2 = end_left_behind_job(db, 20004, "j-p5000", [], true, 2, rec_unf, fn(_) { Some(19999L) }, fn(_) { true }, rec_sig, no_sleep)
+  debug_assert(
+    s2 && signals.length() == 2 && signals[0].0 == 20004 && signals[0].1 == station_sys::SIG_TERM && signals[1].0 == 20004 && signals[1].1 == station_sys::SIG_KILL,
+    "SIGTERM then SIGKILL escalation for stubborn matching job",
+  )
   debug_assert(unfollowed.length() == 1 && unfollowed[0] == "j-p5000", "unfollow called")
+  // 3) Leader exited (None) on POSIX while group still alive -> SIGTERM (group exits after 1 poll -> no SIGKILL).
+  debug_assert(db.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(20005,1000,'job','orphan-live')", []).is_ok(), "seed 20005")
+  let mut polls_20005 = 0
+  let alive_20005 = fn(_g : Int) -> Bool {
+    polls_20005 = polls_20005 + 1
+    polls_20005 <= 2
+  }
+  let s3 = end_left_behind_job(db, 20005, "j-orphan", [], true, 3, rec_unf, fn(_) { None }, alive_20005, rec_sig, no_sleep)
+  debug_assert(s3 && signals.length() == 3 && signals[2].0 == 20005 && signals[2].1 == station_sys::SIG_TERM, "leader gone + live group gets SIGTERM")
+  // 4) Leader exited (None) and group already gone -> 0 signals.
+  debug_assert(db.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(20006,1000,'job','orphan-dead')", []).is_ok(), "seed 20006")
+  let s4 = end_left_behind_job(db, 20006, "j-dead", [], true, 2, rec_unf, fn(_) { None }, fn(_) { false }, rec_sig, no_sleep)
+  debug_assert(!s4 && signals.length() == 3, "leader gone + dead group gets 0 signals")
 
   // Production SQL constants must use PK seeks, never SCAN.
   let job_plan = sb_explain(db, station_store::JOB_PROCESS_TARGET_SQL, [base_codec::json_str("old-job"), base_codec::json_null()])
@@ -316,26 +351,36 @@ test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, end_left_b
   debug_assert(!by_grp_plan.contains("SCAN processes"), by_grp_plan)
   let _ = db.close()
 
-  // Existing v13 DB lacking jobs.ran_at column: ensure_job_ran_at_column migrates O(1) so update_job_state works.
-  let v13 = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(v13.exec("PRAGMA user_version = 13").is_ok(), "set v13")
+  // Existing v13 DB lacking jobs.ran_at opened while conn_b holds BEGIN IMMEDIATE (P1-1):
+  // startup ensure_job_ran_at_column fails locked, then after unlock update_job_state auto-migrates ran_at and succeeds.
+  let v13_path = "/tmp/sf-r3-v13-lock-" + host_shim::wall_ms().to_string() + ".sqlite"
+  let v13_a = match sql_db::Db::create(v13_path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13_a.exec("PRAGMA user_version = 13").is_ok(), "set v13")
   debug_assert(
-    v13.exec("CREATE TABLE processes (pgid INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, runtime TEXT NOT NULL, label TEXT NOT NULL)").is_ok(),
+    v13_a.exec("CREATE TABLE processes (pgid INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, runtime TEXT NOT NULL, label TEXT NOT NULL)").is_ok(),
     "create processes",
   )
   debug_assert(
-    v13.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER)").is_ok(),
+    v13_a.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER)").is_ok(),
     "create legacy v13 jobs without ran_at",
   )
-  debug_assert(v13.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(7777,1000,'job','v13')", []).is_ok(), "seed v13 proc")
-  debug_assert(v13.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,pgid,started_at,log) VALUES('j-v13','s1','n','echo','/','t','running',7777,1000,'')", []).is_ok(), "seed v13 job")
-  debug_assert(station_store::ensure_job_ran_at_column(v13).is_ok(), "ensure_job_ran_at_column")
-  match station_store::update_job_state(v13, "j-v13", "stopped", None, None, Some(2000L)) {
-    Ok(changed) => debug_assert(changed, "v13 update_job_state succeeded")
+  debug_assert(v13_a.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(7777,1000,'job','v13')", []).is_ok(), "seed v13 proc")
+  debug_assert(v13_a.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,pgid,started_at,log) VALUES('j-v13','s1','n','echo','/','t','running',7777,1000,'')", []).is_ok(), "seed v13 job")
+  let v13_b = match sql_db::Db::attach(v13_path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13_b.exec("BEGIN IMMEDIATE").is_ok(), "v13_b hold write lock")
+  debug_assert(station_store::ensure_job_ran_at_column(v13_a).is_err(), "locked startup migration fails busy")
+  let _ = v13_b.exec("ROLLBACK")
+  let _ = v13_b.close()
+  // Now update_job_state runs without a prior successful startup migration: must auto-migrate ran_at and succeed!
+  match station_store::update_job_state(v13_a, "j-v13", "stopped", None, None, Some(2000L)) {
+    Ok(changed) => debug_assert(changed, "v13 update_job_state auto-migrated ran_at and succeeded")
     Err(e) => panic("v13 update_job_state failed: " + e.message)
   }
-  debug_assert(v13.first("SELECT 1 FROM processes WHERE pgid = 7777", []) is Ok(None), "v13 job process deleted")
-  let _ = v13.close()
+  debug_assert(v13_a.first("SELECT 1 FROM processes WHERE pgid = 7777", []) is Ok(None), "v13 job process deleted")
+  let _ = v13_a.close()
+  let _ = station_sys::unlink(v13_path)
+  let _ = station_sys::unlink(v13_path + "-wal")
+  let _ = station_sys::unlink(v13_path + "-shm")
 }
 
 test "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept marks and covering index plan" {
@@ -414,7 +459,7 @@ test "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept mark
   let _ = db.close()
 }
 
-test "parity(features): overview_capability_fields advertises terminal, projects, stationMove and canonical disabledRuntimes" {
+test "parity(features): assemble_overview_object emits terminal, projects, stationMove and canonical disabledRuntimes" {
   let cfg = base_codec::json_obj([
     ("acceptAutoChats", base_codec::json_bool(true)),
     (
@@ -427,11 +472,11 @@ test "parity(features): overview_capability_fields advertises terminal, projects
       ]),
     ),
   ])
-  let ov = overview_capability_fields(cfg, true)
+  let ov = assemble_overview_object(cfg, true, [("connects", base_codec::json_arr([]))])
   let feats = base_codec::json_stringify(prop(ov, "features"))
   debug_assert(feats == "[\"terminal\",\"projects\",\"stationMove\"]", "overview features mismatch: " + feats)
   let disabled = base_codec::json_stringify(prop(ov, "disabledRuntimes"))
   debug_assert(disabled == "[\"dsh\",\"pi\"]", "overview disabledRuntimes mismatch: " + disabled)
-  let empty = overview_capability_fields(base_codec::json_obj([]), false)
+  let empty = assemble_overview_object(base_codec::json_obj([]), false, [])
   debug_assert(base_codec::json_stringify(prop(empty, "disabledRuntimes")) == "[]", "empty disabledRuntimes")
 }

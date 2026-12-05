@@ -1100,10 +1100,7 @@ pub fn insert_message_in_tx(
 ) -> Result[(Int64, Bool), sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(msg.thread)
   let explicit_ts : Option[String] = match msg.ts {
-    Some(ts_val) => {
-      let tr = ts_val.trim()
-      if tr.length() > 0 { Some(tr) } else { None }
-    }
+    Some(ts_val) => if ts_val.length() > 0 { Some(ts_val) } else { None }
     None => None
   }
   match explicit_ts {
@@ -1198,14 +1195,11 @@ pub fn Store::insert_message(
   // Read-only fast path before acquiring the write lock (matches Node Store.insertMessage):
   // an already-recorded message ts returns immediately even while another writer holds BEGIN IMMEDIATE.
   match msg.ts {
-    Some(ts_val) => {
-      let tr = ts_val.trim()
-      if tr.length() > 0 {
-        match message_number_at(self.db, msg.thread, tr) {
-          Ok(Some(existing_n)) => return Ok((existing_n, false))
-          Ok(None) => ()
-          Err(e) => return Err(e)
-        }
+    Some(ts_val) => if ts_val.length() > 0 {
+      match message_number_at(self.db, msg.thread, ts_val) {
+        Ok(Some(existing_n)) => return Ok((existing_n, false))
+        Ok(None) => ()
+        Err(e) => return Err(e)
       }
     }
     None => ()

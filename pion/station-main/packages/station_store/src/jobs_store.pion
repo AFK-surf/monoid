@@ -457,30 +457,18 @@ pub let JOB_PROCESS_TARGET_SQL : String = "SELECT pgid, COALESCE(ran_at, started
 
 pub let DELETE_JOB_PROCESS_SQL : String = "DELETE FROM processes WHERE pgid = ?1 AND runtime = 'job' AND abs(started_at - ?2) < 5000"
 
-pub fn update_job_state(
-  db : sql_db::Db,
-  id : String,
-  state : String,
-  pgid : Option[Int64],
-  exit_code : Option[Int64],
-  ended_at : Option[Int64],
-  ran_at : Option[Int64] = None,
-  restarts : Option[Int64] = None,
-  token : Option[String] = None,
-  process_started_at : Option[Int64] = None,
-  queued : Option[Int64] = None,
-  started_at : Option[Int64] = None,
+fn update_job_state_once(
+  db : sql_db::Db, id : String, state : String, pgid : Option[Int64],
+  exit_code : Option[Int64], ended_at : Option[Int64], ran_at : Option[Int64],
+  restarts : Option[Int64], token : Option[String], process_started_at : Option[Int64],
+  queued : Option[Int64], started_at : Option[Int64],
 ) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    // Node uses this record to verify a process group before reattaching to it.
     if pgid.is_none() {
       match t.first(JOB_PROCESS_TARGET_SQL, [base_codec::json_str(id), opt_str_to_json(token)])? {
         Some(r) => match (row_i64_opt(r, "pgid"), row_i64_opt(r, "started_at")) {
           (Some(old_pgid), Some(job_started)) => {
-            let _ = t.run(
-              DELETE_JOB_PROCESS_SQL,
-              [sql_db::int64_to_json(old_pgid), sql_db::int64_to_json(job_started)],
-            )?
+            let _ = t.run(DELETE_JOB_PROCESS_SQL, [sql_db::int64_to_json(old_pgid), sql_db::int64_to_json(job_started)])?
           }
           _ => ()
         }
@@ -489,27 +477,32 @@ pub fn update_job_state(
     }
     let updated = t.run(
       "UPDATE jobs SET state = ?1, pgid = ?2, exit_code = ?3, ended_at = ?4, ran_at = COALESCE(?5, ran_at), restarts = COALESCE(?6, restarts), queued = COALESCE(?9, queued), started_at = COALESCE(?10, started_at) WHERE id = ?7 AND (?8 IS NULL OR token = ?8)",
-      [
-        base_codec::json_str(state),
-        opt_i64_to_json(pgid),
-        opt_i64_to_json(exit_code),
-        opt_i64_to_json(ended_at),
-        opt_i64_to_json(ran_at),
-        opt_i64_to_json(restarts),
-        base_codec::json_str(id),
-        opt_str_to_json(token),
-        opt_i64_to_json(queued),
-        opt_i64_to_json(started_at),
-      ],
+      [base_codec::json_str(state), opt_i64_to_json(pgid), opt_i64_to_json(exit_code), opt_i64_to_json(ended_at), opt_i64_to_json(ran_at), opt_i64_to_json(restarts), base_codec::json_str(id), opt_str_to_json(token), opt_i64_to_json(queued), opt_i64_to_json(started_at)],
     )?
     if updated > 0 && state == "running" {
       match (pgid, process_started_at) {
-        (Some(group), Some(started)) => persist_job_process(t,id,group,started)?
+        (Some(group), Some(started)) => persist_job_process(t, id, group, started)?
         _ => ()
       }
     }
     Ok(updated > 0)
   })
+}
+
+pub fn update_job_state(
+  db : sql_db::Db, id : String, state : String, pgid : Option[Int64],
+  exit_code : Option[Int64], ended_at : Option[Int64], ran_at : Option[Int64] = None,
+  restarts : Option[Int64] = None, token : Option[String] = None, process_started_at : Option[Int64] = None,
+  queued : Option[Int64] = None, started_at : Option[Int64] = None,
+) -> Result[Bool, sql_db::SqlError] {
+  match update_job_state_once(db, id, state, pgid, exit_code, ended_at, ran_at, restarts, token, process_started_at, queued, started_at) {
+    Ok(v) => Ok(v)
+    Err(e) if e.message.contains("ran_at") => {
+      ensure_job_ran_at_column(db)?
+      update_job_state_once(db, id, state, pgid, exit_code, ended_at, ran_at, restarts, token, process_started_at, queued, started_at)
+    }
+    Err(e) => Err(e)
+  }
 }
 
 pub fn list_running_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::SqlError] {

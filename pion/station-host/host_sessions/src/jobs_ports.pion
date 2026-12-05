@@ -208,17 +208,22 @@ fn signal_number(name : String) -> Int {
 
 fn abs_i64(v : Int64) -> Int64 { if v < 0L { -v } else { v } }
 
-/// Aligns with Node `jobs.ts:446,857` (`leftBehind` + `stillOurs` + `forgetProcess`):
-/// only signals a positive PGID when not held by a running job, recorded in `processes`
-/// with `runtime == "job"`, and whose actual OS process start time matches within 5000 ms.
+/// Aligns with Node `jobs.ts:446,857` & `ops/group.ts:27-50` (`leftBehind` + `stillOurs` + `endGroup` + `forgetProcess`):
+/// verifies `processes.runtime == "job"` and `stillOurs` (leader start time within 5000 ms, or on POSIX where a
+/// process group outlives its leader, leader exited while `group_alive(pgid)` is true), sends `SIGTERM`, polls
+/// `group_alive` for `grace_steps`, escalates to `SIGKILL` if still alive, then forgets the process record.
 fn end_left_behind_job(
   db : sql_db::Db,
   pgid : Int,
   id : String,
   running : Array[station_sessions_host::RunningJob],
+  group_outlives_leader : Bool,
+  grace_steps : Int,
   unfollow : (String) -> Unit,
   proc_start_ms : (Int) -> Option[Int64],
+  group_alive : (Int) -> Bool,
   signal_group : (Int, Int) -> Unit,
+  sleep_step : () -> Unit,
 ) -> Bool {
   if pgid <= 0 { return false }
   for r in running { if r.pgid == pgid { return false } }
@@ -226,13 +231,27 @@ fn end_left_behind_job(
     Ok(Some(p)) if p.runtime == "job" => p
     _ => return false
   }
-  let signalled = match proc_start_ms(pgid) {
-    Some(actual_ms) if abs_i64(actual_ms - rec.started_at) < 5000L => {
-      unfollow(id)
-      signal_group(pgid, station_sys::SIG_TERM)
-      true
+  let ours = match proc_start_ms(pgid) {
+    Some(actual_ms) => abs_i64(actual_ms - rec.started_at) < 5000L
+    None => group_outlives_leader && group_alive(pgid)
+  }
+  let mut signalled = false
+  if ours && group_alive(pgid) {
+    unfollow(id)
+    signal_group(pgid, station_sys::SIG_TERM)
+    signalled = true
+    let steps = if grace_steps > 0 { grace_steps } else { 1 }
+    let mut still_up = true
+    for _ in 0..<steps {
+      sleep_step()
+      if !group_alive(pgid) {
+        still_up = false
+        break
+      }
     }
-    _ => false
+    if still_up && group_alive(pgid) {
+      signal_group(pgid, station_sys::SIG_KILL)
+    }
   }
   let _ = station_store::forget_process(db, pgid)
   signalled
@@ -250,9 +269,13 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
         pgid,
         id,
         running,
+        !(station_ops::detect_os() is station_ops::PlatformOs::Windows),
+        50,
         fn(jid : String) { let _ = self.jobs.unfollow(jid) },
         station_sys::proc_start_time_ms,
+        fn(g : Int) -> Bool { alive(g, true) },
         fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) },
+        fn() { sleep_ms(self.w, 100) },
       )
       reply(Ok(base_codec::json_null()))
     },

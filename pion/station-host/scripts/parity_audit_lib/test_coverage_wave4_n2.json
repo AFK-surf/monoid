@@ -295,9 +295,10 @@
         "host_sessions/src/connects_live.pion & group_live.pion: switched Group outbound dedup and inbound quote lookup to station_store::message_number_at so edit entries sharing a ts are not misclassified as messages"
       ],
       "missing_assertions": [
+        "deferred_files lookup by file_id, downloaded_files key lookup and time-based prune EXPLAIN/runtime checks",
         "Full Slack Rig redelivery flow asserting zero file downloads and manually archived thread unhiding only on unseen mention"
       ],
-      "notes": "Fixed real dedup bug in station_store; verified duplicate message lookup, non-message UNIQUE error, and EXPLAIN QUERY PLAN on entries_ts/deferred_files/downloaded_files."
+      "notes": "Fixed kind=message dedup, exact ts matching (no trim), read-only duplicate fast path, and Group outbound/quote dedup; verified entries_ts and readops_views::DEFERRED_FILES_BY_NS_META_SQL plans."
     },
     {
       "ts_file": "station/test/instructions.test.ts",
@@ -501,8 +502,8 @@
         }
       ],
       "bugs_fixed": [
-        "station_store/src/jobs_store.pion: replaced correlated scalar subquery (`SCAN processes`) in update_job_state with PK lookup JOB_PROCESS_TARGET_SQL + PK DELETE_JOB_PROCESS_SQL",
-        "host_sessions/src/jobs_ports.pion: guarded end_left_behind_job with processes runtime=='job' and 5000ms OS start-time check before signalling PGID",
+        "station_store/src/jobs_store.pion: replaced correlated scalar subquery (`SCAN processes`) in update_job_state with PK lookup JOB_PROCESS_TARGET_SQL + PK DELETE_JOB_PROCESS_SQL and auto-migrating retry if v13 jobs.ran_at is missing",
+        "host_sessions/src/jobs_ports.pion: aligned end_left_behind_job with Node jobs.ts:446,857 & ops/group.ts:27-50 (runtime==job, 5000ms start-time / POSIX live-group check, SIGTERM -> SIGKILL escalation)",
         "station_store/src/store_bounded.pion & host_main/src/schema.pion: added O(1) ensure_job_ran_at_column migration on v13 fast-path DB open"
       ],
       "missing_assertions": [

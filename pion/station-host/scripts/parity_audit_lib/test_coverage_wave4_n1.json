@@ -191,7 +191,7 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(features): overview_capability_fields advertises terminal, projects, stationMove and canonical disabledRuntimes"
+          "test": "parity(features): assemble_overview_object emits terminal, projects, stationMove and canonical disabledRuntimes"
         }
       ],
       "bugs_fixed": [],
@@ -421,13 +421,18 @@
     },
     {
       "ts_file": "station/test/fb39-warm-auth-concurrency.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/sessions_actors/src/actor_run_test.pion",
+          "test": "r3 coverage: FB-39 passive turn does not auto-retry on auth failure"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "auth_retry short-circuit on dead/pinned profile, fallback switch when unpinned, and suppression on passive turns (nudge/title/refill)"
+        "Real AccountPool auth_retry short-circuit on dead/pinned profile and unpinned healthy fallback switching"
       ],
-      "notes": "Warm-runner auth_retry concurrency and passive-turn suppression harness requires multi-turn actor/account-pool integration test."
+      "notes": "Passive turn suppression on auth failure verified in sessions_actors/src/actor_run_test.pion; real AccountPool failover/pinning checks remain deferred."
     },
     {
       "ts_file": "station/test/fb66-tools-unreachable.test.ts",
@@ -474,11 +479,11 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(features): overview_capability_fields advertises terminal, projects, stationMove and canonical disabledRuntimes"
+          "test": "parity(features): assemble_overview_object emits terminal, projects, stationMove and canonical disabledRuntimes"
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/overview_admin.pion: added missing \"projects\" to overview_capability_fields() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]"
+        "host_sessions/src/overview_admin.pion: added missing \"projects\" to assemble_overview_object() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]"
       ],
       "missing_assertions": [
         "Dynamic beta-stage stationFeature() gating by config.json updateChannel vs installer CHANNEL file"
