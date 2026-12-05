@@ -12,6 +12,9 @@ on:
       - "cloud/src/login.ts"
       - "cloud/src/index.ts"
       - "cloud/src/api.ts"
+      - "cloud/src/account.ts"
+      - "cloud/src/password.ts"
+      - "cloud/src/push.ts"
       - "cloud/src/directory/types.ts"
       - "station/src/api/oldest.ts"
       - "client/core-ts/src/station/oldest.ts"
@@ -19,7 +22,9 @@ on:
       - "pion/rules/**"
       - "client/hermes-host/**"
       - "bin/stillfail.ps1"
-      - "client/core-ts/src/db/schema.ts"
+      - "client/core-ts/src/db/**"
+      - "client/core-ts/src/math-font.ts"
+      - "client/core-ts/src/mermaid-widths.ts"
       - ".github/workflows/pion-ui.yml"
       - ".github/win-warm.py"
       - ".github/test_win_warm.py"
@@ -39,6 +44,7 @@ permissions:
 
 jobs:
   plan:
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
@@ -53,11 +59,9 @@ jobs:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
-      - if: github.event_name == 'push' && github.ref != 'refs/heads/main'
-        run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - if: github.event_name == 'push' && github.ref != 'refs/heads/main'
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           sparse-checkout: |
             scripts/git-history.sh
@@ -72,9 +76,9 @@ jobs:
               echo "$k=true"
             done
           }
-          if [ "${{ github.event_name }}" != "push" ] || [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          if [ "${GITHUB_EVENT_NAME:-}" != "push" ] || [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
             emit_all | tee -a "$GITHUB_OUTPUT"
-            echo "Plan mode: full (${{ github.event_name }} / ${{ github.ref }})"
+            echo "Plan mode: full (${GITHUB_EVENT_NAME:-unknown} / ${GITHUB_REF:-unknown})"
             exit 0
           fi
           if ! bash scripts/git-history.sh main; then
@@ -87,13 +91,14 @@ jobs:
             emit_all | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! changed="$(git diff --name-only "$base" HEAD 2>/dev/null)"; then
+          changed_file="$RUNNER_TEMP/changed.z"
+          if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
             echo "::warning::git diff failed; failing open to full pion-ui run"
             emit_all | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
-          count="$(printf '%s\n' "$changed" | grep -c . || true)"
-          plan_out="$(printf '%s\n' "$changed" | python3 pion/app/scripts/ci_plan_pion_ui.py)"
+          count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
+          plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --nul < "$changed_file")"
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
           echo "Plan mode: branch ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
@@ -108,7 +113,7 @@ jobs:
 
   pion-ui-check:
     needs: [plan]
-    if: needs.plan.outputs.ui_check == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -437,7 +442,7 @@ jobs:
 
   pion-app-sfpages:
     needs: [plan]
-    if: needs.plan.outputs.ui_suites == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -594,7 +599,7 @@ jobs:
 
   pion-app-web-build:
     needs: [plan]
-    if: needs.plan.outputs.ui_suites == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -798,7 +803,7 @@ jobs:
 
   pion-app-pages-test:
     needs: [plan]
-    if: needs.plan.outputs.ui_suites == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -943,7 +948,7 @@ jobs:
 
   pion-app-sfapp-smoke:
     needs: [plan]
-    if: needs.plan.outputs.ui_suites == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -1111,7 +1116,7 @@ jobs:
 
   pion-app-ui-motion:
     needs: [plan]
-    if: needs.plan.outputs.ui_suites == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     strategy:
@@ -1254,7 +1259,7 @@ jobs:
 
   pion-app-pages-motion:
     needs: [plan]
-    if: needs.plan.outputs.ui_suites == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     strategy:
@@ -1395,7 +1400,7 @@ jobs:
 
   pion-app-replay-motion:
     needs: [plan]
-    if: needs.plan.outputs.ui_suites == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -1541,7 +1546,7 @@ jobs:
 
   pion-app-realsize:
     needs: [plan]
-    if: needs.plan.outputs.ui_suites == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -1703,7 +1708,7 @@ jobs:
 
   pion-app-replay-flows:
     needs: [plan]
-    if: needs.plan.outputs.ui_suites == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     strategy:
@@ -1858,7 +1863,7 @@ jobs:
 
   pion-app-host-build:
     needs: [plan]
-    if: needs.plan.outputs.host == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -2087,7 +2092,7 @@ jobs:
 
   pion-app-host-windows:
     needs: [plan]
-    if: needs.plan.outputs.host_win == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 3
     env:
@@ -2489,7 +2494,7 @@ jobs:
   # (`timeout`, Git Bash's) so what it said is shown.
   pion-app-host-windows-arm64:
     needs: [plan]
-    if: needs.plan.outputs.host_win == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 3
     env:
@@ -2808,7 +2813,7 @@ jobs:
 
   pion-app-ui-windows-arm64:
     needs: [plan]
-    if: needs.plan.outputs.ui_win == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_win == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 3
     env:
@@ -3149,7 +3154,7 @@ jobs:
   # natives run beside the client core.
   pion-client-core-test:
     needs: [plan]
-    if: needs.plan.outputs.client_core_test == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -3173,6 +3178,8 @@ jobs:
             pion/rules
             pion/app/scripts
             client/core-ts/src/db
+            client/core-ts/src/math-font.ts
+            client/core-ts/src/mermaid-widths.ts
             client/core-ts/src/features.ts
             client/core-ts/src/picture-relay.ts
             client/core-ts/src/util.ts
@@ -3354,7 +3361,7 @@ jobs:
   # saves none (`pion-client-core-test` saves them).
   pion-client-core-contract:
     needs: [plan]
-    if: needs.plan.outputs.client_core_contract == 'true'
+    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:

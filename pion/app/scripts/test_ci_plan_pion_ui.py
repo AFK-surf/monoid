@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ci_plan_pion_ui import ALL_KEYS, plan_paths
+
+PLANNER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci_plan_pion_ui.py")
 
 
 class PlanPionUiTest(unittest.TestCase):
@@ -75,6 +79,9 @@ class PlanPionUiTest(unittest.TestCase):
             "cloud/src/login.ts",
             "cloud/src/index.ts",
             "cloud/src/api.ts",
+            "cloud/src/account.ts",
+            "cloud/src/password.ts",
+            "cloud/src/push.ts",
             "cloud/src/directory/types.ts",
             "station/src/api/oldest.ts",
             "client/core-ts/src/station/oldest.ts",
@@ -83,10 +90,24 @@ class PlanPionUiTest(unittest.TestCase):
             expected = {k: (k == "client_core_contract") for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
 
-    def test_schema_only_runs_client_core_test(self) -> None:
-        res = plan_paths(["client/core-ts/src/db/schema.ts"])
-        expected = {k: (k == "client_core_test") for k in ALL_KEYS}
-        self.assertEqual(res, expected)
+    def test_schema_and_generator_inputs_run_client_core_test(self) -> None:
+        for p in (
+            "client/core-ts/src/db/schema.ts",
+            "client/core-ts/src/db/kept-cache.ts",
+            "client/core-ts/src/math-font.ts",
+            "client/core-ts/src/mermaid-widths.ts",
+        ):
+            res = plan_paths([p])
+            expected = {k: (k == "client_core_test") for k in ALL_KEYS}
+            self.assertEqual(res, expected, msg=p)
+
+        mixed = plan_paths(["pion/app/web/app.js", "client/core-ts/src/math-font.ts"])
+        self.assertTrue(mixed["ui_suites"])
+        self.assertTrue(mixed["client_core_test"])
+
+        mixed_mw = plan_paths(["pion/app/web/app.js", "client/core-ts/src/mermaid-widths.ts"])
+        self.assertTrue(mixed_mw["ui_suites"])
+        self.assertTrue(mixed_mw["client_core_test"])
 
     def test_hermes_host_runs_hosts_and_contract_not_ui_suites(self) -> None:
         res = plan_paths(["client/hermes-host/core_api.h"])
@@ -148,24 +169,73 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(wf_path), f"missing {wf_path}")
         workflow_paths: list[str] = []
         in_paths = False
-        for line in open(wf_path, encoding="utf-8"):
-            if line.strip() == "paths:":
-                in_paths = True
-                continue
-            if in_paths:
-                stripped = line.strip()
-                if not stripped or stripped.startswith("#"):
+        with open(wf_path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip() == "paths:":
+                    in_paths = True
                     continue
-                if stripped.startswith("- "):
-                    pat = stripped[2:].strip().strip('"').strip("'")
-                    workflow_paths.append(pat)
-                else:
-                    break
-        self.assertGreaterEqual(len(workflow_paths), 15, f"parsed too few paths: {workflow_paths}")
+                if in_paths:
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    if stripped.startswith("- "):
+                        pat = stripped[2:].strip().strip('"').strip("'")
+                        workflow_paths.append(pat)
+                    else:
+                        break
+        self.assertGreaterEqual(len(workflow_paths), 20, f"parsed too few paths: {workflow_paths}")
         for pat in workflow_paths:
             sample = pat.replace("/**", "/sample.pion")
             res = plan_paths([sample])
             self.assertTrue(any(res.values()), msg=f"uncovered workflow trigger path: {pat} (sample={sample})")
+        # Explicit coverage of live-contract and generator inputs in workflow paths
+        for required in (
+            "cloud/src/account.ts",
+            "cloud/src/password.ts",
+            "cloud/src/push.ts",
+            "client/core-ts/src/math-font.ts",
+            "client/core-ts/src/mermaid-widths.ts",
+            "client/core-ts/src/db/**",
+        ):
+            self.assertIn(required, workflow_paths, msg=f"missing trigger path in pion-ui.yml: {required}")
+
+    def test_real_git_diff_rename_and_non_ascii_with_nul(self) -> None:
+        """`git diff --no-renames --name-only -z` + `--nul` must catch renamed contract files and non-ASCII paths."""
+        with tempfile.TemporaryDirectory(prefix="pion-ui-plan-git-") as tmp:
+            def git(*args: str) -> bytes:
+                return subprocess.check_output(["git", *args], cwd=tmp)
+
+            git("init", "-q")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            os.makedirs(os.path.join(tmp, "cloud", "src"), exist_ok=True)
+            with open(os.path.join(tmp, "cloud", "src", "auth.ts"), "w", encoding="utf-8") as f:
+                f.write("export const validSecret = /^[a-z]+$/;\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "base")
+            base_sha = git("rev-parse", "HEAD").decode().strip()
+
+            # Rename cloud/src/auth.ts -> docs/moved.ts AND add non-ASCII pion/app/界面.pion
+            os.makedirs(os.path.join(tmp, "docs"), exist_ok=True)
+            git("mv", "cloud/src/auth.ts", "docs/moved.ts")
+            os.makedirs(os.path.join(tmp, "pion", "app"), exist_ok=True)
+            with open(os.path.join(tmp, "pion", "app", "界面.pion"), "w", encoding="utf-8") as f:
+                f.write("fn main() {}\n")
+            git("add", ".")
+            git("commit", "-q", "-m", "rename and non-ascii")
+
+            raw_diff = git("diff", "--no-renames", "--name-only", "-z", base_sha, "HEAD")
+            proc = subprocess.run(
+                [sys.executable, PLANNER_SCRIPT, "--nul"],
+                input=raw_diff,
+                capture_output=True,
+                check=True,
+            )
+            parsed = dict(line.split("=", 1) for line in proc.stdout.decode("utf-8").splitlines() if "=" in line)
+            self.assertEqual(parsed["client_core_contract"], "true", f"rename missed contract: {parsed}")
+            self.assertEqual(parsed["ui_check"], "true", f"non-ASCII path missed ui_check: {parsed}")
+            self.assertEqual(parsed["ui_suites"], "true", f"non-ASCII path missed ui_suites: {parsed}")
+            self.assertEqual(parsed["client_core_test"], "false", f"unexpected client_core_test: {parsed}")
 
 
 if __name__ == "__main__":

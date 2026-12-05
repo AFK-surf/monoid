@@ -43,6 +43,8 @@ ALL_TRIGGER_EXACT = frozenset({
 
 CLIENT_CORE_TEST_EXACT = frozenset({
     ".node-version",
+    "client/core-ts/src/math-font.ts",
+    "client/core-ts/src/mermaid-widths.ts",
     "client/core-ts/src/features.ts",
     "client/core-ts/src/picture-relay.ts",
     "client/core-ts/src/util.ts",
@@ -120,12 +122,20 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
     return out
 
 
+def read_paths_from_stream(nul: bool) -> list[str]:
+    if nul:
+        raw = sys.stdin.buffer.read()
+        return [part.decode("utf-8", errors="surrogateescape") for part in raw.split(b"\0") if part]
+    return sys.stdin.read().splitlines()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--all", action="store_true", help="Enable all jobs (fail-open / main / dispatch / call)")
+    ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin (git diff --no-renames --name-only -z)")
     args = ap.parse_args(argv)
 
-    paths = [] if args.all else sys.stdin.read().splitlines()
+    paths = [] if args.all else read_paths_from_stream(args.nul)
     res = plan_paths(paths, force_all=args.all)
     for k in ALL_KEYS:
         print(f"{k}={'true' if res[k] else 'false'}")
