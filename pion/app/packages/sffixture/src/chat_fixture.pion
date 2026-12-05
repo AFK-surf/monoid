@@ -315,7 +315,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : mbt_compat::Order
           with_memory_mbui_viz_message(rich_chat(f.older))
         } else if f.mode == "chat-file-links" {
           with_file_links(rich_chat(f.older))
-        } else if f.mode == "chat-service-link" || f.mode == "chat-service-link-stopped" {
+        } else if f.mode.starts_with("chat-service-link") {
           with_service_link(rich_chat(f.older))
         } else if f.mode == "chat-table-images" {
           with_table_images(rich_chat(f.older))
@@ -2157,9 +2157,9 @@ pub fn with_file_links(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
 }
 
 ///|
-/// MBUI_FIXTURE=chat-service-link (chat-service-link-stopped: the service stopped): a last message naming the first
-/// chat's web service (j-web) by a link within a sentence, its capsule over it and, with a mouse resting on it, its
-/// hover card.
+/// MBUI_FIXTURE=chat-service-link (-stopped: the service stopped; -long: its command a long one): a last message
+/// naming the first chat's web service (j-web) by a link within a sentence, its capsule over it and, with a mouse
+/// resting on it, its hover card.
 pub fn with_service_link(v : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
   match v {
     mbt_compat::MbtJson::Object(m) => {

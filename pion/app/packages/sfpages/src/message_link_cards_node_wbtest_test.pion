@@ -106,3 +106,32 @@ test "a web service link's hover card says how it stands, where, since when, its
     if now[3] != now[0] { panic("\{c.0}: card gone") }
   }
 }
+
+///|
+/// Where the words starting with `start` that `t` draws are: (x, width); None, nowhere.
+fn lc_at(t : ui::Tester, start : String) -> Option[(Double, Double)] {
+  for w in t.words() {
+    if w.0.starts_with(start) {
+      return Some((w.1, w.3))
+    }
+  }
+  None
+}
+
+///|
+test "a web service's hover card: a long command cut short before 复制链接; in a narrow window, all of it within the window" {
+  for c in [("chat-service-link-long", 760.0), ("chat-service-link", 340.0)] {
+    let t = ag_new_row(c.1, fn() { lc_service_msg() }, src=sffixture::fixture(c.0))
+    let (x, y) = said_piece(t, "pion-official-website")
+    t.run_for(ui::move_most_ms)
+    t.move_to(x, y)
+    t.run_for(hover_open_ms + ui::move_most_ms)
+    let open = lc_drawn(t)
+    guard lc_at(t, "复制链接") is Some((copy_x, copy_w)) else { panic("\{c.0} \{c.1}: 复制链接\n" + open) }
+    if copy_x + copy_w > c.1 { panic("\{c.0} \{c.1}: 复制链接 out of the window\n" + open) }
+    match lc_at(t, if c.0 == "chat-service-link-long" { "cd /srv" } else { "pnpm dev" }) {
+      Some((cx, cw)) => if cx + cw > copy_x { panic("\{c.0} \{c.1}: the command over 复制链接\n" + open) }
+      None => panic("\{c.0} \{c.1}: the command\n" + open)
+    }
+  }
+}

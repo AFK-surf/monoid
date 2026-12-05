@@ -178,7 +178,8 @@ pub fn peek_change_node(parent : view::View, pr : Bool, state : () -> String, st
     sf::style_node(rich, fn() { peek_rich }, loc="src/sfbase/peek_cards_node.mbt:133:5-133:45@stillfail")
     rich.box(fn(meta) {
       sf::style_node(meta, fn() { peek_change_meta }, loc="src/sfbase/peek_cards_node.mbt:135:7-135:54@stillfail")
-      peek_state_pill_node(meta, state, fn() { glyph(state()) }, state_words, loc="src/sfbase/peek_cards_node.mbt:136:7-141:8@stillfail")
+      // (none while it says no state: no empty pill)
+      meta.show(fn() { state_words() != "" }, fn(p) { peek_state_pill_node(p, state, fn() { glyph(state()) }, state_words, own=true) })
       meta.box(fn(r) {
         sf::style_node(r, fn() { peek_ref }, in_row=true, loc="src/sfbase/peek_cards_node.mbt:143:9-143:58@stillfail")
         // (its words as wide as they are, cut where it has not the room, as an old view's in a column are)

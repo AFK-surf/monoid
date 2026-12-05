@@ -202,7 +202,6 @@ fn service_link_hover_card(l : sf::LinkOf, src : sfbase::Source, href : String, 
   sf::LinkCard::{
     tile: false,
     body: fn(b) {
-      b.width(.Is(Some(peek_change_w))) |> ignore
       let job = fn() {
         match sfbase::link_card_ask(to) {
           Some((name, params)) => src.topic(name, params).get().value
