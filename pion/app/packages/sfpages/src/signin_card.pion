@@ -906,7 +906,11 @@ fn signin_took(core : settings::Core, station : String, ask : sfbase::SignInAsk)
   // (a login without a one-time code: sent without one; the page asks it on the card if it wants one)
   if step == "otp" {
     let code = if d.code == 0 { mbt_compat::str_trim(d.out, chars=" \n") } else { "" }
-    signin_send(core, station, ask, r.username, r.password, code)
+    // (what was read held only until it is sent)
+    let (username, password) = (r.username, r.password)
+    r.username = ""
+    r.password = ""
+    signin_send(core, station, ask, username, password, code)
     return
   }
   match d.trouble() {

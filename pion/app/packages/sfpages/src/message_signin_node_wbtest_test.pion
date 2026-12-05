@@ -1825,3 +1825,65 @@ test "a 1Password login confirmed by hand whose read ends once its message no lo
     }
   }
 }
+
+///|
+test "a 1Password read under way, what it read held for a one-time code, its message then no longer waiting for a login (a code asked, the person's step, left, expired): the run ended and what it read let go of as the message moves on, nothing sent" {
+  let items = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]}]"
+  let more = fn(status : String) {
+    let p : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://github.com")), ("farview", mbt_compat::MbtJson::False)]
+    if status != "" {
+      p.push(("status", mbt_compat::MbtJson::String(status)))
+    }
+    if status == "person" {
+      p.push(("why", mbt_compat::MbtJson::String("blocked")))
+    }
+    signin_post_with(more=mbt_compat::ordered_map_from_array(p))
+  }
+  for w in [760.0, 390.0] {
+    for then in ["code", "person", "left", "expired"] {
+      let at = "\{then} at \{mbt_compat::double_to_string(w)}"
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let post = signals::signal(more(""))
+      let t = card_new(w, signin_src(calls=calls), fn() { post.get() }, begun=fn() {
+        signin_reset()
+        sf::presenters_reset()
+        ui::fake_op_runs.clear()
+        ui::fake_op_pending.v = false
+        ui::fake_op.v = Some(fn(args) {
+          if args.contains("list") {
+            (0, items, "")
+          } else {
+            (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"kevin\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"}]}", "")
+          }
+        })
+      })
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用 1Password 登录")
+      signin_press(t, "手动选择条目")
+      t.run_for(motion::dialog_ms)
+      signin_press(t, "NPM Registry")
+      t.run_for(motion::dialog_ms)
+      // (a read under way, what an earlier one read held as a one-time code is asked)
+      ui::fake_op_pending.v = true
+      t.tap_text("确认填入")
+      t.run_for(ui::move_most_ms)
+      let id = match post.get().card {
+        Some(c) => match c.signin { Some(a) => a.id, None => "" }
+        None => ""
+      }
+      let r = signin_run(id)
+      r.username = "kevin"
+      r.password = "s3cret"
+      if r.run.untracked() is Option::None { panic("a read under way \{at}") }
+      post.set(more(then))
+      t.run_for(ui::move_most_ms)
+      t.run_for(motion::dialog_ms)
+      let r2 = signin_run(id)
+      if r2.run.untracked() is Some(_) { panic("the run ended \{at}") }
+      if r2.username != "" || r2.password != "" { panic("what it read let go of \{at}") }
+      ui::fake_op_pending.v = false
+      t.run_for(ui::move_most_ms)
+      if mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.fill" }).length() != 0 { panic("nothing sent \{at}") }
+    }
+  }
+}
