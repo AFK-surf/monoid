@@ -28,15 +28,19 @@ struct SearchHeld {
 /// The searches of every station held while shown (`link.memory`, `link.errors`, `#searches`, `#searchTimers`).
 struct StationSearches {
   held : Map[String, SearchHeld]
+  subchats : Map[String, Array[protocol::Topic]]
+  readers : Map[String, Int]
   mut next : Int64
 }
 
 fn StationSearches::new() -> StationSearches {
-  StationSearches::{ held: Map::new(), next: 0L }
+  StationSearches::{ held: Map::new(), subchats: Map::new(), readers: Map::new(), next: 0L }
 }
 
 fn StationSearches::clear(self : StationSearches) -> Unit {
   self.held.clear()
+  self.subchats.clear()
+  self.readers.clear()
 }
 
 /// What a station is asked for a search (`#search`): `GET /search?q=&kinds=&limit=&archived=1&again=1`.
@@ -139,7 +143,14 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
           }
           StationGot::NotAnswered(why) => now.refused = Some((0, host_failure(self.lang, why)))
         }
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key || t.name == "chatSubchats" })
+        self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+          let parent = protocol::topic_key(t)
+          if parent == key { return true }
+          for child in self.station_searches.subchats.get(parent).unwrap_or([]) {
+            if protocol::topic_key(child) == key { return true }
+          }
+          false
+        })
       }
       None => ()
     }

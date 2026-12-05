@@ -68,6 +68,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       }
       self.device_touch("prefs")
       self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "prefs" })
+      if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() ||
+      base_codec::json_get(params, "failsGone").is_some() || base_codec::json_get(params, "lang").is_some() {
+        self.push_topic_changes("workspaceMarks")
+      }
       if base_codec::json_get(params, "stationUpdatesDismissed").is_some() {
         self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
       }

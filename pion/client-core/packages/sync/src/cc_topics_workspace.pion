@@ -152,6 +152,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     _ => self.workspace
   }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_workspace(ws_scope))
+  let clock = self.station_clock()
   match views::project_profiles(
     self.db,
     ws_scope,
@@ -161,6 +162,8 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     keep_rows=self.profile_models.edits.length() == 0,
     decorate=Some(self.profile_decorator()),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
+    refill=Some(fn(window : base_codec::Json) -> base_codec::Json { present::kept_window_refills(window, clock) }),
+    online_at=Some(fn(st : String) -> Option[Bool] { self.profile_station_link(st) }),
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -171,6 +174,13 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
 fn ClientCore::profile_decorator(self : ClientCore) -> (base_codec::Json) -> base_codec::Json {
   let lang = self.lang
   fn(p : base_codec::Json) -> base_codec::Json { present::present_profile(p, lang) }
+}
+
+fn ClientCore::profile_station_link(self : ClientCore, st : String) -> Option[Bool] {
+  match self.station_links.get(st) {
+    Some(link) => Some(link.state == "online")
+    None => None
+  }
 }
 
 /// The `profilesOverview` topic.
@@ -186,11 +196,13 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
     present::fm_served,
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
+    keep_rows=self.profile_models.edits.length() == 0,
     decorate=Some(self.profile_decorator()),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
+    online_at=Some(fn(st : String) -> Option[Bool] { self.profile_station_link(st) }),
   ) {
     sql::SqlResult::Ok(items) => {
-      let pools = present::profiles_overview(items, fn(st : String) -> base_codec::Json { self.profile_pace_value(st) }, self.rt.now(), self.utc_offset_min)
+      let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_value(st) }, self.choose_now(), self.utc_offset_min)
       return Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

@@ -1,0 +1,47 @@
+// `cloud.ts` forgetGoneStations: a workspace can stay while one of its stations goes.
+
+import "base_codec"
+import "protocol"
+
+fn ClientCore::cloud_stations_gone(self : ClientCore, ws : CloudWorkspace) -> Array[String] {
+  if self.db.is_read_only() { return [] }
+  let raw = match base_codec::json_get(ws.raw, "stations") {
+    Some(base_codec::Json::Arr(rows)) => rows
+    _ => return []
+  }
+  if raw.length() != ws.stations.length() { return [] }
+  let wanted : Map[String, Bool] = Map::new()
+  for row in ws.stations {
+    match resolve_station_for_workspace(ws.id, row.id) {
+      Ok(addr) => wanted.set(addr, true)
+      Err(_) => return []
+    }
+  }
+  let prefix = ws.id + "/"
+  let gone : Array[String] = []
+  for row in list_workspace_stations(self.db, ws.id) {
+    let st = resolve_station_for_workspace(ws.id, row.id).unwrap_or("")
+    if st.starts_with(prefix) && wanted.get(st).is_none() { gone.push(st) }
+  }
+  gone
+}
+
+fn ClientCore::forget_station_memory(self : ClientCore, st : String) -> Unit {
+  self.detach_station_transport(st)
+  self.local_outbox.clear_station(st)
+  self.composers.clear_station(st)
+  self.forget_drawn_chats(st, [])
+  self.forget_chat_pages(st + "\u{01}")
+  self.drop_md_stores_for([st])
+  self.station_links.remove(st)
+  self.profile_pace.remove(st)
+}
+
+fn ClientCore::refresh_forgotten_station(self : ClientCore, st : String) -> Unit {
+  let affected = fn(topic : protocol::Topic) -> Bool {
+    let address = topic_text(topic, "station")
+    address != "" && self.membership.canonicalize(address, fallback_ws=self.workspace) == st
+  }
+  self.router.invalidate_kept_where(affected)
+  self.push_subs_where(affected)
+}

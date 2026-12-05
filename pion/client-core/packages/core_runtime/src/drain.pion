@@ -120,6 +120,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::ChatsChanged(st, ids) => {
           chat_commit = true
           sess.core.forget_drawn_chats(st, ids)
+          sess.core.workspace_marks_changed(st, ids)
           // (what was classified from here and is done: shown as the station says it from now on)
           sess.core.classify_rows_changed(st)
           refresh_chats = true
@@ -140,8 +141,11 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chats = true
           refresh_marks = true
           match store::get_chat_by_thread(sess.db, st, th) {
-            sql::SqlResult::Ok(Some(rec)) => push_unique_chat_key(changed_chat_keys, seen_chat_keys, st, rec.id)
-            _ => { all_chats_dirty = true }
+            sql::SqlResult::Ok(Some(rec)) => {
+              sess.core.workspace_marks_changed(st, [rec.id])
+              push_unique_chat_key(changed_chat_keys, seen_chat_keys, st, rec.id)
+            }
+            _ => { all_chats_dirty = true; sess.core.workspace_marks_changed(st, []) }
           }
         }
         // a chat asked for here shown, made or not made; a window moved; a message not gone taken back or refused

@@ -584,6 +584,16 @@ pub fn ClientCore::commit_cloud_workspace(
     _ => None
   }
 
+  let gone_stations = self.cloud_stations_gone(ws)
+  let station_tables = if gone_stations.length() > 0 {
+    match detect_existing_optional_tables(self.db) {
+      sql::SqlResult::Ok(tables) => tables
+      sql::SqlResult::Err(e) => {
+        self.membership.leave_commit_guard()
+        return Err(e.to_string())
+      }
+    }
+  } else { [] }
   let snap = self.membership.snapshot_for_tx()
   for i in 0..<ws.stations.length() {
     let _ = self.membership.bind_station_checked(ws.id, ws.stations[i].id)
@@ -593,6 +603,10 @@ pub fn ClientCore::commit_cloud_workspace(
   let kept_goes = full_read || !(merged_role_opt == Some("owner") || merged_role_opt == Some("admin"))
   let burst = sql::Burst::new(self.db)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match forget_stations_in_burst(b, gone_stations, station_tables) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     match b.run(sql_workspace_put(), params=[
       base_codec::json_str(ws.id),
       base_codec::json_str(raw_json),
@@ -718,6 +732,7 @@ pub fn ClientCore::commit_cloud_workspace(
     confirm_cloud_after = true
   }
   self.membership.leave_commit_guard()
+  for st in gone_stations { self.forget_station_memory(st) }
   if pause_streams_after {
     self.pause_workspace_streams_if_unadmitted(ws.id)
   }
@@ -760,6 +775,8 @@ pub fn ClientCore::commit_cloud_workspace(
       None => ()
     }
   }
+  for st in gone_stations { self.refresh_forgotten_station(st) }
+  self.push_topic_changes("workspaceMarks")
   // (its stations may have changed, one taken out: what is pending of the person's own lock brought as they stand now,
   // `stationsChanged`)
   self.personal_stations_changed()

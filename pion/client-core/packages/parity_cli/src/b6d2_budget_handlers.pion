@@ -31,6 +31,15 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
       sql::SqlResult::Err(e) => err_resp(e.to_string())
     }
   }
+  if op == "budget.link" {
+    let state = match j_s(args, "state") {
+      "online" => sync::ConnectionState::Connected
+      "reconnecting" => sync::ConnectionState::Reconnecting(1000)
+      _ => sync::ConnectionState::Disconnected("offline")
+    }
+    sess.core.note_station_link(j_s(args, "station"), state)
+    return ok_resp(base_codec::json_bool(true))
+  }
   if op == "budget.session" { return ok_resp(base_codec::json_bool(store::session_detail_put(sess.db, sess.core.station, j_s(args, "key"), get_json(args, "value")))) }
   if op == "budget.outboxCount" {
     if j_b(args, "load") {
@@ -81,6 +90,22 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
   }
   if op == "budget.viewWork" { return budget_view_work(args, sess) }
+  if op == "budget.advance" {
+    sess.rt.advance(j_i(args, "ms"))
+    return budget_pending_wire(sess)
+  }
+  if op == "budget.cloudWorkspace" {
+    let view = get_json(args, "value")
+    let parsed = match sync::parse_cloud_workspace_strict(view, sess.core.workspace) {
+      Ok(ws) => ws
+      Err(e) => return err_resp(e)
+    }
+    match sess.core.commit_cloud_workspace(parsed) {
+      Ok(true) => return budget_pending_wire(sess)
+      Ok(false) => return err_resp("workspace commit skipped")
+      Err(e) => return err_resp(e)
+    }
+  }
   if op == "budget.replay" { return budget_replay(args, sess) }
   if op == "budget.entries" {
     return match sess.core.events.apply_thread_entries(j_i(args, "thread"), args, quiet=true) {
@@ -129,6 +154,17 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   sess.core.set_viewer(j_s(args, "email"), sub=j_s(args, "sub"), role="owner")
   sess.core.note_station_link(sess.core.station, sync::ConnectionState::Connected)
   return ok_resp(base_codec::json_bool(true))
+}
+
+fn budget_pending_wire(sess : ParityCoreSession) -> String {
+  let frames : Array[base_codec::Json] = []
+  for item in sess.core.drain_pending_wire_events() {
+    match base_codec::json_parse(item.0) {
+      base_codec::JsonParseResult::Ok(frame) => frames.push(frame)
+      _ => return err_resp("bad frame")
+    }
+  }
+  ok_resp(base_codec::json_arr(frames))
 }
 
 /// The fixture supplies projected values. The subscription, keep token, diff, and wire encoder are the core's.

@@ -1,0 +1,396 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+export function registerCoreTests(openDb, getPion, putChat, writes) {
+  test("a chat row follows its session even when the stored id differs", async () => {
+    const sql = openDb("named-chat.db");
+    const pion = getPion();
+    const station = "ws/st";
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({ id: "ws", role: "owner", stations: [{ id: "st" }] })]);
+      const row = (id, session, title) => ({ id, session, title, agents: [], lastActiveAt: 1 });
+      const first = row("a", "session-a", "First");
+      const other = row("b", "session-b", "Second");
+      for (const chat of [first, other]) sql.run("INSERT INTO chat(station,id,session,title,archived,ord,json) VALUES (?,?,?,?,0,1,?)",
+        [station, chat.id, chat.session, chat.title, JSON.stringify(chat)]);
+      await pion.call(sql, "budget.open", { workspace: "ws", station, sub: "s1", email: "lin@example.com", openAccount: true });
+      const subscribe = (id, session) => pion.call(sql, "core.wire", { msg: { id, subscribe: { topic: "chatRow", station, session } } });
+      const before = (await subscribe(21, first.session)).value;
+      assert.equal(before.title, "First");
+      assert.equal((await subscribe(22, other.session)).value.title, "Second");
+      assert.equal((await subscribe(23, "session-c")).value, null);
+      const observed = [];
+      const traced = { ...sql, all(query, params) {
+        if (/FROM chat\b/.test(query) && /session = \?/.test(query)) observed.push(params.at(-1));
+        return sql.all(query, params);
+      } };
+      await pion.call(traced, "budget.snapshot", { chats: [{ ...first, title: "Changed" }, row("c", "session-c", "Arrived")] });
+      const frames = await pion.call(sql, "budget.advance", { ms: 0 });
+      assert.deepEqual(frames.map(f => f.id), [21, 23]);
+      const updated = frames[0].value ?? await pion.call(sql, "collections.applyKeyed", { value: before, ops: frames[0].delta });
+      assert.equal(updated.title, "Changed");
+      const arrived = frames[1].value ?? await pion.call(sql, "collections.applyKeyed", { value: null, ops: frames[1].delta });
+      assert.equal(arrived.title, "Arrived");
+      assert.ok(observed.includes("session-a"));
+      assert.ok(!observed.includes("session-b"));
+    } finally {
+      sql.close();
+    }
+  });
+
+  test("a sub-chat search releases the station search when its last reader changes", async () => {
+    const sql = openDb("subchat-dependency.db");
+    const pion = getPion();
+    const station = "ws/st";
+    const parent = { id: "parent", thread: 1, session: "parent", title: "Parent", agents: [] };
+    const child = { id: "child", thread: 2, session: "child", title: "Example child", agents: [] };
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({ id: "ws", role: "owner", stations: [{ id: "st" }] })]);
+      const put = (row) => sql.run("INSERT OR REPLACE INTO chat(station,id,thread,session,archived,ord,json) VALUES (?,?,?,?,0,1,?)",
+        [station, row.id, row.thread, row.session, JSON.stringify(row)]);
+      put({ ...parent, opened: [{ session: "child" }] });
+      put(child);
+      await pion.call(sql, "budget.open", { workspace: "ws", station, email: "lin@example.com", sub: "s1", openAccount: true });
+      const wire = msg => pion.call(sql, "core.wire", { msg });
+      const subscribe = { topic: "chatSubchats", station, thread: 1, q: "Example" };
+      assert.equal((await wire({ id: 21, subscribe })).value.reading, true);
+      let value = (await wire({ id: 22, subscribe })).value;
+      const apply = async (frame) => frame.value ?? pion.call(sql, "collections.applyKeyed", { value, ops: frame.delta });
+      for (const frame of await pion.call(sql, "budget.advance", { ms: 200 })) {
+        if (frame.id === 22) value = await apply(frame);
+      }
+      await wire({ id: 21, unsubscribe: true });
+      const search = { topic: "stationSearch", station, q: "Example", kind: "chat,message", limit: 200 };
+      assert.deepEqual((await wire({ id: 31, subscribe: search })).value, {});
+      await wire({ id: 31, unsubscribe: true });
+      await pion.call(sql, "budget.snapshot", { chats: [{ ...parent, opened: [] }] });
+      const [updated] = await pion.call(sql, "core.refreshTopic", { topic: "chatSubchats" });
+      assert.equal(updated.id, 22);
+      assert.deepEqual((await apply(updated)).items, []);
+      assert.equal((await wire({ id: 32, subscribe: search })).waiting, true);
+    } finally {
+      sql.close();
+    }
+  });
+
+  test("a cloud station removal refreshes only its active thread and log readers", async () => {
+    const sql = openDb("forgotten-station.db");
+    const pion = getPion();
+    const workspace = "01J5N8Y2R4N7SZ6EM8KJQRXDC8";
+    const st = workspace + "/maple";
+    const sibling = workspace + "/oak";
+    const email = "lin@example.com";
+    const view = (rev, ids) => ({ id: workspace, role: "owner", rev, stations: ids.map(id => ({ id })) });
+    try {
+      await pion.open(sql);
+      sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+        user: { sub: "s1", email }, workspaces: [{ id: workspace, role: "owner" }],
+      })]);
+      sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify(view(1, ["maple", "oak"]))]);
+      for (const addr of [st, sibling]) {
+        sql.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,1,1,1,?)", [addr, JSON.stringify({ id: 1, title: "Example", last: 1 })]);
+        sql.run("INSERT INTO entry(station,thread,n,json) VALUES (?,1,1,?)", [addr, JSON.stringify({
+          n: 1, kind: "message", authorKind: "person", author: email, text: "Kept message", at: 1,
+        })]);
+      }
+      await pion.call(sql, "budget.open", { workspace, station: st, sub: "s1", email, openAccount: true });
+      const ask = (id, topic, station) => pion.call(sql, "core.wire", { msg: { id, subscribe: { topic, station, thread: 1 } } });
+      assert.equal((await ask(11, "chat", st)).value.messages[0].text, "Kept message");
+      assert.ok((await ask(12, "chatOutline", st)).value);
+      assert.equal((await ask(13, "chat", sibling)).value.messages[0].text, "Kept message");
+      sql.exec("CREATE TRIGGER prevent_entry_forget BEFORE DELETE ON entry BEGIN SELECT RAISE(ABORT, 'held'); END");
+      await assert.rejects(pion.call(sql, "budget.cloudWorkspace", { value: view(2, ["oak"]) }), /held/);
+      assert.deepEqual(sql.all("SELECT station FROM thread ORDER BY station").map(row => row[0]), [st, sibling]);
+      assert.deepEqual(await pion.call(sql, "budget.advance", { ms: 0 }), []);
+      sql.exec("DROP TRIGGER prevent_entry_forget");
+      const frames = await pion.call(sql, "budget.cloudWorkspace", { value: view(2, ["oak"]) });
+      assert.deepEqual(frames.filter(frame => frame.id > 0).map(frame => frame.id).sort(), [11, 12]);
+      assert.deepEqual(sql.all("SELECT station FROM thread ORDER BY station").map(row => row[0]), [sibling]);
+      assert.deepEqual(sql.all("SELECT station FROM entry ORDER BY station").map(row => row[0]), [sibling]);
+    } finally {
+      sql.close();
+    }
+  });
+
+  test("workspace marks read only the changed chat at both database sizes", async () => {
+    for (const count of [40, 120]) {
+      const sql = openDb("marks-" + count + ".db");
+      const pion = getPion();
+      const station = "ws/st";
+      const sibling = "other/st";
+      const email = "lin@example.com";
+      try {
+        await pion.open(sql);
+        sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+          user: { sub: "s1", email },
+          workspaces: ["ws", "other"].map(id => ({ id, name: id, role: "owner" })),
+        })]);
+        for (const workspace of ["ws", "other"]) {
+          sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({
+            id: workspace, name: workspace, role: "owner", stations: [{ id: "st", name: "Studio" }],
+          })]);
+        }
+        const input = (id, title, mine = true) => ({ id, title, session: id, mine, unread: mine, agents: [], lastActiveAt: 60_000 });
+        for (const address of [station, sibling]) {
+          for (let i = 0; i < count; i++) {
+            const row = input("row-" + i, "Original");
+            sql.run("INSERT INTO chat(station,archived,id,ord,last_active,mine,unread,tone,json) VALUES (?,0,?,?,?,?,?,?,?)",
+              [address, row.id, i, row.lastActiveAt, 1, 1, "done", JSON.stringify(row)]);
+          }
+        }
+        putChat(sql, "unmarked", input("unmarked", "Original", false));
+        await pion.call(sql, "budget.open", { workspace: "ws", station, email, sub: "s1", openAccount: true });
+        const subscribe = { topic: "workspaceMarks" };
+        const first = await pion.call(sql, "core.wire", { msg: { id: 11, subscribe } });
+        assert.equal(first.value.workspaces.ws.unread, count);
+        assert.equal(first.value.workspaces.other.unread, count);
+        const reads = [];
+        const observed = {
+          ...sql,
+          all(query, params) {
+            const rows = sql.all(query, params);
+            if (/c\.tone IS NOT NULL OR c\.asks = 1/.test(query) || /tone IS NOT NULL OR asks = 1/.test(query)) {
+              reads.push({ params, ids: rows.map(row => row[0]) });
+            }
+            return rows;
+          },
+        };
+        const refresh = () => pion.call(observed, "core.refreshTopic", { topic: "workspaceMarks" });
+        assert.deepEqual(await refresh(), []);
+        assert.deepEqual(reads, [], "an unchanged workspace reads no marked rows");
+        for (const state of ["offline", "reconnecting", "online"]) {
+          await pion.call(observed, "budget.link", { station, state });
+          assert.deepEqual(await refresh(), []);
+        }
+        assert.deepEqual(reads, [], "link changes leave the marks alone");
+        const prefs = (params) => pion.call(observed, "core.wire", { msg: { id: 91, call: "prefs.set", params } });
+        assert.ok("ok" in await prefs({ workspace: "other" }));
+        assert.deepEqual(await refresh(), []);
+        assert.deepEqual(reads, [], "switching workspaces reads no marked rows");
+        assert.ok("ok" in await prefs({ workspace: "ws" }));
+        await pion.call(sql, "budget.snapshot", { chats: [input("row-1", "Changed")] });
+        const changed = await refresh();
+        assert.equal(changed.length, 1);
+        const frame = changed[0];
+        const value = frame.value ?? await pion.call(sql, "collections.applyKeyed", { value: first.value, ops: frame.delta });
+        assert.equal(value.workspaces.ws.items.find(row => row.session === "row-1").title, "Changed");
+        assert.deepEqual(value.workspaces.other.items, first.value.workspaces.other.items);
+        assert.deepEqual(reads.map(r => r.params.at(-1)), [station]);
+        assert.deepEqual(reads[0].ids, ["row-1"]);
+        reads.length = 0;
+        await pion.call(sql, "budget.snapshot", { chats: [input("unmarked", "Unmarked edit", false)] });
+        assert.deepEqual(await refresh(), []);
+        assert.deepEqual(reads.map(r => r.ids), [[]], "an unmarked change reads no marked row");
+        reads.length = 0;
+        assert.ok("ok" in await prefs({ badgeKinds: { done: false } }));
+        const badge = (await pion.call(sql, "budget.advance", { ms: 0 })).find(f => f.id === 11);
+        const withoutDone = badge.value ?? await pion.call(sql, "collections.applyKeyed", { value, ops: badge.delta });
+        assert.equal(withoutDone.badge, 0);
+        assert.equal(withoutDone.badgeKinds.done, false);
+        assert.deepEqual(reads, [], "changing badge rules reuses the row parts");
+      } finally {
+        sql.close();
+      }
+    }
+  });
+
+  test("profiles and profilesOverview share the same kept station rows", async () => {
+    const sql = openDb("profile-rows.db");
+    try {
+      const pion = getPion();
+      await pion.open(sql);
+      const station = "ws/st";
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [
+        JSON.stringify({ id: "ws", name: "Example", role: "owner", stations: [{ id: "st", name: "Studio" }] }),
+      ]);
+      sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [station, JSON.stringify({
+        id: "st", name: "Studio", online: true, profiles: [{
+          id: "c1", name: "Claude", runtime: "claude", access: { kind: "subscription" }, enabled: true,
+          quota: { state: "ok", windows: [{ label: "Weekly", kind: "weekly", minutes: 10080, usedPercent: 40 }] },
+        }],
+      })]);
+      await pion.call(sql, "budget.open", { workspace: "ws", station, email: "lin@example.com", sub: "s1", openAccount: true });
+      const first = await pion.call(sql, "core.wire", { msg: { id: 1, subscribe: { topic: "profiles", scope: "ws" } } });
+      assert.equal(first.value.items[0].profile.id, "c1");
+      assert.equal(first.value.items[0].profile.quota.windows[0].minutes, undefined);
+      assert.equal(first.value.items[0].profile.quota.windows[0].kind, undefined);
+      const kept = sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]);
+      assert.equal(kept.length, 1);
+      const sourceReads = [];
+      const observed = {
+        ...sql,
+        all(query, params) {
+          if (/\bprofiled\b/.test(query)) sourceReads.push(query);
+          return sql.all(query, params);
+        },
+      };
+      pion.ran = [];
+      const overview = await pion.call(observed, "core.wire", {
+        msg: { id: 2, subscribe: { topic: "profilesOverview", scope: "ws" } },
+      });
+      assert.deepEqual(overview.value.pools.map(({ title, nowPct }) => [title, nowPct]), [["Claude", 60]]);
+      assert.equal(sourceReads.length, 1);
+      assert.match(sourceReads[0], /CASE WHEN r\.rows IS NULL THEN p\.profiled END/);
+      assert.equal(writes(pion.ran).length, 0, "the prepared data serves both pages without replacing their source");
+      assert.deepEqual(sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]), kept);
+    } finally {
+      sql.close();
+    }
+  });
+
+  test("an account list excludes a borrowed profile withheld from the workspace", async () => {
+    const sql = openDb("withheld-profile.db");
+    try {
+      const pion = getPion();
+      await pion.open(sql);
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({
+        id: "ws", name: "Example", role: "owner", stations: [{ id: "st" }, { id: "other" }],
+      })]);
+      const share = { id: "subscription", host: "st" };
+      const profile = { name: "Claude", runtime: "claude", email: "lin@example.com", access: { kind: "subscription" } };
+      const put = (id, p) => sql.run("INSERT OR REPLACE INTO station(address,kind,json) VALUES (?,'overview',?)", [
+        "ws/" + id, JSON.stringify({ id, online: true, profiles: [p] }),
+      ]);
+      put("st", { ...profile, id: "local", serves: true, share: { ...share, role: "host" } });
+      const copy = { ...profile, id: "copy", withheld: ["ws"], share: { ...share, role: "user" }, usedBy: ["connect"] };
+      put("other", { ...copy, serves: false });
+      const list = () => pion.call(sql, "l5real.kept", { topic: "profiles", lang: "en" });
+      const hidden = (await list()).items;
+      assert.deepEqual(hidden.map(x => [x.profile.id, x.usedCount]), [["local", 0]]);
+      put("other", { ...copy, serves: true });
+      assert.deepEqual((await list()).items.map(x => [x.profile.id, x.usedCount]), [["local", 1]]);
+    } finally {
+      sql.close();
+    }
+  });
+
+  test("kept accounts refresh their refill words without rebuilding station profiles", async () => {
+    const sql = openDb("profiles-refill.db");
+    const pion = getPion();
+    try {
+      await pion.open(sql);
+      const station = "ws/st";
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws',?)", [JSON.stringify({
+        id: "ws", name: "Example", role: "owner", stations: [{ id: "st", name: "Studio" }],
+      })]);
+      sql.run("INSERT INTO station(address,kind,json) VALUES (?,'overview',?)", [station, JSON.stringify({
+        id: "st", name: "Studio", online: true, profiles: [{
+          id: "one", name: "Claude", runtime: "claude", access: { kind: "subscription" },
+          quota: { state: "ok", windows: [{ label: "Allowance", kind: "rolling", minutes: 300, usedPercent: 80, resetsAt: 300_000 }] },
+        }],
+      })]);
+      await pion.call(sql, "budget.open", { workspace: "ws", station, sub: "s1", email: "lin@example.com", openAccount: true });
+      const wire = msg => pion.call(sql, "core.wire", { msg });
+      const subscribe = { topic: "profiles", scope: "ws" };
+      for (const [index, lang] of ["en", "zh"].entries()) {
+        const changed = await wire({ id: 12, call: "prefs.set", params: { language: lang } });
+        assert.ok("ok" in changed, JSON.stringify(changed));
+        const id = 21 + index;
+        const before = (await wire({ id, subscribe })).value;
+        const window = v => v.items[0].profile.quota.windows[0];
+        assert.equal(typeof window(before).refills, "string");
+        assert.equal(window(before).left, 20);
+        assert.equal(window(before).kind, undefined);
+        assert.equal(window(before).minutes, undefined);
+        assert.equal(window(before).resetsAt, undefined);
+        const stored = sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]);
+        assert.deepEqual(stored.map(r => r[0]), [`pion/1/${lang}/accounts`]);
+        const raw = JSON.parse(stored[0][1])[0].row.quota.windows[0];
+        assert.deepEqual([raw.kind, raw.minutes, raw.resetsAt], ["rolling", 300, 300_000]);
+        pion.ran = [];
+        const frame = (await pion.call(sql, "budget.advance", { ms: 60_000 })).find(frame => frame.id === id);
+        const value = frame.value ?? await pion.call(sql, "collections.applyKeyed", { value: before, ops: frame.delta });
+        assert.notEqual(window(value).refills, window(before).refills);
+        assert.deepEqual(value, {
+          ...before,
+          items: before.items.map(row => ({ ...row, profile: { ...row.profile, quota: {
+            ...row.profile.quota,
+            windows: [{ ...window(before), refills: window(value).refills }],
+          } } })),
+        });
+        assert.equal(writes(pion.ran).length, 0);
+        assert.deepEqual(sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]), stored);
+        await pion.call(sql, "budget.link", { station, state: "offline" });
+        const offline = (await pion.call(sql, "core.refreshTopic", { topic: "profiles" }))[0];
+        const offlineValue = offline.value ?? await pion.call(sql, "collections.applyKeyed", { value, ops: offline.delta });
+        assert.equal(offlineValue.items[0].usable, false);
+        assert.deepEqual(sql.all("SELECT key,rows FROM profile_row WHERE address=?", [station]), stored);
+        await pion.call(sql, "budget.link", { station, state: "online" });
+        await wire({ id, unsubscribe: true });
+      }
+    } finally {
+      sql.close();
+    }
+  });
+
+  test("the same stored chat can appear in search with a share action and in the sidebar without it", async () => {
+    const sql = openDb("search-shape.db");
+    try {
+      const pion = getPion();
+      await pion.open(sql);
+      const station = "ws/st";
+      const email = "lin@example.com";
+      for (const workspace of ["ws", "other"]) {
+        sql.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({
+          id: workspace, role: "owner", stations: workspace === "ws" ? [{ id: "st", name: "Studio" }] : [],
+        })]);
+      }
+      sql.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({
+        user: { sub: "s1", email },
+        workspaces: ["ws", "other"].map(id => ({ id, name: id, role: "owner" })),
+      })]);
+      putChat(sql, "run", { session: "run", title: "Example", creator: { id: email }, agents: [] });
+      await pion.call(sql, "budget.open", { workspace: "ws", station, email, sub: "s1", openAccount: true });
+      const ask = (id, subscribe) => pion.call(sql, "core.wire", { msg: { id, subscribe: { scope: "ws", ...subscribe } } });
+      for (let i = 0; i < 2; i++) {
+        const searched = (await ask(i * 2 + 1, { topic: "chatSearch", query: "Example" })).value.items;
+        const listed = (await ask(i * 2 + 2, { topic: "chats" })).value.days.flatMap(day => day.items);
+        assert.equal(searched.find(row => row.id === "run").mayShare, true);
+        assert.equal("mayShare" in listed.find(row => row.id === "run"), false);
+        putChat(sql, "another", { session: "another", title: "Example too", agents: [] });
+      }
+    } finally {
+      sql.close();
+    }
+  });
+
+  test("a subscribed search updates its recent chat's relative time at the minute", async () => {
+    const sql = openDb("search-time.db");
+    try {
+      const pion = getPion();
+      await pion.open(sql);
+      const station = "ws/st";
+      sql.run("INSERT INTO workspace(id,json) VALUES ('ws', ?)", [JSON.stringify({ id: "ws", role: "owner", stations: [{ id: "st", name: "Studio" }] })]);
+      await pion.call(sql, "budget.open", { workspace: "ws", station, email: "lin@example.com", sub: "s1", openAccount: true });
+      const now = 3 * 86_400_000 - 120_000;
+      await pion.call(sql, "budget.advance", { ms: now });
+      for (const [id, time] of [["old", 86_400_000 + 60_000], ["recent", now - 120_000]]) {
+        putChat(sql, id, { title: id, session: id, lastActiveAt: time, agents: [] });
+        sql.run("UPDATE chat SET last_active=? WHERE station=? AND id=?", [time, station, id]);
+      }
+      const subscribe = { topic: "search", scope: "ws", query: "" };
+      const first = await pion.call(sql, "core.wire", { msg: { id: 10, subscribe, keyed: true } });
+      const stamps = value => Object.fromEntries(value.items.map(row => [row.id, row.time.lastActiveAt]));
+      const tick = async value => {
+        const frames = await pion.call(sql, "budget.advance", { ms: 60_000 });
+        const frame = frames.find(frame => frame.id === 10);
+        assert.ok(frame?.delta, "the clock sends an incremental search update");
+        return pion.call(sql, "collections.applyKeyed", { value, ops: frame.delta });
+      };
+      const before = stamps(first.value);
+      const next = await tick(first.value);
+      const after = stamps(next);
+      assert.deepEqual(after.old, before.old);
+      assert.notEqual(after.recent.ago, before.recent.ago);
+      const midnight = stamps(await tick(next));
+      assert.notEqual(midnight.old.ago, after.old.ago);
+      await pion.call(sql, "core.wire", { msg: { id: 10, unsubscribe: true } });
+      assert.equal((await pion.call(sql, "budget.advance", { ms: 60_000 })).some(frame => frame.id === 10), false);
+    } finally {
+      sql.close();
+    }
+  });
+
+}
