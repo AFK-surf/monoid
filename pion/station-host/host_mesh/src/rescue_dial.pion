@@ -87,7 +87,10 @@ fn Plane::rescue_target(self : Plane, ws : String, station : String, secs : Int6
   for p in unprotected { if station_common::json_str_field(p, "id") == Some(station_id) { return Err(RESCUE_UNPROTECTED) } }
   let entry = match cache.get(station_id) {
     Some(e) => e
-    None => return Err("no verified rescueId cached for " + station_name + " (" + station_id.slice(0, 12) + "): that station must run stillfail-rescue and answer describe at least once before rescue is available")
+    None => {
+      let sid_tag = if station_id.length() > 12 { station_id.slice(0, 12) } else { station_id }
+      return Err("no verified rescueId cached for " + station_name + " (" + sid_tag + "): that station must run stillfail-rescue and answer describe at least once before rescue is available")
+    }
   }
   if !station_cloud::verify_rescue_binding(entry.station_id, entry.rescue_id, entry.rescue_bind_sig) {
     return Err("cached rescueId binding signature for " + station_name + " failed verification")
