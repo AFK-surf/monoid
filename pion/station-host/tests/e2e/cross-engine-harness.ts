@@ -295,6 +295,8 @@ export class Station {
   takenOver = () => [...this.logs().matchAll(/(?:Node|station) (\d+) has taken over/g)].map((m) => Number(m[1]));
   /// A process can bind again after startup fails. Its latest port is last.
   meshPorts = () => [...this.logs().matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)].map((m) => Number(m[1]));
+  /// How many Pion host instances installed `host_sessions`'s member queue on `host_mesh` (`Plane::install_members`).
+  memberDoorServing = () => [...this.logs().matchAll(/mesh member door serving/g)].length;
   /// Why the launcher is no more, once it is not.
   exited = () => (this.child && (this.child.exitCode !== null || this.child.signalCode !== null) ? `launcher exited (code=${this.child.exitCode}, signal=${this.child.signalCode})` : "");
 
@@ -449,14 +451,12 @@ export class Twins {
     await until(`${s.kind}: taken over`, () => s.takenOver()[0], s.tail, 60_000, s.exited);
     // (its mesh bound where the system put it: dialled only once it listens there)
     await until(`${s.kind}: mesh listening`, () => s.meshPorts()[0], s.tail, 30_000, s.exited);
+    if (s.kind === "pion") await until(`${s.kind}: member door serving`, () => s.memberDoorServing() > 0, s.tail, 30_000, s.exited);
     await this.connect(s);
   }
 
   /// A member let in on the mesh, each try's handshake given up after 5 s (iroh's own wait is its idle timeout's).
-  /// By default (`waitServing`), also waits past the Pion host's cross-thread startup handoff where `host_mesh` answers
-  /// `503` ("the station is starting") until `host_sessions` handles `Request::Serving` and installs its `MemberQueue`
-  /// (`host_mesh/src/member.pion`); any other status returns immediately so callers still assert on real errors.
-  async connect(s: Station, { waitServing = true }: { waitServing?: boolean } = {}) {
+  async connect(s: Station) {
     const now = Math.floor(Date.now() / 1000);
     const credential = this.grant.credential({ typ: "stillfail-member+jwt" }, { iss: "stillfail-cloud", sub: "u1", email: "ada@x.com", name: "Ada", ws: "w1", role: "owner", device: this.client.id(), sid: "s1", iat: now, exp: now + 3600 });
     const old = s.conn as Connection | undefined;
@@ -487,17 +487,6 @@ export class Twins {
         giveUp();
       }
     }, s.tail, 30_000, s.exited);
-    if (waitServing) {
-      let last = "";
-      await until(`${s.kind}: member door serving`, async () => {
-        const r = await s.ask("GET", "/sessions");
-        if (r.status === 503 && /the station is starting/.test(r.text)) {
-          last = `last GET /sessions: 503 ${r.text}`;
-          return null;
-        }
-        return r;
-      }, () => (last ? `${last}\n${s.tail()}` : s.tail()), 15_000, s.exited);
-    }
   }
 
 }

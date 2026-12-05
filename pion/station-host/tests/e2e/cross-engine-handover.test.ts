@@ -35,58 +35,6 @@ test("a mesh bind reported during a failed dial supplies the next dial's port", 
   assert.deepEqual(dialed, ["127.0.0.1:42001", "127.0.0.1:42002"]);
 });
 
-test("connect waits past transient 503 starting responses but returns immediately on other statuses or waitServing=false", async () => {
-  const makeTwins = () => {
-    const twins = new Twins();
-    Object.assign(twins, {
-      client: {
-        id: () => "device",
-        connect: async () => ({
-          openBi: async () => {
-            let sent = false;
-            return {
-              write: async () => {},
-              finish: async () => {},
-              read: async () => (sent ? null : ((sent = true), Buffer.from('{"ok":true}\n'))),
-            };
-          },
-          close: () => {},
-        }),
-      },
-    });
-    return twins;
-  };
-  const makeStation = (answers: { status: number; json: any; text: string }[]) => {
-    const s = new Station({ kind: "pion", app: "", data: "", out: "", id: "station", bin: "" });
-    s.logs = () => 'mesh listening sockets=["127.0.0.1:42001"]\n';
-    let calls = 0;
-    s.ask = async () => answers[Math.min(calls++, answers.length - 1)]!;
-    return { s, calls: () => calls };
-  };
-
-  // Retries only "the station is starting" 503 until the member door installs its queue.
-  const starting = makeStation([
-    { status: 503, json: { error: "the station is starting; try again shortly" }, text: '{"error":"the station is starting; try again shortly"}' },
-    { status: 503, json: { error: "the station is starting; try again shortly" }, text: '{"error":"the station is starting; try again shortly"}' },
-    { status: 200, json: { sessions: [] }, text: '{"sessions":[]}' },
-  ]);
-  await makeTwins().connect(starting.s);
-  assert.equal(starting.calls(), 3);
-
-  // Does not retry non-starting 503 ("stopping") or 500 errors.
-  const stopping = makeStation([
-    { status: 503, json: { error: "the station is stopping" }, text: '{"error":"the station is stopping"}' },
-    { status: 200, json: { sessions: [] }, text: '{"sessions":[]}' },
-  ]);
-  await makeTwins().connect(stopping.s);
-  assert.equal(stopping.calls(), 1);
-
-  // waitServing: false skips the readiness probe altogether.
-  const noWait = makeStation([{ status: 503, json: { error: "the station is starting; try again shortly" }, text: '{"error":"the station is starting; try again shortly"}' }]);
-  await makeTwins().connect(noWait.s, { waitServing: false });
-  assert.equal(noWait.calls(), 0);
-});
-
 test("a handover by the launcher: Node → Pion → Pion → Node, the session answers, its job runs on in its group, the event stream resumes", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   let at = "start";
@@ -123,6 +71,7 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
       const before = s.takenOver().at(-1)!;
       const seen = s.takenOver().length;
       const seenMesh = s.meshPorts().length;
+      const seenServing = s.memberDoorServing();
       const lastId = stream.ids().at(-1)!;
       Twins.layOut(s.app, hop.to);
       s.child.kill("SIGUSR2");
@@ -131,6 +80,7 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
       await until(`${hop.name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
       // (no front here: each process binds a mesh of its own, on a port of the system's)
       await until(`${hop.name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      if (hop.to === "pion") await until(`${hop.name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
       const failed = s.said.split("\n").filter((l) => /memory is not carried over|carried over is not taken up/.test(l));
       assert.deepEqual(failed, [], `${hop.name}: every part's memory carried over and taken up: ${failed.join("\n")}`);
       const cmd = commandOf(next);
@@ -221,12 +171,14 @@ test("a turn under way handed over by the launcher to the same engine, the other
       const before = s.takenOver().at(-1)!;
       const seen = s.takenOver().length;
       const seenMesh = s.meshPorts().length;
+      const seenServing = s.memberDoorServing();
       Twins.layOut(s.app, hop.to);
       s.child.kill("SIGUSR2");
       at = `${hop.name}: handover`;
       await until(`${hop.name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
       await until(`${hop.name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
       await until(`${hop.name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      if (hop.to === "pion") await until(`${hop.name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
       await twins.connect(s);
       const mid = s.db();
       try {
@@ -279,12 +231,14 @@ test("a wait handed over by the launcher from this host to Node: Node asks the a
       const before = s.takenOver().at(-1)!;
       const seen = s.takenOver().length;
       const seenMesh = s.meshPorts().length;
+      const seenServing = s.memberDoorServing();
       Twins.layOut(s.app, to);
       s.child.kill("SIGUSR2");
       at = `${name}: handover`;
       await until(`${name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
       await until(`${name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
       await until(`${name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      if (to === "pion") await until(`${name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
       await twins.connect(s);
     };
     await hop("pion", "Node → Pion");
@@ -510,6 +464,7 @@ test("simulated un-renewed old launcher hot-upgrade: config.json engine=pion + t
     s.logs = first.logs;
     twins.stations = [s];
     await until("first mesh listening", () => s.meshPorts()[0], s.tail, 30_000, s.exited);
+    await until("first member door serving", () => s.memberDoorServing() > 0, s.tail, 30_000, s.exited);
     await twins.connect(s);
 
     const created = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
@@ -553,6 +508,7 @@ test("simulated un-renewed old launcher hot-upgrade: config.json engine=pion + t
     s.ended = second.ended;
     s.logs = second.logs;
     await until("second mesh listening", () => s.meshPorts()[0], s.tail, 30_000, s.exited);
+    await until("second member door serving", () => s.memberDoorServing() > 0, s.tail, 30_000, s.exited);
     await twins.connect(s);
     const streamAfter = await events(s, lastId);
     await until("resumed event stream first id", () => streamAfter.ids().length > 0, () => streamAfter.text().slice(0, 400), 10_000);

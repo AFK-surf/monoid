@@ -375,3 +375,27 @@ test "member_path_allowed: allows .. in query values and encoded slashes, reject
     debug_assert(!member_path_allowed(bad), "must reject: " + bad)
   }
 }
+
+test "install_members: sets sink and announces member door serving once" {
+  let p = wr_plane(wr_cloud(""))
+  debug_assert(p.members.sink is None, "starts without member sink")
+  debug_assert(!p.said.join("\n").contains("mesh member door serving"), "not announced before sink installed")
+  let q1 = MemberQueue::new()
+  p.install_members(q1, 7L)
+  match p.members.sink {
+    Some((_, wake)) => debug_assert(wake == 7L, "first sink installed")
+    None => debug_assert(false, "sink must be installed")
+  }
+  let mut count = 0
+  for line in p.said { if line == "mesh member door serving" { count += 1 } }
+  debug_assert(count == 1, "announced once on initial install")
+  let q2 = MemberQueue::new()
+  p.install_members(q2, 9L)
+  match p.members.sink {
+    Some((_, wake)) => debug_assert(wake == 9L, "re-install updates sink")
+    None => debug_assert(false, "sink remains installed")
+  }
+  let mut count2 = 0
+  for line in p.said { if line == "mesh member door serving" { count2 += 1 } }
+  debug_assert(count2 == 1, "re-install does not duplicate announcement")
+}

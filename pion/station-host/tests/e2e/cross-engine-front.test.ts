@@ -105,6 +105,9 @@ test("a handover by the launcher with its mesh front: Node → Pion → Node, th
       assert.ok(alive(front), `${hop.name}: the front runs on`);
       const off = s.said.slice(saidBefore).split("\n").filter((l) => /mesh bind failed|front link lost|not listened on|not on the mesh yet|refused bind/.test(l));
       assert.deepEqual(off, [], `${hop.name}: bound at the front at once`);
+      if (hop.to === "pion") {
+        await until(`${hop.name}: member door serving`, () => s.said.slice(saidBefore).includes("mesh member door serving"), s.tail, 30_000, s.exited);
+      }
       // a member reaches it on the mesh and is answered
       await twins.connect(s);
       const sessions = await s.ask("GET", "/sessions");
