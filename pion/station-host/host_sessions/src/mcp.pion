@@ -27,7 +27,7 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService] = None, feedback : Bool = false) -> Array[station_tools::ToolDecl] {
+fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService] = None, feedback : Bool = false, managed : Bool = false) -> Array[station_tools::ToolDecl] {
   let decls : Array[station_tools::ToolDecl] = []
   for decl in station_tools::station_tools() {
     if station_tools::is_hidden(decl.name) { continue }
@@ -39,10 +39,10 @@ fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[
       decls.push(decl)
       continue
     }
-    let is_vault = decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use" || decl.name == "secret_save" || decl.name == "secret_describe" || decl.name == "secret_delete" || decl.name == "secret_cancel"
+    let is_vault = decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use" || decl.name == "secret_save" || decl.name == "secret_describe" || decl.name == "secret_delete" || decl.name == "secret_cancel" || decl.name == "secret_reask"
     let is_plane = decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward" || decl.name == "relays" || decl.name == "station_version" || decl.name == "station_move"
     let is_core = decl.name == "skill_read" || decl.name == "login" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "archive_policy" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions" || decl.name == "session_usage" || decl.name == "git_identity"
-    if (is_vault && vault.is_some()) || (is_password_tool(decl.name) && passwords.is_some()) || (decl.name == "workspace_limit" && upkeep.is_some()) || (is_plane && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || is_core {
+    if (is_vault && vault.is_some()) || (is_password_tool(decl.name) && passwords.is_some()) || (decl.name == "workspace_limit" && upkeep.is_some()) || (is_plane && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || (decl.name == "mcp_servers" && managed) || is_core {
       decls.push(decl)
     }
   }
@@ -86,26 +86,16 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       ])
     }
     "tools/list" => {
-      let visible = mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback)
-      let loaded_meta : Option[base_codec::Json] = if runtime == "claude" {
-        Some(base_codec::json_obj([("anthropic/alwaysLoad", base_codec::json_bool(true))]))
-      } else { None }
-      let say = fn(d : station_tools::ToolDecl) -> base_codec::Json {
-        if loaded_meta.is_some() && station_tools::is_every_turn(d.name) {
-          station_tools::declared_json(d, loaded_meta)
-        } else {
-          station_tools::declared_json(d, None)
+      let visible = mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback, managed=owner.mcp.is_some())
+      match owner.mcp {
+        // (what other stations of the chat's workspace share is asked for off the actor: agents.ts `dynamicTools`)
+        Some(m) => {
+          if m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done) { return None }
+          for d in m.managed.exposed() { visible.push(d) }
         }
+        None => ()
       }
-      let tools : Array[base_codec::Json] = []
-      if runtime == "agy" {
-        let fit = station_tools::fitted(visible, station_tools::AGY_TOOL_BUDGET)
-        for d in fit.declared { tools.push(say(d)) }
-        if fit.indirect.length() > 0 { tools.push(say(station_tools::indirect_tool(fit.indirect))) }
-      } else {
-        for d in visible { tools.push(say(d)) }
-      }
-      base_codec::json_obj([("tools",base_codec::json_arr(tools))])
+      listed_tools(visible, runtime)
     }
     "tools/call" => match ToolCall::from_json_value(params) {
       Err(e) => return Some(failure(id,-32602,e))
@@ -115,6 +105,14 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         if call_name == "station_tool" {
           let target = field(call_args, "name").trim()
           if target == "" { return Some(failure(id, -32602, "station_tool requires name")) }
+          // (a third-party server's tool, this station's or another's: reached as the station's own)
+          match (owner.mcp, base_codec::json_get(call_args, "arguments")) {
+            (Some(m), Some(Obj(fs))) if find_tool_decl(target).is_none() && target.contains("__") => {
+              if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done) { return None }
+              return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
+            }
+            _ => ()
+          }
           let decl = match find_tool_decl(target) {
             Some(d) => d
             None => return Some(failure(id, -32602, "unknown tool: " + target))
@@ -131,7 +129,13 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         }
         let decl = match find_tool_decl(call_name) {
           Some(d) => d
-          None => return Some(failure(id, -32602, "unknown tool: " + call_name))
+          None => match owner.mcp {
+            Some(m) if call_name.contains("__") => {
+              if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done) { return None }
+              return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
+            }
+            _ => return Some(failure(id, -32602, "unknown tool: " + call_name))
+          }
         }
         let coerced = station_tools::typed_args(call_args, decl.input_schema)
         if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
@@ -213,10 +217,14 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy searching; ask again shortly",true)
             }
-            "secret_list" | "secret_use" | "secret_run" | "secret_save" | "secret_describe" | "secret_delete" | "secret_cancel" => {
+            "secret_list" | "secret_use" | "secret_run" | "secret_save" | "secret_describe" | "secret_delete" | "secret_cancel" | "secret_reask" => {
               if vault.is_none() { return Some(failure(id,-32601,"vault unavailable")) }
               let result = vault_command(w,waits,grants,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done)
               match result { Ok(_) => return None; Err(e) => text_result(e,true) }
+            }
+            "mcp_servers" => match owner.mcp {
+              Some(m) => m.tool(w, db, owner.data, session, Some(workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or(""))), coerced)
+              None => return Some(failure(id,-32601,"managed MCP servers unavailable"))
             }
             "password_use" | "password_run" | "password_cancel" => {
               let svc = match passwords { Some(p) => p; None => return Some(failure(id,-32601,"password manager unavailable")) }

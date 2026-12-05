@@ -40,6 +40,10 @@ struct LeftRunner {
 }
 
 struct TurnOwner {
+  // The station's managed MCP servers, when it keeps any.
+  mcp : Option[McpServers]
+  // The agents' memory kept level with the workspace's other stations (PUT /memory writes through it).
+  memory : Option[host_upkeep::MemoryHandle]
   rooms : RoomUses
   mut inbox_changed : Bool
   assets : String

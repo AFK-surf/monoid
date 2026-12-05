@@ -79,6 +79,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
+  if path == "/memory" || path == "/skills" { return memory_route(w, db, owner, pool, ask, path, query) }
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
@@ -98,6 +99,10 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   // (of the viewer's workspace, as `unseen` said before this was asked)
   let key = if n >= 3 && parts[1] == "sessions" { http::url_decode(parts[2].replace("+","%2B")) } else { "" }
   let thread = if n >= 3 && parts[1] == "threads" { parts[2] } else { "" }
+  match owner.mcp {
+    Some(m) => match mcp_servers_route(w,owner.data,m.managed,viewer.manages(),ask.method,path,ask.body,viewer.email) { Some(r) => return r; None => () }
+    None => ()
+  }
   if ask.method == "GET" && path == "/copies/settings" {
     if !viewer.manages() { return said(403,"only the workspace's owners and admins manage backup settings") }
     return match owner.copies {
@@ -117,7 +122,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     // (read by the reader's own readops, its window as asked: `member_read`)
     ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query) { Some(r) => r; None => said(404,"this station does not serve GET /admin/api" + path + " yet") } }
     ("POST",4) if thread != "" && parts[3] == "messages" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); message(w,db,owner.data,thread,ask.body,author,events=Some(events)) }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner))
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     _ => match member_read(w,db,owner.data,owner.names,ask,path,query) {
       Some(r) => r

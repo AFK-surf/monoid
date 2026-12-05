@@ -268,6 +268,17 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (other stations' reads of the drive with its grants, and the copies into it: drive/module.ts)
     let drives = host_connects::DriveService::start(w,owners,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)
+    let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane))
+    // (the agents' memory kept level with the workspaces' other stations: share/memory.ts, its worker `reader`'s)
+    let memory = host_upkeep::MemoryHandle::start(w,owners,data,reader,plane)
+    // (a workspace's PROJECTS.jsonl changed: its members' devices told `projects`, events.ts `projectsChanged`)
+    spawn(owners, fn() -> Unit {
+      while true {
+        let ws = match memory.projects_told() { Some(x) => x; None => break }
+        let of = base_codec::json_stringify(base_codec::json_obj([("workspace",base_codec::json_str(ws))]))
+        if sessions.try_send(host_sessions::Request::Told("projects",of,of,"projects\u{0}"+ws)) { host_sessions::wake() }
+      }
+    })
     let export_cmds = exporter.cmds
     spawn(owners, fn() -> Unit {
       while true {
@@ -287,14 +298,16 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     control.attach_passwords(w, passwords)
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),app=app) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
-      spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies) })
+      // (the managed MCP servers run once this station took over, and follow config.json from then on)
+      managed_mcp.config_changed()
+      spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp)) })
       let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
       let _ = plane.member_duplex(duplex_queue)
       let duplex_connects = connects.clone()
@@ -324,7 +337,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves),data=data)
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
-              if local_admin { register_backup_settings(w, routes, data, copies) }
+              if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
               register_host_routes(w,routes,data,local_admin,parts,resources)
               register_updates_check(routes,app,admin_pool,local_admin)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,share=Some(share))
@@ -334,6 +347,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_screens_browser_routes(w,routes,data,move scr_connects,local_admin)
               register_ui_ask(w,routes,admin_pool)
               if parts {
+                register_memory_parts(w,routes,data,memory)
                 register_admin_upkeep(w,routes,data,sessions,upkeep,admin_pool)
                 register_memory(w,routes,exporter,upkeep.memory)
               }
@@ -373,6 +387,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     plane.input.close()
     rig_bridge_ch.close()
     share.stop()
+    managed_mcp.stop()
+    memory.stop()
     copies.stop()
     drives.stop()
     resources.stop()

@@ -43,7 +43,7 @@ fn query_pairs(query : String) -> Array[(String, String)] {
 }
 
 // `GET|PUT|POST /vault/...` of member `m` (`rest` after `/vault`, its query apart).
-pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : String, rest : String, query : String, raw : String) -> (Int, String) {
+pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : String, rest : String, query : String, raw : String, told : Option[(VaultTold) -> Unit] = None) -> (Int, String) {
   let home = match station_cloud_home(w, self.data) { Some(h) => h; None => "" }
   self.member_with(
     m,
@@ -55,6 +55,7 @@ pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : Strin
     home,
     fn() -> Bool { plain_library(w, self.data, m.workspace) },
     fn(ws : String) -> Option[lock::LockState] { workspace_lock(w, self.data, self.station, ws) },
+    told=told,
   )
 }
 
@@ -69,9 +70,10 @@ fn VaultDoor::member_with(
   home : String,
   plain_fn : () -> Bool,
   lock_fn : (String) -> Option[lock::LockState],
+  told : Option[(VaultTold) -> Unit] = None,
 ) -> (Int, String) {
   let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
-  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn)
+  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told)
   db.close()
   answer
 }
@@ -88,16 +90,43 @@ fn VaultDoor::route_with(
   home : String,
   plain_fn : () -> Bool,
   lock_fn : (String) -> Option[lock::LockState],
+  told : Option[(VaultTold) -> Unit] = None,
 ) -> (Int, String) {
   let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts" {
+    match plain_route(db, m, method, rest, query, raw, lock_fn(m.workspace).is_some(), fn(t : VaultTold) -> Unit { match told { Some(f) => f(t); None => () } }) {
+      Some(answer) => return answer
+      None => ()
+    }
+  }
   match (method, rest) {
     ("GET", "/requests") => return self.requests_at(db, m, now_ms)
-    ("GET", "/plain") => {
-      if !plain_fn() {
-        return said(409, "vault_locked", "workspace is in security mode")
+    ("GET", "/cross-uses") => return cross_uses(db, m.workspace, m.email)
+    ("GET", "/uses") => {
+      // (a vault's uses its members alone read while its lock is pinned; the plain library's, its owner's own)
+      let mut vault = ""
+      for kv in query { if kv.0 == "vault" { vault = http_param(kv.1); break } }
+      let member_allowed = fn() -> Bool {
+        if vault == "plain" { return true }
+        if lock_fn(m.workspace).is_none() { return false }
+        match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(m.workspace), text(vault)]) {
+          Ok(Some(vr)) => match base_codec::json_parse(row_text(vr, "body")) { Ok(vb) => arr(vb, "members").contains(m.sub); Err(_) => false }
+          _ => false
+        }
       }
-      let items = plain_items_for_owner(db, m.workspace, m.email)
-      return (200, base_codec::json_stringify(base_codec::json_obj([("items", base_codec::json_arr(items))])))
+      let r = self.actor.uses(UsesQuery::{ workspace: m.workspace, email: m.email, vault: vault, limit: 500 }, self.stop, member_allowed)
+      return (r.status, r.body)
+    }
+    ("POST", "/browses") => {
+      let l = match lock_fn(m.workspace) {
+        Some(l) => l
+        None => return said(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")
+      }
+      match body { Obj(_) => (); _ => return said(400, "vault_invalid", "a decision, as JSON") }
+      return match browse_answer(db, l, m.sub, body, now_ms / 1000L) {
+        None => (200, "{\"ok\":true}")
+        Some(why) => said(409, "vault_refused", why)
+      }
     }
     ("POST", "/plain/saves") => {
       let rid = field(body, "request").trim()
@@ -170,7 +199,17 @@ fn VaultDoor::route_with(
   let ctx = station_vault::VaultRouteCtx::{
     store: store,
     lock_of: lock_fn,
-    on_event: None, before_write: None, boxed: None, verify_fn: None,
+    on_event: match told {
+      // (an event told to a vault's members alone is not told here: the member streams know no vault's members)
+      Some(f) => Some(fn(ev : station_vault::VaultRouteEvent) -> Unit {
+        if ev.target.vault.is_some() { return }
+        let to : Array[(String, base_codec::Json)] = [("workspace", text(ev.target.workspace))]
+        match ev.target.subs { Some(subs) => to.push(("subs", strings(subs))); None => () }
+        f(VaultTold::{ name: ev.event, data: station_rules_bridge::form_to_base(ev.data), to: base_codec::json_obj(to), key: ev.dedupe_key })
+      })
+      None => None
+    },
+    before_write: None, boxed: None, verify_fn: None,
   }
   let viewer = station_vault::VaultViewer::{ sub: m.sub, workspace: m.workspace, role: m.role, device: m.device, lock_base: m.lock_base, lock_proof: m.lock_proof }
   let next = station_rules_bridge::base_to_form(body)
@@ -187,6 +226,7 @@ fn VaultDoor::route_with(
     ("PUT", "/asks") => station_vault::handle_put_ask(ctx, viewer, next, now_ms=now_ms)
     ("GET", "/joins") => station_vault::handle_get_joins(ctx, viewer, query)
     ("PUT", "/joins") => station_vault::handle_put_join(ctx, viewer, next, now_ms=now_ms)
+    ("PUT", "/joins/dismiss") => station_vault::handle_put_join_dismiss(ctx, viewer, next, now_ms=now_ms)
     _ => return said(404, "vault_unknown", "this station does not serve " + method + " /vault" + rest + " yet")
   }
   routed(r)
@@ -234,4 +274,26 @@ fn decides(r : base_codec::Json, m : Member, members : Map[String, Bool], db : s
       b
     }
   }
+}
+
+// A query parameter as `URLSearchParams` gives it: `+` a space, `%xx` its byte.
+fn http_param(raw : String) -> String {
+  let b = raw.to_bytes()
+  let hex = fn(c : Int) -> Int { if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { -1 } }
+  let mut i = 0
+  let bytes : Array[Byte] = []
+  while i < b.length() {
+    let c = b[i].to_int()
+    if c == 43 { bytes.push(32 as Byte); i = i + 1; continue }
+    if c == 37 && i + 2 < b.length() && hex(b[i + 1].to_int()) >= 0 && hex(b[i + 2].to_int()) >= 0 {
+      bytes.push((hex(b[i + 1].to_int()) * 16 + hex(b[i + 2].to_int())) as Byte)
+      i = i + 3
+      continue
+    }
+    bytes.push(b[i])
+    i = i + 1
+  }
+  let joined = Bytes::new(bytes.length())
+  for j in 0..<bytes.length() { joined[j] = bytes[j] }
+  joined.to_string()
 }

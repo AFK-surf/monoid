@@ -33,15 +33,16 @@ memory = { path = "../../station/packages/memory" }
 station_sys = { path = "../../station-main/packages/station_sys" }
 station_drivers = { path = "../../station-main/packages/station_drivers" }
 station_cloud = { path = "../../station-main/packages/station_cloud" }
+station_tools = { path = "../../station-main/packages/station_tools" }
 
 [link.linux]
-c_sources = ["native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
+c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["pthread", "dl"]
 
 [link.macos]
-c_sources = ["native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
+c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["pthread"]
 
 [link.windows]
-c_sources = ["native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
+c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/files.c", "native/share_files.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["ws2_32", "iphlpapi"]

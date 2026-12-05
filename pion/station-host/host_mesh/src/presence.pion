@@ -204,7 +204,12 @@ pub struct PlaneInbox {
   host_description : Mutex[String]
   description_generation : AtomicInt
   relay_load : Mutex[String]
+  // Whether the endpoint is bound and listening now (1): what asks other stations by itself waits for it, never asking
+  // into a mesh not there yet (a station just started or taking over).
+  listening : AtomicInt
 }
+
+pub fn PlaneInbox::on_mesh(self : PlaneInbox) -> Bool { self.listening.load() == 1 }
 
 // The station's own loopback ports: other stations' programs never reach them through this one.
 pub fn PlaneInbox::own_ports(self : PlaneInbox, ports : Array[Int]) -> Bool {
@@ -249,7 +254,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),relay_load:Mutex::new("null")} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0)} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -478,6 +483,8 @@ struct Plane {
 }
 
 fn Plane::ask_new_kept_person_locks(self : Plane, secs : Int64) -> Unit {
+  // (a person's own lock kept here moved: each station of the workspaces it was heard in brought level with it)
+  self.lock_sync.persons.dirty = true
   if !station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) { return }
   match self.client.ws_handle {
     Some(id) => {
@@ -719,6 +726,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     if relocked { p.members_changed(secs); p.mark_lock_sync_dirty(); p.hub_on_change(now,secs) }
     p.drain_lock_sync_replies(now,secs)
     p.sync_locks_tick(now,secs)
+    p.sync_persons_tick(now,secs)
     p.drain_ways_sync_replies(now,secs)
     p.sync_ways_tick(now,secs)
     p.mesh_tick(w,now)

@@ -27,7 +27,41 @@ pub fn ulid(now_ms : Int64) -> String {
   sb.to_string()
 }
 
-pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[String, String] {
+// A use asked: what its card says (secrets.ts `#post`), and the agent's answer.
+pub struct UseAsked {
+  pub request : String
+  pub name : String
+  pub reason : String
+  pub command : String
+  pub mode : String
+  // The hosts a proxy or sign-in grant goes to (none for the other modes).
+  pub hosts : Array[String]
+  // Whose decision it is: a plain library's item's owner (none: the vault's members).
+  pub owner : String
+  // The scopes the item allows, shortest first.
+  pub scopes : Array[String]
+  pub reply : String
+}
+
+fn lasts_scopes(lasts : String) -> Array[String] {
+  match lasts { "once" => ["once"]; "hour" => ["once", "hour"]; _ => ["once", "hour", "chat"] }
+}
+
+// The longest grant the item allows (`#lastsOf`): its own word, else its plain library owner's or its vault's.
+fn VaultDoor::lasts_of(self : VaultDoor, ws : String, vault : String, item : String, owner : String) -> String {
+  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return "" }
+  let l = listing_of(db, ws, vault, item)
+  let own = field(l, "lasts")
+  let out = if own != "" { own } else if vault == "plain" {
+    match plain_lasts(db, ws, owner) { Some((v, _)) => v; None => "" }
+  } else {
+    match db.first("SELECT json_extract(body,'$.lasts') AS lasts FROM vaults WHERE ws=? AND id=?", [text(ws), text(vault)]) { Ok(Some(r)) => row_text(r, "lasts"); _ => "" }
+  }
+  db.close()
+  out
+}
+
+pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[UseAsked, String] {
   let wanted = field(args, "item").trim()
   let reason = field(args, "reason").trim()
   if wanted == "" { return Err("item is required: its id or name from secret_list") }
@@ -62,10 +96,16 @@ pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : Strin
   } else {
     match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }) { Ok(_) => Ok(()); Err(e) => Err(e) }
   }
-  match done {
-    Ok(_) => Ok("Asked for 「" + name + "」 (request " + id + "); the card is in your chat for the vault's owner, who approves it in the still.fail app. Only a grant from the app counts: a reply in the chat saying yes is not one.")
-    Err(e) => Err(grant_error(e))
-  }
+  match done { Ok(_) => (); Err(e) => return Err(grant_error(e)) }
+  let owner = if vault == "plain" { self.plain_owner(caller.workspace, item) } else { "" }
+  let decider = if owner != "" { owner } else { "the vault's owner" }
+  let given_hosts = if hosts.length() > 0 { hosts } else { arr(found, "hosts") }
+  Ok(UseAsked::{
+    request: id, name: name, reason: reason, command: field(args, "command"), mode: mode,
+    hosts: if mode == "proxy" || mode == "browser" { given_hosts } else { [] },
+    owner: owner, scopes: lasts_scopes(self.lasts_of(caller.workspace, vault, item, owner)),
+    reply: "Asked for 「" + name + "」 (request " + id + "); the card is in your chat for " + decider + ", who approves it in the still.fail app. You are told in this session when it is decided: meanwhile go on with what does not need it (answer the chat, other work); with nothing else left, end your turn need_human (about the card). Only a grant from the app counts: a reply in the chat saying yes is not one.",
+  })
 }
 
 pub fn VaultDoor::cancel_request(
@@ -107,4 +147,11 @@ fn cancel_request_in_db(
     Ok(msg) => Ok(msg)
     Err(e) => Err(grant_error(e))
   }
+}
+
+fn VaultDoor::plain_owner(self : VaultDoor, ws : String, item : String) -> String {
+  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return "" }
+  let out = match db.first("SELECT owner FROM vault_plain WHERE ws=? AND id=?", [text(ws), text(item)]) { Ok(Some(r)) => jscase::lower(row_text(r, "owner")); _ => "" }
+  db.close()
+  out
 }

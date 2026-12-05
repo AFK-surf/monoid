@@ -67,21 +67,25 @@ pub fn approve_plain_save(
     if field(base_fields, vf) == "" {
       return Err(Refused(400, "this secret is typed in on its card, and sent with its fields"))
     }
+    // (the item as secrets.ts `save` drafts it: `{ws, id, owner, version: 0, kind, name, fields, notes, listing, at}`,
+    // its listing `{name, kind, modes, hosts, env?, about?}`)
     let listing_pairs : Array[(String, base_codec::Json)] = [
       ("name", text(name)),
       ("kind", text(kind)),
-      ("about", text(about)),
       ("modes", strings(modes)),
       ("hosts", strings(hosts)),
     ]
     if env_name != "" { listing_pairs.push(("env", text(env_name))) }
+    if about != "" { listing_pairs.push(("about", text(about))) }
     let item_body = base_codec::json_obj([
+      ("ws", text(ws)),
       ("id", text(item_id)),
       ("owner", text(email_lc)),
+      ("version", base_codec::json_int(0)),
       ("kind", text(kind)),
       ("name", text(name)),
-      ("about", text(about)),
       ("fields", base_fields),
+      ("notes", text(about)),
       ("listing", base_codec::json_obj(listing_pairs)),
       ("at", base_codec::json_int64(now)),
     ])
@@ -94,7 +98,7 @@ pub fn approve_plain_save(
       _ => return Err(Storage)
     }
     match tx.run(
-      "INSERT OR REPLACE INTO vault_plain(ws,id,owner,body) VALUES(?1,?2,?3,?4)",
+      "INSERT OR REPLACE INTO vault_plain(ws,id,owner,version,body) VALUES(?1,?2,?3,0,?4)",
       [text(ws), text(item_id), text(email_lc), text(base_codec::json_stringify(item_body))],
     ) {
       Ok(_) => ()
@@ -178,30 +182,25 @@ pub fn approve_plain_describe(
       Ok(None) => return Err(Refused(404, "item no longer exists"))
       Err(_) => return Err(Storage)
     }
-    let mut item_body = from_row(cur_row, "body")?
+    let prev = from_row(cur_row, "body")?
+    if base_codec::json_get(prev, "deleted") is Some(Bool(true)) { return Err(Refused(409, "the item is gone, or not one agents may ask for")) }
     let new_name = field(desc, "name")
     let new_about = field(desc, "about")
-    let updated_listing = match base_codec::json_get(item_body, "listing") {
-      Some(Obj(lfs)) => {
-        let copy : Array[(String, base_codec::Json)] = []
-        for kv in lfs { copy.push(kv) }
-        if new_name != "" { base_codec::json_obj_set(copy, "name", text(new_name)) }
-        if new_about != "" { base_codec::json_obj_set(copy, "about", text(new_about)) }
-        base_codec::json_obj(copy)
-      }
-      _ => base_codec::json_obj([("name", text(new_name)), ("about", text(new_about))])
+    // (`{...prev, version + 1, name, notes: about, listing: {...listing without about, name, about?}, at}`)
+    let listing : Array[(String, base_codec::Json)] = []
+    match base_codec::json_get(prev, "listing") {
+      Some(Obj(lfs)) => { for kv in lfs { if kv.0 != "about" { listing.push(kv) } } }
+      _ => return Err(Refused(409, "the item is gone, or not one agents may ask for"))
     }
-    match item_body {
-      Obj(bfs) => {
-        let copy : Array[(String, base_codec::Json)] = []
-        for kv in bfs { copy.push(kv) }
-        if new_name != "" { base_codec::json_obj_set(copy, "name", text(new_name)) }
-        if new_about != "" { base_codec::json_obj_set(copy, "about", text(new_about)) }
-        base_codec::json_obj_set(copy, "listing", updated_listing)
-        item_body = base_codec::json_obj(copy)
-      }
-      _ => return Err(Storage)
-    }
+    base_codec::json_obj_set(listing, "name", text(new_name))
+    if new_about != "" { listing.push(("about", text(new_about))) }
+    let next : Array[(String, base_codec::Json)] = match prev { Obj(bfs) => { let c : Array[(String, base_codec::Json)] = []; for kv in bfs { c.push(kv) }; c }; _ => return Err(Storage) }
+    base_codec::json_obj_set(next, "version", base_codec::json_int64(integer(prev, "version").unwrap_or(0L) + 1L))
+    base_codec::json_obj_set(next, "name", text(new_name))
+    base_codec::json_obj_set(next, "notes", text(new_about))
+    base_codec::json_obj_set(next, "listing", base_codec::json_obj(listing))
+    base_codec::json_obj_set(next, "at", base_codec::json_int64(now))
+    let item_body = base_codec::json_obj(next)
     match write_request(
       tx,
       "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'",
@@ -210,7 +209,7 @@ pub fn approve_plain_describe(
       Ok(1) => ()
       _ => return Err(Storage)
     }
-    match tx.run("UPDATE vault_plain SET body=? WHERE ws=? AND id=? AND LOWER(owner)=?", [text(base_codec::json_stringify(item_body)), text(ws), text(item_id), text(email_lc)]) {
+    match tx.run("UPDATE vault_plain SET version=?, body=? WHERE ws=? AND id=? AND LOWER(owner)=?", [base_codec::json_int64(integer(item_body, "version").unwrap_or(0L)), text(base_codec::json_stringify(item_body)), text(ws), text(item_id), text(email_lc)]) {
       Ok(1) => Ok("{\"ok\":true}")
       _ => Err(Storage)
     }
@@ -257,9 +256,10 @@ pub fn approve_plain_delete(
       Ok(1) => ()
       _ => return Err(Storage)
     }
+    // (`{ws, id, owner, version + 1, kind, name: "", fields: {}, notes: "", at, deleted: true}`: nothing it held kept)
     let _ = tx.run(
-      "UPDATE vault_plain SET body=json_set(body,'$.deleted',json('true')) WHERE ws=? AND id=? AND LOWER(owner)=?",
-      [text(ws), text(item_id), text(email_lc)],
+      "UPDATE vault_plain SET version=version+1, body=json_object('ws',ws,'id',id,'owner',owner,'version',version+1,'kind',json_extract(body,'$.kind'),'name','','fields',json('{}'),'notes','','at',?4,'deleted',json('true')) WHERE ws=?1 AND id=?2 AND LOWER(owner)=?3 AND COALESCE(json_extract(body,'$.deleted'),0)=0",
+      [text(ws), text(item_id), text(email_lc), base_codec::json_int64(now)],
     )
     let _ = tx.run(
       "DELETE FROM vault_grants WHERE ws=? AND json_extract(body,'$.grant.item')=?",
