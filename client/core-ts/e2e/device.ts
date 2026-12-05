@@ -13,7 +13,7 @@
 // to stderr (its core's, its mesh addon's) comes out with its name before each line, `E| …`: the native mesh does not
 // say whose its lines are, and the stations' say the same words.
 // E2E_SF_SRC, E2E_ORIGIN, E2E_PEER_DATA as peer.ts.
-import { type ChildProcess, execFileSync, fork } from "node:child_process";
+import { type ChildProcess, execFileSync, fork, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
@@ -217,6 +217,136 @@ if (process.argv[2] === "device") {
   const data = join(dir, process.argv[3]);
   // (its record: what its links do, the core's lines; and each request of a station answered, this file's)
   const record = join(data, "record.log");
+  if (process.env.STILLFAIL_CORE === "pion") {
+    const bin = process.env.E2E_PION_CORE_BIN;
+    if (!bin) throw new Error("STILLFAIL_CORE=pion requires E2E_PION_CORE_BIN");
+    if (process.argv[4] !== "again") rmSync(data, { recursive: true, force: true });
+    mkdirSync(join(data, "core"), { recursive: true });
+    const kind = process.argv[5] ?? "sealed";
+    appendFileSync(record, `${new Date().toISOString()} pion-core: ${bin} (${kind}, ${process.argv[4]})\n`);
+    const { ClientAuthTracker } = await import(pathToFileURL(join(src, "client/core-ts/src/client-auth.ts")).href);
+    const auth = new ClientAuthTracker();
+    const pendingCalls: Record<string, unknown>[] = [];
+    const shellLibDir = process.env.E2E_PION_SHELL_LIB_DIR ?? "";
+    const libPath = [shellLibDir, process.env.LD_LIBRARY_PATH ?? ""].filter(Boolean).join(":");
+    const dyldPath = [shellLibDir, process.env.DYLD_LIBRARY_PATH ?? ""].filter(Boolean).join(":");
+    const proc = spawn(bin, [join(data, "core"), origin], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        ...(libPath ? { LD_LIBRARY_PATH: libPath } : {}),
+        ...(dyldPath ? { DYLD_LIBRARY_PATH: dyldPath } : {}),
+        STILLFAIL_E2E_DEVICE_MODE: kind,
+        STILLFAIL_E2E_ASKED_LOG: kind === "sealed" ? askedFile(data) : "",
+        STILLFAIL_E2E_HANDOVER_AUTO: process.env.E2E_HANDOVER === "call" ? "0" : "1",
+        STILLFAIL_E2E_TRACE_REQUESTS: "1",
+        STILLFAIL_E2E_USE_MESH: "1",
+        STILLFAIL_E2E_BETA: "0",
+      },
+    });
+    const writeLine = (s: string) => {
+      if (!proc.stdin.destroyed && proc.stdin.writable) proc.stdin.write(`${s}\n`);
+    };
+    const sendCall = (msg: Record<string, unknown>) => {
+      const name = msg.call as string;
+      if (msg.auth === undefined && auth.needsAuth(name)) {
+        if (!auth.ready) {
+          pendingCalls.push(msg);
+          return;
+        }
+        const callAuth = auth.callAuth(name, msg.params);
+        if (callAuth !== undefined) msg = { ...msg, auth: callAuth };
+      }
+      writeLine(JSON.stringify(msg));
+    };
+    let outBuf = "";
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", (chunk: string) => {
+      outBuf += chunk;
+      let nl: number;
+      while ((nl = outBuf.indexOf("\n")) >= 0) {
+        const line = outBuf.slice(0, nl).trim();
+        outBuf = outBuf.slice(nl + 1);
+        if (!line) continue;
+        if (line.startsWith('{"id":0,"auth":')) {
+          try {
+            const parsed = JSON.parse(line);
+            if (auth.takeMessage(parsed) && auth.ready && pendingCalls.length > 0) {
+              for (const queued of pendingCalls.splice(0)) sendCall(queued);
+            }
+          } catch {}
+        }
+        if (process.connected) process.send!(line);
+      }
+    });
+    let errBuf = "";
+    proc.stderr.setEncoding("utf8");
+    proc.stderr.on("data", (chunk: string) => {
+      errBuf += chunk;
+      let nl: number;
+      while ((nl = errBuf.indexOf("\n")) >= 0) {
+        const line = errBuf.slice(0, nl);
+        errBuf = errBuf.slice(nl + 1);
+        if (line.startsWith("__E2E_REQ__ ")) {
+          try {
+            const ev = JSON.parse(line.slice(12));
+            const st = String(ev.station ?? "");
+            const method = String(ev.method ?? "");
+            const p = String(ev.path ?? "");
+            const status = ev.status !== undefined ? String(ev.status) : "-";
+            const ms = Number(ev.ms ?? 0);
+            appendFileSync(record, `asked: ${new Date().toISOString().slice(11, 23)} ${st.slice(0, 8)} ${method} ${p} -> answered${status !== "" && status !== "-" ? ` ${status}` : ""} in ${ms} ms\n`);
+            if (process.connected) process.send!({ answered: { station: st, method, path: p, ms } });
+            if (Array.isArray(ev.stopped) && process.connected) {
+              process.send!({ moveSaid: { station: st, path: p, stopped: ev.stopped } });
+            }
+          } catch {}
+          continue;
+        }
+        process.stderr.write(`${line}\n`);
+      }
+    });
+    proc.stderr.on("end", () => {
+      if (errBuf !== "" && !errBuf.startsWith("__E2E_REQ__ ")) process.stderr.write(`${errBuf}\n`);
+      errBuf = "";
+    });
+    let closing = false;
+    const exited = new Promise<void>((resolve) => proc.once("close", (code, sig) => {
+      resolve();
+      if (!closing) {
+        process.stderr.write(`pion-core exited unexpectedly (code=${code}, signal=${sig})\n`);
+        process.exit(code && code !== 0 ? code : 1);
+      }
+    }));
+    heldProbe((ms) => appendFileSync(record, `${new Date().toISOString()} held: this device's process did nothing else for ${ms} ms\n`));
+    process.on("message", (m: J) => {
+      if (m === "close") {
+        closing = true;
+        pendingCalls.length = 0;
+        proc.stdin.end();
+        void within(exited, 4000).then(() => {
+          if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+          process.exit(0);
+        });
+        return;
+      }
+      if (typeof m === "string") {
+        try {
+          const parsed = JSON.parse(m);
+          if (parsed && typeof parsed === "object" && typeof parsed.call === "string") {
+            sendCall(parsed as Record<string, unknown>);
+            return;
+          }
+        } catch {}
+        writeLine(m);
+      }
+    });
+    process.on("disconnect", () => {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+      process.exit(0);
+    });
+    await new Promise(() => {});
+  }
   // (before the core is loaded: it loads the addon as its host is made)
   watchRequests((station, method, path, status, ms) => {
     appendFileSync(record, `asked: ${new Date().toISOString().slice(11, 23)} ${station.slice(0, 8)} ${method} ${path} -> answered${status !== "" && status !== "-" ? ` ${status}` : ""} in ${ms} ms\n`);

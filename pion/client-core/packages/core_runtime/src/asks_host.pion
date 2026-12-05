@@ -210,3 +210,51 @@ fn dev_account_of(item : base_codec::Json) -> Option[views::StoredAccount] {
     _ => None
   }
 }
+
+/// `migrate { accounts: [...] }`: migrate one or more accounts into `<dir>/accounts` (used by `client/core-ts/e2e`
+/// dev sign-in and account migration), mounting the first if none is mounted yet.
+fn handle_migrate_call(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
+  let req_login_gen = sess.login_gen
+  let origin = match sess.cloud {
+    Some(c) => if c.origin().length() > 0 { c.origin() } else { sess.origin }
+    None => sess.origin
+  }
+  let items : Array[views::StoredAccount] = []
+  match base_codec::json_get(params, "accounts") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        match dev_account_of(arr[i]) {
+          Some(a) => items.push(a)
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  if items.length() == 0 {
+    emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+    return
+  }
+  let first = items[0]
+  let _ = sess.core.rt.fork_quiet_named("migrate", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if sess.core.db_account_sub.is_some() {
+      dev_migrate_k(sess, id, req_login_gen, first)
+      fk(effect::Exit::Succeeded(()))
+    } else {
+      finish_verified_auth_complete_k(
+        sess,
+        id,
+        req_login_gen,
+        origin,
+        first,
+        sync::generate_ulid(pion_core_wall_now_ms(), sess.sh.random(16)),
+        "",
+        fn() -> Unit {
+          let _ = drain_and_emit(sess)
+          fk(effect::Exit::Succeeded(()))
+        },
+        answer_null=true,
+      )
+    }
+  })
+}

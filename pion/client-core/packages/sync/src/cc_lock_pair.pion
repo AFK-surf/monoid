@@ -596,6 +596,29 @@ fn ClientCore::call_lock_prompt(self : ClientCore, id : Int64, name : String, pa
   Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
 }
 
+/// Whether this app device is not on its person's own lock bound by `ws` (`views/lock.ts` `offOwnLock`).
+fn ClientCore::lock_off_own(self : ClientCore, ws : String, sub : String) -> Bool {
+  if self.device_kind != "app" || sub.length() == 0 {
+    return false
+  }
+  let bound = match self.held_lock_state(ws) {
+    Some(st) =>
+    if st.moved.is_some() {
+      match self.moved_force(ws) {
+        Some((eff, _)) => eff.state.persons.contains(sub)
+        None => st.persons.contains(sub)
+      }
+    } else {
+      !st.disabled && st.persons.contains(sub)
+    }
+    None => false
+  }
+  if !bound {
+    return false
+  }
+  self.personal_standing() != "member"
+}
+
 /// `lock.pair`, `lock.pairCode` and `lock.pairCancel` (views/lock.ts `run`'s `pair` cases), of workspace `ws` of the
 /// account mounted, answered later through `reply_later` (or at once where refused).
 fn ClientCore::call_lock_pair(self : ClientCore, id : Int64, name : String, ws : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
@@ -613,6 +636,11 @@ fn ClientCore::call_lock_pair(self : ClientCore, id : Int64, name : String, ws :
   }
   match name {
     "lock.pair" => {
+      let sub = self.membership.effective_sub()
+      if (self.lock_off_own(ws, sub) || (self.device_kind == "app" && self.personal_standing() == "outside")) && self.pair_waiting_in(self.device_id).0.length() == 0 {
+        self.adb_personal_join_k(self.personal_fence(), false, answer)
+        return None
+      }
       self.pair_begin_k(ws, answer)
       None
     }
@@ -771,17 +799,32 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
   if !waits && !unsigned {
     return v
   }
-  let pair = match self.pair_mine(ws) {
-    Some(p) => p
-    None => return v
+  let sub = self.membership.effective_sub()
+  let off_own = self.lock_off_own(ws, sub)
+  let pair = if off_own {
+    match self.pair_mine(lock::person_ws(sub)) {
+      Some(p) => Some(p)
+      None => self.pair_mine(ws)
+    }
+  } else {
+    self.pair_mine(ws)
+  }
+  if !off_own && pair.is_none() {
+    return v
   }
   let me_out : Array[(String, base_codec::Json)] = []
   for i in 0..<me.length() {
-    if me[i].0 != "pair" {
+    if me[i].0 != "pair" && me[i].0 != "ownLock" {
       me_out.push(me[i])
     }
   }
-  me_out.push(("pair", pair))
+  if off_own {
+    me_out.push(("ownLock", base_codec::json_bool(true)))
+  }
+  match pair {
+    Some(p) => me_out.push(("pair", p))
+    None => ()
+  }
   let out : Array[(String, base_codec::Json)] = []
   match v {
     base_codec::Json::Obj(fs) => {
@@ -843,14 +886,7 @@ fn ClientCore::pair_look_again(
 
 /// `lock.pair`: the trusted devices dialled, each that answers asked to show a code (`begin`). Answered once the try
 /// is under way (its key made where none is kept); what comes of it is `me.pair`.
-fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  match self.held_lock_state(requested) {
-    Some(st) => if st.moved.is_some() {
-      k(Err(lock_moved_err()))
-      return
-    }
-    None => ()
-  }
+fn ClientCore::pair_begin_k(self : ClientCore, _requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let base = self.device_id
   if base.length() > 0 {
     self.pair_begin_as_k(base, k)

@@ -144,7 +144,12 @@ fn effect_err_msg(e : effect::EffectError) -> String {
   }
 }
 
+extern "C" fn pion_core_e2e_use_mesh() -> Int
+
 fn is_loopback_http_url(url : String) -> Bool {
+  if pion_core_e2e_use_mesh() != 0 {
+    return false
+  }
   url.starts_with("http://127.0.0.1:") ||
   url.starts_with("http://127.0.0.1/") ||
   url.starts_with("http://localhost:") ||

@@ -229,6 +229,11 @@ pub extern "C" fn pion_core_runtime_send(
         let _ = drain_and_emit(sess)
         return
       }
+      if call_name == "migrate" {
+        handle_migrate_call(sess, id, params)
+        let _ = drain_and_emit(sess)
+        return
+      }
       if call_name == "station.disconnect" {
         handle_station_disconnect_call(sess, id, params)
         return

@@ -567,3 +567,12 @@ int32_t pion_rt_test_file_gone(const char *path, int64_t path_len) {
     p[path_len] = '\0';
     return remove(p) == 0 ? 1 : 0;
 }
+
+int32_t pion_core_e2e_device_mode(void) { return 0; }
+int32_t pion_core_e2e_handover_auto(void) { return 1; }
+int32_t pion_core_e2e_trace_requests(void) { return 0; }
+int32_t pion_core_e2e_use_mesh(void) { return 0; }
+void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
+    (void)line;
+    (void)len;
+}

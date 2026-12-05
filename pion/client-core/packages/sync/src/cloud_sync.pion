@@ -527,53 +527,69 @@ pub fn CloudSync::start_events_ws(
         CloudEvent::WorkspacesChanged(_) => {
           self.trigger_me_reconcile()
         }
-        CloudEvent::WorkspaceChanged(wid, _) => {
-          let req_seq = self.next_req_seq()
-          let captured_cred_epoch = self.current_cred_epoch(wid)
-          let captured_bearer_gen = self.current_bearer_gen()
-          let captured_boundary_id = self.current_boundary_id(wid)
-          let cur_origin = self.origin
-          let cur_token = self.token
-          let _ = self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-            fetch_workspace_structured_k(
-              self.sh,
-              cur_origin,
-              cur_token,
-              wid,
-              fn(ex : effect::Exit[Result[CloudWorkspace, CloudHttpError]]) -> Unit {
-                if !self.context_matches(orig_sub, orig_session, orig_gen) {
-                  fk(effect::Exit::Succeeded(()))
-                  return
-                }
-                match ex {
-                  effect::Exit::Succeeded(Ok(ws)) => match self.on_workspace_fetched_with_epoch {
-                    Some(cb) => cb(ws, req_seq, captured_cred_epoch)
-                    None => match self.on_workspace_fetched {
-                      Some(cb) => cb(ws, req_seq)
-                      None => ()
-                    }
+        CloudEvent::WorkspaceChanged(wid, j) => {
+          // Aligned with `cloud.ts:2479-2489`: when only the workspace's lock or join requests moved
+          // (and the workspace is not pending auth confirmation), do not refetch `/v1/workspaces/<wid>`
+          // (`on_event` -> `ClientCore::workspace_lock_told` handles `lock` directly without racing
+          // `lock.open`'s `open_fence_broken` with `enter_safe_cloud`).
+          let lock_only = match base_codec::json_get(j, "lock") {
+            Some(base_codec::Json::Obj(_)) => true
+            _ => false
+          }
+          let requests_only = match base_codec::json_get(j, "requests") {
+            Some(base_codec::Json::Bool(true)) => true
+            _ => false
+          }
+          if !self.should_suppress_cloud_patch(wid) && (lock_only || requests_only) {
+            ()
+          } else {
+            let req_seq = self.next_req_seq()
+            let captured_cred_epoch = self.current_cred_epoch(wid)
+            let captured_bearer_gen = self.current_bearer_gen()
+            let captured_boundary_id = self.current_boundary_id(wid)
+            let cur_origin = self.origin
+            let cur_token = self.token
+            let _ = self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+              fetch_workspace_structured_k(
+                self.sh,
+                cur_origin,
+                cur_token,
+                wid,
+                fn(ex : effect::Exit[Result[CloudWorkspace, CloudHttpError]]) -> Unit {
+                  if !self.context_matches(orig_sub, orig_session, orig_gen) {
+                    fk(effect::Exit::Succeeded(()))
+                    return
                   }
-                  effect::Exit::Succeeded(Err(herr)) => {
-                    if herr.status == 403 || herr.status == 404 {
-                      // NEVER drop_workspace directly on 403/404 (prevents stale 403/404 from wiping rejoined
-                      // workspaces or account-level `403 not_beta` from wiping valid workspaces): reconcile `/v1/me`!
-                      self.trigger_me_reconcile()
-                    } else if herr.status == 401 {
-                      match self.on_workspace_unauthorized {
-                        Some(cb) => cb(wid, captured_boundary_id, captured_bearer_gen, req_seq, herr)
-                        None => match self.on_unauthorized_err {
-                          Some(cb) => cb(herr)
-                          None => ()
+                  match ex {
+                    effect::Exit::Succeeded(Ok(ws)) => match self.on_workspace_fetched_with_epoch {
+                      Some(cb) => cb(ws, req_seq, captured_cred_epoch)
+                      None => match self.on_workspace_fetched {
+                        Some(cb) => cb(ws, req_seq)
+                        None => ()
+                      }
+                    }
+                    effect::Exit::Succeeded(Err(herr)) => {
+                      if herr.status == 403 || herr.status == 404 {
+                        // NEVER drop_workspace directly on 403/404 (prevents stale 403/404 from wiping rejoined
+                        // workspaces or account-level `403 not_beta` from wiping valid workspaces): reconcile `/v1/me`!
+                        self.trigger_me_reconcile()
+                      } else if herr.status == 401 {
+                        match self.on_workspace_unauthorized {
+                          Some(cb) => cb(wid, captured_boundary_id, captured_bearer_gen, req_seq, herr)
+                          None => match self.on_unauthorized_err {
+                            Some(cb) => cb(herr)
+                            None => ()
+                          }
                         }
                       }
                     }
+                    _ => ()
                   }
-                  _ => ()
-                }
-                fk(effect::Exit::Succeeded(()))
-              },
-            )
-          })
+                  fk(effect::Exit::Succeeded(()))
+                },
+              )
+            })
+          }
         }
         CloudEvent::Other("station", j) => {
           // Aligned with `cloud.ts:2353`: when `workspace` is pending auth confirmation, suppress

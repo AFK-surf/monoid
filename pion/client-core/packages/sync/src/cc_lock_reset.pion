@@ -139,6 +139,9 @@ fn ClientCore::keep_serves(self : ClientCore, ws : String, id : String, ready : 
   }
   let next = with_field(with_field(with_field(j, "ready", Some(serves_said(was, id, ready))), "rootout", Some(serves_said(out, id, root_out))), "heads", Some(serves_said(hs, id, heads)))
   let _ = self.put_lock_serves(ws, next)
+  if ready {
+    self.moved_by_self_soon(ws)
+  }
 }
 
 /// Whether a removal of the root's person said here names the root's log (`rootOutServed`): every station the state in

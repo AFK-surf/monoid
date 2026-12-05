@@ -217,7 +217,84 @@ fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[Strin
       Ok(s) => s
       Err(_) => continue
     }
-    if st.moved.is_some() || st.disabled || st.persons.contains(sub) {
+    if st.moved.is_some() {
+      let force_opt = self.moved_force(ws)
+      let (said, f_st) = match force_opt {
+        Some((eff, _)) => (eff.on, eff.state)
+        None => ("waiting", st)
+      }
+      if said == "off" {
+        continue
+      }
+      if said == "on" {
+        match f_st.devices.get(base) {
+          Some(had) => if pair_live(had, now) {
+            let unsigned = had.kind == "app" && self.device_kind == "app" && (self.device_sign_key.is_none() || had.sign_key != self.device_sign_key)
+            if !unsigned {
+              continue
+            }
+          }
+          None => ()
+        }
+      }
+      let p_standing = self.personal_standing()
+      if self.device_kind == "app" && p_standing != "none" && p_standing != "member" {
+        continue
+      }
+      let known = if said == "on" { f_st } else { st }
+      // If this app is not on the person's bound personal lock, it joins that personal lock first (`adb.personalJoin`).
+      if self.device_kind == "app" && known.persons.contains(sub) {
+        let bound_root = known.persons.get(sub)
+        if p_standing == "member" && self.personal_root() == bound_root {
+          // On the bound personal lock already -> stations admit via personal lock.
+          if said == "on" {
+            continue
+          }
+        } else if p_standing == "none" {
+          // Not yet on personal lock: if personal lock exists elsewhere, it joins that first; wait, only skip if personal lock is bound and we are not a newcomer with fresh personal lock.
+          ()
+        }
+      }
+      out.push(ws)
+      let mut carried_unbound = false
+      if known.members.contains(sub) && !known.persons.contains(sub) {
+        let dlist = known.devices.values()
+        for j in 0..<dlist.length() {
+          let d = dlist[j]
+          if d.sub == sub && d.kind == "app" && d.own && d.sign_key.is_some() && pair_live(d, now) {
+            carried_unbound = true
+            break
+          }
+        }
+      }
+      let first = self.device_kind == "app" && (!known.members.contains(sub) || (known.persons.contains(sub) && known.persons.get(sub) != self.personal_root())) && !carried_unbound
+      let here : Array[String] = []
+      let ds = known.devices.values()
+      for j in 0..<ds.length() {
+        let d = ds[j]
+        let role = match known.members.get(d.sub) {
+          Some(m) => m.role
+          None => ""
+        }
+        if d.id != base && d.kind == "app" && d.sign_key.is_some() && (d.sub == sub || (first && (role == "owner" || role == "admin"))) {
+          if !here.contains(d.id) {
+            here.push(d.id)
+          }
+        }
+      }
+      if self.device_kind != "app" && !self.personal_approvers_unverified() {
+        let theirs = self.personal_approvers()
+        for j in 0..<theirs.length() {
+          let id = theirs[j].id
+          if id != base && !here.contains(id) {
+            here.push(id)
+          }
+        }
+      }
+      approvers.set(ws, here)
+      continue
+    }
+    if st.disabled || st.persons.contains(sub) {
       continue
     }
     match st.devices.get(base) {
@@ -441,7 +518,7 @@ fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, got : Map[String, S
     }
   }
   let build = if self.device_build.length() > 0 { self.device_build } else { "0.1.0" }
-  let hello = base_codec::json_obj([
+  let hello_fields : Array[(String, base_codec::Json)] = [
     ("t", base_codec::json_str("hello")),
     ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr(creds)),
@@ -449,7 +526,26 @@ fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, got : Map[String, S
     ("label", base_codec::json_str(self.lock_device_name())),
     ("sign_key", match sign_key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
     ("build", base_codec::json_str(build)),
-  ])
+  ]
+  if self.device_kind == "app" && self.personal_standing() == "member" {
+    let pinned = self.personal_pinned()
+    if pinned.length() > 0 {
+      let log_arr : Array[base_codec::Json] = []
+      for i in 0..<pinned.length() {
+        match form::canonical(pinned[i]) {
+          Ok(s) => match base_codec::json_parse(s) {
+            base_codec::JsonParseResult::Ok(j) => log_arr.push(j)
+            _ => ()
+          }
+          Err(_) => ()
+        }
+      }
+      if log_arr.length() > 0 {
+        hello_fields.push(("log", base_codec::json_arr(log_arr)))
+      }
+    }
+  }
+  let hello = base_codec::json_obj(hello_fields)
   // (its box certificates, of the workspaces it says, so a vault is handed over as it is let in)
   let hello = self.vault_hello_boxed(hello, y.boxed, fn(ws : String) -> Bool {
     got.get(ws).is_some() && (match only { Some(id) => match y.approvers.get(ws) { Some(ids) => ids.contains(id); None => false }; None => true })
@@ -1360,9 +1456,20 @@ fn ClientCore::pair_signed_anyway_k(
     let out : Array[String] = []
     for i in 0..<places.length() {
       match self.held_lock_state(places[i]) {
-        Some(st) => match st.devices.get(y.base) {
-          Some(d) => if pair_live(d, now) && st.moved.is_none() { out.push(places[i]) }
-          None => ()
+        Some(st) =>
+        if st.moved.is_some() {
+          match self.moved_force(places[i]) {
+            Some((eff, _)) => match eff.state.devices.get(y.base) {
+              Some(d) => if pair_live(d, now) { out.push(places[i]) }
+              None => ()
+            }
+            None => ()
+          }
+        } else {
+          match st.devices.get(y.base) {
+            Some(d) => if pair_live(d, now) { out.push(places[i]) }
+            None => ()
+          }
         }
         None => ()
       }

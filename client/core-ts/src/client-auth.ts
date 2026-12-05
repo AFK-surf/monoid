@@ -150,7 +150,11 @@ export class ClientAuthTracker {
       const vault = p && typeof p.vault === "string" && p.vault !== "" ? p.vault : undefined;
       if (vault !== undefined) auth.vault = vault;
       const vKey = ws !== undefined && vault !== undefined ? `${ws}/${vault}` : ws;
-      auth.vaultGen = Math.max(this.#vaultGlobal, vKey !== undefined ? (this.#vaults.get(vKey) ?? 0) : 0);
+      auth.vaultGen = Math.max(
+        this.#vaultGlobal,
+        ws !== undefined ? (this.#vaults.get(ws) ?? 0) : 0,
+        vKey !== undefined ? (this.#vaults.get(vKey) ?? 0) : 0,
+      );
     }
     return auth;
   }

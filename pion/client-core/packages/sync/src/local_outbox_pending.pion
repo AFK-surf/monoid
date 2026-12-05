@@ -163,7 +163,7 @@ pub fn LocalOutbox::pending_of(self : LocalOutbox, key : String) -> Option[Pendi
       return Some(self.queued_pending[i])
     }
   }
-  None
+  self.resolved_pending.get(key)
 }
 
 /// A chat asked for here on `station`: None when it is none; `Some(None)` while not made; its thread once made
@@ -358,6 +358,18 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
       op.made = Some((s, th))
       op.failed = None
       op.making = false
+      // If `/chats` reconciled and removed `op` from `queued_pending` before `POST /sessions` answered,
+      // still keep the `new:` -> `(session, thread)` alias in `resolved_pending`.
+      let mut still_queued = false
+      for i in 0..<self.queued_pending.length() {
+        if self.queued_pending[i].client_key == op.client_key {
+          still_queued = true
+          break
+        }
+      }
+      if !still_queued {
+        self.resolved_pending.set(op.client_key, op)
+      }
       if op.queue.length() > 0 {
         self.flush_pending_queue(rt, op)
       } else {

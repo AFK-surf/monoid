@@ -707,6 +707,7 @@ pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : S
   // (a lock held, or the person's own lock moved: the chain handed over by itself where it is to be, a turn after,
   // `movedBySelf`; and the person's own lock for them, `ownLockFor`)
   self.moved_by_self_soon(ws)
+  self.bind_and_keep_person_soon(ws)
   self.own_lock_soon(ws)
   match self.on_workspace_lock_changed {
     Some(cb) => cb(ws)

@@ -952,12 +952,14 @@ fn merge_one_workspace_stations(
     }
   }
   let emitted : Map[String, Bool] = Map::new()
+  let mut has_ws_stations = false
   match ws_row_opt {
     Some(wr) => {
       match base_codec::json_parse(wr.json) {
         base_codec::JsonParseResult::Ok(wj) => {
           match base_codec::json_get(wj, "stations") {
             Some(base_codec::Json::Arr(ws_stations)) => {
+              has_ws_stations = true
               for i in 0..<ws_stations.length() {
                 let ws_st = ws_stations[i]
                 let sid = match base_codec::json_get(ws_st, "id") {
@@ -1004,16 +1006,20 @@ fn merge_one_workspace_stations(
     }
     None => ()
   }
-  // Append any overview rows for this workspace not listed in `workspace.json` (e.g. local cache / tests).
-  for i in 0..<ov_addrs.length() {
-    let addr = ov_addrs[i]
-    if emitted.get(addr).is_none() {
-      match ov_by_addr.get(addr) {
-        Some(ov_row) => {
-          emitted.set(addr, true)
-          out.push(ov_row)
+  // Append overview rows for this workspace ONLY when `workspace.json` does not carry an authoritative
+  // `stations` roster (local cache / unit tests); once Cloud's `stations` list is present, removed stations
+  // and stations converted to tasks-only rigs must not reappear from stale cached `overview` rows.
+  if !has_ws_stations {
+    for i in 0..<ov_addrs.length() {
+      let addr = ov_addrs[i]
+      if emitted.get(addr).is_none() {
+        match ov_by_addr.get(addr) {
+          Some(ov_row) => {
+            emitted.set(addr, true)
+            out.push(ov_row)
+          }
+          None => ()
         }
-        None => ()
       }
     }
   }

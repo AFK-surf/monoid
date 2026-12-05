@@ -37,7 +37,12 @@ int main(int argc, char **argv) {
         return 2;
     }
     mb_core_attach_pion_runtime();
-    mb_core_start(argv[1], argv[2], 1, on_host_message, NULL);
+    int beta = 1;
+    const char *beta_env = getenv("STILLFAIL_E2E_BETA");
+    if (beta_env != NULL && beta_env[0] != '\0') {
+        beta = (beta_env[0] == '1') ? 1 : 0;
+    }
+    mb_core_start(argv[1], argv[2], beta, on_host_message, NULL);
 
     char *line = NULL;
     size_t cap = 0;

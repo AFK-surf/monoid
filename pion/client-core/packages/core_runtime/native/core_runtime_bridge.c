@@ -838,3 +838,41 @@ void mb_core_attach_pion_runtime(void) {
     mb_core_register_screen_ack_wait(bridge_on_screen_ack_wait, NULL);
     mb_core_register_wake(bridge_on_wake, NULL);
 }
+
+// ── E2E driver host hooks (inactive unless STILLFAIL_E2E_* env vars are set) ──
+
+int32_t pion_core_e2e_device_mode(void) {
+    const char *v = getenv("STILLFAIL_E2E_DEVICE_MODE");
+    if (v == NULL) return 0;
+    if (strcmp(v, "plain") == 0) return 1;
+    if (strcmp(v, "page") == 0) return 2;
+    return 0;
+}
+
+int32_t pion_core_e2e_handover_auto(void) {
+    const char *v = getenv("STILLFAIL_E2E_HANDOVER_AUTO");
+    if (v != NULL && strcmp(v, "0") == 0) return 0;
+    return 1;
+}
+
+int32_t pion_core_e2e_trace_requests(void) {
+    const char *v = getenv("STILLFAIL_E2E_TRACE_REQUESTS");
+    return (v != NULL && strcmp(v, "1") == 0) ? 1 : 0;
+}
+
+int32_t pion_core_e2e_use_mesh(void) {
+    const char *v = getenv("STILLFAIL_E2E_USE_MESH");
+    return (v != NULL && strcmp(v, "1") == 0) ? 1 : 0;
+}
+
+static pthread_mutex_t g_e2e_trace_mu = PTHREAD_MUTEX_INITIALIZER;
+
+void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
+    if (line == NULL || len <= 0) return;
+    pthread_mutex_lock(&g_e2e_trace_mu);
+    fwrite("__E2E_REQ__ ", 1, 12, stderr);
+    fwrite(line, 1, (size_t)len, stderr);
+    fputc('\n', stderr);
+    fflush(stderr);
+    pthread_mutex_unlock(&g_e2e_trace_mu);
+}

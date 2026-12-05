@@ -415,12 +415,22 @@ fn ClientCore::apply_lock_chain_for_workspace(
         // (the exact move this holding made, and the entries it put on the chain: a write of one of them stands
         // across it, `fence_broken`; one that took this device out of trust or into safe mode moves no write on)
         let newly : Array[String] = []
+        let mut all_person = true
         for i in 0..<v.chain.hashes.length() {
           if kept_hashes.get(v.chain.hashes[i]).is_none() {
             newly.push(v.chain.hashes[i])
+            if i < v.chain.entries.length() {
+              match form::json_field(Some(v.chain.entries[i]), "kind") {
+                Some(form::Json::Str(k)) => if k != "person" { all_person = false }
+                _ => all_person = false
+              }
+            } else {
+              all_person = false
+            }
           }
         }
-        self.lock_auth_moved(target_ws, prev_safe, next_safe, prev_trusted, next_trusted, sec_changed, newly)
+        let person_only = newly.length() > 0 && all_person && prev_safe == next_safe && prev_trusted == next_trusted
+        self.lock_auth_moved(target_ws, prev_safe, next_safe, prev_trusted, next_trusted, sec_changed, newly, person_only=person_only)
       }
       self.outbox.tell(CoreEvent::LockUpdated(
         target_ws,
@@ -437,6 +447,10 @@ fn ClientCore::apply_lock_chain_for_workspace(
         self.wake_paused_stations_on_lock_change(target_ws)
         // (a vault's version told before the lock that takes it came: held now)
         self.vault_come(target_ws)
+      } else {
+        // 1:1 `views/lock.ts` `hold`: even when the chain head did not change on a fresh read,
+        // try automatic handover now that stations/build/personal lock may be ready.
+        self.moved_by_self_soon(target_ws)
       }
       Ok(v)
     }
@@ -675,6 +689,7 @@ fn ClientCore::lock_auth_moved(
   next_trusted : Bool,
   sec_changed : Bool,
   newly : Array[String],
+  person_only : Bool = false,
 ) -> Unit {
   let enter_safe = (!prev_safe && next_safe) || (prev_trusted && !next_trusted)
   let exit_safe = (prev_safe && !next_safe) || (!prev_trusted && next_trusted)
@@ -698,7 +713,7 @@ fn ClientCore::lock_auth_moved(
   } else {
     let _ = self.auth.bump_workspace(ws)
   }
-  self.note_lock_gen_move(ws, gen_from, self.auth.workspace_auth_gen(ws), enter_safe, newly)
+  self.note_lock_gen_move(ws, gen_from, self.auth.workspace_auth_gen(ws), enter_safe, newly, person_only=person_only)
   if enter_safe {
     self.pause_workspace_streams_if_unadmitted(ws)
     match self.on_credential_refresh {

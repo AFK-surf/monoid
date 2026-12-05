@@ -367,6 +367,10 @@ fn project_card(
     Some(ask) => out.push(("signinAsk", ask))
     None => ()
   }
+  match card_ask_shown(card, "rig", "rigAsk", rig_ask_of) {
+    Some(ask) => out.push(("rigAsk", ask))
+    None => ()
+  }
   let opts = if ctype == "options" {
     Some(project_card_options(card, lang=lang).unwrap_or([]))
   } else {

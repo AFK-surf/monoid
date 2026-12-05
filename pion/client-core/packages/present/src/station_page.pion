@@ -106,8 +106,15 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
   } else {
     i18n::tr(lang, "core-views.station.connecting")
   }
-  // (down for a security mode: why, as the station's refusal said it, the link's `message`)
-  let blocked : Option[String] = if lock_blocked { input.link_message } else { None }
+  // (down for a security mode: why, as the station's refusal said it, the link's `message`, or the lock summary)
+  let blocked : Option[String] = if lock_blocked {
+    match input.link_message {
+      Some(m) => if m.length() > 0 { Some(m) } else { Some(summary) }
+      None => Some(summary)
+    }
+  } else {
+    None
+  }
   let running = match overview {
     Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
     None => 0.0
