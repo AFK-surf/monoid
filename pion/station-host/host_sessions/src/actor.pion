@@ -337,7 +337,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
               let ask = match owner.once.take(ask,path_of(ask)) { Some(a) => a; None => continue }
-              if answered_now(ask,profiles.route(w,db,owner,ask,fn() -> base_codec::Json { overview_for(Some(ask.viewer)) },publish=publish)) { continue }
+              match profiles.route(w,db,owner,ask,fn() -> base_codec::Json { overview_for(Some(ask.viewer)) },publish=publish,pool=Some(waits),connects=connects) {
+                Some(Some(r)) => { ask.answer(r.status,"application/json",r.body); continue }
+                Some(None) => continue
+                None => ()
+              }
               if answered_now(ask,connects_door.route(w,db,owner,ask)) { continue }
               let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords) { Some(x) => x; None => continue }
               // (what an archived session forwarded closed before it is answered: told the plane first, in order)
@@ -464,7 +468,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
               let r = match command {
                 Connects(method,path,query,lang,body) => { connects_door.route_local(w,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done); continue }
-                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords) { Some(r) => r; None => continue }
+                Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app) { Some(r) => r; None => continue }
                 JobUpkeep => {
                   let result = jobs.upkeep(clock_now_ms(w))
                   reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -661,6 +665,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             Some(Profiled(done)) => { if profiles.done(w,db,owner,done,overview_for) { publish() } }
             Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
+            Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
             Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
             Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text) }
             Some(StationNotice(key,text)) => remoting.notify(key,text)

@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
@@ -207,7 +208,7 @@ fn ProfileDoor::status_moved(self : ProfileDoor, id : String) -> Unit {
 }
 
 // A member's request of the profiles (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
-fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, publish : () -> Unit = fn() -> Unit {}) -> Option[Option[host_http::Reply]] {
+fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, publish : () -> Unit = fn() -> Unit {}, pool : Option[WaitPool] = None, connects : Option[host_connects::ConnectsHandle] = None) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if ask.method == "GET" && path == "/overview" { return Some(Some(reply(200,base_codec::json_stringify(overview())))) }
@@ -230,18 +231,26 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   let id = http::url_decode(parts[2].replace("+","%2B"))
   let action = parts[3]
   if action == "login-code" && ask.method == "POST" {
+    match self.logins.pending.get(id) {
+      Some(pl) if !profile_login_same_workspace(pl,ask.viewer.workspace) => {
+        return Some(Some(said_json(403,"cannot submit a code for a login started by another workspace")))
+      }
+      _ => ()
+    }
     let (r,changed) = self.logins.submit_code(id,ask.body,from_profile=true,words=Some(profile_login_words(words,ask)))
     if changed { publish() }
     return Some(Some(r))
   }
   if action == "login" {
     if ask.method == "POST" {
-      let r = self.login_profile(w,id,profile_login_words(words,ask))
+      let r = self.login_profile(w,id,profile_login_words(words,ask),workspace=ask.viewer.workspace)
       if r.status == 200 { publish() }
       return Some(Some(r))
     }
     if config_profile(w,self.data,id).is_none() { return Some(Some(said(404,"unknown profile "+id))) }
-    if self.logins.drop_login(id).status == 200 { publish() }
+    let r = self.logins.drop_login(id,workspace=Some(ask.viewer.workspace))
+    if r.status == 403 { return Some(Some(r)) }
+    if r.status == 200 { publish() }
     return Some(Some(reply(200,"{\"job\":null}")))
   }
   if parts.length() != 4 || ask.method != "POST" { return None }
@@ -410,7 +419,10 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       let ask = self.asker(token)
       match self.made(w,trial) {
         Ok(id) => {
-          if login != "" { let _ = self.logins.drop_login(login) }
+          if login != "" {
+            let caller_ws = match ask { Some(a) => Some(a.viewer.workspace); None => None }
+            let _ = self.logins.drop_login(login,workspace=caller_ws)
+          }
           answer_json(ask,base_codec::json_obj([("id",base_codec::json_str(id)),("overview",overview(ask))]))
           self.after_sign_in(w,id)
           true
