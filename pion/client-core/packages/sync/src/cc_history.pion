@@ -208,6 +208,23 @@ pub fn ClientCore::history_catching(self : ClientCore, st : String) -> Option[In
   }
 }
 
+/// `sync.ts` `catchUpState(address, thread)`: whether station `st`'s stream is catching up for `thread` after an absence, and its `catching_epoch`.
+pub fn ClientCore::history_catch_up_state(self : ClientCore, st : String, thread : Option[Int]) -> (Bool, Int) {
+  match self.history.links.get(st) {
+    Some(link) => {
+      let catching = match link.catching {
+        Some(c) => !c.tallied || (match thread {
+          Some(tid) => c.behind.get(tid).is_some()
+          None => false
+        })
+        None => false
+      }
+      (catching, link.catching_epoch)
+    }
+    None => (false, 0)
+  }
+}
+
 /// `views.ts` `#chatsOf`'s `syncing`: 正在同步 while a station has yet to say what changed, then how many chats are
 /// left, of the stations online and readable among `stations`.
 pub fn ClientCore::history_syncing(self : ClientCore, stations : Array[String]) -> Option[String] {
@@ -655,10 +672,16 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       if status >= 200 && status < 300 {
         self.transcripts.detail_refused.remove(tkey)
         let _ = store::session_detail_put(self.db, st, key, body)
+        let anchor = views::conversation_of_session(self.db, st, key)
+        if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() {
+          self.session_detail_read(st, anchor)
+        }
         self.transcript_touch(st, key)
+        self.chat_told_again()
       } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
         self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
         self.transcript_touch(st, key)
+        self.chat_told_again()
       }
       None
     }

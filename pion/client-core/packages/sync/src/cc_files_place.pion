@@ -24,6 +24,7 @@ struct DevicePages {
   mut places : Option[Array[(String, base_codec::Json)]]
   mut on_places_saved : Option[(base_codec::Json) -> Result[Unit, String]]
   touched : Array[String]
+  focus_chats : Array[(String, Option[Int], Option[String])]
   /// The stations whose update's notice a page holds open (`views.ts` `#updateNoticesOpen`, `station.updateNotice`).
   notices_open : Map[String, Bool]
   /// When a chat shown is next to be made again for its agent's prompt cache running out (`#againIn`'s moment), and
@@ -33,7 +34,7 @@ struct DevicePages {
 }
 
 fn DevicePages::new() -> DevicePages {
-  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], notices_open: Map::new(), cold_at: None, cold_turn: 0 }
+  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0 }
 }
 
 /// A topic of the device's pages told again.
@@ -50,6 +51,24 @@ fn ClientCore::device_touch(self : ClientCore, name : String) -> Unit {
 pub fn ClientCore::take_device_touched(self : ClientCore) -> Array[String] {
   let out = self.device_pages.touched.copy()
   self.device_pages.touched.clear()
+  out
+}
+
+fn ClientCore::focus_chat_touch(self : ClientCore, st : String, th : Option[Int], sess : Option[String]) -> Unit {
+  if st.length() == 0 {
+    return
+  }
+  for item in self.device_pages.focus_chats {
+    if item.0 == st && item.1 == th && item.2 == sess {
+      return
+    }
+  }
+  self.device_pages.focus_chats.push((st, th, sess))
+}
+
+pub fn ClientCore::take_focus_chats_touched(self : ClientCore) -> Array[(String, Option[Int], Option[String])] {
+  let out = self.device_pages.focus_chats.copy()
+  self.device_pages.focus_chats.clear()
   out
 }
 

@@ -125,6 +125,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   }
   self.links_moved()
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationDiag" && topic_text(t, "station") == st })
+  self.pill_link_changed(st)
   self.machine_logins_link_moved(st)
   self.jobs_link_moved(st)
   // (its use followed only while it is up)
@@ -132,8 +133,10 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   // (reached again: the files its drafts kept waiting go up now, `link.ts` `setLink`'s `composers.stationBack`)
   if came_back {
     self.composer_station_back(st)
+    self.cards_station_back(st)
     // (and what was to go to it while it was not, taken for down, goes now: `viewCalls.stationBack`)
     self.local_outbox.flush_station_offline(self.rt, st)
+    self.check_restores(st)
   }
 }
 

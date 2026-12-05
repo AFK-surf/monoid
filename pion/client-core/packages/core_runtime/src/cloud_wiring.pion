@@ -100,6 +100,7 @@ fn wire_live_cloud_sync(
     fn() -> Int64 { sess.bearer_gen },
     fn(wid : String) -> Int64 { sess.core.membership.pending_auth_boundary_id(wid) },
   )
+  sess.core.bind_cloud_sync_status(cs)
 }
 
 fn runtime_make_refresh_host(

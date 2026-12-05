@@ -385,6 +385,7 @@ fn ClientCore::station_stream_opened(
   }
   self.memberships_station_back(st)
   self.usage_stream_opened(st, resumed)
+  self.jobs_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
   self.job_logs_opened(st)
   // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
@@ -526,5 +527,7 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     self.arm_earliest_long_jobs_wake(self.rt.now())
   } else if topic.name == "stationUpdates" {
     self.arm_station_updates_stale_wake()
+  } else if topic.name == "connection" {
+    self.pill_topic_hidden(topic)
   }
 }

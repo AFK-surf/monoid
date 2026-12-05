@@ -993,6 +993,7 @@ fn events_ws_loop_k(
   attempt : Int,
   on_open : Option[() -> Unit],
   on_unauthorized : Option[() -> Unit],
+  on_down : Option[(String, Int64) -> Unit],
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   if effect::is_interrupted() {
@@ -1025,7 +1026,8 @@ fn events_ws_loop_k(
           k(effect::Exit::Interrupted)
         }
         effect::Exit::Failed(e) => {
-          if is_ws_unauthorized_err(e) {
+          let is_unauth = is_ws_unauthorized_err(e)
+          if is_unauth {
             match on_unauthorized {
               Some(cb) => cb()
               None => ()
@@ -1033,10 +1035,16 @@ fn events_ws_loop_k(
           }
           // timer: exponential backoff on failed cloud `/v1/events` WebSocket connect (1000ms..60000ms).
           let delay = cloud_ws_backoff_ms(attempt)
+          if !is_unauth {
+            match on_down {
+              Some(cb) => cb(effect_error_text(e), sh.rt.now() + delay.to_int64())
+              None => ()
+            }
+          }
           effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
             match sex {
               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              _ => events_ws_loop_k(sh, origin_getter, token_getter, on_event, attempt + 1, on_open, on_unauthorized, k)
+              _ => events_ws_loop_k(sh, origin_getter, token_getter, on_event, attempt + 1, on_open, on_unauthorized, on_down, k)
             }
           })
         }
@@ -1055,10 +1063,18 @@ fn events_ws_loop_k(
                 let next_attempt = if held_ms >= 60000.to_int64() { 0 } else { attempt }
                 // timer: exponential backoff on closed cloud `/v1/events` WebSocket (1000ms..60000ms).
                 let delay = cloud_ws_backoff_ms(next_attempt)
+                let why = match rex {
+                  effect::Exit::Failed(err) => effect_error_text(err)
+                  _ => "closed"
+                }
+                match on_down {
+                  Some(cb) => cb(why, sh.rt.now() + delay.to_int64())
+                  None => ()
+                }
                 effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
                   match sex {
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    _ => events_ws_loop_k(sh, origin_getter, token_getter, on_event, next_attempt + 1, on_open, on_unauthorized, k)
+                    _ => events_ws_loop_k(sh, origin_getter, token_getter, on_event, next_attempt + 1, on_open, on_unauthorized, on_down, k)
                   }
                 })
               }
@@ -1081,9 +1097,10 @@ pub fn start_events_ws_dynamic(
   on_event : (CloudEvent) -> Unit,
   on_open : Option[() -> Unit] = None,
   on_unauthorized : Option[() -> Unit] = None,
+  on_down : Option[(String, Int64) -> Unit] = None,
 ) -> effect::Fiber[Unit] {
   sh.rt.fork_quiet_named("cloud-events-ws", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    events_ws_loop_k(sh, origin_getter, token_getter, on_event, 0, on_open, on_unauthorized, k)
+    events_ws_loop_k(sh, origin_getter, token_getter, on_event, 0, on_open, on_unauthorized, on_down, k)
   })
 }
 

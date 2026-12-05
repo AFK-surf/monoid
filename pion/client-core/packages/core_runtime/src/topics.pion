@@ -50,8 +50,15 @@ fn emit_topic_refresh(
   header_only : Bool = false,
   touched_threads : Option[Map[String, Bool]] = None,
   touched_sessions : Option[Map[String, Bool]] = None,
+  focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
 ) -> Unit {
   let include = fn(topic : protocol::Topic) -> Bool {
+    match focus_targets {
+      Some(targets) => if topic_name == "chat" && !sess.core.chat_topic_matches_focus_targets(topic, targets) {
+        return false
+      }
+      None => ()
+    }
     match touched_sessions {
       None => true
       Some(owners) => {

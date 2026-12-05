@@ -120,7 +120,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::ChatsChanged(st, ids) => {
           chat_commit = true
           sess.core.forget_drawn_chats(st, ids)
-          // (what was classified from here and is done: shown as the station says it from now on)
+          // (what was classified from here and is done: shown as the station says it from now on;
+          // `local_outbox.settle_rows_changed` advances exclusively in `StationEvents`'s authoritative row-commit hook)
           sess.core.classify_rows_changed(st)
           refresh_chats = true
           refresh_chat_rows_meta = true
@@ -191,9 +192,14 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           // went, `uploadChanged`)
           refresh_chat = true
           refresh_chat_all = true
+        } else if kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" {
+          refresh_chats = true
+          all_chats_dirty = true
+          refresh_chat = true
+          refresh_chat_all = true
         }
         sync::CoreEvent::OverlayRolledBack(_, _, kind, _, _) =>
-        if kind == "session.new" {
+        if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" {
           refresh_chats = true
           all_chats_dirty = true
           refresh_chat = true
@@ -242,6 +248,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "projects")
       emit_topic_refresh(sess, "project")
       emit_topic_refresh(sess, "tags")
+      emit_topic_refresh(sess, "chatSearch")
+      emit_topic_refresh(sess, "search")
     }
     if refresh_pending_made {
       emit_topic_refresh(sess, "chatRow")
@@ -363,6 +371,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // went into (`cc_fonts.pion`, `cc_files_place.pion`, `cc_share_in.pion`)
   for name in sess.core.take_device_touched() {
     emit_topic_refresh(sess, name)
+  }
+  let focus_targets = sess.core.take_focus_chats_touched()
+  if focus_targets.length() > 0 {
+    emit_topic_refresh(sess, "chat", focus_targets=Some(focus_targets))
   }
   // what changed in still.fail read, or what the device said or saw of it (`cc_changelog.pion`)
   if sess.core.take_changelog_touched() {
