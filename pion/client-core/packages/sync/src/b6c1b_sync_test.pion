@@ -62,24 +62,22 @@ test "b6c1b moved: catch-up reads every page before reconciling and keeps live m
   b6b_event(core, "chat-moved", b6b_moved_row("last", "st2", 8, 19))
   b6b_event(core, "chat-moved", b6b_moved_row("stale", "st2", 9, 20))
   let rows : Array[String] = []
-  for n in 1000..<1499 {
+  for n in 1000..<1500 {
     rows.push(b6b_moved_row(n.to_string(), "st2", 7, 42))
   }
-  source.answer("GET", first, 200, "{\"moved\":[" + rows.join(",") + "]}")
+  source.answer("GET", first, 200, "{\"moved\":[" + rows.join(",") + "],\"complete\":false}")
   let _ = rt.run_ready()
-  let second = "/moved?after=1498&limit=500"
+  let second = "/moved?after=1499&limit=500"
   ch_must(source.count("GET", second) == 1, "another page asked by the last session")
   ch_must(b6b_moved_to(core, st, "returned-while-away").is_some(), "an unfinished snapshot cannot remove an old route")
   b6b_event(core, "chat-moved", b6b_moved_row("fresh", "st3", 10, 31))
-  source.answer("GET", second, 200, "{\"moved\":[" + b6b_moved_row("last", "st2", 8, 41) + "]}")
+  source.answer("GET", second, 200, "{\"moved\":[" + b6b_moved_row("last", "st2", 8, 41) + "],\"complete\":true}")
   let _ = rt.run_ready()
   let end = "/moved?after=last&limit=500"
-  ch_must(source.count("GET", end) == 1, "a short page still needs an empty page to confirm the end")
-  source.answer("GET", end, 200, "{\"moved\":[]}")
-  let _ = rt.run_ready()
+  ch_must(source.count("GET", end) == 0, "a complete short page needs no extra empty-page request")
   ch_must(b6b_moved_to(core, st, "returned-while-away").is_none(), "a complete snapshot lets go of a move that ended while offline")
   let a = b6b_required(b6b_moved_to(core, st, "last"))
-  let b = b6b_required(b6b_moved_to(core, st, "1498"))
+  let b = b6b_required(b6b_moved_to(core, st, "1499"))
   ch_must(a.station == ch_st("st2") && a.thread == Some(8) && a.there == Some(19), "an SSE move wins over a later page")
   ch_must(b.station == ch_st("st2") && b.thread == Some(7) && b.there == Some(42), "both threads kept in SQLite")
   ch_must(b6b_moved_to(core, st, "fresh").is_some() && b6b_moved_to(core, st, "stale").is_some(), "live-only sessions survive cleanup")

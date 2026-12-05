@@ -89,7 +89,7 @@ const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "c
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
-  ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })']],
+  ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
   ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
@@ -623,7 +623,7 @@ class Loopback {
       if (after === null || !Number.isInteger(limit) || limit < 1 || limit > 500) {
         return this.#refuse(res, `GET ${p}: invalid page ${url.search}`, 400, "bad_request");
       }
-      return this.#json(res, 200, { moved: [] }, headers);
+      return this.#json(res, 200, { moved: [], complete: true }, headers);
     }
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
     if (method === "GET" && this.fileFixture) {

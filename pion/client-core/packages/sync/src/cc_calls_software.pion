@@ -16,6 +16,9 @@ struct SoftwareBatch {
   items : Array[base_codec::Json]
   mut step : Int
   mut waiting : String
+  mut in_flight_id : String
+  mut saw_updating : Bool
+  mut saw_done_updates : Option[base_codec::Json]
   mut timer : Option[effect::Fiber[Unit]]
 }
 
@@ -34,6 +37,9 @@ fn ClientCore::software_batch_stands(self : ClientCore, batch : SoftwareBatch) -
 
 fn ClientCore::software_batch_clear_wait(self : ClientCore, batch : SoftwareBatch) -> Unit {
   batch.waiting = ""
+  batch.in_flight_id = ""
+  batch.saw_updating = false
+  batch.saw_done_updates = None
   match batch.timer {
     Some(timer) => timer.interrupt()
     None => ()
@@ -135,6 +141,21 @@ fn ClientCore::software_batch_overview(self : ClientCore, st : String) -> Unit {
     self.software_batch_stale(batch)
   } else if batch.waiting.length() > 0 {
     self.software_batch_state(batch, updates, false)
+  } else if batch.in_flight_id.length() > 0 {
+    let showing = match updates { base_codec::Json::Arr(xs) => xs; _ => [] }
+    for item in showing {
+      if j_str(item, "id") != batch.in_flight_id {
+        continue
+      }
+      let state = j_str(item, "state")
+      if state == "updating" {
+        batch.saw_updating = true
+        batch.saw_done_updates = None
+      } else if batch.saw_updating && (state == "idle" || state == "failed") {
+        batch.saw_done_updates = Some(updates)
+      }
+      break
+    }
   }
 }
 
@@ -160,6 +181,9 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
       return
     }
   }
+  batch.in_flight_id = id
+  batch.saw_updating = false
+  batch.saw_done_updates = None
   let sent = self.station_send_k(batch.station, op.method, op.path, op.body.unwrap_or(base_codec::Json::Null), "software-update", fn(got : StationGot) -> Unit {
     if !self.software_batch_stands(batch) {
       self.software_batch_stale(batch)
@@ -167,12 +191,27 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
     }
     match got {
       StationGot::Answered(status, value) if status >= 200 && status < 300 => {
-        self.keep_software_updates(batch.station, value)
-        if id == "station" {
-          self.software_batch_finish(batch, Ok(value))
-          return
+        let done_updates = batch.saw_done_updates
+        batch.in_flight_id = ""
+        batch.saw_updating = false
+        batch.saw_done_updates = None
+        match done_updates {
+          Some(done) => {
+            if id == "station" {
+              self.software_batch_finish(batch, Ok(done))
+              return
+            }
+            self.software_batch_state(batch, done, true)
+          }
+          None => {
+            self.keep_software_updates(batch.station, value)
+            if id == "station" {
+              self.software_batch_finish(batch, Ok(value))
+              return
+            }
+            self.software_batch_state(batch, value, true)
+          }
         }
-        self.software_batch_state(batch, value, true)
       }
       StationGot::Answered(status, value) => self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes())))
       StationGot::NotAnswered(reason) => self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
@@ -193,7 +232,7 @@ fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : 
   if self.software_batches.contains(st) {
     return Some(protocol::CoreEvent::Err(id, busy))
   }
-  let batch = SoftwareBatch::{ id, station: st, epoch: self.account_epoch, gen: self.station_gen(st), items: [], step: 0, waiting: "", timer: None }
+  let batch = SoftwareBatch::{ id, station: st, epoch: self.account_epoch, gen: self.station_gen(st), items: [], step: 0, waiting: "", in_flight_id: "", saw_updating: false, saw_done_updates: None, timer: None }
   self.software_batches.set(st, batch)
   let sent = self.station_get_k(st, "/overview", "software-overview", fn(got : StationGot) -> Unit {
     if !self.software_batch_stands(batch) {

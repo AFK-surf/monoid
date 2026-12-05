@@ -89,13 +89,17 @@ fn ClientCore::read_chat_move_page(self : ClientCore, st : String, read : ChatMo
     if !current() {
       return
     }
-    let page = match got {
-      StationGot::Answered(status, body) if status >= 200 && status < 300 =>
-      match base_codec::json_get(body, "moved") {
-        Some(base_codec::Json::Arr(xs)) => xs
-        _ => { finish(); return }
-      }
+    let answer = match got {
+      StationGot::Answered(status, body) if status >= 200 && status < 300 => body
       _ => { finish(); return }
+    }
+    let page = match base_codec::json_get(answer, "moved") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => { finish(); return }
+    }
+    let server_complete = match base_codec::json_get(answer, "complete") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
     }
     let mut last = after
     for entry in page {
@@ -107,42 +111,49 @@ fn ClientCore::read_chat_move_page(self : ClientCore, st : String, read : ChatMo
         _ => { finish(); return }
       }
     }
-    if page.length() > 0 {
+    if page.length() > 0 && !server_complete {
       self.read_chat_move_page(st, read, last)
       return
     }
     finish()
-    self.reconcile_chat_moves(st, read)
+    self.reconcile_chat_moves(st, read, server_complete)
   }, on_drop=finish, may=current)
   if !sent {
     finish()
   }
 }
 
-fn ClientCore::reconcile_chat_moves(self : ClientCore, st : String, read : ChatMoveRead) -> Unit {
-  let held = match store::list_moved_from_stations(self.db, [st]) {
-    sql::SqlResult::Ok(xs) => xs
-    sql::SqlResult::Err(_) => return
-  }
+fn ClientCore::reconcile_chat_moves(self : ClientCore, st : String, read : ChatMoveRead, server_complete : Bool) -> Unit {
   let mut changed = false
   for session in read.rows.keys() {
     if !read.newer.contains(session) {
       changed = self.keep_chat_move(st, session, read.rows.get(session).unwrap_or(None)) || changed
     }
   }
-  for item in held {
-    let (_, session) = item
-    if read.rows.contains(session) || read.newer.contains(session) {
-      continue
+  if server_complete {
+    let held = match store::list_moved_from_stations(self.db, [st]) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(_) => {
+        if changed {
+          self.refresh_chat_moves(st)
+        }
+        return
+      }
     }
-    match store::get_moved(self.db, st, session) {
-      // The receiving station still supplies this direction through its shared row.
-      sql::SqlResult::Ok(Some(dest)) if dest.came =>
-      if self.chat_move_still_named(st, dest.station, session) { continue }
-      sql::SqlResult::Err(_) => continue
-      _ => ()
+    for item in held {
+      let (_, session) = item
+      if read.rows.contains(session) || read.newer.contains(session) {
+        continue
+      }
+      match store::get_moved(self.db, st, session) {
+        // The receiving station still supplies this direction through its shared row.
+        sql::SqlResult::Ok(Some(dest)) if dest.came =>
+        if self.chat_move_still_named(st, dest.station, session) { continue }
+        sql::SqlResult::Err(_) => continue
+        _ => ()
+      }
+      changed = self.keep_chat_move(st, session, None) || changed
     }
-    changed = self.keep_chat_move(st, session, None) || changed
   }
   if changed {
     self.refresh_chat_moves(st)
@@ -204,8 +215,8 @@ fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : Strin
           None => false
         }
         self.chat_back_at(target.station, session, target.thread, source_open=source_open)
-        if move_chat_draft(self.db, st, target.station, session) {
-          self.outbox.tell(CoreEvent::OverlayApplied(st, "draft", session))
+        if self.composers.move_draft(st, target.station, session) {
+          self.outbox.tell(CoreEvent::OverlayApplied(st, session, "draft"))
         }
         self.outbox.tell(CoreEvent::ChatsChanged(target.station, [session]))
       }
@@ -268,28 +279,6 @@ fn ClientCore::read_returned_chat(self : ClientCore, st : String, thread : Int) 
       _ => ()
     }
   })
-}
-
-fn move_chat_draft(db : sql::Sql, origin : String, dest : String, session : String) -> Bool {
-  let draft = match store::get_draft(db, origin, session) {
-    sql::SqlResult::Ok(Some(row)) => row
-    _ => return false
-  }
-  if !(store::get_draft(db, dest, session) is sql::SqlResult::Ok(None)) {
-    return false
-  }
-  let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    let key = base_codec::json_str(session)
-    match b.run(store::sql_draft_put(), params=[base_codec::json_str(dest), key, base_codec::json_str(draft.json)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match b.run(store::sql_draft_delete(), params=[base_codec::json_str(origin), key]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      _ => sql::SqlResult::Ok(())
-    }
-  })
-  result is sql::SqlResult::Ok(())
 }
 
 fn short_station_id(st : String) -> String {

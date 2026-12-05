@@ -571,7 +571,7 @@ export const routes = (tools: Tools): Route[] => {
           const after = param(r, "after") ?? "";
           const limit = Math.min(Math.max(Number(param(r, "limit") ?? 200) || 200, 1), 500);
           const moved = s.handedChats(after, limit, r.viewer.workspace);
-          return ok({ moved: moved.map((h) => ({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })) });
+          return ok({ moved: moved.map((h) => ({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })), complete: moved.length < limit });
         }),
     },
     // Another chat on the pages with a session in it.

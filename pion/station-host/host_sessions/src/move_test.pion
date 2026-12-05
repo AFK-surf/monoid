@@ -58,6 +58,12 @@ test "GET /moved finds the first visible chat after 500 rows of another workspac
   if page.length() != 1 || !(base_codec::json_get(page[0], "session") is Some(Str("k0500"))) {
     panic("the first page must contain the one visible move")
   }
+  if !(base_codec::json_get(moved_page_json(page, 500), "complete") is Some(Bool(true))) {
+    panic("short GET /moved page must report complete: true")
+  }
+  if !(base_codec::json_get(moved_page_json(page, 1), "complete") is Some(Bool(false))) {
+    panic("full GET /moved page must report complete: false")
+  }
   db.close()
 }
 

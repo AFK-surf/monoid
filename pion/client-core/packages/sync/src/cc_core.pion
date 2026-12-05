@@ -361,7 +361,11 @@ pub fn ClientCore::new(
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
   let chat_move_reads : Map[String, ChatMoveRead] = Map::new()
+  let composers = ComposerManager::new(db)
   local_outbox.on_moved_reply = fn(st : String, session : String) -> Unit { note_chat_move_read(chat_move_reads, st, session) }
+  local_outbox.move_draft = fn(origin : String, dest : String, session : String) -> Bool {
+    composers.move_draft(origin, dest, session)
+  }
   let sync = SyncScheduler::new(workspace, station, events, transport)
   let auth = match conn_seq {
     Some(c) => AuthGenTracker::new(conn_seq=c)
@@ -392,7 +396,7 @@ pub fn ClientCore::new(
     membership: membership,
     doing: DoingTracker::new(),
     project_pages: views::ProjectPages::new(),
-    composers: ComposerManager::new(db),
+    composers,
     extra_events: Map::new(),
     extra_sync: Map::new(),
     extra_locks: Map::new(),

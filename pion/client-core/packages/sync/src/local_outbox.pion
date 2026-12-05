@@ -101,6 +101,7 @@ pub struct LocalOutbox {
   in_flight_overlays : Map[String, Bool]
   station_epochs : Map[String, Int64]
   mut on_moved_reply : (String, String) -> Unit
+  mut move_draft : (String, String, String) -> Bool
   mut on_error : (String, String) -> Unit
   /// A message's words gone up as a file of their own (`inlineUpload`): its station, the file's path there, the words.
   pub mut on_inline_uploaded : (String, String, String) -> Unit
@@ -171,6 +172,7 @@ pub fn LocalOutbox::new(
     in_flight_overlays: Map::new(),
     station_epochs: Map::new(),
     on_moved_reply: fn(_station : String, _session : String) -> Unit {},
+    move_draft: fn(_origin : String, _dest : String, _session : String) -> Bool { false },
     on_error: fn(_code : String, _msg : String) -> Unit {},
     on_inline_uploaded: fn(_st : String, _path : String, _text : String) -> Unit {},
     uploads_k: fn(

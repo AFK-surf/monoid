@@ -1416,76 +1416,67 @@ pub fn ComposerManager::take(
   ])
 }
 
-/// `composer.restore`
-pub fn ComposerManager::restore(
-  self : ComposerManager,
-  key : String,
-  err : Option[String],
-  unless_written : Bool,
-) -> base_codec::Json {
-  let s = self.state_for(key)
-  let back = match s.taken {
-    None => return base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))])
-    Some(t) => t
+/// Atomically move `(origin, session)`'s saved draft and cached composer state to `(dest, session)`
+/// unless `(dest, session)` already keeps a draft.
+pub fn ComposerManager::move_draft(self : ComposerManager, origin : String, dest : String, session : String) -> Bool {
+  if origin.length() == 0 || dest.length() == 0 || origin == dest || session.length() == 0 || session == "new" {
+    return false
   }
-  // (taken with words of its own: its quotes and files back after what is there now, the words as they are now)
-  if back.kept {
-    return self.restore_kept(key, s, back, err)
+  let origin_key = draft_key_for(origin, session)
+  let dest_key = draft_key_for(dest, session)
+  let draft = match store::get_draft(self.db, origin, session) {
+    sql::SqlResult::Ok(Some(row)) => row
+    _ => {
+      let _ = self.drop_state_key(origin_key)
+      return false
+    }
   }
-  if unless_written && (trim_ws_cm(s.text).length() > 0 || s.files.length() > 0 || s.quotes.length() > 0) {
-    s.taken = None
-    return base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))])
+  if !(store::get_draft(self.db, dest, session) is sql::SqlResult::Ok(None)) {
+    let _ = self.drop_state_key(origin_key)
+    return false
   }
-  s.taken = None
-  s.text = back.text
-  s.rev += 1
-  s.quotes = back.quotes
-  s.files = back.files
-  s.id = back.id
-  s.error = err
-  let v = self.changed(key, s, count=true)
-  base_codec::json_obj([("version", base_codec::json_int(v)), ("back", base_codec::json_bool(true))])
-}
-
-/// `composer.carry`
-pub fn ComposerManager::carry(self : ComposerManager, from : String, to : String) -> Int {
-  let s = self.state_for(from)
-  if from == to {
-    return s.version
+  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let key = base_codec::json_str(session)
+    match b.run(store::sql_draft_put(), params=[base_codec::json_str(dest), key, base_codec::json_str(draft.json)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    match b.run(store::sql_draft_delete(), params=[base_codec::json_str(origin), key]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(())
+    }
+  })
+  if !(result is sql::SqlResult::Ok(())) {
+    return false
   }
-  let was = self.state_for(to)
-  let next_taken = match s.taken {
-    Some(t) => Some(t)
-    None => was.taken
+  let from_opt = self.drop_state_key(origin_key)
+  match (from_opt, self.states.get(dest_key)) {
+    (Some(from_s), Some(was_dest)) => {
+      from_s.rev = (if from_s.rev > was_dest.rev { from_s.rev } else { was_dest.rev }) + 1
+      from_s.version = (if from_s.version > was_dest.version { from_s.version } else { was_dest.version }) + 1
+      if from_s.taken.is_none() {
+        from_s.taken = was_dest.taken
+      }
+      self.states.set(dest_key, from_s)
+      self.touch_state_lru(dest_key)
+    }
+    (Some(from_s), None) => {
+      self.states.set(dest_key, from_s)
+      self.touch_state_lru(dest_key)
+    }
+    (None, Some(was_dest)) => {
+      let parsed = match base_codec::json_parse(draft.json) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+      }
+      let next_s = self.state_from_draft(parsed)
+      next_s.rev = (if next_s.rev > was_dest.rev { next_s.rev } else { was_dest.rev }) + 1
+      next_s.version = was_dest.version + 1
+      next_s.taken = was_dest.taken
+      self.states.set(dest_key, next_s)
+      self.touch_state_lru(dest_key)
+    }
+    (None, None) => ()
   }
-  let next_to = ComposerState::{
-    text: s.text,
-    rev: was.rev + 1,
-    quotes: s.quotes,
-    focus: None,
-    files: s.files,
-    starting: false,
-    error: None,
-    version: was.version,
-    taken: next_taken,
-    id: s.id,
-    recall: s.recall,
-  }
-  let next_from = ComposerState::{
-    text: "",
-    rev: s.rev + 1,
-    quotes: [],
-    focus: None,
-    files: [],
-    starting: false,
-    error: None,
-    version: s.version,
-    taken: None,
-    id: "",
-    recall: [],
-  }
-  self.states.set(to, next_to)
-  self.states.set(from, next_from)
-  let _ = self.changed(from, next_from, count=true)
-  self.changed(to, next_to, count=true)
+  true
 }

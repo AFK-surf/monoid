@@ -67,7 +67,7 @@ test "review10349 catchup preserves a move learned from an HTTP reply" {
   source.answer("PUT", "/threads/7/hidden", 409, "{\"moved\":" + b6b_moved_row("chat", "st2", 7, 42) + "}")
   let _ = rt.run_ready()
   ch_must(b6b_moved_to(core, st, "chat").is_some(), "response established the move")
-  source.answer("GET", "/moved?after=&limit=500", 200, "{\"moved\":[]}")
+  source.answer("GET", "/moved?after=&limit=500", 200, "{\"moved\":[],\"complete\":true}")
   let _ = rt.run_ready()
   ch_must(b6b_moved_to(core, st, "chat").is_some(), "an older snapshot discarded a current route from the station")
   core.stop()
