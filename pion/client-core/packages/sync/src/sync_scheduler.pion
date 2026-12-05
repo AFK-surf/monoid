@@ -913,103 +913,139 @@ pub fn SyncScheduler::fetch_snapshot_k(
               held_set.set(digests[i].0, true)
             }
             let body = base_codec::json_stringify(base_codec::json_obj([("held", base_codec::json_obj(digests))])).to_bytes()
-            req_fn("POST", "/changed/shared", [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-              if self.transport_epoch != enqueue_epoch {
+            let post_changed = fn(attempt : Int, retry_self : (Int) -> Unit) -> Unit {
+              if self.transport_epoch != enqueue_epoch || self.events.stopped {
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                 return
               }
-              if self.current_cred_epoch() != enqueue_cred_epoch {
-                fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
-                return
-              }
-              match ex {
-                effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-                effect::Exit::Failed(e) => fk(effect::Exit::Failed(e))
-                effect::Exit::Succeeded(reply) => {
-                  match header_said(reply.headers, BUILD_HEADER) {
-                    Some(b) => self.events.note_station_build(b)
-                    None => ()
-                  }
-                  if reply.status == 404 && is_no_route_404(reply.body) {
-                    self.events.mark_shared_no_route(now_ms_of())
-                    fetch_whole()
-                  } else if reply.status == 413 {
-                    fetch_whole()
-                  } else if reply.status < 200 || reply.status >= 300 {
-                    // 403, non-"no route" 404, 400, 5xx NEVER degrade to GET /chats?shared=1
-                    fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
+              req_fn("POST", "/changed/shared", [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+                if self.transport_epoch != enqueue_epoch || self.events.stopped {
+                  fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
+                  return
+                }
+                if self.current_cred_epoch() != enqueue_cred_epoch {
+                  fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+                  return
+                }
+                let retry_or_fail = fn(err : effect::EffectError) -> Unit {
+                  if attempt < 3 && self.transport_epoch == enqueue_epoch && !self.events.stopped {
+                    let delay = 100 * (1 << attempt)
+                    // timer: bounded exponential backoff retry on transient POST /changed/shared 5xx/transport error.
+                    effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
+                      match sex {
+                        effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+                        _ => retry_self(attempt + 1)
+                      }
+                    })
                   } else {
-                    self.events.clear_shared_no_route()
-                    if !self.events.shared_baseline_identity_valid() {
-                      fetch_whole()
-                      return
+                    fk(effect::Exit::Failed(err))
+                  }
+                }
+                match ex {
+                  effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+                  effect::Exit::Failed(e) => {
+                    if is_transient_station_transport_error(e) {
+                      retry_or_fail(e)
+                    } else {
+                      fk(effect::Exit::Failed(e))
                     }
-                    match base_codec::json_parse(bytes_to_str(reply.body)) {
-                      base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
-                      base_codec::JsonParseResult::Ok(j) => {
-                        match (base_codec::json_get(j, "order"), base_codec::json_get(j, "rows")) {
-                          (Some(base_codec::Json::Arr(order)), Some(base_codec::Json::Arr(rows))) => {
-                            let changed_map : Map[String, base_codec::Json] = Map::new()
-                            let changed_rows : Array[base_codec::Json] = []
-                            for i in 0..<rows.length() {
-                              let r = rows[i]
-                              match r {
-                                base_codec::Json::Obj(_) => {
-                                  match j_opt_str(r, "id") {
-                                    Some(id) if id.length() > 0 => {
-                                      changed_map.set(id, r)
-                                      changed_rows.push(r)
+                  }
+                  effect::Exit::Succeeded(reply) => {
+                    match header_said(reply.headers, BUILD_HEADER) {
+                      Some(b) => self.events.note_station_build(b)
+                      None => ()
+                    }
+                    if reply.status == 404 && is_no_route_404(reply.body) {
+                      self.events.mark_shared_no_route(now_ms_of())
+                      fetch_whole()
+                    } else if reply.status == 413 {
+                      fetch_whole()
+                    } else if reply.status >= 500 {
+                      retry_or_fail(effect::EffectError::IoError("snapshot status " + reply.status.to_string()))
+                    } else if reply.status < 200 || reply.status >= 300 {
+                      // 403, non-"no route" 404, 400 NEVER degrade to GET /chats?shared=1
+                      fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
+                    } else {
+                      self.events.clear_shared_no_route()
+                      if !self.events.shared_baseline_identity_valid() {
+                        fetch_whole()
+                        return
+                      }
+                      match base_codec::json_parse(bytes_to_str(reply.body)) {
+                        base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
+                        base_codec::JsonParseResult::Ok(j) => {
+                          match (base_codec::json_get(j, "order"), base_codec::json_get(j, "rows")) {
+                            (Some(base_codec::Json::Arr(order)), Some(base_codec::Json::Arr(rows))) => {
+                              let changed_map : Map[String, base_codec::Json] = Map::new()
+                              let changed_rows : Array[base_codec::Json] = []
+                              for i in 0..<rows.length() {
+                                let r = rows[i]
+                                match r {
+                                  base_codec::Json::Obj(_) => {
+                                    match j_opt_str(r, "id") {
+                                      Some(id) if id.length() > 0 => {
+                                        changed_map.set(id, r)
+                                        changed_rows.push(r)
+                                      }
+                                      _ => ()
                                     }
-                                    _ => ()
                                   }
+                                  _ => ()
                                 }
-                                _ => ()
                               }
-                            }
-                            let order_set : Map[String, Bool] = Map::new()
-                            let mut complete = true
-                            for i in 0..<order.length() {
-                              let key_opt = match order[i] {
-                                base_codec::Json::Str(s) if s.length() > 0 => Some(s)
-                                base_codec::Json::Num(n, _) => Some(n.to_int64().to_string())
-                                _ => None
-                              }
-                              match key_opt {
-                                Some(k) => {
-                                  if changed_map.get(k).is_none() && held_set.get(k).is_none() {
+                              let order_set : Map[String, Bool] = Map::new()
+                              let mut complete = true
+                              for i in 0..<order.length() {
+                                let key_opt = match order[i] {
+                                  base_codec::Json::Str(s) if s.length() > 0 => Some(s)
+                                  base_codec::Json::Num(n, _) => Some(n.to_int64().to_string())
+                                  _ => None
+                                }
+                                match key_opt {
+                                  Some(k) => {
+                                    if changed_map.get(k).is_none() && held_set.get(k).is_none() {
+                                      complete = false
+                                      break
+                                    }
+                                    order_set.set(k, true)
+                                  }
+                                  None => {
                                     complete = false
                                     break
                                   }
-                                  order_set.set(k, true)
-                                }
-                                None => {
-                                  complete = false
-                                  break
                                 }
                               }
-                            }
-                            if complete {
-                              let gone : Array[String] = []
-                              for id in held_set.keys() {
-                                if order_set.get(id).is_none() {
-                                  gone.push(id)
+                              if complete {
+                                let gone : Array[String] = []
+                                for id in held_set.keys() {
+                                  if order_set.get(id).is_none() {
+                                    gone.push(id)
+                                  }
                                 }
+                                delta_changed_box[0] = changed_rows
+                                delta_gone_box[0] = gone
+                                is_delta_reply[0] = true
+                                fk(effect::Exit::Succeeded(j))
+                              } else {
+                                fetch_whole()
                               }
-                              delta_changed_box[0] = changed_rows
-                              delta_gone_box[0] = gone
-                              is_delta_reply[0] = true
-                              fk(effect::Exit::Succeeded(j))
-                            } else {
-                              fetch_whole()
                             }
+                            _ => fetch_whole()
                           }
-                          _ => fetch_whole()
                         }
                       }
                     }
                   }
                 }
-              }
+              })
+            }
+            // Drive bounded retries without a self-capturing closure in a cell (`check-structure.mjs`).
+            post_changed(0, fn(a1 : Int) -> Unit {
+              post_changed(a1, fn(a2 : Int) -> Unit {
+                post_changed(a2, fn(a3 : Int) -> Unit {
+                  post_changed(a3, fn(_ : Int) -> Unit {})
+                })
+              })
             })
           } else {
             fetch_whole()

@@ -36,7 +36,11 @@ pub fn StationEvents::apply_marks_to_db(
     Some(snapshot) if snapshot.fence == shared_fence => Some(snapshot)
     _ => None
   }
-  let ready_delta = if is_whole && self.woke.staged_delta_fence == shared_fence { self.woke.staged_delta_changed } else { None }
+  let staged_delta = if is_whole { self.woke.staged_delta_changed } else { None }
+  let ready_delta = match staged_delta {
+    Some(rows) if self.woke.staged_delta_fence == shared_fence => Some(rows)
+    _ => None
+  }
   let incoming_selves : Array[String] = []
   for value in shared_items(payload, "selves") {
     match value {
@@ -307,8 +311,9 @@ pub fn StationEvents::apply_marks_to_db(
         }
       }
       None => {
-        // Reproject marks only under the identity that made the on-disk rows. A new identity needs the raw list.
-        if changed || staged.is_some() {
+        // Reproject marks only under the identity that made the on-disk rows. A new identity or discarded stale staged
+        // snapshot/delta needs the raw list (and must NOT confirm `chats:<station>`).
+        if changed || staged.is_some() || (staged_delta.is_some() && ready_delta.is_none()) {
           return sql::SqlResult::Ok((viewer, true))
         }
         match ready_delta {
@@ -856,9 +861,11 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let hub_watched : Array[Bool] = [false]
   let local_health : Array[Option[effect::Fiber[Unit]]] = [None]
   let pending_evs : Array[wire::Event] = []
+  let pending_head : Array[Int] = [0]
   let burst_draining : Array[Bool] = [false]
   let burst_fiber : Array[Option[effect::Fiber[Unit]]] = [None]
   let burst_told : Array[Int] = [0]
+  let eof_pending : Array[Option[Bool]] = [None]
   let stop_local_health = fn() -> Unit {
     match local_health[0] {
       Some(f) => {
@@ -873,7 +880,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   }
   let stop_local_burst = fn() -> Unit {
     pending_evs.clear()
+    pending_head[0] = 0
     burst_draining[0] = false
+    eof_pending[0] = None
     match burst_fiber[0] {
       Some(f) => {
         burst_fiber[0] = None
@@ -997,11 +1006,20 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             if !burst_draining[0] {
               burst_draining[0] = true
               burst_told[0] = 0
+              let on_drained = fn() -> Unit {
+                match eof_pending[0] {
+                  Some(reconnect) => {
+                    eof_pending[0] = None
+                    let _ = done_sig.succeed(reconnect)
+                  }
+                  None => ()
+                }
+              }
               burst_fiber[0] = Some(
                 rt.fork_quiet_named("sse-burst:" + self.station, fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
                   self.drain_sse_burst_k(
-                    pending_evs, stream_cap, hub_watched, stream_link_uid_box,
-                    my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, abort_stream, bk,
+                    pending_evs, pending_head, stream_cap, hub_watched, stream_link_uid_box,
+                    my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, abort_stream, on_drained, bk,
                   )
                 }),
               )
@@ -1022,17 +1040,26 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           ck(effect::Exit::Interrupted)
         }
         effect::Exit::Succeeded(_) | effect::Exit::Failed(_) => {
-          match ex {
+          let is_eof = match ex {
             effect::Exit::Failed(e) => {
               if !opened_box[0] {
                 emit_open_span(2, false)
               }
               ended_err[0] = Some(e)
+              false
             }
-            _ => if !opened_box[0] { emit_open_span(1, false) }
+            _ => {
+              if !opened_box[0] { emit_open_span(1, false) }
+              true
+            }
           }
           let reconnect = !self.paused_for_admission && self.is_admitted_for_current_auth()
-          let _ = done_sig.succeed(reconnect)
+          if is_eof && burst_draining[0] && pending_head[0] < pending_evs.length() && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {
+            // Normal EOF while a burst is still draining asynchronously: wait for `drain_sse_burst_k` to finish!
+            eof_pending[0] = Some(reconnect)
+          } else {
+            let _ = done_sig.succeed(reconnect)
+          }
           ck(effect::Exit::Succeeded(()))
         }
       }

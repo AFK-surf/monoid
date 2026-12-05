@@ -7,12 +7,12 @@ import "views"
 
 /// Register a production stream-span exporter sink on `ClientCore` (`stream-span.test.ts`).
 pub fn ClientCore::set_stream_span_exporter(self : ClientCore, f : (String, StreamSpanRecord) -> Unit) -> Unit {
-  self.events.woke.stream_span_sink = Some(f)
+  self.events.woke.span_collector.sink = Some(f)
 }
 
-/// All `/events` stream open spans recorded on this `ClientCore`.
+/// Bounded `/events` stream open spans recorded on this `ClientCore` (up to `MAX_RECORDED_STREAM_SPANS`).
 pub fn ClientCore::recorded_stream_spans(self : ClientCore) -> Array[StreamSpanRecord] {
-  self.events.woke.recorded_stream_spans
+  self.events.woke.span_collector.spans
 }
 
 fn ClientCore::wire_station_hooks(
@@ -25,10 +25,13 @@ fn ClientCore::wire_station_hooks(
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
   events.shared_lang = self.lang
-  // Wire production `/events` stream open span collection on every station (`stream-span.test.ts`).
+  // Wire acyclic bounded `/events` stream open span collection on every station (never captures `ClientCore`).
+  let collector = self.events.woke.span_collector
   events.set_on_stream_span(fn(rec : StreamSpanRecord) -> Unit {
-    self.events.woke.recorded_stream_spans.push(rec)
-    match self.events.woke.stream_span_sink {
+    if collector.spans.length() < MAX_RECORDED_STREAM_SPANS {
+      collector.spans.push(rec)
+    }
+    match collector.sink {
       Some(sink) => sink(station, rec)
       None => ()
     }

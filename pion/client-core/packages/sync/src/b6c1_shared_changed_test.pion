@@ -520,3 +520,122 @@ test "b6c1 rows-changed [1][3]: incremental delta matches independent fresh rebu
   }
   b6c1_sc_must(sql_writes_per_size[0] == sql_writes_per_size[1] && sql_writes_per_size[0] == 1, "SQL chat writes stayed constant (1) from N=10 to N=40")
 }
+
+test "b6c1 shared-changed r3-review: delta notifies row observer" {
+  let rt = effect::Runtime::new()
+  let h = ScDbHarness::new(rt, "review-notice")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, b, k) -> Unit { k(effect::Exit::Succeeded(b6c1_station_changed_reply(b, [b6c1_sc_row("c", "new", 20.0)]))) },
+    stream_k: fn(_p, _h, _cb, _k) -> Unit {},
+  }
+  let ev = StationEvents::new("ws", "ws/s", h.db, ob, tr)
+  b6c1_seed_baseline(ev, [b6c1_sc_row("c", "old", 10.0)])
+  let rows = [0]
+  ev.set_on_rows_changed(fn(_st, changes, _first) -> Unit { rows[0] += changes.length() })
+  let result = b6c1_fetch_sync(rt, SyncScheduler::new("ws", "ws/s", ev, tr))
+  b6c1_sc_must(result is effect::Exit::Succeeded(_), "snapshot failed")
+  b6c1_sc_must(rows[0] == 1, "expected one notified row, got " + rows[0].to_string())
+}
+
+test "b6c1 shared-changed r3-review: stale staged delta cannot confirm chats across serving link change" {
+  let rt = effect::Runtime::new()
+  let h = ScDbHarness::new(rt, "b6c1-sc-stage-stale")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let marks_selves : Array[Array[String]] = [["alice@example.com"]]
+  let marks_status : Array[Int] = [503]
+  let confirmed : Array[String] = []
+  let row1 = b6c1_sc_row("c1", "One", 100.0)
+  let row2 = b6c1_sc_row("c2", "Two", 200.0)
+  let tr = StationTransport::{
+    request_k: fn(m, p, _hdr, body, k) -> Unit {
+      if m == "POST" && p == "/changed/shared" {
+        k(effect::Exit::Succeeded(b6c1_station_changed_reply(body, [row1, row2])))
+      } else if m == "GET" && p.starts_with("/chats?marks=1") {
+        if marks_status[0] != 200 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: marks_status[0], headers: [], body: "unavailable".to_bytes() }))
+        } else {
+          let sv : Array[base_codec::Json] = []
+          for s in marks_selves[0] { sv.push(base_codec::json_str(s)) }
+          let mj = base_codec::json_obj([
+            ("selves", base_codec::json_arr(sv)),
+            ("reads", base_codec::json_obj([])),
+            ("pins", base_codec::json_obj([])),
+            ("hidden", base_codec::json_arr([])),
+            ("muted", base_codec::json_arr([])),
+          ])
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(mj).to_bytes() }))
+        }
+      } else {
+        k(effect::Exit::Failed(effect::EffectError::Custom("unexpected " + m + " " + p)))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let ev = StationEvents::new("ws", "ws/st-stage", h.db, ob, tr)
+  b6c1_seed_baseline(ev, [row1])
+  let sy = SyncScheduler::new("ws", "ws/st-stage", ev, tr)
+  sy.set_on_resource_confirmed(fn(res : String, _g : Int64, _a : Int64) -> Unit { confirmed.push(res) })
+  let uid = [1]
+  sy.set_serving_link_getter(fn() -> (Int, Int64) { (uid[0], 1L) })
+  let epoch = ev.heard_reading()
+  ev.marks_pending = true
+  let _ = b6c1_fetch_sync(rt, sy)
+  ev.heard_shared_snapshot(epoch, true)
+  b6c1_sc_must(ev.has_staged_shared() && confirmed.length() == 0, "delta is staged on first serving link")
+  uid[0] = 2
+  marks_status[0] = 200
+  match b6c1_fetch_marks(rt, sy) {
+    effect::Exit::Succeeded(_) => ()
+    _ => b6c1_sc_must(false, "marks failed")
+  }
+  b6c1_sc_must(ev.shared_refetch, "discarded stale staged delta sets shared_refetch=true")
+  b6c1_sc_must(h.sim.chats.get("ws/st-stage:0:c2").is_none(), "stale row discarded")
+  b6c1_sc_must(confirmed.length() == 0, "expected no confirmation after discarded delta; got " + confirmed.length().to_string())
+}
+
+test "b6c1 shared-changed [14]: transient 503 retries with bounded backoff without degrading to whole" {
+  let rt = effect::Runtime::new()
+  let h = ScDbHarness::new(rt, "b6c1-sc-retry")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let attempts = [0]
+  let whole_gets = [0]
+  let row1 = b6c1_sc_row("c1", "One v2", 200.0)
+  let tr = StationTransport::{
+    request_k: fn(m, p, _hdr, body, k) -> Unit {
+      if m == "POST" && p == "/changed/shared" {
+        attempts[0] += 1
+        if attempts[0] < 2 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "busy".to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(b6c1_station_changed_reply(body, [row1])))
+        }
+      } else if m == "GET" && p == "/chats?shared=1" {
+        whole_gets[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+      } else {
+        k(effect::Exit::Failed(effect::EffectError::Custom("unexpected")))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let ev = StationEvents::new("ws", "ws/st-retry", h.db, ob, tr)
+  b6c1_seed_baseline(ev, [b6c1_sc_row("c1", "One", 100.0)])
+  let sy = SyncScheduler::new("ws", "ws/st-retry", ev, tr)
+  let out : Array[Option[effect::Exit[Int]]] = [None]
+  let _ = rt.fork_quiet_named("b6c1-retry", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      out[0] = Some(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  rt.advance(100)
+  let _ = rt.run_ready()
+  b6c1_sc_must(attempts[0] == 2, "retried POST /changed/shared once after 100ms backoff, got " + attempts[0].to_string())
+  b6c1_sc_must(whole_gets[0] == 0, "transient 503 did NOT degrade to GET /chats?shared=1")
+  match out[0] {
+    Some(effect::Exit::Succeeded(_)) => ()
+    _ => b6c1_sc_must(false, "retry should succeed on attempt 2")
+  }
+}

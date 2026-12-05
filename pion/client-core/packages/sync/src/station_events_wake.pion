@@ -37,6 +37,19 @@ pub struct StreamSpanRecord {
 /// so a waiting `chat.open` / page turn runs first (`client/core-ts/src/station/link.ts:1162-1175`).
 pub let DEFAULT_EVENTS_BURST_SLICE : Int = 16
 
+/// Bounded capacity for recorded stream spans when no external exporter is attached (`stream-span.test.ts`).
+let MAX_RECORDED_STREAM_SPANS : Int = 64
+
+/// Standalone span collector (holds NO reference to `ClientCore` or `StationEvents`, eliminating any RC cycle).
+struct StreamSpanCollector {
+  spans : Array[StreamSpanRecord]
+  mut sink : Option[(String, StreamSpanRecord) -> Unit]
+}
+
+fn StreamSpanCollector::new() -> StreamSpanCollector {
+  StreamSpanCollector::{ spans: [], sink: None }
+}
+
 /// The wakes a station's stream heard (`Link.lastWake`, `wakeGen`, `wakeAt`, `wakeMonoAt`).
 struct StreamWoke {
   // the last wake taken (by the runtime's count of wakes), so one wake told twice counts once
@@ -59,10 +72,9 @@ struct StreamWoke {
   mut health_watch : Option[effect::Fiber[Unit]]
   // optional mesh `wire.healthChange(up)` watcher
   mut mesh_health_k : Option[(Bool, (effect::Exit[Bool]) -> Unit) -> Unit]
-  // optional stream open span sink (`stream-span.test.ts`) + production ClientCore span collector
+  // optional stream open span sink (`stream-span.test.ts`) + acyclic bounded collector
   mut on_stream_span : Option[(StreamSpanRecord) -> Unit]
-  recorded_stream_spans : Array[StreamSpanRecord]
-  mut stream_span_sink : Option[(String, StreamSpanRecord) -> Unit]
+  span_collector : StreamSpanCollector
   // station build seen on `/events` response headers and 404 "no route " cache for `POST /changed/shared`
   mut station_build : String
   mut shared_no_route_build : Option[String]
@@ -93,7 +105,16 @@ struct StreamWoke {
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, on_stream_span: None, recorded_stream_spans: [], stream_span_sink: None, station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false }
+}
+
+/// Clear all closure fields on `StreamWoke` during teardown (`dispose()`).
+fn StationEvents::clear_woke_callbacks(self : StationEvents) -> Unit {
+  self.woke.on_stream_span = None
+  self.woke.mesh_health_k = None
+  self.woke.is_page_waiting = None
+  self.woke.on_burst_yield = None
+  self.woke.span_collector.sink = None
 }
 
 /// Configure burst slicing + yield callback on `StationEvents`.
@@ -494,12 +515,13 @@ fn StationEvents::wait_or_wake_k(self : StationEvents, delay : Int, k : (effect:
   )
 }
 
-/// Drain queued SSE burst events in slices, flushing `heard` and yielding asynchronously (`effect::sleep_k(0)`)
-/// between slices so waiting page/chat opens run before the rest of a burst, and aborting immediately if the
-/// stream becomes stale (`stream_epoch` / `account_epoch` / `authGen`) while yielded (`link.ts:1162-1176`).
+/// Drain queued SSE burst events in slices using an O(1) head cursor, flushing `heard` and yielding
+/// asynchronously (`effect::sleep_k(1)`) between slices so waiting page/chat opens run before the rest
+/// of a burst, and aborting immediately if the stream becomes stale while yielded (`link.ts:1162-1176`).
 fn StationEvents::drain_sse_burst_k(
   self : StationEvents,
   pending_evs : Array[wire::Event],
+  pending_head : Array[Int],
   stream_cap : Option[WorkspaceCapability],
   hub_watched : Array[Bool],
   stream_link_uid_box : Array[Int],
@@ -509,16 +531,22 @@ fn StationEvents::drain_sse_burst_k(
   burst_draining : Array[Bool],
   burst_told : Array[Int],
   on_abort : () -> Unit,
+  on_drained : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
     pending_evs.clear()
+    pending_head[0] = 0
     burst_draining[0] = false
     k(effect::Exit::Succeeded(()))
     return
   }
-  if pending_evs.length() == 0 {
+  let rem = pending_evs.length() - pending_head[0]
+  if rem <= 0 {
+    pending_evs.clear()
+    pending_head[0] = 0
     burst_draining[0] = false
+    on_drained()
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -528,27 +556,21 @@ fn StationEvents::drain_sse_burst_k(
   let mut yielded_early = false
   match self.woke.is_page_waiting {
     Some(is_waiting) => {
-      while processed < limit && pending_evs.length() > 0 {
-        let one = [pending_evs[0]]
-        let rest : Array[wire::Event] = []
-        for i in 1..<pending_evs.length() {
-          rest.push(pending_evs[i])
-        }
-        pending_evs.clear()
-        for i in 0..<rest.length() {
-          pending_evs.push(rest[i])
-        }
+      while processed < limit && pending_head[0] < pending_evs.length() {
+        let one = [pending_evs[pending_head[0]]]
+        pending_head[0] += 1
         match self.process_sse_chunk_with_cap(one, stream_cap, expected_link_uid=expected_uid) {
           Ok(true) => {
             processed += 1
             burst_told[0] += 1
-            if pending_evs.length() > 0 && is_waiting() {
+            if pending_head[0] < pending_evs.length() && is_waiting() {
               yielded_early = true
               break
             }
           }
           Ok(false) | Err(_) => {
             pending_evs.clear()
+            pending_head[0] = 0
             burst_draining[0] = false
             on_abort()
             k(effect::Exit::Succeeded(()))
@@ -558,19 +580,13 @@ fn StationEvents::drain_sse_burst_k(
       }
     }
     None => {
-      let take = if pending_evs.length() < limit { pending_evs.length() } else { limit }
+      let take = if rem < limit { rem } else { limit }
       let slice : Array[wire::Event] = []
-      for i in 0..<take {
+      let start = pending_head[0]
+      for i in start..<(start + take) {
         slice.push(pending_evs[i])
       }
-      let rest : Array[wire::Event] = []
-      for i in take..<pending_evs.length() {
-        rest.push(pending_evs[i])
-      }
-      pending_evs.clear()
-      for i in 0..<rest.length() {
-        pending_evs.push(rest[i])
-      }
+      pending_head[0] = start + take
       match self.process_sse_chunk_with_cap(slice, stream_cap, expected_link_uid=expected_uid) {
         Ok(true) => {
           processed = take
@@ -578,6 +594,7 @@ fn StationEvents::drain_sse_burst_k(
         }
         Ok(false) | Err(_) => {
           pending_evs.clear()
+          pending_head[0] = 0
           burst_draining[0] = false
           on_abort()
           k(effect::Exit::Succeeded(()))
@@ -586,7 +603,7 @@ fn StationEvents::drain_sse_burst_k(
       }
     }
   }
-  if pending_evs.length() > 0 && (yielded_early || processed >= limit) {
+  if pending_head[0] < pending_evs.length() && (yielded_early || processed >= limit) {
     match self.woke.on_burst_yield {
       Some(cb) => cb(burst_told[0], store::heard_read(self.db, self.workspace, self.heard_address()))
       None => ()
@@ -595,17 +612,21 @@ fn StationEvents::drain_sse_burst_k(
       match sex {
         effect::Exit::Interrupted => {
           pending_evs.clear()
+          pending_head[0] = 0
           burst_draining[0] = false
           k(effect::Exit::Interrupted)
         }
         _ => self.drain_sse_burst_k(
-          pending_evs, stream_cap, hub_watched, stream_link_uid_box,
-          my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, on_abort, k,
+          pending_evs, pending_head, stream_cap, hub_watched, stream_link_uid_box,
+          my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, on_abort, on_drained, k,
         )
       }
     })
   } else {
+    pending_evs.clear()
+    pending_head[0] = 0
     burst_draining[0] = false
+    on_drained()
     k(effect::Exit::Succeeded(()))
   }
 }

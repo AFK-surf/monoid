@@ -821,6 +821,11 @@ fn StationEvents::apply_shared_delta_in_burst(
             if put.changed {
               self.woke.shared_delta_written += 1
               affected.push(cid)
+              if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
+            }
+            match j_opt_str(newer, "clientKey") {
+              Some(ck) => { let cb = self.on_chat_client_key; cb(b, put.id, ck) }
+              None => ()
             }
             count += 1
           }
@@ -837,6 +842,11 @@ fn StationEvents::apply_shared_delta_in_burst(
         if put.changed {
           self.woke.shared_delta_written += 1
           affected.push(cid)
+          if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
+        }
+        match j_opt_str(row, "clientKey") {
+          Some(ck) => { let cb = self.on_chat_client_key; cb(b, put.id, ck) }
+          None => ()
         }
         count += 1
       }
@@ -856,6 +866,11 @@ fn StationEvents::apply_shared_delta_in_burst(
             if put.changed {
               self.woke.shared_delta_written += 1
               affected.push(id)
+              if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
+            }
+            match j_opt_str(row, "clientKey") {
+              Some(ck) => { let cb = self.on_chat_client_key; cb(b, put.id, ck) }
+              None => ()
             }
             count += 1
           }
@@ -933,6 +948,7 @@ pub fn StationEvents::apply_shared_changed_delta(
     me: self.viewer_email, selves: [], hidden_known: false, muted_known: false,
   })
   let affected : Array[String] = []
+  self.rows_told_clear()
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let n = match self.apply_shared_delta_in_burst(b, changed_rows, gone_ids, viewer, affected) {
@@ -945,7 +961,10 @@ pub fn StationEvents::apply_shared_changed_delta(
     }
   })
   match res {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Err(e) => {
+      self.rows_told_clear()
+      sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Ok(n) => {
       self.shared_refetch = false
       self.staged_shared = None
@@ -954,6 +973,7 @@ pub fn StationEvents::apply_shared_changed_delta(
       if affected.length() > 0 {
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, affected))
       }
+      self.take_rows_told(false)
       sql::SqlResult::Ok(n)
     }
   }
