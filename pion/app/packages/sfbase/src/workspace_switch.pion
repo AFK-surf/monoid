@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -44,7 +45,7 @@ pub fn opens_answered(s : TopicState) -> Bool {
 
 ///|
 /// The ask a page opens by (what its `opens` says it reads): each topic as `src` has it now, read where it is read.
-pub fn read_now(src : Source) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState {
+pub fn read_now(src : Source) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState {
   opening_pictures.v = src.picture_waits
   fn(name, params) { src.topic(name, params).get() }
 }
@@ -87,7 +88,7 @@ struct SwitchWait {
   ws : String
   src : Source
   scope_ : String
-  opens : (Source, String, (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool
+  opens : (Source, String, (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool
 }
 
 ///|
@@ -274,7 +275,7 @@ fn switch_picked(src : Source, ws : String) -> Unit {
 /// `opens`): the switch done as all its screen opens on is answered (what an answer leads to asked as it comes) or
 /// switch_wait_ms after it was asked, whichever comes first; what it held let go of at the moment switch_pick said.
 /// Both at their causes' moments, whatever frames are drawn.
-pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, String, (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool) -> Unit {
+pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, String, (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool) -> Unit {
   switch_count.v += 1
   let token = switch_count.v
   switch_shell.v = Some((v, src, opens, token))
@@ -284,7 +285,7 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
     }
   })
   |> ignore
-  let cap : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let cap : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   v.reacts(fn() {
     let (ws, at) = switch_asked.get()
     switch_held_more.get() |> ignore
@@ -321,7 +322,7 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
       None => ()
     }
   })
-  let hand : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let hand : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   v.reacts(fn() { switch_hand_at.get() }, fn(at) {
     (hand.v)()
     hand.v = fn() { }
@@ -359,7 +360,7 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
 /// starts (a notification's chat, a scripted run's files' page), what only this read held is let go of as all of it is
 /// answered, between frames, and asked again by the frame after, whose old view's readers come only then (a few small
 /// values, once a start); it goes as those pages are made as nodes, their readers there at the moment of their cause.
-pub fn opens_ahead_node(v : view::View, src : Source, opens : () -> Option[(String, (Source, String, (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool)], first_waits~ : () -> Bool) -> Unit {
+pub fn opens_ahead_node(v : view::View, src : Source, opens : () -> Option[(String, (Source, String, (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool)], first_waits~ : () -> Bool) -> Unit {
   // (the first screen of the shell its window's width picks as the workspace comes in view, none before the window has
   // a width; another shell come of the window's width alone declares nothing: the workspace is in view already, what
   // its first screen read taken over by its readers and the graph's since, as a page's opening is its own)
@@ -401,7 +402,7 @@ pub fn opens_ahead_node(v : view::View, src : Source, opens : () -> Option[(Stri
     }
     guard signals::untracked(opens) is Some((_, panes)) else { return None }
     let held = read_held_found(src)
-    let more : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []
+    let more : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []
     opens_more.v = more
     let all = panes(src, ws, fn(name, params) {
       match held(name, params) {
@@ -464,7 +465,7 @@ pub fn opens_declared_now() -> Option[String] {
 /// not as the frame that builds it runs; what the page on top before declared and no reader took let go of then.
 /// What it opens on past that, as `opens` (the shell's: sfapp's page_opens_by on 小屏, sfdesk's pane_opens in the wide
 /// frame) asks it of what is held, declared as that says it, so what waits for the page finds it held.
-pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool) -> Unit {
+pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool) -> Unit {
   v.reacts(fn() {
     match workspace_in_view(src).0 {
       Some(_) => Some(app.nav.top())
@@ -490,7 +491,7 @@ pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (
   // Not Home's: its shell's own, declared with it, opens_ahead_node)
   // (with how many were declared as it read: what the reaction above lets go of as the page comes on top, after this
   // declared it in the same change, declared again)
-  let opened : mbt_compat::Ref[Option[(Page, Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])])]] = mbt_compat::ref_new(Option::None)
+  let opened : signals::Ref[Option[(Page, Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])])]] = mbt_compat::ref_new(Option::None)
   v.reacts(fn() {
     let round = page_declared_now()
     let top = app.nav.top()
@@ -503,7 +504,7 @@ pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (
       _ => opened.v = Option::None
     }
     let held = read_held_found(src)
-    let more : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []
+    let more : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []
     let all = opens(w, top, fn(name, params) {
       if !(top is .Chat(_) && name == "chat") {
         more.push((name, params))
@@ -532,9 +533,9 @@ pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (
 /// there). Whether all of it is answered. Never what comes and goes (`driveTransfers`): the core reads it from every
 /// station of the workspace while anything holds it, so it is held only where it shows (sfdesk's transfers keys), let
 /// go as a chat covers them.
-pub fn shell_opens(src : Source, ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
+pub fn shell_opens(src : Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
   let of = mbt_compat::MbtJson::String(ws)
-  let reads : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = [("lock", ({ let __mbt_pairs_551_14 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_551_14) })), ("workspaceMarks", marks_asked()), ("doing", mbt_compat::ordered_map_new()), ("status", ({ let __mbt_pairs_555_16 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_555_16) })), ("lockPrompts", mbt_compat::ordered_map_new()), ("notify", mbt_compat::ordered_map_new()), ("notify", notify_params(ws))]
+  let reads : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = [("lock", ({ let __mbt_pairs_551_14 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_551_14) })), ("workspaceMarks", marks_asked()), ("doing", mbt_compat::ordered_map_new()), ("status", ({ let __mbt_pairs_555_16 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_555_16) })), ("lockPrompts", mbt_compat::ordered_map_new()), ("notify", mbt_compat::ordered_map_new()), ("notify", notify_params(ws))]
   // (the stations' newer releases waiting for this person: sfpages station_updates.mbt, the bars' key of them)
   if (src.asks_station_updates)() {
     reads.push(("stationUpdates", ({ let __mbt_pairs_562_35 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_562_35) })))

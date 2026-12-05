@@ -233,9 +233,9 @@ pub fn project_detail_page_node(v : view::View, src : sfbase::Source, core : set
 
   let note_len : signals::Signal[Int] = signals::signal(0)
   let refs_draft : signals::Signal[Array[String]] = signals::signal([])
-  let base_rev : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let base_note : mbt_compat::Ref[String] = mbt_compat::ref_new("")
-  let base_refs : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new([])
+  let base_rev : signals::Ref[String] = mbt_compat::ref_new("")
+  let base_note : signals::Ref[String] = mbt_compat::ref_new("")
+  let base_refs : signals::Ref[Array[String]] = mbt_compat::ref_new([])
   let dirty : signals::Signal[Bool] = signals::signal(false)
   let conflict : signals::Signal[Bool] = signals::signal(false)
   let saving : signals::Signal[Bool] = signals::signal(false)

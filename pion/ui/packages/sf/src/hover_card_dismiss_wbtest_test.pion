@@ -23,7 +23,7 @@ import "view"
 /// said late: a link's runs_links' `pointed`); the page shown ("a" the anchor's, "b" another, "a" kept while "b" shows).
 pub struct DismissRig {
   priv t : ui::Tester
-  priv hand : mbt_compat::Ref[Option[HoverHand]]
+  priv hand : signals::Ref[Option[HoverHand]]
   priv said : signals::Signal[Bool]
   priv page : signals::Signal[String]
 }
@@ -34,11 +34,11 @@ pub struct DismissRig {
 fn dismiss_rig() -> DismissRig {
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=500.0, platform=0, loc="src/controls/hover_card_dismiss_wbtest.mbt:20:11-20:69@ui")
   t.check_looks(false)
-  let hand : mbt_compat::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
+  let hand : signals::Ref[Option[HoverHand]] = mbt_compat::ref_new(Option::None)
   let said = signals::signal(false)
   let page = signals::signal("a")
   ui::set_view_app(fn(root) {
-    let layer : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let layer : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tips = TipLayer::new(fn() { layer.v })
     root.box(fn(col) {
       col.padding(.Is((40.0, 40.0, 0.0, 40.0)), loc="src/controls/hover_card_dismiss_wbtest.mbt:29:7-29:47@ui") |> ignore

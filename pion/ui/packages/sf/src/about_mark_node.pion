@@ -11,6 +11,7 @@
 import "glass"
 import "headless"
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -25,14 +26,14 @@ import "view"
 pub fn about_mark_node(parent : view::View, words : () -> String, label : () -> String, tips : TipLayer, loc~ : String = "") -> view::View {
   let in_back_bar = parent.lent(back_bar_lent).unwrap_or(false)
   if in_back_bar && !glass::in_liquid_pill(parent) {
-    let btn_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let btn_v : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     bar_pill_group_node(loc=loc, parent, height=pg_back_pill_h, pad=3.0, gap=0.0, adaptive=true, fn(pill) {
       btn_v.v = Some(about_mark_node(loc=loc, pill, words, label, tips))
     })
     |> ignore
     return mbt_compat::opt_unwrap(btn_v.v)
   }
-  let press_ref : mbt_compat::Ref[(Bool) -> Unit] = mbt_compat::ref_new(fn(_) { })
+  let press_ref : signals::Ref[(Bool) -> Unit] = mbt_compat::ref_new(fn(_) { })
   headless::button(made_for=loc, parent, label, fn(_) { (press_ref.v)(false) }, fn(v, b) {
     let lit = fn() { b.focus_shown() || b.hovered() || b.pressed() }
     let side = if in_back_bar { 34.0 } else { ui::Space::px(.S5) }

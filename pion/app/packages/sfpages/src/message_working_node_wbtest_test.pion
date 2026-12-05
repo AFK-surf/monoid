@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -33,7 +34,7 @@ fn work_agent_json(since? : Option[Double], wait? : Option[mbt_compat::MbtJson],
   let key = match key { Some(__mbt_v) => __mbt_v, None => "s-c1" }
   let who = match who { Some(__mbt_v) => __mbt_v, None => "Claude" }
 
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("runtime", mbt_compat::MbtJson::String("claude")), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic")), ("name", mbt_compat::MbtJson::String("Anthropic"))]))), ("agentText", mbt_compat::MbtJson::String(who))]))), ("status", mbt_compat::MbtJson::String("running"))])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("session", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("runtime", mbt_compat::MbtJson::String("claude")), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic")), ("name", mbt_compat::MbtJson::String("Anthropic"))]))), ("agentText", mbt_compat::MbtJson::String(who))]))), ("status", mbt_compat::MbtJson::String("running"))])
   match since {
     Some(s) => o.set("since", mbt_compat::MbtJson::Number(s, Option::None))
     Option::None => ()

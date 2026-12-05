@@ -20,8 +20,8 @@ import "view"
 ///|
 test "a row of a reordered list let go keeps a newer row for the same key, and sets a lifted key down only as its own row goes" {
   let show_first = signals::signal(true)
-  let row2_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let rr_ref : mbt_compat::Ref[Option[RailReorder]] = mbt_compat::ref_new(Option::None)
+  let row2_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let rr_ref : signals::Ref[Option[RailReorder]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let scroll = view::Scroll::new()

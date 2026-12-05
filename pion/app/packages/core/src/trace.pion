@@ -9,6 +9,7 @@
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
 import "codec"
+import "collections"
 import "mbt_compat"
 
 // The app's conversation with its core as it went, kept: every message out (a subscription, a call, an
@@ -44,7 +45,7 @@ pub fn trace_to(line : (String) -> Unit, bytes_max? : Int) -> Unit {
 
 ///|
 /// The bytes beside a message as the trace keeps them: in hex ("b"), or over trace_bytes_max their length ("bn").
-fn trace_bytes(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], b : Bytes) -> Unit {
+fn trace_bytes(m : collections::OrderedMap[String, mbt_compat::MbtJson], b : Bytes) -> Unit {
   if b.length() > trace_bytes_max.v {
     m.set("bn", mbt_compat::MbtJson::Number(b.length().to_double(), Option::None))
   } else {
@@ -55,7 +56,7 @@ fn trace_bytes(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], b : Byte
 ///|
 /// `m` kept on the trace beside the messages, stamped (`w`) with the core's clock as they are: what the app's host
 /// says of its views, a scripted run's steps (src/stillfail). Nothing while no trace is kept.
-pub fn trace_note(m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn trace_note(m : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   match tracer.v {
     Some(line) => {
       m.set("w", mbt_compat::MbtJson::Number(wall_ms(), Option::None))
@@ -76,7 +77,7 @@ fn trace_out(text : String, wall : Double, bytes? : Bytes) -> Unit {
   match tracer.v {
     Some(f) => {
       let msg = match mbt_compat::mbt_json_parse(text) { Ok(__mbt_ok_37) => __mbt_ok_37, Err(_) => mbt_compat::MbtJson::String(text) }
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("out", msg), ("w", mbt_compat::MbtJson::Number(wall, Option::None))])
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("out", msg), ("w", mbt_compat::MbtJson::Number(wall, Option::None))])
       match bytes {
         Some(b) => trace_bytes(m, b)
         Option::None => ()
@@ -91,7 +92,7 @@ fn trace_out(text : String, wall : Double, bytes? : Bytes) -> Unit {
 fn trace_in(msg : mbt_compat::MbtJson, bytes : Option[Bytes], wall : Double) -> Unit {
   match tracer.v {
     Some(f) => {
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("in", msg), ("w", mbt_compat::MbtJson::Number(wall, Option::None))])
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("in", msg), ("w", mbt_compat::MbtJson::Number(wall, Option::None))])
       match bytes {
         Some(b) => trace_bytes(m, b)
         Option::None => ()

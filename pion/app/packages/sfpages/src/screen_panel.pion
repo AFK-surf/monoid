@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -397,7 +398,7 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let counted = fn() { u.seen.get() |> ignore }
   let or_dash = fn(w : String) { if w == "" { "—" } else { w } }
   let copied = signals::signal(false, same=fn(a, b) { a == b })
-  let due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   v.box(fn(b) {
     sf::style_node(b, fn() { net_panel_box }, loc="src/sfpages/screen_panel.mbt:408:5-408:46@stillfail")
     b.box(fn(head) {
@@ -497,7 +498,7 @@ fn diagnosis(s : ScreenSess, u : ScreenUi, net : Option[mbt_compat::MbtJson], os
       Option::None => mbt_compat::MbtJson::Null
     }
   }
-  let said : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("rtt", match settings::opt_text(settings::field(net, "rtt"), "text") {
+  let said : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("rtt", match settings::opt_text(settings::field(net, "rtt"), "text") {
     Some(t) => mbt_compat::MbtJson::String(t)
     Option::None => mbt_compat::MbtJson::Null
   }), ("loss", match screen_loss(st, net).0 {
@@ -614,7 +615,7 @@ fn prefs_set(s : ScreenSess, name : String, value : String, v : mbt_compat::MbtJ
     return
   }
   ignore(value)
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   p.set(name, v)
   (s.src.call)("prefs.set", mbt_compat::MbtJson::Object(p), screen_act(sf::t("web-pages.screen.panel")))
 }
@@ -654,7 +655,7 @@ fn go_url_asked(s : ScreenSess, from : sf::Anchor) -> Unit {
     if !s.is_active_principal() {
       return
     }
-    let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen)), ("url", mbt_compat::MbtJson::String(url))])
+    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen)), ("url", mbt_compat::MbtJson::String(url))])
     (s.src.call)("screen.openUrl", mbt_compat::MbtJson::Object(p), screen_act(sf::t("web-pages.screen.goUrlWhat")))
   }, placeholder=if site != "" { site } else { "mail.proton.me" }, hint=sf::t("web-pages.screen.urlHint"), from=from)
 }
@@ -665,6 +666,6 @@ fn reload_asked(s : ScreenSess) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
   (s.src.call)("screen.reload", mbt_compat::MbtJson::Object(p), screen_act(sf::t("web-pages.screen.reloadWhat")))
 }

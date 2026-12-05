@@ -8,12 +8,14 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 import "view"
 
@@ -61,7 +63,7 @@ test "用量 and 价目表 made once wide and on the tape: what each holds the t
 /// 用量 in screen `s` over the settings' fixture (settings-usage) answering through the app's client of its core, each
 /// subscription as late as `pace` says when it is asked (the page opened at once, the test's own setup), as a device's
 /// host draws it (check_looks off), at rest: what the client sent and was told, to `heard`.
-fn usage_press_tester(s : Screen, pace : mbt_compat::Ref[Double], heard : Array[String]) -> ui::Tester {
+fn usage_press_tester(s : Screen, pace : signals::Ref[Double], heard : Array[String]) -> ui::Tester {
   new_run()
   let src = sffixture::round_trip_again(fixture_app("settings-usage"), 0.0, heard=fn(h) { heard.push(h) }, late=fn(_, _) { pace.v })
   if !(sfbase::app.nav.top() is .Setting(.Usage)) {
@@ -138,7 +140,7 @@ fn usage_words_told(at : String, ms : Double, want : Array[String], now : Array[
 /// whether it said a part or a day seen alone, and whether it was let go after.
 fn usage_subscribed(heard : Array[String], from : Int) -> Array[(Double, String, Bool, Bool)] {
   let out : Array[(Int, Double, String, Bool)] = []
-  let gone : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let gone : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   for i in from..<heard.length() {
     let h = heard[i]
     guard h.starts_with("out ") else { continue }

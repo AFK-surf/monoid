@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -33,7 +34,7 @@ import "view"
 
 ///|
 /// A hold button alone in a window 390 by 300 (`undo_ms` its undo's time, none at 0), how often it was done and undone.
-fn hold_case(done : mbt_compat::Ref[Int], undone : mbt_compat::Ref[Int], undo_ms? : Double) -> ui::Tester {
+fn hold_case(done : signals::Ref[Int], undone : signals::Ref[Int], undo_ms? : Double) -> ui::Tester {
   let undo_ms = match undo_ms { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
   let t = ui::Tester::new(fn(_c) { }, w=390.0, h=300.0, loc="src/controls/hold_button_node_wbtest.mbt:23:11-23:57@ui")

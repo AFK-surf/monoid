@@ -86,7 +86,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
   // (a step further in from a panel: back to that one)
   let within = fn() { back_under(keyed) }
   // (its own ground keeps the focus as it opens, none of what it holds given it: a search at hand by touch)
-  let own_ground : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let own_ground : signals::Ref[Bool] = mbt_compat::ref_new(false)
   // (one put at a share of the window down from its top (panel_nodes' `top_share`): no close button, a row's room in)
   let top_share = x.nodes.top
   dialog_layer_node(parent, open, cancel, outside=true, top_share=top_share, first_stop=fn() { !own_ground.v }, first_takes=fn(s : view::Said) { opens_on_role(s.role) }, shown=shown, gone=gone, dims=dims, covered=covered, within=within, fn(across, layer, look, veil) {
@@ -109,9 +109,9 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
     // (what is at its foot)
     let footed = x.nodes.foot is Some(_)
     // (which of what it holds takes the focus as it opens, where what it holds says one: panel_opens_on_node)
-    let opens_on : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let opens_on : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     // (and the field it opens to be typed in, before that: panel_opens_in_node, panel_search_at_hand_node)
-    let field : mbt_compat::Ref[Option[PanelField]] = mbt_compat::ref_new(Option::None)
+    let field : signals::Ref[Option[PanelField]] = mbt_compat::ref_new(Option::None)
     // (what its fields offer made in its layer: offers_layer_lent)
     offers_layer_lend(layer)
     across.box(fn(d) {

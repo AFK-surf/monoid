@@ -14,6 +14,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 
 // The filter over 连接's list on 大屏 (sfpages' connects.mbt mine_filter: all of them or the viewer's) dismissed by the
@@ -99,7 +100,7 @@ test "大屏: 连接's filter pressed again with its menu open, then Escape at o
 /// 连接 in screen `s` over the settings' fixture (settings-connects) answering through the app's client of its core,
 /// each subscription as late as `pace` says when it is asked (the page opened at once, the test's own setup), as a
 /// device's host draws it (check_looks off), at rest: what the client sent and was told, to `heard`.
-fn connects_press_tester(s : Screen, pace : mbt_compat::Ref[Double], heard : Array[String]) -> ui::Tester {
+fn connects_press_tester(s : Screen, pace : signals::Ref[Double], heard : Array[String]) -> ui::Tester {
   new_run()
   let src = sffixture::round_trip_again(fixture_app("settings-connects"), 0.0, heard=fn(h) { heard.push(h) }, late=fn(_, _) { pace.v })
   if !(sfbase::app.nav.top() is .Setting(.Connects(""))) {

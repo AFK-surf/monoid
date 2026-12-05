@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -34,7 +35,7 @@ test "a waiting device enters a security code on the digits keyboard and approva
     } else {
       (base.call)(name, params, done)
     }
-  }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" && approved.get() {
       { let __mbt_su_b_4 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("waiting", mbt_compat::MbtJson::False), ("unsigned", mbt_compat::MbtJson::False)])))]))), error: __mbt_su_b_4.error, version: topic.version + 1 } }
@@ -110,7 +111,7 @@ fn lock_wait_tester(waiting : signals::Signal[Bool], calls : Array[String]) -> u
   let src : sfbase::Source = { let __mbt_su_b_25 = base; let __mbt_su_f_26 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(name)
     (base.call)(name, params, done)
-  }; let __mbt_su_f_27 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_27 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" && waiting.get() {
       { let __mbt_su_b_28 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False)])))]))), error: __mbt_su_b_28.error, version: topic.version + 1 } }
@@ -322,7 +323,7 @@ test "wide: while the device looks for its trusted devices, 没收到？重新�
   let src : sfbase::Source = { let __mbt_su_b_90 = base; let __mbt_su_f_91 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(name)
     (base.call)(name, params, done)
-  }; let __mbt_su_f_92 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_92 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" {
       { let __mbt_su_b_93 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False), ("pair", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("state", mbt_compat::MbtJson::String("finding"))])))])))]))), error: __mbt_su_b_93.error, version: topic.version + 1 } }

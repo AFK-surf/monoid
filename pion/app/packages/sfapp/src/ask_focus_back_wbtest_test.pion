@@ -12,6 +12,7 @@ import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // A question opened over a chat on 大屏, started with keyboard and mouse, then closed by Escape: what has the focus
@@ -28,7 +29,7 @@ import "ui"
 /// Escape. What had the focus before it opened (the fixture's: none read, it opens before any frame), inside it, and
 /// after, each with whether the message field says its key puts the cursor there.
 fn ask_focus_round(fixture_first : Bool) -> (String, String, String) {
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let source = fn() {
     match src.v {
       Some(s) => s

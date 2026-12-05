@@ -8,12 +8,14 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "settings"
 import "sfapp"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // An account's page opened from its list over the made-up core answering through the app's client
@@ -66,10 +68,10 @@ fn account_open_frames(t : ui::Tester, words : String, shown : String) -> (Int, 
 ///|
 /// How the client asked topic `name` with `params` of the made-up core in `heard` (round_trip_again's): how many times it
 /// was subscribed to, and how many of those it let go.
-fn asked_held(heard : Array[String], name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Int) {
-  let want : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = params.copy()
+fn asked_held(heard : Array[String], name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Int) {
+  let want : collections::OrderedMap[String, mbt_compat::MbtJson] = params.copy()
   want.set("topic", mbt_compat::MbtJson::String(name))
-  let ids : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let ids : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   let mut asked = 0
   let mut let_go = 0
   for h in heard {
@@ -121,9 +123,9 @@ test "an account's page opened from its list draws no bones in any frame, whethe
 /// What a switch waits for in rounds (sfbase's switch_answered with `then`), on Willow (the fixture's ws1/st1): its
 /// logins first; then each login under way's own (`machineLogin`), its id said only by the first answer; with `three`,
 /// then its screens, asked only once those are answered.
-fn rounds_then(three : Bool) -> (((String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+fn rounds_then(three : Bool) -> (((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
   fn(read) {
-    let out : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []
+    let out : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []
     for l in settings::items(read(rounds_first), "logins") {
       if settings::flag(Some(l), "active") {
         out.push(("machineLogin", ({ let __mbt_pairs_111_35 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String(settings::text(Some(l), "id")))]; mbt_compat::ordered_map_from_array(__mbt_pairs_111_35) })))
@@ -150,7 +152,7 @@ fn rounds_then(three : Bool) -> (((String, mbt_compat::OrderedMap[String, mbt_co
 ///|
 /// The app at rest over the settings' fixture, each subscription answered as late as `pace` says when it is asked (the
 /// app's own setup at once): what the client sent and was told, to `heard`.
-fn rounds_tester(pace : mbt_compat::Ref[Double], heard : Array[String]) -> (ui::Tester, sfbase::Source) {
+fn rounds_tester(pace : signals::Ref[Double], heard : Array[String]) -> (ui::Tester, sfbase::Source) {
   sfapp::new_run()
   let src = sffixture::round_trip_again(sffixture::fixture("settings"), 0.0, heard=fn(h) { heard.push(h) }, late=fn(_, _) { pace.v })
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, loc="src/sfapp_pages_test/account_open_test.mbt:138:11-138:88@stillfail")
@@ -162,8 +164,8 @@ fn rounds_tester(pace : mbt_compat::Ref[Double], heard : Array[String]) -> (ui::
 ///|
 /// switch_answered pressed now (as a press's handler makes it: an event of the window's tree) with the rounds' first ask
 /// and `then`: what waits, and when it switched (-1 not yet) and whether it was let go, as they come.
-fn rounds_pressed(t : ui::Tester, src : sfbase::Source, three : Bool, switched : mbt_compat::Ref[Double], let_go : mbt_compat::Ref[Bool]) -> sfbase::PressWait {
-  let w : mbt_compat::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
+fn rounds_pressed(t : ui::Tester, src : sfbase::Source, three : Bool, switched : signals::Ref[Double], let_go : signals::Ref[Bool]) -> sfbase::PressWait {
+  let w : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
     w.v = Some(sfbase::switch_answered(src, [rounds_first], "rounds", fn() { switched.v = t.time() }, let_go=fn() {
       let_go.v = true

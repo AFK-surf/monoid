@@ -13,6 +13,7 @@ import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // A picture of a chat's page made as nodes, out of sight at its foot, scrolled into sight: its block made as it comes
@@ -53,7 +54,7 @@ test "a picture of a chat's page made as nodes, out of sight at its foot on a ph
   { let __mbt_aa_1 = picture_drawn(t, src); if !(__mbt_aa_1 == Option::None) { panic("assert_eq failed at chat_pictures_scrolled_wbtest.mbt:36") } }
   { let __mbt_aa_2 = pictures_asked(t, bytes); let __mbt_aa_3 = 0; if !(__mbt_aa_2 == __mbt_aa_3) { panic("assert_eq failed at chat_pictures_scrolled_wbtest.mbt:37") } }
   // (notch by notch, each looked at once its glide is over)
-  let first : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
+  let first : signals::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
   let look = fn() {
     if first.v is Option::None {
       match picture_drawn(t, src) {

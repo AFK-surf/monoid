@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -69,7 +70,7 @@ struct Recall {
   mut items : Array[RecallItem]
   mut at : Int
   mut read : Bool
-  edits : mbt_compat::OrderedMap[String, String]
+  edits : collections::OrderedMap[String, String]
   mut edits_read : Bool
   mut edits_asking : Bool
   mut kept : Option[ui::FieldKept]
@@ -186,7 +187,7 @@ fn recall_tell(r : Recall, note? : RecallNote, since? : Double) -> Unit {
 ///|
 /// What is changed of the history told to the core, kept with the draft (`composer.recall`).
 fn recall_keep(src : sfbase::Source, w : sfbase::Writing, r : Recall) -> Unit {
-  let edits : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let edits : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   { let __mbt_mit_173 = mbt_compat::ordered_map_iter_lazy(r.edits); while true { match (__mbt_mit_173.next)() { Some((k, v)) => {
     edits.set(k, mbt_compat::MbtJson::String(v))
   }, None => break } } }
@@ -358,7 +359,7 @@ fn recall_go_older(src : sfbase::Source, station : String, th : Double, w : sfba
   r.asking = true
   let gen = r.gen
   let round = r.round
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None))])
   // (older than the oldest it gave, one of a run left out too; it gave only what waits in the outbox: all the chat
   // held as the round began)
   if r.read {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -17,7 +18,7 @@ import "view"
 
 ///|
 test "a chat asks the core for a compact view" {
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("w/s")), ("session", mbt_compat::MbtJson::String("k"))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("w/s")), ("session", mbt_compat::MbtJson::String("k"))])
   let chat = core_topic_params("chat", params)
   { let __mbt_aa_1 = mbt_compat::ordered_map_get_mapkey(chat, "compact"); let __mbt_aa_2 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at source_wbtest.mbt:7") } }
   { let __mbt_aa_3 = mbt_compat::ordered_map_get_mapkey(chat, "session"); let __mbt_aa_4 = Some(mbt_compat::MbtJson::String("k")); if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at source_wbtest.mbt:8") } }
@@ -36,8 +37,8 @@ test "Source::owned_by auto-parks on deep park, faults on parked Raw read, and n
   let val_ = signals::signal(mbt_compat::MbtJson::String("v1"))
   let base : Source = { let __mbt_su_b_9 : Source = made_source(); Source::{ topic_read: fn(_name, _params) { Topic::{ value: Some(val_.get()), error: Option::None, version: 1 } }, topic_key: __mbt_su_b_9.topic_key, topic_keyed: __mbt_su_b_9.topic_keyed, topic_scope: __mbt_su_b_9.topic_scope, topic_alive: __mbt_su_b_9.topic_alive, topic_lease_own: __mbt_su_b_9.topic_lease_own, waits: __mbt_su_b_9.waits, generation: __mbt_su_b_9.generation, call: __mbt_su_b_9.call, call_bytes: __mbt_su_b_9.call_bytes, read_bytes: __mbt_su_b_9.read_bytes, read_going: __mbt_su_b_9.read_going, stream: __mbt_su_b_9.stream, cancel: __mbt_su_b_9.cancel, sign_in: __mbt_su_b_9.sign_in, signing_in: __mbt_su_b_9.signing_in, sign_in_step: __mbt_su_b_9.sign_in_step, picture: __mbt_su_b_9.picture, picture_waits: __mbt_su_b_9.picture_waits, fatal: __mbt_su_b_9.fatal, file: __mbt_su_b_9.file, poster: __mbt_su_b_9.poster, draft_picture: __mbt_su_b_9.draft_picture, images: __mbt_su_b_9.images, now: __mbt_su_b_9.now, leave: __mbt_su_b_9.leave, release: __mbt_su_b_9.release, refresh: __mbt_su_b_9.refresh, read_only: __mbt_su_b_9.read_only, reads_ahead: __mbt_su_b_9.reads_ahead, asks_devices: __mbt_su_b_9.asks_devices, asks_outline: __mbt_su_b_9.asks_outline, switches_ahead: __mbt_su_b_9.switches_ahead, asks_station_updates: __mbt_su_b_9.asks_station_updates, asks_station_move: __mbt_su_b_9.asks_station_move, asks_station_workspaces: __mbt_su_b_9.asks_station_workspaces, asks_terminals: __mbt_su_b_9.asks_terminals, asks_agent_rates: __mbt_su_b_9.asks_agent_rates, swr_views: __mbt_su_b_9.swr_views, gates_opens: __mbt_su_b_9.gates_opens } }
   let active_tab = signals::signal(0)
-  let owned_ref : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
-  let seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let owned_ref : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+  let seen : signals::Ref[String] = mbt_compat::ref_new("")
   let t = ui::Tester::tree(fn(root) {
     root.pick_kept(at_once=true, fn() { active_tab.get() }, fn(page, k) {
       if k == 0 {
@@ -86,8 +87,8 @@ test "Source::owned_by auto-parks on deep park, faults on parked Raw read, and n
   // Chat path: owned_by_parkable(auto_park=false) does not auto-park on pick_kept rest,
   // and manual park returns None without faulting (so Chat failure callbacks like composer stay safe).
   let chat_tab = signals::signal(0)
-  let chat_owned_ref : mbt_compat::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
-  let chat_park_ref : mbt_compat::Ref[Option[(Bool) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let chat_owned_ref : signals::Ref[Option[Source]] = mbt_compat::ref_new(Option::None)
+  let chat_park_ref : signals::Ref[Option[(Bool) -> Unit]] = mbt_compat::ref_new(Option::None)
   let t2 = ui::Tester::tree(fn(root) {
     root.pick_kept(at_once=true, fn() { chat_tab.get() }, fn(page, k) {
       if k == 0 {

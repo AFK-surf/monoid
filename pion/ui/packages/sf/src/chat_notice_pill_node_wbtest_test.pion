@@ -117,7 +117,7 @@ test "marking's colours: one radio group, the one chosen checked, another picked
 test "a card over a chats' list: pressed whole, its × apart" {
   let opened = mbt_compat::ref_new(0)
   let gone = mbt_compat::ref_new(0)
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = TipLayer::new(fn() { tips_at.v })
   let t = u5_case(fn(root) {
     root.box(fn(b) {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -234,7 +235,7 @@ fn typo_bool(typo : Option[mbt_compat::MbtJson], key : String, fallback : Bool) 
 ///|
 /// Resolve a CJK catalog font's `files` array with `path` populated from either primary slots' `files[].path`
 /// or `prefs.faces.cjkPaths[sha256]`, avoiding redundant `fonts.file` calls.
-fn cjk_files_with_paths(id : String, list : Array[mbt_compat::MbtJson], primary_paths : mbt_compat::OrderedMap[String, String], cjk_paths : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn cjk_files_with_paths(id : String, list : Array[mbt_compat::MbtJson], primary_paths : collections::OrderedMap[String, String], cjk_paths : Option[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
   for entry in list {
     if settings::text(Some(entry), "id") == id {
       return mbt_compat::arr_map(settings::items(Some(entry), "files"), fn(f) {
@@ -248,7 +249,7 @@ fn cjk_files_with_paths(id : String, list : Array[mbt_compat::MbtJson], primary_
         } else {
           match f {
             mbt_compat::MbtJson::Object(m) => {
-              let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+              let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
               { let __mbt_mit_253 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_253.next)() { Some((k, v)) => {
                 out.set(k, v)
               }, None => break } } }
@@ -266,7 +267,7 @@ fn cjk_files_with_paths(id : String, list : Array[mbt_compat::MbtJson], primary_
 
 ///|
 /// Load a CJK companion font (`id`, empty = none) into host slot `host_face` (4..6).
-fn sync_cjk_slot(src : Source, host_face : Int, id : String, list : Array[mbt_compat::MbtJson], primary_paths : mbt_compat::OrderedMap[String, String], cjk_paths : Option[mbt_compat::MbtJson], wanted : Array[String]) -> Unit {
+fn sync_cjk_slot(src : Source, host_face : Int, id : String, list : Array[mbt_compat::MbtJson], primary_paths : collections::OrderedMap[String, String], cjk_paths : Option[mbt_compat::MbtJson], wanted : Array[String]) -> Unit {
   if id != "" {
     wanted.push(id)
   }
@@ -375,7 +376,7 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
     typography_ver_sig.set(typography_ver_sig.untracked() + 1)
   }
   let wanted : Array[String] = []
-  let primary_paths : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let primary_paths : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
   for slot, place in ["ui", "text", "code"] {
     let host_face = slot + 1
     let face = settings::field(shown, place)
@@ -766,7 +767,7 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
   // (the carried one given first: asked for later, it would not be given over the whole one)
   ignore(share_face_given())
   let files = share_face_whole_files(drawing)
-  let got : mbt_compat::OrderedMap[Int, Bytes] = mbt_compat::ordered_map_new()
+  let got : collections::OrderedMap[Int, Bytes] = mbt_compat::ordered_map_new()
   for f in files {
     let (file, weight) = f
     looks_file(src, file, fn(gz) {

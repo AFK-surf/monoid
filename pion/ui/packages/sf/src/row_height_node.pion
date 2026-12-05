@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -21,7 +22,7 @@ import "view"
 /// Every read touches `@ui.tree_theme()` and `v.words_scale()` so signal tracking stays live; while neither theme nor
 /// font scale changes, `measure` is not called again and reads return in O(1) without allocation.
 pub fn cached_row_height(v : view::View, measure : (Double) -> Double) -> () -> Double {
-  let cell : mbt_compat::Ref[Option[((Bool, Double, Double, Double), Double)]] = mbt_compat::ref_new(Option::None)
+  let cell : signals::Ref[Option[((Bool, Double, Double, Double), Double)]] = mbt_compat::ref_new(Option::None)
   fn() {
     let th = ui::tree_theme()
     let scale = v.words_scale()

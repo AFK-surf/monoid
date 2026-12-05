@@ -9,6 +9,7 @@
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
 import "codec"
+import "collections"
 import "mbt_compat"
 import "pixels"
 import "settings"
@@ -50,7 +51,7 @@ pub fn fixture_face(e : (String, String, Bool, Bool, Array[Int], Double)) -> mbt
 ///|
 /// The faces as they go out (`faces`): each place's as `fonts` chose it, text as ui's where none is chosen for it,
 /// plus resolved CJK companion ids (`uiCjk`, `textCjk`, `codeCjk`) and `cjkPaths`.
-pub fn fixture_faces(fonts : mbt_compat::OrderedMap[String, String]) -> mbt_compat::MbtJson {
+pub fn fixture_faces(fonts : collections::OrderedMap[String, String]) -> mbt_compat::MbtJson {
   let of = fn(place : String) -> mbt_compat::MbtJson {
     let mut found = None
     for e in fixture_face_list {
@@ -77,7 +78,7 @@ pub fn fixture_faces(fonts : mbt_compat::OrderedMap[String, String]) -> mbt_comp
 
 ///|
 /// Resolved `prefs.typography` matching `client/core-ts/src/prefs.ts` `typographyOf`.
-pub fn fixture_typography(kept : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], fonts : mbt_compat::OrderedMap[String, String]) -> mbt_compat::MbtJson {
+pub fn fixture_typography(kept : collections::OrderedMap[String, mbt_compat::MbtJson], fonts : collections::OrderedMap[String, String]) -> mbt_compat::MbtJson {
   let num = fn(k : String, fallback : Int) -> Int {
     match mbt_compat::ordered_map_get_mapkey(kept, k) {
       Some(mbt_compat::MbtJson::Number(n, _)) => mbt_compat::double_round(n).to_int()
@@ -107,8 +108,8 @@ pub fn fixture_typography(kept : mbt_compat::OrderedMap[String, mbt_compat::MbtJ
 
 ///|
 /// The chosen faces as kept (`fonts`).
-pub fn fixture_fonts(fonts : mbt_compat::OrderedMap[String, String]) -> mbt_compat::MbtJson {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+pub fn fixture_fonts(fonts : collections::OrderedMap[String, String]) -> mbt_compat::MbtJson {
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   { let __mbt_mit_99 = mbt_compat::ordered_map_iter_lazy(fonts); while true { match (__mbt_mit_99.next)() { Some((k, v)) => {
     m.set(k, mbt_compat::mbt_to_json(v))
   }, None => break } } }
@@ -118,13 +119,13 @@ pub fn fixture_fonts(fonts : mbt_compat::OrderedMap[String, String]) -> mbt_comp
 ///|
 /// The core's `fonts`: what is being fetched, how far; what failed; the faces whose files are kept.
 pub fn fixture_fonts_topic(f : Fixture) -> mbt_compat::MbtJson {
-  let fetching : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let fetching : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   if f.mode == "settings-fonts-coming" {
     fetching.set("noto-sans-sc", mbt_compat::mbt_to_json(0.42))
   }
   let kept : Array[mbt_compat::MbtJson] = mbt_compat::ordered_map_keys_iter(f.fonts_fetched).map(fn(id) { mbt_compat::mbt_to_json(id) }).collect()
   // (share-card-senren-adv-coming: its picture and face partly here, its tiles' not begun)
-  let share : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let share : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   if f.mode == "share-card-senren-adv-coming" {
     share.set("1/a1-murasame-adv.webp", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("got", mbt_compat::MbtJson::Number(Double::from_bits(0x40F4050000000000UL.reinterpret_as_int64()), Option::None)), ("bytes", mbt_compat::MbtJson::Number(Double::from_bits(0x4107EF6000000000UL.reinterpret_as_int64()), Option::None))])))
     share.set("1/face-400.gz", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("got", mbt_compat::MbtJson::Number(Double::from_bits(0x40F5F90000000000UL.reinterpret_as_int64()), Option::None)), ("bytes", mbt_compat::MbtJson::Number(Double::from_bits(0x4108E6D800000000UL.reinterpret_as_int64()), Option::None))])))

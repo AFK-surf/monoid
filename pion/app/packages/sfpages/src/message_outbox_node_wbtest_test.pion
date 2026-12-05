@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -34,7 +35,7 @@ fn out_entry(state : String, refused? : Bool, error? : String, waits? : String, 
   let picture = match picture { Some(__mbt_v) => __mbt_v, None => false }
   let quotes = match quotes { Some(__mbt_v) => __mbt_v, None => [] }
 
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("o-1")), ("text", mbt_compat::MbtJson::String("这条还在路上，晚点再看结果")), ("state", mbt_compat::MbtJson::String(state)), ("final", (if refused { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("error", mbt_compat::MbtJson::String(error)), ("waits", mbt_compat::MbtJson::String(waits)), ("followed", (if followed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("time", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("createdAt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String("刚刚")), ("full", mbt_compat::MbtJson::String("10/19 06:40:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("o-1")), ("text", mbt_compat::MbtJson::String("这条还在路上，晚点再看结果")), ("state", mbt_compat::MbtJson::String(state)), ("final", (if refused { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("error", mbt_compat::MbtJson::String(error)), ("waits", mbt_compat::MbtJson::String(waits)), ("followed", (if followed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("time", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("createdAt", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String("刚刚")), ("full", mbt_compat::MbtJson::String("10/19 06:40:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))])
   match progress {
     Some(p) => o.set("progress", mbt_compat::MbtJson::Number(p, Option::None))
     Option::None => ()
@@ -57,7 +58,7 @@ fn out_entry(state : String, refused? : Bool, error? : String, waits? : String, 
 fn out_doing(call : String, failed? : String) -> mbt_compat::MbtJson {
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let d : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String(call)), ("stage", mbt_compat::MbtJson::String(if failed == "" { "running" } else { "failed" })), ("params", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String("o-1"))])))])
+  let d : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String(call)), ("stage", mbt_compat::MbtJson::String(if failed == "" { "running" } else { "failed" })), ("params", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String("o-1"))])))])
   if failed != "" {
     d.set("error", mbt_compat::MbtJson::String(failed))
   }

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -179,7 +180,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
   let saving : signals::Signal[Bool] = signals::signal(false)
   let file : signals::Signal[(String, String)] = signals::signal((settings::text(settings::field(was, "fields"), "content"), settings::text(settings::field(was, "fields"), "filename")))
   // its fields, each with what it holds already as it opens
-  let fields : mbt_compat::OrderedMap[String, ui::Field] = mbt_compat::ordered_map_new()
+  let fields : collections::OrderedMap[String, ui::Field] = mbt_compat::ordered_map_new()
   for part in ["name", "about", "value", "private_key", "public_key", "username", "password", "totp", "hosts", "env"] {
     let value = match part {
       "name" => settings::text(was, "name")
@@ -193,8 +194,8 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
   let of = fn(part : String) { mbt_compat::ordered_map_get_mapkey(fields, part).unwrap_or(ui::Field::new()) }
   // the fields' words as they are now (what 保存 writes and what it waits for): a file's picked, a sign-in's cookies as
   // they were kept, never typed or shown here
-  let words = fn() -> mbt_compat::OrderedMap[String, String] {
-    let out : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let words = fn() -> collections::OrderedMap[String, String] {
+    let out : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
     { let __mbt_mit_182 = mbt_compat::ordered_map_iter_lazy(fields); while true { match (__mbt_mit_182.next)() { Some((part, f)) => {
       out.set(part, f.text())
     }, None => break } } }
@@ -483,7 +484,7 @@ pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, ro
     guard !signals::untracked(is_revoked) else { return }
     let k = settings::text(was, "kind")
     // (what it holds and how agents get it, as the editor would have them: only its about changed)
-    let words : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+    let words : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
     words.set("name", settings::text(was, "name"))
     match settings::field(was, "fields") {
       Some(mbt_compat::MbtJson::Object(fs)) =>

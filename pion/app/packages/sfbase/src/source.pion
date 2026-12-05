@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -144,14 +145,14 @@ pub fn SignInStep::of(busy~ : Bool, verifying~ : Bool, waiting~ : Bool, failed~ 
 
 ///|
 pub struct Source {
-  pub topic_read : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Topic
-  pub topic_key : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String
-  pub topic_keyed : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]]
+  pub topic_read : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Topic
+  pub topic_key : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String
+  pub topic_keyed : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]]
   pub topic_scope : Option[(TopicReadMode, () -> TopicState) -> TopicState]
   pub topic_alive : () -> Bool
   pub topic_lease_own : Option[(() -> Unit) -> () -> Unit]
-  pub waits : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool
-  pub generation : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Bool)
+  pub waits : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool
+  pub generation : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> (Int, Bool)
   pub call : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit
   pub call_bytes : (String, mbt_compat::MbtJson, Bytes, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit
   pub read_bytes : (String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit
@@ -169,9 +170,9 @@ pub struct Source {
   pub draft_picture : (String, String) -> String
   pub images : ChatImages
   pub now : () -> Double
-  pub leave : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], TopicLeave) -> Unit
-  pub release : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit
-  pub refresh : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit
+  pub leave : (String, collections::OrderedMap[String, mbt_compat::MbtJson], TopicLeave) -> Unit
+  pub release : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit
+  pub refresh : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit
   pub read_only : Bool
   pub reads_ahead : () -> Bool
   pub asks_devices : () -> Bool
@@ -189,13 +190,13 @@ pub struct Source {
 ///|
 /// A read-only signal of one core subscription. Readers of the same source, name and params share its subscription;
 /// the graph releases it when the last reader leaves. An immediate-mode page holds its untracked frame read until it leaves.
-pub fn Source::topic(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[TopicState] {
+pub fn Source::topic(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[TopicState] {
   src.topic_said(name, params, topic_key(name, params))
 }
 
 ///|
 /// Source::topic, its key (topic_key) worked out already: what reads a topic by its key too (Derived) writes it once.
-fn Source::topic_said(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], said : String) -> signals::Computed[TopicState] {
+fn Source::topic_said(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], said : String) -> signals::Computed[TopicState] {
   let collecting = view::hold_collecting() && (src.gates_opens)()
   let sig = topic_read_by(src, name, params, said)
   if collecting {
@@ -220,7 +221,7 @@ pub fn picture_gated(key : String) -> Unit {
 
 ///|
 /// Source::topic's, its key `said`.
-fn topic_read_by(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], said : String) -> signals::Computed[TopicState] {
+fn topic_read_by(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], said : String) -> signals::Computed[TopicState] {
   // (read by what follows it, as a binding or a computed reads it again at each of its evaluations: the same signal as
   // the last such read of it, so the reader's link to it is the one it had (no signal made, followed and let go of
   // again each time). One read outside any reader, which may keep it and let it go itself, is a signal of its own.)
@@ -267,7 +268,7 @@ fn topic_readers_drop(src : Source, said : String) -> Unit {
 
 ///|
 /// Topic `name` with `params` (its key `said`) of `src` as a signal (Source::topic's).
-fn topic_signal(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], said : String) -> signals::Computed[TopicState] {
+fn topic_signal(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], said : String) -> signals::Computed[TopicState] {
   let key = params.copy()
   signals::computed_scoped(fn(_) {
     followed_topic(src, name, key, said=said).get()
@@ -297,7 +298,7 @@ fn topic_signal(src : Source, name : String, params : mbt_compat::OrderedMap[Str
 
 ///|
 /// Read ahead independently of any current graph. A view source holds this read until it leaves or its view ends.
-pub fn Source::prefetch(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Topic {
+pub fn Source::prefetch(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Topic {
   signals::untracked(fn() {
     let read = fn() {
       let topic = (src.topic_read)(name, params)
@@ -312,7 +313,7 @@ pub fn Source::prefetch(src : Source, name : String, params : mbt_compat::Ordere
 }
 
 ///|
-fn read_topic_state(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState {
+fn read_topic_state(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState {
   let topic = (src.topic_read)(name, params)
   let waiting = (src.waits)(name, params)
   // (the accounts said anew, one signed in or out: nothing kept of what another's showed)
@@ -414,7 +415,7 @@ fn sanitize_profile_item_json(item : mbt_compat::MbtJson) -> mbt_compat::MbtJson
       if !has_login && !has_nested_login {
         return item
       }
-      let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_406 = mbt_compat::ordered_map_iter_lazy(obj); while true { match (__mbt_mit_406.next)() { Some((k, v)) => {
         if k == "login" {
           continue
@@ -422,7 +423,7 @@ fn sanitize_profile_item_json(item : mbt_compat::MbtJson) -> mbt_compat::MbtJson
         if k == "profile" && has_nested_login {
           match v {
             mbt_compat::MbtJson::Object(p) => {
-              let clean_p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+              let clean_p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
               { let __mbt_mit_414 = mbt_compat::ordered_map_iter_lazy(p); while true { match (__mbt_mit_414.next)() { Some((pk, pv)) => {
                 if pk != "login" {
                   clean_p.set(pk, pv)
@@ -482,7 +483,7 @@ pub fn sanitize_kept_json(name : String, value : mbt_compat::MbtJson) -> mbt_com
       if !has_top && !items_changed && !profiles_changed {
         return value
       }
-      let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_474 = mbt_compat::ordered_map_iter_lazy(obj); while true { match (__mbt_mit_474.next)() { Some((k, v)) => {
         if k == "machineLogins" || k == "manages" {
           continue
@@ -514,7 +515,7 @@ pub fn sanitize_kept_json(name : String, value : mbt_compat::MbtJson) -> mbt_com
       if !has_top && !has_ov {
         return value
       }
-      let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_506 = mbt_compat::ordered_map_iter_lazy(obj); while true { match (__mbt_mit_506.next)() { Some((k, v)) => {
         if k == "machineLogins" || k == "manages" {
           continue
@@ -522,7 +523,7 @@ pub fn sanitize_kept_json(name : String, value : mbt_compat::MbtJson) -> mbt_com
         if k == "overview" && has_ov {
           match v {
             .Object(ov) => {
-              let clean_ov : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+              let clean_ov : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
               { let __mbt_mit_514 = mbt_compat::ordered_map_iter_lazy(ov); while true { match (__mbt_mit_514.next)() { Some((ok, ov_v)) => {
                 if ok == "machineLogins" || ok == "logins" {
                   continue
@@ -560,7 +561,7 @@ pub fn kept_most_by(views : Bool) -> Int {
 struct LastSaid {
   source : Source
   name : String
-  params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
+  params : collections::OrderedMap[String, mbt_compat::MbtJson]
   key : String
   value : mbt_compat::MbtJson
   version : Int
@@ -617,7 +618,7 @@ fn last_said_at(src : Source, key : String) -> Option[Int] {
 }
 
 ///|
-fn last_put(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], key : String, value : mbt_compat::MbtJson) -> Unit {
+fn last_put(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], key : String, value : mbt_compat::MbtJson) -> Unit {
   let clean = sanitize_kept_json(name, value)
   let at = last_said_at(src, key)
   match at {
@@ -654,7 +655,7 @@ fn last_put(src : Source, name : String, params : mbt_compat::OrderedMap[String,
 /// belonging to `src` for every topic matched by `matches` (leaves unrelated workspaces and unaffected vaults intact).
 /// All invalidation flows through `invalidate_live_or_dispose` + `flush_epoch_bumps` so live watched computeds are
 /// never disposed, keeping downstream reactive graphs (`app_tree` / `app_is` / `root.pick`) intact across boundaries.
-pub fn invalidate_auth_scope(src : Source, matches : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool) -> Unit {
+pub fn invalidate_auth_scope(src : Source, matches : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool) -> Unit {
   last_said.v = mbt_compat::arr_filter(last_said.v, fn(l) {
     !(physical_equal(l.source, src) && matches(l.name, l.params))
   })
@@ -887,15 +888,15 @@ pub fn workspace_owner_set(ws : String, owner : String) -> Unit {
 /// synchronously stripped of their previous owner's resources without falling back to the first signed-in account.
 pub fn workspace_owners_sync_json(v : Option[mbt_compat::MbtJson]) -> Unit {
   guard v is Some(mbt_compat::MbtJson::Array(accounts)) else { return }
-  let seen : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
-  let present_owners : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let pending_owners : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let pending_ws : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let loaded_owners : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let loaded_members : mbt_compat::OrderedMap[String, mbt_compat::OrderedMap[String, Bool]] = mbt_compat::ordered_map_new()
-  let next_explicit_loss : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let core_owned : mbt_compat::OrderedMap[String, (String, Bool)] = mbt_compat::ordered_map_new()
-  let listed_ws : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let present_owners : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let pending_owners : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let pending_ws : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let loaded_owners : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let loaded_members : collections::OrderedMap[String, collections::OrderedMap[String, Bool]] = mbt_compat::ordered_map_new()
+  let next_explicit_loss : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let core_owned : collections::OrderedMap[String, (String, Bool)] = mbt_compat::ordered_map_new()
+  let listed_ws : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let mut has_core_owned = false
   for a in accounts {
     if settings::field(Some(a), "ownedWorkspaces") is Some(mbt_compat::MbtJson::Array(_)) {
@@ -938,7 +939,7 @@ pub fn workspace_owners_sync_json(v : Option[mbt_compat::MbtJson]) -> Unit {
           match mbt_compat::ordered_map_get_mapkey(loaded_members, id) {
             Some(m) => m.set(owner, true)
             Option::None => {
-              let m : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+              let m : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
               m.set(owner, true)
               loaded_members.set(id, m)
             }
@@ -1221,7 +1222,7 @@ fn last_reset() -> Unit {
 
 ///|
 /// A page scope already has a graph reader and must not also acquire an untracked frame hold.
-fn scoped_topic(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], independent? : Bool) -> signals::Computed[TopicState] {
+fn scoped_topic(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], independent? : Bool) -> signals::Computed[TopicState] {
   let independent = match independent { Some(__mbt_v) => __mbt_v, None => false }
 
   let key = params.copy()
@@ -1235,16 +1236,16 @@ struct FollowedTopic {
   source : Source
   key : String
   name : String
-  params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
+  params : collections::OrderedMap[String, mbt_compat::MbtJson]
   independent : Bool
   holder : signals::Computed[TopicState]
   lifetime : signals::Signal[Int]
-  token : mbt_compat::Ref[Bool]
+  token : signals::Ref[Bool]
 }
 
 ///|
 /// Topic `name` with `params` as one key: what tells its followers (FollowedTopic's `key`) from another's.
-fn topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn topic_key(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
   // (none: what an empty object is written as, the same text)
   if params.is_empty() {
     return name + "\u{1}{}"
@@ -1271,7 +1272,7 @@ fn followed_at(src : Source, key : String, independent : Bool) -> Option[Int] {
 
 ///|
 /// Where `followed_topics` holds the topic of `token`.
-fn followed_token_at(token : mbt_compat::Ref[Bool]) -> Option[Int] {
+fn followed_token_at(token : signals::Ref[Bool]) -> Option[Int] {
   let ts = followed_topics.v
   for i in 0..<ts.length() {
     if physical_equal(ts[i].token, token) {
@@ -1301,7 +1302,7 @@ fn followed_forget_source(src : Source) -> Unit {
 ///|
 /// Whether a reader holds topic `name` with `params` now (a page's, a graph's: followed and watched). It asks nothing
 /// of the core and acquires nothing.
-fn topic_held(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+fn topic_held(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
   let key = topic_key(name, params)
   let ts = followed_topics.v
   for i in 0..<ts.length() {
@@ -1315,9 +1316,9 @@ fn topic_held(name : String, params : mbt_compat::OrderedMap[String, mbt_compat:
 ///|
 /// The topics a reader holds now (topic_held's), each once, by the source that follows it: what a page that opens
 /// another in its place hands over (open_handing_held).
-fn topics_held() -> Array[(Source, String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
-  let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let out : Array[(Source, String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []
+fn topics_held() -> Array[(Source, String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
+  let seen : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let out : Array[(Source, String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []
   for t in followed_topics.v {
     if !mbt_compat::ordered_map_contains_mapkey(seen, t.key) && t.holder.watched() {
       seen.set(t.key, true)
@@ -1329,7 +1330,7 @@ fn topics_held() -> Array[(Source, String, mbt_compat::OrderedMap[String, mbt_co
 
 ///|
 /// Whether `declared` holds `src`'s topic of key `key`.
-fn declared_has(declared : Array[(Source, String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String)], src : Source, key : String) -> Bool {
+fn declared_has(declared : Array[(Source, String, collections::OrderedMap[String, mbt_compat::MbtJson], String)], src : Source, key : String) -> Bool {
   for i in 0..<declared.length() {
     if physical_equal(declared[i].0, src) && declared[i].3 == key {
       return true
@@ -1351,7 +1352,7 @@ fn declared_has(declared : Array[(Source, String, mbt_compat::OrderedMap[String,
 /// it was declared for ends (declared_let_go). What it holds now. What declares never reads what it declared, then
 /// or after (the coordinator of the migration, 2026-11-12): a read of its own would be a reader that holds it past its
 /// readers' leaving, its unsubscribe never sent.
-pub fn declare_topic(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState {
+pub fn declare_topic(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState {
   let key = topic_key(name, params)
   if !declared_has(declared_topics.v, src, key) {
     declared_topics.v.push((src, name, params.copy(), key))
@@ -1373,7 +1374,7 @@ pub fn declared_let_go() -> Unit {
 
 ///|
 /// Each of `declared` that no reader took over let go of now (declared_let_go's, page_declared_let_go's).
-fn let_go_unread(declared : Array[(Source, String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String)]) -> Unit {
+fn let_go_unread(declared : Array[(Source, String, collections::OrderedMap[String, mbt_compat::MbtJson], String)]) -> Unit {
   for d in declared {
     let (src, name, params, key) = d
     match followed_at(src, key, false) {
@@ -1408,7 +1409,7 @@ fn let_go_unread(declared : Array[(Source, String, mbt_compat::OrderedMap[String
 /// declares what a workspace's first screen reads: asked of the core at that moment, not as the frame that builds the
 /// page runs, and taken over by the page's reader as it reads, the same subscription all along. One no reader comes
 /// to is let go of as another page comes on top (page_declared_let_go), or another workspace comes in view.
-pub fn declare_page_topic(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn declare_page_topic(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let key = topic_key(name, params)
   if declared_has(page_declared.v, src, key) {
     return
@@ -1470,12 +1471,12 @@ fn declared_reset() -> Unit {
 
 ///|
 /// What `src` holds of a topic followed now, as read_held reads it; None where nothing follows it.
-pub fn read_held_found(src : Source) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[TopicState] {
+pub fn read_held_found(src : Source) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[TopicState] {
   fn(name, params) { mbt_compat::opt_map(existing_followed_topic(src, name, params), fn(h) { h.get() }) }
 }
 
 ///|
-fn existing_followed_topic(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], said? : String) -> Option[signals::Computed[TopicState]] {
+fn existing_followed_topic(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], said? : String) -> Option[signals::Computed[TopicState]] {
   let key = match said {
     Some(k) => k
     Option::None => topic_key(name, params)
@@ -1484,7 +1485,7 @@ fn existing_followed_topic(src : Source, name : String, params : mbt_compat::Ord
 }
 
 ///|
-fn followed_topic(src : Source, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], said? : String, independent? : Bool) -> signals::Computed[TopicState] {
+fn followed_topic(src : Source, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson], said? : String, independent? : Bool) -> signals::Computed[TopicState] {
   let independent = match independent { Some(__mbt_v) => __mbt_v, None => false }
 
   let key = match said {
@@ -1537,7 +1538,7 @@ fn followed_topic(src : Source, name : String, params : mbt_compat::OrderedMap[S
 ///|
 /// The chat page asks for its agents' identities and state. Their full histories and jobs are read by their own
 /// pages; older cores ignore the extra parameter and still return the full chat.
-pub fn core_topic_params(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn core_topic_params(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   if name != "chat" && name != "chatJobs" {
     return params
   }
@@ -1548,14 +1549,14 @@ pub fn core_topic_params(name : String, params : mbt_compat::OrderedMap[String, 
 
 ///|
 /// A source which treats its name and each parameter object as given may use this identity.
-pub fn exact_topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+pub fn exact_topic_key(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
   mbt_compat::utf16_len(name).to_string() + ":" + name + mbt_compat::MbtJson::Object(params).stringify()
 }
 
 ///|
 /// Identity of the object sent to a core Client, including the `topic` parameter's override and field order.
-pub fn wire_topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
-  let object : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
+pub fn wire_topic_key(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+  let object : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
   { let __mbt_mit_1572 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_1572.next)() { Some((key, value)) => { object.set(key, value) }, None => break } } }
   mbt_compat::MbtJson::Object(object).stringify()
 }
@@ -1591,7 +1592,7 @@ pub fn use_core_markdown(src : Source) -> Unit {
 /// A core made up for a page's own test (sfpages' tests, a page drawn alone in a Tester): what each topic says
 /// (`topic`, none by default) and how each call is answered (`call`, an error saying so by default); a stream answered
 /// the same way, once. Nothing else: no pictures, no files, no sign-in, the clock at 0.
-pub fn made_source(topic? : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson], call? : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit) -> Source {
+pub fn made_source(topic? : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson], call? : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit) -> Source {
   let topic = match topic { Some(__mbt_v) => __mbt_v, None => fn(_, _) { Option::None } }
   let call = match call { Some(__mbt_v) => __mbt_v, None => fn(name, _, done) {
     done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unknown_call")), ("message", mbt_compat::MbtJson::String("no " + name + " made up"))]))))
@@ -1673,7 +1674,7 @@ pub fn unread_answer(done : (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -
 /// unwatched entries are detached from `followed_topics` and `topic_readers` BEFORE disposal (preventing
 /// re-entrant `on_unwatched` double-release), while watched entries stay linked and have their `lifetime`
 /// signal queued into `pending_bumps`.
-fn followed_invalidate_matching(src : Source, matches : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool, pending_bumps : Array[signals::Signal[Int]]) -> Unit {
+fn followed_invalidate_matching(src : Source, matches : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool, pending_bumps : Array[signals::Signal[Int]]) -> Unit {
   let dropped : Array[FollowedTopic] = []
   let kept : Array[FollowedTopic] = []
   for t in followed_topics.v {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "sfbase"
 import "signals"
@@ -82,7 +83,7 @@ fn chat_read_whole_seq(rs : ChatBodyNow, w : String, whole_slice : Int) -> Doubl
 /// list `place` has in sight (the file's head), its rows as `rows` has them, while `shows` (it is drawn), where it is
 /// at rest (`scroll`, the list's, neither in the hand nor going on by itself); where it is kept and told as a place is (sfbase's
 /// kept_place_of), what covers the list's top `cover` tall, and the room the list keeps under it with it `top` tall.
-fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, place : view::ListPlace[String], scroll : view::Scroll, rows : ChatBodyList, shows : () -> Bool, cover : () -> Double, top : () -> Double, rest? : () -> Unit, reopening? : () -> Bool, on_reopened? : mbt_compat::Ref[(Bool) -> Unit], on_stack? : () -> Bool) -> Unit {
+fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, place : view::ListPlace[String], scroll : view::Scroll, rows : ChatBodyList, shows : () -> Bool, cover : () -> Double, top : () -> Double, rest? : () -> Unit, reopening? : () -> Bool, on_reopened? : signals::Ref[(Bool) -> Unit], on_stack? : () -> Bool) -> Unit {
   let rest = match rest { Some(__mbt_v) => __mbt_v, None => fn() { } }
   let reopening = match reopening { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let on_reopened = match on_reopened { Some(__mbt_v) => __mbt_v, None => mbt_compat::ref_new(fn(_) { }) }
@@ -229,7 +230,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   // in: Scroll::glides_till), but once as the hand lets go with nothing to go on by, or as that ends; a pixel wheel's
   // stroke, which eases not, leaves it at rest at once, told then, as the old page did
   let owed = mbt_compat::ref_new(false)
-  let due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let __mbt_cap_1_due = due; let __mbt_cap_1_live = live; let __mbt_cap_1_owed = owed; let __mbt_cap_1_placing = placing; let __mbt_cap_1_scroll = scroll; let __mbt_cap_1_tell = tell; let __mbt_cap_1_v = v; ()
   let seen = fn(s : view::Sight[String]) {
     guard drawn_once.v && live() else { return }
@@ -413,7 +414,7 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
     },
     drawn: fn(words, seqs) {
       guard mbt_compat::ordered_map_get_mapkey(chat_reads, k) is Some(a) && a.sight is Some((_, rs)) else { return mbt_compat::ordered_map_new() }
-      let out : mbt_compat::OrderedMap[Double, Int] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[Double, Int] = mbt_compat::ordered_map_new()
       for key in rs.keys {
         match rs.get(key) {
           Option::Some(__mbt_sp_2) if (match __mbt_sp_2.entry { .Said(m) => true, _ => false }) => match __mbt_sp_2.entry { .Said(m) => if seqs.contains(m.seq) {
@@ -492,7 +493,7 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
     Option::None => ()
   }
   guard v.thread is Some(th) && !src.read_only else { return }
-  let place : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None))])
+  let place : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(th, Option::None))])
   let mut at = ""
   match a.top {
     Some(top) if !end => {
@@ -560,7 +561,7 @@ pub fn chat_reads_behind() -> Unit {
     chat_read_place(a.src, a.chat, signals::untracked(a.view), a, exact=true)
   }, None => break } } }
 }
-fn __mbt_local_chat_read_node_settle_1(__mbt_cap_1_due : mbt_compat::Ref[() -> Unit], __mbt_cap_1_live : () -> Bool, __mbt_cap_1_owed : mbt_compat::Ref[Bool], __mbt_cap_1_placing : mbt_compat::Ref[Bool], __mbt_cap_1_scroll : view::Scroll, __mbt_cap_1_tell : () -> Unit, __mbt_cap_1_v : view::View) -> Unit {
+fn __mbt_local_chat_read_node_settle_1(__mbt_cap_1_due : signals::Ref[() -> Unit], __mbt_cap_1_live : () -> Bool, __mbt_cap_1_owed : signals::Ref[Bool], __mbt_cap_1_placing : signals::Ref[Bool], __mbt_cap_1_scroll : view::Scroll, __mbt_cap_1_tell : () -> Unit, __mbt_cap_1_v : view::View) -> Unit {
   let __mbt_self_1_settle = fn() -> Unit { __mbt_local_chat_read_node_settle_1(__mbt_cap_1_due, __mbt_cap_1_live, __mbt_cap_1_owed, __mbt_cap_1_placing, __mbt_cap_1_scroll, __mbt_cap_1_tell, __mbt_cap_1_v) };
   guard __mbt_cap_1_owed.v else { return }
   guard __mbt_cap_1_live() else {

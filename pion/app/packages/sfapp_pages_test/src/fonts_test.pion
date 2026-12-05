@@ -17,6 +17,7 @@ import "sfapptest"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 
 // 外观 › 字体 (settings/fonts.mbt) and the faces the app is then set in (faces.mbt), over the settings'
@@ -954,7 +955,7 @@ test "undo_reset emits core-ts typographyPut-safe payload (no *Own keys, preserv
     mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("fonts", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ui", mbt_compat::MbtJson::String("inter")), ("uiCjk", mbt_compat::MbtJson::String("noto-sans-sc"))]))), ("typography", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("textSize", mbt_compat::MbtJson::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None)), ("uiCjkScale", mbt_compat::MbtJson::Number(Double::from_bits(0x405CC00000000000UL.reinterpret_as_int64()), Option::None))])))])),
     fn(_) { },
   )
-  let undo_payload : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+  let undo_payload : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   let recording = mbt_compat::ref_new(false)
   let src : sfbase::Source = { let __mbt_su_b_230 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_230.topic_read, topic_key: __mbt_su_b_230.topic_key, topic_keyed: __mbt_su_b_230.topic_keyed, topic_scope: __mbt_su_b_230.topic_scope, topic_alive: __mbt_su_b_230.topic_alive, topic_lease_own: __mbt_su_b_230.topic_lease_own, waits: __mbt_su_b_230.waits, generation: __mbt_su_b_230.generation, call: fn(name, params, done) {
     if recording.v && name == "prefs.set" {

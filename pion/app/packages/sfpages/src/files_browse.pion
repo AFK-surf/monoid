@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -102,7 +103,7 @@ pub fn row_key(folder : String, name : String) -> String {
 
 ///|
 /// Where the place is, as its topic and its calls say it.
-fn Browse::where_(self : Browse) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn Browse::where_(self : Browse) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let at = (self.at)()
   sfbase::browse_where(self.owner, browse_place(self.key).name, (self.view)(), at.station, at.root.unwrap_or(""), at.path, write=(self.write)())
 }
@@ -213,13 +214,13 @@ pub fn browse_switch(src : sfbase::Source, sides : Array[(Browse, BrowseTo)], ho
   signals::untracked(fn() {
     browse_switch_off(hold)
     browse_held_put(hold, true)
-    let folder = fn(to : BrowseTo, path : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+    let folder = fn(to : BrowseTo, path : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
       ("drive", ({ let __mbt_pairs_207_9 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(to.at.station)), ("root", mbt_compat::MbtJson::String(to.at.root.unwrap_or(""))), ("path", mbt_compat::MbtJson::String(path))]; mbt_compat::ordered_map_from_array(__mbt_pairs_207_9) }))
     }
     let where_of = fn(b : Browse, to : BrowseTo) {
       sfbase::browse_where(b.owner, browse_place(b.key).name, to.view, to.at.station, to.at.root.unwrap_or(""), to.at.path, write=(b.write)())
     }
-    let asks : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []
+    let asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []
     for side in sides {
       let (b, to) = side
       let p = browse_place(b.key)
@@ -233,7 +234,7 @@ pub fn browse_switch(src : sfbase::Source, sides : Array[(Browse, BrowseTo)], ho
       }
     }
     // (what each draws of its folders once its browsing says them: a tree's folders opened)
-    let then = fn(read : ((String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+    let then = fn(read : ((String, collections::OrderedMap[String, mbt_compat::MbtJson])) -> Option[mbt_compat::MbtJson]) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
       let out = []
       for side in sides {
         let (b, to) = side
@@ -433,7 +434,7 @@ fn browse_after(src : sfbase::Source, b : Browse, done : mbt_compat::MbtJson) ->
 
 ///|
 /// `drive.browse` asked of the place (`o`: its where with what is asked), what it answers done.
-fn browse_call(src : sfbase::Source, b : Browse, o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn browse_call(src : sfbase::Source, b : Browse, o : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   (src.call)("drive.browse", mbt_compat::MbtJson::Object(o), fn(r) {
     match r {
       Result::Ok(done) if (match done { .Object(_) => true, _ => false }) => browse_after(src, b, done)
@@ -444,7 +445,7 @@ fn browse_call(src : sfbase::Source, b : Browse, o : mbt_compat::OrderedMap[Stri
 
 ///|
 /// `drive.browse` asked of the place (its where as it is now, and `params`), what it answers done.
-fn browse_send(src : sfbase::Source, b : Browse, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn browse_send(src : sfbase::Source, b : Browse, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let o = signals::untracked(fn() { b.where_() })
   { let __mbt_mit_434 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_434.next)() { Some((k, v)) => {
     o.set(k, v)

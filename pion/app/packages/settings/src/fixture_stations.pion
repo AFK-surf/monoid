@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
+import "collections"
 import "mbt_compat"
 
 // The made-up cores' stations as the core gives them (client/core-ts views.ts): each fixture describes a station whole
@@ -36,7 +37,7 @@ import "mbt_compat"
 fn fields_kept(v : mbt_compat::MbtJson, keep : Array[String]) -> mbt_compat::MbtJson {
   match v {
     mbt_compat::MbtJson::Object(o) => {
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_30 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_30.next)() { Some((k, x)) => {
         if keep.contains(k) {
           m.set(k, x)
@@ -72,7 +73,7 @@ pub fn station_row(whole : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
 fn fields_dropped(v : mbt_compat::MbtJson, drop : Array[String]) -> mbt_compat::MbtJson {
   match v {
     mbt_compat::MbtJson::Object(o) => {
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_66 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_66.next)() { Some((k, x)) => {
         if !drop.contains(k) {
           m.set(k, x)
@@ -151,7 +152,7 @@ pub fn quota_said(q : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
 fn ago_said(time : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
   match time {
     mbt_compat::MbtJson::Object(o) => {
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_151 = mbt_compat::ordered_map_iter_lazy(o); while true { match (__mbt_mit_151.next)() { Some((k, x)) => {
         m.set(k, fields_kept(x, ["ago"]))
       }, None => break } } }

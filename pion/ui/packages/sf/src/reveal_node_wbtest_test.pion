@@ -96,10 +96,10 @@ test "a room on two lines said as a node, opened and closed: drawn as an old vie
 ///|
 /// The words in a room at the window's top left, as a node, open as `on` says, as wide as `width`, saying `words`; a
 /// button 60 wide under them at its left, pressed counted in `pressed`. The Tester and the room.
-fn node_room(on : signals::Signal[Bool], width : signals::Signal[Double], words : signals::Signal[String], pressed : mbt_compat::Ref[Int]) -> (ui::Tester, mbt_compat::Ref[Option[view::View]]) {
+fn node_room(on : signals::Signal[Bool], width : signals::Signal[Double], words : signals::Signal[String], pressed : signals::Ref[Int]) -> (ui::Tester, signals::Ref[Option[view::View]]) {
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, platform=0, loc="src/controls/reveal_node_wbtest.mbt:97:11-97:69@ui")
   t.check_looks(false)
-  let room_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let room_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   ui::set_view_app(fn(root) {
     root.box(fn(b) {
       b.width(.By(fn() { Some(width.get()) }), loc="src/controls/reveal_node_wbtest.mbt:102:7-102:46@ui") |> ignore

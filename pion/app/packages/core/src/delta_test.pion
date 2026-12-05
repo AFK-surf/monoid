@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
+import "collections"
 import "mbt_compat"
 
 // The applier against core-ts's own (vectors_test.mbt, made by core/delta-vectors.ts), and a few by hand.
@@ -413,7 +414,7 @@ fn ref_key_of(item : mbt_compat::MbtJson, fields : Array[mbt_compat::MbtJson]) -
 }
 
 ///|
-fn ref_apply_list(list : Array[mbt_compat::MbtJson], op : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
+fn ref_apply_list(list : Array[mbt_compat::MbtJson], op : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
   let fields = match mbt_compat::ordered_map_get_mapkey(op, "key") {
     Some(mbt_compat::MbtJson::Array(f)) => f
     _ => return list
@@ -471,7 +472,7 @@ fn ref_apply_list(list : Array[mbt_compat::MbtJson], op : mbt_compat::OrderedMap
 }
 
 ///|
-fn ref_apply_one(node : mbt_compat::MbtJson, op : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], path : Array[mbt_compat::MbtJson], depth : Int) -> mbt_compat::MbtJson {
+fn ref_apply_one(node : mbt_compat::MbtJson, op : collections::OrderedMap[String, mbt_compat::MbtJson], path : Array[mbt_compat::MbtJson], depth : Int) -> mbt_compat::MbtJson {
   if depth == path.length() {
     if mbt_compat::ordered_map_contains_mapkey(op, "key") {
       return match node {

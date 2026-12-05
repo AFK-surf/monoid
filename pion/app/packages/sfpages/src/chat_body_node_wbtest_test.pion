@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "sf"
@@ -176,7 +177,7 @@ fn body_keys(v : sfbase::ChatView, read : Array[sfbase::Entry]) -> Array[String]
 ///|
 /// The block `p` holds row `k` now (chat_body_node's `made`: made for it, or a block put by and taken for it), what
 /// `views` says of each row's block: none other said to be held by it.
-fn body_view_holds(views : mbt_compat::OrderedMap[String, view::View], k : String, p : view::View) -> Unit {
+fn body_view_holds(views : collections::OrderedMap[String, view::View], k : String, p : view::View) -> Unit {
   let gone : Array[String] = []
   { let __mbt_mit_164 = mbt_compat::ordered_map_iter_lazy(views); while true { match (__mbt_mit_164.next)() { Some(kv) => {
     if kv.0 != k && kv.1.id() == p.id() {
@@ -202,10 +203,10 @@ fn body_slice_of(k : String) -> String {
 ///|
 /// The nodes' rows, each the node its row was made in (`views`, chat_body_node's `made`) while it is: its key, its top,
 /// its height on whole pixels `g` a point (row_slot's, as the list lays its blocks on the pixels).
-fn body_new_rows(views : mbt_compat::OrderedMap[String, view::View], g : Double, h : Double) -> Array[(String, Double, Double)] {
+fn body_new_rows(views : collections::OrderedMap[String, view::View], g : Double, h : Double) -> Array[(String, Double, Double)] {
   // (a long message's pieces (chat_body_pieces) one row, as the old list draws the message: from its first's top to
   // its last's foot, by its first's key)
-  let spans : mbt_compat::OrderedMap[String, (Double, Double)] = mbt_compat::ordered_map_new()
+  let spans : collections::OrderedMap[String, (Double, Double)] = mbt_compat::ordered_map_new()
   let order : Array[String] = []
   body_piece_counts.clear()
   { let __mbt_mit_194 = mbt_compat::ordered_map_iter_lazy(views); while true { match (__mbt_mit_194.next)() { Some(kv) => {
@@ -380,8 +381,8 @@ test "a chat's messages as nodes as its view changes, at rest after each: a row 
     let src = sffixture::fixture("chat")
     let view = signals::signal(v0)
     let entries = signals::signal(sfbase::entries_of(v0))
-    let made : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-    let views : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+    let made : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let views : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
     let t = body_new(src, s.1, s.2, s.3, view, entries, made=fn(k, p) {
       made.set(k, mbt_compat::ordered_map_get_mapkey(made, k).unwrap_or(0) + 1)
       body_view_holds(views, k, p)
@@ -473,7 +474,7 @@ fn body_turn_over_held(name : String, before : BodyDrawn, now : BodyDrawn, said 
 ///|
 /// The fixture's chat's source, its time of day the Tester's clock (`t`'s, once it is made): what was sent counts from
 /// when it was sent on it (chat_rows.mbt outbox_row's).
-fn body_clocked(t : mbt_compat::Ref[Option[ui::Tester]]) -> sfbase::Source {
+fn body_clocked(t : signals::Ref[Option[ui::Tester]]) -> sfbase::Source {
   { let __mbt_su_b_38 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_38.topic_read, topic_key: __mbt_su_b_38.topic_key, topic_keyed: __mbt_su_b_38.topic_keyed, topic_scope: __mbt_su_b_38.topic_scope, topic_alive: __mbt_su_b_38.topic_alive, topic_lease_own: __mbt_su_b_38.topic_lease_own, waits: __mbt_su_b_38.waits, generation: __mbt_su_b_38.generation, call: __mbt_su_b_38.call, call_bytes: __mbt_su_b_38.call_bytes, read_bytes: __mbt_su_b_38.read_bytes, read_going: __mbt_su_b_38.read_going, stream: __mbt_su_b_38.stream, cancel: __mbt_su_b_38.cancel, sign_in: __mbt_su_b_38.sign_in, signing_in: __mbt_su_b_38.signing_in, sign_in_step: __mbt_su_b_38.sign_in_step, picture: __mbt_su_b_38.picture, picture_waits: __mbt_su_b_38.picture_waits, fatal: __mbt_su_b_38.fatal, file: __mbt_su_b_38.file, poster: __mbt_su_b_38.poster, draft_picture: __mbt_su_b_38.draft_picture, images: __mbt_su_b_38.images, now: fn() { mbt_compat::opt_map(t.v, fn(t) { t.time() }).unwrap_or(0.0) }, leave: __mbt_su_b_38.leave, release: __mbt_su_b_38.release, refresh: __mbt_su_b_38.refresh, read_only: __mbt_su_b_38.read_only, reads_ahead: __mbt_su_b_38.reads_ahead, asks_devices: __mbt_su_b_38.asks_devices, asks_outline: __mbt_su_b_38.asks_outline, switches_ahead: __mbt_su_b_38.switches_ahead, asks_station_updates: __mbt_su_b_38.asks_station_updates, asks_station_move: __mbt_su_b_38.asks_station_move, asks_station_workspaces: __mbt_su_b_38.asks_station_workspaces, asks_terminals: __mbt_su_b_38.asks_terminals, asks_agent_rates: __mbt_su_b_38.asks_agent_rates, swr_views: __mbt_su_b_38.swr_views, gates_opens: __mbt_su_b_38.gates_opens } }
 }
 
@@ -520,16 +521,16 @@ test "words sent from here as nodes: 正在发送 seen sending_shows_ms after th
   for case in ["pressed", "opened", "taken"] {
     sfbase::reset()
     reset()
-    let held : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+    let held : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
     let src = body_clocked(held)
     let v0 = mbt_compat::opt_unwrap(body_read(src)).0
     sfbase::reset()
     reset()
-    let held : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+    let held : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
     let src = body_clocked(held)
     let view = signals::signal(v0)
     let entries = signals::signal(sfbase::entries_of(v0))
-    let made : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let made : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     let t = body_new(src, 390.0, 844.0, 2, view, entries, made=fn(k, _) { made.set(k, mbt_compat::ordered_map_get_mapkey(made, k).unwrap_or(0) + 1) })
     held.v = Some(t)
     t.run_for(ui::move_most_ms)
@@ -557,7 +558,7 @@ test "words sent from here as nodes: 正在发送 seen sending_shows_ms after th
 test "what was sent from here goes on by the key it was sent as: the core's outbox entry, then its message, no row of their own" {
   sfbase::reset()
   reset()
-  let held : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+  let held : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let src = body_clocked(held)
   // (a chat with a message in it already: the first sent into an empty one, its empty row and the room over the sent
   // one going in the frame it comes, is the list's way to make (xfer/l1-plan.md §5, PR C's), back here once it is)
@@ -566,7 +567,7 @@ test "what was sent from here goes on by the key it was sent as: the core's outb
   let v0 = { let __mbt_su_b_51 : sfbase::ChatView = v0; sfbase::ChatView::{ title: __mbt_su_b_51.title, thread: __mbt_su_b_51.thread, unread: __mbt_su_b_51.unread, people: __mbt_su_b_51.people, agents: __mbt_su_b_51.agents, messages: [first], elsewhere: __mbt_su_b_51.elsewhere, more: __mbt_su_b_51.more, newer: __mbt_su_b_51.newer, first_entry: __mbt_su_b_51.first_entry, last_entry: __mbt_su_b_51.last_entry, older: __mbt_su_b_51.older, older_failed: __mbt_su_b_51.older_failed, letters: __mbt_su_b_51.letters, at: __mbt_su_b_51.at, at_offset: __mbt_su_b_51.at_offset, unread_line: __mbt_su_b_51.unread_line, unread_above: __mbt_su_b_51.unread_above, outbox: __mbt_su_b_51.outbox, joins_until: __mbt_su_b_51.joins_until, offline: __mbt_su_b_51.offline, offline_note: __mbt_su_b_51.offline_note, updating: __mbt_su_b_51.updating, moving: __mbt_su_b_51.moving, move_failed: __mbt_su_b_51.move_failed, cache_cold: __mbt_su_b_51.cache_cold, state: __mbt_su_b_51.state, state_ask: __mbt_su_b_51.state_ask, ask_clear: __mbt_su_b_51.ask_clear, archived: __mbt_su_b_51.archived, archivable: __mbt_su_b_51.archivable, pending: __mbt_su_b_51.pending, key: __mbt_su_b_51.key, asks: __mbt_su_b_51.asks, station_update: __mbt_su_b_51.station_update, me: __mbt_su_b_51.me, tabs: __mbt_su_b_51.tabs, cc: __mbt_su_b_51.cc, screens: __mbt_su_b_51.screens, opener: __mbt_su_b_51.opener, openers: __mbt_su_b_51.openers, opened: __mbt_su_b_51.opened, opened_text: __mbt_su_b_51.opened_text, project: __mbt_su_b_51.project, project_locked: __mbt_su_b_51.project_locked, tags: __mbt_su_b_51.tags, projects: __mbt_su_b_51.projects, projects_writable: __mbt_su_b_51.projects_writable } }
   let view = signals::signal(v0)
   let entries = signals::signal(sfbase::entries_of(v0))
-  let made : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let made : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let t = body_new(src, 390.0, 844.0, 2, view, entries, made=fn(k, _) { made.set(k, mbt_compat::ordered_map_get_mapkey(made, k).unwrap_or(0) + 1) })
   held.v = Some(t)
   t.run_for(ui::move_most_ms)
@@ -605,7 +606,7 @@ test "the page before read in over a chat's list as nodes at its top: what is re
   // (the chat's view as its first frame reads it (view_of_chat in chat_list's build), then once the core has read the
   // page before in: both read as a list's frame reads them, no list drawn of them)
   let (v0, read0) = mbt_compat::opt_unwrap(body_read(src))
-  let answered : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let answered : signals::Ref[Bool] = mbt_compat::ref_new(false)
   (src.call)("chat.older", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(body_ref.station)), ("thread", mbt_compat::MbtJson::Number(mbt_compat::opt_unwrap(v0.thread), Option::None))])), fn(r) {
     answered.v = r is Ok(_)
   })
@@ -615,7 +616,7 @@ test "the page before read in over a chat's list as nodes at its top: what is re
   let src = sffixture::fixture("chat-working")
   let view = signals::signal(v0)
   let entries = signals::signal(read0)
-  let views : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+  let views : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
   let place : view::ListPlace[String] = view::ListPlace::new()
   let t = body_new(src, s.1, s.2, s.3, view, entries, place=place, made=fn(k, p) { body_view_holds(views, k, p) })
   t.run_for(ui::move_most_ms)
@@ -659,7 +660,7 @@ test "a chat's list as nodes given the same entries again reads none of its rows
   let src = sffixture::fixture("chat")
   let view = signals::signal(v0)
   let entries = signals::signal(read0)
-  let made : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let made : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let t = body_new(src, s.1, s.2, s.3, view, entries, made=fn(k, _) { made.set(k, mbt_compat::ordered_map_get_mapkey(made, k).unwrap_or(0) + 1) })
   t.run_for(ui::move_most_ms)
   let made0 = made.copy()

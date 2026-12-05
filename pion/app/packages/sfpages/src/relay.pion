@@ -72,7 +72,7 @@ struct RelayShown {
 /// What the picker shows now, read in node `v` (its body's or its foot's): as it was while it goes (relayed, what it
 /// showed is let go of as it closes; kept as it was till it is gone, not emptied under it).
 fn relay_shown(v : view::View) -> () -> RelayShown {
-  let last : mbt_compat::Ref[Option[RelayShown]] = mbt_compat::ref_new(Option::None)
+  let last : signals::Ref[Option[RelayShown]] = mbt_compat::ref_new(Option::None)
   fn() {
     match (v.leaving(), last.v) {
       (true, Some(was)) => was
@@ -430,7 +430,7 @@ fn relay_note(parent : view::View, src : sfbase::Source) -> Unit {
     relay_focused(f, "note")
     // the `@` the people shown are for as they were last shown: where it starts, the note up to and with it then, and
     // what was after the caret then (the range the choice is for ends where that begins)
-    let then : mbt_compat::Ref[(Int, String, String)] = mbt_compat::ref_new((-1, "", ""))
+    let then : signals::Ref[(Int, String, String)] = mbt_compat::ref_new((-1, "", ""))
     b.reacts(fn() {
       let at = settings::number(sfbase::relaying.mentions.get(), "at").to_int()
       (at, sfbase::relaying.note.text(), sfbase::relaying.note.selection().1)

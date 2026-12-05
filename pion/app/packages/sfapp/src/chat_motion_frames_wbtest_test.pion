@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "glass"
 import "mbt_compat"
 import "sfbase"
@@ -699,7 +700,7 @@ test "every frame, old page and nodes page: decide 一起换 — card closing an
     "推送截图前要先登录 gh。",
     "做完了：列表、跳到最新的按钮",
   ]
-  let prev : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+  let prev : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
   for s in watched {
     match mf_drawn_part_box(t, s) {
       Some((_, y, _, _)) => {

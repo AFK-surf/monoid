@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "settings"
@@ -37,8 +38,8 @@ struct Rows {
   rename_field : ui::Field
   mut menu_for : String
   mut menu_serial : Int
-  swiped_off : mbt_compat::OrderedMap[String, Bool]
-  felt_past : mbt_compat::OrderedMap[String, Bool]
+  swiped_off : collections::OrderedMap[String, Bool]
+  felt_past : collections::OrderedMap[String, Bool]
 }
 
 ///|
@@ -421,7 +422,7 @@ fn rename(src : sfbase::Source, item : sfbase::ChatItem, title : String) -> Unit
   if words == "" || words == item.title {
     return
   }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(item.station)), ("session", mbt_compat::MbtJson::String(item.session)), ("title", mbt_compat::MbtJson::String(words))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(item.station)), ("session", mbt_compat::MbtJson::String(item.session)), ("title", mbt_compat::MbtJson::String(words))])
   match item.thread {
     Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
     Option::None => ()
@@ -494,7 +495,7 @@ fn archive_row(src : sfbase::Source, item : sfbase::ChatItem, ask? : Option[Stri
   let then = match then { Some(__mbt_v) => __mbt_v, None => fn() { } }
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => fn() { } }
 
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(item.station)), ("session", mbt_compat::MbtJson::String(item.session)), ("archived", mbt_compat::MbtJson::True)])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(item.station)), ("session", mbt_compat::MbtJson::String(item.session)), ("archived", mbt_compat::MbtJson::True)])
   match item.thread {
     Some(th) => params.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
     Option::None => ()

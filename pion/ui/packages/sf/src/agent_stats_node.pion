@@ -207,9 +207,9 @@ pub fn reveal_part_node(parent : view::View, shown : () -> Bool, make : (view::V
   let made = mbt_compat::ref_new(false)
   // (while it closes, what it holds still there, let go once it has)
   let closing = signals::signal(false)
-  let stop : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let stop : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   parent.by_room(loc=loc, fn(b, room) {
-    let inner : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+    let inner : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
     let tall = fn() {
       match inner.v {
         Some(i) => room.tall(i)

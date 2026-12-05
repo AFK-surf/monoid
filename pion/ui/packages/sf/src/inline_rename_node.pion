@@ -10,6 +10,7 @@
 
 import "headless"
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -61,7 +62,7 @@ pub fn inline_rename_node(parent : view::View, field : ui::Field, was : String, 
     }
     .NameAsGiven => ()
   }
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(made_for=loc, fn(b) {
     frame(b)
     let typed = ui::field(b, field, size_by=size_by, label=label, line=line, max_lines=1, enter_sends=true, colors_by=colors_by, submitted=fn(words) {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -52,11 +53,11 @@ struct Publishing {
   off : sf::LiveMap[String, Bool]
   busy : signals::Signal[Bool]
   copied : signals::Signal[Int]
-  viz_at : mbt_compat::OrderedMap[String, (view::View, sfbase::VizFrame)]
+  viz_at : collections::OrderedMap[String, (view::View, sfbase::VizFrame)]
   viz_made : signals::Signal[Int]
   sighted : signals::Signal[Int]
-  viz_failed : mbt_compat::OrderedMap[String, Bool]
-  stills : mbt_compat::OrderedMap[String, (String, Double, Double)]
+  viz_failed : collections::OrderedMap[String, Bool]
+  stills : collections::OrderedMap[String, (String, Double, Double)]
   walk : signals::Signal[Option[PublishWalk]]
   mut todo : Array[(String, String)]
   mut walks : Int
@@ -117,7 +118,7 @@ pub fn open_publish(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, 
   publishing.of.set(Some((r, thread)))
   publishing.opened.set(publishing.opened.untracked() + 1)
   publishing.picked = picked
-  let asked : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
+  let asked : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("thread", mbt_compat::MbtJson::Number(thread, Option::None))])
   (src.call)("chat.publishPreview", mbt_compat::MbtJson::Object(asked), fn(res) {
     match publishing.of.untracked() {
       Some((o, th)) if o.station == r.station && th == thread =>
@@ -501,7 +502,7 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
   // (已复制 a moment after it was copied)
   let copied_now = publish_copied_shown
   copied_now.set(false)
-  let copied_due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let copied_due : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   n.reacts(fn() { publishing.copied.get() }, fn(times) {
     if times > 0 {
       (copied_due.v)()
@@ -511,8 +512,8 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
   })
   // the walk through its pages of HTML as its picture is asked for, at each cause that moves it on
   // (publish_viz_wait_ms at most at each step of it, from the moment it came to it: one not there by then is its card)
-  let armed : mbt_compat::Ref[Option[PublishWalk]] = mbt_compat::ref_new(Option::None)
-  let timeout : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let armed : signals::Ref[Option[PublishWalk]] = mbt_compat::ref_new(Option::None)
+  let timeout : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   n.reacts(publish_walk_said, fn(said) {
     match said {
       Some((w, _, _, _)) => {
@@ -535,7 +536,7 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
     }
   })
   let width = fn() { n.window_w() }
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   n.box(fn(page) {
     page.fills_across(.Is(true), loc="src/sfpages/publish.mbt:562:5-562:32@stillfail").grow(.Is(1.0), loc="src/sfpages/publish.mbt:562:5-562:46@stillfail").alpha(.By(fn() { look().words }), loc="src/sfpages/publish.mbt:562:5-562:79@stillfail") |> ignore
@@ -707,7 +708,7 @@ fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
   let p = signals::untracked(fn() { publishing.preview.get() })
   let hidden = publish_hidden(p)
   let row_keys : Array[String] = []
-  let by_key : mbt_compat::OrderedMap[String, (Int, sfbase::Message)] = mbt_compat::ordered_map_new()
+  let by_key : collections::OrderedMap[String, (Int, sfbase::Message)] = mbt_compat::ordered_map_new()
   let mut picked_at : Option[(Int, String)] = Option::None
   for i, j in settings::items(p, "list") {
     let m = sfbase::message_of(j)
@@ -767,8 +768,8 @@ fn publish_row_key(i : Int, seq : Double) -> String {
 
 ///|
 /// How much was hidden in each of preview `p`'s messages, by its seq (the preview's `messages`, by their n).
-fn publish_hidden(p : Option[mbt_compat::MbtJson]) -> mbt_compat::OrderedMap[Double, String] {
-  let hidden : mbt_compat::OrderedMap[Double, String] = mbt_compat::ordered_map_new()
+fn publish_hidden(p : Option[mbt_compat::MbtJson]) -> collections::OrderedMap[Double, String] {
+  let hidden : collections::OrderedMap[Double, String] = mbt_compat::ordered_map_new()
   for m in settings::items(p, "messages") {
     match settings::text(Some(m), "hiddenText") {
       "" => ()
@@ -864,7 +865,7 @@ fn publish_brand_node(parent : view::View, column : () -> Double, taking : Bool)
 /// (or pressed), its box to tick lights all of it, a band across the paper from edge to edge (square: it runs out of its
 /// sides as a list's row does), half the room between messages over and under it, so that lit one after another they
 /// meet.
-fn publish_message_block(parent : view::View, src : sfbase::Source, here : MessageNodeHere, column : () -> Double, m : sfbase::Message, hidden : mbt_compat::OrderedMap[Double, String], first : Bool) -> Unit {
+fn publish_message_block(parent : view::View, src : sfbase::Source, here : MessageNodeHere, column : () -> Double, m : sfbase::Message, hidden : collections::OrderedMap[Double, String], first : Bool) -> Unit {
   let k = message_k(m.seq)
   let gap = fn() { if column() <= chat_narrow_w { list_gap_narrow } else { list_gap } }
   if !first {

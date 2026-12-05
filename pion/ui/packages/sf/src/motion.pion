@@ -162,8 +162,8 @@ pub fn refused_dx(t : Double) -> Double {
 
 pub fn refused_shake(v : view::View, refuses : () -> Bool, loc~ : String = "") -> Unit {
   // (where it was drawn as a press went down on it while it refused; none: the press is not one of its)
-  let armed : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
-  let shake : mbt_compat::Ref[Option[motion::ShakeWay]] = mbt_compat::ref_new(Option::None)
+  let armed : signals::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
+  let shake : signals::Ref[Option[motion::ShakeWay]] = mbt_compat::ref_new(Option::None)
   // (the window's presses and taps as last followed, untracked: what changed of them told apart)
   let seen = mbt_compat::ref_new(signals::untracked(fn() { (v.window_downs(), v.window_taps()) }))
   let refused_was = mbt_compat::ref_new(signals::untracked(refuses))

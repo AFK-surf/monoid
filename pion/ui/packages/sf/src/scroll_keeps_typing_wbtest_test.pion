@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -81,7 +82,7 @@ fn skt_field(parent : view::View, f : ui::Field, label : String) -> view::View {
 /// A window with a field 查找 in `around` offering 20 (候选 0 ..), opened by `open`, and a field 其他 outside it.
 fn skt_offers(open : signals::Signal[Bool]) -> ui::Tester {
   let keys = mbt_compat::arr_makei(20, fn(i) { "k\{i}" })
-  let named : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let named : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
   for i, k in keys {
     named.set(k, "候选 \{i}")
   }
@@ -137,7 +138,7 @@ test "offers, a finger's: scrolling them while a field outside what holds their 
 ///|
 test "a long pick, a finger's: scrolling what is found keeps its search the focus and its keyboard" {
   let open = signals::signal(false)
-  let opener : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let opener : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let choices = mbt_compat::arr_makei(30, fn(i) {
     Choice::{ key: "c\{i}", label: "选择 \{i}", note: "", value: "", icon: "", mark: Option::None, disabled: false }
   })
@@ -171,7 +172,7 @@ test "a long pick, a finger's: scrolling what is found keeps its search the focu
 ///|
 test "a menu opened by a finger over a field with the keyboard (keep_field), a finger's: scrolling it keeps the field its keyboard" {
   let open = signals::signal(false)
-  let frame : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let frame : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let items = mbt_compat::arr_makei(30, fn(i) { Some(menu_item_of("菜单项 \{i}", fn() { })) })
   let t = skt_tester(fn(root) {
     root.box(fn(b) {
@@ -199,7 +200,7 @@ test "a menu opened by a finger over a field with the keyboard (keep_field), a f
 
 ///|
 test "a panel that leaves the focus where it is (focus false), a finger's: scrolling what it holds keeps the field under it its keyboard" {
-  let frame : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let frame : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = skt_tester(fn(root) {
     root.box(fn(b) {
       b.width(.Is(Some(300.0)), loc="src/controls/scroll_keeps_typing_wbtest.mbt:222:7-222:31@ui") |> ignore

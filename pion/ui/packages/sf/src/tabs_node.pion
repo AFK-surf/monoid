@@ -68,7 +68,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
   parent.box(made_for=loc, fn(col) {
     style_node(col, fn() { tabs_column }, loc="src/controls/tabs_node.mbt:51:5-51:42@ui")
     let panel_way = motion::NodeWay::new(1.0)
-    let panel_dir : mbt_compat::Ref[Double] = mbt_compat::ref_new(1.0)
+    let panel_dir : signals::Ref[Double] = mbt_compat::ref_new(1.0)
     // its tab list (a row as wide as where it is, its track as wide as its tabs)
     col.box(fn(line) {
       style_node(line, fn() { tabs_line }, loc="src/controls/tabs_node.mbt:56:7-56:43@ui")
@@ -117,13 +117,13 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
           dd.attach(strip)
           let current = mbt_compat::ref_new(init_idx)
           let strip_origin_x = mbt_compat::ref_new(0.0)
-          let felt : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
+          let felt : signals::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
           let finger_previewing = mbt_compat::ref_new(false)
           let press_was_finger = mbt_compat::ref_new(false)
           let drag_active = mbt_compat::ref_new(false)
-          let axis_locked : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(Option::None)
-          let press_key : mbt_compat::Ref[Option[K]] = mbt_compat::ref_new(Option::None)
-          let press_keys : mbt_compat::Ref[Array[K]] = mbt_compat::ref_new([])
+          let axis_locked : signals::Ref[Option[Bool]] = mbt_compat::ref_new(Option::None)
+          let press_key : signals::Ref[Option[K]] = mbt_compat::ref_new(Option::None)
+          let press_keys : signals::Ref[Array[K]] = mbt_compat::ref_new([])
           let pill_rect = fn(v : view::View) -> Option[(Double, Double, Double, Double)] {
             guard n > 0 else { return Option::None }
             let h = tab_h_now()

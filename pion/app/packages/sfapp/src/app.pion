@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "dmath"
 import "hostapi"
 import "mbt_compat"
@@ -1046,7 +1047,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
             (sfbase::on_workspace_switched.v)(was, now)
           }
         })
-        let shell_was : mbt_compat::Ref[ShellIs] = mbt_compat::ref_new(.Unsized)
+        let shell_was : signals::Ref[ShellIs] = mbt_compat::ref_new(.Unsized)
         v.pick(fn() { shell_is(src, v.window_w()) }, fn(s, shell) {
           // Resizing into the tape keeps the page being read in front, not the sidebar's old selection.
           if shell is Taped && (match shell_was.v { .Stacked | .Paned => true, _ => false }) && !sf::native_able() &&
@@ -2162,7 +2163,7 @@ fn page_ready(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page) -> 
 
 ///|
 /// page_ready's, each topic asked of `ask`.
-fn page_opens_by(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState, cold? : Bool) -> Bool {
+fn page_opens_by(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState, cold? : Bool) -> Bool {
   let cold = match cold { Some(__mbt_v) => __mbt_v, None => false }
 
   let whole = (src.gates_opens)()
@@ -2218,7 +2219,7 @@ fn first_page_shown(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
 /// chat tapped on what shows of it, is that page's own wait, not the first page's), in the wide frame (`wide`) what it
 /// opens on, as opens_ahead_node declares it: on Home the rail, the sidebar and the page the pane lands on, whether or
 /// not a frame has landed it yet (@sfdesk.landing_opens), on another page that page in the pane.
-fn first_page_ready_by(src : sfbase::Source, w : sfbase::Workspace, wide : Bool, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
+fn first_page_ready_by(src : sfbase::Source, w : sfbase::Workspace, wide : Bool, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState) -> Bool {
   if wide {
     // (the pane landed by a frame (sfdesk's land): waited for by that, as landing(w) was till 2026-11-12, the first
     // page was answered no sooner than the frame after what it shows was; a page opened before it lands is in the
@@ -2289,7 +2290,7 @@ fn first_page_done() -> Bool {
 /// them is let go of at that moment, not as a frame after it builds.
 fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
   // (its first_page_ms waited for no more once it has shown: nothing left due)
-  let expiry : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let expiry : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   v.reacts(fn() { mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }, fn(ws) {
     if ws is Some(_) && !first_shown.get() {
       let schedule_due : Option[Double] = if first_from.v < 0.0 {
@@ -2408,7 +2409,7 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
       }
     }
     let held = sfbase::read_held_found(src)
-    let ask = fn(n : String, p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState {
+    let ask = fn(n : String, p : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState {
       match held(n, p) {
         Some(st) => st
         Option::None => {

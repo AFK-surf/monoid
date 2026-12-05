@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -39,32 +40,32 @@ fn owned_row_left_case(another_owner : Bool, row_owned : Bool, cancel? : Bool, p
   let cancels : Array[String] = []
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = sfbase::made_source()
-  let normalize = fn(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { sfbase::core_topic_params(name, params) }
-  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, params) { sfbase::wire_topic_key(name, normalize(name, params)) }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_4 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let normalize = fn(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) { sfbase::core_topic_params(name, params) }
+  let src : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, params) { sfbase::wire_topic_key(name, normalize(name, params)) }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name != "chat" { return (base.topic_read)(name, params) }
     let sub = client.follow_topic(name, params=normalize(name, params))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_5 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
+  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
     if name == "chat" { client.follow_topic(name, params=normalize(name, params)).waiting } else { false }
-  }; let __mbt_su_f_6 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
+  }; let __mbt_su_f_6 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) {
       if name == "chat" { cancels.push(mbt_compat::MbtJson::Object(params).stringify()) }
       __stop()
       return
     }
-    if name == "chat" { client.leave_topic(name, params=normalize(name, params)) } }; let __mbt_su_f_7 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { if name == "chat" { client.release_topic(name, params=normalize(name, params)) } }; sfbase::Source::{ ..__mbt_su_b_1, topic_key: __mbt_su_f_2, topic_keyed: __mbt_su_f_3, topic_read: __mbt_su_f_4, waits: __mbt_su_f_5, leave: __mbt_su_f_6, release: __mbt_su_f_7 } }
+    if name == "chat" { client.leave_topic(name, params=normalize(name, params)) } }; let __mbt_su_f_7 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { if name == "chat" { client.release_topic(name, params=normalize(name, params)) } }; sfbase::Source::{ ..__mbt_su_b_1, topic_key: __mbt_su_f_2, topic_keyed: __mbt_su_f_3, topic_read: __mbt_su_f_4, waits: __mbt_su_f_5, leave: __mbt_su_f_6, release: __mbt_su_f_7 } }
   let item = sfbase::ChatItem::{ ..sfpages::sample_chat(0), title: "Owned row", station: "ws1/st1" }
   let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }
   let raw = sfbase::chat_params(chat)
   let params = normalize("chat", raw)
-  let row_source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let page_source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
-  let page_entry : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let row_source : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let page_source : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let page_entry : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let page_shows = signals::signal(!page_after_release)
   let page_disposed = mbt_compat::ref_new(0)
   let disposed_during_open = mbt_compat::ref_new(false)
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=240.0, platform=2, pointing=.Finger, native=.Finger, loc="src/sfapp/owned_chat_row_wbtest.mbt:56:11-56:122@stillfail")
-  let external_source : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let external_source : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let external_tree = if row_view_ends_after_up || row_view_ends_during_open {
     Some(view::Tree::new(fn(v) { external_source.v = Some(src.owned_by(v)) }))
   } else { None }
@@ -82,7 +83,7 @@ fn owned_row_left_case(another_owner : Bool, row_owned : Bool, cancel? : Bool, p
       page.owns(fn() { page_disposed.v += 1 }) |> ignore
     }, loc="src/sfapp/owned_chat_row_wbtest.mbt:68:5-73:7@stillfail")
   })
-  let extra : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let extra : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let extra_tree = view::Tree::new(fn(root) { extra.v = Some(src.owned_by(root)) })
   extra_tree.frame(300.0, 300.0) |> ignore
   t.draw()
@@ -144,7 +145,7 @@ fn owned_row_left_case(another_owner : Bool, row_owned : Bool, cancel? : Bool, p
         ui::run_let_go()
         return
       }
-      let after_page : mbt_compat::Ref[Option[view::Tree]] = mbt_compat::ref_new(Option::None)
+      let after_page : signals::Ref[Option[view::Tree]] = mbt_compat::ref_new(Option::None)
       if another_owner { mbt_compat::opt_unwrap(extra.v).topic("chat", raw).get() |> ignore }
       if page_after_release {
         // Dispatch the up event with no app frame; construct the new page and read only after that event.

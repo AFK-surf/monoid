@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -52,7 +53,7 @@ fn claude_row(installed? : Bool, uninstallable? : Option[Bool]) -> mbt_compat::M
   let installed = match installed { Some(__mbt_v) => __mbt_v, None => true }
   let uninstallable = match uninstallable { Some(__mbt_v) => __mbt_v, None => Some(true) }
 
-  let fields : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("claude")), ("name", mbt_compat::MbtJson::String("Claude Code")), ("installed", (if installed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("updatable", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("idle")), ("shownText", if installed { mbt_compat::MbtJson::String("2.1.4") } else { mbt_compat::MbtJson::String("未安装") })])
+  let fields : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("claude")), ("name", mbt_compat::MbtJson::String("Claude Code")), ("installed", (if installed { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("updatable", mbt_compat::MbtJson::True), ("state", mbt_compat::MbtJson::String("idle")), ("shownText", if installed { mbt_compat::MbtJson::String("2.1.4") } else { mbt_compat::MbtJson::String("未安装") })])
   if uninstallable is Some(u) {
     fields.set("uninstallable", (if u { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))
   }

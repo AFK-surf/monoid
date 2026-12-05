@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -141,8 +142,8 @@ fn size_words(n : Int) -> String {
 struct MemoryEdit {
   editing : signals::Signal[Bool]
   path : signals::Signal[String]
-  base : mbt_compat::Ref[String]
-  seen : mbt_compat::Ref[Option[String]]
+  base : signals::Ref[String]
+  seen : signals::Ref[Option[String]]
   field : ui::Field
   bytes : signals::Signal[Int]
   changed : signals::Signal[Bool]
@@ -270,7 +271,7 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
   guard self.editing.untracked() && !self.saving.untracked() && self.bytes.untracked() <= memory_file_most else {
     return
   }
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", settings::str(address)), ("path", settings::str(self.path.untracked())), ("text", settings::str(self.field.text()))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", settings::str(address)), ("path", settings::str(self.path.untracked())), ("text", settings::str(self.field.text()))])
   if !force {
     params.set("baseHash", settings::str(zip::sha256(mbt_compat::utf8_encode(self.base.v))))
   }

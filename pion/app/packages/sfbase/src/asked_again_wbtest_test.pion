@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -16,7 +17,7 @@ import "ui"
 // and `(None, None)` retention while topics are re-asked.
 
 ///|
-fn held_test_source(val_ : mbt_compat::Ref[Option[mbt_compat::MbtJson]], err : mbt_compat::Ref[Option[mbt_compat::MbtJson]], rev : signals::Signal[Int]) -> Source {
+fn held_test_source(val_ : signals::Ref[Option[mbt_compat::MbtJson]], err : signals::Ref[Option[mbt_compat::MbtJson]], rev : signals::Signal[Int]) -> Source {
   { let __mbt_su_b_1 : Source = made_source(); Source::{ topic_read: fn(_, _) {
     let v = rev.get()
     Topic::{ value: val_.v, error: err.v, version: v }
@@ -28,11 +29,11 @@ test "topic_value_held retains previous value on (None, None) and compares Some 
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/asked_again_wbtest.mbt:18:17-18:44@stillfail")
   let v1 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c1")), ("title", mbt_compat::MbtJson::String("hello"))]))
-  let val_ : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Some(v1))
-  let err : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+  let val_ : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Some(v1))
+  let err : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   let rev = signals::signal(0)
   let src = held_test_source(val_, err, rev)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c1"))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c1"))])
   let held = topic_value_held(src, "demo", params)
   let runs = mbt_compat::ref_new(0)
   let stop = signals::effect(fn() {
@@ -90,8 +91,8 @@ test "chat_head_json_held ignores messages-only updates and retains head on (Non
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/asked_again_wbtest.mbt:85:17-85:44@stillfail")
   let title : mbt_compat::MbtJson = mbt_compat::MbtJson::String("demo")
   let agents : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("a1")), ("working", mbt_compat::MbtJson::False)]))])
-  let val_ : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", title), ("agents", agents), ("messages", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)]))]))))
-  let err : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+  let val_ : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", title), ("agents", agents), ("messages", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)]))]))))
+  let err : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   let rev = signals::signal(0)
   let src = held_test_source(val_, err, rev)
   let r : ChatRef = ChatRef::{ station: "st1", session: "c1", title: "demo", station_name: "St1" }

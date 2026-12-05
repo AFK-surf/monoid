@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 1cf0bc81ff372ae0da229430e9f659e781520bb7b246074317ccaf7e371f24b4
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "motion"
@@ -104,25 +105,25 @@ let att_link : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=
 let att_link_on : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L4_75, wrap=false)
 
 // origin: attention_node.mbt:11:1:34:46
-let attention_shown : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let attention_shown : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: attention_node.mbt:16:1:41:60
-let side_attention : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+let side_attention : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
 // origin: back_hint_node.mbt:8:5:34:34
 pub let back_hint_far : Double = 60.0
 
 // origin: back_to_top.mbt:8:1:36:55
-let side_made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+let side_made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
 // origin: board.mbt:12:1:38:65
-let board_frame_src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+let board_frame_src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
 
 // origin: board.mbt:292:1:41:41
 let beside_title_look : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, wrap=false)
 
 // origin: board.mbt:329:1:43:70
-let board_kept_chat : mbt_compat::OrderedMap[String, sfbase::Page] = mbt_compat::ordered_map_new()
+let board_kept_chat : collections::OrderedMap[String, sfbase::Page] = mbt_compat::ordered_map_new()
 
 // origin: brand.mbt:141:1:32:32
 let update_key_side : Double = 32.0
@@ -177,7 +178,7 @@ let chat_own : ChatOwn = ChatOwn::{
 }
 
 // origin: chat_page.mbt:45:1:48:67
-let chat_jobs_wait : mbt_compat::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
+let chat_jobs_wait : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
 
 // origin: chat_page.mbt:380:1:28:28
 let chat_info_w : Double = 320.0
@@ -351,10 +352,10 @@ let context_now : signals::Signal[Int] = signals::signal(0)
 let context_said : signals::Signal[Int] = signals::signal(0)
 
 // origin: context_menu.mbt:76:1:43:62
-let context_menus_gone : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+let context_menus_gone : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
 
 // origin: context_menu.mbt:80:1:32:44
-let context_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let context_count : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: context_menu.mbt:85:1:49:49
 let context_copying : signals::Signal[String] = signals::signal("")
@@ -383,7 +384,7 @@ let ftab : FChatTab = FChatTab::{
 }
 
 // origin: drive_tab.mbt:47:1:66:107
-let ftab_places_said : mbt_compat::OrderedMap[String, signals::Signal[Option[Option[sfbase::DriveAt]]]] = mbt_compat::ordered_map_new()
+let ftab_places_said : collections::OrderedMap[String, signals::Signal[Option[Option[sfbase::DriveAt]]]] = mbt_compat::ordered_map_new()
 
 // origin: drive_tab.mbt:212:1:29:29
 let ftab_chevron : Double = 12.0
@@ -601,7 +602,7 @@ pub let edge_half : Double = 6.0
 pub let closed_edge : Double = 46.0
 
 // origin: frame.mbt:1325:1:36:55
-let dock_made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+let dock_made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
 // origin: frame.mbt:1367:5:34:34
 pub let peek_enter_ms : Double = 300.0
@@ -1011,7 +1012,7 @@ let bar_band_in : Double = 6.0
 let side_todo_around : Double = 10.0
 
 // origin: open_jobs.mbt:12:1:41:60
-let open_jobs_all : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+let open_jobs_all : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
 
 // origin: open_jobs.mbt:17:1:50:50
 let open_jobs_gone : sf::LiveMap[String, Bool] = sf::LiveMap::new()
@@ -1098,7 +1099,7 @@ let pane_page_wait : PageWait = page_wait()
 let pane_bar_small : ui::TextStyle = sf::secondary.then(ui::text_style(wrap=false))
 
 // origin: pane_view.mbt:167:1:34:53
-let room_held : mbt_compat::Ref[Option[RoomHeld]] = mbt_compat::ref_new(Option::None)
+let room_held : signals::Ref[Option[RoomHeld]] = mbt_compat::ref_new(Option::None)
 
 // origin: pane_view.mbt:170:1:9:41
 let __mbt_init_pane_view_mbt_1 : Unit = {
@@ -1127,10 +1128,10 @@ let fold_goes : FoldGoes = FoldGoes::{
 }
 
 // origin: panel.mbt:104:1:49:68
-let side_front_wait : mbt_compat::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
+let side_front_wait : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
 
 // origin: panel.mbt:358:1:37:49
-let side_under_chat : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+let side_under_chat : signals::Ref[String] = mbt_compat::ref_new("")
 
 // origin: panel.mbt:366:1:45:45
 let side_unseen : signals::Signal[String] = signals::signal("")
@@ -1206,7 +1207,7 @@ let side_title_row : ui::Style = ui::style(w=sf::grow).then(ui::css("row pl=S4 g
 let side_title_words : ui::TextStyle = ui::text_style(size=.Body, weight=.Semibold, color=.Fg, leading=.L6, wrap=false, w=.Cut)
 
 // origin: panel_bar_node.mbt:288:1:38:50
-let side_tab_menu_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let side_tab_menu_count : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: panel_bar_node.mbt:292:1:48:48
 let side_tab_menu_now : signals::Signal[Int] = signals::signal(0)
@@ -1215,10 +1216,10 @@ let side_tab_menu_now : signals::Signal[Int] = signals::signal(0)
 let side_tab_menu_ids : signals::Signal[Array[Int]] = signals::signal([], same=fn(a, b) { a == b })
 
 // origin: panel_bar_node.mbt:300:1:53:72
-let side_tab_menu_reqs : mbt_compat::OrderedMap[Int, SideTabMenuReq] = mbt_compat::ordered_map_new()
+let side_tab_menu_reqs : collections::OrderedMap[Int, SideTabMenuReq] = mbt_compat::ordered_map_new()
 
 // origin: panel_bar_node.mbt:304:1:43:62
-let side_tab_menu_gone : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+let side_tab_menu_gone : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
 
 // origin: places.mbt:154:1:60:67
 let profiles_first_kept : sfbase::Kept[Option[settings::Route]] = sfbase::Kept::new()
@@ -1348,64 +1349,64 @@ pub let rail_closed_w : Double = 42.0
 let rail_stations_kept : sfbase::Kept[String] = sfbase::Kept::new()
 
 // origin: rail_native.mbt:9:1:62:105
-let nav_want : mbt_compat::Ref[Option[(sfbase::Source, sfbase::Workspace, Array[sfbase::Workspace])]] = mbt_compat::ref_new(Option::None)
+let nav_want : signals::Ref[Option[(sfbase::Source, sfbase::Workspace, Array[sfbase::Workspace])]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_native.mbt:15:1:31:43
-let nav_untaken : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let nav_untaken : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: rail_native.mbt:20:1:49:61
-let native_workspace_anchor : mbt_compat::Ref[sf::Anchor] = mbt_compat::ref_new(.Unanchored)
+let native_workspace_anchor : signals::Ref[sf::Anchor] = mbt_compat::ref_new(.Unanchored)
 
 // origin: rail_native.mbt:24:1:46:58
-let native_filter_anchor : mbt_compat::Ref[sf::Anchor] = mbt_compat::ref_new(.Unanchored)
+let native_filter_anchor : signals::Ref[sf::Anchor] = mbt_compat::ref_new(.Unanchored)
 
 // origin: rail_native.mbt:29:1:46:58
-let native_filter_opener : mbt_compat::Ref[sf::Opener] = mbt_compat::ref_new(sf::Opener::new())
+let native_filter_opener : signals::Ref[sf::Opener] = mbt_compat::ref_new(sf::Opener::new())
 
 // origin: rail_native.mbt:32:1:57:76
-let native_sidebar_items : mbt_compat::OrderedMap[Int, hostapi::NavItem] = mbt_compat::ordered_map_new()
+let native_sidebar_items : collections::OrderedMap[Int, hostapi::NavItem] = mbt_compat::ordered_map_new()
 
 // origin: rail_native.mbt:35:1:44:63
-let floating_bar : mbt_compat::Ref[Option[hostapi::NavBar]] = mbt_compat::ref_new(Option::None)
+let floating_bar : signals::Ref[Option[hostapi::NavBar]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_native.mbt:38:1:36:55
-let floating_ctx : mbt_compat::Ref[Option[ui::Ctx]] = mbt_compat::ref_new(Option::None)
+let floating_ctx : signals::Ref[Option[ui::Ctx]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_native.mbt:41:1:38:50
-let floating_scheduled : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let floating_scheduled : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: rail_native.mbt:44:1:58:70
-let native_floating : mbt_compat::Ref[Array[hostapi::NavFloating]] = mbt_compat::ref_new([])
+let native_floating : signals::Ref[Array[hostapi::NavFloating]] = mbt_compat::ref_new([])
 
 // origin: rail_native.mbt:49:1:64:83
-let native_floating_sent : mbt_compat::Ref[Option[Array[hostapi::NavFloating]]] = mbt_compat::ref_new(Option::None)
+let native_floating_sent : signals::Ref[Option[Array[hostapi::NavFloating]]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_native.mbt:53:1:38:50
-let floating_installed : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let floating_installed : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: rail_native.mbt:152:1:56:56
 let nav_page : Array[(hostapi::NavItem, () -> Unit)] = []
 
 // origin: rail_native.mbt:155:1:46:65
-let nav_page_was : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+let nav_page_was : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
 
 // origin: rail_native.mbt:159:1:46:65
-let nav_rows_was : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+let nav_rows_was : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
 
 // origin: rail_native.mbt:164:1:46:65
-let nav_over_was : mbt_compat::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
+let nav_over_was : collections::OrderedMap[String, () -> Unit] = mbt_compat::ordered_map_new()
 
 // origin: rail_native.mbt:168:1:31:58
-let drawn_page : mbt_compat::Ref[Option[sfbase::Page]] = mbt_compat::ref_new(Option::None)
+let drawn_page : signals::Ref[Option[sfbase::Page]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_native.mbt:173:1:29:41
-let top_drawn : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let top_drawn : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: rail_native.mbt:190:1:63:63
 let nav_page_before : Array[(hostapi::NavItem, () -> Unit)] = []
 
 // origin: rail_native.mbt:195:1:32:59
-let nav_page_of : mbt_compat::Ref[Option[sfbase::Page]] = mbt_compat::ref_new(Option::None)
+let nav_page_of : signals::Ref[Option[sfbase::Page]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_native.mbt:201:1:27:27
 let cards_foot : Double = 0.0
@@ -1423,13 +1424,13 @@ let history_item : String = "chat/history"
 let side_close_item : String = "side/close"
 
 // origin: rail_native.mbt:394:1:45:80
-let bar_chat_of : mbt_compat::Ref[Option[(sfbase::Source, sfbase::ChatRef)]] = mbt_compat::ref_new(Option::None)
+let bar_chat_of : signals::Ref[Option[(sfbase::Source, sfbase::ChatRef)]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_native.mbt:488:1:29:41
-let nav_log_on : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+let nav_log_on : signals::Ref[Int] = mbt_compat::ref_new(-1)
 
 // origin: rail_native.mbt:675:1:43:62
-let native_mark_node : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+let native_mark_node : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_native.mbt:679:1:30:30
 let native_mark_w : Double = 1.0
@@ -1438,10 +1439,10 @@ let native_mark_w : Double = 1.0
 let native_bell_up : Double = 156.0
 
 // origin: rail_native.mbt:805:1:44:71
-let tabs_kept : mbt_compat::OrderedMap[String, Array[sfbase::Page]] = mbt_compat::ordered_map_new()
+let tabs_kept : collections::OrderedMap[String, Array[sfbase::Page]] = mbt_compat::ordered_map_new()
 
 // origin: rail_native.mbt:980:1:33:45
-let nav_log_was : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+let nav_log_was : signals::Ref[String] = mbt_compat::ref_new("")
 
 // origin: rail_native.mbt:987:1:44:44
 let column_short : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
@@ -1450,25 +1451,25 @@ let column_short : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) 
 let column_short_below : Double = 600.0
 
 // origin: rail_native.mbt:997:1:68:111
-let nav_held : mbt_compat::Ref[() -> Option[(sfbase::Source, sfbase::Workspace, Array[sfbase::Workspace])]] = mbt_compat::ref_new(fn() { Option::None })
+let nav_held : signals::Ref[() -> Option[(sfbase::Source, sfbase::Workspace, Array[sfbase::Workspace])]] = mbt_compat::ref_new(fn() { Option::None })
 
 // origin: rail_node.mbt:90:1:44:63
-let rail_drawn : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+let rail_drawn : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
 
 // origin: rail_node.mbt:96:1:35:54
-let rail_col : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+let rail_col : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_node.mbt:665:1:63:82
-let attention_from : mbt_compat::Ref[Option[(Double, Double, Double, Double)]] = mbt_compat::ref_new(Option::None)
+let attention_from : signals::Ref[Option[(Double, Double, Double, Double)]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_node.mbt:779:1:45:64
-let rail_transfers_key : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+let rail_transfers_key : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_node.mbt:783:1:63:82
-let transfers_from : mbt_compat::Ref[Option[(Double, Double, Double, Double)]] = mbt_compat::ref_new(Option::None)
+let transfers_from : signals::Ref[Option[(Double, Double, Double, Double)]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_node.mbt:950:1:35:54
-let rail_add : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+let rail_add : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
 // origin: rail_node.mbt:960:1:35:35
 let rail_invite_dot : ui::Style = ui::style(w=.S2, h=.S2, radius=.Full, bg=sf::mark_blue)
@@ -1510,13 +1511,13 @@ let rail_menus : signals::Signal[Array[RailMenuOpening]] = signals::signal_by([]
 let rail_menu_now : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 // origin: rail_overlays_node.mbt:46:1:40:59
-let rail_menus_gone : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+let rail_menus_gone : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
 
 // origin: rail_overlays_node.mbt:50:1:34:46
-let rail_menu_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let rail_menu_count : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: rail_overlays_node.mbt:219:1:61:73
-let rail_adder_at : mbt_compat::Ref[(Double, Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0, 0.0))
+let rail_adder_at : signals::Ref[(Double, Double, Double, Double)] = mbt_compat::ref_new((0.0, 0.0, 0.0, 0.0))
 
 // origin: rail_reorder.mbt:31:1:32:32
 let rail_lift_scale : Double = 1.06
@@ -1531,7 +1532,7 @@ let rail_edge_past : Double = 0.5
 pub let rail_lifted : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
 
 // origin: service_tab.mbt:110:1:39:73
-let jobs_handed : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+let jobs_handed : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
 
 // origin: service_tab.mbt:383:1:27:27
 let sv_wait : ui::Style = ui::css("w=Full h=Full align=ACenter justify=JCenter")
@@ -1597,10 +1598,10 @@ let side_glass_cut_in : Double = 6.0
 let side_glass_fade_below : Double = 4.0
 
 // origin: station_tabs.mbt:202:1:58:77
-let panel_screen_pages : mbt_compat::OrderedMap[String, sfbase::ScreenAt] = mbt_compat::ordered_map_new()
+let panel_screen_pages : collections::OrderedMap[String, sfbase::ScreenAt] = mbt_compat::ordered_map_new()
 
 // origin: station_tabs.mbt:205:1:62:81
-let panel_terminal_pages : mbt_compat::OrderedMap[String, sfbase::TerminalAt] = mbt_compat::ordered_map_new()
+let panel_terminal_pages : collections::OrderedMap[String, sfbase::TerminalAt] = mbt_compat::ordered_map_new()
 
 // origin: switch.mbt:16:1:32:32
 let page_switch : WideSwitch = WideSwitch::{ was: Option::None }
@@ -1668,7 +1669,7 @@ let held_window : sf::LiveMap[String, Int] = sf::LiveMap::new()
 let tab_closing : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
 // origin: tab_full_node.mbt:373:1:45:72
-let tab_window_srcs : mbt_compat::OrderedMap[String, sfbase::Source] = mbt_compat::ordered_map_new()
+let tab_window_srcs : collections::OrderedMap[String, sfbase::Source] = mbt_compat::ordered_map_new()
 
 // origin: tab_full_node.mbt:376:1:9:45
 // origin-probes: mbt_val_set_probe=377:27
@@ -1677,10 +1678,10 @@ let __mbt_init_tab_full_node_mbt_1 : Unit = {
 }
 
 // origin: tape_page.mbt:183:1:36:48
-let tape_actions_made : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let tape_actions_made : signals::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: tape_page.mbt:195:1:37:56
-let tape_bars : mbt_compat::OrderedMap[Int, TapeBar] = mbt_compat::ordered_map_new()
+let tape_bars : collections::OrderedMap[Int, TapeBar] = mbt_compat::ordered_map_new()
 
 // origin: tape_page.mbt:883:1:39:39
 let tape_made_frame : sf::PageFrame = sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: true }
@@ -1710,7 +1711,7 @@ let tape_goes : TapeGoes = TapeGoes::{
 }
 
 // origin: tape_view.mbt:90:1:55:90
-let tape_chat_entries : mbt_compat::OrderedMap[Int, (sfbase::ChatRef, sfbase::Source)] = mbt_compat::ordered_map_new()
+let tape_chat_entries : collections::OrderedMap[Int, (sfbase::ChatRef, sfbase::Source)] = mbt_compat::ordered_map_new()
 
 // origin: tape_view.mbt:95:1:52:52
 let tape_chat_entries_rev : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })

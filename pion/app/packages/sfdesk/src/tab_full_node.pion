@@ -228,7 +228,7 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull) -> U
   |> ignore
   // (a field of the page under it, the composer's, let go of: its keys, Escape too, no longer its)
   n.focus_let_go()
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   let room = fn() { (sf::viewer_host().room)() }
   let width = fn() { n.window_w() }
@@ -441,7 +441,7 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
     tab_window_back(app_src, f)
     on_close()
   }
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   let width = fn() { n.window_w() }
   let mini = match sfbase::view_tab_file(tab) {

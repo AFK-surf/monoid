@@ -258,7 +258,7 @@ fn bar_tint_at(id : String, t : Double) -> Double {
 ///|
 /// A box `w` by `h` at (`x`, `y`) in `parent` (over all of it: View::over), made by `f`; it.
 fn bar_at(parent : view::View, x : () -> Double, y : () -> Double, w : () -> Double, h : () -> Double, f : (view::View) -> Unit) -> view::View {
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   parent.box(fn(o) {
     o.over(.Is(true), loc="src/sfapp/bar_node.mbt:280:5-280:21@stillfail") |> ignore
     made.v = Some(o.box(fn(b) {
@@ -304,7 +304,7 @@ fn bar_nav_gesturing() -> Bool {
 ///|
 /// Watches the active root page's primary scrollable list and feeds its scroll offset into `bar_scroll_note`.
 fn bar_scroll_watch_node(b : view::View, ws : () -> Option[sfbase::Workspace]) -> Unit {
-  let prev_in_hand : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let prev_in_hand : signals::Ref[Bool] = mbt_compat::ref_new(false)
   b.reacts(fn() {
     ignore(sfbase::first_page_waits.get())
     ignore(sfbase::app.nav.top())

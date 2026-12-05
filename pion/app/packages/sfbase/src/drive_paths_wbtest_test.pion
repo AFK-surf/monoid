@@ -9,6 +9,7 @@
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "mbt_compat"
+import "signals"
 import "ui"
 
 ///|
@@ -64,7 +65,7 @@ test "Viewer::let_go prevents a late download.saved callback from repopulating v
   downloads_reset()
   let t = ui::Tester::new(fn(_) { }, w=800.0, h=600.0, platform=0, loc="src/sfbase/drive_paths_wbtest.mbt:52:11-52:68@stillfail")
   t.set_reveals(true)
-  let pending : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
+  let pending : signals::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let base = made_source()
   let src : Source = { let __mbt_su_b_28 : Source = base; Source::{ topic_read: __mbt_su_b_28.topic_read, topic_key: __mbt_su_b_28.topic_key, topic_keyed: __mbt_su_b_28.topic_keyed, topic_scope: __mbt_su_b_28.topic_scope, topic_alive: __mbt_su_b_28.topic_alive, topic_lease_own: __mbt_su_b_28.topic_lease_own, waits: __mbt_su_b_28.waits, generation: __mbt_su_b_28.generation, call: fn(name, _params, done) {
     if name == "download.saved" {

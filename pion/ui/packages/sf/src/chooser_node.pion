@@ -120,8 +120,8 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
 struct ChooserMenu {
   layer : view::View
   open : signals::Signal[Bool]
-  by_key : mbt_compat::Ref[Bool]
-  keep_field : mbt_compat::Ref[Bool]
+  by_key : signals::Ref[Bool]
+  keep_field : signals::Ref[Bool]
 }
 
 ///|

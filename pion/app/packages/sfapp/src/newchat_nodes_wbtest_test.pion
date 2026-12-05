@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "sf"
@@ -283,17 +284,17 @@ test "wide new-chat composer keeps choosers, attach and send on one footer row w
     }
     match tv.value {
       Some(mbt_compat::MbtJson::Object(root)) => {
-        let next_root : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+        let next_root : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
         root.each(fn(k, v) { next_root.set(k, v) })
         match mbt_compat::ordered_map_get_mapkey(next_root, "pick") {
           Some(mbt_compat::MbtJson::Object(pick)) => {
-            let next_pick : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+            let next_pick : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
             pick.each(fn(k, v) { next_pick.set(k, v) })
             next_pick.set("modelText", mbt_compat::MbtJson::String(long_name))
             next_pick.set("modelShort", mbt_compat::MbtJson::String(""))
             match mbt_compat::ordered_map_get_mapkey(next_pick, "valueOption") {
               Some(mbt_compat::MbtJson::Object(vo)) => {
-                let next_vo : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+                let next_vo : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
                 vo.each(fn(k, v) { next_vo.set(k, v) })
                 next_vo.set("name", mbt_compat::MbtJson::String(long_name))
                 next_vo.set("shortName", mbt_compat::MbtJson::String(""))

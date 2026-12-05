@@ -11,6 +11,7 @@
 import "mbt_compat"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
@@ -404,7 +405,7 @@ test "remote_workbench_node popping out its only screen via 控制中心 release
       0
     }
   }, cancel: fn(id) { cancelled.push(id) }, sign_in: __mbt_su_b_98.sign_in, signing_in: __mbt_su_b_98.signing_in, sign_in_step: __mbt_su_b_98.sign_in_step, picture: __mbt_su_b_98.picture, picture_waits: __mbt_su_b_98.picture_waits, fatal: __mbt_su_b_98.fatal, file: __mbt_su_b_98.file, poster: __mbt_su_b_98.poster, draft_picture: __mbt_su_b_98.draft_picture, images: __mbt_su_b_98.images, now: __mbt_su_b_98.now, leave: __mbt_su_b_98.leave, release: __mbt_su_b_98.release, refresh: __mbt_su_b_98.refresh, read_only: __mbt_su_b_98.read_only, reads_ahead: __mbt_su_b_98.reads_ahead, asks_devices: __mbt_su_b_98.asks_devices, asks_outline: __mbt_su_b_98.asks_outline, switches_ahead: __mbt_su_b_98.switches_ahead, asks_station_updates: __mbt_su_b_98.asks_station_updates, asks_station_move: __mbt_su_b_98.asks_station_move, asks_station_workspaces: __mbt_su_b_98.asks_station_workspaces, asks_terminals: __mbt_su_b_98.asks_terminals, asks_agent_rates: __mbt_su_b_98.asks_agent_rates, swr_views: __mbt_su_b_98.swr_views, gates_opens: __mbt_su_b_98.gates_opens } }
-  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore

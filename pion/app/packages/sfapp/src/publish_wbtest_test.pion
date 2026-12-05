@@ -9,6 +9,7 @@
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "codec"
+import "collections"
 import "halt"
 import "hostapi"
 import "mbt_compat"
@@ -19,6 +20,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
@@ -344,7 +346,7 @@ test "多选: a message not ticked fades, its box to tick does not" {
   let box_alpha = fn(i : Int) -> Double {
     let (x, y, w, h) = t.all(.Checkbox, label="放进图片")[i].rect
     let laid = t.boxes_held()
-    let by_index : mbt_compat::OrderedMap[Int, ui::Laid] = mbt_compat::ordered_map_new()
+    let by_index : collections::OrderedMap[Int, ui::Laid] = mbt_compat::ordered_map_new()
     for b in laid {
       by_index.set(b.index, b)
     }
@@ -473,7 +475,7 @@ test "分享图片: a page of HTML its words place is drawn live on the page and
   t.run_for(sfpages::publish_viz_settle_ms + 100.0)
   { let __mbt_aa_125 = t.shots().length(); let __mbt_aa_126 = 0; if !(__mbt_aa_125 == __mbt_aa_126) { panic("assert_eq failed at publish_wbtest.mbt:447") } }
   let png = publish_blank_png((bw * 2.0).to_int(), (bh * 2.0).to_int())
-  let drawn : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
+  let drawn : signals::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
   t.each_frame(Some(fn() {
     for __mbt_for_127 in t.picture_images() { let (src, w, h) = __mbt_for_127;
       if src.starts_with("mem:publish/") { drawn.v = Some((w, h)) }

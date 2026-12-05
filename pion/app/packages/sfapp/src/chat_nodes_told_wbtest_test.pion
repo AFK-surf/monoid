@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -45,12 +46,12 @@ fn td_source(k : RsCore, client : core::Client, told : Array[(String, mbt_compat
       told.push((name, args))
     }
     (base.call)(name, args, done)
-  }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
+  }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
     if name == "chat" {
       client.follow_topic(name, params=sfbase::core_topic_params(name, p)) |> ignore
     }
     (base.topic_read)(name, p)
-  }; let __mbt_su_f_4 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
+  }; let __mbt_su_f_4 : (String, collections::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
     if reason is sfbase::TopicLeave::Owned(stop) {
       stop()
       return
@@ -59,7 +60,7 @@ fn td_source(k : RsCore, client : core::Client, told : Array[(String, mbt_compat
       client.leave_topic(name, params=sfbase::core_topic_params(name, p))
     }
     (base.leave)(name, p, reason)
-  }; let __mbt_su_f_5 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
+  }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
     if name == "chat" {
       client.release_topic(name, params=sfbase::core_topic_params(name, p))
     }

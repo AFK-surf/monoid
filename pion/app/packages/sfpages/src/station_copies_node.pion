@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -318,9 +319,9 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
   }
   let unified_s3_items = fn() -> Array[(mbt_compat::MbtJson, Int, String, Array[String])] {
     let out : Array[(mbt_compat::MbtJson, Int, String, Array[String])] = []
-    let idx_by_key : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+    let idx_by_key : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
     for t in online_targets() {
-      let seen_here : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+      let seen_here : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
       for item in settings::items(t.3, "s3") {
         let k = copies_s3_key(item)
         if mbt_compat::ordered_map_contains_mapkey(seen_here, k) {
@@ -376,7 +377,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let skipped = if total > all_targets.length() { total - all_targets.length() } else { 0 }
     applying.set(true)
     let initial_wire = copies_s3_draft_wire(entry)
-    let wire_entry : mbt_compat::Ref[mbt_compat::MbtJson] = mbt_compat::ref_new(if !is_edit && settings::text(Some(initial_wire), "id") == "" {
+    let wire_entry : signals::Ref[mbt_compat::MbtJson] = mbt_compat::ref_new(if !is_edit && settings::text(Some(initial_wire), "id") == "" {
       let existing_ids : Array[String] = []
       for t in all_targets {
         for it in settings::items(t.3, "s3") {
@@ -395,7 +396,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
       let shared_id = copies_s3_new_id(entry, existing_ids, nonce)
       match initial_wire {
         mbt_compat::MbtJson::Object(fields) => {
-          let copy : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let copy : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           fields.each(fn(fk, fv) { copy.set(fk, fv) })
           copy.set("id", settings::str(shared_id))
           mbt_compat::MbtJson::Object(copy)
@@ -819,7 +820,7 @@ fn copies_keeper_name(kv : Option[mbt_compat::MbtJson]) -> String {
 /// brought level at every pass otherwise fills the page with the same row (a station from before the station says so
 /// itself, replica/copies.ts `#record`).
 fn copies_history_runs(records : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
-  let last_ok : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let last_ok : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let out : Array[mbt_compat::MbtJson] = []
   for r in records {
     let rv = Some(r)
@@ -1413,7 +1414,7 @@ pub fn copies_restore_confirm(core : settings::Core, address : String, copy : Op
     })
   })
 }
-fn __mbt_local_backup_node_run_step_1(__mbt_cap_1_applying : signals::Signal[Bool], __mbt_cap_1_build_params : (String, String, Option[mbt_compat::MbtJson]) -> Array[(String, mbt_compat::MbtJson)], __mbt_cap_1_core : settings::Core, __mbt_cap_1_fail_count : mbt_compat::Ref[Int], __mbt_cap_1_first_err : mbt_compat::Ref[String], __mbt_cap_1_ok_count : mbt_compat::Ref[Int], __mbt_cap_1_skipped : Int, __mbt_cap_1_targets : Array[(String, String, String, Option[mbt_compat::MbtJson])], idx : Int) -> Unit {
+fn __mbt_local_backup_node_run_step_1(__mbt_cap_1_applying : signals::Signal[Bool], __mbt_cap_1_build_params : (String, String, Option[mbt_compat::MbtJson]) -> Array[(String, mbt_compat::MbtJson)], __mbt_cap_1_core : settings::Core, __mbt_cap_1_fail_count : signals::Ref[Int], __mbt_cap_1_first_err : signals::Ref[String], __mbt_cap_1_ok_count : signals::Ref[Int], __mbt_cap_1_skipped : Int, __mbt_cap_1_targets : Array[(String, String, String, Option[mbt_compat::MbtJson])], idx : Int) -> Unit {
   if idx >= __mbt_cap_1_targets.length() {
     __mbt_cap_1_applying.set(false)
     if __mbt_cap_1_fail_count.v > 0 {
@@ -1445,7 +1446,7 @@ fn __mbt_local_backup_node_run_step_1(__mbt_cap_1_applying : signals::Signal[Boo
   })
 }
 
-fn __mbt_local_backup_node_run_step_2(__mbt_cap_2_applying : signals::Signal[Bool], __mbt_cap_2_core : settings::Core, __mbt_cap_2_edit_key : String, __mbt_cap_2_fail_count : mbt_compat::Ref[Int], __mbt_cap_2_first_err : mbt_compat::Ref[String], __mbt_cap_2_generated_captured : mbt_compat::Ref[Bool], __mbt_cap_2_generated_pairs : Array[(String, String)], __mbt_cap_2_is_edit : Bool, __mbt_cap_2_ok_count : mbt_compat::Ref[Int], __mbt_cap_2_skipped : Int, __mbt_cap_2_targets : Array[(String, String, String, Option[mbt_compat::MbtJson])], __mbt_cap_2_wire_entry : mbt_compat::Ref[mbt_compat::MbtJson], idx : Int) -> Unit {
+fn __mbt_local_backup_node_run_step_2(__mbt_cap_2_applying : signals::Signal[Bool], __mbt_cap_2_core : settings::Core, __mbt_cap_2_edit_key : String, __mbt_cap_2_fail_count : signals::Ref[Int], __mbt_cap_2_first_err : signals::Ref[String], __mbt_cap_2_generated_captured : signals::Ref[Bool], __mbt_cap_2_generated_pairs : Array[(String, String)], __mbt_cap_2_is_edit : Bool, __mbt_cap_2_ok_count : signals::Ref[Int], __mbt_cap_2_skipped : Int, __mbt_cap_2_targets : Array[(String, String, String, Option[mbt_compat::MbtJson])], __mbt_cap_2_wire_entry : signals::Ref[mbt_compat::MbtJson], idx : Int) -> Unit {
   if idx >= __mbt_cap_2_targets.length() {
     __mbt_cap_2_applying.set(false)
     if __mbt_cap_2_fail_count.v > 0 {
@@ -1499,7 +1500,7 @@ fn __mbt_local_backup_node_run_step_2(__mbt_cap_2_applying : signals::Signal[Boo
             let (gk, ek) = __mbt_cap_2_generated_pairs[0]
             match __mbt_cap_2_wire_entry.v {
               mbt_compat::MbtJson::Object(fields) => {
-                let copy : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+                let copy : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
                 fields.each(fn(fk, fv) { copy.set(fk, fv) })
                 copy.set("id", settings::str(gk))
                 copy.set("encryptionKey", settings::str(ek))

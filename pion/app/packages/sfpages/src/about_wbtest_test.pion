@@ -462,7 +462,7 @@ test "关于's 性能记录 where the host has no share sheet (Windows): the way
 
 ///|
 test "自动更新 in 关于, on unless turned off: off, a newer build is said but downloaded only at the person's word; on again, the one known downloaded by itself" {
-  let kept : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let kept : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let newer : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("versionCode", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", mbt_compat::MbtJson::String("0.1.3")), ("file", mbt_compat::MbtJson::String("android/stillfail-3.apk")), ("sha256", mbt_compat::MbtJson::String("ab")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None))]))
   let t = setting_tester(.About, 390.0, platform=2, over=fn(s) {
     kept.v = Some(s)
@@ -505,9 +505,9 @@ test "about_node, local_station_node, and station_node clear all timeline entrie
   let core = sfbase::settings_core(src, rig_workspace)
   let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
   let page = signals::signal(0)
-  let about_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let local_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let station_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let about_root : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let local_root : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let station_root : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     sf::look_lent(root, sf::look_for(1280.0))

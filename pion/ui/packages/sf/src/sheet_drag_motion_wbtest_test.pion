@@ -560,7 +560,7 @@ test "小屏 hugs=true tall=0.8 抽屉按实际高度切换：短内容浮岛、
 test "小屏自适应抽屉动态增高/缩矮（panel_reshaped_node）与二级页推入自动在浮岛与全宽间切换，且中间帧玻璃与内容边距同步" {
   // 1) Dynamic reshape: short -> tall -> short (grows past 0.75 * h without exceeding sheet_most so View::comes decelerates cleanly)
   let tall_on = signals::signal(false)
-  let body_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let body_ref : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t1 = presenting_tester(phone, fn(_) {
     panel_nodes("动态详情", from=.Unanchored, grows=true, fn(v, _) {
       body_ref.v = Some(v)

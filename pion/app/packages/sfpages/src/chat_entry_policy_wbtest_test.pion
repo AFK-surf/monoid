@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "sf"
@@ -152,7 +153,7 @@ test "Bug A regression: Feedback arriving mid-flight is held until send lands" {
       let fb_sig : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
       let fb_held = signals::computed(fn(_) { fb_sig.get() }, loc="src/sfpages/chat_entry_policy_wbtest.mbt:165:17-165:58@stillfail")
       let made_keys : Array[String] = []
-      let views : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+      let views : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
       sf::set_words(sfbase::fill)
       sfbase::absolute_times.set(false)
       let t = ui::Tester::new(fn(c) {
@@ -231,7 +232,7 @@ test "Bug B regression: State, CacheCold, Archived, and Feedback rekey on predec
       let entries = signals::signal(init_entries)
       let fb_sig : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(policy_test_feedback_json()))
       let fb_held = signals::computed(fn(_) { fb_sig.get() }, loc="src/sfpages/chat_entry_policy_wbtest.mbt:265:17-265:58@stillfail")
-      let list_ref : mbt_compat::Ref[Option[ChatBodyList]] = mbt_compat::ref_new(Option::None)
+      let list_ref : signals::Ref[Option[ChatBodyList]] = mbt_compat::ref_new(Option::None)
       let made_keys : Array[String] = []
       sf::set_words(sfbase::fill)
       sfbase::absolute_times.set(false)

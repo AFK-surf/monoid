@@ -8,11 +8,13 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
@@ -29,14 +31,14 @@ import "view"
 ///|
 /// The fixture's chat open on a 1280 by 800 frame, a file dropped on it (`drop`), its chat and prefs from `client`; its
 /// chat's value as given, and its subscription's id.
-fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::Source, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], Int) {
+fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::Source, collections::OrderedMap[String, mbt_compat::MbtJson], Int) {
   let drop = match drop { Some(__mbt_v) => __mbt_v, None => true }
 
   new_run()
   let base = sffixture::fixture("chat")
   let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   let params = sfbase::chat_params(chat)
-  let which = fn(name : String, p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let which = fn(name : String, p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     name == "prefs" || (name == "chat" && mbt_compat::ordered_map_get_mapkey(p, "session") == Some(mbt_compat::MbtJson::String("s-c1")))
   }
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, p) {
@@ -55,7 +57,7 @@ fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::S
   sfbase::open_chat(chat)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_gap_wbtest.mbt:40:11-40:101@stillfail")
   t.frame()
-  let give = fn(topic : String, p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let give = fn(topic : String, p : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     let sub = client.subscribe(topic, params=sfbase::core_topic_params(topic, p))
     match base.prefetch(topic, p).value {
       Some(.Object(m)) => {
@@ -156,13 +158,13 @@ fn composer_field_y(t : ui::Tester) -> Double {
 /// compared crossed. `stop` gives those, and
 /// the first row that went further ("" none).
 fn rows_held(t : ui::Tester, most : Double) -> (() -> (Array[(Double, Double)], String)) {
-  let was : mbt_compat::Ref[Array[(Double, Double, Double, Double)]] = mbt_compat::ref_new(chat_rows_drawn(t))
+  let was : signals::Ref[Array[(Double, Double, Double, Double)]] = mbt_compat::ref_new(chat_rows_drawn(t))
   // (the column's width: the list's, and as far again as it is put in from the column's side, at rest none)
   let x0 = was.v[0].0
   let pane = fn(b : (Double, Double, Double, Double)) { b.2 + 2.0 * (b.0 - x0) }
   let apart = mbt_compat::ref_new(composer_field_y(t) - was.v[was.v.length() - 1].1)
   let crossed : Array[(Double, Double)] = []
-  let failed : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let failed : signals::Ref[String] = mbt_compat::ref_new("")
   t.each_frame(Some(fn() {
     let now = chat_rows_drawn(t)
     let before = was.v

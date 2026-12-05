@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "sf"
@@ -36,7 +37,7 @@ import "view"
 ///|
 test "ChatBodyNow::index_of and last_index_of stay bound to their snapshot and preserve duplicate-key semantics" {
   let ks_sig : signals::Signal[Array[String]] = signals::signal(["a", "b", "b", "c", "b"])
-  let rows_map : mbt_compat::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
+  let rows_map : collections::OrderedMap[String, ChatBodyRow] = mbt_compat::ordered_map_new()
   let list = ChatBodyList::of_made(fn() { ChatBodyRows::{ keys: ks_sig.get(), rows: rows_map } })
   let snap1 = list.read()
   { let __mbt_aa_1 = snap1.index_of("a"); if !(__mbt_aa_1 == Some(0)) { panic("assert_eq failed at chat_sight_perf_wbtest.mbt:23") } }
@@ -162,7 +163,7 @@ test "sight_window stays Unresolved (false) when first page_shows_lent reader at
   let entries = signals::signal(sfbase::entries_of(base_cv))
   let place : view::ListPlace[String] = view::ListPlace::new()
   let src = sffixture::fixture("chat")
-  let mounted : mbt_compat::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
+  let mounted : collections::OrderedMap[String, view::View] = mbt_compat::ordered_map_new()
 
   // Do NOT read page_shows_lent during initial mount/sight so sight_window has never been evaluated (was == None).
   let t = body_new(src, 390.0, 600.0, 2, view, entries, place=place, made=fn(k, row) {
@@ -234,10 +235,10 @@ test "page_shows_lent: zero wakeup on pixel scroll, off-screen false, swap, and 
   let entries = signals::signal(sfbase::entries_of(base_cv))
   let place : view::ListPlace[String] = view::ListPlace::new()
   let src = sffixture::fixture("chat")
-  let slot_keys : mbt_compat::OrderedMap[view::NodeId, mbt_compat::Ref[String]] = mbt_compat::ordered_map_new()
-  let eval_counts : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let row_shown : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let flashed_true : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let slot_keys : collections::OrderedMap[view::NodeId, signals::Ref[String]] = mbt_compat::ordered_map_new()
+  let eval_counts : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let row_shown : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let flashed_true : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let record_flash = mbt_compat::ref_new(false)
 
   let t = body_new(src, 390.0, 600.0, 2, view, entries, place=place, made=fn(k, row) {
@@ -379,7 +380,7 @@ fn bell_drawn_alpha(tree : view::Tree, rect : (Double, Double, Double, Double)) 
   let (rx, ry, rw, rh) = rect
   let cx = rx + rw / 2.0
   let cy = ry + rh / 2.0
-  let found : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+  let found : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
   tree.each_drawn(fn(d, x, y, alpha) {
     if cx >= x - 1.0 && cx <= x + d.w + 1.0 && cy >= y - 1.0 && cy <= y + d.h + 1.0 && d.w <= rw + 16.0 && d.h <= rh + 16.0 {
       found.v = Some(alpha)

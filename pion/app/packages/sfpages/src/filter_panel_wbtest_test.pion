@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -21,7 +22,7 @@ import "view"
 // active_filter_bar_node, grouped collapse hook, and lease lifecycle.
 
 ///|
-fn fp_topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn fp_topic_key(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
   let q = match mbt_compat::ordered_map_get_mapkey(params, "q") {
     Some(mbt_compat::MbtJson::String(s)) => s
     _ => ""
@@ -34,7 +35,7 @@ fn fp_topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_compa
 }
 
 ///|
-fn fp_source_with_leases(projects : Array[mbt_compat::MbtJson], tags : Array[mbt_compat::MbtJson], active_subs : mbt_compat::OrderedMap[String, Bool], proj_error? : mbt_compat::Ref[Option[String]], has_more_projects? : Bool) -> sfbase::Source {
+fn fp_source_with_leases(projects : Array[mbt_compat::MbtJson], tags : Array[mbt_compat::MbtJson], active_subs : collections::OrderedMap[String, Bool], proj_error? : signals::Ref[Option[String]], has_more_projects? : Bool) -> sfbase::Source {
   let proj_error = match proj_error { Some(__mbt_v) => __mbt_v, None => mbt_compat::ref_new(Option::None) }
   let has_more_projects = match has_more_projects { Some(__mbt_v) => __mbt_v, None => false }
 
@@ -71,7 +72,7 @@ fn fp_source_with_leases(projects : Array[mbt_compat::MbtJson], tags : Array[mbt
                 mbt_compat::str_to_lower(settings::text(Some(item), "name")).contains(q)
               }
             })
-            let obj : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(filtered)), ("total", mbt_compat::MbtJson::Number(filtered.length().to_double(), Option::None)), ("unclassifiedCount", mbt_compat::MbtJson::Number(1.0, Option::None))])
+            let obj : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(filtered)), ("total", mbt_compat::MbtJson::Number(filtered.length().to_double(), Option::None)), ("unclassifiedCount", mbt_compat::MbtJson::Number(1.0, Option::None))])
             if has_more_projects && q == "" {
               obj.set("nextCursor", mbt_compat::MbtJson::String("p2"))
             }
@@ -121,7 +122,7 @@ fn fp_tree(body : (view::View) -> Unit) -> (view::View) -> Unit {
 test "filter_narrowed and filter_summary normalize chats to all and ignore project grouping" {
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
-  let subs : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let subs : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let src = fp_source_with_leases([], [], subs)
   { let __mbt_aa_2 = filter_narrowed(src, "ws1", "chats"); if __mbt_aa_2 { panic("assertion failed at filter_panel_wbtest.mbt:132: expected false") } }
   { let __mbt_aa_3 = filter_narrowed(src, "ws1", "all"); if __mbt_aa_3 { panic("assertion failed at filter_panel_wbtest.mbt:133: expected false") } }
@@ -149,7 +150,7 @@ test "chats_view_panel grouping, collapse hook, live scope, quick picks, steppin
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let subs : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let projs : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Pion")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
   let tags : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ios")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ui-review")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
   let src = fp_source_with_leases(projs, tags, subs, has_more_projects=true)
@@ -245,7 +246,7 @@ test "chats_view_panel in archive mode hides grouping/filter sections and switch
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let subs : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let src = fp_source_with_leases([], [], subs)
   let went : Array[String] = []
   let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
@@ -274,7 +275,7 @@ test "chats_view_panel in archive mode hides grouping/filter sections and switch
 test "active_filter_bar_node 28pt pills, 80-char project name at 240px and 1.3x font scale, zero audit faults" {
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
-  let subs : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let subs : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let long_name = mbt_compat::str_repeat("超长项目名称测试", 10) // 80 chars
   let src = fp_source_with_leases([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(long_name)), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))], [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ui-review")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
   sfbase::set_project_filter("ws1", .Named(long_name))
@@ -319,7 +320,7 @@ test "chats_view_panel keeps 14pt popover inset, zero audit faults, and zero ver
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let subs : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let projs : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Monoid")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("FL4")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
   let tags : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ui")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ios")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
   let src = fp_source_with_leases(projs, tags, subs)
@@ -390,7 +391,7 @@ test "chats_view_panel on small sheet at 1.3x font scale has zero audit faults a
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let subs : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let projs : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Monoid")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("FL4")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
   let tags : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ui")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
   let src = fp_source_with_leases(projs, tags, subs)
@@ -445,11 +446,11 @@ test "chats_view_panel in_board, in_archive, and picker error retry row have zer
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let subs : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let projs : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Monoid")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
   let tags : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ui")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
   let src = fp_source_with_leases(projs, tags, subs)
-  let err_ref : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Some("offline"))
+  let err_ref : signals::Ref[Option[String]] = mbt_compat::ref_new(Some("offline"))
   let err_src = fp_source_with_leases(projs, tags, subs, proj_error=err_ref)
   let __mbt_defer_fn_112 = fn() -> Unit {
     {
@@ -499,8 +500,8 @@ test "panel_link_button_node centers retry capsule vertically with error text un
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
-  let err_ref : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Some("offline"))
+  let subs : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let err_ref : signals::Ref[Option[String]] = mbt_compat::ref_new(Some("offline"))
   let err_src = fp_source_with_leases([], [], subs, proj_error=err_ref)
   let __mbt_defer_fn_121 = fn() -> Unit {
     {
@@ -536,7 +537,7 @@ test "unread filter toggle in chats_view_panel, active_filter_bar_node pill, sum
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let subs : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let projs : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Monoid")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
   let tags : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("ui")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
   let src = fp_source_with_leases(projs, tags, subs)

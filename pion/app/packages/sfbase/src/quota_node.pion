@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "sf"
@@ -109,8 +110,8 @@ pub fn quota_worded_node(parent : view::View, q : () -> Option[mbt_compat::MbtJs
         let look = ui::style_words(sf::chip_text)
         let label_look = ui::style_words(sf::chip_label_text)
         let size = sf::node_sp(held, look.size)
-        let fig_cache : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
-        let mark_cache : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+        let fig_cache : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+        let mark_cache : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
         let fig_w = fn(s : String) {
           if s == "" {
             0.0
@@ -288,10 +289,10 @@ pub fn nav_quota_line_node(v : view::View, q : Option[mbt_compat::MbtJson]) -> D
 struct QuotaMeasCache {
   mut chip_env : (Double, Int, Bool, Double, String)
   mut label_env : (Double, Int, Bool, Double, String)
-  fig : mbt_compat::OrderedMap[String, Double]
-  mark : mbt_compat::OrderedMap[String, Double]
-  refill_mark : mbt_compat::OrderedMap[String, Double]
-  label : mbt_compat::OrderedMap[String, Double]
+  fig : collections::OrderedMap[String, Double]
+  mark : collections::OrderedMap[String, Double]
+  refill_mark : collections::OrderedMap[String, Double]
+  label : collections::OrderedMap[String, Double]
   mut hits : Int
   mut misses : Int
 }

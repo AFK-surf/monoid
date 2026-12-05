@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -206,8 +207,8 @@ test "本机 Station while the installer runs: how far, as a bar and its percent
 ///|
 /// A station as still.fail's desktop app left it, changed by `more` (its keys replaced): its data in a workspace, never
 /// installed on its own, nothing running it.
-fn desktop_apps_station(more : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
-  let s : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("~/.stillfail")), ("runner", mbt_compat::MbtJson::String("none")), ("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("stationName", mbt_compat::MbtJson::String("MacBook")), ("removed", mbt_compat::MbtJson::False)])))])
+fn desktop_apps_station(more : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+  let s : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("~/.stillfail")), ("runner", mbt_compat::MbtJson::String("none")), ("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("stationName", mbt_compat::MbtJson::String("MacBook")), ("removed", mbt_compat::MbtJson::False)])))])
   { let __mbt_mit_192 = mbt_compat::ordered_map_iter_lazy(more); while true { match (__mbt_mit_192.next)() { Some((k, v)) => {
     s.set(k, v)
   }, None => break } } }
@@ -231,7 +232,7 @@ test "built in still.fail's desktop app's place, the station that app ran here i
 
 ///|
 test "a station carried on only when still.fail's desktop app alone ran it" {
-  let left : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = [("installed on its own", ({ let __mbt_pairs_230_30 : Array[(String, mbt_compat::MbtJson)] = [("installed", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_230_30) })), ("a service", ({ let __mbt_pairs_231_19 : Array[(String, mbt_compat::MbtJson)] = [("service", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("launchd")), ("name", mbt_compat::MbtJson::String("fail.still.station"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_231_19) })), ("running", ({ let __mbt_pairs_232_17 : Array[(String, mbt_compat::MbtJson)] = [("runner", mbt_compat::MbtJson::String("other"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_232_17) })), ("removed from its workspace", ({ let __mbt_pairs_233_36 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("removed", mbt_compat::MbtJson::True)])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_233_36) })), ("in none", ({ let __mbt_pairs_234_17 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::Null)]; mbt_compat::ordered_map_from_array(__mbt_pairs_234_17) })), ("being installed", ({ let __mbt_pairs_235_25 : Array[(String, mbt_compat::MbtJson)] = [("doing", mbt_compat::MbtJson::String("install"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_235_25) })), // (taken away here: its data kept, no release, no service; never installed again unasked)
+  let left : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = [("installed on its own", ({ let __mbt_pairs_230_30 : Array[(String, mbt_compat::MbtJson)] = [("installed", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_230_30) })), ("a service", ({ let __mbt_pairs_231_19 : Array[(String, mbt_compat::MbtJson)] = [("service", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("launchd")), ("name", mbt_compat::MbtJson::String("fail.still.station"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_231_19) })), ("running", ({ let __mbt_pairs_232_17 : Array[(String, mbt_compat::MbtJson)] = [("runner", mbt_compat::MbtJson::String("other"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_232_17) })), ("removed from its workspace", ({ let __mbt_pairs_233_36 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("removed", mbt_compat::MbtJson::True)])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_233_36) })), ("in none", ({ let __mbt_pairs_234_17 : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::Null)]; mbt_compat::ordered_map_from_array(__mbt_pairs_234_17) })), ("being installed", ({ let __mbt_pairs_235_25 : Array[(String, mbt_compat::MbtJson)] = [("doing", mbt_compat::MbtJson::String("install"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_235_25) })), // (taken away here: its data kept, no release, no service; never installed again unasked)
     ("taken away here", ({ let __mbt_pairs_237_25 : Array[(String, mbt_compat::MbtJson)] = [("uninstalled", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_237_25) }))]
   for one in left {
     let (why, more) = one
@@ -338,7 +339,7 @@ fn local_with(ws : mbt_compat::MbtJson, runner? : String, doing? : String) -> St
   let runner = match runner { Some(__mbt_v) => __mbt_v, None => "none" }
   let doing = match doing { Some(__mbt_v) => __mbt_v, None => "" }
 
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String(runner)), ("installed", mbt_compat::MbtJson::True), ("workspace", ws)])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String(runner)), ("installed", mbt_compat::MbtJson::True), ("workspace", ws)])
   if doing != "" {
     o.set("doing", mbt_compat::MbtJson::String(doing))
   }

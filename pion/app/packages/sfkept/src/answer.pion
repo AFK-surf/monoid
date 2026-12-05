@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: f18cdfbd9fa77083b6b53e7e869366994821d0a5d37d6583da31754174eeea32
 
+import "collections"
 import "mbt_compat"
 
 // The real core's answers to its pure calls, kept for the app's runs without a core: the Tester's tests (src/sf,
@@ -27,18 +28,18 @@ import "mbt_compat"
 // moved to 00_init_order.pion: table
 
 ///|
-fn kept(call : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn kept(call : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let t = match table.v {
     Some(t) => t
     Option::None => {
       // an answer a line: [call, key, answer]
-      let t : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let t : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       for line in kept_answers.split("\n") {
         match (match mbt_compat::mbt_json_parse(line) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => mbt_compat::MbtJson::Null }) {
           __mbt_mc_5 => match __mbt_mc_5 { mbt_compat::MbtJson::Array(__mbt_ap_4) => if __mbt_ap_4.length() == 3 { let __mbt_el_6 = __mbt_ap_4[0]; let __mbt_el_7 = __mbt_ap_4[1]; let __mbt_el_8 = __mbt_ap_4[2]; match (__mbt_el_6, __mbt_el_7, __mbt_el_8) { (mbt_compat::MbtJson::String(__mbt_pb_call_1), mbt_compat::MbtJson::String(__mbt_pb_key_2), __mbt_pb_answer_3) => { let call = __mbt_pb_call_1; let key = __mbt_pb_key_2; let answer = __mbt_pb_answer_3; match t.get(call) {
             Some(mbt_compat::MbtJson::Object(m)) => m.set(key, answer)
             _ => {
-              let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+              let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
               m.set(key, answer)
               t.set(call, mbt_compat::MbtJson::Object(m))
             }
@@ -84,7 +85,7 @@ fn flag(params : mbt_compat::MbtJson, key : String) -> Bool {
 
 ///|
 /// An answer not kept: said on the output for scripts/kept, an error for the asker.
-fn not_kept(ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]] {
+fn not_kept(ask : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]] {
   mbt_compat::mbt_println(((if asks_kept.v { "kept-answers-ask " } else { "PACE-UNKEPT " }) + mbt_compat::MbtJson::Object(ask).stringify()).to_string())
   Some(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_kept")), ("message", mbt_compat::MbtJson::String("the core's answer to \{match mbt_compat::opt_unwrap(ask.get("call")) { mbt_compat::MbtJson::String(s) => "String(\{s})"; call => mbt_compat::mbt_json_debug(call).to_string() }} is not kept: apps/mbui/scripts/kept"))]))))
 }
@@ -172,7 +173,7 @@ pub fn answer(name : String, params : mbt_compat::MbtJson, bytes : Option[Bytes]
           let id = next_book.v
           next_book.v += 1
           books.set(id, key)
-          let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+          let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
           match mbt_compat::ordered_map_get_mapkey(entry, "answer") {
             Some(mbt_compat::MbtJson::Object(a)) =>
             { { let __mbt_mit_169 = mbt_compat::ordered_map_iter_lazy(a); while true { match (__mbt_mit_169.next)() { Some((k, v)) => {
@@ -228,7 +229,7 @@ pub fn answer(name : String, params : mbt_compat::MbtJson, bytes : Option[Bytes]
     // what is written, read (refLinks.ts refAt, markBefore, marksIn, pastedRefs; pasted.ts; a name typed for a file or
     // folder, drive.ts nameProblem): by the call and its words
     "ref.at" | "skill.at" | "ref.before" | "ref.marks" | "ref.words" | "ref.styles" | "ref.enter" | "ref.pasted" | "paste.info" | "drive.check" => {
-      let ask : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("text", mbt_compat::MbtJson::String(word(params, "text")))])
+      let ask : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String(name)), ("text", mbt_compat::MbtJson::String(word(params, "text")))])
       match param(params, "caret") {
         Option::Some(n) if (match n { .Number(_, _) => true, _ => false }) => ask.set("caret", n)
         _ => ()

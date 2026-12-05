@@ -10,6 +10,7 @@
 
 import "headless"
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -67,11 +68,11 @@ pub fn key_cap_node(parent : view::View, cap : String, label : () -> String, pre
   let repeat = match repeat { Some(__mbt_v) => __mbt_v, None => false }
 
   let is_held = held.unwrap_or(fn() { false })
-  let me : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let me : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   // (held, pressed again and again till let go: from the moment it went down, a keyboard's delay, then its rate, as
   // long as it is held; its letting go then no press of its own: Hold's)
   let down_at = mbt_compat::ref_new(0.0)
-  let repeat_stop : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let repeat_stop : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let stop = fn() {
     (repeat_stop.v)()
     repeat_stop.v = fn() { }
@@ -277,7 +278,7 @@ pub fn tool_round_node(parent : view::View, icon : String, label : () -> String,
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: tool_round_floating
 
-fn __mbt_local_key_cap_node_step_1(__mbt_cap_1_felt : Option[ui::Haptic], __mbt_cap_1_press : () -> Unit, __mbt_cap_1_repeat_stop : mbt_compat::Ref[() -> Unit], __mbt_cap_1_v : view::View, at_t : Double) -> Unit {
+fn __mbt_local_key_cap_node_step_1(__mbt_cap_1_felt : Option[ui::Haptic], __mbt_cap_1_press : () -> Unit, __mbt_cap_1_repeat_stop : signals::Ref[() -> Unit], __mbt_cap_1_v : view::View, at_t : Double) -> Unit {
   __mbt_cap_1_repeat_stop.v = __mbt_cap_1_v.at_moment(at_t, fn() {
     if __mbt_cap_1_v.pressed() {
       if __mbt_cap_1_felt is Some(h) {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 1cf0bc81ff372ae0da229430e9f659e781520bb7b246074317ccaf7e371f24b4
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -355,7 +356,7 @@ struct FoldGoes {
   mut node : Option[view::View]
   parts : Array[view::View]
   mut page_id : Int
-  made : mbt_compat::OrderedMap[Int, view::View]
+  made : collections::OrderedMap[Int, view::View]
   mut shown : Array[Int]
   mut ready : (sfbase::Page) -> Bool
   mut most : Double
@@ -671,8 +672,8 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   // back while the frame takes it (wide_takes_back: the entry before in the history, a page popped), a node of the
   // window's tree's under the page and the block, what an old view says takes back (a page's own, a layer over all)
   // taking it before it; whose it is said at the cause that changes it, each step taken at its moment (wide_back_step)
-  let held : mbt_compat::Ref[Option[WideBack]] = mbt_compat::ref_new(Option::None)
-  let fwd_held : mbt_compat::Ref[Option[WideBack]] = mbt_compat::ref_new(Option::None)
+  let held : signals::Ref[Option[WideBack]] = mbt_compat::ref_new(Option::None)
+  let fwd_held : signals::Ref[Option[WideBack]] = mbt_compat::ref_new(Option::None)
   let hint = back_hint_new(v)
   v.show(fn() { wide_takes_back(src) }, fn(b) {
     b.follows_back(fn(step) { wide_back_step(src, held, hint, step) }) |> ignore
@@ -1085,7 +1086,7 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
       _ => wide.side_w.get()
     }
   }
-  let press_saved_w : mbt_compat::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
+  let press_saved_w : signals::Ref[Option[Double]] = mbt_compat::ref_new(Option::None)
   let pull = sf::EdgePull::new()
   let e = sf::edge_node(n, words, visible_side_w, fn() { if sized() { side_min } else { wide.side_w.get() } }, fn() { if sized() { side_max } else { wide.side_w.get() } }, .Right, fn(said, _) {
     match said {

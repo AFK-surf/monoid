@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -607,7 +608,7 @@ test "settings: usage statistics and error reports switched off on this device, 
 ///|
 /// The home fixture with its core's prefs saying what `said` adds (`counted`, `traced`: what the real core says of
 /// itself, prefs.ts `shown`), its `reports` as `prefs.set` last put it; every call kept in `calls`.
-fn reports_core(calls : Array[Made], said : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> ui::Tester {
+fn reports_core(calls : Array[Made], said : collections::OrderedMap[String, mbt_compat::MbtJson]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("home")
   let reports : signals::Signal[String] = signals::signal("")

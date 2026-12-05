@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -56,7 +57,7 @@ pub fn chats_live_query(src : Source, scope_ : String, q : ListQuery) -> Bool {
 ///|
 /// List `filter` of workspace `scope` as it is asked of the core (chats_params): what a replay of a run from before the
 /// list's rows were what they draw reads a chat's whole row out of (sfreplay's source.mbt).
-pub fn chats_asked(scope_ : String, filter : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn chats_asked(scope_ : String, filter : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   chats_params(scope_, filter)
 }
 
@@ -65,8 +66,8 @@ pub fn chats_asked(scope_ : String, filter : String) -> mbt_compat::OrderedMap[S
 /// the core sends is no part of it: its window, told the core before it is asked (chats_told_before) and raised as it is
 /// scrolled near its foot (chats_grow), so that more of its rows come as the rows added, never the list whole again as
 /// another topic (a `limit` of 50 more each time was, 2026-11-11).
-fn chats_params(scope_ : String, filter : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("mine", (if (filter == "mine") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
+fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(scope_)), ("mine", (if (filter == "mine") { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])
   if filter == "watching" {
     params.set("watching", mbt_compat::MbtJson::True)
   }
@@ -79,7 +80,7 @@ fn chats_params(scope_ : String, filter : String) -> mbt_compat::OrderedMap[Stri
 ///|
 /// Topic parameters for `chats` with a full `ListQuery`. Default `ListQuery` produces the exact same keys as
 /// `chats_params(scope, filter)` (never emitting `groupBy` unless `group_by == "project"`).
-pub fn chats_params_query(scope_ : String, q : ListQuery) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let params = chats_params(scope_, q.filter)
   if q.group_by == "project" {
     params.set("groupBy", mbt_compat::MbtJson::String("project"))
@@ -117,13 +118,13 @@ pub fn chats_query_cache_key(scope_ : String, q : ListQuery) -> String {
 /// made once and read again after: what reads the list reads it many times a frame (each row's binding, the bar, the
 /// list: 19-33 times a frame on Home, each a map made and written out as JSON), and what is read is the same each
 /// time. Never written into by what reads it.
-fn chats_asked_said(scope_ : String, filter : String) -> (mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String) {
+fn chats_asked_said(scope_ : String, filter : String) -> (collections::OrderedMap[String, mbt_compat::MbtJson], String) {
   chats_asked_said_query(scope_, default_list_query(filter))
 }
 
 ///|
 /// Bounded cached `(params, topic_key)` for `chats_params_query`.
-fn chats_asked_said_query(scope_ : String, q : ListQuery) -> (mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String) {
+fn chats_asked_said_query(scope_ : String, q : ListQuery) -> (collections::OrderedMap[String, mbt_compat::MbtJson], String) {
   let ck = chats_query_cache_key(scope_, q)
   match mbt_compat::ordered_map_get_mapkey(chats_asked_kept, ck) {
     Some(k) => k
@@ -244,7 +245,7 @@ pub fn chats_window_asked_query(scope_ : String, q : ListQuery) -> Int {
 
 ///|
 /// A chat list's key among windows_asked: its workspace, filter, groupBy, project, unclassified, and tag as asked.
-fn list_window_key(p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn list_window_key(p : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
   let on = fn(k : String) { if mbt_compat::ordered_map_get_mapkey(p, k) is Some(mbt_compat::MbtJson::True) { "1" } else { "0" } }
   let j = Some(mbt_compat::MbtJson::Object(p))
   let proj = match mbt_compat::ordered_map_get_mapkey(p, "project") {
@@ -277,7 +278,7 @@ pub fn chats_told_before(name : String, topic : mbt_compat::MbtJson) -> Array[(S
     return chat_told_before(topic)
   }
   guard name == "chats" && topic is mbt_compat::MbtJson::Object(t) else { return [] }
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for k in ["scope", "mine", "watching", "hidden", "groupBy", "project", "unclassified", "tag"] {
     match mbt_compat::ordered_map_get_mapkey(t, k) {
       Some(v) => params.set(k, v)
@@ -302,7 +303,7 @@ fn chat_told_before(topic : mbt_compat::MbtJson) -> Array[(String, mbt_compat::M
   if rows <= 0 {
     return []
   }
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", station)])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", station)])
   for k in ["session", "thread"] {
     match mbt_compat::ordered_map_get_mapkey(t, k) {
       Option::Some(v) => params.set(k, v)
@@ -391,7 +392,7 @@ pub fn chats_topic(src : Source, scope_ : String) -> Topic {
 /// What workspace `ws`'s chats' list opens on as it is filtered and grouped (Home's, the wide frame's sidebar's), asked
 /// of `ask` (opens_answered's): asks `"prefs"` and `"all"` in parallel, and as soon as `"prefs"` is answered asks the
 /// active filtered/grouped query in parallel with `"all"` (no extra serial round-trip when filtered or project-grouped).
-pub fn list_opens(src : Source, ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
+pub fn list_opens(src : Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
   let prefs_ok = opens_answered(ask("prefs", mbt_compat::ordered_map_new()))
   let base_ok = opens_answered(ask("chats", chats_params(ws, "all")))
   if !prefs_ok {
@@ -404,7 +405,7 @@ pub fn list_opens(src : Source, ws : String, ask : (String, mbt_compat::OrderedM
 ///|
 /// What is read of workspace `ws`'s chats beside the rows of a list (chats_topic's: all of its chats, its stations'
 /// trouble, its glyph), asked of `ask` as list_opens.
-pub fn chats_all_opens(_src : Source, ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
+pub fn chats_all_opens(_src : Source, ws : String, ask : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
   opens_answered(ask("chats", chats_params(ws, "all")))
 }
 
@@ -566,9 +567,9 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
   if !days_new(key, days) {
     return shown
   }
-  let fresh : mbt_compat::OrderedMap[String, ChatItem] = mbt_compat::ordered_map_new()
-  let meta : mbt_compat::OrderedMap[String, ChatDay] = mbt_compat::ordered_map_new()
-  let row_day : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let fresh : collections::OrderedMap[String, ChatItem] = mbt_compat::ordered_map_new()
+  let meta : collections::OrderedMap[String, ChatDay] = mbt_compat::ordered_map_new()
+  let row_day : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
   let index_day_breaks = fn(d : ChatDay, overwrite : Bool) {
     if !d.day_breaks.is_empty() {
       let mut bi = 0
@@ -599,7 +600,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
       fresh.set(row_name(item), item)
     }
   }
-  let held : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let held : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let out : Array[(ChatDay, Array[ChatItem])] = mbt_compat::arr_map(shown, fn(d) {
     let items : Array[ChatItem] = []
     for item in d.items {
@@ -688,7 +689,7 @@ pub fn viewer_moved(key : String, days : Array[ChatDay]) -> Bool {
   if !days_new(key, days) {
     return false
   }
-  let was : mbt_compat::OrderedMap[String, ChatItem] = mbt_compat::ordered_map_new()
+  let was : collections::OrderedMap[String, ChatItem] = mbt_compat::ordered_map_new()
   for d in mbt_compat::ordered_map_get_mapkey(shown_days, key).unwrap_or([]) {
     for item in d.items {
       was.set(row_name(item), item)
@@ -844,7 +845,7 @@ pub fn seq_key(station : String, thread : Double, seq : Double) -> String {
 
 ///|
 /// What is left up long in workspace `ws` as it is asked (the `longJobs` topic): one ask wherever it is read.
-pub fn long_jobs_asked(ws : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn long_jobs_asked(ws : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_873_3 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(ws))]; mbt_compat::ordered_map_from_array(__mbt_pairs_873_3) })
 }
 
@@ -887,7 +888,7 @@ pub fn long_stop(station : String, job : Option[mbt_compat::MbtJson]) -> (String
       if settings::text(stop, "view") != "" {
         on.push(("view", settings::text(stop, "view")))
       }
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       for kv in on {
         m.set(kv.0, mbt_compat::MbtJson::String(kv.1))
       }
@@ -912,7 +913,7 @@ pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
 /// `longJobs` topic's `ids`).
 pub fn long_jobs_seen(src : Source, w : Workspace) -> Unit {
   let ids = settings::field(src.topic("longJobs", ({ let __mbt_pairs_942_41 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(w.id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_942_41) })).get().value, "ids").unwrap_or(mbt_compat::MbtJson::Array([]))
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   m.set(w.id, ids)
   (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_945_40 : Array[(String, mbt_compat::MbtJson)] = [("jobsSeen", mbt_compat::MbtJson::Object(m))]; mbt_compat::ordered_map_from_array(__mbt_pairs_945_40) })), answer_unread)
 }

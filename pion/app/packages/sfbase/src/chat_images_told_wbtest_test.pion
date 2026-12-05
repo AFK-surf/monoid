@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "signals"
 
@@ -17,7 +18,7 @@ import "signals"
 ///|
 test "how far a picture has come, a step of it: what reads that picture told, what reads another not" {
   let images = ChatImages::new()
-  let heard : mbt_compat::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
+  let heard : collections::OrderedMap[String, (mbt_compat::MbtJson) -> Unit] = mbt_compat::ordered_map_new()
   let ask = fn(id : String) {
     images.get("st", id, "mem:t/" + id, fn(h, _) { heard.set(id, h) }) |> ignore
   }
@@ -48,7 +49,7 @@ test "how far a picture has come, a step of it: what reads that picture told, wh
 ///|
 test "a picture's answer, failed or here, and asked again: what reads it told each time; none made for what reads nothing" {
   let images = ChatImages::new()
-  let done : mbt_compat::OrderedMap[String, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ordered_map_new()
+  let done : collections::OrderedMap[String, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ordered_map_new()
   let ask = fn() { images.get("st", "a", "mem:t/a", fn(_, d) { done.set("a", d) }) }
   let runs = mbt_compat::ref_new(0)
   let seen = mbt_compat::ref_new(false)

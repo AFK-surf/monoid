@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -149,7 +150,7 @@ fn reader_put(src : sfbase::Source, change : sf::ReaderStyleChange) -> Unit {
     .Width(s) => ("width", mbt_compat::MbtJson::String(s))
   }
   reader_set.put(k, v)
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   o.set(k, v)
   (src.call)("prefs.set", mbt_compat::MbtJson::Object(({ let __mbt_pairs_143_40 : Array[(String, mbt_compat::MbtJson)] = [("reader", mbt_compat::MbtJson::Object(o))]; mbt_compat::ordered_map_from_array(__mbt_pairs_143_40) })), sfbase::answer_unread)
 }
