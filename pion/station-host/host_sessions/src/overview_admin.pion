@@ -76,12 +76,15 @@ fn build_overview_json(
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   viewer : Option[host_mesh::Viewer] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
-) -> base_codec::Json {
-  let made = build_overview_fields(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=viewer, elevation=elevation)
+) -> OverviewBuild {
+  let made = match build_overview_fields(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=viewer, elevation=elevation) {
+    Ready(j) => j
+    other => return other
+  }
   let (vws, home) = match viewer { Some(v) => (v.workspace, v.home); None => (home_workspace(w, data).unwrap_or(""), true) }
   match (made, interrupted_in(db, owner, vws, home)) {
-    (Obj(fields), Some(found)) => { base_codec::json_obj_set(fields, "interrupted", found); base_codec::json_obj(fields) }
-    (other, _) => other
+    (Obj(fields), Some(found)) => { base_codec::json_obj_set(fields, "interrupted", found); OverviewBuild::Ready(base_codec::json_obj(fields)) }
+    (other, _) => OverviewBuild::Ready(other)
   }
 }
 
@@ -142,7 +145,7 @@ fn build_overview_fields(
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   viewer : Option[host_mesh::Viewer] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
-) -> base_codec::Json {
+) -> OverviewBuild {
   let _ = ws
   let arch_base = read_archiving_json(w, data)
   let arch_fields = match arch_base { Obj(fs) => fs; _ => [] }
@@ -151,8 +154,12 @@ fn build_overview_fields(
   let sight = scope_of(viewer)
   let manages = match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }
   let cfg = base_codec::json_obj(read_config_obj(w, data))
-  let (total_sessions, counts_map) = scoped_session_counts(db, sight)
   let seen_connects = scoped_connect_ids(cfg, sight)
+  let (total_sessions, counts_map) = match scoped_session_counts(db, sight, seen_connects.keys()) {
+    Ok(pair) => pair
+    Err(e) if e == SESSION_COUNTS_NOT_READY => return OverviewBuild::NotReady
+    Err(e) => return OverviewBuild::Err(e)
+  }
   let connects_arr : Array[base_codec::Json] = []
   match connects {
     Some(h) => { for c in host_connects::build_connects_overview(w, data, h, counts_map) { if seen_connects.contains(field(c, "id")) { connects_arr.push(c) } } }
@@ -247,7 +254,7 @@ fn build_overview_fields(
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ]
-  finalize_overview_json(overview, connects, elevation, manages, owner.assets)
+  OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets))
 }
 
 fn publish_overview(
@@ -264,14 +271,23 @@ fn publish_overview(
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> Unit {
   if is_rig_station(w, data) { return }
-  let payload = base_codec::json_stringify(build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation))
+  let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
+    Ready(j) => j
+    NotReady | Err(_) => return
+  }
+  let payload = base_codec::json_stringify(ov)
   // Publish only to the local-admin SessionEvents stream so the numbered Admin
   // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
   let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
   match member_events {
     Some(me) => {
       me.tell_overview(payload)
-      me.tell_member_overviews(fn(v : host_mesh::Viewer) -> String { base_codec::json_stringify(build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation)) })
+      me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
+        match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation) {
+          Ready(mov) => Some(base_codec::json_stringify(mov))
+          NotReady | Err(_) => None
+        }
+      })
     }
     None => ()
   }
@@ -288,7 +304,11 @@ fn admin_get_overview_full(
   machine_logins : Option[host_upkeep::MachineLogins] = None,
 ) -> host_http::Reply {
   if is_rig_station(w, data) { return reply(404, "unknown path\n") }
-  reply(200, base_codec::json_stringify(build_overview_json(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins)))
+  match build_overview_json(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins) {
+    Ready(ov) => reply(200, base_codec::json_stringify(ov))
+    NotReady => reply(503, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("session counts are not ready"))])))
+    Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+  }
 }
 
 fn admin_post_machine_profile_validate(
@@ -333,6 +353,7 @@ fn admin_post_machine_profile_finish(
   member_events : Option[MemberEvents],
   profile_logins : Option[ProfileLogins],
   machine_logins : Option[host_upkeep::MachineLogins],
+  pending : Option[PendingOverviews] = None,
 ) -> host_http::Reply {
   let id = "machine-" + runtime
   let cfg = base_codec::json_obj(read_config_obj(w, data))
@@ -359,6 +380,7 @@ fn admin_post_machine_profile_finish(
   if !logged_in { return reply(400, "{\"error\":\"not signed in\"}") }
   let usable = match base_codec::json_get(login, "usable") { Some(Bool(true)) => true; _ => false }
   if !usable { return reply(400, "{\"error\":\"machine login is in keychain\"}") }
+  match pending { Some(p) => match p.admit_write(db, false) { Some(r) => return r; None => () }; None => () }
   let home = data + "/homes/" + id
   let _ = station_sys::mkdir_p(home)
   if runtime == "codex" {
@@ -398,8 +420,11 @@ fn admin_post_machine_profile_finish(
     Err(e) => return reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }
   publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins)
-  let ov = build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins)
-  reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("overview", ov)])))
+  match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins) {
+    Ready(ov) => reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("overview", ov)])))
+    Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    NotReady => reply(503, "{\"error\":\"session counts backfill in progress\"}")
+  }
 }
 
 fn admin_put_connect(
@@ -415,6 +440,7 @@ fn admin_put_connect(
   member_events : Option[MemberEvents] = None,
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
+  pending : Option[PendingOverviews] = None,
 ) -> host_http::Reply {
   let patch = match base_codec::json_parse(body) {
     Ok(Obj(fs)) => base_codec::json_obj(fs)
@@ -422,6 +448,7 @@ fn admin_put_connect(
   }
   // (moving to another station: edited once it is there, never a snapshot the move sends written over)
   if host_upkeep::connect_busy(w, data, connect_id) { return reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: edit it once it is there"))]))) }
+  match pending { Some(p) => match p.admit_write(db, false) { Some(r) => return r; None => () }; None => () }
   let (prev_is_group, prev_group_enabled, prev_group_sig) = {
     let mut is_g = false
     let mut en = false
@@ -484,12 +511,15 @@ fn admin_put_connect(
 
 fn admin_delete_connect_begin(
   w : World,
+  db : sql_db::Db,
   data : String,
   connect_id : String,
   connects : Option[host_connects::ConnectsHandle],
   owner : TurnOwner,
+  pending : PendingOverviews,
 ) -> Result[Option[Channel[Bool]], host_http::Reply] {
   if host_upkeep::connect_busy(w, data, connect_id) { return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: delete it once it is there"))])))) }
+  match pending.admit_write(db, false) { Some(r) => return Err(r); None => () }
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     host_connects::delete_connect_config_fields(fields, connect_id)
   }) {

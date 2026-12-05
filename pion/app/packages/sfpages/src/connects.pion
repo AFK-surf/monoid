@@ -126,9 +126,10 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
   }
   // a connect runs a profile's model: with none on any station (each read), the first step is a profile (the connects'
   // `noProfile`; one station's, by its overview's profiles alone)
+  let hub_create = fn() { only == "" && settings::flag(view(), "hubCanManage") }
   let no_profile = fn() {
     if only == "" {
-      settings::flag(view(), "noProfile")
+      settings::flag(view(), "noProfile") && !hub_create()
     } else {
       match settings::station_part(core, here(), only, "profiles") {
         Some(mbt_compat::MbtJson::Array(a)) => a.length() == 0
@@ -146,7 +147,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
   let failing = fn() { settings::items(wait(), "failing").length() > 0 }
   // (its primary action named as what it adds; narrow, the title's ＋)
   let actions = fn(l : view::View) {
-    l.show(fn() { targets().length() > 0 && !first() }, fn(a) {
+    l.show(fn() { (targets().length() > 0 || hub_create()) && !first() }, fn(a) {
       cn_add_node(a, src, core, here, targets, fn() { sf::t("android-misc.bar.action.connects") }, false)
     }, loc="src/sfpages/connects.mbt:156:5-158:7@stillfail")
   }
@@ -194,7 +195,7 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
       "first" =>
       sf::page_gutter_node(b, fn(g) {
         sf::first_one_node(g, fn() { sf::t("web-pages.connects.addFirst") }, lead=fn() { sf::t("web-pages.connects.addFirstLead") }, fn(a) {
-          a.pick(fn() { targets().length() > 0 }, fn(p, some) {
+          a.pick(fn() { targets().length() > 0 || hub_create() }, fn(p, some) {
             if some {
               cn_add_node(p, src, core, here, targets, fn() { sf::t("web-pages.connects.add") }, true)
             } else {
@@ -417,6 +418,7 @@ pub fn connects_add(src : sfbase::Source, core : settings::Core, here : settings
     _ => []
   }
   if online.length() == 0 {
+    if hub_can_add(core, here) { return Some(fn(_) { hub_new_dialog(core, here) }) }
     return Option::None
   }
   Some(fn(from) {
@@ -445,7 +447,10 @@ fn cn_add_node(parent : view::View, src : sfbase::Source, core : settings::Core,
       new_connect_dialog(src, core, h, settings::text(Some(ts[0]), "station"))
       return
     }
-    guard ts.length() > 0 else { return }
+    guard ts.length() > 0 else {
+      if hub_can_add(core, h) { hub_new_dialog(core, h) }
+      return
+    }
     let items : Array[Option[sf::MenuItem]] = mbt_compat::arr_map(ts, fn(s) {
       let station = settings::text(Some(s), "station")
       Some(sf::menu_item_of(settings::text(Some(s), "name"), fn() { new_connect_dialog(src, core, h, station) }))
@@ -585,7 +590,10 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
                   sf::state_dot_node(x, fn() { "offline" }, size=cn_dot_side, loc="src/sfpages/connects.mbt:672:19-672:78@stillfail")
                 }
                 _ => {
-                  x.show(at_once=true, fn() { sessions.get() > 0 }, fn(sc) {
+                  if station == "hub" {
+                    sf::words_node(x, status, fn() { cn_meta }) |> ignore
+                  }
+                  x.show(at_once=true, fn() { station != "hub" && sessions.get() > 0 }, fn(sc) {
                     sf::style_node(sc, fn() { cn_sessions_box }, loc="src/sfpages/connects.mbt:676:21-676:65@stillfail")
                     sf::icon_node(sc, "chat", cn_sessions_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/connects.mbt:677:21-677:98@stillfail") |> ignore
                     sf::words_node(sc, fn() { sessions.get().to_string() }, fn() { cn_meta_tabular }, loc="src/sfpages/connects.mbt:678:21-678:102@stillfail") |> ignore
@@ -634,10 +642,12 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
       sub.box(fn(tail) {
         sf::style_node(tail, fn() { cn_sub_tail }, loc="src/sfpages/connects.mbt:722:9-722:51@stillfail")
         tail.drops(.Is(cn_drop_tail), loc="src/sfpages/connects.mbt:723:9-723:37@stillfail").shrink(.Is(0.0), loc="src/sfpages/connects.mbt:723:9-723:53@stillfail") |> ignore
-        sf::row_end_facts_node(tail, fn(f) {
-          f.drops(.Is(cn_drop_facts), loc="src/sfpages/connects.mbt:725:11-725:37@stillfail") |> ignore
-          cn_owner_node(f, core, fn() { by.get() }, tips, stint)
-        })
+        if station != "hub" {
+          sf::row_end_facts_node(tail, fn(f) {
+            f.drops(.Is(cn_drop_facts), loc="src/sfpages/connects.mbt:725:11-725:37@stillfail") |> ignore
+            cn_owner_node(f, core, fn() { by.get() }, tips, stint)
+          })
+        }
         tail.show(at_once=true, fn() { mode_short() != "" }, fn(m) {
           m.says(.By(fn() {
             let full = mode_text()

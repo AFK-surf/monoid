@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3190
+pub let CATALOG_COUNT : Int = 3196
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -464,6 +464,12 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.history.waiting" => Some(LangEntries::{ zh: CatalogEntry::Plain("等待中"), zh_tw: CatalogEntry::Plain("等待中"), en: CatalogEntry::Plain("Waiting"), ja: CatalogEntry::Plain("待機中"), ko: CatalogEntry::Plain("대기 중") })
     "core-logic.history.waiting_most" => Some(LangEntries::{ zh: CatalogEntry::Plain("等待中，最长 {most}"), zh_tw: CatalogEntry::Plain("等待中，最長 {most}"), en: CatalogEntry::Plain("Waiting, up to {most}"), ja: CatalogEntry::Plain("待機中（最長 {most}）"), ko: CatalogEntry::Plain("대기 중, 최대 {most}") })
     "core-logic.history.you" => Some(LangEntries::{ zh: CatalogEntry::Plain("你"), zh_tw: CatalogEntry::Plain("你"), en: CatalogEntry::Plain("You"), ja: CatalogEntry::Plain("あなた"), ko: CatalogEntry::Plain("나") })
+    "core-logic.hubConnect.changed" => Some(LangEntries::{ zh: CatalogEntry::Plain("连接已变更。重新打开详情后再试。"), zh_tw: CatalogEntry::Plain("連線已變更。重新開啟詳細資料後再試。"), en: CatalogEntry::Plain("The connection changed. Reopen its details and try again."), ja: CatalogEntry::Plain("接続が変更されました。詳細を開き直して再試行してください。"), ko: CatalogEntry::Plain("연결이 변경되었습니다. 세부 정보를 다시 열고 다시 시도하세요.") })
+    "core-logic.hubConnect.invalid" => Some(LangEntries::{ zh: CatalogEntry::Plain("连接请求缺少必要信息。检查设置后重试。"), zh_tw: CatalogEntry::Plain("連線要求缺少必要資訊。請檢查設定後重試。"), en: CatalogEntry::Plain("Check the connection settings and try again."), ja: CatalogEntry::Plain("接続設定を確認して再試行してください。"), ko: CatalogEntry::Plain("연결 설정을 확인하고 다시 시도하세요.") })
+    "core-logic.hubConnect.pending" => Some(LangEntries::{ zh: CatalogEntry::Plain("迁移尚未结束。重新打开 Station 连接以恢复迁移。"), zh_tw: CatalogEntry::Plain("遷移尚未完成。重新開啟 Station 連線以恢復遷移。"), en: CatalogEntry::Plain("The move is pending. Reopen the Station connection to recover it."), ja: CatalogEntry::Plain("移行が保留中です。Station の接続を開き直して復旧してください。"), ko: CatalogEntry::Plain("이전이 보류 중입니다. Station 연결을 다시 열어 복구하세요.") })
+    "core-logic.hubConnect.resumeOld" => Some(LangEntries::{ zh: CatalogEntry::Plain("请更新原 Station，然后在此连接的设置中重试恢复。"), zh_tw: CatalogEntry::Plain("請更新原 Station，再從此連線的設定頁面重試恢復。"), en: CatalogEntry::Plain("Update the source Station, then retry recovery from this connection’s settings."), ja: CatalogEntry::Plain("移行元の Station を更新してから、この接続の設定で復旧をやり直してください。"), ko: CatalogEntry::Plain("원래 Station을 업데이트한 후 이 연결의 설정에서 복구를 다시 시도하세요.") })
+    "core-logic.hubConnect.stopping" => Some(LangEntries::{ zh: CatalogEntry::Plain("Hub 正在断开连接。请稍候再试。"), zh_tw: CatalogEntry::Plain("Hub 正在中斷連線。請稍候再試。"), en: CatalogEntry::Plain("The Hub is disconnecting. Wait a moment and try again."), ja: CatalogEntry::Plain("Hub を切断しています。少し待ってから再試行してください。"), ko: CatalogEntry::Plain("Hub 연결을 끊는 중입니다. 잠시 기다렸다가 다시 시도하세요.") })
+    "core-logic.hubConnect.unavailable" => Some(LangEntries::{ zh: CatalogEntry::Plain("此工作区暂时无法连接到支持托管连接的 Hub。检查 Hub 后重试。"), zh_tw: CatalogEntry::Plain("此工作區暫時無法連到支援託管連線的 Hub。請檢查 Hub 後重試。"), en: CatalogEntry::Plain("Check that the workspace can reach a Hub with connector support, then try again."), ja: CatalogEntry::Plain("接続に対応する Hub にワークスペースからアクセスできることを確認して再試行してください。"), ko: CatalogEntry::Plain("연결을 지원하는 Hub에 워크스페이스가 접속할 수 있는지 확인한 다음 다시 시도하세요.") })
     "core-logic.jobs.ago" => Some(LangEntries::{ zh: CatalogEntry::Plain("{span}前"), zh_tw: CatalogEntry::Plain("{span}前"), en: CatalogEntry::Plain("{span} ago"), ja: CatalogEntry::Plain("{span}前"), ko: CatalogEntry::Plain("{span} 전") })
     "core-logic.jobs.ago.now" => Some(LangEntries::{ zh: CatalogEntry::Plain("刚刚"), zh_tw: CatalogEntry::Plain("剛剛"), en: CatalogEntry::Plain("just now"), ja: CatalogEntry::Plain("たった今"), ko: CatalogEntry::Plain("방금") })
     "core-logic.jobs.all" => Some(LangEntries::{ zh: CatalogEntry::Plain("全部 {n} 个"), zh_tw: CatalogEntry::Plain("全部 {n} 個"), en: CatalogEntry::Plain("All {n}"), ja: CatalogEntry::Plain("全 {n} 件"), ko: CatalogEntry::Plain("전체 {n}개") })
@@ -1424,12 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.present.local_page" => Some(LangEntries::{ zh: CatalogEntry::Plain("本机管理页"), zh_tw: CatalogEntry::Plain("本機管理頁"), en: CatalogEntry::Plain("Local admin page"), ja: CatalogEntry::Plain("ローカル管理ページ"), ko: CatalogEntry::Plain("로컬 관리 페이지") })
     "core-views.present.models_o_series" => Some(LangEntries::{ zh: CatalogEntry::Plain("o 系列"), zh_tw: CatalogEntry::Plain("o 系列"), en: CatalogEntry::Plain("o series"), ja: CatalogEntry::Plain("o シリーズ"), ko: CatalogEntry::Plain("o 시리즈") })
     "core-views.present.models_other" => Some(LangEntries::{ zh: CatalogEntry::Plain("其他"), zh_tw: CatalogEntry::Plain("其他"), en: CatalogEntry::Plain("Other"), ja: CatalogEntry::Plain("その他"), ko: CatalogEntry::Plain("기타") })
-    "core-views.present.need_help" => Some(LangEntries::{ zh: CatalogEntry::Plain("需要你处理：{need}"), zh_tw: CatalogEntry::Plain("需要你處理：{need}"), en: CatalogEntry::Plain("Needs you: {need}"), ja: CatalogEntry::Plain("要対応: {need}"), ko: CatalogEntry::Plain("처리 필요: {need}") })
-    "core-views.present.net.choosing" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在选择线路"), zh_tw: CatalogEntry::Plain("正在選擇線路"), en: CatalogEntry::Plain("Routing…"), ja: CatalogEntry::Plain("経路を選択中"), ko: CatalogEntry::Plain("경로 선택 중") })
-    "core-views.present.net.direct" => Some(LangEntries::{ zh: CatalogEntry::Plain("直连"), zh_tw: CatalogEntry::Plain("直連"), en: CatalogEntry::Plain("Direct"), ja: CatalogEntry::Plain("直接接続"), ko: CatalogEntry::Plain("직접 연결") })
-    "core-views.present.net.hub" => Some(LangEntries::{ zh: CatalogEntry::Plain("Hub"), zh_tw: CatalogEntry::Plain("Hub"), en: CatalogEntry::Plain("Hub"), ja: CatalogEntry::Plain("Hub"), ko: CatalogEntry::Plain("Hub") })
-    "core-views.present.net.hub_host" => Some(LangEntries::{ zh: CatalogEntry::Plain("Hub {host}"), zh_tw: CatalogEntry::Plain("Hub {host}"), en: CatalogEntry::Plain("Hub {host}"), ja: CatalogEntry::Plain("Hub {host}"), ko: CatalogEntry::Plain("Hub {host}") })
-    "core-views.present.net.loss" => Some(LangEntries::{ zh: CatalogEntry::Plain("丢包 {percent}%"), zh_tw: CatalogEntry::Plain("封包遺失 {percent}%"), en: CatalogEntry::Plain("{percent}% loss"), ja: CatalogEntry::Plain("パケットロス {percent}%"), ko: CatalogEntry::Plain("패킷 손실 {percent}%") })
     _ => catalog_entries_2(key)
   }
 }

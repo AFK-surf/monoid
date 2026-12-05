@@ -6,8 +6,6 @@ import "station_mesh"
 
 let HUB_REPLY_BODY_MAX : Int = 67108864
 let HUB_STREAMS_MAX : Int = 2048
-// station/src/api/oldest.ts
-let HUB_OLDEST_CORE : Int = 7917
 
 struct HubMember {
   id : Int64
@@ -188,12 +186,9 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
   }
   let headers = hub_member_headers(meta.headers)
   let request_head = base_codec::json_obj([("headers", headers)])
-  match header_build_of(request_head) {
-    Some(build) if build >= BUILD_COUNTED_FROM && build < HUB_OLDEST_CORE => {
-      self.hub_res(id, priority, 426, "application/json", "{\"error\":\"Update the app to connect to this station.\",\"update\":true}".to_bytes(), true, early=true)
-      return
-    }
-    _ => ()
+  if core_too_old(request_head) {
+    self.hub_res(id, priority, 426, "application/json", "{\"error\":\"Update the app to connect to this station.\",\"update\":true}".to_bytes(), true, early=true)
+    return
   }
   match self.members.builds.check_floor_and_record(store, viewer, request_head, secs, lock_id=None) {
     Some((status, answer)) => { self.hub_res(id, priority, status, "application/json", answer.to_bytes(), true, early=true); return }

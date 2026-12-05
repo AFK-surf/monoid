@@ -121,20 +121,20 @@ fn validate_profile_manager_fields(body_j : base_codec::Json, viewer : host_mesh
   None
 }
 
-fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json) -> host_http::Reply {
-  let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return said_json(404, "unknown profile " + id) }
-  let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => fs; _ => return said_json(400, "invalid JSON") }
+fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
+  let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return Some(said_json(404, "unknown profile " + id)) }
+  let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => fs; _ => return Some(said_json(400, "invalid JSON")) }
   let body_j = base_codec::json_obj(body)
-  match validate_profile_manager_fields(body_j, ask.viewer) { Some(r) => return r; None => () }
+  match validate_profile_manager_fields(body_j, ask.viewer) { Some(r) => return Some(r); None => () }
   let has_enabled = base_codec::json_get(body_j, "enabled").is_some()
   if has_enabled && prop(existing, "machine") is Bool(true) {
-    return said_json(400, "a machine login cannot be paused here")
+    return Some(said_json(400, "a machine login cannot be paused here"))
   }
   // P1-2: Borrowed copies can only be paused/unpaused locally (`enabled` only), never edited.
   let pausing_only = has_enabled && body.length() == 1
   if is_borrowed(existing) {
     if !pausing_only {
-      return said_json(409, "a shared copy can only be edited on its host station")
+      return Some(said_json(409, "a shared copy can only be edited on its host station"))
     }
     let en = match base_codec::json_get(body_j, "enabled") { Some(Bool(b)) => b; _ => true }
     return match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
@@ -152,8 +152,8 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
       base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(next_ps))
       Ok(true)
     }) {
-      Ok(_) => { self.logins.dirty = true; reply(200, base_codec::json_stringify(overview())) }
-      Err(e) => said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e)
+      Ok(_) => { self.logins.dirty = true; self.answer_overview(ask, Direct, overview()); None }
+      Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
   }
   let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "maxConcurrentSessions", "access"]
@@ -197,17 +197,18 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, id : String, ask : h
   }) {
     Ok(_) => {
       self.logins.dirty = true
-      reply(200, base_codec::json_stringify(overview()))
+      self.answer_overview(ask, Direct, overview())
+      None
     }
-    Err(e) => said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e)
+    Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
   }
 }
 
 // P1-2: Delete owned profile only, clearing profile_status + profile_quota_hours and evicting/stopping warm/active sessions on it.
-fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, overview : () -> base_codec::Json) -> host_http::Reply {
-  let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return said_json(404, "unknown profile " + id) }
+fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
+  let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return Some(said_json(404, "unknown profile " + id)) }
   if is_borrowed(existing) {
-    return said_json(409, "a shared copy cannot be deleted here")
+    return Some(said_json(409, "a shared copy cannot be deleted here"))
   }
   match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let mut removed = false
@@ -242,9 +243,10 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
         Err(_) => ()
       }
       self.logins.dirty = true
-      reply(200, base_codec::json_stringify(overview()))
+      self.answer_overview(ask, Direct, overview())
+      None
     }
-    Err(e) => said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e)
+    Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
   }
 }
 
@@ -278,11 +280,11 @@ fn parse_priority_updates(w : World, data : String, body : base_codec::Json) -> 
   }
 }
 
-fn ProfileDoor::put_priorities(self : ProfileDoor, w : World, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json) -> host_http::Reply {
-  let body = match base_codec::json_parse(ask.body) { Ok(v) => v; Err(_) => return said_json(400, "invalid JSON") }
+fn ProfileDoor::put_priorities(self : ProfileDoor, w : World, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
+  let body = match base_codec::json_parse(ask.body) { Ok(v) => v; Err(_) => return Some(said_json(400, "invalid JSON")) }
   let prios = match parse_priority_updates(w, self.data, body) {
     Ok(m) => m
-    Err((st, msg)) => return said_json(st, msg)
+    Err((st, msg)) => return Some(said_json(st, msg))
   }
   match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let next_ps : Array[base_codec::Json] = []
@@ -308,9 +310,10 @@ fn ProfileDoor::put_priorities(self : ProfileDoor, w : World, ask : host_mesh::M
   }) {
     Ok(_) => {
       self.logins.dirty = true
-      reply(200, base_codec::json_stringify(overview()))
+      self.answer_overview(ask, Direct, overview())
+      None
     }
-    Err(e) => said_json(500, e)
+    Err(e) => Some(said_json(500, e))
   }
 }
 
@@ -322,7 +325,7 @@ fn ProfileDoor::crud_route(
   ask : host_mesh::MemberAsk,
   path : String,
   query : String,
-  overview : () -> base_codec::Json,
+  overview : () -> OverviewBuild,
   publish : () -> Unit,
   machine_logins : Option[host_upkeep::MachineLogins],
   connects : Option[host_connects::ConnectsHandle],
@@ -339,8 +342,12 @@ fn ProfileDoor::crud_route(
         Ok(x) => x
         Err(e) => return Some(Some(said_json(400, e)))
       }
-      let job = ProfileCreateJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, kind: kind, label: label, body_raw: ask.body, ask: ask }
-      return if self.pool.submit(Job::ProfileCreate(job)) { Some(None) } else { Some(Some(said_json(503, "the station is busy; try again shortly"))) }
+      match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
+      let reserved = if session_counts_meta_status(db) is NotReady { self.pending_overviews.reserve_token(ask.token()); true } else { false }
+      let job = ProfileCreateJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, kind: kind, label: label, body_raw: ask.body, ask: ask, reserved: reserved }
+      if self.pool.submit(Job::ProfileCreate(job)) { return Some(None) }
+      if reserved { let _ = self.pending_overviews.finish_reserved(ask.token()) }
+      return Some(Some(said_json(503, "the station is busy; try again shortly")))
     }
     ("GET", 3) if parts[1] == "profiles" && parts[2] == "pace" => {
       let job = MemberPaceJob::{ stop: self.stop, data: self.data, viewer: ask.viewer, query: query, ask: ask }
@@ -348,9 +355,10 @@ fn ProfileDoor::crud_route(
     }
     ("PUT", 3) if parts[1] == "profiles" && parts[2] == "priorities" => {
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
+      match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let r = self.put_priorities(w, ask, overview)
-      if r.status == 200 { publish() }
-      return Some(Some(r))
+      if r is None { publish() }
+      return Some(r)
     }
     ("POST", 3) if parts[1] == "profiles" && parts[2] == "machine" => {
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
@@ -369,22 +377,28 @@ fn ProfileDoor::crud_route(
         Ok(x) => x
         Err(r) => return Some(Some(r))
       }
-      let job = MemberMachineProfileJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, body_raw: ask.body, machine: m, ask: ask }
-      return if self.pool.submit(Job::MemberMachineProfile(job)) { Some(None) } else { Some(Some(said_json(503, "the station is busy; try again shortly"))) }
+      match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
+      let reserved = if session_counts_meta_status(db) is NotReady { self.pending_overviews.reserve_token(ask.token()); true } else { false }
+      let job = MemberMachineProfileJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, body_raw: ask.body, machine: m, ask: ask, reserved: reserved }
+      if self.pool.submit(Job::MemberMachineProfile(job)) { return Some(None) }
+      if reserved { let _ = self.pending_overviews.finish_reserved(ask.token()) }
+      return Some(Some(said_json(503, "the station is busy; try again shortly")))
     }
     ("PUT", 3) if parts[1] == "profiles" && parts[2] != "" => {
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
+      match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
       let r = self.edit_profile(w, id, ask, overview)
-      if r.status == 200 { publish() }
-      return Some(Some(r))
+      if r is None { publish() }
+      return Some(r)
     }
     ("DELETE", 3) if parts[1] == "profiles" && parts[2] != "" => {
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
+      match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let id = http::url_decode(parts[2].replace("+", "%2B"))
-      let r = self.delete_profile(w, db, owner, id, overview)
-      if r.status == 200 { publish() }
-      return Some(Some(r))
+      let r = self.delete_profile(w, db, owner, id, ask, overview)
+      if r is None { publish() }
+      return Some(r)
     }
     ("GET", 4) if parts[1] == "profiles" && parts[2] != "" && parts[3] == "fusion" => {
       let id = http::url_decode(parts[2].replace("+", "%2B"))

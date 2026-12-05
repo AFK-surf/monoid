@@ -59,6 +59,53 @@ let ARCHIVE_MARK_DDL : String = "CREATE TABLE IF NOT EXISTS archive_mark_meta (k
 " CREATE TRIGGER IF NOT EXISTS archive_keep_change AFTER UPDATE ON kept_chats WHEN OLD.rowid IS NOT NEW.rowid OR OLD.viewer IS NOT NEW.viewer OR OLD.thread IS NOT NEW.thread BEGIN DELETE FROM archive_keep_rows WHERE (thread, position) IN (SELECT value, position FROM archive_keep_replaced) AND NOT EXISTS (SELECT 1 FROM kept_chats s WHERE s.rowid = archive_keep_rows.position AND s.thread IS archive_keep_rows.thread); INSERT INTO archive_keep_rows (thread, position) SELECT s.thread, s.rowid FROM archive_keep_replaced r CROSS JOIN kept_chats s ON s.rowid = r.position WHERE NOT EXISTS (SELECT 1 FROM archive_keep_rows i WHERE i.thread IS s.thread AND i.position = s.rowid); DELETE FROM archive_keep_replaced; INSERT INTO archive_keep_rows (thread, position) SELECT s.thread, s.rowid FROM kept_chats s WHERE s.rowid = NEW.rowid AND NOT EXISTS (SELECT 1 FROM archive_keep_rows i WHERE i.thread IS s.thread AND i.position = s.rowid); END;" +
 " CREATE TRIGGER IF NOT EXISTS archive_keep_drop AFTER DELETE ON kept_chats BEGIN DELETE FROM archive_keep_rows WHERE thread IS OLD.thread AND position = OLD.rowid; END;"
 
+fn check_session_counts_version(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  match db.first("SELECT version, complete FROM session_count_meta WHERE id = 1", [])? {
+    Some(r) => {
+      let ver = match r.get("version") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }
+      let comp = match r.get("complete") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }
+      if ver != 1 {
+        return Err(sql_db::SqlError::{ code: 1, message: "session count index version " + ver.to_string() + " is incompatible with 1" })
+      }
+      Ok(comp == 1)
+    }
+    None => Err(sql_db::SqlError::{ code: 1, message: "session count index version marker is missing" })
+  }
+}
+
+/// session-counts.ts `installSessionCounts`: O(1) DDL only; old rows are backfilled by `builders_core::session_counts_step`.
+/// Validates version == 1 when already installed (matching Node `session-counts.ts:62`).
+pub fn install_session_counts(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("table", "session_count_meta")? {
+    let _ = check_session_counts_version(db)?
+    return Ok(())
+  }
+  db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      if t.has_schema("table", "session_count_meta")? {
+        let _ = check_session_counts_version(t)?
+        return Ok(())
+      }
+      t.exec(SESSION_COUNTS_DDL)
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+}
+
+let SESSION_COUNTS_DDL : String = "CREATE TABLE session_count_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, last_rowid INTEGER, end_rowid INTEGER, complete INTEGER NOT NULL) WITHOUT ROWID;" +
+" INSERT INTO session_count_meta (id, version, last_rowid, end_rowid, complete) SELECT 1, 1, NULL, (SELECT rowid FROM sessions ORDER BY rowid DESC LIMIT 1), NOT EXISTS (SELECT 1 FROM sessions LIMIT 1);" +
+" CREATE TABLE session_count_seen (session TEXT PRIMARY KEY, connect TEXT NOT NULL, ws TEXT) WITHOUT ROWID;" +
+" CREATE TABLE session_count_replaced (session TEXT PRIMARY KEY) WITHOUT ROWID;" +
+" CREATE TABLE session_count_totals (kind INTEGER NOT NULL, ws TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (kind, ws)) WITHOUT ROWID;" +
+" CREATE TABLE session_count_groups (kind INTEGER NOT NULL, ws TEXT NOT NULL, connect TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (kind, ws, connect)) WITHOUT ROWID;" +
+" CREATE TRIGGER session_count_seen_add AFTER INSERT ON session_count_seen BEGIN UPDATE session_count_groups SET n = n + 1 WHERE kind = CASE WHEN NEW.ws IS NULL THEN 0 ELSE 1 END AND ws = COALESCE(NEW.ws, '') AND connect = NEW.connect; INSERT INTO session_count_groups (kind, ws, connect, n) SELECT CASE WHEN NEW.ws IS NULL THEN 0 ELSE 1 END, COALESCE(NEW.ws, ''), NEW.connect, 1 WHERE NOT EXISTS (SELECT 1 FROM session_count_groups WHERE kind = CASE WHEN NEW.ws IS NULL THEN 0 ELSE 1 END AND ws = COALESCE(NEW.ws, '') AND connect = NEW.connect); UPDATE session_count_totals SET n = n + 1 WHERE kind = CASE WHEN NEW.ws IS NULL THEN 0 ELSE 1 END AND ws = COALESCE(NEW.ws, ''); INSERT INTO session_count_totals (kind, ws, n) SELECT CASE WHEN NEW.ws IS NULL THEN 0 ELSE 1 END, COALESCE(NEW.ws, ''), 1 WHERE NOT EXISTS (SELECT 1 FROM session_count_totals WHERE kind = CASE WHEN NEW.ws IS NULL THEN 0 ELSE 1 END AND ws = COALESCE(NEW.ws, '')); END;" +
+" CREATE TRIGGER session_count_seen_drop AFTER DELETE ON session_count_seen BEGIN UPDATE session_count_groups SET n = n - 1 WHERE kind = CASE WHEN OLD.ws IS NULL THEN 0 ELSE 1 END AND ws = COALESCE(OLD.ws, '') AND connect = OLD.connect; DELETE FROM session_count_groups WHERE kind = CASE WHEN OLD.ws IS NULL THEN 0 ELSE 1 END AND ws = COALESCE(OLD.ws, '') AND connect = OLD.connect AND n = 0; UPDATE session_count_totals SET n = n - 1 WHERE kind = CASE WHEN OLD.ws IS NULL THEN 0 ELSE 1 END AND ws = COALESCE(OLD.ws, ''); DELETE FROM session_count_totals WHERE kind = CASE WHEN OLD.ws IS NULL THEN 0 ELSE 1 END AND ws = COALESCE(OLD.ws, '') AND n = 0; END;" +
+" CREATE TRIGGER session_count_before_add BEFORE INSERT ON sessions BEGIN DELETE FROM session_count_replaced; INSERT INTO session_count_replaced (session) SELECT key FROM sessions WHERE key = NEW.key UNION SELECT key FROM sessions WHERE token = NEW.token UNION SELECT key FROM sessions WHERE rowid = NEW.rowid; END;" +
+" CREATE TRIGGER session_count_add AFTER INSERT ON sessions BEGIN DELETE FROM session_count_seen WHERE session IN (SELECT session FROM session_count_replaced) AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.key = session_count_seen.session AND s.connect IS session_count_seen.connect AND s.ws IS session_count_seen.ws); INSERT INTO session_count_seen (session, connect, ws) SELECT s.key, s.connect, s.ws FROM session_count_replaced r CROSS JOIN sessions s ON s.key = r.session WHERE NOT EXISTS (SELECT 1 FROM session_count_seen c WHERE c.session = s.key); DELETE FROM session_count_replaced; INSERT INTO session_count_seen (session, connect, ws) SELECT s.key, s.connect, s.ws FROM sessions s WHERE s.key = NEW.key AND NOT EXISTS (SELECT 1 FROM session_count_seen c WHERE c.session = s.key); END;" +
+" CREATE TRIGGER session_count_before_change BEFORE UPDATE ON sessions WHEN OLD.key IS NOT NEW.key OR OLD.token IS NOT NEW.token OR OLD.rowid IS NOT NEW.rowid OR OLD.connect IS NOT NEW.connect OR OLD.ws IS NOT NEW.ws BEGIN DELETE FROM session_count_replaced; INSERT INTO session_count_replaced (session) SELECT key FROM sessions WHERE key = NEW.key UNION SELECT key FROM sessions WHERE token = NEW.token UNION SELECT key FROM sessions WHERE rowid = NEW.rowid UNION SELECT OLD.key; END;" +
+" CREATE TRIGGER session_count_change AFTER UPDATE ON sessions WHEN OLD.key IS NOT NEW.key OR OLD.token IS NOT NEW.token OR OLD.rowid IS NOT NEW.rowid OR OLD.connect IS NOT NEW.connect OR OLD.ws IS NOT NEW.ws BEGIN DELETE FROM session_count_seen WHERE session IN (SELECT session FROM session_count_replaced) AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.key = session_count_seen.session AND s.connect IS session_count_seen.connect AND s.ws IS session_count_seen.ws); INSERT INTO session_count_seen (session, connect, ws) SELECT s.key, s.connect, s.ws FROM session_count_replaced r CROSS JOIN sessions s ON s.key = r.session WHERE NOT EXISTS (SELECT 1 FROM session_count_seen c WHERE c.session = s.key); DELETE FROM session_count_replaced; INSERT INTO session_count_seen (session, connect, ws) SELECT s.key, s.connect, s.ws FROM sessions s WHERE s.key = NEW.key AND NOT EXISTS (SELECT 1 FROM session_count_seen c WHERE c.session = s.key); END;" +
+" CREATE TRIGGER session_count_drop AFTER DELETE ON sessions BEGIN DELETE FROM session_count_seen WHERE session = OLD.key; END;"
+
 let SESSION_LIST_DDL : String = "CREATE TABLE session_list_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, last_rowid INTEGER, end_rowid INTEGER, complete INTEGER NOT NULL) WITHOUT ROWID;" +
 " INSERT INTO session_list_meta (id, version, last_rowid, end_rowid, complete) SELECT 1, 1, NULL, (SELECT rowid FROM sessions ORDER BY rowid DESC LIMIT 1), NOT EXISTS (SELECT 1 FROM sessions LIMIT 1);" +
 " CREATE TABLE session_list_rows (kind INTEGER NOT NULL, ws TEXT NOT NULL, archived INTEGER NOT NULL, connect TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (kind, ws, archived, connect, session)) WITHOUT ROWID;" +
