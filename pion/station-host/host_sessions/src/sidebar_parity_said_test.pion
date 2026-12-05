@@ -1,0 +1,266 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+fn sb_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) {
+    Ok(_) => ()
+    Err(e) => panic("exec failed: " + e.message)
+  }
+}
+
+fn sb_run(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, args) {
+    Ok(_) => ()
+    Err(e) => panic("run failed: " + e.message)
+  }
+}
+
+fn sb_trigger_sql(db : sql_db::Db, name : String) -> String {
+  match db.first("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1", [base_codec::json_str(name)]) {
+    Ok(Some(row)) => match row.get("sql") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+fn sb_open_db() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("create :memory:: " + e.message)
+  }
+  match station_store::init_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  match station_store::install_said_state_index(db) {
+    Ok(_) => ()
+    Err(e) => panic("install_said_state_index: " + e)
+  }
+  db
+}
+
+fn sb_state(db : sql_db::Db, thread : Int64) -> (Int, Option[Int64]) {
+  match db.first("SELECT said_other_known, said_other_n FROM thread_state WHERE thread = ?1", [sql_db::int64_to_json(thread)]) {
+    Ok(Some(row)) => {
+      let known = match row.get("said_other_known") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => -1
+      }
+      let other = match row.get("said_other_n") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+        _ => None
+      }
+      (known, other)
+    }
+    Ok(None) => (-1, None)
+    Err(e) => panic("sb_state: " + e.message)
+  }
+}
+
+fn sb_guard_exists(db : sql_db::Db, thread : Int64) -> Bool {
+  match db.first("SELECT 1 AS hit FROM said_state_guard WHERE thread = ?1", [sql_db::int64_to_json(thread)]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => panic("sb_guard_exists: " + e.message)
+  }
+}
+
+fn sb_rowid(db : sql_db::Db, thread : Int64, n : Int64) -> Int64 {
+  match db.first("SELECT rowid AS id FROM entries WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
+    Ok(Some(row)) => match row.get("id") {
+      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+      _ => panic("missing rowid")
+    }
+    _ => panic("rowid query failed")
+  }
+}
+
+fn sb_open_thread(db : sql_db::Db, id : Int64, ts : String) -> Unit {
+  sb_run(
+    db,
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES (?1, 'ember', 'CHAT', ?2, 1)",
+    [sql_db::int64_to_json(id), base_codec::json_str(ts)],
+  )
+}
+
+fn sb_put(db : sql_db::Db, thread : Int64, n : Int64, kind : String, ak : String, author : String, letter : Option[String] = None) -> Unit {
+  let lval = match letter {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+  sb_run(
+    db,
+    "INSERT INTO entries(thread, n, kind, author_kind, author, ts, at, letter) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?2, ?7)",
+    [
+      sql_db::int64_to_json(thread),
+      sql_db::int64_to_json(n),
+      base_codec::json_str(kind),
+      base_codec::json_str(ak),
+      base_codec::json_str(author),
+      base_codec::json_str("t" + thread.to_string() + "-" + n.to_string()),
+      lval,
+    ],
+  )
+}
+
+test "sidebar-said-rowid: rowid insert/update, edit replacement, and rowid/_rowid_/oid aliases invalidate displaced thread" {
+  for recursive in [false, true] {
+    for op in ["insert", "update"] {
+      for guarded in [false, true] {
+        let db = sb_open_db()
+        sb_exec(db, if recursive { "PRAGMA recursive_triggers=ON" } else { "PRAGMA recursive_triggers=OFF" })
+        sb_open_thread(db, 1L, "a")
+        sb_open_thread(db, 2L, "b")
+        sb_put(db, 1L, 1L, "message", "agent", "worker")
+        sb_put(db, 1L, 2L, "message", "person", "bob")
+        sb_put(db, 1L, 3L, "message", "person", "alice")
+        sb_put(db, 1L, 4L, "message", "person", "alice")
+        sb_put(db, 2L, 1L, "message", "agent", "worker")
+        let (k0, o0) = sb_state(db, 1L)
+        debug_assert(k0 == 1 && o0 == Some(2L), "initial boundary known=1 other=2")
+        if guarded {
+          sb_run(db, "UPDATE thread_state SET said_other_known = 0 WHERE thread = 1", [])
+          sb_run(db, "INSERT INTO said_state_guard(thread, token, author, other_n, ready) VALUES (1, 'scan', 'alice', 2, 1)", [])
+        }
+        let rid = sb_rowid(db, 1L, 2L)
+        if op == "insert" {
+          sb_run(
+            db,
+            "INSERT OR REPLACE INTO entries(rowid, thread, n, kind, author_kind, author, at) VALUES (?1, 2, 2, 'message', 'person', 'other', 2)",
+            [sql_db::int64_to_json(rid)],
+          )
+        } else {
+          sb_run(
+            db,
+            "UPDATE OR REPLACE entries SET rowid = ?1 WHERE thread = 2 AND n = 1",
+            [sql_db::int64_to_json(rid)],
+          )
+        }
+        if guarded {
+          debug_assert(!sb_guard_exists(db, 1L), "displaced thread guard must be invalidated")
+        }
+        let (k1, _) = sb_state(db, 1L)
+        if recursive {
+          debug_assert(k1 == -1 || k1 == 0, "displaced thread invalidated (deleted or known=0)")
+        } else {
+          debug_assert(k1 == 0, "displaced thread said_other_known must be invalidated to 0")
+        }
+        db.close()
+      }
+    }
+  }
+
+  // Rowid replacement by an edit invalidates the displaced thread even for negative rowid (-1).
+  let db_e = sb_open_db()
+  sb_open_thread(db_e, 1L, "ae")
+  sb_open_thread(db_e, 2L, "be")
+  sb_put(db_e, 1L, 1L, "message", "agent", "worker")
+  sb_put(db_e, 1L, 2L, "message", "person", "bob")
+  sb_put(db_e, 1L, 3L, "message", "person", "alice")
+  sb_run(db_e, "UPDATE entries SET rowid = -1 WHERE thread = 1 AND n = 2", [])
+  sb_run(db_e, "UPDATE thread_state SET said_other_known = 1, said_other_n = 2 WHERE thread = 1", [])
+  sb_run(
+    db_e,
+    "INSERT OR REPLACE INTO entries(rowid, thread, n, kind, author_kind, author, at) VALUES (-1, 2, 1, 'edit', 'agent', 'worker', 1)",
+    [],
+  )
+  let (ke, _) = sb_state(db_e, 1L)
+  debug_assert(ke == 0, "edit rowid replacement must invalidate displaced thread")
+  db_e.close()
+
+  // Update through rowid, _rowid_, and oid aliases all invalidate the displaced thread.
+  for alias in ["rowid", "_rowid_", "oid"] {
+    let db_a = sb_open_db()
+    sb_open_thread(db_a, 1L, "aa")
+    sb_open_thread(db_a, 2L, "ba")
+    sb_put(db_a, 1L, 1L, "message", "agent", "worker")
+    sb_put(db_a, 1L, 2L, "message", "person", "bob")
+    sb_put(db_a, 1L, 3L, "message", "person", "alice")
+    sb_put(db_a, 2L, 1L, "message", "agent", "worker")
+    let (ka0, oa0) = sb_state(db_a, 1L)
+    debug_assert(ka0 == 1 && oa0 == Some(2L), "before alias update")
+    let rid = sb_rowid(db_a, 1L, 2L)
+    sb_run(
+      db_a,
+      "UPDATE OR REPLACE entries SET " + alias + " = ?1 WHERE thread = 2 AND n = 1",
+      [sql_db::int64_to_json(rid)],
+    )
+    let (ka1, _) = sb_state(db_a, 1L)
+    debug_assert(ka1 == 0, "alias " + alias + " update must invalidate displaced thread")
+    db_a.close()
+  }
+}
+
+test "sidebar-said-rowid: text-only edit preserves said_other_known and old native triggers upgrade idempotently" {
+  let db = sb_open_db()
+  sb_open_thread(db, 1L, "text-only")
+  sb_put(db, 1L, 1L, "message", "person", "bob")
+  sb_put(db, 1L, 2L, "message", "person", "alice")
+  let (k0, o0) = sb_state(db, 1L)
+  debug_assert(k0 == 1 && o0 == Some(1L), "before text-only edit")
+  sb_run(db, "UPDATE entries SET text = 'changed' WHERE thread = 1 AND n = 2", [])
+  let (k1, o1) = sb_state(db, 1L)
+  debug_assert(k1 == 1 && o1 == Some(1L), "text-only edit must not invalidate said_other_known")
+
+  // Simulate old native triggers without said_rowid_v2 / said_after_insert_v2 markers, then upgrade.
+  sb_exec(
+    db,
+    "DROP TRIGGER said_state_before_insert; DROP TRIGGER thread_state_add; DROP TRIGGER said_state_before_update;" +
+    "CREATE TRIGGER said_state_before_insert BEFORE INSERT ON entries BEGIN SELECT 1; END;" +
+    "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN SELECT 1; END;" +
+    "CREATE TRIGGER said_state_before_update BEFORE UPDATE OF thread,n,kind,author_kind,author,letter,ts ON entries BEGIN SELECT 1; END;",
+  )
+  debug_assert(station_store::install_said_state_index(db).is_ok(), "upgrade old native triggers")
+  let sql1 = sb_trigger_sql(db, "thread_state_add")
+  debug_assert(sql1.contains("said_after_insert_v2"), "upgraded trigger has v2 marker")
+  debug_assert(station_store::install_said_state_index(db).is_ok(), "second install is idempotent")
+  debug_assert(sb_trigger_sql(db, "thread_state_add") == sql1, "idempotent trigger SQL unchanged")
+  db.close()
+}
+
+test "sidebar-said-state: appends maintain exact boundary and out-of-order/replace/update/delete invalidate (recursive ON/OFF)" {
+  for recursive in [false, true] {
+    let db = sb_open_db()
+    sb_exec(db, if recursive { "PRAGMA recursive_triggers=ON" } else { "PRAGMA recursive_triggers=OFF" })
+    sb_open_thread(db, 1L, "chat")
+    sb_put(db, 1L, 1L, "message", "person", "a")
+    debug_assert(sb_state(db, 1L) == (1, None), "n=1 single person -> other=None")
+    sb_put(db, 1L, 2L, "message", "person", "a")
+    debug_assert(sb_state(db, 1L) == (1, None), "n=2 same person -> other=None")
+    sb_put(db, 1L, 3L, "message", "person", "b", letter=Some("letter"))
+    debug_assert(sb_state(db, 1L) == (1, None), "n=3 letter ignored by said_other")
+    sb_put(db, 1L, 4L, "edit", "person", "b")
+    debug_assert(sb_state(db, 1L) == (1, None), "n=4 edit ignored")
+    sb_put(db, 1L, 5L, "message", "person", "b")
+    debug_assert(sb_state(db, 1L) == (1, Some(2L)), "n=5 person b -> other=2")
+    sb_put(db, 1L, 6L, "message", "agent", "s")
+    debug_assert(sb_state(db, 1L) == (1, None), "n=6 agent -> other=None (agent itself is non-person)")
+    sb_put(db, 1L, 7L, "message", "person", "a")
+    debug_assert(sb_state(db, 1L) == (1, Some(6L)), "n=7 person a -> other=6")
+    sb_put(db, 1L, 8L, "message", "person", "a")
+    debug_assert(sb_state(db, 1L) == (1, Some(6L)), "n=8 same person a -> other=6 preserved")
+
+    // Out-of-order/conflict/update/delete invalidate said_other_known.
+    sb_run(
+      db,
+      "INSERT OR REPLACE INTO entries(thread, n, kind, author_kind, author, ts, at) VALUES (1, 5, 'message', 'person', 'c', 't1-7', 5)",
+      [],
+    )
+    let (k_rep, _) = sb_state(db, 1L)
+    debug_assert(k_rep == 0, "INSERT OR REPLACE conflict invalidates said_other_known")
+
+    sb_run(db, "UPDATE thread_state SET said_other_known = 1 WHERE thread = 1", [])
+    sb_run(db, "UPDATE entries SET author = 'b' WHERE thread = 1 AND n = 8", [])
+    let (k_upd, _) = sb_state(db, 1L)
+    debug_assert(k_upd == 0, "UPDATE author invalidates said_other_known")
+
+    sb_run(db, "UPDATE thread_state SET said_other_known = 1 WHERE thread = 1", [])
+    sb_run(db, "DELETE FROM entries WHERE thread = 1 AND n = 8", [])
+    let (k_del, _) = sb_state(db, 1L)
+    debug_assert(k_del == -1, "DELETE removes thread_state row (invalidating said_other_known)")
+    db.close()
+  }
+}

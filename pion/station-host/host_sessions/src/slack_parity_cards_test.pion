@@ -1,0 +1,54 @@
+import "base_codec"
+import "host_upkeep"
+import "station_ops"
+
+test "slack-markdown & slack.test.ts: questionBlocks and answeredBlocks preserve nested ordered lists and answer parsing" {
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+  let md = "结论：\n\n1. 第一项\n   - 细则\n\n2. 第二项\n   - 细则"
+  let card = match base_codec::json_parse("{\"type\":\"options\",\"options\":[{\"label\":\"确认\",\"recommended\":true}]}") {
+    Ok(j) => j
+    Err(_) => panic("parse card")
+  }
+  debug_assert(slack_asks(card), "options card is askable")
+  let q = slack_question_blocks(md, card, words)
+  debug_assert(q.length() == 3, "questionBlocks has 3 blocks")
+  debug_assert(sfield(q[0], "type") == "markdown", "q[0] markdown")
+  debug_assert(sfield(q[1], "type") == "rich_text", "q[1] rich_text")
+  debug_assert(sfield(q[2], "type") == "actions", "q[2] actions")
+  match base_codec::json_get(q[1], "elements") {
+    Some(Arr(els)) => match base_codec::json_get(els[2], "offset") {
+      Some(Num(n, _)) => debug_assert(n.to_int() == 1, "q[1].elements[2].offset == 1")
+      _ => panic("missing offset")
+    }
+    _ => panic("missing rich_text elements")
+  }
+
+  let payload = base_codec::json_obj([
+    ("message", base_codec::json_obj([("blocks", base_codec::json_arr(q))])),
+  ])
+  let a = slack_answered_blocks(payload, "Lin", "确认", words)
+  debug_assert(a.length() == 3, "answeredBlocks has 3 blocks")
+  debug_assert(sfield(a[0], "type") == "markdown", "a[0] markdown")
+  debug_assert(sfield(a[1], "type") == "rich_text", "a[1] rich_text")
+  debug_assert(sfield(a[2], "type") == "context", "a[2] context")
+  match base_codec::json_get(a[1], "elements") {
+    Some(Arr(els)) => match base_codec::json_get(els[2], "offset") {
+      Some(Num(n, _)) => debug_assert(n.to_int() == 1, "a[1].elements[2].offset == 1")
+      _ => panic("missing offset")
+    }
+    _ => panic("missing answered rich_text elements")
+  }
+
+  // slack_answer_of extracts chosen option label from action value & state.
+  let press = match base_codec::json_parse(
+    "{\"actions\":[{\"action_id\":\"sf_answer\",\"action_ts\":\"1700.1\",\"value\":\"{\\\"l\\\":[\\\"先不改\\\",\\\"按今天累计\\\"]}\"}],\"state\":{\"values\":{\"b1\":{\"sf_pick\":{\"selected_option\":{\"value\":\"1\",\"text\":{\"text\":\"按今天累计\"}}}}}},\"channel\":{\"id\":\"C1\"},\"message\":{\"ts\":\"1700.0\",\"thread_ts\":\"1699.0\"},\"user\":{\"id\":\"U1\"}}",
+  ) {
+    Ok(j) => j
+    Err(_) => panic("parse press")
+  }
+  debug_assert(slack_answer_of(press) == Some(("按今天累计", false)), "slack_answer_of resolves option label")
+  debug_assert(slack_press_place(press) == ("C1", "1700.0", "1699.0", "U1"), "slack_press_place")
+  debug_assert(slack_press_ts(press) == "1700.1", "slack_press_ts")
+  debug_assert(slack_escape("a < b & c > d") == "a &lt; b &amp; c &gt; d", "slack_escape")
+  debug_assert(slack_cut("abcdef", 5) == "abcd…", "slack_cut truncates with ellipsis")
+}

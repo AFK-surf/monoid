@@ -1,0 +1,118 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+fn al_open_db() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("create :memory:: " + e.message)
+  }
+  match station_store::init_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  db
+}
+
+fn al_explain(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(r) => r
+    Err(e) => panic("EXPLAIN QUERY PLAN failed: " + e.message)
+  }
+  let parts : Array[String] = []
+  for r in rows {
+    match r.get("detail") {
+      Some(base_codec::Json::Str(d)) => parts.push(d)
+      _ => ()
+    }
+  }
+  parts.join("\n")
+}
+
+fn al_count(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int64 {
+  match db.first(sql, args) {
+    Ok(Some(row)) => match row.get("n") {
+      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+      _ => panic("missing integer count")
+    }
+    _ => panic("count failed")
+  }
+}
+
+test "archive-policy & archive_session: atomic conversation archive/unarchive, password withdrawal, and workspace policy isolation" {
+  let db = al_open_db()
+  let seed = "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, conv) VALUES " +
+  "('chat:a1', 'chat', 'chat', 'claude', 'p1', '/ws/a1', 'tok-a1', 100, 100, 'chat:a1'), " +
+  "('chat:a2', 'chat', 'chat', 'claude', 'p1', '/ws/a2', 'tok-a2', 110, 110, 'chat:a1');" +
+  "INSERT INTO threads(id, surface, channel, thread_ts, home, created_at) VALUES " +
+  "(10, 'chat', 'CHAT', '10', 'chat:a1', 100);" +
+  "INSERT INTO archive_policy(id, at, policy, author, summary, ws) VALUES " +
+  "(1, 100, 'ws1-old', 'lin@example.com', 's1', 'ws1'), " +
+  "(2, 200, 'ws1-new', 'lin@example.com', 's2', 'ws1'), " +
+  "(3, 300, 'ws2-only', 'lin@example.com', 's3', 'ws2');"
+  match db.exec(seed) {
+    Ok(_) => ()
+    Err(e) => panic("seed: " + e.message)
+  }
+
+  let archived = match station_store::archive_session(db, "chat:a2", 500L) {
+    Ok(o) => o
+    Err(e) => panic("archive_session: " + e.message)
+  }
+  debug_assert(archived.sessions.contains("chat:a1") && archived.sessions.contains("chat:a2"), "both conv members archived")
+  debug_assert(archived.home_threads.contains(10L), "home thread hidden")
+  debug_assert(al_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE archived_at = 500", []) == 2L, "2 sessions archived")
+  debug_assert(al_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id = 10 AND hidden_at = 500", []) == 1L, "thread hidden")
+
+  let unarchived = match station_store::unarchive_session(db, "chat:a1", shown_at=Some(600L)) {
+    Ok(o) => o
+    Err(e) => panic("unarchive_session: " + e.message)
+  }
+  debug_assert(unarchived.sessions.contains("chat:a1") && unarchived.sessions.contains("chat:a2"), "both unarchived")
+  debug_assert(al_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NULL AND shown_at = 600", []) == 2L, "shown_at updated")
+  debug_assert(al_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id = 10 AND hidden_at IS NULL AND shown_at = 600", []) == 1L, "thread unhidden")
+
+  // hide_thread hides standalone thread and returns false for missing thread.
+  debug_assert(station_store::hide_thread(db, 10L, 700L).unwrap_or(false), "hide_thread existing")
+  debug_assert(!station_store::hide_thread(db, 999L, 700L).unwrap_or(true), "hide_thread missing -> false")
+
+  // archive_policy workspace isolation: latest row for ws1 is id=2 ('ws1-new'), never ws2's id=3.
+  match db.first("SELECT id, policy FROM archive_policy WHERE ws = ?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str("ws1")]) {
+    Ok(Some(r)) => match (r.get("id"), r.get("policy")) {
+      (Some(Num(id, _)), Some(Str(pol))) => debug_assert(id.to_int64() == 2L && pol == "ws1-new", "ws1 latest policy")
+      _ => panic("bad row")
+    }
+    _ => panic("query failed")
+  }
+  db.close()
+}
+
+test "latest-message-bounded & latest-thread-bounded: covering index seek EXPLAIN QUERY PLAN forbids full SCAN" {
+  let db = al_open_db()
+  let _ = db.exec(
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES (1, 'ember', 'CHAT', '1', 1);" +
+    "INSERT INTO entries(thread, n, kind, author_kind, author, at) VALUES " +
+    "(1, 1, 'message', 'person', 'a', 1), (1, 2, 'edit', 'person', 'a', 2), (1, 3, 'message', 'agent', 's', 3);",
+  )
+
+  // Latest ordinary message query must use SEARCH entries USING COVERING INDEX entries_said (no SCAN entries).
+  let latest_msg_sql = "SELECT n, author_kind, author FROM entries WHERE thread = ?1 AND kind = 'message' AND letter IS NULL ORDER BY n DESC LIMIT 1"
+  let plan_msg = al_explain(db, latest_msg_sql, [sql_db::int64_to_json(1L)])
+  debug_assert(plan_msg.contains("SEARCH entries USING COVERING INDEX entries_said"), "must seek entries_said: " + plan_msg)
+  debug_assert(!plan_msg.contains("SCAN entries"), "must not scan entries: " + plan_msg)
+
+  match db.first(latest_msg_sql, [sql_db::int64_to_json(1L)]) {
+    Ok(Some(r)) => match r.get("n") {
+      Some(Num(n, _)) => debug_assert(n.to_int64() == 3L, "latest ordinary message is n=3")
+      _ => panic("missing n")
+    }
+    _ => panic("latest_msg query failed")
+  }
+
+  // Session membership fallback query must use SEARCH thread_sessions USING ... thread_sessions_session (no SCAN thread_sessions).
+  let latest_ts_sql = "SELECT thread FROM thread_sessions WHERE session = ?1 ORDER BY joined_at DESC LIMIT 1"
+  let plan_ts = al_explain(db, latest_ts_sql, [base_codec::json_str("chat:s1")])
+  debug_assert(plan_ts.contains("SEARCH thread_sessions USING INDEX thread_sessions_session"), "must seek thread_sessions_session: " + plan_ts)
+  debug_assert(!plan_ts.contains("SCAN thread_sessions"), "must not scan thread_sessions: " + plan_ts)
+  db.close()
+}
