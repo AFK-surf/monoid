@@ -87,7 +87,7 @@ fn RevIndex::guard_prunes(self : RevIndex) -> Unit {
 fn json_int64_of(v : base_codec::Json) -> Int64 { match v { Num(d, _) => d.to_int64(); _ => 0L } }
 
 fn RevIndex::since(self : RevIndex, since : Int64, limit : Int) -> Result[Array[IndexRow], String] {
-  let rows = ix(self.db.all("SELECT lower(hex(CAST(key AS BLOB))) AS k, kind, rev, removed, CASE WHEN removed IS NOT 0 THEN '' ELSE json END AS json FROM " + self.name + " WHERE rev > ?1 ORDER BY rev LIMIT ?2", [sql_db::int64_to_json(since), base_codec::json_int(limit)]))?
+  let rows = ix(self.db.all("SELECT lower(hex(CAST(key AS BLOB))) AS k, kind, rev, (removed IS NOT 0) AS removed, CASE WHEN removed IS NOT 0 THEN '' ELSE json END AS json FROM " + self.name + " WHERE rev > ?1 ORDER BY rev LIMIT ?2", [sql_db::int64_to_json(since), base_codec::json_int(limit)]))?
   let out : Array[IndexRow] = []
   for r in rows {
     let k = match sql_db::row_val(r, "k") { Str(s) => s; _ => "" }

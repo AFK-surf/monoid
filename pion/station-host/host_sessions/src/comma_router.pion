@@ -152,7 +152,8 @@ fn valid_router_email(raw : String) -> Option[String] {
   let s = http::ascii_lower(raw.trim())
   let at = s.index_of("@")
   if s.length() < 3 || s.length() > 254 || at <= 0 || at >= s.length() - 1 { return None }
-  if s.contains(" ") || s.contains("\n") || s.contains("\r") || s.contains("\t") { return None }
+  if s.contains(":") || s.contains(" ") || s.contains("\n") || s.contains("\r") || s.contains("\t") { return None }
+  if s.slice(at + 1, s.length()).contains("@") { return None }
   Some(s)
 }
 
