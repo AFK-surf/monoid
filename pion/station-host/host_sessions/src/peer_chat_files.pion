@@ -123,15 +123,63 @@ fn peer_put(db : sql_db::Db, data : String, home : String, req : host_mesh::Peer
 
 fn peer_path_sep() -> String { if station_sys::os_name()=="win32" { "\\" } else { "/" } }
 
-struct PeerClaims { attachments : base_codec::Json; staged : Array[String] }
+struct PeerClaims { attachments : base_codec::Json; claimed : Array[(String,String)]; dest : String; written : Array[String] }
 
 fn PeerClaims::clear(self : PeerClaims, data : String) -> Unit {
   let root = real_dir(data)
-  for file in self.staged { let _ = station_sys::unlink_under_nofollow(root,"remote/staged/"+file) }
+  // Delete only the exclusively claimed `.claim-<nonce>` snapshots, never the shared `remote/staged/<file>` path
+  // so a concurrent `session.put` re-staging the same transfer ID is never deleted.
+  for pair in self.claimed { let _ = station_sys::unlink_under_nofollow(root, pair.1) }
+}
+
+fn PeerClaims::rollback_written(self : PeerClaims) -> Unit {
+  if self.dest == "" { return }
+  for wname in self.written { let _ = station_sys::unlink_under_nofollow(self.dest,wname) }
+}
+
+fn PeerClaims::restore_claimed(self : PeerClaims, data : String) -> Unit {
+  let root = real_dir(data)
+  for pair in self.claimed {
+    let (orig_file, claimed_rel) = pair
+    // Restore to `remote/staged/<orig_file>` only if no newer `session.put` replaced it; drop stale claim otherwise.
+    match station_sys::publish_noreplace_under_nofollow(root, claimed_rel, "remote/staged/" + orig_file) {
+      Ok(_) => ()
+      Err(_) => { let _ = station_sys::unlink_under_nofollow(root, claimed_rel) }
+    }
+  }
+}
+
+// Stream-copy from a single open `ReadOnlyFile` handle into `dest_dir/dest_name` (O_CREAT|O_EXCL, nofollow)
+// in 256 KiB chunks so claiming up to 10 × 50 MiB attachments never buffers whole files in memory and
+// never re-opens a path that could be replaced concurrently.
+fn stream_copy_handle_new(ro : station_sys::ReadOnlyFile, dest_dir : String, dest_name : String) -> Result[Unit, Int] {
+  let h = station_sys::create_excl_open_under_nofollow(dest_dir,dest_name,mode=420)?
+  let expected_size = ro.size
+  let mut off = 0L
+  let mut failed = false
+  while off < expected_size {
+    let want = if expected_size - off > 262144L { 262144L } else { expected_size - off }
+    match ro.pread(off,want) {
+      Ok(chunk) if chunk.length() > 0 => {
+        match station_sys::file_pwrite(h,off,chunk) {
+          Ok(_) => off = off + chunk.length().to_int64()
+          Err(_) => { failed = true; break }
+        }
+      }
+      _ => { failed = true; break }
+    }
+  }
+  let closed = station_sys::file_rw_close(h)
+  if failed || !closed {
+    let _ = station_sys::unlink_under_nofollow(dest_dir,dest_name)
+    Err(-1)
+  } else {
+    Ok(())
+  }
 }
 
 fn peer_claim_files(data : String, peer : String, from : String, to : String, ws : String, workspace : String, given : base_codec::Json) -> Result[PeerClaims,sql_db::SqlError] {
-  let none = PeerClaims::{attachments:base_codec::json_null(),staged:[]}
+  let none = PeerClaims::{attachments:base_codec::json_null(),claimed:[],dest:"",written:[]}
   let items = match given { Null => return Ok(none); Arr(items) => items; _ => return Err(reject("files must be an array")) }
   if items.length() == 0 { return Ok(none) }
   if items.length() > 10 { return Err(reject("files: at most 10, each with id and name")) }
@@ -139,34 +187,86 @@ fn peer_claim_files(data : String, peer : String, from : String, to : String, ws
   let dest = match uploads_of(data,workspace) { Some(v) => v; None => return Err(reject("cannot open the chat's uploads")) }
   let root = real_dir(data)
   let sep = peer_path_sep()
-  let taken : Array[String] = []
-  let list : Array[base_codec::Json] = []
+  let now = remote_now()
+  let nonce = station_sys::random_hex(8).unwrap_or(now.to_string())
+  // Atomically claim ownership of every staged file up front by renaming to a private `.claim-<nonce>` path,
+  // then validate size via an open handle so concurrent `session.put` replacements cannot mix versions.
+  let claimed : Array[(String,String)] = []
+  let ready : Array[(String,String,Int64)] = []
+  let restore_all = fn() -> Unit {
+    for pair in claimed {
+      match station_sys::publish_noreplace_under_nofollow(root, pair.1, "remote/staged/" + pair.0) {
+        Ok(_) => ()
+        Err(_) => { let _ = station_sys::unlink_under_nofollow(root, pair.1) }
+      }
+    }
+  }
   for item in items {
     let id = field(item,"id")
     let name = optional(field(item,"name")).unwrap_or("file")
-    if id == "" || id.length() > 64 { return Err(reject("file "+name+" did not all arrive: send it again")) }
+    if id == "" || id.length() > 64 {
+      restore_all()
+      return Err(reject("file "+name+" did not all arrive: send it again"))
+    }
     let file = peer_file_key(peer,from,to,ws,id)
-    let size = match station_sys::read_file_under_nofollow_capped(root,"remote/staged/"+file,MAX_UPLOAD.to_int64()) {
-      Ok(contents) => {
-        match write_new(dest,file,contents) {
-          Ok(_) => ()
-          Err(-7) => match bytes_in(dest,file) { Some(old) if old == contents => (); _ => return Err(reject("a different file was already sent with this id")) }
-          Err(_) => return Err(reject("cannot keep the file in the chat's uploads"))
-        }
-        taken.push(file)
-        contents.length().to_int64()
-      }
+    let staged_rel = "remote/staged/" + file
+    let claimed_rel = "remote/staged/" + file + ".claim-" + nonce
+    match station_sys::publish_replace_under_nofollow(root, staged_rel, claimed_rel) {
+      Ok(_) => claimed.push((file, claimed_rel))
       Err(_) => {
-        let kept = match station_sys::file_open_ro_under_nofollow(dest,file) { Ok(f) => f; Err(_) => return Err(reject("file "+name+" did not all arrive: send it again")) }
-        let size = kept.size
-        let _ = kept.close()
-        size
+        restore_all()
+        return Err(reject("file "+name+" did not all arrive: send it again"))
       }
     }
+    match station_sys::file_open_ro_under_nofollow(root, claimed_rel) {
+      Ok(incoming) => {
+        let size = incoming.size
+        let _ = incoming.close()
+        if size < 0L || size > MAX_UPLOAD.to_int64() {
+          restore_all()
+          return Err(reject("file "+name+" did not all arrive: send it again"))
+        }
+        ready.push((claimed_rel,name,size))
+      }
+      Err(_) => {
+        restore_all()
+        return Err(reject("file "+name+" did not all arrive: send it again"))
+      }
+    }
+  }
+  let written : Array[String] = []
+  let list : Array[base_codec::Json] = []
+  for entry in ready {
+    let (claimed_rel,name,size) = entry
+    let ro = match station_sys::file_open_ro_under_nofollow(root, claimed_rel) {
+      Ok(f) => f
+      Err(_) => {
+        for wname in written { let _ = station_sys::unlink_under_nofollow(dest,wname) }
+        restore_all()
+        return Err(reject("cannot keep the file in the chat's uploads"))
+      }
+    }
+    let mut n = 1
+    let mut copy_name = ""
+    while copy_name == "" {
+      let cand = attachment_copy_name(name,now,n)
+      match stream_copy_handle_new(ro,dest,cand) {
+        Ok(_) => copy_name = cand
+        Err(-7) => n += 1
+        Err(_) => {
+          let _ = ro.close()
+          for wname in written { let _ = station_sys::unlink_under_nofollow(dest,wname) }
+          restore_all()
+          return Err(reject("cannot keep the file in the chat's uploads"))
+        }
+      }
+    }
+    let _ = ro.close()
+    written.push(copy_name)
     list.push(base_codec::json_obj([
-      ("path",base_codec::json_str(nodepath::join(sep,[workspace,"uploads",file]))),("name",base_codec::json_str(head_chars(name,200))),
+      ("path",base_codec::json_str(nodepath::join(sep,[workspace,"uploads",copy_name]))),("name",base_codec::json_str(head_chars(name,200))),
       ("size",base_codec::json_int64(size)),
     ]))
   }
-  Ok(PeerClaims::{attachments:base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list))),staged:taken})
+  Ok(PeerClaims::{attachments:base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list))),claimed:claimed,dest:dest,written:written})
 }
