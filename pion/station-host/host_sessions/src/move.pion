@@ -158,7 +158,7 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
 }
 
 // Methods of other stations' requests the mover answers (kept explicit so `move.vault.*` stays routed to `remote.pion`).
-let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved"]
+let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
   let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s)}

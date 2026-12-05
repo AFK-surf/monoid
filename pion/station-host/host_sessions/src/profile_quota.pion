@@ -622,11 +622,10 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         }
       }
       "claude" => {
-        let cred_dir = if is_machine { env_get(w, "HOME").unwrap_or("") + "/.claude" } else { home }
-        let cred_path = cred_dir + "/.credentials.json"
-        let creds = match disk_json(w, cred_path) { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-        let oauth = prop(creds, "claudeAiOauth")
-        let token = field(oauth, "accessToken")
+        // (renewed first where it runs out, and once more where the provider refuses it, under Claude Code's locks:
+        // quota.ts `claudeWithRefresh`, claude_oauth.pion)
+        let cred_dir = if is_machine { claude_machine_dir(w) } else { home }
+        let token = match claude_oauth_token(w, stop, cred_dir, is_machine, "", "") { Ok(t) => t; Err(_) => "" }
         if token == "" { return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)) }
         let ask_usage = fn(tok : String) {
           let hdrs = [("authorization", "Bearer " + tok), ("anthropic-beta", "oauth-2025-04-20")]
@@ -635,13 +634,10 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         let res1 = ask_usage(token)
         let final_res = match res1 {
           Ok((st, text, _)) if !quota_blocked(text) && claude_auth_status_code(st) && !(st == 403 && text.contains("oauth_scope_insufficient")) => {
-            let refresh_tok = field(oauth, "refreshToken")
-            if refresh_tok != "" {
-              match refresh_claude_oauth_token(w, stop, cred_path, creds, refresh_tok, now) {
-                Some(new_tok) => ask_usage(new_tok)
-                None => res1
-              }
-            } else { res1 }
+            match claude_oauth_token(w, stop, cred_dir, is_machine, token, "") {
+              Ok(renewed) => ask_usage(renewed)
+              Err(_) => res1
+            }
           }
           _ => res1
         }
@@ -694,36 +690,6 @@ fn quota_unanswered(detail : String, now : Int64) -> base_codec::Json {
   let fs = make_quota("unavailable", [], Some(detail), now)
   fs.push(("unanswered", base_codec::json_bool(true)))
   base_codec::json_obj(fs)
-}
-
-fn refresh_claude_oauth_token(w : World, stop : host_runtime::CancelToken, cred_path : String, creds : base_codec::Json, refresh_tok : String, now : Int64) -> Option[String] {
-  let url = env_get(w, "STILLFAIL_CLAUDE_TOKEN_URL").unwrap_or("https://platform.claude.com/v1/oauth/token")
-  let body = base_codec::json_stringify(base_codec::json_obj([
-    ("grant_type", base_codec::json_str("refresh_token")),
-    ("refresh_token", base_codec::json_str(refresh_tok)),
-    ("client_id", base_codec::json_str("9d1c250a-e61b-44d9-88ed-5944d1962f5e")),
-  ]))
-  let hdrs = [("content-type", "application/json"), ("accept", "application/json")]
-  match host_connects::http_request_cancel(w, stop, "POST", url, hdrs, body, 15000) {
-    Ok((st, resp, _)) if st >= 200 && st < 300 => match base_codec::json_parse(resp) {
-      Ok(j) => {
-        let new_access = field(j, "access_token")
-        if new_access == "" { return None }
-        let new_refresh = { let r = field(j, "refresh_token"); if r != "" { r } else { refresh_tok } }
-        let expires_in : Int64 = match prop(j, "expires_in") { Num(n, _) => (n * 1000.0).to_int64(); _ => 3600000L }
-        let oauth_fs : Array[(String, base_codec::Json)] = match prop(creds, "claudeAiOauth") { Obj(fs) => fs; _ => [] }
-        base_codec::json_obj_set(oauth_fs, "accessToken", base_codec::json_str(new_access))
-        base_codec::json_obj_set(oauth_fs, "refreshToken", base_codec::json_str(new_refresh))
-        base_codec::json_obj_set(oauth_fs, "expiresAt", base_codec::json_int64(now + expires_in))
-        let top_fs : Array[(String, base_codec::Json)] = match creds { Obj(fs) => fs; _ => [] }
-        base_codec::json_obj_set(top_fs, "claudeAiOauth", base_codec::json_obj(oauth_fs))
-        let _ = station_sys::write_file_atomic(cred_path, base_codec::json_stringify(base_codec::json_obj(top_fs)).to_bytes())
-        Some(new_access)
-      }
-      Err(_) => None
-    }
-    _ => None
-  }
 }
 
 fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, home : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {

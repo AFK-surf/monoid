@@ -1259,6 +1259,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_admission_needed = fn(_st : String) -> Unit { }
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
+  self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String) -> Unit { }
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }

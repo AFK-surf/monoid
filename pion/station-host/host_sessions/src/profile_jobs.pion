@@ -29,6 +29,8 @@ enum ProfileWork {
   AskHost(String,Bool)
   // Profile `id` shared or not: the request's body, who asked.
   Share(String,String,String)
+  // A skill of the agents' shared or not: its name, the request's body.
+  ShareSkill(String,String)
 }
 
 struct ProfileJob {
@@ -63,6 +65,8 @@ pub enum ProfileDone {
   HostSaid(Int64,String,Bool,String,String)
   // Profile `id` shared or not, as its share actor answered.
   Shared(Int64,String)
+  // A skill shared or not, as the share actor answered.
+  SkillShared(Int64)
   // Refused: why, in a request's words.
   Refused(Int64,Int,String)
 }
@@ -145,6 +149,16 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
         None => reply_text(503,"profiles are not shared on this station")
       }
       if r.status != 200 { self.told(Refused(self.ask,r.status,field(match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => base_codec::json_null() },"error"))) } else { self.told(Shared(self.ask,id)) }
+    }
+    ShareSkill(name,body) => {
+      let r = match self.share {
+        Some(sh) => {
+          let reply : Channel[host_http::Reply] = Channel::new(1)
+          if sh.send(host_upkeep::ShareMsg::Skill(name,body,host_http::Pending::waiting(reply))) { reply.recv().unwrap_or(reply_text(503,"station starting")) } else { reply_text(503,"station starting") }
+        }
+        None => reply_text(503,"station starting")
+      }
+      if r.status != 200 { self.told(Refused(self.ask,r.status,field(match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => base_codec::json_null() },"error"))) } else { self.told(SkillShared(self.ask)) }
     }
   }
 }

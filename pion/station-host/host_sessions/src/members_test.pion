@@ -118,3 +118,8 @@ test "R11 P1: member door serves GET /terminals and POST /terminals/:id/end with
     None => debug_assert(false, "DELETE /terminals must be handled")
   }
 }
+
+test "a read-only member may still post the reads that send what the client holds: a list's changes and a batch (admin.ts READS)" {
+  for p in ["/changed/chats","/changed/threads","/changed/sessions","/changed/shared","/batch","//changed//chats","changed/chats"] { debug_assert(reads_posted(p), p) }
+  for p in ["/changed/jobs","/changed/chats/","/changed","/batch/x","/threads/1/read","/changed/chats/1"] { debug_assert(!reads_posted(p), p) }
+}

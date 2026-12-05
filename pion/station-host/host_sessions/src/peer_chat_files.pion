@@ -10,7 +10,12 @@ fn peer_file(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : Stri
   let chat = field(request,"chat").trim()
   let path = field(request,"path")
   if chat == "" || path == "" { return Err(reject("chat and path are required")) }
-  let row = peer_thread(db,cloud,ws,chat)?
+  peer_file_in(db,data,cloud,ws,peer_thread(db,cloud,ws,chat)?,request)
+}
+
+// A file of conversation `row` read for another station (peer-files.ts), a piece at a time.
+fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, row : Map[String,base_codec::Json], request : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let path = field(request,"path")
   let rooms = db.all("SELECT s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",[
     sql_db::row_val(row,"id"),base_codec::json_str(field(cloud,"workspace")),base_codec::json_str(ws),
   ])?
@@ -46,7 +51,8 @@ fn peer_file_key(peer : String, from : String, to : String, ws : String, id : St
   crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr(args)).to_bytes())
 }
 
-fn peer_delivery_workspace(ask : base_codec::Json, ws : String) -> Result[Unit,String] {
+// `outside`: of a station of another workspace, its share or reply grant checked (xshare_serve.pion), naming its own (`as`).
+fn peer_delivery_workspace(ask : base_codec::Json, ws : String, outside : Bool) -> Result[Unit,String] {
   let to_ws = match prop(ask,"toWorkspace") {
     Null => ""
     Str(value) => value
@@ -54,7 +60,7 @@ fn peer_delivery_workspace(ask : base_codec::Json, ws : String) -> Result[Unit,S
   }
   match prop(ask,"as") {
     Str(v) if v != "" && to_ws == "" => return Err("cross-workspace delivery requires a target workspace: update this station and try again")
-    Str(v) if v != "" && v != ws => return Err("that chat is not open to writes from another workspace")
+    Str(v) if v != "" && v != ws && !outside => return Err("that chat is not open to writes from another workspace")
     Null | Str(_) => ()
     _ => return Err("invalid caller workspace")
   }
@@ -63,7 +69,7 @@ fn peer_delivery_workspace(ask : base_codec::Json, ws : String) -> Result[Unit,S
 }
 
 fn peer_put(db : sql_db::Db, data : String, home : String, req : host_mesh::PeerRequest, request : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
-  match peer_delivery_workspace(request,req.workspace) { Ok(_) => (); Err(e) => return Err(reject(e)) }
+  match peer_delivery_workspace(request,req.workspace,req.outside) { Ok(_) => (); Err(e) => return Err(reject(e)) }
   let from = field(request,"session")
   let to = field(request,"to")
   let id = field(request,"id")

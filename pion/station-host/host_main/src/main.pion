@@ -150,7 +150,7 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
   for fd in [mcp, api, control] { let _ = host_runtime::keep_from_children(fd) }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
-  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None}
+  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, updates:None}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
@@ -207,13 +207,14 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   open_schema(w,data + "/stillfail.db")?
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let id = public_id(seed(w,data + "/mesh")?)?
-  with_actors(w,data,id,fn(actors : Actors) -> Unit {
-    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors))
+  let token = host_runtime::CancelToken::new()
+  with_actors(w,data,id,token,fn(actors : Actors) -> Unit {
+    let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors,token))
   })?
   result.recv().unwrap_or(Err("station actors stopped"))
 }
 
-fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, app : String, actors : Actors) -> Result[Unit, String] {
+fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken) -> Result[Unit, String] {
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
   let plane = host_mesh::PlaneInbox::new()
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
@@ -225,7 +226,6 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let opened : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
     match opened { Ok(b) => boxes.push(b); Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) } }
   }
-  let token = host_runtime::CancelToken::new()
   let failed = AtomicInt::new(0)
   let ready : Channel[Bool] = Channel::new(3)
   let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::new(128)
@@ -260,12 +260,32 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
     spawn(owners, fn() -> Unit { host_sessions::run_host_load(w,data,plane,token) })
     let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
+    // (the watches of the skills it shares and copies: edits to them followed)
+    spawn(owners, fn() -> Unit { host_connects::follow_shared_skills(w,token,share) })
+    // (the workspaces' mesh directory, mesh/scope-sync.ts: relay records and announcements kept level with each peer)
+    let mesh_dir = host_mesh::MeshDirHandle::start(w,owners,data,host_mesh::seed_hex(key.seed),plane)
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
     let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
     let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
     // (other stations' reads of the drive with its grants, and the copies into it: drive/module.ts)
     let drives = host_connects::DriveService::start(w,owners,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)
+    let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane))
+    // (the agents' memory kept level with the workspaces' other stations: share/memory.ts, its worker `reader`'s)
+    let memory = host_upkeep::MemoryHandle::start(w,owners,data,reader,plane)
+    // (a workspace's PROJECTS.jsonl changed: its members' devices told `projects`, events.ts `projectsChanged`)
+    spawn(owners, fn() -> Unit {
+      while true {
+        let ws = match memory.projects_told() { Some(x) => x; None => break }
+        let of = base_codec::json_stringify(base_codec::json_obj([("workspace",base_codec::json_str(ws))]))
+        if sessions.try_send(host_sessions::Request::Told("projects",of,of,"projects\u{0}"+ws)) { host_sessions::wake() }
+      }
+    })
+    // (the station's and its runtimes' updates, their changes told to the overview's readers)
+    let updates = host_upkeep::UpdatesDoor::new()
+    let release_said = start_updates(w,owners,data,app,updates,plane,token)
+    control.updates = Some(updates)
+    spawn(owners, fn() -> Unit { while updates.next_change() { if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() } } })
     let export_cmds = exporter.cmds
     spawn(owners, fn() -> Unit {
       while true {
@@ -276,6 +296,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
     })
     let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions,share=Some(share))
+    // (chats shared with other workspaces and from them: xshare.pion)
+    let xshare = host_sessions::XshareHandle::start(w,owners,data,plane,sessions)
     // (the repositories, settings, jobs and sizes a move carries, as the station taking them answers)
     let move_items = host_sessions::MoveItems::start(w,owners,data,plane,sessions)
     let rig_bridge_ch = spawn_rig_host_bridge(w,owners,data,ver,plane,devices)
@@ -285,14 +307,16 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     control.attach_passwords(w, passwords)
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
-      spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies) })
+      // (the managed MCP servers run once this station took over, and follow config.json from then on)
+      managed_mcp.config_changed()
+      spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp)) })
       let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
       let _ = plane.member_duplex(duplex_queue)
       let duplex_connects = connects.clone()
@@ -319,19 +343,20 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             }
             let routes = host_http::Routes::new()
             if i == 0 {
-              host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves),data=data)
+              host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves),data=data,xshare=Some(xshare))
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
-              if local_admin { register_backup_settings(w, routes, data, copies) }
-              register_host_routes(w,routes,data,local_admin,parts,resources)
-              register_updates_check(routes,app,admin_pool,local_admin)
-              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,share=Some(share))
+              if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
+              register_host_routes(w,routes,data,local_admin,parts,resources,plane)
+              register_updates_check(routes,app,admin_pool,local_admin,updates)
+              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,plane,share=Some(share))
               register_copilot_door(routes,data,share)
               register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
               register_drive_routes(w,routes,data,admin_pool,drive_state,local_admin)
               register_screens_browser_routes(w,routes,data,move scr_connects,local_admin)
               register_ui_ask(w,routes,admin_pool)
               if parts {
+                register_memory_parts(w,routes,data,memory)
                 register_admin_upkeep(w,routes,data,sessions,upkeep,admin_pool)
                 register_memory(w,routes,exporter,upkeep.memory)
               }
@@ -371,11 +396,17 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     plane.input.close()
     rig_bridge_ch.close()
     share.stop()
+    managed_mcp.stop()
+    memory.stop()
+    mesh_dir.stop()
     copies.stop()
     drives.stop()
     resources.stop()
+    updates.stop()
+    release_said.close()
     exports.close()
     moves.stop()
+    xshare.stop()
     move_items.stop()
     admin_pool.stop()
     host_runtime::cancel(session_stop)

@@ -18,6 +18,19 @@ An HTTP door is one actor: a handler that waits on another actor (`/mcp`,
 through `Handler::Later`, never by blocking it. Standalone `update` CLI
 (`host_main/src/update_cli.pion`) delegates to `station_cli::run_update_command`.
 
+The station's and its runtimes' updates (station/src/updates/updates.ts) are host_main's updates thread
+(`updates*.pion`), reached through host_upkeep's `UpdatesDoor`: pages' asks (members' `POST /updates…`, the local
+admin's `/updates/check`, the launcher's `hup` for `channel` and `replace --wait`) and the plane's `release` go in its
+queue; what blocks (a feed, a registry, `--version`, an installer, an npm) runs on a worker of its scope, what it came to
+kept under `Works`' lock and the thread woken once. Its lines are kept in the door for the overview (said in each
+reader's language, `Said`), each change telling the sessions actor to publish it. The settings are config.json's
+(`autoUpdate`, `autoUpdateAfter`, `autoUpdateWhen`, `updateChannel`) through `update_config`; the station updates itself
+by station_cli's `plan_update`/`take_delta` and the installer the running release carries (run/update.started, .step,
+.exit, .log, followed by whichever process runs then), back to an earlier release by host_upkeep's `install_back`.
+Runtimes are installed, updated and removed the way they were installed (POSIX and Windows PATH rules; their latest read
+from the registry npm is told to use, `npm_config_registry`), including Codex repair (`repair_codex`) and the Windows
+scheduled-task station installer (`start_installer_windows`). Not yet here: a Node of the station's own for npm.
+
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes, the drive's) for the `Viewer` they carry, within that
 viewer's workspace, answering with headers of its own where it has them (`MemberAsk::answer_headers`: a drive read's
@@ -117,6 +130,33 @@ idle warm runner and makes a busy one start again before its next turn (`every_c
 on chats and sessions (`member_chat_marks.pion`, marks.ts: kept, dismissed, named by hand, widget states) are written
 straight to the store; a read-only member may still mark their own (`own_mark`, admin.ts `OWN_MARKS`).
 
+A member's archive and show-again (`member_unarchive.pion`: `POST|DELETE /threads/:id/archive`, `DELETE
+/sessions/:key/archive`, lifecycle.ts `archiveBy`, `archiveChat`) write the store on the sessions actor at once and bring
+the files back on a thread of the actor's scope once it holds the session's room (host_upkeep `unarchive.pion`, `unarchive_session.pion`:
+archive.ts `restoreWorkspace`, `restoreFile`, `unlockWorktrees` under the room's `archive.lock`, the current runtime
+session's transcripts found by the locator); a turn of a session whose room is still cold waits for that restore
+(`files_wait` in `deliver_pending`, hub.ts `restoreArchive`), and one whose restore failed fails once with why. A chat's
+title made anew and a selection's intent (`member_infer.pion`, `infer_job.pion`, `infer_run.pion`: regenerate-title.ts,
+selection-intent.ts) ask a model on the wait pool, text-only, on a process or Codex app-server of their own (`run_child`
+reporting to mailboxes of the helper's own, never the sessions actor's) or a keyed profile's chat completions; a title is
+kept by the sessions actor only while no person named the chat and no later request asked for one meanwhile.
+
+What a member asks of a session's run (`session_actions.pion`, api/routes/hub.ts) goes as Node's actor takes it. A stop
+lets go of its wait and of what it had yet to take; a turn under way is asked to end (Claude Code an `interrupt` control
+request, its process ended after `STOP_GRACE_MS`; other runtimes their process) and ends `aborted`, never failed, its
+chat told `station.notice.stopped` (`owner.stopping`). A retry's notice is let go (`cancel-retry`), a limit's failure
+moved to another account of its runtime (`reassign`, `select_profile`, a `resume` turn told GO_ON_AFTER_SPENT), an idle
+process ended (`evict`), a session's ended jobs taken off its record (`DELETE /sessions/:key/jobs`, `JobManager::forget`).
+Turns a restart cut off (`adopt_turn.pion` `end_cut_off`) wait in `owner.interrupted`, said in the overview
+(`interrupted`) to their workspace's members, until one is taken up again (RESUME_AFTER_RESTART) or let be. A session
+waking from its own waits without posting is reminded as its starter asked (`silent_progress.pion`, store.ts
+`progressOf`). A conversation's own chat is made once and other sessions brought into a chat of the pages
+(`member_threads.pion`, lifecycle.ts `ensureConversationChat`, `addToThread`); `POST /dev/inject` is a development
+station's alone (STILLFAIL_DEV=1), for its managers. A session's process is started ahead of a message (`warm`: a
+`warm_only` turn on its runner, waiting for its first) and its context cleared (`clear`, `session_context.pion`: its
+conversation kept as one it ran in and none now); the next conversation that starts with none is told so (actor.ts
+`wasCleared`: instructions.ts `cleared`, or `afresh` where cleared to go on afresh, and `longChat`).
+
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
 `profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
 (`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the
@@ -142,19 +182,67 @@ epoch), built on a thread of a build's own from this station's `outflowUsage`/`o
 them `comma.changed` with this station's reads (`comma_activity.pion`, `OwnerActivity`). host_connects' Comma worker
 pages both indexes to Comma (`comma_index_io.pion`) through `CommaBridge.index_in`; with no keeper running none is sent.
 
+Chats shared with other workspaces (station/src/xshare/index.ts, api/routes/xshare.ts) are host_sessions' `XShares`
+(`xshare*.pion`, a thread of its own and one more reading and writing for other workspaces' stations): it keeps
+`<data>/xshare/state.json` in Node's format (its seven tables in the order written, read once the run lock is this
+process's), writes `chat_shares` through station_store `chat_shares.pion` on a connection of its own (the views of a
+share's chats told through the sessions actor, `Request::SharesChanged`), serves `xshare.trusts` to the workspace's own
+stations and `xshare.list`/`roster`/`changed` and `session.read`/`file`/`put`/`message` to other workspaces' (host_mesh
+`outside.pion`) for what is shared with the workspace they name (`as`) or under a reply grant, and answers what it asks
+by token, never waiting on another station (`xshare_reconcile.pion`: a round at a time, its trust asks fanned out to the
+workspace's stations). The members' `PUT /sessions/:key/xshare` and `PUT /xshare/hosts` go to it on the wait pool, the
+station's own door's `/admin-api/…` as `Handler::LaterText`; the agents' chat_list, chat_read and session_send reach
+another workspace's chat through it (`XshareHandle::send_to`, `borrowed`, which never waits on the actor).
+
 Profiles shared between stations are host_upkeep's share actor (`share*.pion`, its own thread): it serves `share.*`
 over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
 copies in `config.json` in Node's format, and lends a subscription's login for each process a borrower starts
 (host_sessions `borrow.pion`: a turn on a copy waits for its lend; a Codex login is renewed first by the app-server
 running on it here, an Antigravity CLI sign-in by `agy models` on the share actor's renewer thread (`share_agy.pion`),
 a borrowed Copilot subscription leases an expiring API credential via `share.copilotLease` offloaded to `CopilotExchanger` (`share_copilot.pion`) and streams through the hijacked `/copilot-api/:key/:profile/*` door (`host_main/src/copilot_door.pion` + `hn_http_stream_to_fd`),
-a lend waiting 10 s at most). Cross-station account concurrency limits coordinate over `share.slotClaim`, `share.slotRelease`, `share.slotRenew`, and `share.slots` (`share_slots.pion`, combining host local active sessions with remote peer slots and waking `host_sessions` on slot release); `share.quotaReset` and symlink-safe atomic `share.get`/`share.put` for shared skills live in `share_reset_put.pion`. A share is lent only in the workspace its request was admitted in.
+a lend waiting 10 s at most). Cross-station account concurrency limits coordinate over `share.slotClaim`, `share.slotRelease`, `share.slotRenew`, and `share.slots` (`share_slots.pion`, combining host local active sessions with remote peer slots and waking `host_sessions` on slot release); `share.quotaReset` lives in `share_quota_reset.pion`. A share is lent only in the workspace its request was admitted in (a lend no session names, an allowance's reset: the first workspace, the home one first, that the copy serves and its host is in).
+Team skills are shared there too (`share_skills.pion` the host's half, `share_skill_copies.pion` a copy's): config.json `sharedSkills` told to the home workspace's stations, copied into `<data>/share/<id>/skill` and linked into the skills of the workspace it was had in, an edit there sent back on its version (`share.put`, an older one kept beside as `SKILL.conflict-<station>.md`), its files read, hashed and checked by the memory program's rules (`share_skill_files.pion` over `memory::skill_hash`/`skill_given`); `POST /skills/:name/share` (member door and `/admin-api`) is the share actor's. Edits are followed by host_connects' `follow_shared_skills` (its own thread, one watch per directory as `skill_watch_dirs` says, told through `ShareHandle.skill_watch`), never by looking on a timer.
+A Claude login an allowance's reset or read uses is renewed as oauth.ts renews it (host_sessions `claude_oauth.pion`: under Claude Code's locks, the machine's in the Keychain on macOS, saved where it was); a Codex reset's app-server runs on the station's environment less `codex_scrubbed`, its profile's over it (`codex_reset_launch`).
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
 
+The vault's member routes (host_vault `member_routes.pion`): its plain items (`plain_routes.pion`: `GET /vault/plain`,
+`/vault/plain/item`, `PUT /vault/plain`, `/vault/plain/lasts`, a locked vault taking deletions alone), `POST /vault/browses`
+(an owner device's signed answer kept in `vault_cross_listings`, `browse.pion`), `GET /vault/cross-uses`, `GET /vault/uses`
+and `PUT /vault/joins/dismiss`. A use asked by an agent (`secret_use`, `secret_save`, `secret_reask`) posts its card in the
+asking chat as it is asked (host_sessions `vault_cards.pion`), and a person's decision is told to that session before the
+answer goes (`told.pion` `VaultDoor::decided`, `Request::Notified`): never an answer that says a card was posted when none was.
+
+Managed MCP servers (station/src/tools/managed-mcp*.ts) are host_upkeep's `ManagedMcp` actor (`managed_mcp*.pion`,
+`mcp_client.pion`: stdio and streamable HTTP; a legacy `type: "sse"` server is refused by name), restarted with a backoff
+and given up after five short crashes, served to the workspace's stations as `mcp.list`/`mcp.call` and listed and called
+from theirs (`<6 hex of the station>_<server>`); members' `GET/PUT /mcp-servers`, `POST /mcp-servers/reload` and
+`/mcp-servers/:name/reload` and the `mcp_servers` tool are host_sessions' `managed_mcp_door.pion`, a call or list that
+waits on a server run on the wait pool (`McpListJob`, `McpCallJob`).
+
+The agents' memory (share/memory.ts) is host_upkeep's memory thread (`memory_*.pion`): `memory.get`, `memory.blobs` and
+`memory.put` served and asked one exchange at a time, the reader's `--builder memory` doing the reads, hashes and merges,
+a narrow inotify/kqueue watch on what `memoryFollowed` names (`memory_watch.pion`, `host_upkeep/native/memory_watch.c`, none on
+Windows), a person's edit from a page (`PUT /memory`, host_sessions `member_memory.pion` on the wait pool) and the parts'
+door's `memory.level`, `memory.kept` and the peer `memory.get` (host_main `admin_memory_skills.pion`) answered on that thread.
+
 What of this machine the station uses (station/src/resources/watch.ts) is host_upkeep's process watch
 (`process_watch*.pion`, its own thread): looked at only while a page asks, each process put to a chat, the agents or
-the station; `GET /parts/route/resources` waits on it through `Handler::Later`.
+the station; `GET /parts/route/resources` waits on it through `Handler::Later`. A member's `POST
+/resources/processes/:pid/end` (usage.ts `resourceRoutes`) is checked against `resourceChats` for them on the sessions
+actor, then ended on the watch's thread (`ProcessWatchHandle::end`: SIGTERM to a chat's process, never an agent's
+runner, SIGKILL `KILL_AFTER_MS` later where the same is still there).
+
+Members' routes Node serves through its parts (host_sessions `member_ops.pion`): `GET /usage/calls/:session` and `GET
+/usage/workload` read on the sessions actor's connection (`answer_read`, their cursors checked as usage.ts
+`cursorInteger`); `PUT /auto-chats` and `PUT /runtimes` kept in config.json through
+`update_config`, the share actor told at once (`ShareHandle::config_changed`) and a turned-off runtime refused where a
+profile is picked (`select_profile`, sessions/accounts.ts `runOn`); `POST /mode` writes `rig_pending` through the plane,
+the one writer of cloud.json (`PlaneInbox::persist_rig_pending`). `GET /link-preview` (`link_preview.pion`,
+`link_page.pion`, `link_fetch.pion`) runs on the wait pool: a name resolved once (host_native `lookup_all`), every
+address checked public, the connection made to those addresses over the host's own shell sockets (never a proxy, never
+the shell's `fetch`, whose entry race would dial the name again), each redirect checked again, `identity` asked and any
+other coding not read; `gh api` through host_upkeep `run_output`, a big picture boxed by the shell's `image.thumb`.
 
 This station's copies (station/src/replica/copies.ts, peers.ts, places.ts) are host_upkeep's copies actor
 (`copies*.pion`). Nothing waits on it: what others tell it (the sessions program's changes, what the sessions actor
@@ -259,7 +347,53 @@ records. A `sync.put`'s packed pieces are spooled by host_mesh as they come (PAC
 `<exe> <...>/sandbox-bridge.mjs host '<json>'`). Peer admission in `host_mesh` follows `peers_current` (allowing
 offline `cloud.json` static peers when the control plane is unreachable).
 
+What the station tells an agent apart from its chat (a job's end, restart or `stillfail-job notify` words, its
+workspace over its limit, another station's chat's state) is a station notice in the sessions actor's `InboxNotices`,
+never an entry people read: the local `JobManager`'s `on_notify` and the patrol thread's `Request::StationNotice` reach
+it as `Remoting::notify` does. `stillfail-job screen` (`POST /jobs/screen`) is the #jobs program's one screen queue
+(`JobsHost::screen_asked`), its held claims kept in `<data>/jobs/screen.json` in Node's format and taken up as the
+station starts (`screen_claims.pion`). A session_send's files are copied on the wait pool (`letter_files.pion`) and
+its letter kept by the actor (`Request::LetterFiled`); feedback_send/feedback_reply post signed to the cloud there too
+(`feedback.pion`, declared only on a stable still.fail station). Each member's Git commit identity is Node's
+`<data>/git-identities.json` (v2), given each process and job as GIT_CONFIG_* (`git_identities.pion`, a warm runner's
+signature carrying it); a draft's files on the board are `<data>/board-files` shared with Node (`board_files.pion`,
+looked at and carried on the wait pool, the drafts kept by the actor); chat_configure's `for` says the change in the led
+chat, coded, and tells a leader on another station to let it go (`lead_notice.pion`);
+the station's own door reads a chat's files as a member's does (`session_files_local.pion` over `member_files.pion`).
+`tests/e2e/member-workspaces.test.ts` checks these and each workspace's routes on the real host.
+
+A workspace's projects are its agent home's PROJECTS.jsonl in Node's lines byte for byte (`projects_jsonl.pion`,
+`projects_info.pion`: info.ts's watermarks, deletions and decision ids; each write made on what it read and read again
+when the file changed meanwhile, a private file kept 0600): `GET/PUT /projects/info`, a person's
+`PUT /threads/:id/classification` (locked against agents, its project registered), `POST /threads/:id/proposals/:id/resolve`
+(`proposals_resolve.pion`), `POST /projects/rename` and `POST /projects/merge` (`projects_rename*.pion`, peer
+`thread.classify` rename fan-out), and the `project_manage` MCP tool (`project_manage.pion`, 6 actions) live in
+`projects_routes.pion` and `host_sessions`; each person's default project per preset is the store's `preset_projects`
+with its rename watermarks (`preset_projects.pion`, preset-records.ts and preset-projects.ts); presets and background
+git clones (`POST /presets/clone`, `DELETE /presets/clones/:id`) are `presets*.pion`, `preset_records.pion`, and
+`preset_clones.pion`, chat_configure's `preset` taken from it. `tests/e2e/projects-members.test.ts` checks them on the
+real host.
+
 Rig device tunnels run over `host_mesh`'s multi-stream `stillfail/http/1` acceptor (`forward_plane.pion`, keeping the control connection accept loop alive and reclaiming single streams via `DuplexQueue` + `front_link` dual-FIN without closing the parent connection), authorized strictly by authenticated mesh peer station ID into `host_devices` (`rig_cloud.pion` + `rig_handlers.pion`). `host_devices` aligns 1:1 with Node `<data>/mesh/cloud.json` (`rig` + `joined[].rig`) and `<data>/rig/grants.json` (Ed25519-signed devices defaulting to `open: false`, signed `settings`/`deviceSettings`, `scopedGrants`/`scopedRevoked`), partitions rigs strictly by `(workspace, station)`, keeps `probe: true` zero-dial without renewing `last-used`, and cuts active tunnels immediately on `reload_rig_grants`, revocation, device detach/rebind, or workspace leave (`run_rig_cloud_sync_watcher` + `peer_duplex_check`).
+
+The workspaces' mesh directory (mesh/scope-sync.ts, scope-directory.ts, relay-records.ts, announcements.ts) is
+host_mesh's `MeshDirHandle` (`mesh_dir*.pion`, a thread of its own with its own connection to the store): each full
+workspace a scope of the endpoint's mesh (`iroh.meshConfigure`/`meshRemove` asked of the plane, the front's
+`meshScopes` told back), relay records and announcements checked by Ed25519 as Node checks them (`mesh_records.pion`)
+and kept in the store's `mesh_*` tables (`mesh_store.pion`), each peer brought level by `meshRelays.exchange` then
+`meshScopes.exchange` only as a roster or a record changes, `meshRelays.revoke` answered by the issuer alone. The
+`relays` tool (host_sessions `relays_tool.pion`) changes the ways through the plane after reaching the relay
+(`probe_relay`) and lists, enrolls and revokes mesh relays through the directory. Through a hub, station_list's
+describes and a search ask every station at once (`fanout.ask`), and a serverless station sleeps as hub-sleep.ts says
+(host_mesh `hub_fanout.pion`: idle when no turn, job, terminal or mailbox message runs, `StationBusy` said by
+the sessions actor and the terminals' pump; let sleep, it stops as at any stop and never dials the hub again).
+This station's side of `stillfail-rescue` (rescue/trust.ts, client.ts) is the plane's (host_mesh `rescue_plane.pion`,
+`rescue_dial.pion`): its rescue's id bound by the station's key in `describe` (v2 with the rescue's direct addresses
+while they hold), `<data>/rescue/trust.json` written a second after the roster or the ways change, the peers' bindings
+kept in `<data>/rescue/peers.json` only as their own signature verifies them, and `station_rescue` (host_sessions
+`rescue_tool.pion`, on the wait pool) calling a peer's rescue on a connection of its own, refused while that station
+still answers `describe` unless forced with a reason; `upgrade_rescue` hands the rescue the signed feed and the build,
+which it checks itself.
 
 host_native compiles the station shell shim and SQLite shim once. Sessions
 owns the completion queue but the plane's answers, which host_mesh's `run_shell_side` takes from the shell's side lane
@@ -268,6 +402,33 @@ has not gone round for 10 s outside a wait (on macOS with every thread's stack s
 ends the process once the actor, told to stop, has not begun stopping in 8 s or is still stopping after 20 s, so the
 station after it takes over at once instead of after the launcher's 30 s and a SIGKILL. Synchronous search users acquire the shared shell
 for the same data directory and release it when their scan ends.
+
+The connects' routes through the pages (api/routes/connects.ts `POST /connects`, `/connects/:id/session`, `/reconnect`,
+`/slack-app`; slack.ts, feishu.ts, comma.ts, group.ts; connects/workspace.ts `POST /connects/:id/move`) are host_sessions'
+`ConnectsDoor` (`connects_door.pion`), a member's and the station's own door's (`/admin-api/...`) alike: a connect of
+another workspace none of the asker's, a read-only member refused by `member_refused`; what writes only the store (a
+single-session connect's binding, the viewer's Slack identities) on the sessions actor, everything that asks Slack,
+Feishu or another station on `connect_pool` (`connects_calls.pion`, `connects_feishu.pion`), which writes config.json
+through `update_config` and hands the actor `Request::ConnectsDone` (the connects run again, a reconnect's worker
+started anew, the overview told and put in the answer). A connect is added as `putConnect` adds it (`connect_put.pion`:
+its run checked against the profiles, its owner, its stations a manager's, a joined workspace's its own, each kind's part,
+none another station of its workspace runs already: `connect.list` asked and answered by fingerprint). Slack's app API
+goes with the asker's own configuration tokens, rotated and kept in `slackConfigTokens` (`slack_apps.pion`); apps made
+wait in `slackApps`; both and Feishu's scans are the overview's `slackApps`, `slackTeams`, `feishuRegistrations`, of the
+viewer's own. A Feishu scan (`feishu_apps.pion`) is kept in Node's `<data>/feishu-registrations.json` (0600) from its
+link to its connect, asked on by one registrar thread (`run_registrar`, Feishu's interval, resumed as the station starts)
+and saved as its connect by itself where its context was given, once (`complete_registration`, under the registrations'
+lock, shared with an older client's save). Slack's and Feishu's stand-ins are `STILLFAIL_SLACK_API` and
+`STILLFAIL_FEISHU_API` (`tests/e2e/connects-routes.test.ts`). A chat relayed (api/routes/hub.ts `/threads/:id/relay`,
+`/relay/people`; sessions/relay.ts) goes the same way (`relay.pion`, `relay_platforms.pion`): its places, people and
+first message asked of Slack, Feishu or the group connect's worker (`GroupOutboundCmd::Places`, `People`, `OpenTopic`)
+on the pool, the store read there through a connection of its own, what is kept (the thread, its agent joined,
+`relayed_to`, the station's words both sides, the agent told) written by the actor (`keep_relay`). Its thread is kept
+where that connect's messages find theirs (`slack:<team>`, `feishu:<tenant>`, `group:<connect>`; a Feishu reply's root
+message), so replies there reach the agent. Not here yet: the agent's first post folded into the opening message
+(`hub.openings`), and a Slack bot's own `channels:join` (the shell gives no headers, so no open channel is offered;
+one asked to join by id is joined). Not here yet: an effort checked against what the profiles
+report (accounts.ts `modelEfforts`) and a Slack 429's own `Retry-After` (the shell gives no headers: a second is waited).
 
 A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
 its words through station_connects' `slack_markdown_blocks`; a press (Socket Mode `interactive`, acknowledged by the
@@ -353,7 +514,7 @@ given in the release's `main.js`, never as STILLFAIL_PION_READER, which the laun
 with `STILLFAIL_MB_STATION_BIN` (a dev cloud, a real iroh relay, the owner's real core) runs in its own
 `station-host-token` job, as does `overview-workspaces.test.ts` (each member's overview of their own workspace alone,
 asked and told on a stream coming back, put through the real core's `Overview` shape; the member door's client is
-`member-door.ts`). `ways-told.test.ts` (in `station-host-e2e`'s `faults` shard) has a member change a workspace's ways on one
+`member-door.ts`). `xshare-workspaces.test.ts` (in `station-host-e2e`'s `faults` shard) shares a chat of one host's workspace with two hosts of another and a station of none: what each may reach, read and write, trusts vouched, reply grants, a share lapsed and one stopped. `ways-told.test.ts` (in `station-host-e2e`'s `faults` shard) has a member change a workspace's ways on one
 of two hosts: each tells the test's cloud `ways.put`, once a socket, and the other's devices are told `event: ways`. A cloud
 entry's race (the shell's `race`, from curl's `CONNECT_TO` form that `cloud_entry.pion` gives: the release feed, rollbacks
 and the `update` command) is checked against mock TLS servers by `host_upkeep/tests/integration.mjs`; the presence device tools on

@@ -40,6 +40,10 @@ struct LeftRunner {
 }
 
 struct TurnOwner {
+  // The station's managed MCP servers, when it keeps any.
+  mcp : Option[McpServers]
+  // The agents' memory kept level with the workspace's other stations (PUT /memory writes through it).
+  memory : Option[host_upkeep::MemoryHandle]
   rooms : RoomUses
   mut inbox_changed : Bool
   assets : String
@@ -61,6 +65,16 @@ struct TurnOwner {
   port : Int
   // The turns each session ended without a state since its last message (nudge.pion).
   nudging : Map[String,Nudging]
+  // The turns a person stopped (hub.ts `stop`), by session: each ends as stopped, not failed.
+  stopping : Map[String,String]
+  // When each session was last reminded to post how it goes (silent_progress.pion), wall ms.
+  progress_reminded : Map[String,Int64]
+  // Sessions whose turn a restart cut off, waiting for a person to take them up again or let them be (hub.ts
+  // `interruptedByRestart`).
+  interrupted : Map[String,Bool]
+  // Sessions whose context a person cleared to go on afresh (`readBack`), told so as their next conversation starts
+  // (session_context.pion).
+  read_back : Map[String,Bool]
   // Pending waiting-turn deadlines (waiting_timers.pion), by session key.
   waiting : Map[String,WaitingTimer]
   // Sessions archived since the station last let go of what was theirs (forwards).
@@ -127,8 +141,10 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
   Ok(())
 }
 
-fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None) -> Result[Unit,String] {
+fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None) -> Result[Unit,String] {
   cancel_waiting(owner,key)
+  // (a conversation begun anew after its context was cleared is told so first: session_context.pion)
+  let prompt = if compact { given } else { match cleared_note(db,owner,key) { Some(note) => noted_prompt(given,note); None => given } }
   let profile_id = text_column(row,"profile")
   owner.borrow.take_slot(key,profile_id)?
   let (spec,home,instructions) = match preplanned {
@@ -145,16 +161,17 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   prior.push(profile_id)
   let steerable = !compact && (spec.runtime is Claude || is_bridge_wire_runtime(text_column(row,"runtime")))
   let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
-  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn}
+  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   // (a runtime kept warm runs its turns on its process under a runner: warm_agents.pion)
   if is_warm_kind(spec.runtime) {
     match runner_binary(w,owner.assets) {
       Some(bin) if bin != "" => {
         let claude = spec.runtime is Claude
-        match warm_start(w,s,owner,row,bin,spec,WarmTurn::{input:input,prompt:prompt}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
+        match warm_start(w,s,owner,row,bin,spec,WarmTurn::{input:input,prompt:prompt,warm_only:false}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
         // (the turn asked to stop ends with its process, as one started for it would: Claude Code's goes on warm)
         owner.active.set(key,if claude { run } else { Running::{..run,stop:owner.warm[key].stop} })
         owner.borrow.sync_local_active(owner)
+        if !compact { let _ = owner.read_back.remove(key) }
         return Ok(())
       }
       _ => ()
@@ -165,12 +182,14 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     match start_codex(w,s,owner,profile_id,spec,req) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
     owner.active.set(key,run)
     owner.borrow.sync_local_active(owner)
+    if !compact { let _ = owner.read_back.remove(key) }
     return Ok(())
   }
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
       owner.active.set(key,run)
       owner.borrow.sync_local_active(owner)
+      if !compact { let _ = owner.read_back.remove(key) }
       let box = owner.box
       spawn(s,fn() -> Unit {
         let done = match run_bridge_runtime(w,move spec,prompt,stop,input) { Ok(_) => None; Err(err) => Some(err) }
@@ -183,6 +202,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
   owner.active.set(key,run)
   owner.borrow.sync_local_active(owner)
+  if !compact { let _ = owner.read_back.remove(key) }
   let box = owner.box
   spawn(s,fn() -> Unit {
     let done = match run_child(w,move spec,prompt,stop,input) { Ok(_) => None; Err(err) => Some(err) }
@@ -289,6 +309,13 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     }
   }
   let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
+  resume_turn(w, s, e, db, owner, srow, key, thread, words)
+}
+
+// A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
+// launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
+fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String) -> Result[Unit, (Int, String)] {
+  let target = base_codec::json_str(key)
   let turn_id = new_id(w)
   if turn_id == "" { return Err((500, "cannot allocate turn id")) }
   // Preflight launch plan before writing SQLite so fail-before-spawn never fabricates a turn row.

@@ -575,8 +575,6 @@ test "connects API guardrails block admin methods, SSRF paths, and normalize sta
   debug_assert(is_valid_slack_method("conversations.info"), "allow normal slack method")
   let norm = normalize_station_list([" w1/s1 ", "w1/s2", "s1", "", "  "])
   debug_assert(norm.length() == 2 && norm[0] == "s1" && norm[1] == "s2", "normalized station allowlist")
-  debug_assert(strip_feishu_mentions("@_user_1 hello world") == "hello world", "strip feishu @ mention")
-  debug_assert(strip_feishu_mentions("@_user_1 @_user_2 hi") == "hi", "strip multiple feishu @ mentions")
 }
 
 test "http_request_fd aborts immediately when cancel_fd is signalled" {

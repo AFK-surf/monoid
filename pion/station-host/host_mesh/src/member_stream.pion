@@ -431,12 +431,14 @@ pub fn[T] DuplexQueue::close(self : DuplexQueue[T]) -> Unit {
 // ── Member Duplex Classification, Authorization & Private AF_UNIX Socketpair ──
 
 pub enum MemberDuplexKind {
+  Screen
   Terminal
   PeerRig
   Phone
 }
 
 pub fn classify_member_duplex(head : base_codec::Json) -> Option[MemberDuplexKind] {
+  if base_codec::json_get(head,"screen") is Some(Obj(_)) { return Some(MemberDuplexKind::Screen) }
   match base_codec::json_get(head, "adb") {
     Some(Obj(_)) => return Some(MemberDuplexKind::Phone)
     _ => ()
@@ -461,6 +463,16 @@ pub fn terminal_id_from_path(path : String) -> Option[String] {
   Some(id)
 }
 
+pub fn screen_id_from_path(path : String) -> Option[String] {
+  let prefix = "/admin/api/screens/"
+  let suffix = "/view"
+  if !path.starts_with(prefix) || !path.ends_with(suffix) || path.contains("?") { return None }
+  let stop = path.length()-suffix.length()
+  if stop <= prefix.length() { return None }
+  let id = path.slice(prefix.length(),stop)
+  if id.contains("/") { None } else { Some(id) }
+}
+
 pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method : String, path : String) -> Result[Unit, (Int, String)] {
   if !path.starts_with("/admin/api/") || !member_path_allowed(path) {
     return Err((404, "not found"))
@@ -469,6 +481,10 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
     return Err((401, "no credential"))
   }
   match kind {
+    MemberDuplexKind::Screen => {
+      if method == "POST" && screen_id_from_path(path).is_some() { Ok(()) }
+      else { Err((404,"a screen is viewed with POST /admin/api/screens/<id>/view")) }
+    }
     MemberDuplexKind::Terminal => {
       if method != "POST" {
         return Err((404, "a terminal is viewed with POST /admin/api/terminals/<id>/view"))

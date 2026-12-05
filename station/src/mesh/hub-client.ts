@@ -7,11 +7,16 @@
 // acknowledged cumulatively only once each one up to that seq was handled: one lost between handling and the ack is
 // given again and dropped as seen.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as pqSign, verify as pqVerify, type KeyObject } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { close as closeFd, existsSync, readFileSync } from "node:fs";
+import { isIP, Socket as NetSocket } from "node:net";
+import type { Duplex } from "node:stream";
+import { connect as tlsConnect, type TLSSocket } from "node:tls";
+import WsWebSocket from "ws";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { STREAMS_V1 } from "../../../shared/hub-stream-frame.ts";
 import { PrivateFile } from "../ops/files.ts";
+import { type Mesh, meshDscpOf } from "./native.ts";
 import {
   HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode,
   type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
@@ -89,6 +94,176 @@ export interface HubSocket {
 export type HubSocketEvents = { open: () => void; message: (frame: string | Uint8Array) => void; close: (code: number, reason: string) => void };
 /// Opens a socket to `url`, calling `on`'s handlers as it opens, hears a frame and closes (once, whatever ended it).
 export type HubDial = (url: string, on: HubSocketEvents) => HubSocket;
+
+/// Opens a TCP connection to `(host, port)` with `dscp` applied before `connect(2)` and returns the connected raw fd.
+export type TcpDscpDial = (host: string, port: number, dscp: number, timeoutMs?: number) => Promise<number>;
+
+const HUB_DIAL_TIMEOUT_MS = 15_000;
+const HUB_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+
+function wsText(data: WsWebSocket.RawData): string {
+  if (typeof data === "string") return data;
+  if (Buffer.isBuffer(data)) return data.toString("utf8");
+  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+  return Buffer.from(data).toString("utf8");
+}
+
+function wsBytes(data: WsWebSocket.RawData): Uint8Array {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (Buffer.isBuffer(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (Array.isArray(data)) {
+    const buf = Buffer.concat(data);
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  return new Uint8Array(Buffer.from(String(data)));
+}
+
+/// A HubDial that marks the TCP socket with `dscp` before `connect(2)` via `dialTcp` so the initial SYN and every
+/// subsequent packet carry the DSCP codepoint (bypassing a Monoid Machine's edge Xray TPROXY).
+export function dscpDial(
+  dscp: number,
+  dialTcp: TcpDscpDial,
+  tlsOptions?: { ca?: string | Buffer; rejectUnauthorized?: boolean; timeoutMs?: number },
+): HubDial {
+  if (!Number.isInteger(dscp) || dscp < 1 || dscp > 63) {
+    throw new Error(`the DSCP to mark the mesh's packets with must be 1 to 63, not ${dscp}`);
+  }
+  const timeoutMs = tlsOptions?.timeoutMs ?? HUB_DIAL_TIMEOUT_MS;
+  return (url, on) => {
+    const parsed = new URL(url);
+    const secure = parsed.protocol === "wss:";
+    const host = parsed.hostname.replace(/^\[|\]$/g, "");
+    const port = parsed.port ? Number(parsed.port) : (secure ? 443 : 80);
+    let closed = false;
+    let rawSocket: NetSocket | null = null;
+    let tlsSocket: TLSSocket | null = null;
+    let cancelTlsTimer: (() => void) | null = null;
+    const finishClose = (code: number, reason: string) => {
+      if (closed) return;
+      closed = true;
+      cancelTlsTimer?.();
+      cancelTlsTimer = null;
+      on.close(code, reason);
+    };
+    const ws = new WsWebSocket(url, {
+      perMessageDeflate: false,
+      maxPayload: HUB_MAX_PAYLOAD_BYTES,
+      handshakeTimeout: timeoutMs,
+      createConnection: ((_opts: unknown, callback: (err: Error | null, socket?: Duplex) => void) => {
+        let settled = false;
+        const done = (err: Error | null, socket?: Duplex) => {
+          if (settled) return;
+          settled = true;
+          cancelTlsTimer?.();
+          cancelTlsTimer = null;
+          callback(err, socket);
+        };
+        void dialTcp(host, port, dscp, timeoutMs).then(
+          (fd) => {
+            if (closed) {
+              if (fd >= 0) closeFd(fd, () => {});
+              done(new Error("hub dial cancelled"));
+              return;
+            }
+            let sock: NetSocket;
+            try {
+              sock = new NetSocket({ fd, readable: true, writable: true });
+            } catch (e) {
+              if (fd >= 0) closeFd(fd, () => {});
+              done(e instanceof Error ? e : new Error(String(e)));
+              return;
+            }
+            rawSocket = sock;
+            if (!secure) {
+              done(null, sock);
+              return;
+            }
+            const servername = isIP(host) === 0 ? host : undefined;
+            const tlsSock = tlsConnect({
+              socket: sock,
+              host,
+              ...(servername !== undefined ? { servername } : {}),
+              rejectUnauthorized: tlsOptions?.rejectUnauthorized ?? true,
+              ...(tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}),
+            });
+            tlsSocket = tlsSock;
+            const onTlsError = (err: Error) => {
+              tlsSock.removeListener("close", onTlsClose);
+              tlsSock.destroy();
+              done(err);
+            };
+            const onTlsClose = () => {
+              tlsSock.removeListener("error", onTlsError);
+              done(new Error("TLS socket closed before handshake completed"));
+            };
+            // timer: deadline for TLS handshake before ws's handshakeTimeout starts on the socket
+            cancelTlsTimer = wall.after(timeoutMs, () => {
+              tlsSock.removeListener("error", onTlsError);
+              tlsSock.removeListener("close", onTlsClose);
+              tlsSock.destroy();
+              done(new Error(`hub TLS handshake timed out within ${timeoutMs} ms`));
+            });
+            tlsSock.once("error", onTlsError);
+            tlsSock.once("close", onTlsClose);
+            tlsSock.once("secureConnect", () => {
+              tlsSock.removeListener("error", onTlsError);
+              tlsSock.removeListener("close", onTlsClose);
+              if (closed) {
+                tlsSock.destroy();
+                done(new Error("hub dial cancelled"));
+                return;
+              }
+              done(null, tlsSock);
+            });
+          },
+          (err) => done(err instanceof Error ? err : new Error(String(err))),
+        );
+        return undefined as unknown as Duplex;
+      }) as unknown as WsWebSocket.ClientOptions["createConnection"],
+    });
+    ws.binaryType = "arraybuffer";
+    ws.on("open", () => {
+      if (!closed) on.open();
+    });
+    ws.on("message", (data, isBinary) => {
+      if (!closed) on.message(isBinary ? wsBytes(data) : wsText(data));
+    });
+    ws.on("close", (code, reason) => finishClose(code, reason.toString("utf8")));
+    ws.on("error", () => finishClose(1006, "error"));
+    return {
+      send: (frame) => {
+        if (ws.readyState !== WsWebSocket.OPEN || ws.bufferedAmount >= HUB_MAX_PAYLOAD_BYTES) {
+          throw new HubDown("hub socket unavailable or backlogged");
+        }
+        ws.send(typeof frame === "string" ? frame : Buffer.from(frame));
+      },
+      close: (code, reason) => {
+        const wasOpen = ws.readyState === WsWebSocket.OPEN;
+        finishClose(code ?? 1000, reason ?? "");
+        try {
+          if (wasOpen) ws.close(code ?? 1000, reason);
+          else ws.terminate();
+        } catch {}
+        if (!wasOpen) {
+          if (tlsSocket && !tlsSocket.destroyed) tlsSocket.destroy();
+          if (rawSocket && !rawSocket.destroyed) rawSocket.destroy();
+        }
+      },
+    };
+  };
+}
+
+/// Picks the Hub dialer for `env`: `dscpDial` when `STILLFAIL_MESH_DSCP` is set, else `nodeDial`. Never silently falls
+/// back to an unmarked dial when `STILLFAIL_MESH_DSCP` is set.
+export function hubDialFor(mesh: Pick<Mesh, "dialTcpDscp">, env: NodeJS.ProcessEnv = process.env): HubDial {
+  const dscp = meshDscpOf(env);
+  if (dscp === undefined) return nodeDial;
+  if (mesh.dialTcpDscp === undefined) {
+    throw new Error("the native mesh addon cannot mark Hub TCP sockets with a DSCP");
+  }
+  const dialTcp = mesh.dialTcpDscp.bind(mesh);
+  return dscpDial(dscp, dialTcp);
+}
 
 /// A WebSocket of Node's own (24+), as a HubDial.
 export const nodeDial: HubDial = (url, on) => {

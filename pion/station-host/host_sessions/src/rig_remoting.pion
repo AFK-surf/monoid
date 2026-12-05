@@ -395,9 +395,10 @@ pub fn run_rig_remoting(
   }
   let _ = devices.sync_rigs_from_cloud_json(data)
   let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), next_check: 0L, through: -1L }
-  let jobs = open_jobs(w, data, mcp_port, db, schedule)
+  let notices = InboxNotices::new()
+  let jobs = open_jobs(w, data, mcp_port, db, schedule, notices)
   let comma_bridge = host_connects::CommaBridge::new()
-  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, Some(plane), requests, dummy_admin, None, comma_bridge, devices=Some(devices.clone()))
+  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, notices, Some(plane), requests, dummy_admin, None, comma_bridge, devices=Some(devices.clone()))
   let dev_ev = host_devices::DeviceEventsQueue::new()
   devices.subscribe_device_events(dev_ev)
   let mut last_reconcile = 0L

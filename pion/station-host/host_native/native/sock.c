@@ -13,8 +13,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#else
+#include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -246,4 +257,244 @@ int host_sock_pipe(int64_t a, int64_t b, int wake, int ms) {
     }
   }
   return ok;
+}
+
+// Every address `host` resolves to (getaddrinfo, the system's resolver as Node's dns.lookup with `all`), numeric and
+// each once, a line each in `out`; how many, 0 when none, -1 when they do not fit. A name is resolved here once so that
+// what is dialed is what was checked (a link preview's fetch dials these, never the name again).
+int host_lookup_all(const char *host, char *out, int cap) {
+  if (!host || !*host || !out || cap < 2) return -1;
+  out[0] = '\0';
+#ifdef _WIN32
+  WSADATA wsa;
+  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
+#endif
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof hints);
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo *res = NULL;
+  int count = 0, used = 0;
+  if (getaddrinfo(host, NULL, &hints, &res) == 0) {
+    for (const struct addrinfo *a = res; a; a = a->ai_next) {
+      char ip[INET6_ADDRSTRLEN];
+      const void *addr;
+      if (a->ai_family == AF_INET) addr = &((const struct sockaddr_in *)a->ai_addr)->sin_addr;
+      else if (a->ai_family == AF_INET6) addr = &((const struct sockaddr_in6 *)a->ai_addr)->sin6_addr;
+      else continue;
+      if (!inet_ntop(a->ai_family, addr, ip, sizeof ip)) continue;
+      size_t l = strlen(ip);
+      // (each once: a name's answer lists an address again for each socket type)
+      int seen = 0;
+      for (const char *p = out; *p && !seen;) {
+        const char *e = strchr(p, '\n');
+        if ((size_t)(e - p) == l && !memcmp(p, ip, l)) seen = 1;
+        p = e + 1;
+      }
+      if (seen) continue;
+      if (used + (int)l + 2 > cap) { count = -1; break; }
+      memcpy(out + used, ip, l);
+      used += (int)l;
+      out[used++] = '\n';
+      out[used] = '\0';
+      ++count;
+    }
+    freeaddrinfo(res);
+  }
+#ifdef _WIN32
+  WSACleanup();
+#endif
+  return count;
+}
+
+// Bounded-timeout DNS lookup: runs `host_lookup_all` on a detached helper thread (capped at HOST_DNS_MAX_INFLIGHT
+// concurrent workers) and returns -2 on timeout or -3 when all DNS worker slots are occupied.
+#define HOST_DNS_MAX_INFLIGHT 32
+#ifdef _WIN32
+static volatile LONG g_dns_inflight = 0;
+static int dns_slot_acquire(void) {
+  if (InterlockedIncrement(&g_dns_inflight) > HOST_DNS_MAX_INFLIGHT) {
+    InterlockedDecrement(&g_dns_inflight);
+    return 0;
+  }
+  return 1;
+}
+static void dns_slot_release(void) { InterlockedDecrement(&g_dns_inflight); }
+#else
+static _Atomic int g_dns_inflight = 0;
+static int dns_slot_acquire(void) {
+  if (atomic_fetch_add_explicit(&g_dns_inflight, 1, memory_order_acq_rel) >= HOST_DNS_MAX_INFLIGHT) {
+    atomic_fetch_sub_explicit(&g_dns_inflight, 1, memory_order_acq_rel);
+    return 0;
+  }
+  return 1;
+}
+static void dns_slot_release(void) { atomic_fetch_sub_explicit(&g_dns_inflight, 1, memory_order_acq_rel); }
+#endif
+
+struct lookup_job {
+  char *host;
+  char *buf;
+  int cap;
+  int result;
+  int done;
+  int abandoned;
+#ifdef _WIN32
+  CRITICAL_SECTION mu;
+  HANDLE ev;
+#else
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+#endif
+};
+
+static void lookup_job_free(struct lookup_job *j) {
+#ifdef _WIN32
+  CloseHandle(j->ev);
+  DeleteCriticalSection(&j->mu);
+#else
+  pthread_cond_destroy(&j->cv);
+  pthread_mutex_destroy(&j->mu);
+#endif
+  free(j->host);
+  free(j->buf);
+  free(j);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI lookup_worker(LPVOID arg) {
+  struct lookup_job *j = (struct lookup_job *)arg;
+  int rc = host_lookup_all(j->host, j->buf, j->cap);
+  int should_free = 0;
+  EnterCriticalSection(&j->mu);
+  j->result = rc;
+  j->done = 1;
+  should_free = j->abandoned;
+  SetEvent(j->ev);
+  LeaveCriticalSection(&j->mu);
+  if (should_free) lookup_job_free(j);
+  dns_slot_release();
+  return 0;
+}
+#else
+static void *lookup_worker(void *arg) {
+  struct lookup_job *j = (struct lookup_job *)arg;
+  int rc = host_lookup_all(j->host, j->buf, j->cap);
+  int should_free = 0;
+  pthread_mutex_lock(&j->mu);
+  j->result = rc;
+  j->done = 1;
+  should_free = j->abandoned;
+  pthread_cond_signal(&j->cv);
+  pthread_mutex_unlock(&j->mu);
+  if (should_free) lookup_job_free(j);
+  dns_slot_release();
+  return NULL;
+}
+#endif
+
+int host_lookup_all_timeout(const char *host, char *out, int cap, int ms) {
+  if (!host || !*host || !out || cap < 2) return -1;
+  if (ms <= 0) return -2;
+  out[0] = '\0';
+  if (!dns_slot_acquire()) return -3;
+  struct lookup_job *j = (struct lookup_job *)calloc(1, sizeof *j);
+  if (!j) { dns_slot_release(); return -1; }
+  size_t hlen = strlen(host);
+  j->host = (char *)malloc(hlen + 1);
+  j->buf = (char *)malloc((size_t)cap);
+  if (!j->host || !j->buf) { free(j->host); free(j->buf); free(j); dns_slot_release(); return -1; }
+  memcpy(j->host, host, hlen + 1);
+  j->buf[0] = '\0';
+  j->cap = cap;
+#ifdef _WIN32
+  InitializeCriticalSection(&j->mu);
+  j->ev = CreateEventA(NULL, TRUE, FALSE, NULL);
+  if (!j->ev) { DeleteCriticalSection(&j->mu); free(j->host); free(j->buf); free(j); dns_slot_release(); return -1; }
+  HANDLE th = CreateThread(NULL, 0, lookup_worker, j, 0, NULL);
+  if (!th) { lookup_job_free(j); dns_slot_release(); return -1; }
+  CloseHandle(th);
+  DWORD w = WaitForSingleObject(j->ev, (DWORD)ms);
+  int rc = -2;
+  int should_free = 0;
+  EnterCriticalSection(&j->mu);
+  if (j->done) {
+    rc = j->result;
+    if (rc > 0) memcpy(out, j->buf, (size_t)cap);
+    should_free = 1;
+  } else {
+    j->abandoned = 1;
+    rc = (w == WAIT_TIMEOUT) ? -2 : -1;
+  }
+  LeaveCriticalSection(&j->mu);
+  if (should_free) lookup_job_free(j);
+  return rc;
+#else
+  pthread_mutex_init(&j->mu, NULL);
+  pthread_cond_init(&j->cv, NULL);
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t th;
+  int created = pthread_create(&th, &attr, lookup_worker, j);
+  pthread_attr_destroy(&attr);
+  if (created != 0) { lookup_job_free(j); dns_slot_release(); return -1; }
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  ts.tv_sec += ms / 1000;
+  ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+  if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+  int rc = -2;
+  int should_free = 0;
+  pthread_mutex_lock(&j->mu);
+  while (!j->done) {
+    if (pthread_cond_timedwait(&j->cv, &j->mu, &ts) == ETIMEDOUT) break;
+  }
+  if (j->done) {
+    rc = j->result;
+    if (rc > 0) memcpy(out, j->buf, (size_t)cap);
+    should_free = 1;
+  } else {
+    j->abandoned = 1;
+    rc = -2;
+  }
+  pthread_mutex_unlock(&j->mu);
+  if (should_free) lookup_job_free(j);
+  return rc;
+#endif
+}
+
+// One shell operation run to its end within `ms` (0: none) unless `wake` is readable first: its answer's JSON (malloc'd,
+// `*json_len` long) and bytes (`*bytes`, malloc'd, NULL when none), or NULL with `*err` (malloc'd) saying why.
+char *host_shell_run(const char *op, const char *json, const void *bytes, int bytes_len, int has_bytes, int wake, int ms,
+                     int *json_len, char **bytes_out, int *bytes_out_len, char **err) {
+  *json_len = 0;
+  *bytes_out = NULL;
+  *bytes_out_len = 0;
+  *err = NULL;
+  int status = 0;
+  hn_call *c = hn_run(op, json, strlen(json), bytes, has_bytes ? (size_t)bytes_len : 0, has_bytes, wake, ms, &status);
+  if (!c) {
+    *err = strdup(status == HN_WOKEN ? "cancelled" : status == HN_TIMEOUT ? "timed out" : "the network shell did not start");
+    return NULL;
+  }
+  if (hn_error(c)) {
+    *err = strdup(hn_error(c));
+    hn_release(c);
+    return NULL;
+  }
+  size_t n = 0, bn = 0;
+  const char *a = hn_json(c, &n);
+  const uint8_t *b = hn_bytes(c, &bn);
+  char *j = malloc(n + 1);
+  if (j) { if (n) memcpy(j, a, n); j[n] = '\0'; }
+  if (j && b) {
+    *bytes_out = malloc(bn ? bn : 1);
+    if (*bytes_out) { if (bn) memcpy(*bytes_out, b, bn); *bytes_out_len = (int)bn; }
+    else { free(j); j = NULL; }
+  }
+  hn_release(c);
+  if (!j) { *err = strdup("out of memory"); return NULL; }
+  *json_len = (int)n;
+  return j;
 }

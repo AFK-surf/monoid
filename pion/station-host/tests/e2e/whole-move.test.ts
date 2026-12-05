@@ -76,7 +76,7 @@ test("a whole move takes a Feishu connect bound to its login as the station it g
   // a chat a mention begins there runs on the source's login
   await given("its socket there", () => feishu.sockets.filter((s) => s.readyState === 1).length > 0, log, 30_000);
   feishu.message({ id: "om_fresh", chat: "oc_room", at: true, text: "marker_new_thread" });
-  const fresh = await given("the new chat there", () => rows<{ profile: string }>(b.data, "SELECT s.profile FROM sessions s JOIN thread_sessions m ON m.session = s.key JOIN entries e ON e.thread = m.thread WHERE e.text = 'marker_new_thread'")[0], log, 30_000);
+  const fresh = await given("the new chat there", () => rows<{ profile: string }>(b.data, "SELECT s.profile FROM sessions s JOIN thread_sessions m ON m.session = s.key JOIN entries e ON e.thread = m.thread WHERE e.ts = 'om_fresh' AND e.text = '@Codex 机器人 marker_new_thread'")[0], log, 30_000);
   assert.equal(fresh.profile, sourceLogin.id);
   await Promise.all([source.stop(), dest.stop()]);
 });
@@ -161,7 +161,7 @@ test("a whole move asked again after a refused connect binds it to the login mov
   // a chat a mention begins there runs on the source's login
   await given("its socket there", () => feishu.sockets.filter((s) => s.readyState === 1).length > 0, log, 30_000);
   feishu.message({ id: "om_fresh", chat: "oc_room", at: true, text: "marker_new_thread" });
-  const fresh = await given("the new chat there", () => rows<{ profile: string }>(b.data, "SELECT s.profile FROM sessions s JOIN thread_sessions m ON m.session = s.key JOIN entries e ON e.thread = m.thread WHERE e.text = 'marker_new_thread'")[0], log, 30_000);
+  const fresh = await given("the new chat there", () => rows<{ profile: string }>(b.data, "SELECT s.profile FROM sessions s JOIN thread_sessions m ON m.session = s.key JOIN entries e ON e.thread = m.thread WHERE e.ts = 'om_fresh' AND e.text = '@Codex 机器人 marker_new_thread'")[0], log, 30_000);
   assert.equal(fresh.profile, sourceLogin.id);
   await Promise.all([source.stop(), dest.stop()]);
 });

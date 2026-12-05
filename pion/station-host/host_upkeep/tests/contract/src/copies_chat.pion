@@ -32,7 +32,7 @@ fn cc_ask(reads : host_upkeep::ChatReads, root : String, plane : host_mesh::Plan
 // The next answer told: the thread of the chat it carries, or its refusal (as `-1` and its words).
 fn cc_answer(plane : host_mesh::PlaneInbox) -> Result[(Int64, String), String] {
   match plane.input.recv_timeout(30000L) {
-    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(a)))) => {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(a), _))) => {
       let j = a.json()
       if base_codec::json_get(j, "kept") is Some(Bool(true)) {
         let chat = match a.bytes() { Some(b) => match base_codec::json_parse(b.to_string()) { Ok(c) => c; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
@@ -43,7 +43,7 @@ fn cc_answer(plane : host_mesh::PlaneInbox) -> Result[(Int64, String), String] {
         Ok((-1L, base_codec::json_stringify(j)))
       }
     }
-    Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e)))) => Ok((-1L, e))
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => Ok((-1L, e))
     _ => Err("replica chat: no answer")
   }
 }

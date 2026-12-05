@@ -3,7 +3,7 @@ import "connects_proto"
 import "host_runtime"
 import "http"
 
-extern "C" fn hc_http_request(
+extern "C" fn hc_http_request_most(
   method : Ptr,
   url : Ptr,
   headers_nl : Ptr,
@@ -11,6 +11,7 @@ extern "C" fn hc_http_request(
   body_len : Int,
   timeout_ms : Int,
   cancel_fd : Int,
+  max_bytes : Int,
   out_status : Ptr,
   out_len : Ptr,
   out_etag : Ptr,
@@ -85,13 +86,14 @@ pub fn ws_connect_headers(
   Err((0, if raw_err != "" { raw_err } else { "ws connect failed" }))
 }
 
-fn http_request_fd(
+fn http_request_fd_most(
   method : String,
   url : String,
   headers : Array[(String, String)],
   body : String,
   timeout_ms : Int,
   cancel_fd : Int,
+  max_bytes : Int,
 ) -> Result[(Int, String, String), String] {
   let sb = StringBuilder()
   for h in headers {
@@ -108,7 +110,7 @@ fn http_request_fd(
   ptr_write_i32(len_ptr, 0L, 0)
   ptr_write_i32(etag_ptr, 0L, 0)
   let body_bytes = body.to_bytes()
-  let raw = hc_http_request(
+  let raw = hc_http_request_most(
     method.as_cstr(),
     url.as_cstr(),
     hdrs_str.as_cstr(),
@@ -116,6 +118,7 @@ fn http_request_fd(
     body_bytes.length(),
     timeout_ms,
     cancel_fd,
+    max_bytes,
     st_ptr,
     len_ptr,
     etag_ptr,
@@ -135,6 +138,17 @@ fn http_request_fd(
   Ok((status, text, etag))
 }
 
+fn http_request_fd(
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  cancel_fd : Int,
+) -> Result[(Int, String, String), String] {
+  http_request_fd_most(method, url, headers, body, timeout_ms, cancel_fd, 16 * 1024 * 1024)
+}
+
 pub fn http_request(
   method : String,
   url : String,
@@ -143,6 +157,28 @@ pub fn http_request(
   timeout_ms : Int,
 ) -> Result[(Int, String, String), String] {
   http_request_fd(method, url, headers, body, timeout_ms, -1)
+}
+
+pub fn http_request_cancel_most(
+  w : World,
+  stop : host_runtime::CancelToken,
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  max_bytes : Int,
+) -> Result[(Int, String, String), String] {
+  if host_runtime::cancelled(stop) {
+    return Err("HTTP request cancelled")
+  }
+  let cancel_fd = host_runtime::subscribe(stop)
+  if cancel_fd < 0 {
+    return Err("HTTP request cancel subscribe failed")
+  }
+  let res = http_request_fd_most(method, url, headers, body, timeout_ms, cancel_fd, max_bytes)
+  host_runtime::unsubscribe(w, stop, cancel_fd)
+  res
 }
 
 pub fn http_request_cancel(
@@ -154,16 +190,7 @@ pub fn http_request_cancel(
   body : String,
   timeout_ms : Int,
 ) -> Result[(Int, String, String), String] {
-  if host_runtime::cancelled(stop) {
-    return Err("HTTP request cancelled")
-  }
-  let cancel_fd = host_runtime::subscribe(stop)
-  if cancel_fd < 0 {
-    return Err("HTTP request cancel subscribe failed")
-  }
-  let res = http_request_fd(method, url, headers, body, timeout_ms, cancel_fd)
-  host_runtime::unsubscribe(w, stop, cancel_fd)
-  res
+  http_request_cancel_most(w, stop, method, url, headers, body, timeout_ms, 16 * 1024 * 1024)
 }
 
 fn http_multipart_upload(
@@ -198,6 +225,12 @@ fn http_multipart_upload(
   let text = if rlen > 0 { bytes_from_ptr(raw, rlen).to_string() } else { "" }
   ptr_free(raw)
   Ok((status, text))
+}
+
+// A file's bytes sent to `url` as a form's `file` (beside its `file_type` and `file_name`), as Slack's file methods take
+// them: its status and answer.
+pub fn http_upload_file(url : String, auth_header : String, file_name : String, file_path : String, timeout_ms : Int) -> Result[(Int, String), String] {
+  http_multipart_upload(url, auth_header, "auto", file_name, file_path, timeout_ms)
 }
 
 fn cstr_to_string(p : Ptr) -> String {
@@ -317,11 +350,13 @@ pub fn slack_auth_team_id(w : World, data : String, connect_id : String, want_ws
   }
 }
 
-fn slack_base_url(w : World) -> String {
+// Where Slack's Web API is: $STILLFAIL_SLACK_API (a stand-in), else Slack itself (web.ts `apiBase`).
+pub fn slack_base_url(w : World) -> String {
   trim_trailing_slash(env_get(w, "STILLFAIL_SLACK_API").unwrap_or("https://slack.com/api"))
 }
 
-fn feishu_base_url(w : World, domain : String) -> String {
+// Feishu's open API of `domain` (`feishu`, `lark`), or the stand-in $STILLFAIL_FEISHU_API names (web.ts `openBase`).
+pub fn feishu_base_url(w : World, domain : String) -> String {
   match env_get(w, "STILLFAIL_FEISHU_API") {
     Some(s) if s.trim() != "" => trim_trailing_slash(s)
     _ => if http::ascii_lower(domain) == "lark" { "https://open.larksuite.com" } else { "https://open.feishu.cn" }
@@ -373,6 +408,33 @@ pub fn slack_api_call(
     return Err("Slack API returned HTTP " + status.to_string())
   }
   Ok(resp)
+}
+
+pub fn slack_download_private(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  raw_url : String,
+) -> Result[String, String] {
+  let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
+  if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
+  let safe_url = validate_slack_download_url(raw_url, slack_base_url(w))?
+  let (status, body, _) = match http_request(
+    "GET",
+    safe_url,
+    [("Authorization", "Bearer " + cfg.slack_bot_token)],
+    "",
+    30000,
+  ) {
+    Ok(r) => r
+    Err(e) => return Err("Slack download failed: " + e)
+  }
+  if status < 200 || status >= 300 {
+    return Err("Slack download returned HTTP " + status.to_string())
+  }
+  Ok(body)
 }
 
 pub fn slack_post_message(
@@ -614,6 +676,7 @@ pub fn feishu_post_message(
   text : String,
   files : Array[String],
   card : Option[base_codec::Json],
+  reply_in_thread : Bool = false,
 ) -> Result[String, String] {
   let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
@@ -658,6 +721,8 @@ pub fn feishu_post_message(
   ]
   if reply_to_ts.is_none() {
     body_fields.push(("receive_id", base_codec::json_str(target_chat)))
+  } else if reply_in_thread {
+    body_fields.push(("reply_in_thread", base_codec::json_bool(true)))
   }
   let (st, resp, _) = match http_request("POST", post_url, hdrs, base_codec::json_stringify(base_codec::json_obj(body_fields)), 15000) {
     Ok(r) => r
@@ -696,6 +761,7 @@ pub fn feishu_post_message(
       ("content", base_codec::json_str(fcontent)),
     ]
     let furl = if reply_to_ts.is_some() {
+      if reply_in_thread { ffields.push(("reply_in_thread", base_codec::json_bool(true))) }
       post_url
     } else {
       ffields.push(("receive_id", base_codec::json_str(target_chat)))

@@ -10,6 +10,7 @@ host_upkeep = { path = "../host_upkeep" }
 host_mesh = { path = "../host_mesh" }
 base_codec = { path = "../../base/packages/base_codec" }
 station_common = { path = "../../station-main/packages/station_common" }
+station_connects = { path = "../../station-main/packages/station_connects" }
 connects_proto = { path = "proto/connects_proto" }
 group_proto = { path = "proto/group_proto" }
 comma_proto = { path = "proto/comma_proto" }
@@ -22,19 +23,21 @@ terminals_proto = { path = "proto/terminals_proto" }
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
 http = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/http" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.0", subdir = "packages/url" }
+websocket = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "websocket-v0.2.1", subdir = "packages/websocket" }
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
 json = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/json" }
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/net" }
 proc = { git = "https://github.com/AFK-surf/pion.git", rev = "ce7ca6a281496de4a387dc39b1b4ea13775f957c", subdir = "std/proc" }
 
 [link.linux]
-c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c"]
 libs = ["pthread", "util"]
 
 [link.macos]
-c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c"]
 libs = ["pthread"]
 
 [link.windows]
-c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c"]
 libs = ["advapi32", "bcrypt", "ntdll", "ws2_32"]

@@ -732,3 +732,75 @@ test("R6 P1: Node Store.setArchived atomically withdraws pending & revokes grant
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("cardOutcomes.save failure rolls back both password_requests and keeper state so retry succeeds", async () => {
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-atomic-"));
+  const db = new DatabaseSync(":memory:");
+  const nowMs = 1_795_945_000_000;
+  const ws = "ws_atomic";
+  const owner = fakeDevice("u_alice", "alice@example.com", "dev-alice");
+  const lock = lockWith([owner], ws);
+  const { hub } = fakeHub(ws, owner.email);
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  let failSave = true;
+  let savedOutcomes = 0;
+  const cardOutcomes = {
+    save(_item: unknown, save: () => void): string {
+      db.exec("SAVEPOINT test_pw_atomic");
+      try {
+        save();
+        if (failSave) throw new Error("simulated card_outbox failure");
+        savedOutcomes++;
+        db.exec("RELEASE test_pw_atomic");
+        return String(savedOutcomes);
+      } catch (err) {
+        db.exec("ROLLBACK TO test_pw_atomic; RELEASE test_pw_atomic");
+        throw err;
+      }
+    },
+  };
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, hub, proxy, cardOutcomes });
+  try {
+    const asked = JSON.parse(await pw.ask("chat:c-atomic", { name: "Prod Token", reason: "test", mode: "env" }));
+    const req = pw.pending(ws, owner.email).find((r) => r.id === asked.request)!;
+    const at = Math.floor(nowMs / 1000);
+    const secret: PasswordSecret = { kind: "token", name: "Prod Token", provider: "bitwarden", fields: { value: "tok_atomic_1" } };
+    const grant = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: req.id,
+        mode: "env" as const,
+        hosts: [] as string[],
+        scope: "hour" as const,
+        exp: at + 3600,
+        provider: "bitwarden",
+        matchedName: "Prod Token",
+        secret: seal(req.box, Buffer.from(JSON.stringify(secret), "utf8"), passwordGrantContext(ws, req.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+
+    // First grant throws in cardOutcomes.save -> DB stays pending and keeper still holds the box (no held grant leaked)
+    assert.throws(() => pw.grant(lock, ws, owner.sub, owner.email, grant), /simulated card_outbox failure/);
+    const rowAfterFail = db.prepare("SELECT status FROM password_requests WHERE id = ?").get(req.id) as { status: string };
+    assert.equal(rowAfterFail.status, "pending");
+    assert.equal(pw.carried().boxes.length, 1);
+    assert.equal(pw.carried().held.length, 0);
+
+    // Retry once cardOutcomes.save succeeds -> completes cleanly with the preserved box
+    failSave = false;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, grant), null);
+    const rowAfterRetry = db.prepare("SELECT status FROM password_requests WHERE id = ?").get(req.id) as { status: string };
+    assert.equal(rowAfterRetry.status, "granted");
+    assert.equal(savedOutcomes, 1);
+    assert.equal(pw.carried().boxes.length, 0);
+    assert.equal(pw.carried().held.length, 1);
+  } finally {
+    await pw.close();
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

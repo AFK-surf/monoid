@@ -46,6 +46,8 @@ fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : 
   let remote = remote_chat_reference(chat,own)
   let (station,reference) = match remote {
     Some((there,station)) if there==ws => (station,chat)
+    // (a chat of another workspace shared with this one: read the shared way, xshare_pages.pion `send_to`)
+    Some((_,station)) if call.xshare.is_some() && call.name=="chat_read" => (station,chat)
     Some(_) => return Err("that chat is not shared with your workspace")
     None => {
       let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -71,7 +73,7 @@ fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : 
     ("method",base_codec::json_str("session.read")),("session",base_codec::json_str(call.session)),
     ("tool",base_codec::json_str(call.name)),("args",base_codec::json_obj(read)),
   ])
-  let answer = plane.ask(Some(ws),station,request,None)?
+  let answer = peer_ask(plane,call.xshare,ws,station,request)?
   if call.name=="chat_read" { read_peer_attachments(call,plane,cloud,ws,station,reference,args,answer) }
   else { text_from_peer(answer) }
 }
@@ -111,10 +113,9 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
       match moved { Some((station,where)) if where==ws => (station,key); _ => return Err("give the link to a chat on another station") }
     }
   }
-  let classifying = call.name=="chat_configure" && has_classification(args)
-  let classification = if classifying { Some(classified_request(call.session,chat,args)) } else { None }
-  if classifying && !has_chat_settings(args) {
-    let classified = plane.ask(request_ws,station,classification.unwrap_or(base_codec::json_null()),None)?
+  if call.name=="chat_configure" && has_classification(args) {
+    if has_chat_settings(args) { return Err("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately") }
+    let classified = plane.ask(request_ws,station,classified_request(call.session,chat,args),None)?
     return Ok(classified.result)
   }
   let method = if call.name=="chat_archive" { "session.archive" } else { "session.configure" }
@@ -122,11 +123,12 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),("chat",base_codec::json_str(chat)),
   ]
   if method == "session.configure" {
-    let change : Array[(String,base_codec::Json)] = []
-    for key in CHAT_SETTING_FIELDS {
-      match base_codec::json_get(args,key) { Some(v) => change.push((key,v)); None => () }
+    // (asked as this station reads it, a preset by its own: chat-configure.ts `parseChange` before the call)
+    match parse_change(args,fn() -> Array[base_codec::Json] { workspace_presets(w,call.data,call.workspace) }) {
+      Ok(Some(change)) => fields.push(("change",change))
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
     }
-    if change.length() > 0 { fields.push(("change",base_codec::json_obj(change))) }
     let mode = field(args,"for")
     if mode != "" {
       let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -150,23 +152,13 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
   if method=="session.configure" && field(args,"for")!="" {
     remember_peer_leader(call,station,field(args,"for"),answer.json())?
   }
-  let text = text_from_peer(answer)?
-  match classification {
-    None => Ok(text)
-    Some(request) => {
-      let config = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_str(text) }
-      match plane.ask(request_ws,station,request,None) {
-        Ok(classed) => Ok(base_codec::json_stringify(combined_configuration(config,classed.json())))
-        Err(e) => Err("session settings saved, but classification failed on "+station+": "+e)
-      }
-    }
-  }
+  text_from_peer(answer)
 }
 
 fn list_peer_chats(call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {
   let named = field(args,"station").trim()
   let ws_opt = Some(ws)
-  if named == "" { return own_chat_listing(call.data,cloud,ws,args) }
+  if named == "" { return Ok(own_chat_listing(call.data,cloud,ws,args)? + shared_listing(call.xshare,ws,args)) }
   let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
   let request = base_codec::json_obj([
     ("method",base_codec::json_str("session.list")),("session",base_codec::json_str(call.session)),("args",args),
@@ -225,4 +217,27 @@ fn remote_chat_list_text(response : host_mesh::PeerAnswer, args : base_codec::Js
   let filtered = prop(args,"compact") is Bool(true) || prop(args,"project") is Str(_) || number_arg(args,"offset",0,2147483647,0)>0
   if filtered && !(prop(response.json(),"filtered") is Bool(true)) { return Err("station does not support project, offset and compact filters") }
   text_from_peer(response)
+}
+
+// The chats other workspaces share with this one (others.ts `chatListHere`'s last part): read with chat_read, written to
+// with session_send where allowed. Not for a filtered or compact list.
+fn shared_listing(xshare : Option[XshareHandle], ws : String, args : base_codec::Json) -> String {
+  let x = match xshare { Some(x) => x; None => return "" }
+  let filtered = prop(args,"compact") is Bool(true) || field(args,"model") != "" || field(args,"created_by") != "" || prop(args,"archived") is Bool(_) || prop(args,"project") is Str(_) || number_arg(args,"offset",0,2147483647,0) > 0
+  if filtered { return "" }
+  let query = station_common::ascii_lower(field(args,"query").trim())
+  let limit = number_arg(args,"limit",1,100,20)
+  let outside : Array[base_codec::Json] = []
+  for c in x.borrowed(ws) {
+    if query == "" || station_common::ascii_lower(field(c,"title")+" "+field(c,"workspaceName")+" "+field(c,"link")).contains(query) { outside.push(c) }
+  }
+  if outside.length() == 0 { return "" }
+  let lines : Array[String] = []
+  for c in outside {
+    if lines.length() >= limit { break }
+    let allowed = if prop(c,"write") is Bool(true) { "you may send to it" } else { "read only" }
+    lines.push("- "+field(c,"link")+" (shared from workspace \""+peer_list_line(field(c,"workspaceName"),40)+"\", "+allowed+") \""+peer_list_line(field(c,"title"),80)+"\"")
+  }
+  let more = if outside.length() > lines.length() { "\n("+(outside.length()-lines.length()).to_string()+" more shared; narrow query)" } else { "" }
+  "\n\nShared with this workspace by other workspaces (read with chat_read, by the link):\n"+lines.join("\n")+more
 }

@@ -27,12 +27,24 @@ fn said(status : Int, error : String) -> host_http::Reply {
 fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   let path = path_of(ask)
   if ask.viewer.read_only() && ask.method != "GET" && ask.method != "HEAD" &&
-  !(ask.method == "POST" && path == "/batch") && !own_mark(ask.method,path.split("/")) {
+  !(ask.method == "POST" && reads_posted(path)) && !own_mark(ask.method,path.split("/")) {
     return Some(said(403,"read-only members cannot change this station"))
   }
   match unseen(w,data,db,ask.viewer,ask.method,path) {
     None if ask.method == "PUT" && path == "/drive/upload" => host_connects::drive_upload_length_error(ask.headers, ask.body.to_bytes().length().to_int64())
     refused => refused
+  }
+}
+
+// The reads a client sends what it holds with (admin.ts `READS`: a list's changes, routes/changed.ts, and `batch`).
+fn reads_posted(path : String) -> Bool {
+  if path.ends_with("/") { return false }
+  let parts : Array[String] = []
+  for p in path.split("/") { if p != "" { parts.push(p) } }
+  match parts.length() {
+    1 => parts[0] == "batch"
+    2 => parts[0] == "changed" && (parts[1] == "chats" || parts[1] == "threads" || parts[1] == "sessions" || parts[1] == "shared")
+    _ => false
   }
 }
 
@@ -51,12 +63,42 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     let job = Grant(Member(ask,path.slice(6,path.length()),query))
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
+  if ask.method == "GET" && path == "/devices" {
+    return Some(match remoting.device_inventory(ask.viewer.workspace,true) {
+      Ok(doc) => reply(200,base_codec::json_stringify(doc))
+      Err(e) => said(500,e)
+    })
+  }
+  if ask.method == "DELETE" && path.starts_with("/devices/") { return Some(remoting.delete_device(ask.viewer, path.slice(9,path.length()))) }
+  if ask.method == "POST" && path == "/devices" { return Some(remoting.attach_device(ask)) }
+  if ask.method == "POST" && path.starts_with("/devices/pair/") {
+    return remoting.airplay_pair_route(s,owner.stop,ask,path.slice(14,path.length()))
+  }
+  if ask.method == "POST" && path.starts_with("/devices/") && path.ends_with("/pair") {
+    return Some(remoting.rebind_device(ask,path.slice(9,path.length()-5)))
+  }
+  if ask.method == "POST" && path == "/devices/scan" { return device_scan_route(db,pool,owner,ask) }
+  if ask.method == "POST" && path == "/devices/airplay/install" { return remoting.airplay_installs.submit(pool, owner, ask) }
+  if ask.method == "POST" && path == "/permissions/request" { return remoting.member_permission(pool,owner,ask) }
+  if ask.method == "POST" && (path == "/screens/browser" || host_connects::is_browser_screen_action(path)) {
+    let live = match connects { Some(c) => c; None => return Some(said(503,"No Chrome browser is available on this station")) }
+    let job = BrowserScreenAsked(BrowserScreenAsked::{connects:live,ask,path})
+    return if pool.submit(job) { None } else { Some(said(503,"the station's browser is busy")) }
+  }
+  if let Some(connects) = connects {
+    let viewer = ask.viewer
+    let name = if viewer.name != "" { viewer.name } else { viewer.email }
+    if let Some(response) = connects.desktop_screen_route(host_upkeep::config_lang(w,owner.data),ask.method,path,viewer.read_only(),name) {
+      return Some(response)
+    }
+  }
   if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
-  match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.login_route(pool,owner.stop,owner.box,ask,path) { Some(r) => return r; None => () }
   match remoting.personal_mark(ask,path) { Some(r) => return Some(r); None => () }
-  match remoting.personal_records(ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.personal_records(pool,ask,path) { Some(r) => return r; None => () }
   match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers) { Some(r) => return Some(r); None => () }
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
+  if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
   if path == "/move" || path == "/move/back" || path == "/moved" || path == "/retire" || path == "/retire/preview" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
@@ -66,10 +108,55 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
+  if path == "/memory" || path == "/skills" { return memory_route(w, db, owner, pool, ask, path, query) }
+  // (chats shared with other workspaces: api/routes/xshare.ts)
+  let parts = path.split("/")
+  if ask.method == "PUT" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "xshare" {
+    return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
+  }
+  if ask.method == "PUT" && path_of(ask) == "/xshare/hosts" {
+    return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
+  }
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
   match session_files_route(w,s,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
+  match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w)) { Some(r) => return Some(r); None => () }
+  let parts = path.split("/")
+  if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && (parts[3] == "regenerate-title" || parts[3] == "selection-intent") {
+    return member_infer(w,db,owner,pool,ask,parts[2],parts[3] == "regenerate-title")
+  }
+  if ask.method == "POST" && (path == "/projects/rename" || path == "/projects/merge") {
+    match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
+      Ok(at) => {
+        let action = if path == "/projects/merge" { "merge" } else { "rename" }
+        let job = ProjectRenameAsked(MemberProjectRename::{data:owner.data,home_dir:at.home,home_ws:home_workspace(w,owner.data),self_id:at.me,events:remoting.events,plane:remoting.plane,rename_locks:remoting.rename_locks,ask:ask,action:action})
+        return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+      }
+      Err(e) => return Some(said(503,e))
+    }
+  }
+  if path == "/projects/info" || path == "/preset-projects" || (path.starts_with("/threads/") && path.ends_with("/classification")) || (path.starts_with("/threads/") && path.ends_with("/resolve")) {
+    match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
+      Ok(at) => {
+        let ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { at.address.split("/")[0] }
+        let answered = if path == "/preset-projects" {
+          preset_projects_route(db,remoting.events,at.home,home_workspace(w,owner.data),ask.viewer,ask.method,ask.body)
+        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w),viewer=Some(ask.viewer)) }
+        match answered { Some(r) => return Some(r); None => () }
+      }
+      Err(e) => return Some(said(503,e))
+    }
+  }
+  if path == "/presets" || path.starts_with("/presets/") {
+    match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
+      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or(""),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events)) {
+        Some((r,changed)) => { if changed { tell_presets(remoting.events) }; return Some(r) }
+        None => ()
+      }
+      Err(e) => return Some(said(503,e))
+    }
+  }
   Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query))
 }
 
@@ -80,6 +167,10 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   // (of the viewer's workspace, as `unseen` said before this was asked)
   let key = if n >= 3 && parts[1] == "sessions" { http::url_decode(parts[2].replace("+","%2B")) } else { "" }
   let thread = if n >= 3 && parts[1] == "threads" { parts[2] } else { "" }
+  match owner.mcp {
+    Some(m) => match mcp_servers_route(w,owner.data,m.managed,viewer.manages(),ask.method,path,ask.body,viewer.email) { Some(r) => return r; None => () }
+    None => ()
+  }
   if ask.method == "GET" && path == "/copies/settings" {
     if !viewer.manages() { return said(403,"only the workspace's owners and admins manage backup settings") }
     return match owner.copies {
@@ -90,14 +181,58 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
     ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace))
-    ("POST",4) if key != "" && parts[3] == "archive" => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
+    ("POST",4) if key != "" && parts[3] == "archive" => {
+      if !session_here(db,key) { return said(404,"unknown session " + key) }
+      cancel_waiting(owner,key)
+      match archive_chat(w,db,jobs,owner,None,key) {
+        // (answered with its summary, as hub.ts `read(r, "summary", ...)`)
+        Ok(_) => answer_read(w,db,owner.data,owner.names,ask_lang(ask),"summary",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
+        Err(e) => said(409,e.message)
+      }
+    }
+    ("DELETE",4) if key != "" && parts[3] == "archive" => member_show_session(w,s,db,owner,events,ask_lang(ask),key)
+    ("POST",4) | ("DELETE",4) if thread != "" && parts[3] == "archive" => member_archive_thread(w,s,db,jobs,owner,events,viewer,ask_lang(ask),thread,ask.method == "POST")
+    ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("DELETE",4) if key != "" && parts[3] == "jobs" => match clear_ended_jobs(db,jobs,events,key) {
+      Ok(ids) => { let out : Array[base_codec::Json] = []; for id in ids { out.push(base_codec::json_str(id)) }; reply(200,base_codec::json_stringify(base_codec::json_obj([("removed",base_codec::json_arr(out))]))) }
+      Err((code,e)) => said(code,e)
+    }
+    ("POST",3) if parts[1] == "sessions" && parts[2] == "resume-interrupted" => {
+      let resumed = resume_interrupted(w,s,engine,db,owner,ask.body,viewer.workspace,viewer.home)
+      reply(200,"{\"ok\":true,\"resumed\":" + resumed.to_string() + "}")
+    }
+    ("POST",3) if parts[1] == "sessions" && parts[2] == "dismiss-interrupted" => {
+      let dismissed = dismiss_interrupted(db,owner,ask.body,viewer.workspace,viewer.home)
+      reply(200,"{\"ok\":true,\"dismissed\":" + dismissed.to_string() + "}")
+    }
+    // (any other action of a chat there is none: sessions.ts, its read said first where it is not one)
+    ("GET",_) if thread != "" && n >= 4 && parts[3] != "" && !["entries","letters","relay"].contains(parts[3]) => match thread_named(db,thread) {
+      Ok((id,_)) => {
+        let r = thread_view(w,db,owner,ask,id)
+        if r.status != 200 { r } else { said(404,"no route GET " + path) }
+      }
+      Err(r) => r
+    }
+    ("POST",2) if parts[1] == "threads" => open_conversation_chat(w,db,owner,events,ask)
+    ("POST",3) if parts[1] == "dev" && parts[2] == "inject" => match dev_inject(w,s,engine,db,owner,ask) { Some(r) => r; None => said(404,"no route POST " + path) }
+    ("POST",4) if thread != "" && parts[3] == "sessions" => add_to_chat(w,db,owner,events,ask,thread)
+    // (begun, never waited on: hub.ts answers 202 as it starts)
+    ("POST",4) if key != "" && parts[3] == "warm" => {
+      if !session_here(db,key) { return said(404,"unknown session " + key) }
+      match warm_now(w,s,db,owner,key) { Err(e) => io_eprintln(w,"warming " + key + " failed: " + e); Ok(_) => () }
+      reply(202,"{\"ok\":true}")
+    }
+    ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask)) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
-    ("POST",4) if key != "" && parts[3] == "settings" => match configure(w,db,key,None,ask.json(),owner) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
+    ("POST",4) if key != "" && parts[3] == "settings" => match configure_settings(w,db,owner,key,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
     // (read by the reader's own readops, its window as asked: `member_read`)
     ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,owner.names,ask,path,query) { Some(r) => r; None => said(404,"this station does not serve GET /admin/api" + path + " yet") } }
     ("POST",4) if thread != "" && parts[3] == "messages" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); message(w,db,owner.data,thread,ask.body,author,events=Some(events)) }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner))
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     _ => match member_read(w,db,owner.data,owner.names,ask,path,query) {
       Some(r) => r
@@ -198,4 +333,12 @@ fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool
   let query = if action == "transfer_cancel" || action == "transfer_retry" { "id=" + path.split("/")[3] } else { query }
   let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:action,query:query})
   if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+}
+
+// A member's request of the chats shared with other workspaces, answered on the wait pool by `XShares`.
+fn xshare_asked(remoting : Remoting, pool : WaitPool, ask : host_mesh::MemberAsk, page : Option[XPage]) -> Option[host_http::Reply] {
+  match (remoting.xshare,page) {
+    (Some(x),Some(p)) => if pool.submit(XshareAsked(x,p,ask)) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+    _ => Some(said(404,"sharing chats with other workspaces is not available on this station"))
+  }
 }

@@ -12,14 +12,14 @@ fn backup_config(w : World, data : String) -> base_codec::Json {
 }
 
 // Watch the directory because writers replace config.json atomically.
-fn watch_backup_config(w : World, data : String, stop : host_runtime::CancelToken, copies : host_upkeep::CopiesHandle) -> Unit {
+fn watch_backup_config(w : World, data : String, stop : host_runtime::CancelToken, copies : host_upkeep::CopiesHandle, mcp : Option[host_upkeep::ManagedMcp] = None) -> Unit {
   let fd = host_watch_dir(data.as_cstr())
   if fd < 0 { return }
-  let _ = watch_backup_config_fd(w, data, stop, copies, fd)
+  let _ = watch_backup_config_fd(w, data, stop, copies, fd, mcp=mcp)
   tcp_close(w, fd)
 }
 
-fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelToken, copies : host_upkeep::CopiesHandle, fd : Int) -> Result[Unit, String] {
+fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelToken, copies : host_upkeep::CopiesHandle, fd : Int, mcp : Option[host_upkeep::ManagedMcp] = None) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Bool] = host_runtime::Reactor::open(w, stop)?
   let result = fn() -> Result[Unit,String] {
     if !r.add(w, fd, true, net::EV_READ) { return Err("cannot watch backup settings") }
@@ -31,6 +31,8 @@ fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelT
         match event {
           Source(_, _) => {
             host_clear_watch(fd)
+            // (config.json's managed MCP servers followed as it changes: managed-mcp.ts `syncConfig`, cheap when the same)
+            match mcp { Some(m) => m.config_changed(); None => () }
             let next = backup_config(w, data)
             if !base_codec::json_eq(previous, next) {
               previous = next

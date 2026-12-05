@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "host_sessions"
 import "host_upkeep"
@@ -279,6 +280,7 @@ fn register_admin_parts(
   pool : AdminPool,
   local_admin : Bool,
   parts : Bool,
+  plane : host_mesh::PlaneInbox,
   share : Option[host_upkeep::ShareHandle] = None,
 ) -> Unit {
   let fp_cache : Mutex[Map[String, String]] = Mutex::new(Map::new())
@@ -536,33 +538,6 @@ fn register_admin_parts(
   }))
 
   // ── Memory, Share, Skill Peer, Remote Describe, and Jobs-Ask Parts Routes ──
-  routes.add("POST", "/parts/ask/memory.level", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-    })
-  }))
-
-  let memory_snapshot = fn() -> base_codec::Json {
-    let files : Array[(String, base_codec::Json)] = []
-    let mpath = data + "/agent/MEMORY.md"
-    match fs_read(w, mpath) {
-      Ok(text) => files.push(("MEMORY.md", base_codec::json_str(text)))
-      Err(_) => ()
-    }
-    base_codec::json_obj([
-      ("clock", base_codec::json_int(1)),
-      ("files", base_codec::json_obj(files)),
-    ])
-  }
-
-  routes.add("POST", "/parts/ask/memory.kept", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { parts_json_ok(memory_snapshot()) })
-  }))
-
-  routes.add("POST", "/parts/peer/memory.get", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { parts_json_ok(memory_snapshot()) })
-  }))
-
   routes.add("POST", "/parts/ask/share.state", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
       submit_or_503(pool, AdminTask::ShareState(share, done), done)
@@ -577,11 +552,7 @@ fn register_admin_parts(
     })
   }))
 
-  routes.add("POST", "/parts/ask/xshare.reaches", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_bool(false))
-    })
-  }))
+  register_admin_xshare(routes, plane)
 
   routes.add("POST", "/parts/peer/move.vault.put", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
@@ -635,13 +606,7 @@ fn register_admin_parts(
 
   routes.add("POST", "/parts/ask/remote.describe", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([
-        ("sessions", base_codec::json_bool(true)),
-        ("load", base_codec::json_obj([
-          ("gpus", base_codec::json_arr([])),
-          ("cpuBusy", base_codec::json_obj([("share", base_codec::json_num(0.05)), ("seconds", base_codec::json_int(15))])),
-        ])),
-      ]))
+      parts_json_ok(base_codec::json_obj([("sessions",base_codec::json_bool(true)),("load",plane.host_load())]))
     })
   }))
 

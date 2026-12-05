@@ -15,12 +15,16 @@ import "host_vault"
 // workspace_limit, skill_read: the station named looked up first.
 struct StationTool {
   name : String
+  // (the station's stopping: a call waiting on the cloud given up as it stops)
+  stop : host_runtime::CancelToken
   data : String
   assets : String
   session : String
   workspace : Option[String]
   plane : Option[host_mesh::PlaneInbox]
   upkeep : Option[host_upkeep::UpkeepHandle]
+  // Chats shared across workspaces (xshare.pion): chat_list's borrowed chats, reads and sends to another workspace's.
+  xshare : Option[XshareHandle]
   id : String
   args : String
   done : host_http::Pending
@@ -97,10 +101,14 @@ enum Job {
   PeerRead(PeerRead)
   Tool(StationTool)
   Grant(GrantJob)
+  BrowserCall(BrowserCall)
+  BrowserScreenAsked(BrowserScreenAsked)
   ConnectApi(ConnectApiJob)
   ConnectPost(ConnectPostJob)
   ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
+  // A member's share of a chat with other workspaces, or a host they take chats from (xshare_pages.pion).
+  XshareAsked(XshareHandle, XPage, host_mesh::MemberAsk)
   RigAsked(MemberRig)
   DriveAsked(MemberDrive)
   SessionFileAsked(MemberSessionFile)
@@ -112,6 +120,26 @@ enum Job {
   Password(PasswordJob)
   PasswordAsked(MemberPassword)
   SettingsAsked(MemberSettingsJob)
+  LetterFiles(LetterFilesJob)
+  BoardAsked(MemberBoard)
+  BoardCarried(BoardCarry)
+  // A title or a selection's intent asked of a model (member_infer.pion).
+  Infer(InferJob)
+  McpList(McpListJob)
+  McpCall(McpCallJob)
+  MemoryEdit(MemoryEditJob)
+  AirplayInstall(AirplayInstallJob)
+  DeviceScan(DeviceScanJob)
+  DeviceControl(DeviceControlJob)
+  Permission(PermissionJob)
+  ComputerTree(ComputerTreeJob)
+  ComputerPixels(ComputerPixelsJob)
+  ConnectsAsked(MemberConnects)
+  ProjectRenameAsked(MemberProjectRename)
+  PeerRename(PeerProjectRename)
+  ProjectManage(ProjectManageJob)
+  LoginCallback(LoginCallbackJob)
+  OpsAsked(OpsJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -179,10 +207,12 @@ struct ConnectApiJob {
   stop : host_runtime::CancelToken
   data : String
   session : String
+  workspace_dir : String
   connect_id : String
   want_ws : String
   home_ws : String
   is_slack : Bool
+  save_files : Bool
   method_arg : String
   params_raw : String
   slack_channel : String
@@ -273,6 +303,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ConnectPost(job)) => run_connect_post_job(w, job)
           Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
           Some(MoveAsked(job)) => job.run()
+          Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page); ask.answer(status, "application/json", body) }
           Some(RigAsked(job)) => job.run(dev_worker)
           Some(DriveAsked(job)) => job.run(w)
           Some(SessionFileAsked(job)) => job.run()
@@ -284,6 +315,27 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Password(job)) => job.run(w)
           Some(PasswordAsked(job)) => job.run(w)
           Some(SettingsAsked(job)) => job.run()
+          Some(LetterFiles(job)) => job.run()
+          Some(BoardAsked(job)) => job.run()
+          Some(BoardCarried(job)) => job.run()
+          Some(Infer(job)) => job.run(w)
+          Some(McpList(job)) => job.run(w)
+          Some(McpCall(job)) => job.run(w)
+          Some(MemoryEdit(job)) => job.run()
+          Some(AirplayInstall(job)) => job.run(w)
+          Some(DeviceScan(job)) => job.run(w)
+          Some(DeviceControl(job)) => job.run(w)
+          Some(Permission(job)) => job.run(w)
+          Some(ComputerTree(job)) => job.run(w)
+          Some(ComputerPixels(job)) => job.run(w)
+          Some(BrowserCall(job)) => job.run()
+          Some(BrowserScreenAsked(job)) => job.run()
+          Some(ConnectsAsked(job)) => job.run(w)
+          Some(ProjectRenameAsked(job)) => job.run(w)
+          Some(PeerRename(job)) => job.run(w)
+          Some(ProjectManage(job)) => job.run(w)
+          Some(LoginCallback(job)) => job.run(w)
+          Some(OpsAsked(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -314,6 +366,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     ConnectPost(j) => answer(j.rid, Err("station stopping"), j.done)
     ConnectFetch(j) => answer(j.rid, Err("station stopping"), j.done)
     MoveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    XshareAsked(_, _, ask) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     RigAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     DriveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     SessionFileAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
@@ -325,6 +378,27 @@ fn refuse_wait_job(job : Job) -> Unit {
     Password(j) => j.refuse("station stopping")
     PasswordAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     SettingsAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    LetterFiles(j) => answer(j.rid, Err("station stopping"), j.done)
+    BoardAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    McpList(j) => answer(j.rid, Err("station stopping"), j.done)
+    McpCall(j) => answer(j.rid, Err("station stopping"), j.done)
+    MemoryEdit(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    AirplayInstall(j) => j.finish(said(503, "station stopping"))
+    DeviceScan(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    DeviceControl(j) => answer(j.rid, Err("station stopping"), j.done)
+    Permission(j) => j.stopping()
+    ComputerTree(j) => answer(j.rid,Err("station stopping"),j.done)
+    ComputerPixels(j) => answer(j.rid,Err("station stopping"),j.done)
+    BrowserCall(j) => answer(j.rid,Err("station stopping"),j.done)
+    BrowserScreenAsked(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
+    ConnectsAsked(j) => j.told(503,base_codec::json_obj([("error",base_codec::json_str("station is stopping"))]),"",false,"")
+    ProjectRenameAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    PeerRename(j) => j.ask.answer(Err("station stopping"))
+    ProjectManage(j) => answer(j.id, Err("station stopping"), j.done)
+    LoginCallback(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    OpsAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
   }
 }
 
@@ -342,6 +416,11 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search","chat_create","session_send"].contains(self.name) {
     return peer_tool(w,self,home,params)
   }
+  if self.name == "session_usage" { return session_usage_tool(self.data,self.session) }
+  if self.name == "feedback_send" { return feedback_send_tool(w,self.stop,self.data,self.session,params) }
+  if self.name == "feedback_reply" { return feedback_reply_tool(w,self.stop,self.data,self.session,params) }
+  if self.name == "relays" { return relays_tool(w,self,home,params) }
+  if self.name == "station_rescue" { return rescue_tool(w,self,home,params) }
   if self.name == "skill_read" {
     if raw_station == "" { return local_skill(w,self.data,self.assets,home,self.workspace,params) }
     return match workspace_station(self.plane,self.workspace,raw_station) {

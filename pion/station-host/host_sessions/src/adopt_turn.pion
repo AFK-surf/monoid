@@ -146,6 +146,8 @@ fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner,
   match end_cut_off_in_db(db, key, turn, at) {
     Ok(true) => {
       let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
+      // (offered to be taken up again, or let be, by a person: session_actions.pion `resume_interrupted`)
+      owner.interrupted.set(key, true)
       let turn_tid = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
         Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
         _ => 0L
@@ -205,11 +207,13 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
     _ => 0L
   }
-  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn }
+  let turn_stop = host_runtime::CancelToken::new()
+  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
   let _ = owner.left.remove(id)
   if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }) }
   owner.warm.set(key, slot)
-  owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: host_runtime::CancelToken::new(), turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "" })
+  // (the turn asked to stop ends with its process, as `start_runner`'s does: Claude Code's goes on warm)
+  owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if kind is Claude { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "" })
   owner.borrow.adopt_slot(w, owner.data, key, profile)
   owner.borrow.sync_local_active(owner)
   let stop = slot.stop
@@ -221,7 +225,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     let link = move link
     let planned = move planned
     let env = match left_agent_env(runners, id) { Some((_, e)) => e; None => [] }
-    let followed = WarmTurn::{ input: input, prompt: "" }
+    let followed = WarmTurn::{ input: input, prompt: "", warm_only: false }
     // (what a Claude process holds is not known: the profile's token now may be one rotated since it started)
     let agent = match planned {
       Some(spec) => warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true)

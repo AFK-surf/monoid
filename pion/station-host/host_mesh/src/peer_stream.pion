@@ -481,6 +481,12 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     AskFile(_,_,_,handle,size,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
     Ask(_,_,_,_,_,reply) => reply.tell(gone)
     List(_,_,reply) => reply.tell(gone)
+    Fanout(_,_,_,reply) => reply.tell(gone)
+    MeshRosters(reply) => reply.tell(gone)
+    MeshOp(_,_,reply) => reply.tell(gone)
+    WaysRelays(_,_,_,_,reply) => reply.tell(gone)
+    RescueTarget(_,_,reply) => reply.tell(gone)
+    RescueDial(_,_,_,reply) => reply.tell(gone)
     Forward(_,reply) => reply.tell(gone)
     Roster(_,reply) => reply.tell(gone)
     Rosters(reply) => reply.tell(gone)
@@ -488,6 +494,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     CommitRigDue(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
     PersistRigPendingLock(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
     PersistRigFullPending(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
+    PersistRigPending(_,_,_,_,_,_,reply) => { let _ = reply.send(Err((503, "station mesh stopped"))) }
     VerifyRigAdd(_,_,reply) => { let _ = reply.send(Some(false)) }
     TakeRigAdd(_,_,_,_,_,reply) => { let _ = reply.send(Err((503, "plane actor stopped"))) }
     ReloadCloud(reply) => { let _ = reply.send(()) }
@@ -585,8 +592,18 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   }
   q.workspace = env.workspace
   if !q.frame.wants_body() { return None }
-  if q.outsider { return Some("peer not admitted") }
-  if eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
+  let asked = station_common::json_str_field(env.request, "method").unwrap_or("")
+  // (a file staged for a chat shared with another workspace, its share checked by the part keeping them: outside.pion)
+  let outside = (q.outsider || (eligible(self.client.store, env.workspace, q.peer, secs).is_none() && eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none())) &&
+  outside_admits(self.client.store, self.client.key.id, self.net.outside.is_some(), env.workspace, q.peer, asked, true, secs)
+  if q.outsider && !outside { return Some("peer not admitted") }
+  // (and a station of another workspace's file is written only where this station reaches it in the workspace it names:
+  // a guest of a share, a host answering a session here; never one of any station that only asks)
+  let outside_caller = station_common::json_str_field(env.request, "as").unwrap_or("")
+  if outside && !self.inbox.reach.has(q.peer, outside_caller) { return Some("this station shares no chat with your workspace") }
+  q.outside = outside
+  if outside { q.outside_as = outside_caller }
+  if !outside && eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
     if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() {
       return Some("peer not admitted")
     }
@@ -602,16 +619,7 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
     Some(s) if s.spooled.contains(method) && self.net.data != "" => {
       // (a sync's packed pieces are PACKED at most, dirsync.ts: as the bytes kept in memory are)
       let max_b = if method == "file.put" { 1073741824L } else if method == "sync.put" { MAX_BODY.to_int64() } else if method == "session.put" {
-        let size = station_common::json_strict_int64_field(env.request,"size").unwrap_or(-1L)
-        let from = station_common::json_str_field(env.request,"session").unwrap_or("")
-        let to = station_common::json_str_field(env.request,"to").unwrap_or("")
-        let to_ws = station_common::json_str_field(env.request,"toWorkspace").unwrap_or("")
-        let caller = station_common::json_str_field(env.request,"as").unwrap_or("")
-        if size < 0L || size > 52428800L { return Some("file limit exceeded") }
-        if from == "" || to == "" || to_ws != env.workspace || (caller != "" && caller != env.workspace) {
-          return Some("the file needs a sender and a destination in this workspace")
-        }
-        size
+        match outside_session_put_check(self.inbox.reach, q, env, outside) { Ok(sz) => sz; Err(why) => return Some(why) }
       } else { SPOOL_MOST }
       if method == "file.put" {
         match base_codec::json_get(env.request, "size") {
@@ -705,6 +713,9 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
     false
   }
   let revoked = fn(q : Exchange) -> Bool {
+    // (one of another workspace's, as outside.pion lets it in; one whose head has not come yet, waited for)
+    if q.outside { return !outside_still(store, self.inbox.reach, q, secs) }
+    if q.outsider && q.workspace == "" { return store.removed() }
     if q.workspace != "" {
       if q.allow_lock_off {
         store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none())
@@ -719,8 +730,13 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   }
   for id in self.net.active.keys() {
     let q = match self.net.active.get(id) { Some(v) => v; None => continue }
-    if q.stage is Reply || q.stage is ReplyBody || q.stage is End || q.stage is Handle { continue }
+    if q.stage is End || ((q.stage is Reply || q.stage is ReplyBody) && !q.outside_reply_ok) { continue }
+    if q.stage is Handle {
+      if q.outside && revoked(q) { match q.req_cancelled { Some(flag) => flag.store(1); None => () } }
+      continue
+    }
     if !revoked(q) { continue }
+    q.body = None
     q.cancel_reason = "peer membership changed"
     host_runtime::cancel(q.cancel)
     // Retain a late-connect slot until completion so its arriving native handle is always closed.

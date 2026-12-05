@@ -26,7 +26,12 @@ struct RunnerInput {
   inbox : host_runtime::Mailbox[String]
   sessions : host_runtime::Mailbox[Request]
   events : host_runtime::Mailbox[host_http::Publication]
+  // Cancelled when a person stops the turn (session_actions.pion): Claude Code is asked to interrupt it (claude.ts
+  // `interruptRequest`) and its process ended after STOP_GRACE_MS if the turn has not ended by then (own-process.ts).
+  stop : host_runtime::CancelToken
 }
+
+let STOP_GRACE_MS : Int64 = 30000L
 
 fn RunnerInput::report(self : RunnerInput, event : Request) -> Bool {
   if !self.sessions.send(event) { return false }
@@ -146,7 +151,15 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
   let mut refused = false
   let mut limited = false
   let mut session_id = input.resume
+  let mut asked_stop = -1L
   while true {
+    if host_runtime::cancelled(input.stop) {
+      let now = clock_monotonic_us() / 1000L
+      if asked_stop < 0L {
+        asked_stop = now
+        write(interrupt_request(input.turn))?
+      } else if now - asked_stop > STOP_GRACE_MS { return Err("agent stopped") }
+    }
     match input.inbox.receive() { Some(line) => { write(line)?; if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") } }; None => () }
     match read()? {
       ErrorStream(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
@@ -227,6 +240,11 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
     }
   }
   Err("agent stopped")
+}
+
+// Claude Code asked to interrupt its turn (claude.ts `interruptRequest`): the turn still ends with a result frame.
+fn interrupt_request(turn : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("type",base_codec::json_str("control_request")),("request_id",base_codec::json_str("interrupt-" + turn)),("request",base_codec::json_obj([("subtype",base_codec::json_str("interrupt"))]))])) + "\n"
 }
 
 // A new Claude process is given a UUID by the driver. A result can be the first frame seen when taking up a runner.

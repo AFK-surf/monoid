@@ -26,6 +26,8 @@ fn fallback_profile(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[Str
 
 fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool) -> Result[station_drivers::Profile,String] {
   let cfg = disk_json(w,owner.data+"/config.json")?
+  // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
+  match runtime_refused(w,owner.data,cfg,runtime) { Some(e) => return Err(e); None => () }
   let home = home_workspace(w,owner.data)
   let raw = match prop(cfg,"profiles") {
     Arr(v) => v

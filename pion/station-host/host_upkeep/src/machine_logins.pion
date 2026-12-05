@@ -281,6 +281,17 @@ fn read_claude_keychain(w : World, t : host_runtime::CancelToken, path : String)
   }
 }
 
+// Claude Code's Keychain item as it is now (oauth.ts `read` for the machine's login): its text, none (exit 44, or no
+// Keychain: not macOS), or Err where it is there and cannot be read, which never falls back to a file's older login.
+pub fn claude_keychain_text(w : World, t : host_runtime::CancelToken) -> Result[Option[String],String] {
+  if station_sys::os_name() != "darwin" { return Ok(None) }
+  match read_claude_keychain(w, t, "") {
+    Found(text) => Ok(Some(text))
+    Missing => Ok(None)
+    Unreadable => Err("the machine's Claude Code login in the Keychain could not be read")
+  }
+}
+
 // What Claude Code's Keychain item settles (`None`: read `.credentials.json`): an item read decides, one that cannot be
 // read (locked, denied) fails closed, and only one missing (exit 44) or no Keychain at all (not macOS) goes on to the file.
 // (No closures over `World` here: a probe's closures over it crashed the contract host in glibc's mutex code.)
@@ -428,6 +439,12 @@ fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Opt
     }
   }
   None
+}
+
+/// `withShellCommand`'s PATH for `cli` (the station's own where it is there, else its user's shell's before it); the
+/// station's own where none has it.
+pub fn MachineLogins::command_path(self : MachineLogins, w : World, cli : String) -> String {
+  match self.path_for(w,cli) { Some(p) => p; None => env_of(w,"PATH").unwrap_or("") }
 }
 
 fn found_on(w : World, path : String, cli : String) -> Bool {

@@ -106,7 +106,14 @@ pub enum GroupOutboundCmd {
   CardEnded(String, String, String, String)
   Live(String, String, String, String, Option[String])
   DownloadFile(String, String, String, String, String, Channel[Result[String, String]])
+  FindNotice(String, String, String, String, Option[String], Int, Int64, Channel[Result[(Option[String], Option[String], Bool), String]])
   Disconnect(String)
+  // Where a chat may be relayed (group/surface.ts `places`, `peopleIn`, `begin`): the spaces it is in (a JSON list of
+  // `{id, name, kind: "space"}`); a space's people but its bot (`[{id, name}]`); a topic of its own opened in a space,
+  // called by its title (Ok(false): the anchor refused it).
+  Places(Channel[Result[String, String]])
+  People(String, Channel[Result[String, String]])
+  OpenTopic(String, String, String, Channel[Result[Bool, String]])
 }
 
 pub fn group_post_timeout_ms(w : World) -> Int64 {
@@ -114,10 +121,6 @@ pub fn group_post_timeout_ms(w : World) -> Int64 {
     Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 500L => v; _ => 60000L }
     None => 60000L
   }
-}
-
-fn group_op_expired(deadline_ms : Int64, cancelled : AtomicInt) -> Bool {
-  cancelled.load() != 0 || (deadline_ms > 0L && (clock_monotonic_us() / 1000L) >= deadline_ms)
 }
 
 pub enum GroupRpcKind {
@@ -490,7 +493,7 @@ pub fn group_card_words(text : String, card : base_codec::Json, lang : String = 
   (sb.to_string().trim(), labels)
 }
 
-fn utf8_char_step(s : String, at : Int) -> Int {
+pub fn utf8_char_step(s : String, at : Int) -> Int {
   let b = s.code_unit_at(at)
   let step = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
   if at + step <= s.length() { step } else { s.length() - at }

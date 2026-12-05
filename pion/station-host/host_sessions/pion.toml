@@ -8,6 +8,7 @@ builders_core = { path = "../../station/packages/builders_core" }
 builders_index = { path = "../../station/packages/builders_index" }
 builders_requested = { path = "../../station/packages/builders_requested" }
 station_cloud = { path = "../../station-main/packages/station_cloud" }
+station_cli = { path = "../../station-main/packages/station_cli" }
 readops_local = { path = "../../station/packages/readops_local" }
 readops_usage = { path = "../../station/packages/readops_usage" }
 readops_chats = { path = "../../station/packages/readops_chats" }
@@ -26,6 +27,8 @@ base_codec = { path = "../../base/packages/base_codec" }
 host_http = { path = "../host_http" }
 host_runtime = { path = "../host_runtime" }
 json = { workspace = true }
+http1 = { workspace = true }
+url = { workspace = true }
 net = { workspace = true }
 sql_db = { path = "../../station/packages/sql_db" }
 station_store = { path = "../../station-main/packages/station_store" }
@@ -58,6 +61,7 @@ station_devices = { path = "../../station-main/packages/station_devices" }
 station_common = { path = "../../station-main/packages/station_common" }
 station_ops = { path = "../../station-main/packages/station_ops" }
 station_connects = { path = "../../station-main/packages/station_connects" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.0", subdir = "packages/flate" }
 sessions_actors = { path = "../../station/packages/sessions_actors" }
 sessions_jobs_live = { path = "../../station/packages/sessions_jobs_live" }
 nodepath = { path = "../../station/packages/nodepath" }

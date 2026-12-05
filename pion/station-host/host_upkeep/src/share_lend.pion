@@ -188,15 +188,26 @@ fn unlent(home : String) -> Bool {
 // Asks the host of borrowed profile `id` for its login, for a process starting here, in a workspace both are in.
 fn Sharing::borrow_lend(self : Sharing, w : World, id : String, ws : String, rejected : String, to : host_mesh::Reply) -> Unit {
   let (p,host,share) = match borrowed_of(w,self.data,id) { Some(b) => b; None => { to.tell(Err("no borrowed subscription " + id)); return } }
-  // (asked in the session's workspace alone: one the copy serves and both stations are in)
-  let at = if ws == "" { self.rosters.home } else { ws }
+  // (asked in the session's workspace alone: one the copy serves and both stations are in; none named, as for an
+  // allowance's reset, the first such of this station's, its home one first: index.ts `ask(host, null, …)`)
   let theirs = self.rosters.of.get(host).unwrap_or([])
-  if at == "" || !station_common::str_array_contains(json_strings(jget(jget(p,"share"),"workspaces")),at) || !station_common::str_array_contains(theirs,at) { to.tell(Err(self.not_lent(w))); return }
+  let at = lend_workspace(ws,self.rosters,json_strings(jget(jget(p,"share"),"workspaces")),theirs)
+  if at == "" { to.tell(Err(self.not_lent(w))); return }
   if !self.state.borrowed.contains(share) { to.tell(Err(self.not_lent(w))); return }
   let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share))]
   if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
   let request = base_codec::json_obj(fields)
   self.ask(host,Some(at),request,LendUp(id,host,share,self.gens.get(share).unwrap_or(0),rejected != "",to))
+}
+
+// The workspace a lend is asked in ("": none fits): `ws` where it is named, else the first of this station's
+// workspaces, its home one first, that the copy serves and its host is in.
+fn lend_workspace(ws : String, rosters : Rosters, serves : Array[String], theirs : Array[String]) -> String {
+  let fits = fn(at : String) -> Bool { at != "" && station_common::str_array_contains(serves,at) && station_common::str_array_contains(theirs,at) }
+  if ws != "" { return if fits(ws) { ws } else { "" } }
+  if fits(rosters.home) { return rosters.home }
+  for at in rosters.workspaces { if fits(at) { return at } }
+  ""
 }
 
 fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool) -> Unit {

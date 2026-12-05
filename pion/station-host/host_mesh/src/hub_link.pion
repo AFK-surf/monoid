@@ -32,6 +32,8 @@ struct HubRuntime {
   data : String
   config_path : String
   env_url : String
+  dscp : Option[Int]
+  dscp_refused : String
   mut settings : Option[station_mesh::HubSettings]
   mut word : String
   mut cloud_managed : Bool
@@ -67,19 +69,27 @@ struct HubRuntime {
   inbound : Map[Int64, HubPeerWork]
   heads : Map[String, Int64]
   state : Map[String, Int64]
+  dir_state : Map[String, base_codec::Json]
   marks : Map[String, base_codec::Json]
+  fanouts : Map[String, HubFanout]
+  puts : Map[String, HubPendingPut]
+  dir_exchanges : Map[Int64, HubDirExchangeWait]
+  mut sleep : Option[HubSleeping]
+  idle_ms : Int64
 }
 
-fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64) -> HubRuntime {
+fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64, dscp_env : Option[String] = None, idle_ms : Int64 = station_mesh::HUB_IDLE_MS) -> HubRuntime {
   let cursor = station_mesh::HubCursor::empty()
   cursor.epoch = station_mesh::hub_cursor_next_epoch(cursor, ms)
+  let (dscp, dscp_refused) = parse_mesh_dscp(dscp_env)
   HubRuntime::{
-    fs, data, config_path: path, env_url, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
+    fs, data, config_path: path, env_url, dscp, dscp_refused, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
     cursor_path: "", machine: station_mesh::HubLinkMachine::new(cursor), key: None, token: None, handle: None, opening: 0L, stale_open: false,
     reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(),
     packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
-    asks: Map::new(), inbound: Map::new(), heads: Map::new(), state: Map::new(), marks: load_hub_marks(fs, data),
+    asks: Map::new(), inbound: Map::new(), heads: Map::new(), state: Map::new(), dir_state: Map::new(), marks: load_hub_marks(fs, data),
+    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), sleep: None, idle_ms,
   }
 }
 
@@ -141,6 +151,7 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   h.word = word
   h.workspaces = workspaces
   h.settings = match info { Some((cfg, _)) => Some(cfg); None => None }
+  h.sleep = match h.settings { Some(cfg) => hub_sleeping_of(cfg.mode, h.idle_ms); None => None }
   h.cloud_managed = match info { Some((_, managed)) => managed; None => false }
   h.token = None
   h.backoff = 0L
@@ -159,10 +170,12 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
         h.inbound.clear()
         h.heads.clear()
         h.state.clear()
+        h.dir_state.clear()
       }
     }
     None => ()
   }
+  self.rosters_changed()
   if h.settings.is_some() && workspaces.length() > 0 {
     h.machine.cursor.epoch = station_mesh::hub_cursor_next_epoch(h.machine.cursor, secs * 1000L)
     if !h.save_cursor() {
@@ -192,6 +205,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.output_at = 0
   h.output_bytes = 0
   h.machine.lost()
+  self.hub_answers_lost(why)
   self.hub_close_members()
   self.hub_peer_lost(now, secs, why)
   h.backoff = if h.backoff == 0L { station_mesh::HUB_RECONNECT_MS } else { hub_smaller64(h.backoff * 2L, station_mesh::HUB_RECONNECT_MOST_MS) }
@@ -200,6 +214,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.hub_peer_tick(now, secs)
+  self.hub_answers_tick(now, secs)
   self.hub_expire_members(secs)
   let h = self.hub
   if h.reconfigure_by != 0L { self.hub_on_change(now, secs) }
@@ -238,11 +253,21 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     let json = hub_sync_crypto("crypto.mldsa87Keygen", args)
     if !self.hub_identity(json) { self.hub_disconnect(now, secs, "Hub key generation failed"); return }
   }
-  h.opening = self.call("ws.open", [
-    ("url", base_codec::json_str(cfg.url)),
+  if h.dscp_refused != "" {
+    self.hub_disconnect(now, secs, h.dscp_refused)
+    return
+  }
+  h.opening = self.call("ws.open", hub_ws_open_args(cfg.url, h.dscp))
+}
+
+fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_codec::Json)] {
+  let ws_args : Array[(String, base_codec::Json)] = [
+    ("url", base_codec::json_str(url)),
     ("binary", base_codec::json_bool(true)),
     ("timeoutMs", base_codec::json_int(15000)),
-  ])
+  ]
+  match dscp { Some(d) => ws_args.push(("dscp", base_codec::json_int(d))); None => () }
+  ws_args
 }
 
 fn Plane::hub_identity(self : Plane, json : base_codec::Json) -> Bool {
@@ -390,7 +415,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
 fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, secs : Int64) -> Unit {
   match input {
     Challenge(nonce) => self.hub_challenge(nonce, now, secs)
-    Welcome => { self.hub.backoff = 0L; self.hub_peer_welcome(secs) }
+    Welcome => { self.hub.backoff = 0L; self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
     Send(json) => self.hub_send_text(json)
     Control(json) => self.hub_peer_frame(json, now, secs)
     Stream(frame) => self.hub_member_frame(frame, now, secs)
@@ -404,8 +429,12 @@ fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, s
   }
 }
 
+fn Plane::hub_send_text_ok(self : Plane, json : base_codec::Json) -> Bool {
+  match station_mesh::hub_encode(json) { Ok(s) => self.hub_enqueue(HubText(s), s.length()); Err(_) => false }
+}
+
 fn Plane::hub_send_text(self : Plane, json : base_codec::Json) -> Unit {
-  match station_mesh::hub_encode(json) { Ok(s) => { let _ = self.hub_enqueue(HubText(s), s.length()) }; Err(_) => () }
+  let _ = self.hub_send_text_ok(json)
 }
 
 fn Plane::hub_enqueue(self : Plane, output : HubOut, size : Int) -> Bool {

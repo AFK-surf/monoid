@@ -38,6 +38,10 @@ pub enum Command {
   SetTitle(String,String)
   Settings(String,String)
   JobNotify(String,String)
+  // A job's `stillfail-job screen`: its authorization header and body.
+  JobScreen(String,String)
+  // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
+  SessionFile(String,String,String)
   Compact(String)
   Retry(String, String)
   Evict(String)
@@ -48,6 +52,10 @@ pub enum Command {
   DeleteLogin(String)
   SubmitLoginCode(String, String)
   PostMachineProfile(String)
+  // `/git-identities` on the station's own door: its method, query and body.
+  GitIdentities(String, String, String)
+  // A connects' route of the station's own door (connects_door.pion): method, path under /admin-api, query, language, body.
+  Connects(String, String, String, String, String)
 }
 
 pub enum Request {
@@ -70,6 +78,10 @@ pub enum Request {
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
   Notice(String,String,String)
+  // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
+  StationNotice(String,String)
+  // A session_send's files copied (letter_files.pion), its letter to keep.
+  LetterFiled(LetterFiled)
   WarmClosed(String,String,Bool)
   // A turn taken up from the process before followed to its end (adopt_turn.pion): its key, turn, whether its runner was
   // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error.
@@ -85,20 +97,36 @@ pub enum Request {
   Hold(String,Channel[Bool])
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
   Moved(String)
+  // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
+  SharesChanged(String)
   // config.json's connects changed (one moved here or away): run as it says now.
   ConnectsChanged
+  // What a connects' route came to (connects_door.pion), answered by the actor.
+  ConnectsDone(ConnectsDone)
+  RelayClaim(RelayClaimReq)
+  RelayRelease(String,String)
   // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
   // took before is in the store (a whole move's, before its chats go).
   ConnectsPause(String,Channel[Bool])
   // Those paused to run again as config.json says.
   ConnectsResume
+  // This one paused to run again as config.json says, the others staying paused (a connect's own move ended).
+  ConnectsResumeOne(String)
   // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
   LiveEvent(String, String)
+  // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
+  Told(String, String, String, String)
+  // A session told something by the station from another thread (its inbox read again).
+  Notified(String)
   MachineProfileFinish(String, String, host_http::Pending)
   // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
   Profiled(ProfileDone)
+  // A chat's title a model made, to keep and answer with (member_infer.pion).
+  Titled(TitleDone)
+  // A machine-login callback relayed on the wait pool succeeded (P2-3: mark_relayed + broadcast on actor).
+  LoginRelayed(String, Option[station_devices::LoginPerson])
 }
 
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
@@ -112,7 +140,7 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   }
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "") -> Unit {
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "", xshare : Option[XshareHandle] = None) -> Unit {
   routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -123,6 +151,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobNotify(auth,text), done) })
+  }))
+  routes.add("POST","/jobs/screen",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobScreen(auth,text), done) })
   }))
   if local_admin {
     routes.add("POST","/admin-api/sessions",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
@@ -143,6 +175,24 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
         let name = query_param(req.raw_path,"name").unwrap_or("file")
         host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply { save_upload(data,name,body,host_shim::wall_ms()) })
       }))
+    }
+    match xshare {
+      Some(x) => {
+        // (the station's own door is its owner's, of its home workspace: api/routes/xshare.ts)
+        let own = XViewer::{ email: "", role: "owner", workspace: "", home: true }
+        routes.pattern("PUT","/admin-api/sessions/:key/xshare",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+          let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+          host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+            if !x.send(XPageLater(XShareChat(own,key,body),done)) { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }
+          })
+        }))
+        routes.add("PUT","/admin-api/xshare/hosts",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+          host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+            if !x.send(XPageLater(XTrustHost(own,body),done)) { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }
+          })
+        }))
+      }
+      None => ()
     }
     routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
@@ -221,6 +271,17 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       }))
       None => ()
     }
+    match share {
+      // A skill of the agents' shared with the home workspace's other stations, or no longer (accounts.ts
+      // `skills/:name/share`): the share actor's.
+      Some(sh) => routes.pattern("POST","/admin-api/skills/:name/share",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let name = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+        host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+          if !sh.send(host_upkeep::ShareMsg::Skill(name,text,done)) { let _ = done.send(host_http::Reply::{status:503,body:"{\"error\":\"station starting\"}"}) }
+        })
+      }))
+      None => ()
+    }
     routes.add("POST","/admin-api/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostLogin(text), done) })
     }))
@@ -239,6 +300,42 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let ws = req.params.get("ws")
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetOverview(ws), done) })
     }))
+    // (the connects' routes as a member's: connects_door.pion)
+    let connects_route = fn(method : String) -> host_http::Route {
+      host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let path = req.path.slice(10,req.path.length())
+        let lang = req.head.header("stillfail-lang").unwrap_or("")
+        let q = req.query
+        host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Connects(method, path, q, lang, text), done) })
+      })
+    }
+    routes.add("POST","/admin-api/connects",connects_route("POST"))
+    routes.pattern("POST","/admin-api/connects/:id/session",connects_route("POST"))
+    routes.pattern("POST","/admin-api/connects/:id/reconnect",connects_route("POST"))
+    routes.pattern("POST","/admin-api/connects/:id/move",connects_route("POST"))
+    routes.pattern("GET","/admin-api/connects/:id/slack-app",connects_route("GET"))
+    routes.pattern("PUT","/admin-api/connects/:id/slack-app",connects_route("PUT"))
+    routes.pattern("POST","/admin-api/connects/:id/slack-app",connects_route("POST"))
+    routes.add("POST","/admin-api/slack/apps",connects_route("POST"))
+    routes.add("POST","/admin-api/slack/installs",connects_route("POST"))
+    routes.add("POST","/admin-api/slack/verify",connects_route("POST"))
+    routes.add("POST","/admin-api/slack/config-tokens",connects_route("POST"))
+    routes.get("/admin-api/slack/people",connects_route("GET"))
+    routes.get("/admin-api/slack/create-app-url",connects_route("GET"))
+    routes.pattern("DELETE","/admin-api/slack/apps/:id",connects_route("DELETE"))
+    routes.pattern("DELETE","/admin-api/slack/config-tokens/:id",connects_route("DELETE"))
+    routes.pattern("PUT","/admin-api/me/slack/:id",connects_route("PUT"))
+    routes.pattern("DELETE","/admin-api/me/slack/:id",connects_route("DELETE"))
+    routes.add("POST","/admin-api/feishu/verify",connects_route("POST"))
+    routes.add("POST","/admin-api/feishu/connects",connects_route("POST"))
+    routes.add("POST","/admin-api/feishu/registrations",connects_route("POST"))
+    routes.pattern("DELETE","/admin-api/feishu/registrations/:id",connects_route("DELETE"))
+    routes.pattern("PUT","/admin-api/feishu/connects/:id/secret",connects_route("PUT"))
+    routes.add("POST","/admin-api/comma/connects",connects_route("POST"))
+    routes.add("POST","/admin-api/group/connects",connects_route("POST"))
+    routes.pattern("GET","/admin-api/threads/:id/relay",connects_route("GET"))
+    routes.pattern("GET","/admin-api/threads/:id/relay/people",connects_route("GET"))
+    routes.pattern("POST","/admin-api/threads/:id/relay",connects_route("POST"))
     routes.pattern("PUT","/admin-api/connects/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutConnect(id, text), done) })
@@ -261,9 +358,22 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeletePreset(id), done) })
     }))
+    for m in ["GET","PUT","DELETE"] {
+      routes.add(m,"/admin-api/git-identities",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let query = req.query
+        host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GitIdentities(m, query, text), done) })
+      }))
+    }
     routes.get("/admin-api/usage",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetUsage, done) })
     }))
+    for action in ["files","parts"] {
+      routes.pattern("GET","/admin-api/sessions/:key/" + action,host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let key = req.path.split("/")[3]
+        let query = req.query
+        host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SessionFile(key, action, query), done) })
+      }))
+    }
     routes.pattern("GET","/admin-api/sessions/:key",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetSessionDetail(key), done) })
@@ -346,3 +456,9 @@ pub fn register_upkeep(routes : host_http::Routes, box : host_runtime::Mailbox[R
     host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobUpkeep, done) })
   }))
 }
+
+fn reply(status : Int, body : String) -> host_http::Reply {
+  host_http::Reply::{status:status,body:body}
+}
+
+fn matches_null(v : base_codec::Json) -> Bool { match v { Null => true; _ => false } }

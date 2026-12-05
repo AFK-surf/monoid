@@ -225,7 +225,11 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
     is_dir:fn(path : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_bool(match station_sys::stat_raw(path) { Some(raw) => raw.starts_with("dir|"); None => false })))
     },
-    keep_claims:fn(_ : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_null())) },
+    keep_claims:fn(held : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      // (written down for the next station, Node's or this one's: screen_claims.pion)
+      if !keep_screen_claims(self.jobs.jobs_dir,held) { io_eprintln(self.w,"who has the screen not written down") }
+      reply(Ok(base_codec::json_null()))
+    },
     lost:fn(id : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_bool(station_sys::lstat_raw(self.jobs.exit_file(id)+".lost").is_some())))
     },

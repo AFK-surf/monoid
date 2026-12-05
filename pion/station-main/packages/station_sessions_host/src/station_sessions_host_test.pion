@@ -2423,3 +2423,26 @@ test "cmft_v2: ActorsHost.on_actor_turn_change fires on mirror.turn transitions 
   actors.close()
   expect(actors.on_actor_turn_change is None, "on_actor_turn_change cleared on close")
 }
+
+test "screenAsked goes to the #jobs program's one screen queue with its token, ask and pid" {
+  let posted : Array[String] = []
+  let tr = WorkerTransport::{
+    post_actor: fn(m : base_codec::Json) -> Bool { posted.push(base_codec::json_stringify(m)); true },
+    post_agent: fn(_m : base_codec::Json) -> Bool { true },
+    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = ActorsHost::new(tr, fn() -> Int64 { 0L })
+  actors.attach_transport()
+  let jobs = JobsHost::new(actors, JobsHostPorts::noop())
+  let _ = jobs.screen_asked("tok-1", "take", 4242, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+  let mut seen = false
+  for p in posted {
+    if p.contains("\"screenAsked\"") && p.contains("[\"tok-1\",\"take\",4242]") { seen = true }
+  }
+  expect(seen, "posted: " + posted.join(" | "))
+  actors.close()
+}

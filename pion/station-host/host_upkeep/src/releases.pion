@@ -49,7 +49,7 @@ pub struct ReleaseSource {
   pub entry : Result[Option[host_mesh::CloudEntry],String]
 }
 
-fn ReleaseSource::feed(self : ReleaseSource, w : World, token : host_runtime::CancelToken) -> Result[base_codec::Json,String] {
+pub fn ReleaseSource::feed(self : ReleaseSource, w : World, token : host_runtime::CancelToken) -> Result[base_codec::Json,String] {
   let name = match self.channel { "stable" => "station"; "beta" => "station-beta"; _ => return Err("unknown station channel") }
   let dir = staging_dir(w)?
   let path = dir + "/feed.json"

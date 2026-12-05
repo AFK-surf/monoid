@@ -16,7 +16,7 @@ import "station_sys"
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
 // Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer` + comma/peer.ts + rig/module.ts).
-let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed"]
+let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed"]
 fn served_remote_methods() -> Array[String] {
   let methods : Array[String] = []
   for method in SERVED { methods.push(method) }
@@ -84,18 +84,32 @@ struct Remoting {
   batches : Map[Int64, MemberBatch]
   // Other stations' reads of usage and chats the index keeper answers (comma_indexes.pion), answered as they come.
   outflow_reads : Array[(host_mesh::PeerRequest, Channel[Result[String,String]])]
+  airplay_installs : AirplayInstalls
+  mut airplay_pairs : Option[AirplayPairDesk]
+  desktop_helper : Option[host_connects::DesktopHelper]
+  computer_trees : Mutex[Map[String,TreeAnchor]]
+  computer_operating : Mutex[Array[Int]]
   // Authoritative rig-grant service for mixed-role & pure-rig peer RPC authorization.
   devices : Option[host_devices::DevicesService]
   // Pre-spool rig authorization check channel (closed on `Remoting::close`).
   mut spool_check : Option[Channel[(String, String, String, Channel[Result[Unit, String]])]]
+  // Whether the agents are given feedback_send and feedback_reply (feedback.pion `feedback_offered`).
+  feedback : Bool
+  // Chats shared with other workspaces (xshare.pion), told what the store said changed.
+  mut xshare : Option[XshareHandle]
+  // Background repository clones for presets (preset_clones.pion).
+  clones : PresetClones
+  // Per-workspace rename mutex (projects_rename.pion) and per-proposal dedup mutex (proposal_propose.pion).
+  rename_locks : KeyedLocks
+  propose_locks : KeyedLocks
 }
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
 
-fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None) -> Remoting {
+fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None, feedback : Bool = false) -> Remoting {
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,notices:InboxNotices::new(),hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],devices:devices,spool_check:None}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),airplay_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),devices:devices,spool_check:None,feedback:feedback,xshare:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new()}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
@@ -104,6 +118,9 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
   let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(remote_now),os=station_sys::os_name(),landing_root=data+"/run/landing",pid=host_shim::pid())
   actors.attach_transport()
   let _ = jobs_host.register()
+  // (the claims an earlier station left holding the screen: theirs still, jobs.ts `heldClaims`)
+  let _ = jobs_host.claims(held_screen_claims(jobs.jobs_dir),fn(_ : Result[base_codec::Json,String]) -> Unit { () })
+  jobs.on_notify = fn(session : String, text : String) -> Unit { r.notify(session,text) }
   jobs.on_notice_committed = fn(id : String) -> Unit {
     let _ = jobs_host.notice_changed(id,fn(_ : Result[base_codec::Json,String]) -> Unit {})
   }
@@ -117,6 +134,7 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
           let said = base_codec::json_stringify(base_codec::json_arr(rows))
           let _ = admin.send(host_http::Publication::{name:"changes",data:said})
           r.events.changed(rows)
+          match r.xshare { Some(x) => x.store_changed(rows); None => () }
           match copies { Some(c) => c.told(said); None => () }
           comma.nudge_index(true)
         }
@@ -331,6 +349,13 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     handle_rig_rpc_request(self.devices, req)
     return
   }
+  if req.method() == "devices.list" {
+    req.answer(match peer_devices_list(self.db, req.workspace) {
+      Ok(body) => Ok(host_mesh::PeerAnswer::of(body, None))
+      Err(e) => Err(e)
+    })
+    return
+  }
   if req.method().starts_with("vault.") {
     let heard = match self.vault {
       None => Err("this station runs no commands for others")
@@ -459,6 +484,8 @@ fn Remoting::tool(self : Remoting, name : String, session : String, args : base_
 // A session archived: its forwards closed.
 fn Remoting::archived(self : Remoting, session : String) -> Unit {
   self.notices.clear(session)
+  let _ = self.computer_trees.lock().remove(session)
+  self.computer_trees.unlock()
   match self.vault { Some((runs,_)) => runs.archived(session); None => () }
   match self.plane {
     Some(p) => { let _ = p.forward_to(base_codec::json_obj([("session",base_codec::json_str(session)),("archived",base_codec::json_bool(true))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
@@ -504,6 +531,7 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
 }
 
 fn Remoting::close(self : Remoting) -> Unit {
+  match self.airplay_pairs { Some(airplay) => airplay.close(); None => () }
   self.jobs.on_notice_committed = fn(_ : String) -> Unit {}
   match self.hosts {
     Some(h) => { h.remote.close(); h.jobs.close(); h.actors.close() }

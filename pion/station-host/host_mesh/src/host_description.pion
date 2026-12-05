@@ -63,7 +63,7 @@ fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,ba
   }
 }
 
-fn described_station(row : base_codec::Json, answer : base_codec::Json) -> base_codec::Json {
+pub fn described_station(row : base_codec::Json, answer : base_codec::Json) -> base_codec::Json {
   match row {
     Obj(fields) => {
       for key in ["protocol","version","os","arch","tasks","sessions","messages","reads","files","chats","acceptAutoChats","sync","smallTasks","fileChunkBytes","maxFileBytes","diskLow","load","sandboxes","rescueId","rescueBindSig","rescueDirectAddrs","rescueDirectExpiryMs"] {

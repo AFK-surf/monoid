@@ -157,7 +157,7 @@ test "an ask with a file still queued as the plane stops is told so, its file cl
   debug_assert(g.pread(0L,1L).is_err(), "closed")
 }
 
-fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : Option[SpoolBudget] = None) -> Plane {
+fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : Option[SpoolBudget] = None, dscp_env : Option[String] = None) -> Plane {
   let fs = MemFs::{ files: Map::new() }
   let self_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let peers_json = if admitted { "[{\"id\":\"" + peer_id + "\",\"name\":\"Peer\"}]" } else { "[]" }
@@ -180,9 +180,11 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     data: spool_root(root),
     rig_ips: Map::new(),
     relay_sample: RelaySample::new(),
+    outside: None,
   }
   Plane::{
-    hub: HubRuntime::new("", "", "", store.fs, 0L),
+    hub: HubRuntime::new("", "", "", store.fs, 0L, dscp_env=dscp_env),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
     net: net,
     front: Some(fl),
     forwards: Forwards::new(),
@@ -597,4 +599,27 @@ test "front drops late sockets of a closed connection and wakes failed stream op
   f.asks.set(5L,Asked::{serial:-101L,op:"openBi",conn:71L})
   plane.front_line("{\"id\":5,\"ok\":{\"stream\":101}}")
   debug_assert(f.failed_sockets.length() == 0 && f.ready[f.ready.length()-1].id == -101L,"failure before announcement is delivered once")
+}
+
+test "what keeps the stations level by itself never takes a station's ordinary slots from a person's or an agent's request" {
+  let net = PeerTransport::new()
+  // (a station come on the mesh: every sync asks the same peer at once)
+  for i in 0..<10 {
+    if net.below_capacity("peer",Some(false),background=true) {
+      let q = exchange_for("peer","team",Bytes::new(0),None,None,None,-1L,Connect,30000L)
+      q.priority = Some(false)
+      q.background = true
+      net.active.set(i.to_int64(),q)
+    }
+  }
+  debug_assert(net.active.length() == MAX_BACKGROUND_PER_PEER,"the syncs take their own slots alone")
+  debug_assert(background_peer_method("lock.person.kept") && background_peer_method("memory.get") && background_peer_method("ways.get") && !background_peer_method("move.open") && !background_peer_method("login.call"),"which are syncs")
+  for i in 0..<MAX_NORMAL_PER_PEER {
+    debug_assert(net.below_capacity("peer",Some(false)),"a move, a login, a task still goes")
+    let q = exchange_for("peer","team",Bytes::new(0),None,None,None,-1L,Connect,30000L)
+    q.priority = Some(false)
+    net.active.set((100 + i).to_int64(),q)
+  }
+  debug_assert(!net.below_capacity("peer",Some(false)) && !net.below_capacity("peer",Some(false),background=true),"both budgets full")
+  debug_assert(net.below_capacity("peer",Some(true)),"a notification still goes")
 }
