@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_shim"
 import "sql_db"
 import "station_jobs"
+import "station_mesh"
 import "station_store"
 import "station_sys"
 
@@ -180,5 +181,23 @@ test "remote connect rejects cross-workspace overwrite and blocks mismatched wan
   let refused = remote_connect_post(stop, Some(plane), data, "ws_a", "sl-dup@peer-1", "C1", "400.1", "secret-from-ws-a", None, [])
   debug_assert(refused == Some(Err("remote connect workspace mismatch")), "mismatched want_ws refused")
   debug_assert(plane.input.try_recv().is_err(), "zero RPC enqueued on plane when workspace mismatches")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a queued Hub event reaches the local connector after import" {
+  let data = rc_test_dir("hub-import")
+  let db = rc_test_db()
+  let local = "support@hub.ws_a"
+  let cfg = "{\"connects\":[{\"id\":\"support@hub.ws_a\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"hubImported\":\"support\",\"bind\":{\"runtime\":\"claude\"}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json",cfg.to_bytes(),mode=384),"seed imported connector")
+  let desc = base_codec::json_obj([("kind",base_codec::json_str("slack")),("workspace",base_codec::json_str("ws_a")),("team",base_codec::json_str("T1"))])
+  let request = base_codec::json_obj([("connect",base_codec::json_str("support@hub")),("described",desc),("event",rc_msg_event("C1","102.3","kept through import",true))])
+  debug_assert(handle_connect_event_db(db,data,"here-st",Some("ws_a"),1700001000000L,station_mesh::HUB_PEER,"ws_a",request,imported=Some(local)) == Ok(true),"drain queued event")
+  debug_assert(remote_connect_of(data,local).is_none(),"do not recreate the Hub surface")
+  match db.first("SELECT connect FROM sessions WHERE ws='ws_a' LIMIT 1",[]) {
+    Ok(Some(row)) => debug_assert(text_column(row,"connect") == local,"use the imported connector ID")
+    _ => panic("imported connector session missing")
+  }
+  db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

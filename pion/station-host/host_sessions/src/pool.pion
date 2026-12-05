@@ -246,6 +246,7 @@ fn MemberMove::run(self : MemberMove) -> Unit {
 
 struct ConnectApiJob {
   stop : host_runtime::CancelToken
+  hub : Option[host_mesh::PlaneInbox]
   data : String
   session : String
   workspace_dir : String

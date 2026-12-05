@@ -1,10 +1,11 @@
 import "base_codec"
 
 // The host sampler publishes one complete snapshot. The mutex protects only an immutable string copy.
-pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Json, disk_low : Bool, accepts : Bool, sandboxes : base_codec::Json, pressure : String) -> Unit {
+pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Json, disk_low : Bool, accepts : Bool, sandboxes : base_codec::Json, pressure : String, connector_models : base_codec::Json = base_codec::json_null()) -> Unit {
   let raw = base_codec::json_stringify(base_codec::json_obj([
     ("load",load), ("diskLow",base_codec::json_bool(disk_low)),
     ("acceptAutoChats",base_codec::json_bool(accepts)), ("sandboxes",sandboxes), ("pressure",base_codec::json_str(pressure)),
+    ("connectorModels",connector_models),
   ]))
   let old = self.host_description.lock()
   self.host_description.set(raw)
@@ -12,9 +13,28 @@ pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Js
   let prior = decoded(old)
   if (base_codec::json_get(prior,"diskLow") is Some(Bool(true))) != disk_low ||
   (base_codec::json_get(prior,"acceptAutoChats") is Some(Bool(true))) != accepts ||
+  base_codec::json_stringify(base_codec::json_get(prior,"connectorModels").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(connector_models) ||
   base_codec::json_stringify(base_codec::json_get(prior,"sandboxes").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(sandboxes) {
     let _ = self.description_generation.fetch_add(1)
   }
+}
+
+fn Plane::hub_described(self : Plane, workspace : String) -> base_codec::Json {
+  let value = self.described(workspace)
+  if self.hub.machine.connectors {
+    let catalogs = base_codec::json_get(self.inbox.host_snapshot(), "connectorModels").unwrap_or(base_codec::json_null())
+    let catalog = base_codec::json_get(catalogs, workspace).unwrap_or(base_codec::json_null())
+    match value {
+      Obj(fields) => {
+        base_codec::json_obj_set(fields, "connectors", base_codec::json_bool(true))
+        for key in ["models", "namedModels"] {
+          base_codec::json_obj_set(fields, key, base_codec::json_get(catalog, key).unwrap_or(base_codec::json_arr([])))
+        }
+      }
+      _ => ()
+    }
+  }
+  value
 }
 
 fn PlaneInbox::host_snapshot(self : PlaneInbox) -> base_codec::Json {

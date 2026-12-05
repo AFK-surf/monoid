@@ -70,7 +70,7 @@ export type ConnectEditDeps = {
   entry: (kind: string) => EntryEdit | undefined;
   /// The station of workspace `ws` a connect of `kind` with this part (its tokens) runs on already, by its name (null:
   /// none): one being added there is refused (connects/workspace.ts). Absent: none is asked.
-  heldBy?: (ws: string | null, kind: string, own: unknown) => Promise<string | null>;
+  heldBy?: (ws: string | null, kind: string, own: unknown, hubOnly?: boolean) => Promise<string | null>;
   /// Whether a connect is moving now (connects/workspace.ts `busy`): not edited nor deleted meanwhile (409).
   busy?: (id: string) => boolean;
   /// The station of `ws` that holds a connect of this id added here, as the workspace's directory says (connects/
@@ -190,15 +190,19 @@ export function connectEdits(deps: ConnectEditDeps) {
   const putConnect = async (r: Request, id: string, i: Input) => {
     const hub = deps.hub();
     // A connect runs on one station of its workspace: one added here that runs on another already is refused.
-    const adding = !(Array.isArray(raw().connects) ? raw().connects : []).some((c: Json) => c?.id === id);
-    const addedKind = str(i.kind) ?? "slack";
+    const current = (Array.isArray(raw().connects) ? raw().connects : []).find((c: Json) => c?.id === id);
+    if (current?.hubTransfer !== undefined) throw new Refused(409, "Finish or cancel this connector's Hub move first");
+    const adding = current === undefined;
+    const nextKind = str(i.kind) ?? current?.kind ?? "slack";
+    const enabling = current?.enabled === false && i.enabled === true;
     if (adding) {
       const there = deps.claimedElsewhere?.(r.viewer.workspace || home(), id) ?? null;
       if (there !== null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: there }));
     }
     if (!adding && deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: edit it once it is there`);
-    if (adding && deps.heldBy !== undefined) {
-      const held = await deps.heldBy(r.viewer.workspace || home(), addedKind, deps.entry(addedKind)?.(i[addedKind], null) ?? null);
+    if ((adding || enabling) && deps.heldBy !== undefined) {
+      const own = deps.entry(nextKind)?.(i[nextKind], current?.[nextKind] ?? null) ?? null;
+      const held = await deps.heldBy(r.viewer.workspace || home(), nextKind, own, !adding);
       if (held !== null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: held }));
     }
     const follow: { session?: string; run?: SessionChange } = {};
@@ -207,6 +211,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       const connects = connectsRaw(raw);
       const existing = connects.find((c) => c?.id === id);
       if (existing !== undefined && !ofViewer(r, existing)) throw new Refused(404, `unknown connect ${id}`);
+      if (existing?.hubTransfer !== undefined) throw new Refused(409, "Finish or cancel this connector's Hub move first");
       const made = bindOf(raw, lang, i.bind, existing && isObject(existing.bind) ? existing.bind : null, null);
       const { runtime, moved, model, effort, profiles, oldProfiles, oldBind } = made;
       const next: Json = { id };
@@ -368,6 +373,7 @@ export const connectRoutes = (deps: ConnectRoutesDeps): Route[] => {
           await save(r, `delete connect ${id}`, (raw) => {
             const connects = connectsRaw(raw);
             if (!connects.some((c) => c?.id === id)) throw new Error(`unknown connect ${id}`);
+            if (connects.find((c) => c?.id === id)?.hubTransfer !== undefined) throw new Refused(409, "Finish or cancel this connector's Hub move first");
             raw.connects = connects.filter((c) => c?.id !== id);
           }),
         );

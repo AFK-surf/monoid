@@ -209,6 +209,7 @@ fn move_connect(w : World, job : MemberConnects, asker : Asker, id : String, inp
   for c in connects_of(base_codec::json_obj(read_config_obj(w,data))) { if field(c,"id") == id { entry = c } }
   let ws = if entry is Null { "" } else { match host_connects::connect_workspace(entry) { "" => home; x => x } }
   if entry is Null || ws == "" || (home != "" && ws != asker.viewer.workspace) { return Err(refusal(404,"unknown connect " + id)) }
+  if !(prop(entry,"hubTransfer") is Null) { return Err(refusal(409,"Finish or cancel this connector's Hub move first")) }
   if to == here || !stations_in(plane,ws).contains(to) { return Err(refusal(400,asker.tr("station.connect.moveWhere",[]))) }
   // (it takes nothing here while it goes: stopped first, what it took in the store, as a whole station's move does)
   let print = host_upkeep::connect_fingerprint(w,data,id)
