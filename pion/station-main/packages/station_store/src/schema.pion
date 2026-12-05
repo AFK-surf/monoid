@@ -591,7 +591,9 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);" +
     "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);",
   )?;
-  install_decision_check_indexes(db)
+  install_decision_check_indexes(db)?
+  install_archive_policy_index(db)?
+  install_latest_thread_index(db)
 }
 
 fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

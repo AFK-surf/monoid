@@ -16,6 +16,7 @@ import "station_store"
 
 let KEY_JOB_ENDS : String = "\u{0}job_ends"
 let KEY_WORKSPACE_ACTIVITY : String = "\u{0}workspace_activity"
+let KEY_ARCHIVE_POLICY : String = "\u{0}archive_policy"
 let KEY_WORKSPACE_UP : String = "\u{0}workspace_up"
 let KEY_SESSION_BINDINGS : String = "\u{0}session_bindings"
 let KEY_SESSION_LIST : String = "\u{0}session_list"
@@ -225,6 +226,10 @@ pub fn ReadIndexBuilder::start(
   ReadIndexBuilder::start_with_gate(w, owners, db_path, parent_stop, true)
 }
 
+fn startup_preenqueue_keys() -> Array[String] {
+  [KEY_JOB_ENDS, KEY_WORKSPACE_ACTIVITY, KEY_ARCHIVE_POLICY]
+}
+
 pub fn ReadIndexBuilder::start_with_gate(
   w : World,
   owners : Scope,
@@ -234,7 +239,7 @@ pub fn ReadIndexBuilder::start_with_gate(
 ) -> ReadIndexBuilder {
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
   set_active_read_index_builder(Some(b))
-  b.enqueue_keys([KEY_JOB_ENDS, KEY_WORKSPACE_ACTIVITY])
+  b.enqueue_keys(startup_preenqueue_keys())
   spawn(owners, fn() -> Unit { b.run(w) })
   b
 }
@@ -405,6 +410,13 @@ pub fn enqueue_workspace_activity() -> Unit {
   }
 }
 
+pub fn enqueue_archive_policy() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_ARCHIVE_POLICY])
+    None => ()
+  }
+}
+
 pub fn enqueue_session_bindings() -> Unit {
   match active_read_index_builder() {
     Some(b) => b.enqueue_keys([KEY_SESSION_BINDINGS])
@@ -462,6 +474,7 @@ enum ReadIndexWork {
   SessionDir
   JobEnds
   WorkspaceActivity
+  ArchivePolicy
 }
 
 fn work_key(work : ReadIndexWork) -> String {
@@ -474,6 +487,7 @@ fn work_key(work : ReadIndexWork) -> String {
     SessionDir => KEY_SESSION_DIR
     JobEnds => KEY_JOB_ENDS
     WorkspaceActivity => KEY_WORKSPACE_ACTIVITY
+    ArchivePolicy => KEY_ARCHIVE_POLICY
     NoneWork => ""
   }
 }
@@ -555,6 +569,8 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
             ReadIndexWork::JobEnds
           } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
             ReadIndexWork::WorkspaceActivity
+          } else if p.contains(KEY_ARCHIVE_POLICY) {
+            ReadIndexWork::ArchivePolicy
           } else {
             ReadIndexWork::NoneWork
           }
@@ -652,6 +668,12 @@ fn ReadIndexBuilder::step_one_with(self : ReadIndexBuilder, db : sql_db::Db, cc 
     WorkspaceActivity => {
       match station_store::install_workspace_activity(db) {
         Ok(_) => builders_legacy::activity_step(db, limit=64)
+        Err(e) => Err(builders_core::StepError::Sql(e))
+      }
+    }
+    ArchivePolicy => {
+      match station_store::install_archive_policy_index(db) {
+        Ok(_) => builders_legacy::policy_step(db)
         Err(e) => Err(builders_core::StepError::Sql(e))
       }
     }
