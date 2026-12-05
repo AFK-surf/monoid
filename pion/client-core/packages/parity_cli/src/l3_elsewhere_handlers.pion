@@ -25,6 +25,7 @@ fn pe_said_json(s : present::Said) -> base_codec::Json {
     ("text", base_codec::json_str(s.text)),
     ("failed", base_codec::json_bool(s.failed)),
     ("refused", base_codec::json_bool(s.refused)),
+    ("agentIdentity", match s.agent_identity { Some(v) => v; None => base_codec::Json::Null }),
   ])
 }
 
@@ -42,6 +43,10 @@ fn pe_said_of(v : base_codec::Json) -> present::Said {
     text: present::hw_s(v, "text"),
     failed: present::hw_flag(v, "failed"),
     refused: present::hw_flag(v, "refused"),
+    agent_identity: match base_codec::json_get(v, "agentIdentity") {
+      Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+      _ => None
+    },
   }
 }
 

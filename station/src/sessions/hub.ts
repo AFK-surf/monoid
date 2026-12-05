@@ -736,6 +736,7 @@ export class Hub {
     // stops, and those at work now. Each transcript's length goes where its summary reads it (its usage, the usage
     // part keeps: usage/module.ts), gathered (`noteLength`).
     this.live.lengths = (key, n) => this.noteLength(key, n);
+    this.live.identityOf = (key) => this.actors.get(key)?.messageIdentity() ?? null;
     this.unlistenRunning = this.store.subscribe((change) => {
       // Its summary is told now: with its transcript's length as read.
       if (change.type === "session" && this.lengths.has(change.key)) this.writeLengths([change.key]);

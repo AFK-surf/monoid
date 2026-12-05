@@ -6014,7 +6014,17 @@ export class Views implements Owner {
         }
         // (a bot is said as its mention, `<@U…>`)
         const picture = s.out || s.user === null ? undefined : pictures.get(s.user.replace(/^<@(.+)>$/, "$1"));
-        const by = s.out ? structuredClone(agent) : { name: elsewhereSenderName(s, people.bots, people.members), ...(picture !== undefined ? { picture } : {}) };
+        const identity = s.out && s.agentIdentity !== null && typeof s.agentIdentity === "object" && !Array.isArray(s.agentIdentity) ? s.agentIdentity : null;
+        const by = s.out
+          ? (identity !== null
+              ? {
+                  name: format.agentLabel(str(get(identity, "model")), str(get(identity, "effort"))),
+                  agent: key,
+                  maker: present.maker(str(get(identity, "model"))),
+                  runtime: str(get(identity, "runtime")) ?? get(a.session, "runtime") ?? null,
+                }
+              : structuredClone(agent))
+          : { name: elsewhereSenderName(s, people.bots, people.members), ...(picture !== undefined ? { picture } : {}) };
         // A person's files are listed after their words, as the agent was given them: drawn as files, kept in the
         // workspace that holds them (`keeper`).
         const words = s.out ? { text: s.text, files: [] } : heardFiles(s.text);
