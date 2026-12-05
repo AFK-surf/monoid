@@ -243,8 +243,12 @@ test "小屏 on a desktop: a web service's page of its own sent to a window of i
   t.in_window(wid, fn() { there.v = t.holes().length() })
   if there.v == 0 { panic("its page not drawn in the window") }
   if t.holes().length() > holes_here { panic("its page drawn here too") }
-  // (asked as the keyboard or a screen reader asks it: under the Tester, a 小屏 stack page's pointer press on a desktop
-  // after a window of this run opened is not told to the button, while every press of the 大屏 tests here is)
+  let jump = t.get(.Button, label=sf::t("web-pages.window.jump")).rect
+  // (the Tester's made-up host hands a finger to any native view laid out under it, whichever window that view is in:
+  // the site view, in the window beside now at 0, 92 → 1120, 800, takes a press over this window's 跳转到窗口, as a real
+  // host, one view a window, never does. Its press shown to land there, then asked as the keyboard asks it)
+  t.click(.Button, label=sf::t("web-pages.window.jump"))
+  if !t.views().contains("finger \{site} down \{mbt_compat::double_to_string(jump.0 + jump.2 / 2.0)} \{mbt_compat::double_to_string(jump.1 + jump.3 / 2.0)}") { panic("the press not taken by the other window's view: \{wd_listed(t.views())}") }
   t.try_act(.Button, .Activate, label=sf::t("web-pages.window.jump")) |> ignore
   t.run_for(ui::move_most_ms)
   if t.window_ids_fronted() != [wid] { panic("跳转到窗口 brought no window to the front") }
@@ -254,4 +258,44 @@ test "小屏 on a desktop: a web service's page of its own sent to a window of i
   if wd_site_of("j-web") != site || opened() != 1 || t.views().contains("close \{site}") { panic("not the same site view once back") }
   if t.holes().length() != holes_here { panic("its page not as it was here") }
   if wd_held_here(t) { panic("still said to be elsewhere") }
+}
+
+///|
+test "大屏: a drive's film in a window of its own goes to the next of its folder there: the window shows the next, the first window's page follows it held, never playing it a second time; 移回主窗口 brings the next back" {
+  let t = wd_desk_drive("player-video", 60.0)
+  guard sfbase::app.nav.top() is .DrivePlay(first) else { panic("not the player") }
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  let wid = t.windows_beside()[0].0
+  wd_reveal(t, wid)
+  if !wd_press_in(t, wid, "下一个") { panic("no 下一个 in the window") }
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .DrivePlay(next) else { panic("the first window's page left") }
+  if next == first { panic("the first window's page did not follow") }
+  if !sfbase::window_shows(.DrivePlay(next)) || sfbase::window_shows(.DrivePlay(first)) { panic("the window not told it shows the next") }
+  if sfbase::window_showing(.DrivePlay(next)) != Some(wid) { panic("another window") }
+  if !wd_held_here(t) { panic("the next played here too: \{wd_listed(wd_win_words(t, 0))}") }
+  let media = sf::playing_for(sfbase::reader_key(next)).media
+  wd_reveal(t, wid)
+  if !wd_press_in(t, wid, sf::t("web-pages.window.backToMain")) { panic("no 移回主窗口") }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("the window still open") }
+  if sfbase::app.nav.top() != .DrivePlay(next) || wd_held_here(t) { panic("the next not back here") }
+  if !physical_equal(sf::playing_for(sfbase::reader_key(next)).media, media) { panic("another player for the next") }
+}
+
+///|
+test "what a window of its own of this run is opened as reads back as the page it shows: a drive's text and film, a web service's page, a visualization's" {
+  let pages : Array[sfbase::Page] = [
+    .DriveRead(sfbase::DriveAt::{ station: "ws1/st1", root: Some("/Users/lin/文档"), path: "长篇小说.txt" }),
+    .DrivePlay(sfbase::DriveAt::{ station: "ws1/st1", root: Some("/Users/lin/文档"), path: "影片/第02集.mp4" }),
+    .Service("ws1/st1", "j-web"),
+    .PreviewFile("ws1/st1", "s-c1", "work/s-c1/chart.html", "chart.html"),
+  ]
+  for p in pages {
+    match sfbase::window_text(p) {
+      Some(what) => if sfbase::window_page(what) != Some(p) { panic("not read back: \{what}") }
+      None => panic("no window for a page that has one")
+    }
+  }
 }

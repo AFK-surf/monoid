@@ -247,7 +247,23 @@ pub fn window_page(s : String) -> Option[Page] {
           let d = DriveAt::{ station: station, root: root, path: path }
           Some(if mbt_compat::ordered_map_get_mapkey(m, "driveRead") is Some(_) { .DriveRead(d) } else { .DrivePlay(d) })
         }
-        _ => Option::None
+        _ =>
+        // (a web service's page, a visualization's)
+        match (mbt_compat::ordered_map_get_mapkey(m, "service"), mbt_compat::ordered_map_get_mapkey(m, "previewFile")) {
+          (Some(.Object(at)), _) => {
+            guard mbt_compat::ordered_map_get_mapkey(at, "station") is Some(.String(station)) && station != "" else { return Option::None }
+            guard mbt_compat::ordered_map_get_mapkey(at, "job") is Some(.String(job)) && job != "" else { return Option::None }
+            Some(.Service(station, job))
+          }
+          (_, Some(.Object(at))) => {
+            guard mbt_compat::ordered_map_get_mapkey(at, "station") is Some(.String(station)) && station != "" else { return Option::None }
+            guard mbt_compat::ordered_map_get_mapkey(at, "path") is Some(.String(path)) && path != "" else { return Option::None }
+            let key = match mbt_compat::ordered_map_get_mapkey(at, "key") { Some(.String(k)) => k; _ => "" }
+            let name = match mbt_compat::ordered_map_get_mapkey(at, "name") { Some(.String(n)) => n; _ => "" }
+            Some(.PreviewFile(station, key, path, name))
+          }
+          _ => Option::None
+        }
       }
     }
   }
@@ -311,6 +327,8 @@ pub fn open_window(p : Page) -> Bool {
           return true
         } else if p is .SideTab(f) {
           tab_viewer_moves_cancel(f.chat.station + ":" + f.chat.session, f.tab)
+        } else if p is .DrivePlay(at) {
+          sf::player_moves_cancel(reader_key(at))
         }
       }
       if !window_runs_alone(p) {
@@ -634,6 +652,37 @@ pub fn lone_page_replace(next : Page) -> Unit {
     Option::None => ()
   }
   windows_here_changed()
+}
+
+///|
+/// The page the window of this run this is shows changed to `next` in its place (a drive's film's next in its 选集):
+/// lone_page_replace's, what reads it carried over (window_page_srcs), the first window's stack following where its top
+/// was the page this window showed (its place there showing `next` held, never playing it a second time). Where another
+/// window of this run shows `next` already, that window to the front and nothing changed: whether it was put in place.
+pub fn window_here_replace(next : Page) -> Bool {
+  let wid = ui::current_window_id()
+  match signals::untracked(fn() { window_showing(next) }) {
+    Some(other) if other != wid => {
+      ui::window_front_here(other) |> ignore
+      return false
+    }
+    _ => ()
+  }
+  let was = lone_page.v
+  let src = mbt_compat::opt_bind(mbt_compat::opt_bind(was, window_key), fn(k) { mbt_compat::ordered_map_get_mapkey(window_page_srcs, k) })
+  lone_page_replace(next)
+  match (was, src) {
+    (Some(w), Some(s)) => {
+      window_page_srcs.remove(window_key(w).unwrap_or(""))
+      window_page_srcs.set(window_key(next).unwrap_or(""), s)
+    }
+    _ => ()
+  }
+  match was {
+    Some(w) if app.nav.top() == w => app.nav.replace(next)
+    _ => ()
+  }
+  true
 }
 
 ///|
