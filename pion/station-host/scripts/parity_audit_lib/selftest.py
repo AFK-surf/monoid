@@ -369,42 +369,7 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
         led_g4.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "station/side/pion-scale-gate.test.ts", "test": "g4 scale"}]}]), encoding="utf-8")
         _check(not part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_g4], pion_covered_node_tests=set())["errors"],
                "ledger accepts station/side/pion-scale-gate.test.ts as Pion evidence", failures)
-        # Standalone executable pion/station-host/tests/*.mjs E2E scripts: real assert+Pion launch accepted, helper/pure-Node rejected.
-        host_tests = tmp / "pion" / "station-host" / "tests"
-        host_tests.mkdir(parents=True, exist_ok=True)
-        (host_tests / "real_e2e.mjs").write_text('import assert from "node:assert/strict";\nimport { spawn } from "node:child_process";\nconst p = spawn(binary, ["run", "--data", data]);\nassert.ok(p);\n', encoding="utf-8")
-        (host_tests / "helper_only.mjs").write_text('export function help() { return 1; }\n', encoding="utf-8")
-        (host_tests / "node_only.mjs").write_text('import assert from "node:assert/strict";\nimport { execFile } from "node:child_process";\nexecFile(process.execPath, ["--version"]);\nassert.ok(true);\n', encoding="utf-8")
-        led_mjs_ok = tmp / "test_coverage_mjs_ok.json"
-        led_mjs_ok.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/tests/real_e2e.mjs"}]}]), encoding="utf-8")
-        led_mjs_bad = tmp / "test_coverage_mjs_bad.json"
-        led_mjs_bad.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/tests/helper_only.mjs"}]}]), encoding="utf-8")
-        led_mjs_node = tmp / "test_coverage_mjs_node.json"
-        led_mjs_node.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/tests/node_only.mjs"}]}]), encoding="utf-8")
-        _check(not part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_mjs_ok], pion_covered_node_tests=set())["errors"],
-               "ledger accepts standalone executable pion/station-host/tests/*.mjs E2E script", failures)
-        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_mjs_bad], pion_covered_node_tests=set())["errors"]),
-               "ledger rejects helper-only pion/station-host/tests/*.mjs without assertions/spawn", failures)
-        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_mjs_node], pion_covered_node_tests=set())["errors"]),
-               "ledger rejects pure-Node execFile(process.execPath, ['--version']) script", failures)
-        # tests/src/*_e2e.pion entry functions invoked inside fn main accepted; uncalled fn or helper-only call rejected.
-        e2e_src = tmp / "pion" / "station-host" / "host_x" / "tests" / "src"
-        e2e_src.mkdir(parents=True)
-        (e2e_src / "demo_e2e.pion").write_text('fn test_called(w : World) -> Result[Unit, String] { Ok(()) }\nfn test_dead(w : World) -> Result[Unit, String] { Ok(()) }\nfn test_in_helper(w : World) -> Result[Unit, String] { Ok(()) }\n', encoding="utf-8")
-        (e2e_src / "main.pion").write_text('fn unused_helper(w : World) -> Unit { let _ = test_in_helper(w) }\nfn main(w : World) -> Unit { let _ = test_called(w) }\n', encoding="utf-8")
-        led_e2e_ok = tmp / "test_coverage_e2e_ok.json"
-        led_e2e_ok.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_x/tests/src/demo_e2e.pion", "test": "test_called"}]}]), encoding="utf-8")
-        led_e2e_dead = tmp / "test_coverage_e2e_dead.json"
-        led_e2e_dead.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_x/tests/src/demo_e2e.pion", "test": "test_dead"}]}]), encoding="utf-8")
-        led_e2e_helper = tmp / "test_coverage_e2e_helper.json"
-        led_e2e_helper.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-host/host_x/tests/src/demo_e2e.pion", "test": "test_in_helper"}]}]), encoding="utf-8")
-        _check(not part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_e2e_ok], pion_covered_node_tests=set())["errors"],
-               "ledger accepts main.pion fn main-invoked test_* fn in tests/src/*_e2e.pion", failures)
-        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_e2e_dead], pion_covered_node_tests=set())["errors"]),
-               "ledger rejects uncalled test_* fn in tests/src/*_e2e.pion", failures)
-        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_e2e_helper], pion_covered_node_tests=set())["errors"]),
-               "ledger rejects test_* fn called only in unused helper outside fn main", failures)
-        n += 33
+        n += 27
     return n
 
 
