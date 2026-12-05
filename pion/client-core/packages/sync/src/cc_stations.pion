@@ -687,6 +687,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.font_calls_let_go()
   self.station_searches.clear()
   self.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+  self.station_observation_due.clear()
+  self.station_contact_due.clear()
   self.station_resources.clear()
   self.pause_station_contacts()
   self.chat_move_reads.clear()

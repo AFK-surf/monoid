@@ -52,7 +52,7 @@ fn StationObservation::write(self : StationObservation, db : sql::Sql, now : Int
   }
 }
 
-fn StationObservation::keep(self : StationObservation, value : base_codec::Json, db : sql::Sql, now : Int64, rt : effect::Runtime, clock : ChooseClock) -> Unit {
+fn StationObservation::keep(self : StationObservation, value : base_codec::Json, db : sql::Sql, now : Int64, rt : effect::Runtime, due : Array[(StationObservation, Int64)]) -> Unit {
   self.looked = true
   self.value = value
   match self.written {
@@ -65,7 +65,7 @@ fn StationObservation::keep(self : StationObservation, value : base_codec::Json,
       // timer: write the latest observation after its storage cadence elapses.
       rt.after((last + OBSERVATION_KEEP_MS - now).to_int(), fn() {
         if self.pending && self.turn == turn {
-          self.write(db, contact_clock(clock, rt))
+          due.push((self, turn))
         }
       })
     }
@@ -102,7 +102,7 @@ fn ClientCore::kept_observation(self : ClientCore, st : String, name : String) -
 
 fn ClientCore::keep_observation(self : ClientCore, st : String, name : String, value : base_codec::Json) -> Unit {
   if self.station_read_open(st) && !present::cj_none(value) {
-    self.observation(st, name).keep(value, self.db, self.choose_now(), self.rt, self.choose.wall_now)
+    self.observation(st, name).keep(value, self.db, self.choose_now(), self.rt, self.station_observation_due)
   }
 }
 
@@ -116,6 +116,40 @@ fn ClientCore::discard_observations(self : ClientCore, discard : (StationObserva
         }
       }
       _ => ()
+    }
+  }
+}
+
+/// Takes due writes on the core turn. Timers own neither the database nor a reference to the core.
+pub fn ClientCore::drain_station_observations(self : ClientCore) -> Unit {
+  if self.station_observation_due.length() == 0 && self.station_contact_due.length() == 0 {
+    return
+  }
+  let observations = self.station_observation_due.copy()
+  self.station_observation_due.clear()
+  let contacts = self.station_contact_due.copy()
+  self.station_contact_due.clear()
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return
+  }
+  let now = self.choose_now()
+  for item in observations {
+    let (rec, turn) = item
+    if rec.pending && rec.turn == turn {
+      if self.station_read_open(rec.station) {
+        rec.write(self.db, now)
+      } else {
+        rec.discard(false)
+      }
+    }
+  }
+  for due in contacts {
+    if due.active {
+      match self.station_contacts.get(due.station) {
+        Some(contact) if self.station_read_open(due.station) => { let _ = contact.flush(now) }
+        Some(contact) => contact.cancel_due()
+        None => ()
+      }
     }
   }
 }

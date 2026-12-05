@@ -51,6 +51,7 @@ test "memory kept: writes the latest host observation after one minute, then can
   dp_must(present::cj_text(core.read_kept_station_memory(st, "host"), "identity") == Some("first"), "first write immediate, next two coalesced")
   wall[0] += 60000L
   rt.advance(60000)
+  let _ = core.drain_frame()
   dp_must(present::cj_text(core.read_kept_station_memory(st, "host"), "identity") == Some("third"), "latest saved without a further observation")
   core.host_told(st, mlc_json("{\"identity\":\"queued\"}"))
   wall[0] -= 10000L
@@ -60,6 +61,7 @@ test "memory kept: writes the latest host observation after one minute, then can
   let _ = core.auth.bump_workspace(OPS_WS)
   wall[0] += 120000L
   rt.advance(120000)
+  let _ = core.drain_frame()
   dp_must(present::cj_text(core.read_kept_station_memory(st, "host"), "identity") == Some("clock rolled back"), "old timers cannot write after the boundary")
   core.stop()
 }
@@ -90,6 +92,7 @@ test "memory kept: evicting old link previews leaves a pending update to reach t
   dp_must(core.link_cards.held.length() == LINK_PREVIEWS_KEPT && core.link_cards.held.get(st + "\n" + first_key).is_some(),
     "a pending update is spared while the oldest other preview is evicted")
   rt.advance(60000)
+  let _ = core.drain_frame()
   dp_must(present::cj_text(core.read_kept_station_memory(st, first_key), "title") == Some("updated"), "the pending update reaches the disk")
   core.stop()
   let cold = ops_core(rt, db, HeldStation::new())

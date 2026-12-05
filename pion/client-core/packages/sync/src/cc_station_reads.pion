@@ -291,7 +291,7 @@ fn ClientCore::station_stream_opened(
   resumed : Bool = false,
   restored : Bool = false,
 ) -> Unit {
-  self.station_contact(st).heard(self.choose_now(), self.rt, self.choose.wall_now)
+  self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
   self.downloads_station_back(st)
   self.fill_station_back(st)
   self.read_profile_pace_if_shown(st)

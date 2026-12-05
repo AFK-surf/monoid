@@ -622,16 +622,17 @@ test "memory kept: latest contact is saved at the cadence without another respon
   let now = [started]
   core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { now[0] })
   let contact = core.station_contact(st)
-  contact.heard(now[0], rt, core.choose.wall_now)
+  contact.heard(now[0], rt, core.station_contact_due)
   now[0] = started + 1000L
   rt.advance(1000)
-  contact.heard(now[0], rt, core.choose.wall_now)
+  contact.heard(now[0], rt, core.station_contact_due)
   now[0] = started + 5000L
   rt.advance(4000)
-  contact.heard(now[0], rt, core.choose.wall_now)
+  contact.heard(now[0], rt, core.station_contact_due)
   ch_must(b6b_kept_contact(core, st) == started / 1000L, "held latest during throttle")
   rt.advance(595000)
   now[0] = started + 600000L
   let _ = rt.run_ready()
+  let _ = core.drain_frame()
   ch_must(b6b_kept_contact(core, st) == started / 1000L + 5L, "cadence writes the exact latest contact")
 }

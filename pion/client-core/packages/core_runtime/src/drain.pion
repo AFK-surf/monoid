@@ -35,6 +35,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     sess.core.outbox.clear()
     return next_due
   }
+  if !sess.live_sync_enabled {
+    sess.core.drain_station_observations()
+  }
   if sess.live_sync_enabled {
     let evs = sess.core.drain_frame()
     let mut refresh_chat = false

@@ -30,10 +30,11 @@ fn ClientCore::wire_station_hooks(
   events.shared_lang = self.lang
   let contacts = self.station_contacts
   let clock = self.choose.wall_now
+  let contact_due = self.station_contact_due
   let _ = self.station_contact(station)
   events.on_contact = fn() -> Unit {
     match contacts.get(station) {
-      Some(contact) => contact.heard(contact_clock(clock, rt), rt, clock)
+      Some(contact) => contact.heard(contact_clock(clock, rt), rt, contact_due)
       None => ()
     }
   }

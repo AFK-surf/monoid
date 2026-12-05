@@ -379,3 +379,78 @@ test "runtime: fonts.file preserves a damaged file when saving its revised index
   h.sh.answer(again.id, base_codec::json_obj([("verified", base_codec::json_bool(true))]), bytes=Some("restored".to_bytes()))
   let _ = h.rt.run_ready()
 }
+
+test "runtime: fonts.file retries a stale TTF read after the same face has been fetched again" {
+  let h = Harness::new()
+  let session = signed_in_session(h)
+  wire_asks_host(session.core, h.sh, false)
+  let hash = "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+  let key = "fonts/file/" + hash
+  let bytes = "new gz bytes".to_bytes()
+  pion_rt_test_emitted_clear()
+  rdp_send_font(h, session, 156, "file", hash)
+  reply_storage(h, "fonts/kept", Some(("{\"" + hash + "\":\"ttf\"}").to_bytes()))
+  let damaged = match h.take_storage_get(key) { Some(c) => c; None => panic("no verifying read") }
+  rdp_send_font(h, session, 157, "file", hash)
+  let stale = match h.take_storage_get(key) { Some(c) => c; None => panic("no second verifying read") }
+  h.sh.answer(damaged.id, base_codec::json_obj([("damaged", base_codec::json_bool(true))]))
+  let _ = h.rt.run_ready()
+  let repair = match rdp_take_storage(h, "storage.set", "fonts/kept") { Some(c) => c; None => panic("no index repair") }
+  h.sh.answer(repair.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let remove = match rdp_take_storage(h, "storage.delete", key) { Some(c) => c; None => panic("no damaged file removal") }
+  h.sh.answer(remove.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+
+  for id in [158, 159] {
+    send(h, session, "{\"id\":" + id.to_string() + ",\"call\":\"fonts.fetch\",\"params\":{\"id\":\"inter\"}}")
+  }
+  let open = rdp_take_op(h, "stream.open")
+  for call in h.held {
+    rdp_must(call.taken || call.op != "stream.open", "two fetches share the pending request")
+  }
+  rdp_opened_share(h, open, 200)
+  rdp_share_part(h, bytes)
+  rdp_share_end(h)
+  let keep = match rdp_take_storage(h, "storage.set", key) { Some(c) => c; None => panic("replacement was not written") }
+  h.sh.answer(keep.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let index = match rdp_take_storage(h, "storage.set", "fonts/kept") { Some(c) => c; None => panic("replacement was not indexed") }
+  h.sh.answer(index.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  h.sh.answer(stale.id, base_codec::json_obj([("damaged", base_codec::json_bool(true))]))
+  let _ = h.rt.run_ready()
+  rdp_must(rdp_take_storage(h, "storage.delete", key).is_none(), "the stale verification cannot delete the new download")
+  reply_storage(h, key, Some(bytes))
+  let _ = drain_and_emit(session)
+  rdp_must(emitted("{\"id\":158,\"ok\":null}") == 1 && emitted("{\"id\":159,\"ok\":null}") == 1, "both fetches settle")
+  rdp_must(emitted("{\"id\":157,\"ok\":{\"zipped\":true}}" + rat_tab() + "b=" + base_codec::hex_encode(bytes)) == 1, "the stale reader got the replacement")
+}
+
+test "runtime: fonts.file retries a gzipped read as verified when keep changes its format" {
+  let h = Harness::new()
+  let session = signed_in_session(h)
+  wire_asks_host(session.core, h.sh, false)
+  let hash = "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+  let key = "fonts/file/" + hash
+  let bytes = "replacement ttf".to_bytes()
+  pion_rt_test_emitted_clear()
+  rdp_send_font(h, session, 160, "file", hash)
+  reply_storage(h, "fonts/kept", Some(("{\"" + hash + "\":\"gz\"}").to_bytes()))
+  let stale = match h.take_storage_get(key) { Some(c) => c; None => panic("no original read") }
+  rdp_send_font(h, session, 161, "keep", hash, bytes=bytes)
+  let keep = match rdp_take_storage(h, "storage.set", key) { Some(c) => c; None => panic("missing format write") }
+  h.sh.answer(keep.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let index = match rdp_take_storage(h, "storage.set", "fonts/kept") { Some(c) => c; None => panic("missing updated index") }
+  h.sh.answer(index.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  h.sh.answer(stale.id, base_codec::json_obj([]), bytes=Some(bytes))
+  let _ = h.rt.run_ready()
+  let verified = match h.take_storage_get(key) { Some(c) => c; None => panic("no new read") }
+  rdp_must(base_codec::json_stringify(verified.args).contains(hash), "the new read delegates SHA verification")
+  h.sh.answer(verified.id, base_codec::json_obj([("verified", base_codec::json_bool(true))]), bytes=Some(bytes))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(session)
+  rdp_must(emitted("{\"id\":160,\"ok\":{\"zipped\":false,\"verified\":true}}" + rat_tab() + "b=" + base_codec::hex_encode(bytes)) == 1, "the reader returns verified bytes in their current format")
+}

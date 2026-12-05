@@ -154,6 +154,7 @@ fn queue_wire_event(events : Array[PendingWireEvent], json_text : String, bytes 
 }
 
 pub fn ClientCore::drain_pending_wire_events(self : ClientCore) -> Array[(String, Option[Bytes])] {
+  self.drain_station_observations()
   self.search_replies()
   let out : Array[(String, Option[Bytes])] = []
   for i in 0..<self.pending_wire_events.length() {
@@ -362,6 +363,7 @@ pub fn ClientCore::can_deliver_outbox_meta(self : ClientCore, meta : outbox::Out
 /// revoked workspace/station (including workspace-scoped `LockUpdated`/`LockRejected`),
 /// or for any frame enqueued before a workspace purge (`workspace_purge_gen` mismatch).
 pub fn ClientCore::drain_frame(self : ClientCore, most : Option[Int] = None) -> Array[CoreEvent] {
+  self.drain_station_observations()
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     self.outbox.clear()
     return []
