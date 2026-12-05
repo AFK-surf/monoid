@@ -18,13 +18,14 @@ struct UsageCompletion { error : String; json : String; bytes : Option[String] }
 struct UsageCounter {
   pending : Mutex[Map[String,Int64]]
   flushed : Mutex[Map[String,Int64]]
+  failed : Mutex[Map[String,Int64]]
   seq : AtomicInt
   wake : Channel[Bool]
   done : Channel[UsageCompletion]
 }
 
 fn UsageCounter::new() -> UsageCounter {
-  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),seq:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1)}
+  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1)}
 }
 
 fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
@@ -48,6 +49,13 @@ fn UsageCounter::flushed_at(self : UsageCounter,key : String) -> Int64 {
   v
 }
 
+fn UsageCounter::failed_at(self : UsageCounter,key : String) -> Int64 {
+  let m = self.failed.lock()
+  let v = m.get(key).unwrap_or(0L)
+  self.failed.unlock()
+  v
+}
+
 fn UsageCounter::mark_flushed(self : UsageCounter,batch : Array[(String,Int64)]) -> Unit {
   if batch.length() == 0 { return }
   let m = self.flushed.lock()
@@ -57,6 +65,18 @@ fn UsageCounter::mark_flushed(self : UsageCounter,batch : Array[(String,Int64)])
     if gen > cur { m.set(k, gen) }
   }
   self.flushed.unlock()
+  wake()
+}
+
+fn UsageCounter::mark_failed(self : UsageCounter,batch : Array[(String,Int64)]) -> Unit {
+  if batch.length() == 0 { return }
+  let m = self.failed.lock()
+  for it in batch {
+    let (k, gen) = it
+    let cur = m.get(k).unwrap_or(0L)
+    if gen > cur { m.set(k, gen) }
+  }
+  self.failed.unlock()
   wake()
 }
 
@@ -121,7 +141,7 @@ fn UsageCounter::serve(self : UsageCounter,w : World,data : String,started : Int
       let _ = pending.remove(k)
     }
     self.pending.unlock()
-    match counter_schema(db,started) { Err(e) => { io_eprintln(w,e.message); self.mark_flushed(batch); continue }; Ok(_) => () }
+    match counter_schema(db,started) { Err(e) => { io_eprintln(w,e.message); self.mark_failed(batch); continue }; Ok(_) => () }
     let homes : Array[base_codec::Json] = []
     match disk_json(w,data + "/config.json") { Ok(cfg) => match prop(cfg,"profiles") {
       Arr(ps) => { for p in ps { let h = field(p,"home"); if h != "" { homes.push(base_codec::json_str(if h.starts_with("/") { h } else { data + "/" + h })) } } }
@@ -131,16 +151,29 @@ fn UsageCounter::serve(self : UsageCounter,w : World,data : String,started : Int
     let only : Array[base_codec::Json] = []
     if !keys.contains("") { for k in keys { only.push(base_codec::json_str(k)) }; fields.push(("only",base_codec::json_arr(only))) }
     match counter.read(base_codec::json_obj(fields)) {
-      Err(e) => io_eprintln(w,"usage counter: " + e)
+      Err(e) => {
+        io_eprintln(w,"usage counter: " + e)
+        self.mark_failed(batch)
+      }
       Ok(answer) => {
         let counted = string_items(prop(answer,"sessions"))
         for k in keys { if k != "" && !counted.contains(k) { counted.push(k) } }
+        let save_err : Map[String,Bool] = Map::new()
         for k in counted {
-          match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] { save_count(t,state,k) }) { Err(e) => io_eprintln(w,e.message); _ => () }
+          match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] { save_count(t,state,k) }) {
+            Err(e) => { io_eprintln(w,e.message); save_err.set(k, true) }
+            Ok(_) => ()
+          }
         }
+        let ok_batch : Array[(String,Int64)] = []
+        let err_batch : Array[(String,Int64)] = []
+        for it in batch {
+          if save_err.contains(it.0) { err_batch.push(it) } else { ok_batch.push(it) }
+        }
+        self.mark_flushed(ok_batch)
+        self.mark_failed(err_batch)
       }
     }
-    self.mark_flushed(batch)
   }
   db.close()
 }

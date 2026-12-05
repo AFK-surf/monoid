@@ -28,8 +28,9 @@ struct CmftState {
   settling : Array[CmftSettling]
   // `cmft.usage` payloads buffered per connect_id when CommaBridge worker is unregistered or closed.
   pending_usage : Map[String, Array[String]]
-  // What each session's turns told Comma they spent so far (`lastReportedUsage`).
+  // What each session's turns told Comma they spent so far (`lastReportedUsage`) and per-bucket high-water marks.
   reported : Map[String, CmftUsage]
+  reported_buckets : Map[String, Map[String, (String, Bool, Int64)]]
   // High-water (delivered_at, rowid) of deliveries already consumed by finished turns, for back-to-back turn watermarks.
   last_delivered : Map[String, (Int64, Int64)]
   // (the wait pool the servers are spoken to on: the actor's connect pool, set as it starts)
@@ -39,7 +40,7 @@ struct CmftState {
   mut seq : Int64
 }
 
-fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), waking: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), reported: Map::new(), last_delivered: Map::new(), pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), seq: 0L } }
+fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), waking: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), seq: 0L } }
 
 fn CmftState::submit(self : CmftState, conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_http::Pending]) -> Bool {
   let job = CmftMcpJob::{ conn, work, done }
@@ -109,6 +110,7 @@ fn CmftState::stop_all(self : CmftState) -> Unit {
   }
   self.servers.clear()
   self.waking.clear()
+  self.settling.clear()
 }
 
 /// Whether session `key`'s next turn waits for its servers.
