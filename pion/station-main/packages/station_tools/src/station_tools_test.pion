@@ -1115,6 +1115,44 @@ test "r2: ContentItem::Raw lossless passthrough preserves annotations, _meta, an
   assert_eq_int(trunc.length(), 1, "1 truncated raw item")
   let tj = content_item_to_json(trunc[0])
   assert_true(base_codec::json_get(tj, "annotations").is_some(), "annotations preserved after truncation")
+
+  // Native image blocks (both typed and Raw JSON) draw from max_image_bytes instead of the text cap
+  let raw_img = content_item_from_json(
+    base_codec::json_obj(
+      [
+        ("type", base_codec::json_str("image")),
+        ("data", base_codec::json_str(repeat_str("A", 400))),
+        ("mimeType", base_codec::json_str("image/png")),
+      ],
+    ),
+  )
+  let caption = ContentItem::Text("caption")
+  let kept = truncate_content([raw_img, caption], 120, 1024)
+  assert_eq_int(kept.length(), 2, "image exceeding text budget is preserved alongside text")
+  assert_eq_str(
+    match base_codec::json_get(content_item_to_json(kept[0]), "type") {
+      Some(base_codec::Json::Str(t)) => t
+      _ => ""
+    },
+    "image",
+    "image item kept intact",
+  )
+  match kept[1] {
+    ContentItem::Text(t) => assert_eq_str(t, "caption", "companion text kept")
+    _ => panic("expected companion text")
+  }
+
+  let typed_img = ContentItem::Image(repeat_str("B", 400), "image/png")
+  let dropped = truncate_content([typed_img, caption], 120, 200)
+  assert_eq_int(dropped.length(), 2, "oversized image emits notice without dropping companion text")
+  match dropped[0] {
+    ContentItem::Text(t) => assert_true(t.contains("image result exceeded"), "image truncation notice")
+    _ => panic("expected image truncation notice")
+  }
+  match dropped[1] {
+    ContentItem::Text(t) => assert_eq_str(t, "caption", "companion text still kept when image overflows")
+    _ => panic("expected companion text")
+  }
 }
 
 fn post_reload_ask(asks : ManagedMcpAsks, cards : Array[base_codec::Json]) -> String {
