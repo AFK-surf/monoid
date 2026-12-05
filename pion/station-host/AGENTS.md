@@ -170,7 +170,10 @@ conversation kept as one it ran in and none now); the next conversation that sta
 `wasCleared`: instructions.ts `cleared`, or `afresh` where cleared to go on afresh, and `longChat`).
 
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
-`profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
+`profilesView` shape, which the core's `Overview` shape checks). Local model server discovery (`model_servers.pion`:
+Ollama, llama.cpp, LM Studio, Portato with 1 s probe timeouts and a 30 s cache refreshed off-actor by
+`releases_catalog.pion`, waking overview updates on change) feeds `overview.apiProviders`, alongside `ModelCatalog` ETag
+persistence and `If-None-Match` revalidation (`releases_catalog.pion`). A member's is of their workspace alone
 (`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the
 stations a share names, this one and those of their workspace, a home member's too), told to each member stream's
 device whenever it changes for them, and whole to a stream that comes back (`first_told`). Members' profile routes

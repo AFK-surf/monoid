@@ -258,9 +258,11 @@ struct Members {
   seen : SeenDevices
   // Pre-registered TOFU device keys (member_lock_parts.pion).
   device_keys : DeviceKeysHolder
+  // Leaf transport attachments and NDJSON scope streams (member_leaf.pion).
+  leaves : MemberLeaves
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:None,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new()} }
 
 // A member's device connected (serve.ts `serve`).
 fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit {
@@ -414,8 +416,12 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
       door.exp = exp
       door.iat = iat
       door.sid = sid
+      self.leaf_authenticated(door.conn,viewer.workspace,exp,secs)
       let fields = [("ok",base_codec::json_bool(true)),("expires_at",base_codec::json_int64(exp))]
       if first {
+        if self.leaf_available() {
+          fields.push(("meshLeaf",base_codec::json_bool(true)))
+        }
         let name = match self.client.store.membership(viewer.workspace,secs.to_double()) { Some(m) if m.name != "" => m.name; _ => match self.client.store.state { Some(s) => s.name; None => "" } }
         fields.push(("station",base_codec::json_str(name)))
         match self.client.store.locked(secs.to_double(),ws=if viewer.home { None } else { Some(viewer.workspace) }) {
@@ -497,6 +503,7 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
     if d.conn == door.conn { self.duplex_cut(token, d) }
   }
   self.reverse_fail_conn(door.conn, "phone connection closed")
+  self.leaf_conn_closed(door.conn)
   self.member_issue(door.conn,Closing,mesh_door::direct_conn_close(door.conn,code,reason))
 }
 
@@ -775,6 +782,14 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   if api == "/ways" {
     let (status,answer) = self.ways_route(viewer,method,frame.body().to_string(),now,secs,clock_now_ms_host())
     self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd)
+    return
+  }
+  if api == "/mesh/leaf/events" && method == "GET" {
+    self.leaf_events_open(door,sid,viewer,secs)
+    return
+  }
+  if api == "/mesh/leaf" {
+    self.leaf_route(door,sid,viewer,method,frame.body(),secs)
     return
   }
   let (queue,wake) = match self.members.sink { Some(s) => s; None => { self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is starting; try again shortly\"}"); return } }

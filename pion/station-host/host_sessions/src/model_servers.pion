@@ -1,0 +1,264 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "station_common"
+import "station_drivers"
+import "station_sys"
+
+// Local model server discovery (station/src/agents/model-servers.ts: Ollama, llama.cpp, LM Studio, Portato)
+// and overview `apiProviders` projection (station/src/accounts/index.ts `apiProviders`).
+// Probing always runs off the sessions actor with a strict 1 s timeout so startup and overview reads never block.
+
+let MODEL_SERVER_OFFERED_MS : Int64 = 30000L
+let MODEL_SERVER_PROBE_TIMEOUT_MS : Int = 1000
+let PORTATO_APP_PATH : String = "/Applications/Portato.app"
+
+struct ModelServerProbe {
+  probe : (String, Int) -> Option[(Int, String)]
+  exists : (String) -> Bool
+  read_text : (String) -> Option[String]
+  home : String
+  dirs : Array[String]
+  os : String
+  arch : String
+  ollama_base : String
+  lmstudio_host : String
+}
+
+struct ModelServerStatus {
+  id : String
+  offered : Bool
+  external_port : Option[Int]
+}
+
+struct ModelServersCache {
+  offered : Map[String, Bool]
+  external_ports : Map[String, Int]
+  mut checked_at_ms : Int64
+}
+
+let MODEL_SERVERS_CACHE : Mutex[ModelServersCache] = Mutex::new(ModelServersCache::{
+  offered: Map::new(),
+  external_ports: Map::new(),
+  checked_at_ms: 0L,
+})
+
+fn model_server_dirs(path_env : String) -> Array[String] {
+  let out : Array[String] = []
+  let sep = if station_sys::os_name() == "win32" { ";" } else { ":" }
+  for part in path_env.split(sep) {
+    let trimmed = part.trim()
+    if trimmed != "" && !out.contains(trimmed) { out.push(trimmed) }
+  }
+  for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+    if !out.contains(extra) { out.push(extra) }
+  }
+  out
+}
+
+fn program_in_dirs(name : String, dirs : Array[String], exists : (String) -> Bool) -> Option[String] {
+  for dir in dirs {
+    let full = if dir.ends_with("/") || dir.ends_with("\\") { dir + name } else { dir + "/" + name }
+    if exists(full) { return Some(full) }
+  }
+  None
+}
+
+fn default_model_server_probe(w : World, stop : host_runtime::CancelToken) -> ModelServerProbe {
+  let path_env = env_get(w, "PATH").unwrap_or("")
+  let home = env_get(w, "HOME").unwrap_or(env_get(w, "USERPROFILE").unwrap_or(""))
+  ModelServerProbe::{
+    probe: fn(url : String, timeout_ms : Int) -> Option[(Int, String)] {
+      match host_connects::http_request_cancel(w, stop, "GET", url, [], "", timeout_ms) {
+        Ok((status, body, _)) => Some((status, body))
+        Err(_) => None
+      }
+    },
+    exists: fn(path : String) -> Bool {
+      station_sys::stat_raw(path).is_some()
+    },
+    read_text: fn(path : String) -> Option[String] {
+      match station_sys::read_file_strict(path) { Ok(b) => Some(b.to_string()); Err(_) => None }
+    },
+    home,
+    dirs: model_server_dirs(path_env),
+    os: station_sys::os_name(),
+    arch: station_sys::arch_name(),
+    ollama_base: "http://127.0.0.1:11434",
+    lmstudio_host: "http://127.0.0.1",
+  }
+}
+
+fn probe_ollama_external(p : ModelServerProbe) -> Option[Int] {
+  let (st, text) = match (p.probe)(p.ollama_base + "/", MODEL_SERVER_PROBE_TIMEOUT_MS) {
+    Some(r) => r
+    None => return None
+  }
+  if st < 200 || st >= 300 || !text.contains("Ollama is running") { return None }
+  let (vst, vtext) = match (p.probe)(p.ollama_base + "/api/version", MODEL_SERVER_PROBE_TIMEOUT_MS) {
+    Some(r) => r
+    None => return None
+  }
+  if vst < 200 || vst >= 300 { return None }
+  match base_codec::json_parse(vtext) {
+    Ok(j) => match station_common::json_str_field(j, "version") {
+      Some(_) => Some(11434)
+      None => None
+    }
+    Err(_) => None
+  }
+}
+
+fn probe_ollama_local(p : ModelServerProbe) -> ModelServerStatus {
+  let dirs : Array[String] = []
+  for d in p.dirs { dirs.push(d) }
+  dirs.push("/Applications/Ollama.app/Contents/Resources")
+  let has_bin = program_in_dirs("ollama", dirs, p.exists).is_some()
+  let ext = probe_ollama_external(p)
+  ModelServerStatus::{ id: "ollama-local", offered: has_bin || ext.is_some(), external_port: ext }
+}
+
+fn probe_llama_cpp(p : ModelServerProbe) -> ModelServerStatus {
+  let has_bin = program_in_dirs("llama-server", p.dirs, p.exists).is_some()
+  ModelServerStatus::{ id: "llama-cpp", offered: has_bin, external_port: None }
+}
+
+fn lmstudio_config_port(p : ModelServerProbe) -> Option[Int] {
+  if p.home == "" { return None }
+  let paths = [
+    p.home + "/.cache/lm-studio/.internal/http-server-config.json",
+    p.home + "/.lmstudio/.internal/http-server-config.json",
+  ]
+  for path in paths {
+    match (p.read_text)(path) {
+      Some(text) => {
+        match base_codec::json_parse(text) {
+          Ok(j) => match base_codec::json_get(j, "port") {
+            Some(Num(n, _)) if n == n.floor() && n > 0.0 && n < 65536.0 => return Some(n.to_int())
+            _ => return Some(1234)
+          }
+          Err(_) => return Some(1234)
+        }
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+fn probe_lmstudio(p : ModelServerProbe) -> ModelServerStatus {
+  let port = match lmstudio_config_port(p) {
+    Some(port) => port
+    None => return ModelServerStatus::{ id: "lmstudio", offered: false, external_port: None }
+  }
+  let ext = match (p.probe)(p.lmstudio_host + ":" + port.to_string() + "/lmstudio-greeting", MODEL_SERVER_PROBE_TIMEOUT_MS) {
+    Some((st, text)) if st >= 200 && st < 300 => match base_codec::json_parse(text) {
+      Ok(j) => match base_codec::json_get(j, "lmstudio") { Some(Bool(true)) => Some(port); _ => None }
+      Err(_) => None
+    }
+    _ => None
+  }
+  ModelServerStatus::{ id: "lmstudio", offered: true, external_port: ext }
+}
+
+fn probe_portato(p : ModelServerProbe) -> ModelServerStatus {
+  if (p.os != "darwin" && p.os != "macos") || p.arch != "arm64" {
+    return ModelServerStatus::{ id: "portato", offered: false, external_port: None }
+  }
+  let bin = PORTATO_APP_PATH + "/Contents/MacOS/Portato"
+  ModelServerStatus::{ id: "portato", offered: (p.exists)(bin), external_port: None }
+}
+
+fn discover_local_model_servers(p : ModelServerProbe) -> Array[ModelServerStatus] {
+  [
+    probe_portato(p),
+    probe_ollama_local(p),
+    probe_llama_cpp(p),
+    probe_lmstudio(p),
+  ]
+}
+
+fn refresh_model_servers_cache_with(p : ModelServerProbe, now_ms : Int64) -> (Array[ModelServerStatus], Bool) {
+  let results = discover_local_model_servers(p)
+  let c = MODEL_SERVERS_CACHE.lock()
+  let mut changed = false
+  for r in results {
+    if c.offered.get(r.id).unwrap_or(false) != r.offered {
+      changed = true
+    }
+  }
+  c.offered.clear()
+  c.external_ports.clear()
+  for r in results {
+    c.offered.set(r.id, r.offered)
+    match r.external_port {
+      Some(port) => c.external_ports.set(r.id, port)
+      None => ()
+    }
+  }
+  c.checked_at_ms = now_ms
+  MODEL_SERVERS_CACHE.unlock()
+  (results, changed)
+}
+
+fn maybe_refresh_model_servers_bg(w : World, stop : host_runtime::CancelToken, now_ms : Int64) -> Bool {
+  if host_runtime::cancelled(stop) { return false }
+  let stale = {
+    let c = MODEL_SERVERS_CACHE.lock()
+    let s = c.checked_at_ms == 0L || now_ms - c.checked_at_ms >= MODEL_SERVER_OFFERED_MS
+    MODEL_SERVERS_CACHE.unlock()
+    s
+  }
+  if !stale { return false }
+  let (_, changed) = refresh_model_servers_cache_with(default_model_server_probe(w, stop), now_ms)
+  changed
+}
+
+fn model_server_offered(id : String) -> Bool {
+  let c = MODEL_SERVERS_CACHE.lock()
+  let res = c.offered.get(id).unwrap_or(false)
+  MODEL_SERVERS_CACHE.unlock()
+  res
+}
+
+fn provider_group_of(id : String, served : Bool) -> String {
+  if id == "openrouter" || id == "vercel-ai-gateway" || id == "opencode" || id == "opencode-go" ||
+  id == "command-code" || id == "open-design" || id == "cloudflare-ai-gateway" {
+    return "gateways"
+  }
+  if id == "azure-openai" || id == "groq" || id == "together" || id == "fireworks" ||
+  id == "cerebras" || id == "huggingface" || id == "nvidia" || id == "baseten" ||
+  id == "cloudflare-workers-ai" {
+    return "hosted"
+  }
+  if id == "ollama" || id == "custom" || served {
+    return "local"
+  }
+  "labs"
+}
+
+fn is_legacy_provider_id(id : String) -> Bool {
+  id == "anthropic" || id == "opencode-go"
+}
+
+/// Overview `apiProviders` list (accounts/index.ts `apiProviders`): non-legacy sources,
+/// including local model servers (`ollama-local`, `llama-cpp`, `lmstudio`, `portato`) only when offered.
+fn api_providers_overview_json() -> Array[base_codec::Json] {
+  let offered : Map[String, Bool] = Map::new()
+  {
+    let c = MODEL_SERVERS_CACHE.lock()
+    for k in c.offered.keys() { offered.set(k, c.offered[k]) }
+    MODEL_SERVERS_CACHE.unlock()
+  }
+  let out : Array[base_codec::Json] = []
+  for s in station_drivers::provider_sources() {
+    if is_legacy_provider_id(s.id) { continue }
+    if s.served && !offered.get(s.id).unwrap_or(false) { continue }
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(s.id)),
+      ("name", base_codec::json_str(s.name)),
+      ("group", base_codec::json_str(provider_group_of(s.id, s.served))),
+    ]))
+  }
+  out
+}
