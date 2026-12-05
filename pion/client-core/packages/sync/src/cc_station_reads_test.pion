@@ -159,7 +159,7 @@ test "station reads: a search of an authorization before shows nothing and is as
   sr_must(sr_sub(core, 5, "stationSearch", sr_station_more() + ",\"q\":\"b\"").contains("now-allowed"), "the refusal of before not kept")
 }
 
-test "station reads: an older read of a folder answering after a newer one is dropped; a dropped transfers read leaves nothing waiting" {
+test "station reads: a late folder reply from before an auth boundary is dropped; a dropped transfers read leaves nothing waiting" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
   let st = HeldStation::new()
@@ -167,10 +167,13 @@ test "station reads: an older read of a folder answering after a newer one is dr
   dt_put_workspace(core)
   let station = OPS_WS + "/st1"
   let _ = sr_sub(core, 1, "drive", sr_drive_more())
+  let _ = rt.run_ready()
+  sr_must(sr_count(st, "GET /drive/list") == 1, "a list in the old authorization")
+  let _ = core.auth.bump_workspace(OPS_WS)
   let _ = sr_sub(core, 2, "drive", sr_drive_more())
   let _ = rt.run_ready()
-  sr_must(sr_count(st, "GET /drive/list") == 2, "two reads")
-  // the newer answers first, the older after it
+  sr_must(sr_count(st, "GET /drive/list") == 2, "the new authorization starts a fresh list: " + st.seen.join(" | "))
+  // The current authorization gets its answer first. The old reply cannot change it.
   sr_answer(st, "GET /drive/list", 200, "{\"path\":\"\",\"entries\":[{\"name\":\"newer.md\",\"dir\":false,\"size\":1,\"mtime\":0}]}")
   sr_answer(st, "GET /drive/list", 200, "{\"path\":\"\",\"entries\":[{\"name\":\"older.md\",\"dir\":false,\"size\":1,\"mtime\":0}]}")
   let _ = rt.run_ready()
