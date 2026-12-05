@@ -229,10 +229,13 @@ pub fn ClientCore::set_viewer(
     self.pending_dirty_rows.clear()
   }
   if sub.length() > 0 {
-    match self.set_db_account_sub(sub) {
-      Err(_) => return
-      Ok(_) => { self.viewer_sub = sub }
+    if self.db_account_sub != Some(sub) {
+      match self.set_db_account_sub(sub) {
+        Err(_) => return
+        Ok(_) => ()
+      }
     }
+    self.viewer_sub = sub
   }
   if role.length() > 0 {
     self.viewer_role = role

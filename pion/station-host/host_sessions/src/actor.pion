@@ -75,10 +75,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,tokens:TokenQuotas::new(),asks:Map::new(),next:0L,next_round:0L}
     // The overview as the station's own door, or a member, sees it.
     let overview_for = fn(viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
-      build_overview_json(w, db, data, match viewer { Some(v) => Some(v.workspace); None => None }, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=viewer)
+      build_overview_json(w, db, data, match viewer { Some(v) => Some(v.workspace); None => None }, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, viewer=viewer, elevation=ops.elevation)
     }
     let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone())
-    let publish = fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
+    let publish = fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
     let mut last_auto = 0L
     let mut last_rig_reconcile = 0L
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
@@ -417,7 +417,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               serving = true
               remoting.start(s)
               expire_archived_workspaces(w, db, jobs, owner, data, clock_now_ms(w))
-              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
+              publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)
+              maybe_trigger_decisions_sweep(w, db, owner, waits, ops.decisions_sweep)
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L)
             }
@@ -657,6 +658,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Ok(None) => ()
             }
             Some(Profiled(done)) => { if profiles.done(w,db,owner,done,overview_for) { publish() } }
+            Some(Decisions(done)) => { if apply_decisions_done(w,db,data,done,overview_for) { publish() } }
             Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
             Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
             Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
@@ -720,15 +722,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             None => ()
           }
           Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
-          Some(ShellDone(d)) if d.id > usage_shell_id && d.id < -9000000000000000000L => {
-            match take_tar_waiter(owner, d.id) {
-              Some(entry) => (entry.on_shell_done)(d, entry.reply)
-              None => ()
-            }
-          }
-          Some(ShellDone(d)) if d.id >= GROUP_SHELL_MIN && d.id <= GROUP_SHELL_MAX => {
-            group_router.complete(d)
-          }
+          Some(ShellDone(d)) if d.id > usage_shell_id && d.id < -9000000000000000000L => match take_tar_waiter(owner, d.id) { Some(entry) => (entry.on_shell_done)(d, entry.reply); None => () }
+          Some(ShellDone(d)) if d.id >= GROUP_SHELL_MIN && d.id <= GROUP_SHELL_MAX => group_router.complete(d)
           // (one the side lane did not take: given before it opened, or as it closed)
           Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => { let msg=host_mesh::PlaneMessage::Completion(d.id,d.error,d.json,match d.bytes { Some(b) => Some(b.to_string()); None => None }); let _=p.input.send(move msg) }; None => () }
           Some(ShellDone(d)) => engine.tr.on_shell_done(d)
@@ -764,9 +759,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       awake.release(w)
       jobs.detach_all_for_handover()
       owner.once.stopping()
-      for id in schedule.stop_waiters.keys() {
-        for pair in schedule.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) }
-      }
+      for id in schedule.stop_waiters.keys() { for pair in schedule.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) } }
       schedule.stop_waiters.clear()
       drain_tar_waiters_stopping(owner)
       // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)
@@ -776,12 +769,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       box.stop()
       while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
-      for key in owner.active.keys() {
-        match owner.active.get(key) {
-          Some(run) if left_turns.get(key) != Some(run.turn) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }
-          _ => ()
-        }
-      }
+      for key in owner.active.keys() { match owner.active.get(key) { Some(run) if left_turns.get(key) != Some(run.turn) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }; _ => () } }
     })
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }

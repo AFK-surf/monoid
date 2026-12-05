@@ -127,8 +127,10 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "elevation": {
         "counterparts": [
+            "pion/station-host/host_upkeep/src/elevation.pion",
+            "pion/station-host/host_sessions/src/member_ops.pion",
         ],
-        "reason": "No elevation module or /elevation route in pion/station-host.",
+        "reason": "Windows administrator elevation state machine, PowerShell scripts, overview.elevation, and PUT /elevation route.",
     },
     "feedback": {
         "counterparts": [

@@ -127,6 +127,8 @@ pub enum Request {
   Titled(TitleDone)
   // A machine-login callback relayed on the wait pool succeeded (P2-3: mark_relayed + broadcast on actor).
   LoginRelayed(String, Option[station_devices::LoginPerson])
+  // Automatic-decision refresh or review completed off-thread (decisions_member.pion).
+  Decisions(DecisionsDone)
 }
 
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
