@@ -20,7 +20,9 @@ struct InputBatch {
   deliveries : Array[InputMark]
   messages : Array[String]
   trigger : base_codec::Json
-  trigger_ts : String
+  // The last message a person can see (never a letter between stations): the live status follows it.
+  mut live_thread : base_codec::Json
+  mut trigger_ts : String
   mut notices_upto : Int64
 }
 
@@ -30,6 +32,11 @@ fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json
     thread:sql_db::row_val(row,"thread"),n:sql_db::row_val(row,"n"),
   }
   self.deliveries.push(mark)
+  let seen = text_column(row,"trigger_ts")
+  if !mark.letter && seen != "" {
+    self.live_thread = mark.thread
+    self.trigger_ts = seen
+  }
   let address = text_column(row,"channel")+"/"+text_column(row,"thread_ts")
   self.messages.push("<message thread=\""+address+"\">\n"+text_column(row,"incoming")+"\n</message>")
 }
@@ -82,7 +89,7 @@ fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[Inpu
     let batch = match by_key.get(key) {
       Some(b) => b
       None => {
-        let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),trigger_ts:text_column(row,"trigger_ts"),notices_upto:0L}
+        let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",notices_upto:0L}
         by_key.set(key,b)
         ordered.push(b)
         b
@@ -97,7 +104,7 @@ fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[Inpu
     }
     match row {
       Some(s) => {
-        let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),trigger_ts:"",notices_upto:0L}
+        let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",notices_upto:0L}
         b.add_notices(notices.pending[key])
         ordered.push(b)
       }
@@ -166,7 +173,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
             finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,opener=owner.opener)?
           }
           Ok(_) => {
-            let tid_live = match batch.trigger { Num(d,_) if d>0.0 => d.to_int64(); _ => 0L }
+            let tid_live = match batch.live_thread { Num(d,_) if d>0.0 => d.to_int64(); _ => 0L }
             let trig_ts = optional(batch.trigger_ts)
             owner.active[key].pending = Some(pending)
             owner.active[key].thread_id = tid_live

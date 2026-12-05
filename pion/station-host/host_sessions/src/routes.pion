@@ -38,6 +38,10 @@ pub enum Command {
   SetTitle(String,String)
   Settings(String,String)
   JobNotify(String,String)
+  // A job's `stillfail-job screen`: its authorization header and body.
+  JobScreen(String,String)
+  // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
+  SessionFile(String,String,String)
   Compact(String)
   Retry(String, String)
   Evict(String)
@@ -48,6 +52,8 @@ pub enum Command {
   DeleteLogin(String)
   SubmitLoginCode(String, String)
   PostMachineProfile(String)
+  // `/git-identities` on the station's own door: its method, query and body.
+  GitIdentities(String, String, String)
 }
 
 pub enum Request {
@@ -70,6 +76,10 @@ pub enum Request {
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
   Notice(String,String,String)
+  // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
+  StationNotice(String,String)
+  // A session_send's files copied (letter_files.pion), its letter to keep.
+  LetterFiled(LetterFiled)
   WarmClosed(String,String,Bool)
   // A turn taken up from the process before followed to its end (adopt_turn.pion): its key, turn, whether its runner was
   // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error.
@@ -123,6 +133,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobNotify(auth,text), done) })
+  }))
+  routes.add("POST","/jobs/screen",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobScreen(auth,text), done) })
   }))
   if local_admin {
     routes.add("POST","/admin-api/sessions",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
@@ -261,9 +275,22 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeletePreset(id), done) })
     }))
+    for m in ["GET","PUT","DELETE"] {
+      routes.add(m,"/admin-api/git-identities",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let query = req.query
+        host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GitIdentities(m, query, text), done) })
+      }))
+    }
     routes.get("/admin-api/usage",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetUsage, done) })
     }))
+    for action in ["files","parts"] {
+      routes.pattern("GET","/admin-api/sessions/:key/" + action,host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let key = req.path.split("/")[3]
+        let query = req.query
+        host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SessionFile(key, action, query), done) })
+      }))
+    }
     routes.pattern("GET","/admin-api/sessions/:key",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetSessionDetail(key), done) })

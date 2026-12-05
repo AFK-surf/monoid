@@ -186,5 +186,8 @@ fn Remoting::personal_records(self : Remoting, ask : host_mesh::MemberAsk, path 
     self.events.tell(event,data,base_codec::json_obj([("workspace",keys[0]),("subs",base_codec::json_arr([keys[1]]))]),
       Some(event + "\u{0}" + viewer.workspace + "\u{0}" + viewer.sub))
   }
+  // (a draft gone has its files put aside for a day, a file it no longer names dropped, what was put aside a day ago let
+  // go: board-drafts.ts `carry`)
+  if ask.method == "PUT" && column == "drafts" { board_carried(self.data,viewer.workspace,viewer.sub,stored,kept,host_shim::wall_ms()) }
   Some(reply(200,base_codec::json_stringify(response)))
 }

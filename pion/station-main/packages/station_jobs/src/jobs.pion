@@ -306,6 +306,9 @@ pub struct JobManager {
   pub mut on_notify : (String, String) -> Unit
   pub mut on_remote_changed : (JobRecord) -> Unit
   pub mut on_job_changed : (JobRecord) -> Unit
+  /// A job's environment as its session's member would have it (jobs.ts `withJobGitIdentity`: their Git commit
+  /// identity); as built where none is given.
+  pub mut env_for : (String, Array[String]) -> Array[String]
   pub jobs : Map[String, JobRecord]
   pub job_ids : Array[String]
   pub token_to_job : Map[String, String]
@@ -347,6 +350,7 @@ pub fn JobManager::new(
     on_notify: on_notify,
     on_remote_changed: on_remote_changed,
     on_job_changed: fn(_j : JobRecord) -> Unit {},
+    env_for: fn(_s : String, env : Array[String]) -> Array[String] { env },
     jobs: Map::new(),
     job_ids: [],
     token_to_job: Map::new(),
@@ -459,7 +463,7 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
     Some(p) => env.push("PORT=" + p.to_string())
     None => ()
   }
-  env
+  if station_common::str_has_prefix(job.session, "remote:") { env } else { (self.env_for)(job.session, env) }
 }
 
 pub fn lasting_job_args(command : String, exit_path : String, log_path : String) -> Array[String] {

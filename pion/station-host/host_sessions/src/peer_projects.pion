@@ -209,13 +209,6 @@ fn classified_request(caller : String, chat : String, args : base_codec::Json) -
   base_codec::json_obj(fields)
 }
 
-fn combined_configuration(config : base_codec::Json, classed : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([
-    ("updated",base_codec::json_bool(prop(config,"updated") is Bool(true) || prop(classed,"updated") is Bool(true))),
-    ("configuration",config),("classification",classed),
-  ])
-}
-
 fn classified_here(w : World, db : sql_db::Db, owner : TurnOwner, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   let home = field(cloud,"workspace")
   let ws = workspace.unwrap_or(home)
@@ -224,15 +217,5 @@ fn classified_here(w : World, db : sql_db::Db, owner : TurnOwner, cloud : base_c
   let reference = if name=="" || station_common::ascii_lower(name)=="self" { caller } else { name }
   let request = classified_request(caller,reference,args)
   let known = public_project_names(w,owner.data,home,ws)
-  if !has_chat_settings(args) { return classify_one(db,cloud,ws,request,known) }
-  let thread = peer_thread(db,cloud,ws,reference)?
-  let key = text_column(thread,"home")
-  if key=="" { return Err(reject("that conversation has no chat to configure")) }
-  let result = db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
-    let config = configure_rows(w,t,key,Some(caller),args)?
-    let classed = classify_one_in_tx(t,cloud,ws,request,known)?
-    Ok(combined_configuration(config,classed))
-  })
-  if result.is_ok() { told_session(owner,key) }
-  result
+  classify_one(db,cloud,ws,request,known)
 }

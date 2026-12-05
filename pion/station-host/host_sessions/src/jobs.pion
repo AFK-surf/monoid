@@ -5,6 +5,7 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 import "readops_core"
 
 fn i64_opt(n : Option[Int]) -> Option[Int64] { match n { Some(v) => Some(v.to_int64()); None => None } }
@@ -86,9 +87,19 @@ fn stored_job(r : station_store::JobRecord) -> station_jobs::JobRecord {
     notices:[],next_restart_at:None,stop_deadline_at:None,
   }
 }
-fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule) -> station_jobs::JobManager {
-  let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",fn(_ : String,_ : String) -> Unit {},fn(_ : station_jobs::JobRecord) -> Unit {})
+// What the jobs tell an agent (an end, a restart, its words) is a station notice in `notices` (jobs.ts `tell`, the hub's
+// `notify`), never an entry people read; told from the start so what `relaunch` says of jobs the station before left is
+// kept too. `open_remoting` then tells the actor loop of each one (`Remoting::notify`).
+fn jobs_tell(db : sql_db::Db, notices : InboxNotices, said : (String) -> Unit) -> (String,String) -> Unit {
+  fn(session : String,text : String) -> Unit {
+    match notices.push(db,session,text,host_shim::wall_ms()) { Err(e) => said("could not queue station notice: "+e.message); _ => () }
+  }
+}
+
+fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule, notices : InboxNotices) -> station_jobs::JobManager {
+  let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
   jobs.on_unfollowed = fn(id : String) -> Unit { let _ = schedule.adopted.remove(id) }
+  jobs.env_for = fn(session : String, env : Array[String]) -> Array[String] { job_git_env(data,db,home_workspace(w,data),session,env) }
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
     let stop_due = j.stop_deadline_at.unwrap_or(-1L)
     let restart_due = j.next_restart_at.unwrap_or(-1L)
@@ -249,32 +260,25 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedul
   }
 }
 
+// `stillfail-job notify`: the job's words kept with it (job_notices) and told its agent as a station notice by the
+// manager (`handle_notify` → `tell_job` → `on_notify`), never written in the chat (sessions_jobs_live `notified`).
 fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String) -> host_http::Reply {
-  let now = clock_now_ms(w)
+  job_notice_at(db,jobs,auth,body,clock_now_ms(w))
+}
+
+fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64) -> host_http::Reply {
   let answer = jobs.handle_notify(auth,body.to_bytes(),now)
   if answer.status != 200 { return reply(answer.status,base_codec::json_stringify(answer.body)) }
   let token = auth.slice(7,auth.length())
   let text = station_store::job_notice_text(body)
   let result = db.tx(fn(t : sql_db::Db) -> Result[Option[String],sql_db::SqlError] {
     let row = match t.first(
-      "SELECT j.id,j.watch,j.session_key,th.id AS thread FROM jobs j LEFT JOIN sessions s ON s.key=j.session_key LEFT JOIN threads th ON th.home=s.key WHERE j.token=? AND (j.session_key LIKE 'remote:%' OR (s.key IS NOT NULL AND s.archived_at IS NULL)) ORDER BY th.id DESC LIMIT 1",
+      "SELECT j.id,j.session_key FROM jobs j LEFT JOIN sessions s ON s.key=j.session_key WHERE j.token=? AND (j.session_key LIKE 'remote:%' OR (s.key IS NOT NULL AND s.archived_at IS NULL))",
       [base_codec::json_str(token)],
     )? { Some(r) => r; None => return Err(reject("job no longer active")) }
     let id = text_column(row,"id")
     station_store::add_job_notice_in_tx(t,id,now,text)?
-    if text_column(row,"session_key").starts_with("remote:") { return Ok(Some(id)) }
-    let watch = match sql_db::row_val(row,"watch") { Num(v,_) => v != 0.0; _ => false }
-    if watch {
-      match sql_db::row_val(row,"thread") {
-        Num(n,_) => {
-          let thread = n.to_int64()
-          let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
-          let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[text_column(row,"session_key")])?
-        }
-        _ => ()
-      }
-    }
-    Ok(None)
+    Ok(if text_column(row,"session_key").starts_with("remote:") { Some(id) } else { None })
   })
   match result {
     Ok(id) => {

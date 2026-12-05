@@ -135,3 +135,32 @@ fn admin_list_chats(w : World, db : sql_db::Db, jobs : station_jobs::JobManager)
   }
   reply(200, base_codec::json_stringify(base_codec::json_arr(chats)))
 }
+
+// `POST /admin-api/jobs/:id/stop` on the station's own door.
+fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, id : String) -> host_http::Reply {
+  if id == "" { return reply(400,"{\"error\":\"missing job id\"}") }
+  match jobs.stop(id,clock_now_ms(w),true) {
+    Ok(j) => {
+      let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+      let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(clock_now_ms(w)), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
+      reply(200,"{\"ok\":true}")
+    }
+    Err(e) => reply(400,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
+  }
+}
+
+// A job started on the station's own door, kept in the store as it starts.
+fn admin_start_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, sess : String, name : String, cmd : String, cwd : String, port : Option[Int], watch : Bool) -> host_http::Reply {
+  if owner.rooms.held(sess) || owner.rooms.held_path(cwd) {
+    return reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("workspace maintenance in progress"))])))
+  }
+  let now = clock_now_ms(w)
+  let req = station_jobs::JobStartRequest::{session:sess,name:name,command:cmd,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
+  match jobs.start(req, now) {
+    Ok(j) => match station_store::insert_job(db, saved_job(j)) {
+      Ok(_) => reply(200, base_codec::json_stringify(job_view(w, db, jobs.data_dir, j)))
+      Err(e) => { let _ = jobs.stop(j.id, now, true); reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))) }
+    }
+    Err(e) => reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+  }
+}

@@ -259,6 +259,19 @@ records. A `sync.put`'s packed pieces are spooled by host_mesh as they come (PAC
 `<exe> <...>/sandbox-bridge.mjs host '<json>'`). Peer admission in `host_mesh` follows `peers_current` (allowing
 offline `cloud.json` static peers when the control plane is unreachable).
 
+What the station tells an agent apart from its chat (a job's end, restart or `stillfail-job notify` words, its
+workspace over its limit, another station's chat's state) is a station notice in the sessions actor's `InboxNotices`,
+never an entry people read: the local `JobManager`'s `on_notify` and the patrol thread's `Request::StationNotice` reach
+it as `Remoting::notify` does. `stillfail-job screen` (`POST /jobs/screen`) is the #jobs program's one screen queue
+(`JobsHost::screen_asked`), its held claims kept in `<data>/jobs/screen.json` in Node's format and taken up as the
+station starts (`screen_claims.pion`). A session_send's files are copied on the wait pool (`letter_files.pion`) and
+its letter kept by the actor (`Request::LetterFiled`); feedback_send/feedback_reply post signed to the cloud there too
+(`feedback.pion`, declared only on a stable still.fail station). Each member's Git commit identity is Node's
+`<data>/git-identities.json` (v2), given each process and job as GIT_CONFIG_* (`git_identities.pion`, a warm runner's
+signature carrying it); a draft's files on the board are `<data>/board-files` shared with Node (`board_files.pion`);
+the station's own door reads a chat's files as a member's does (`session_files_local.pion` over `member_files.pion`).
+`tests/e2e/member-workspaces.test.ts` checks these and each workspace's routes on the real host.
+
 Rig device tunnels run over `host_mesh`'s multi-stream `stillfail/http/1` acceptor (`forward_plane.pion`, keeping the control connection accept loop alive and reclaiming single streams via `DuplexQueue` + `front_link` dual-FIN without closing the parent connection), authorized strictly by authenticated mesh peer station ID into `host_devices` (`rig_cloud.pion` + `rig_handlers.pion`). `host_devices` aligns 1:1 with Node `<data>/mesh/cloud.json` (`rig` + `joined[].rig`) and `<data>/rig/grants.json` (Ed25519-signed devices defaulting to `open: false`, signed `settings`/`deviceSettings`, `scopedGrants`/`scopedRevoked`), partitions rigs strictly by `(workspace, station)`, keeps `probe: true` zero-dial without renewing `last-used`, and cuts active tunnels immediately on `reload_rig_grants`, revocation, device detach/rebind, or workspace leave (`run_rig_cloud_sync_watcher` + `peer_duplex_check`).
 
 host_native compiles the station shell shim and SQLite shim once. Sessions

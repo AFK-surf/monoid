@@ -18,11 +18,10 @@ fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[Strin
   if query.length() > 200 { return Err("a search is at most 200 characters") }
   let named = field(args,"station").trim()
   let fanout = named == ""
-  let asked = values(prop(args,"kinds"))
-  let mut kinds : Array[base_codec::Json] = []
-  if asked.length()==0 {
-    for kind in SEARCH_KINDS { kinds.push(base_codec::json_str(kind)) }
-  } else { kinds = asked }
+  // (the names given, anything else in the list let go; none: every kind, the execution history too: tool.ts)
+  let asked = string_items(prop(args,"kinds"))
+  let kinds : Array[base_codec::Json] = []
+  for kind in (if asked.length()==0 { SEARCH_KINDS } else { asked }) { kinds.push(base_codec::json_str(kind)) }
   let far_kinds : Array[base_codec::Json] = []
   for k in kinds {
     if !fanout || !(k is Str("skill") || k is Str("memory")) { far_kinds.push(k) }

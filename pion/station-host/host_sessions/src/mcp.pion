@@ -27,17 +27,21 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService] = None) -> Array[station_tools::ToolDecl] {
+fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService] = None, feedback : Bool = false) -> Array[station_tools::ToolDecl] {
   let decls : Array[station_tools::ToolDecl] = []
   for decl in station_tools::station_tools() {
     if station_tools::is_hidden(decl.name) { continue }
+    if decl.name == "feedback_send" || decl.name == "feedback_reply" {
+      if feedback { decls.push(decl) }
+      continue
+    }
     if decl.name == "search" && upkeep.is_some() {
       decls.push(decl)
       continue
     }
     let is_vault = decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use" || decl.name == "secret_save" || decl.name == "secret_describe" || decl.name == "secret_delete" || decl.name == "secret_cancel"
     let is_plane = decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward" || decl.name == "relays" || decl.name == "station_version" || decl.name == "station_move"
-    let is_core = decl.name == "skill_read" || decl.name == "login" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "archive_policy" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions"
+    let is_core = decl.name == "skill_read" || decl.name == "login" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "archive_policy" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions" || decl.name == "session_usage" || decl.name == "git_identity"
     if (is_vault && vault.is_some()) || (is_password_tool(decl.name) && passwords.is_some()) || (decl.name == "workspace_limit" && upkeep.is_some()) || (is_plane && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || is_core {
       decls.push(decl)
     }
@@ -82,7 +86,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       ])
     }
     "tools/list" => {
-      let visible = mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords)
+      let visible = mcp_visible_decls(upkeep, vault, plane, devices, connects, passwords=passwords, feedback=remoting.feedback)
       let loaded_meta : Option[base_codec::Json] = if runtime == "claude" {
         Some(base_codec::json_obj([("anthropic/alwaysLoad", base_codec::json_bool(true))]))
       } else { None }
@@ -219,7 +223,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               let result = password_command(svc,waits,grants,owner.rooms,call_name,db,session,coerced,id,done)
               match result { Ok(_) => return None; Err(e) => text_result(e,true) }
             }
-            "workspace_limit" | "skill_read" => {
+            "feedback_send" | "feedback_reply" if !remoting.feedback => return Some(failure(id, -32602, "unknown tool: " + call_name))
+            "workspace_limit" | "skill_read" | "session_usage" | "feedback_send" | "feedback_reply" => {
               let call = StationTool::{name:call_name,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
@@ -261,11 +266,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               return None
             }
             "chat_configure" => {
-              let result = if has_classification(coerced) {
-                classified_here(w,db,owner,remoting.cloud_state(),workspace,session,coerced)
-              } else {
-                configure(w,db,optional(field(coerced,"chat")).unwrap_or(session),Some(session),coerced,owner)
-              }
+              let result = configure(w,db,owner,remoting.cloud_state(),workspace,session,coerced)
               match result {
                 Ok(j) => text_result(base_codec::json_stringify(j),false)
                 Err(e) => text_result(e.message,true)
@@ -295,9 +296,19 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
                   let call = StationTool::{name:call_name,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
                   if waits.submit(Tool(call)) { return None }
                   text_result("the station is busy; ask again shortly",true)
-                } else { send_letter(w,db,session,Letter::{to:local,text:letter.text}) }
+                } else {
+                  match letter_paths(coerced) {
+                    Err(e) => text_result(e,true)
+                    Ok(paths) if paths.length() == 0 => send_letter(w,db,session,Letter::{to:local,text:letter.text})
+                    Ok(paths) => match send_letter_files(db,waits,owner.data,owner.box,session,local,letter.text,paths,base_codec::json_stringify(id),done) {
+                      None => return None
+                      Some(why) => text_result(why,true)
+                    }
+                  }
+                }
               }
             }
+            "git_identity" => match git_identity_tool(owner.data,db,home_workspace(w,owner.data),session,coerced,clock_now_ms(w)) { Ok(t) => text_result(t,false); Err(e) => text_result(e,true) }
             "archive_policy" => mcp_archive_policy(w, db, owner.data, session, workspace, coerced)
             "station_version" => handle_station_version_mcp(w, owner.data, coerced)
             "station_move" => match moves {
