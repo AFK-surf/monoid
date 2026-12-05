@@ -14,6 +14,7 @@ let CMFT_DRAFT_HEARTBEAT_MS : Int64 = 120000L
 let CMFT_DRAFT_MOST_CHARS : Int = 1024
 let CMFT_USAGE_RETRY_MIN_MS : Int64 = 1000L
 let CMFT_USAGE_RETRY_MAX_MS : Int64 = 30000L
+let CMFT_USAGE_SETTLE_POLL_MS : Int64 = 50L
 let CMFT_USAGE_PENDING_CAP : Int = 256
 
 struct CmftSettling {
@@ -425,21 +426,23 @@ fn cmft_turns_tick(w : World, db : sql_db::Db, owner : TurnOwner, now_mono : Int
   drained
 }
 
-/// How long until a turn's heartbeat, failed-usage retry backoff, or pending usage retry is due (-1: none).
-fn cmft_turns_delay(owner : TurnOwner, now_mono : Int64) -> Int64 {
+/// How long until a turn's heartbeat, settling flush check, failed-usage retry backoff, or pending usage retry is due (-1: none).
+fn cmft_turns_delay_on(state : CmftState, now_mono : Int64) -> Int64 {
   let mut best = -1L
-  for key in owner.cmft.turns.keys() {
-    let t = owner.cmft.turns[key]
+  for key in state.turns.keys() {
+    let t = state.turns[key]
     if t.suppress { continue }
     let d = delta64(t.heartbeat_at, now_mono)
     if best < 0L || d < best { best = d }
   }
-  for st in owner.cmft.settling {
-    if st.retry_at_mono > 0L {
-      let d = delta64(st.retry_at_mono, now_mono)
-      if best < 0L || d < best { best = d }
-    }
+  for st in state.settling {
+    let d = if st.retry_at_mono > 0L { delta64(st.retry_at_mono, now_mono) } else { CMFT_USAGE_SETTLE_POLL_MS }
+    if best < 0L || d < best { best = d }
   }
-  if owner.cmft.pending_usage.length() > 0 && (best < 0L || 1000L < best) { best = 1000L }
+  if state.pending_usage.length() > 0 && (best < 0L || 1000L < best) { best = 1000L }
   best
+}
+
+fn cmft_turns_delay(owner : TurnOwner, now_mono : Int64) -> Int64 {
+  cmft_turns_delay_on(owner.cmft, now_mono)
 }

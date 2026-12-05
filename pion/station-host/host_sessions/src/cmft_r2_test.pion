@@ -304,6 +304,17 @@ test "CMFT R4 P1-2: SQL read error in cmft_read_usage after counter flush stays 
   db.close()
 }
 
+test "CMFT R4 wakeup: settling turn with retry_at_mono == 0 arms bounded actor delay instead of -1" {
+  let key = "channel:c:cm:t_r4_wake"
+  let state = CmftState::new()
+  debug_assert(cmft_turns_delay_on(state, 5000L) == -1L, "idle state has no delay")
+  state.settling.push(CmftSettling::{ turn: cmft_test_turn(1L, key), turn_id: "t1", ended_at: 2000L, flush_gen: 1L, retry_at_mono: 0L, backoff_ms: CMFT_USAGE_RETRY_MIN_MS })
+  let d = cmft_turns_delay_on(state, 5000L)
+  debug_assert(d >= 0L && d <= CMFT_USAGE_SETTLE_POLL_MS, "settling turn waiting for flush guarantees bounded actor wakeup")
+  state.settling[0].retry_at_mono = 6200L
+  debug_assert(cmft_turns_delay_on(state, 5000L) == 1200L, "backoff retry_at_mono still governs exact retry delay")
+}
+
 test "CMFT R3 P1-2: counter read failure or slow wait never emits fake final usage and retries with backoff until recovery" {
   let key = "channel:c:cm:t_r3_retry"
   let db = cmft_test_usage_db(key)
