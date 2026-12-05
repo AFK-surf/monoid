@@ -200,6 +200,10 @@ fn mark_rename_info_state(db : sql_db::Db, seq : Int64, state : Int) -> Result[U
   Ok(())
 }
 
+fn rename_project_batch_sql(ws_cond : String) -> String {
+  "SELECT t.id FROM threads t INDEXED BY threads_project WHERE t.project = ?1 AND t.project IS NOT NULL AND t.project != '' AND t.id > ?2 AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " + ws_cond + ") ORDER BY t.id LIMIT 500"
+}
+
 fn commit_local_project_rename_atomic(db : sql_db::Db, ws : String, home : Option[String], action : String, from : String, to : String, effective_to : String, effective_wm : Option[PWatermark], renamed_at : Int64, wall_at : Int64, origin_seq_in : Option[Int64], op_key : Option[String], op_id : Option[String], pending_peers : Array[String], pending_roster : Bool, pending_info : Bool) -> Result[RenameCommitResult,sql_db::SqlError] {
   let is_home = ws == "" || home.is_none() || home == Some(ws)
   let ws_cond = if is_home {
@@ -259,7 +263,7 @@ fn commit_local_project_rename_atomic(db : sql_db::Db, ws : String, home : Optio
           match home { Some(h) => q_args.push(base_codec::json_str(h)); None => () }
         } else { q_args.push(base_codec::json_str(ws)) }
         let rows = t.all(
-          "SELECT t.id FROM threads t INDEXED BY threads_project WHERE t.project = ?1 AND t.project IS NOT NULL AND t.project != '' AND t.id > ?2 AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " + ws_cond + ") ORDER BY t.id LIMIT 500",
+          rename_project_batch_sql(ws_cond),
           q_args,
         )?
         if rows.length() == 0 { break }

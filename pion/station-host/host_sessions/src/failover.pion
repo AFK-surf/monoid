@@ -56,7 +56,9 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
       Some(check) if check.models.length()>0 && model.is_some() && !has_name(check.models,model.unwrap_or("")) => continue
       _ => ()
     }
-    if station_drivers::quota_unavailable(health) || station_drivers::quota_used_max(health.quota,clock_now_ms(w))>=100 { continue }
+    let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
+    let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
+    if station_drivers::quota_unavailable(health) || station_drivers::quota_used_max(eff_quota,clock_now_ms(w))>=100 { continue }
     match eff_cap { Some(maximum) => caps.set(id,maximum); None => () }
     candidates.push(prof)
   }
