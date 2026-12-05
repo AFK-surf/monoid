@@ -21,6 +21,8 @@ enum ProfileWork {
   CheckAny(String,String,Bool,Int64,String)
   // Any profile's quota probed across all runtimes/access kinds: id, profile JSON.
   QuotaAny(String,String)
+  // Redeem one rate-limit reset (`POST /profiles/:id/reset-quota`): id, profile JSON, idempotency key, kind.
+  ResetQuota(String,String,String,String)
   // Profile `id`'s allowance probed: its home, its token and that token's generation.
   Probe(String,String,String,String,Int64)
   // Copy `id`'s check and allowance asked of its host; whether a person asked its check (else its allowance).
@@ -51,6 +53,8 @@ pub enum ProfileDone {
   Checked(Int64,String,String,Bool,Int64,String)
   // Profile `id`'s quota probe result (JSON text).
   QuotaChecked(Int64,String,String)
+  // Rate-limit reset result: ask, id, key, status, body JSON, fresh quota JSON, notify_share.
+  QuotaResetDone(Int64,String,String,Int,String,String,Bool)
   // Profile `id`'s probe of its login's generation: what it told (its `rate_limit_info` JSON text, "" none) and how
   // it ended ("told", "silent", "timeout", "failed").
   Probed(Int64,String,String,String,String,Int64)
@@ -97,6 +101,11 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
     QuotaAny(id,profile_json) => {
       let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
       self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,prof))))
+    }
+    ResetQuota(id,profile_json,key,kind) => {
+      let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+      let (st,body_j,quota_j,notify) = run_quota_reset(w,self.stop,self.data,prof,key,kind)
+      self.told(QuotaResetDone(self.ask,id,key,st,body_j,quota_j,notify))
     }
     Probe(id,home,token,generation,ticket) => {
       let (kind,info) = match claude_probe(w,self.stop,home,token) {

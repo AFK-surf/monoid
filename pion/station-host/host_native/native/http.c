@@ -16,6 +16,7 @@
 #define strncasecmp _strnicmp
 #else
 #include <errno.h>
+#include <poll.h>
 #include <strings.h>
 #include <sys/socket.h>
 #endif
@@ -386,22 +387,68 @@ void *hn_http_bytes(const char *method, const char *url, const char *headers, co
   return out;
 }
 
-static int hn_write_all_fd(int fd, const void *buf, size_t len) {
+int32_t hn_write_all_fd(int fd, const void *buf, size_t len, int wake) {
   const uint8_t *p = (const uint8_t *)buf;
+#if !defined(_WIN32) && !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
+  int yes = 1;
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
   while (len > 0) {
 #ifdef _WIN32
-    int n = send((SOCKET)fd, (const char *)p, (int)(len > 65536 ? 65536 : len), 0);
+    int chunk = (int)(len > 65536 ? 65536 : len);
+    int n = send((SOCKET)fd, (const char *)p, chunk, 0);
+    if (n > 0) {
+      p += n;
+      len -= (size_t)n;
+      continue;
+    }
+    if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
+      fd_set wfds, rfds;
+      FD_ZERO(&wfds);
+      FD_SET((SOCKET)fd, &wfds);
+      FD_ZERO(&rfds);
+      if (wake >= 0) FD_SET((SOCKET)wake, &rfds);
+      struct timeval tv = { 30, 0 };
+      int sr = select(0, wake >= 0 ? &rfds : NULL, &wfds, NULL, &tv);
+      if (sr <= 0) return 0;
+      if (wake >= 0 && FD_ISSET((SOCKET)wake, &rfds)) return 0;
+      continue;
+    }
+    return 0;
 #else
 #ifdef MSG_NOSIGNAL
-    ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+    ssize_t n = send(fd, p, len, MSG_NOSIGNAL | MSG_DONTWAIT);
 #else
-    ssize_t n = send(fd, p, len, 0);
+    ssize_t n = send(fd, p, len, MSG_DONTWAIT);
 #endif
+    if (n > 0) {
+      p += n;
+      len -= (size_t)n;
+      continue;
+    }
     if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      struct pollfd pfs[2];
+      pfs[0].fd = fd;
+      pfs[0].events = POLLOUT;
+      int nfds = 1;
+      if (wake >= 0) {
+        pfs[1].fd = wake;
+        pfs[1].events = POLLIN;
+        nfds = 2;
+      }
+      int pr = poll(pfs, (nfds_t)nfds, 30000);
+      if (pr < 0) {
+        if (errno == EINTR) continue;
+        return 0;
+      }
+      if (pr == 0) return 0;
+      if (nfds == 2 && (pfs[1].revents & (POLLIN | POLLHUP | POLLERR))) return 0;
+      if (pfs[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return 0;
+      continue;
+    }
+    return 0;
 #endif
-    if (n <= 0) return 0;
-    p += n;
-    len -= (size_t)n;
   }
   return 1;
 }
@@ -488,7 +535,7 @@ int32_t hn_http_stream_to_fd(const char *method, const char *url, const char *he
     free(head);
   }
   hn_puts(&out, "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
-  int ok = !out.oom && hn_write_all_fd(fd, out.p, out.len);
+  int ok = !out.oom && hn_write_all_fd(fd, out.p, out.len, wake);
   hn_buf_free(&out);
   while (ok) {
     c = hn_start("stream.read", idj, strlen(idj), NULL, 0, 0);
@@ -502,9 +549,9 @@ int32_t hn_http_stream_to_fd(const char *method, const char *url, const char *he
     if (bl > 0) {
       char chdr[32];
       int cn = snprintf(chdr, sizeof chdr, "%zx\r\n", bl);
-      if (!hn_write_all_fd(fd, chdr, (size_t)cn) ||
-          !hn_write_all_fd(fd, piece, bl) ||
-          !hn_write_all_fd(fd, "\r\n", 2)) {
+      if (!hn_write_all_fd(fd, chdr, (size_t)cn, wake) ||
+          !hn_write_all_fd(fd, piece, bl, wake) ||
+          !hn_write_all_fd(fd, "\r\n", 2, wake)) {
         hn_release(c);
         ok = 0;
         break;
@@ -512,7 +559,7 @@ int32_t hn_http_stream_to_fd(const char *method, const char *url, const char *he
     }
     hn_release(c);
   }
-  if (ok) (void)hn_write_all_fd(fd, "0\r\n\r\n", 5);
+  if (ok) (void)hn_write_all_fd(fd, "0\r\n\r\n", 5, wake);
   hn_tell("stream.close", idj);
   return 0;
 }

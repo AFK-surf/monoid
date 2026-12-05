@@ -321,8 +321,7 @@ fn handle_copilot_hijack(
       if kv.1.contains("\r") || kv.1.contains("\n") { continue }
       sb.write_string(kv.0 + ": " + kv.1 + "\n")
     }
-    let base = env_get(w, "STILLFAIL_COPILOT_API_OVERRIDE").unwrap_or(lease.api)
-    let url = base + parsed.rest
+    let url = lease.api + parsed.rest
     hn_http_stream_to_fd(
       method.as_cstr(),
       url.as_cstr(),

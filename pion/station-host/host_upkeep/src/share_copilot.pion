@@ -86,24 +86,27 @@ struct PendingCopilotLease {
 }
 
 pub struct CopilotExchanger {
-  jobs : Channel[(Int64, String)]
+  jobs : Channel[(String, String)]
   stopping : host_runtime::CancelToken
 }
 
 fn CopilotExchanger::start(w : World, s : Scope, inbox : Channel[ShareMsg]) -> CopilotExchanger {
-  let jobs : Channel[(Int64, String)] = Channel::new(64)
+  let jobs : Channel[(String, String)] = Channel::new(64)
   let stopping = host_runtime::CancelToken::new()
-  spawn(s, fn() -> Unit {
-    while true {
-      match jobs.recv() {
-        Some((token, login)) => {
-          let res = exchange_copilot_token(w, stopping, login, clock_now_ms(w))
-          if !inbox.send(ShareMsg::CopilotExchanged(token, res)) { break }
+  // Pool of 4 workers so one slow 15s exchange never stalls other Copilot logins.
+  for _ in 0..<4 {
+    spawn(s, fn() -> Unit {
+      while true {
+        match jobs.recv() {
+          Some((identity, login)) => {
+            let res = exchange_copilot_token(w, stopping, login, clock_now_ms(w))
+            if !inbox.send(ShareMsg::CopilotExchanged(identity, res)) { break }
+          }
+          None => break
         }
-        None => break
       }
-    }
-  })
+    })
+  }
   CopilotExchanger::{ jobs: jobs, stopping: stopping }
 }
 
@@ -120,10 +123,11 @@ struct CachedHostLease {
 struct CopilotLeases {
   current : Map[String, CachedHostLease]
   pending : Map[Int64, PendingCopilotLease]
+  in_flight : Map[String, Array[Int64]]
 }
 
 fn CopilotLeases::new() -> CopilotLeases {
-  CopilotLeases::{ current: Map::new(), pending: Map::new() }
+  CopilotLeases::{ current: Map::new(), pending: Map::new(), in_flight: Map::new() }
 }
 
 fn CopilotLeases::get_cached(self : CopilotLeases, id : String, login : String, now : Int64, rejected : String) -> Option[CopilotLease] {
@@ -299,40 +303,61 @@ fn Sharing::serve_copilot_lease(self : Sharing, w : World, req : host_mesh::Peer
     }
     None => ()
   }
-  // Offload the HTTPS token exchange to the background worker so the share actor never blocks.
+  // Coalesce concurrent exchanges per login identity and offload to the 4-worker pool.
+  let identity = crypto::sha256_hex(login.to_bytes())
   self.next += 1L
   let tok = self.next
   self.copilot_leases.pending.set(tok, PendingCopilotLease::{ req: req, share_id: id, profile_id: pid, login: login })
-  if !self.copilot_exchanger.jobs.send((tok, login)) {
-    match self.copilot_leases.pending.get(tok) {
-      Some(pend) => {
-        let _ = self.copilot_leases.pending.remove(tok)
-        pend.req.answer(Err("station stopping"))
+  match self.copilot_leases.in_flight.get(identity) {
+    Some(waiters) => {
+      waiters.push(tok)
+      return
+    }
+    None => self.copilot_leases.in_flight.set(identity, [tok])
+  }
+  if !self.copilot_exchanger.jobs.send((identity, login)) {
+    match self.copilot_leases.in_flight.get(identity) {
+      Some(waiters) => {
+        let _ = self.copilot_leases.in_flight.remove(identity)
+        for wt in waiters {
+          match self.copilot_leases.pending.get(wt) {
+            Some(pend) => {
+              let _ = self.copilot_leases.pending.remove(wt)
+              pend.req.answer(Err("station stopping"))
+            }
+            None => ()
+          }
+        }
       }
       None => ()
     }
   }
 }
 
-fn Sharing::copilot_exchanged(self : Sharing, w : World, token : Int64, res : Result[CopilotLease, String]) -> Unit {
-  let pend = match self.copilot_leases.pending.get(token) {
-    Some(p) => { let _ = self.copilot_leases.pending.remove(token); p }
+fn Sharing::copilot_exchanged(self : Sharing, w : World, identity : String, res : Result[CopilotLease, String]) -> Unit {
+  let waiters = match self.copilot_leases.in_flight.get(identity) {
+    Some(ws) => { let _ = self.copilot_leases.in_flight.remove(identity); ws }
     None => return
   }
-  match res {
-    Err(e) => pend.req.answer(Err(e))
-    Ok(lease) => {
-      // Re-check current authorization & moving state after async exchange (`share/index.ts:1668-1673`).
-      if self.is_profile_moving(w, pend.profile_id) {
-        pend.req.answer(Err("Copilot subscription unavailable"))
-        return
-      }
-      match self.lendable(w, pend.share_id, pend.req.peer, pend.req.workspace) {
-        Ok(cur) if jstr(cur, "id") == pend.profile_id && !(jget(cur, "enabled") is Bool(false)) => {
-          self.copilot_leases.put(pend.profile_id, pend.login, lease)
-          answer_json(pend.req, lease.to_json())
+  for tok in waiters {
+    let pend = match self.copilot_leases.pending.get(tok) {
+      Some(p) => { let _ = self.copilot_leases.pending.remove(tok); p }
+      None => continue
+    }
+    match res {
+      Err(e) => pend.req.answer(Err(e))
+      Ok(lease) => {
+        if self.is_profile_moving(w, pend.profile_id) {
+          pend.req.answer(Err("Copilot subscription unavailable"))
+          continue
         }
-        _ => pend.req.answer(Err(NOT_FOR_IT))
+        match self.lendable(w, pend.share_id, pend.req.peer, pend.req.workspace) {
+          Ok(cur) if jstr(cur, "id") == pend.profile_id && !(jget(cur, "enabled") is Bool(false)) => {
+            self.copilot_leases.put(pend.profile_id, pend.login, lease)
+            answer_json(pend.req, lease.to_json())
+          }
+          _ => pend.req.answer(Err(NOT_FOR_IT))
+        }
       }
     }
   }

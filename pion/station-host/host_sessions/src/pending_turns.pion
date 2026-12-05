@@ -120,9 +120,24 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
     let rt = text_column(row,"runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-    let prof_id = text_column(row,"profile")
+    let mut prof_id = text_column(row,"profile")
+    let pinned = sql_db::row_val(row,"profile_pinned") is Num(n,_) && n != 0.0
     if running.is_none() {
-      if owner.borrow.waits_slot(w,owner,key,prof_id,false) { continue }
+      // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.
+      if !pinned && owner.borrow.is_slot_capped(w,key,prof_id) {
+        let listed = match sql_db::row_val(row,"profiles") { Str(sv) => match base_codec::json_parse(sv) { Ok(Arr(items)) => string_items(base_codec::json_arr(items)); _ => [] }; _ => [] }
+        match select_profile(w,db,owner,rt,optional(text_column(row,"model")),optional(text_column(row,"ws")),listed,[prof_id],false) {
+          Ok(next_p) if next_p.id != prof_id => {
+            let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",[base_codec::json_str(next_p.id),base_codec::json_str(key),base_codec::json_str(prof_id)])
+            row.set("profile",base_codec::json_str(next_p.id))
+            row.set("runtime_session_id",base_codec::json_null())
+            owner.borrow.release_slot(key)
+            prof_id = next_p.id
+          }
+          _ => ()
+        }
+      }
+      if owner.borrow.waits_slot(w,owner,key,prof_id,pinned) { continue }
       if owner.borrow.waits(w,owner,prof_id,rt,text_column(row,"ws")) { continue }
     }
     let keyarg = base_codec::json_str(key)

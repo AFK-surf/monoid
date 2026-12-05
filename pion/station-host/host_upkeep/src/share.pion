@@ -51,6 +51,8 @@ pub enum ShareMsg {
   SlotClaim(String,String,Bool,Channel[Result[String,String]])
   // Cross-station concurrency slot release (`share.slotRelease`): session key.
   SlotRelease(String)
+  // Adopted/reconnected running turn re-registers its borrowed slot (`adoptBorrowedSlot`): profile id, session key.
+  SlotAdopt(String,String)
   // Quota reset notification (`share.quotaReset`): profile id, idempotency key.
   QuotaReset(String,String)
   // A hosted non-Codex profile signed in anew: bumps share version so copies re-fetch.
@@ -61,8 +63,8 @@ pub enum ShareMsg {
   StatusDirect(String,String,String,Channel[Result[String,String]])
   // Local active session counts changed on this station: broadcast updated slot counts to peers.
   LocalActiveChanged
-  // Background Copilot token exchange completed.
-  CopilotExchanged(Int64,Result[CopilotLease,String])
+  // Background Copilot token exchange completed (keyed by login SHA-256 identity).
+  CopilotExchanged(String,Result[CopilotLease,String])
 }
 
 pub struct ShareHandle {
@@ -233,8 +235,9 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)
-      Ok(Some(SlotClaim(profile,session,force,reply))) => self.claim_borrowed_slot(w,profile,session,force,reply)
+      Ok(Some(SlotClaim(profile,session,force,reply))) => self.claim_borrowed_slot(clock_now_ms(w),profile,session,force,reply)
       Ok(Some(SlotRelease(session))) => self.release_borrowed_slot(session)
+      Ok(Some(SlotAdopt(profile,session))) => self.adopt_borrowed_slot(clock_now_ms(w),profile,session)
       Ok(Some(QuotaReset(profile,key))) => self.record_quota_reset(w,profile,key)
       Ok(Some(LoginUpdated(profile))) => {
         match profile_by_id(w,self.data,profile) {
@@ -257,12 +260,12 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
         }
         let _ = reply.send(res)
       }
-      Ok(Some(LocalActiveChanged)) => self.local_active_changed(w)
+      Ok(Some(LocalActiveChanged)) => self.local_active_changed(clock_now_ms(w))
       Ok(Some(CopilotExchanged(tok,res))) => self.copilot_exchanged(w,tok,res)
     }
     let now = clock_now_ms(w)
     self.lends_due(w,now)
-    self.slots_due(w,now)
+    self.slots_due(now)
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }

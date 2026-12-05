@@ -70,9 +70,9 @@ pub fn skill_files_hash(files : Array[(String, Bytes)]) -> String {
   crypto::sha256_hex(sb.to_string().to_bytes())
 }
 
-/// Resolves the workspace's skills directory (`skillsDir(ws)` in Node `share/index.ts`).
-pub fn skills_dir_for(data : String, home_ws : String, ws : String) -> String {
-  if ws == "" || ws == home_ws { data + "/agent/skills" } else { data + "/agent/workspaces/" + ws + "/skills" }
+/// Home skills directory for hosted shared skills (`skillsDir()` in Node `share/index.ts:1693`).
+pub fn hosted_skills_dir(data : String) -> String {
+  data + "/agent/skills"
 }
 
 /// Reads a skill directory recursively, skipping symlinks and `SKILL.conflict-*` files (`readSkill`).
@@ -119,8 +119,9 @@ fn read_skill_dir(dir : String) -> Result[(String, Array[(String, Bytes)]), Stri
   Ok((skill_files_hash(sorted), sorted))
 }
 
-/// Atomic symlink-safe replacement of `dir` with `files` (`writeSkill` in `share-skills.ts:50-61`).
-/// Also deletes files removed from `files` and refuses to traverse symlinks.
+/// Atomic symlink-safe replacement of `dir` with `files` (`writeSkill` in `share-skills.ts:50-61`):
+/// stages in `.tmp-<id>`, swaps existing `dir` aside to `.old-<id>` before renaming `.tmp` into place
+/// (rolling back if the second rename fails) so readers never observe a delete-then-recreate gap.
 fn write_skill_dir_atomic(skills_root : String, name : String, files : Array[(String, Bytes)]) -> Result[Unit, String] {
   if stat(skills_root).kind == 3 { return Err("skills directory is a symlink") }
   let dir = skills_root + "/" + name
@@ -128,7 +129,9 @@ fn write_skill_dir_atomic(skills_root : String, name : String, files : Array[(St
   if !station_sys::mkdir_p(skills_root) { return Err("cannot create skills directory") }
   let suffix = match new_share_id() { Ok(s) => s; Err(_) => clock_monotonic_us().to_string() }
   let temp = dir + ".tmp-" + suffix
+  let backup = dir + ".old-" + suffix
   let _ = remove_tree_under_root(skills_root, temp)
+  let _ = remove_tree_under_root(skills_root, backup)
   if !station_sys::mkdir_p(temp) { return Err("cannot create temp skill directory") }
   for kv in files {
     let (rel, data) = kv
@@ -145,11 +148,17 @@ fn write_skill_dir_atomic(skills_root : String, name : String, files : Array[(St
       return Err("cannot write skill file " + rel)
     }
   }
-  let _ = remove_tree_under_root(skills_root, dir)
+  let had_dir = stat(dir).kind != 0
+  if had_dir && !station_sys::rename(dir, backup) {
+    let _ = remove_tree_under_root(skills_root, temp)
+    return Err("cannot stage existing skill directory")
+  }
   if !station_sys::rename(temp, dir) {
+    if had_dir { let _ = station_sys::rename(backup, dir) }
     let _ = remove_tree_under_root(skills_root, temp)
     return Err("cannot replace skill directory")
   }
+  if had_dir { let _ = remove_tree_under_root(skills_root, backup) }
   Ok(())
 }
 
@@ -214,28 +223,9 @@ fn Sharing::record_quota_reset(self : Sharing, w : World, profile_id : String, k
     return
   }
   if !self.state.hosted.contains(id) { let _ = self.sync_hosted(w) }
-  match self.state.hosted.get(id) {
-    Some(hosted) => {
-      let keys = json_strings(base_codec::json_obj_get(hosted, "resetKeys").unwrap_or(base_codec::json_null()))
-      if station_common::str_array_contains(keys, key) { return }
-      keys.push(key)
-      let trimmed : Array[String] = []
-      let start = if keys.length() > MAX_RESET_KEYS { keys.length() - MAX_RESET_KEYS } else { 0 }
-      for i in start..<keys.length() { trimmed.push(keys[i]) }
-      base_codec::json_obj_set(hosted, "resetKeys", station_common::json_str_arr(trimmed))
-      let rev = match base_codec::json_obj_get(hosted, "quotaRevision") { Some(Num(n, _)) => n.to_int(); _ => 0 }
-      base_codec::json_obj_set(hosted, "quotaRevision", base_codec::json_int(rev + 1))
-      let ver = match version_of(hosted) { Num(n, _) => n.to_int(); _ => 0 }
-      base_codec::json_obj_set(hosted, "version", base_codec::json_int(ver + 1))
-      let _ = self.state.save(w, self.data)
-      // Trigger host-side local quota refresh (`index.ts:1688`).
-      match self.statuses {
-        Some(q) => { let _ = q.send(profile_id); self.wake_sessions() }
-        None => ()
-      }
-      self.pass(w)
-    }
-    None => ()
+  if self.apply_hosted_quota_reset(id, profile_id, key) {
+    let _ = self.state.save(w, self.data)
+    self.pass(w)
   }
 }
 
@@ -275,8 +265,8 @@ fn Sharing::quota_reset_sent(self : Sharing, w : World, id : String, key : Strin
   }
 }
 
-/// Handles `share.get` for a hosted shared skill (`index.ts:1694-1701`).
-fn Sharing::handle_skill_get(self : Sharing, w : World, peer : String, ws : String, id : String) -> Result[base_codec::Json, String] {
+/// Handles `share.get` for a hosted shared skill (`index.ts:1693-1701`, always in home `skillsDir()`).
+fn Sharing::handle_skill_get(self : Sharing, peer : String, id : String) -> Result[base_codec::Json, String] {
   let hosted = match self.state.hosted.get(id) {
     Some(h) if jstr(base_codec::json_obj(h), "kind") == "skill" => h
     _ => return Err(NOT_SHARED)
@@ -285,13 +275,12 @@ fn Sharing::handle_skill_get(self : Sharing, w : World, peer : String, ws : Stri
   if !may_use(allow, peer) { return Err(NOT_FOR_IT) }
   let name = jstr(base_codec::json_obj(hosted), "name")
   if name == "" || !skill_rel_path_ok(name) { return Err("bad skill name") }
-  let dir = skills_dir_for(self.data, self.rosters.home, ws) + "/" + name
+  let dir = hosted_skills_dir(self.data) + "/" + name
   let (hash, files) = read_skill_dir(dir)?
   let encoded : Array[(String, base_codec::Json)] = []
   for kv in files { encoded.push((kv.0, base_codec::json_str(base_codec::base64_encode(kv.1)))) }
   let ver = version_of(hosted)
   base_codec::json_obj_set(told_of(hosted), peer, ver)
-  let _ = self.state.save(w, self.data)
   Ok(base_codec::json_obj([
     ("version", ver),
     ("hash", base_codec::json_str(hash)),
@@ -300,7 +289,12 @@ fn Sharing::handle_skill_get(self : Sharing, w : World, peer : String, ws : Stri
   ]))
 }
 
-fn apply_skill_put_disk(data : String, home_ws : String, ws : String, peer : String, hosted : Array[(String, base_codec::Json)], request : base_codec::Json) -> Result[base_codec::Json, String] {
+/// Unified `share.put` handler for a hosted shared skill (`index.ts:1806-1828`, always in home `skillsDir()`).
+fn Sharing::handle_skill_put(self : Sharing, peer : String, id : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
+  let hosted = match self.state.hosted.get(id) {
+    Some(h) if jstr(base_codec::json_obj(h), "kind") == "skill" => h
+    _ => return Err(NOT_SHARED)
+  }
   let name = jstr(base_codec::json_obj(hosted), "name")
   if name == "" || !skill_rel_path_ok(name) { return Err("bad skill name") }
   let allow = base_codec::json_obj_get(hosted, "allow").unwrap_or(base_codec::json_null())
@@ -309,7 +303,7 @@ fn apply_skill_put_disk(data : String, home_ws : String, ws : String, peer : Str
   let version = match version_of(hosted) { Num(n, _) => n.to_int(); _ => 0 }
   let base_ver = match jget(request, "base") { Num(n, _) => n.to_int(); _ => -1 }
   let conflict = base_ver != version
-  let root = skills_dir_for(data, home_ws, ws)
+  let root = hosted_skills_dir(self.data)
   let dir = root + "/" + name
   if conflict {
     if stat(root).kind == 3 || stat(dir).kind == 3 { return Err("skill directory is a symlink") }
@@ -331,51 +325,6 @@ fn apply_skill_put_disk(data : String, home_ws : String, ws : String, peer : Str
   let new_hash = match read_skill_dir(dir) { Ok((h, _)) => h; Err(_) => skill_files_hash(files) }
   base_codec::json_obj_set(hosted, "hash", base_codec::json_str(new_hash))
   if !conflict { base_codec::json_obj_set(told_of(hosted), peer, base_codec::json_int(next)) }
-  Ok(base_codec::json_obj([
-    ("version", base_codec::json_int(next)),
-    ("conflict", base_codec::json_bool(conflict)),
-  ]))
-}
-
-/// Handles `share.put` for a hosted shared skill: applies atomic symlink-safe edit on matching `base` version
-/// or keeps conflict beside SKILL.md (`index.ts:1806-1828`).
-fn Sharing::handle_skill_put(self : Sharing, w : World, peer : String, ws : String, id : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
-  let hosted = match self.state.hosted.get(id) {
-    Some(h) if jstr(base_codec::json_obj(h), "kind") == "skill" => h
-    _ => return Err(NOT_SHARED)
-  }
-  let name = jstr(base_codec::json_obj(hosted), "name")
-  if name == "" || !skill_rel_path_ok(name) { return Err("bad skill name") }
-  let allow = base_codec::json_obj_get(hosted, "allow").unwrap_or(base_codec::json_null())
-  if !may_use(allow, peer) { return Err(NOT_FOR_IT) }
-  let files = validate_skill_files(jget(request, "files"))?
-  let version = match version_of(hosted) { Num(n, _) => n.to_int(); _ => 0 }
-  let base_ver = match jget(request, "base") { Num(n, _) => n.to_int(); _ => -1 }
-  let conflict = base_ver != version
-  let root = skills_dir_for(self.data, self.rosters.home, ws)
-  let dir = root + "/" + name
-  if conflict {
-    if stat(root).kind == 3 || stat(dir).kind == 3 { return Err("skill directory is a symlink") }
-    if !fs_mkdir_p(w, dir) { return Err("cannot create skill directory") }
-    for kv in files {
-      if kv.0 == "SKILL.md" {
-        let short_peer = if peer.length() > 12 { peer.slice(0, 12) } else { peer }
-        let safe_peer = short_peer.replace("/", "_").replace("..", "_")
-        let conflict_path = dir + "/SKILL.conflict-" + safe_peer + ".md"
-        if stat(conflict_path).kind == 3 { return Err("conflict target is a symlink") }
-        if !station_sys::write_file_atomic(conflict_path, kv.1) { return Err("cannot write skill conflict") }
-      }
-    }
-  } else {
-    write_skill_dir_atomic(root, name, files)?
-  }
-  let next = version + 1
-  base_codec::json_obj_set(hosted, "version", base_codec::json_int(next))
-  let new_hash = match read_skill_dir(dir) { Ok((h, _)) => h; Err(_) => skill_files_hash(files) }
-  base_codec::json_obj_set(hosted, "hash", base_codec::json_str(new_hash))
-  if !conflict { base_codec::json_obj_set(told_of(hosted), peer, base_codec::json_int(next)) }
-  self.state.save(w, self.data)?
-  self.pass(w)
   Ok(base_codec::json_obj([
     ("version", base_codec::json_int(next)),
     ("conflict", base_codec::json_bool(conflict)),

@@ -31,8 +31,11 @@ struct Borrowing {
   slot_asking : Map[String,(String,Channel[Result[String,String]])]
   slot_ready : Map[String,(String,Result[String,String])]
   slot_held : Map[String,String]
-  slot_capped : Map[String,String]
+  slot_capped : Map[String,(String,Int64)]
 }
+
+// Fallback timeout for a capped session waiting on `share.slots` so a missed delta never wedges a turn forever.
+let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
   let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new()}
@@ -92,11 +95,18 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
 }
 
 // Claims a cross-station concurrency slot for a borrowed subscription before starting a turn.
-// Returns true while the claim is in flight or the account is capped (waits until slot_freed).
+// Returns true while the claim is in flight or the account is capped (waits until slot_freed or SLOT_CAPPED_TTL_MS).
 fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool) -> Bool {
   if !borrowed_profile(w,owner.data,profile) { return false }
   if self.slot_held.get(session) == Some(profile) { return false }
-  if !force && self.slot_capped.get(session) == Some(profile) { return true }
+  let now = clock_now_ms(w)
+  if !force {
+    match self.slot_capped.get(session) {
+      Some((p, at)) if p == profile && now - at < SLOT_CAPPED_TTL_MS => return true
+      Some(_) => { let _ = self.slot_capped.remove(session) }
+      None => ()
+    }
+  }
   if self.slot_asking.contains(session) { return true }
   match self.slot_ready.get(session) {
     Some((p, _)) if p == profile => return false
@@ -110,6 +120,19 @@ fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session
     return false
   }
   true
+}
+
+fn Borrowing::is_slot_capped(self : Borrowing, w : World, session : String, profile : String) -> Bool {
+  match self.slot_capped.get(session) {
+    Some((p, at)) => p == profile && clock_now_ms(w) - at < SLOT_CAPPED_TTL_MS
+    None => false
+  }
+}
+
+fn Borrowing::adopt_slot(self : Borrowing, w : World, data : String, session : String, profile : String) -> Unit {
+  if !borrowed_profile(w,data,profile) { return }
+  self.slot_held.set(session,profile)
+  match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotAdopt(profile,session)) }; None => () }
 }
 
 fn Borrowing::take_slot(self : Borrowing, session : String, profile : String) -> Result[Unit,String] {
@@ -232,7 +255,8 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
               _ => false
             }
             if capped {
-              self.slot_capped.set(sess, prof)
+              self.slot_capped.set(sess, (prof, now))
+              any = true
             } else {
               let _ = self.slot_capped.remove(sess)
               self.slot_ready.set(sess, (prof, Ok(raw)))

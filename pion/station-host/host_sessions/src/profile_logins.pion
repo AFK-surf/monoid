@@ -40,14 +40,16 @@ struct ProfileLogin {
 
 struct ProfileLogins {
   data : String
+  share : Option[host_upkeep::ShareHandle]
   pending : Map[String, ProfileLogin]
   events : Map[Int64, String]
   mut next_event : Int64
 }
 
-fn open_profile_logins(data : String) -> ProfileLogins {
+fn open_profile_logins(data : String, share : Option[host_upkeep::ShareHandle] = None) -> ProfileLogins {
   ProfileLogins::{
     data: data,
+    share: share,
     pending: Map::new(),
     events: Map::new(),
     next_event: PROFILE_LOGIN_EVENTS,
@@ -533,7 +535,10 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin)
     Ok(true)
   })
   match saved {
-    Ok(_) => p.created = Some(profile_id)
+    Ok(_) => {
+      p.created = Some(profile_id)
+      match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(profile_id)) }; None => () }
+    }
     Err(e) => {
       let _ = (station_jobs::sys_fs().remove_dir_all)(dest)
       p.create_error = Some(e)
