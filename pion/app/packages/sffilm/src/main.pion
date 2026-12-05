@@ -122,6 +122,15 @@ fn main() -> Unit {
     // `sffixture` so `src_fn()` evaluates lazily after `Tester::tree`'s `reset_globals()`
     // without leaking arbitrary shell `MBUI_*` variables into deterministic renders.
     let h = hostapi::host()
+    // (a desktop's that opens windows of its run, as a Mac's does: what offers one drawn)
+    if native_env("MBUI_FILM_WINDOWS") == "1" {
+      h.window_opens = fn() { true }
+      h.windows_in_process = fn() { true }
+      // (the window opened beside the first is not drawn here: only what the first shows of it)
+      h.window_open_id = fn(_) { 1 }
+      h.window_front_id = fn(_) { true }
+      h.window_close_id = fn(_) { }
+    }
     h.env = fn(name : String) -> String {
       match name {
         "MBUI_DARK" | "MBUI_GLASS_MATERIAL" | "MBUI_MOTION_AT" => native_env(name)

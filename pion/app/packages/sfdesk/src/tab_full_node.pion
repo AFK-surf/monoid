@@ -441,7 +441,17 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
     tab_window_back(app_src, f)
     on_close()
   }
+<<<<<<< HEAD
   let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+=======
+  // (sent here from the whole window's viewer, in no panel: given back to it, sfbase's viewer_window_back)
+  let viewing = signals::untracked(fn() { sfbase::window_tab_viewing(f) })
+  let back_to_main = fn() {
+    sfbase::viewer_window_back(f)
+    on_close()
+  }
+  let tips_at : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+>>>>>>> caad93b018 (feat(app): detach attachments, drive reader/player and service pages into windows)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   let width = fn() { n.window_w() }
   let mini = match sfbase::view_tab_file(tab) {
@@ -468,8 +478,14 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
         if sfbase::view_tab_file(tab) is Some(_) && !mini {
           sfbase::viewer_tab_bar_tools(row, corner, src, tabs_key(r), tab, tips)
         }
-        sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "panel-open", label: sf::t("web-main.preview.moveBeside"), on: false, disabled: false } }, ink, corner, back, tip=tips, loc="src/sfdesk/tab_full_node.mbt:516:11-523:12@stillfail")
-        |> ignore
+        // (one from the whole window's viewer: back there, 移回主窗口; one from the panel: back beside its chat, 移到侧边)
+        if viewing {
+          sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "arrow-left", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, back_to_main, tip=tips)
+          |> ignore
+        } else {
+          sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "panel-open", label: sf::t("web-main.preview.moveBeside"), on: false, disabled: false } }, ink, corner, back, tip=tips, loc="src/sfdesk/tab_full_node.mbt:516:11-523:12@stillfail")
+          |> ignore
+        }
       }, on_close, tips, loc="src/sfdesk/tab_full_node.mbt:501:7-528:8@stillfail")
       |> ignore
     }, loc="src/sfdesk/tab_full_node.mbt:498:5-530:7@stillfail")

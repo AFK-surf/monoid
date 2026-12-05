@@ -639,8 +639,9 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
 /// presses; no bar, no back, no 选集, nothing that fills the screen or turns it sideways, no keys, no finger's drag down
 /// to close it. The node.
 
-pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, loc~ : String = "") -> view::View {
+pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], loc~ : String = "") -> view::View {
   let list = match list { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
+  let window = match window { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
   let on_go = match on_go { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
   let embedded = match embedded { Some(__mbt_v) => __mbt_v, None => false }
   let margin = match margin { Some(__mbt_v) => __mbt_v, None => 0.0 }
@@ -696,7 +697,7 @@ pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, st
         phone_player_node(k, pn, file, stage, on_back, still, flying, going, loc="src/controls/player_node.mbt:705:9-705:77@ui")
         play_list_sheet_node(k, pn, loc="src/controls/player_node.mbt:706:9-706:36@ui")
       } else {
-        desk_player_node(k, pn, file, stage, back_label, on_back, still, flying, going, move_beside, loc="src/controls/player_node.mbt:708:9-708:101@ui")
+        desk_player_node(k, pn, file, stage, back_label, on_back, still, flying, going, move_beside, window, loc="src/controls/player_node.mbt:708:9-708:101@ui")
       }
     }, loc="src/controls/player_node.mbt:702:5-710:7@ui")
   }, loc="src/controls/player_node.mbt:666:3-711:5@ui")
@@ -1744,7 +1745,7 @@ fn PlayerNode::keys(self : PlayerNode, n : view::View, on_back : () -> Unit, fly
 /// moves what is zoomed in) and its picture; what lies in its middle; the bar along the top (beside the system's bars,
 /// theirs); the controls over its foot; the pointer along the top or over the foot keeping them while it is there.
 
-fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], loc~ : String = "") -> Unit {
+fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], window : () -> Option[() -> Unit], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     let z = pn.v.zoom
     let picture = fn() { !pn.audio(pn.status()) }
@@ -1874,6 +1875,16 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
           r.row(.Is(true), loc="src/controls/player_node.mbt:2059:13-2059:28@ui") |> ignore
           pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "list", label: t("web-pages.drive.player.list"), on: pn.listing.get(), disabled: false } }, bar_ink, corner, fn() { pn.list_open(!pn.listing.untracked()) }, tip=tips, loc="src/controls/player_node.mbt:2061:15-2068:16@ui"))
         }, loc="src/controls/player_node.mbt:2058:11-2070:13@ui")
+        // 在新窗口打开, where a window of its own takes it (the player handed to it as it is)
+        row.show(at_once=true, fn() { window() is Some(_) }, fn(r) {
+          r.row(.Is(true)) |> ignore
+          pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "external", label: t("web-pages.screen.window"), on: false, disabled: false } }, bar_ink, corner, fn() {
+            match signals::untracked(window) {
+              Some(f) => f()
+              Option::None => ()
+            }
+          }, tip=tips))
+        })
         row.show(at_once=true, fn() { move_beside() is Some(_) }, fn(r) {
           r.row(.Is(true), loc="src/controls/player_node.mbt:2072:13-2072:28@ui") |> ignore
           pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "panel-open", label: t("web-main.preview.moveBeside"), on: false, disabled: false } }, bar_ink, corner, fn() {

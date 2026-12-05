@@ -3544,6 +3544,9 @@ pub let player_speeds : Array[Double] = [0.1, 0.25, 0.5, 1.0, 1.25, 1.5, 2.0]
 // origin: player_parts.mbt:95:1:39:58
 let playings : collections::OrderedMap[String, Playing] = mbt_compat::ordered_map_new()
 
+// (player_moves': the keys whose player goes on in the node that draws it next)
+let player_moving : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+
 // origin: player_parts.mbt:112:5:36:36
 pub let player_place_ms : Double = 1000.0
 
