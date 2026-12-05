@@ -220,19 +220,30 @@ test "sidebar-said-rowid: text-only edit preserves said_other_known and old nati
   debug_assert(k1 == 1 && o1 == Some(1L), "text-only edit must not invalidate said_other_known")
   sb_assert_said_of(db, 1L, 2L, "person", "alice", Some(1L), "after text-only edit")
 
-  // Simulate old native triggers without said_rowid_v2 / said_after_insert_v2 markers, then upgrade.
+  // Simulate old native triggers without said_rowid_v2 / said_after_insert_v2 markers, upgrade, and verify rowid replacement.
+  let db_up = sb_open_db()
+  sb_open_thread(db_up, 1L, "rowid-old-native-a")
+  sb_open_thread(db_up, 2L, "rowid-old-native-b")
+  sb_put(db_up, 1L, 1L, "message", "agent", "worker")
+  sb_put(db_up, 1L, 2L, "message", "person", "bob")
+  sb_put(db_up, 1L, 3L, "message", "person", "alice")
+  sb_put(db_up, 2L, 1L, "message", "agent", "worker")
   sb_exec(
-    db,
+    db_up,
     "DROP TRIGGER said_state_before_insert; DROP TRIGGER thread_state_add; DROP TRIGGER said_state_before_update;" +
     "CREATE TRIGGER said_state_before_insert BEFORE INSERT ON entries BEGIN SELECT 1; END;" +
     "CREATE TRIGGER thread_state_add AFTER INSERT ON entries BEGIN SELECT 1; END;" +
     "CREATE TRIGGER said_state_before_update BEFORE UPDATE OF thread,n,kind,author_kind,author,letter,ts ON entries BEGIN SELECT 1; END;",
   )
-  debug_assert(station_store::install_said_state_index(db).is_ok(), "upgrade old native triggers")
-  let sql1 = sb_trigger_sql(db, "thread_state_add")
+  debug_assert(station_store::install_said_state_index(db_up).is_ok(), "upgrade old native triggers")
+  let sql1 = sb_trigger_sql(db_up, "thread_state_add")
   debug_assert(sql1.contains("said_after_insert_v2"), "upgraded trigger has v2 marker")
-  debug_assert(station_store::install_said_state_index(db).is_ok(), "second install is idempotent")
-  debug_assert(sb_trigger_sql(db, "thread_state_add") == sql1, "idempotent trigger SQL unchanged")
+  debug_assert(station_store::install_said_state_index(db_up).is_ok(), "second install is idempotent")
+  debug_assert(sb_trigger_sql(db_up, "thread_state_add") == sql1, "idempotent trigger SQL unchanged")
+  let rid_up = sb_rowid(db_up, 1L, 2L)
+  sb_run(db_up, "UPDATE OR REPLACE entries SET rowid = ?1 WHERE thread = 2 AND n = 1", [sql_db::int64_to_json(rid_up)])
+  sb_assert_said_of(db_up, 1L, 3L, "person", "alice", Some(1L), "after upgraded-trigger rowid replace")
+  db_up.close()
   db.close()
 }
 

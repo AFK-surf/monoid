@@ -68,34 +68,18 @@ test "slack-markdown: ordered list with nested bullets emits rich_text with accu
     "{\"type\":\"markdown\",\"text\":\"<@U0AU3GAP8ER> 确认吗？\"}",
     "block 2 exact markdown",
   )
-  // Exact whole-object check on block 1 rich_text structure, list styles, indents, offsets, and CJK bold+code elements.
-  let b1_fields = match blocks[1] {
-    Obj(fs) => fs
-    _ => panic("block 1 must be object")
-  }
-  debug_assert(b1_fields.length() == 2, "block 1 has exact keys type + elements")
-  debug_assert(base_codec::json_eq(base_codec::json_get(blocks[1], "type").unwrap_or(base_codec::json_null()), base_codec::json_str("rich_text")), "block 1 type")
-  let lists = match base_codec::json_get(blocks[1], "elements") {
-    Some(Arr(xs)) => xs
-    _ => panic("block 1 elements")
-  }
-  debug_assert(lists.length() == 6, "6 rich_text_list elements")
-  // Verify exact keys/values of each list header and exact item elements for list 3.
-  debug_assert(base_codec::json_get(lists[0], "offset").is_none(), "list 0 has no offset")
-  debug_assert(base_codec::json_eq(base_codec::json_get(lists[0], "style").unwrap_or(base_codec::json_null()), base_codec::json_str("ordered")), "list 0 style")
-  debug_assert(base_codec::json_eq(base_codec::json_get(lists[0], "indent").unwrap_or(base_codec::json_null()), base_codec::json_int(0)), "list 0 indent")
-  debug_assert(base_codec::json_eq(base_codec::json_get(lists[1], "style").unwrap_or(base_codec::json_null()), base_codec::json_str("bullet")), "list 1 style")
-  debug_assert(base_codec::json_eq(base_codec::json_get(lists[1], "indent").unwrap_or(base_codec::json_null()), base_codec::json_int(1)), "list 1 indent")
-  debug_assert(base_codec::json_eq(base_codec::json_get(lists[2], "offset").unwrap_or(base_codec::json_null()), base_codec::json_int(1)), "list 2 offset")
-  debug_assert(base_codec::json_eq(base_codec::json_get(lists[4], "offset").unwrap_or(base_codec::json_null()), base_codec::json_int(2)), "list 4 offset")
-  let list3_items = match base_codec::json_get(lists[3], "elements") {
-    Some(Arr(xs)) => xs
-    _ => panic("list 3 elements")
-  }
+  // Exact whole-object check on block 1 rich_text (all 6 rich_text_list elements: styles, indents, offsets, item counts, and inline CJK bold+code).
   smd_assert_json_eq(
-    base_codec::json_get(list3_items[0], "elements").unwrap_or(base_codec::json_null()),
-    "[{\"type\":\"text\",\"text\":\"这次那两条中文语音\"},{\"type\":\"text\",\"text\":\"微信根本没给 \",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"voice_item.text\",\"style\":{\"bold\":true,\"code\":true}},{\"type\":\"text\",\"text\":\"（命中的是 \"},{\"type\":\"text\",\"text\":\"{[], true}\",\"style\":{\"code\":true}},{\"type\":\"text\",\"text\":\"）。\"}]",
-    "CJK bold+code inline rich_text exact",
+    blocks[1],
+    "{\"type\":\"rich_text\",\"elements\":[" +
+    "{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"第一项（\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"path/a.ex:1\",\"style\":{\"bold\":true,\"code\":true}},{\"type\":\"text\",\"text\":\"，\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"#4105\",\"style\":{\"bold\":true,\"code\":true}},{\"type\":\"text\",\"text\":\" 合入）\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"：\"}]}]}," +
+    "{\"type\":\"rich_text_list\",\"style\":\"bullet\",\"indent\":1,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"只要带了 \"},{\"type\":\"text\",\"text\":\"voice_item.media\",\"style\":{\"code\":true}},{\"type\":\"text\",\"text\":\"，Comma 也\"},{\"type\":\"text\",\"text\":\"不直接当正文信任\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"；\"}]},{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"只有在没给 \"},{\"type\":\"text\",\"text\":\"media\",\"style\":{\"code\":true}},{\"type\":\"text\",\"text\":\" 时才退回。\"}]}]}," +
+    "{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"第二项\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"：\"}]}],\"offset\":1}," +
+    "{\"type\":\"rich_text_list\",\"style\":\"bullet\",\"indent\":1,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"这次那两条中文语音\"},{\"type\":\"text\",\"text\":\"微信根本没给 \",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"voice_item.text\",\"style\":{\"bold\":true,\"code\":true}},{\"type\":\"text\",\"text\":\"（命中的是 \"},{\"type\":\"text\",\"text\":\"{[], true}\",\"style\":{\"code\":true}},{\"type\":\"text\",\"text\":\"）。\"}]},{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"真正卡住的是 \"},{\"type\":\"text\",\"text\":\"#!OPUS_RAW_V1\",\"style\":{\"code\":true}},{\"type\":\"text\",\"text\":\"。\"}]}]}," +
+    "{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"第三项\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"：\"}]}],\"offset\":2}," +
+    "{\"type\":\"rich_text_list\",\"style\":\"bullet\",\"indent\":1,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"配上 \"},{\"type\":\"text\",\"text\":\"方案 A\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"（加 \"},{\"type\":\"text\",\"text\":\"120s / 25 MiB\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\"硬上限）。\"}]}]}" +
+    "]}",
+    "block 1 exact rich_text (all 6 lists)",
   )
 }
 

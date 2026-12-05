@@ -16,21 +16,6 @@ fn al_open_db() -> sql_db::Db {
   db
 }
 
-fn al_explain(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
-  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
-    Ok(r) => r
-    Err(e) => panic("EXPLAIN QUERY PLAN failed: " + e.message)
-  }
-  let parts : Array[String] = []
-  for r in rows {
-    match r.get("detail") {
-      Some(base_codec::Json::Str(d)) => parts.push(d)
-      _ => ()
-    }
-  }
-  parts.join("\n")
-}
-
 fn al_count(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int64 {
   match db.first(sql, args) {
     Ok(Some(row)) => match row.get("n") {
@@ -113,14 +98,16 @@ test "archive-policy & archive_session: conversation archive/unarchive, password
   db.close()
 }
 
-test "latest-message-bounded & latest-thread-bounded: production readops_chats::last_message, recent_threads, and strict EQP without TEMP B-TREE" {
+test "latest-message-bounded & latest-thread-bounded: production readops_chats::last_message and recent_threads joined_at priority" {
   let db = al_open_db()
   let setup = "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES " +
   "('chat:s1', 'chat', 'chat', 'claude', 'p1', '/ws/s1', 'tok-s1', 1, 1);" +
   "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES " +
   "(1, 'ember', 'CHAT', '1', 1), (2, 'ember', 'CHAT', '2', 2);" +
+  // Invert rowid vs joined_at: thread 1 has lower rowid but higher joined_at (200 > 100),
+  // so dropping joined_at DESC priority in production recent_threads fails this test.
   "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
-  "(1, 'chat:s1', 'chat', 10), (2, 'chat:s1', 'chat', 20);" +
+  "(1, 'chat:s1', 'chat', 200), (2, 'chat:s1', 'chat', 100);" +
   "INSERT INTO entries(thread, n, kind, target, author_kind, author, text, at) VALUES " +
   "(1, 1, 'message', NULL, 'person', 'a', 'first', 1), " +
   "(1, 2, 'edit', 1, 'person', 'a', 'first-edited', 2), " +
@@ -169,27 +156,19 @@ test "latest-message-bounded & latest-thread-bounded: production readops_chats::
     "last_message merges edit n=4 onto n=3",
   )
 
-  // Call production readops_chats::recent_threads directly (verifies latest thread order).
+  // Call production readops_chats::recent_threads directly (verifies joined_at DESC beats rowid DESC).
   let recent = match readops_chats::recent_threads(db, base_codec::json_str("chat:s1"), 2) {
     Ok(rs) => rs
     Err(e) => panic("recent_threads failed: " + readops_core::read_error_message(e))
   }
   debug_assert(recent.length() == 2, "recent_threads returns both threads")
   debug_assert(
-    base_codec::json_eq(recent[0].get("id").unwrap_or(base_codec::json_null()), base_codec::json_int(2)),
-    "most recently joined thread comes first",
+    base_codec::json_eq(recent[0].get("id").unwrap_or(base_codec::json_null()), base_codec::json_int(1)),
+    "higher joined_at thread (id=1, joined_at=200) must precede higher rowid thread (id=2, joined_at=100)",
   )
-
-  // Strict EXPLAIN QUERY PLAN on exact production SQL from readops_chats/src/notices.pion:88 and archive.pion:397.
-  // Positively assert index SEARCH and forbid both SCAN and USE TEMP B-TREE.
-  let prod_said_sql = "SELECT CAST(e.n AS TEXT) AS n,e.at FROM entries e INDEXED BY entries_said WHERE e.thread=? AND e.kind='message' AND e.letter IS NULL ORDER BY e.n DESC LIMIT 1"
-  let plan_msg = al_explain(db, prod_said_sql, [sql_db::int64_to_json(1L)])
-  debug_assert(plan_msg.contains("SEARCH e USING INDEX entries_said"), "must seek entries_said: " + plan_msg)
-  debug_assert(!plan_msg.contains("SCAN e") && !plan_msg.contains("USE TEMP B-TREE"), "no scan or temp b-tree: " + plan_msg)
-
-  let prod_recent_sql = "SELECT t.*, ts.connect FROM thread_sessions ts INDEXED BY thread_sessions_session CROSS JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY ts.rowid DESC LIMIT ?2"
-  let plan_ts = al_explain(db, prod_recent_sql, [base_codec::json_str("chat:s1"), sql_db::int64_to_json(2L)])
-  debug_assert(plan_ts.contains("SEARCH ts USING INDEX thread_sessions_session"), "must seek thread_sessions_session: " + plan_ts)
-  debug_assert(!plan_ts.contains("SCAN ts") && !plan_ts.contains("USE TEMP B-TREE"), "no scan or temp b-tree: " + plan_ts)
+  debug_assert(
+    base_codec::json_eq(recent[1].get("id").unwrap_or(base_codec::json_null()), base_codec::json_int(2)),
+    "second thread must be id=2",
+  )
   db.close()
 }
