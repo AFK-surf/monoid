@@ -36,8 +36,6 @@ def _issues_by_file(c: dict[str, Any], d: dict[str, Any], e: dict[str, Any]) -> 
         if r["status"] != "covered":
             issues[r["source"]].append(f"route {r['status']}: {r['door']} {r['canonical']}")
     for r in d["rpcs"]:
-        if r["status"] in ("other_role", "non_rpc"):
-            continue
         for s in r["sources"]:
             total[s] += 1
             if r["status"] != "covered":

@@ -69,8 +69,6 @@ def format_summary(report: dict[str, Any]) -> str:
             f"- By kind: `{_j(d['by_kind'])}`"]
     if d.get("other_role"):
         out.append("- Hub frames of another role (a waker's, a client's), not the station's: " + ", ".join(f"`{m}`" for m in d["other_role"]))
-    if d.get("non_rpc"):
-        out.append("- Non-RPC dotted discriminators separated by source context: " + ", ".join(f"`{x['method']}` ({x['kind']})" for x in d["non_rpc"]))
     if d["prefix_served_without_handler"]:
         out.append("- Served by a Pion prefix with no handler of their own: " + ", ".join(f"`{m}`" for m in d["prefix_served_without_handler"]))
     miss = [x for x in d["rpcs"] if x["status"] == "missing"]

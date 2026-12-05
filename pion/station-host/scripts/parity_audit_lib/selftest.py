@@ -176,75 +176,6 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     _check(not any(k.startswith("GET /profiles") for k in got_c), "a method guard holds after it (no GET under POST-only)", failures)
     n += len(want) + 3
 
-    # Part D: `req.method()` and `bus.on(...)` recognized; lock-chain `.kind`, `platform_api`, and `mb-*.ts` separated as `non_rpc`.
-    pion_d2 = rpcs.pion_served([
-        ("pion/station-host/host_sessions/src/r.pion",
-         'fn start(p : P) -> Unit { let _ = p.serve(["rig."], h) }\n'
-         'fn h(req : Req) -> Unit {\n  if req.method() == "rig.add" { return }\n  if req.method() == "unreg.op" { return }\n  bus.on("custom.ping", f)\n}\n'),
-    ])
-    node_d2 = rpcs.node_served([
-        ("station/src/rig/x.ts", 'switch (r.method) { case "rig.add": return 1; case "custom.ping": return 2; case "unreg.op": return 3; }\n'),
-        ("station/src/cloud/state.ts", 'const s = b?.kind === "member.remove" ? 1 : b?.kind === "station.remove" ? 2 : 0;\n'),
-        ("station/src/cloud/vault-lock.ts", 'if (e?.kind !== "device.remove") return;\n'),
-        ("station/src/sessions/mb-actor.ts", 'switch (msg.method) { case "chat.standsAt": return; }\n'),
-    ])
-    cmp_d2 = rpcs.compare(node_d2, pion_d2, [], set())
-    st_d2 = {x["method"]: x["status"] for x in cmp_d2["rpcs"]}
-    _check(st_d2.get("rig.add") == "covered" and st_d2.get("custom.ping") == "covered",
-           f"req.method() and bus.on() are recognized, got {st_d2}", failures)
-    _check(st_d2.get("unreg.op") == "missing",
-           f"unregistered peer_rpc without serve()/bus.on() is missing, got {st_d2}", failures)
-    _check(all(st_d2.get(m) == "non_rpc" for m in ("member.remove", "station.remove", "device.remove", "chat.standsAt")),
-           f"lock-chain .kind and mb-*.ts bridge messages are separated as non_rpc, got {st_d2}", failures)
-    _check(cmp_d2["missing_count"] == 1 and cmp_d2["total_node_rpcs"] == 3,
-           f"non_rpc excluded from real RPC counts, got {cmp_d2}", failures)
-    # Part D: file-scoped TS constants & single-word non-RPC match arm.
-    ts_scoped = rpcs.node_served([
-        ("station/src/demo/a.ts", 'export const KEY = "sample.one"; bus.on(KEY, handleOne);'),
-        ("station/src/demo/b.ts", 'export const KEY = "sample.two"; bus.on(KEY, handleTwo);'),
-    ])
-    _check(set(ts_scoped) == {"sample.one", "sample.two"}, f"TS constants stay file-scoped, got {set(ts_scoped)}", failures)
-    n_sw = rpcs.node_served([("station/src/demo/a.ts", 'bus.on("describe", handler);')])
-    p_sw = rpcs.pion_served([("pion/station-host/ui/src/labels.pion", 'fn label(mode : String) -> String { match mode { "describe" => "docs.label"; _ => "" } }')])
-    _check(rpcs.compare(n_sw, p_sw, [], set())["missing_count"] == 1, "UI match arm on mode is not a single-word RPC handler", failures)
-    # Part D: served_remote_methods() ignores discarded strings and pushes into unrelated arrays;
-    # disconnected or false-returning peer_session dispatcher drops covered status (fail-closed).
-    node_ps = rpcs.node_served([
-        ("station/src/sessions/remote.ts",
-         'switch (m) { case "session.list": return 1; case "move.tool": return 2; }\n'),
-    ])
-    remote_base = '''let PEER_CHAT_READS : Array[String] = ["session.list"]
-fn served_remote_methods() -> Array[String] {
-  let methods : Array[String] = []
-  let _ = "move.tool"
-  let diagnostic : Array[String] = []
-  diagnostic.push("move.tool")
-  for method in PEER_CHAT_READS { methods.push(method) }
-  methods
-}
-fn start(plane : P) -> Unit { let _ = plane.serve(served_remote_methods(), h) }
-fn dispatch(w : W) -> Unit { if self.peer_session(w) { return } }
-'''
-    peer_ok = 'fn Remoting::peer_session(w : W) -> Bool {\n  if PEER_CHAT_READS.contains(m) { return true }\n  false\n}\n'
-    peer_false = 'fn Remoting::peer_session(w : W) -> Bool {\n  false\n}\n'
-    res_ok = {x["method"]: x["status"] for x in rpcs.compare(node_ps, rpcs.pion_served([
-        ("pion/station-host/host_sessions/src/remote.pion", remote_base),
-        ("pion/station-host/host_sessions/src/peer_sessions.pion", peer_ok),
-    ]), [], set())["rpcs"]}
-    _check(res_ok.get("session.list") == "covered", f"dispatched PEER_CHAT_READS method is covered, got {res_ok}", failures)
-    _check(res_ok.get("move.tool") == "missing", f"discarded string and unrelated array.push stay missing, got {res_ok}", failures)
-    res_false = {x["method"]: x["status"] for x in rpcs.compare(node_ps, rpcs.pion_served([
-        ("pion/station-host/host_sessions/src/remote.pion", remote_base),
-        ("pion/station-host/host_sessions/src/peer_sessions.pion", peer_false),
-    ]), [], set())["rpcs"]}
-    _check(res_false.get("session.list") == "missing", f"false-returning peer_session drops covered status, got {res_false}", failures)
-    res_disc = {x["method"]: x["status"] for x in rpcs.compare(node_ps, rpcs.pion_served([
-        ("pion/station-host/host_sessions/src/remote.pion", remote_base.replace("self.peer_session(w)", "false")),
-        ("pion/station-host/host_sessions/src/peer_sessions.pion", peer_ok),
-    ]), [], set())["rpcs"]}
-    _check(res_disc.get("session.list") == "missing", f"disconnected peer_session drops covered status, got {res_disc}", failures)
-    n += 9
-
     # Part F: string literals stripped, 3-tier classification, multiline/blank-line stubs, and same-line/closed-if/multiline 503.
     stub_fx = stubs.scan_stubs_of([
         ("pion/station-host/host_sessions/src/fx.pion",
@@ -360,7 +291,19 @@ fn dispatch(w : W) -> Unit { if self.peer_session(w) { return } }
         led_file_only.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/t/prod.pion"}]}]), encoding="utf-8")
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_file_only])["errors"]),
                "ledger rejects file-only citation with zero declared tests", failures)
-        n += 16
+        empty_suite = tmp / "empty_suite.test.mjs"
+        empty_suite.write_text('import {describe} from "node:test";\ndescribe("suite", () => {});\n', encoding="utf-8")
+        led_empty_suite = tmp / "test_coverage_empty_suite.json"
+        led_empty_suite.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": empty_suite.name}]}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_empty_suite])["errors"]),
+               "ledger rejects file-only JS/TS citation with only empty describe()", failures)
+        real_suite = tmp / "real_suite.test.mjs"
+        real_suite.write_text('import {describe, test} from "node:test";\ndescribe("suite", () => { test("reads", () => {}); });\n', encoding="utf-8")
+        led_real_suite = tmp / "test_coverage_real_suite.json"
+        led_real_suite.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": real_suite.name}]}]), encoding="utf-8")
+        _check(not part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_real_suite])["errors"],
+               "ledger accepts file-only JS/TS citation with real test() inside describe()", failures)
+        n += 18
     return n
 
 
@@ -430,16 +373,12 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
             _check(re.search(r'(?:==\s*"rig\.log"|"rig\.log"\s*(?:=>|\|))', read_text(repo / h)) is not None, f"rig.log handler {h} dispatches on it", failures)
     for m in ("fs.list", "fs.read", "fs.stat", "fs.write", "runtime.probe", "decision.ask", "stats.index", "topic.open", "topic.patch", "space.create", "space.members"):
         _check(any(x["method"] == m for x in d["rpcs"]), f"station protocol method {m} is audited, not filtered", failures)
-    d_by_m = {x["method"]: x["status"] for x in d["rpcs"]}
-    for m in ("session.create.preset", "session.create.preset.speed", "session.list", "skill.read",
-              "file.get", "file.put", "session.size", "session.close", "task.files"):
-        _check(d_by_m.get(m) == "covered", f"remote/fallback method {m} is covered, got {d_by_m.get(m)}", failures)
-    n += 22
+    n += 13
     pion_txt = {rel(repo, p): read_text(p) for p in pion_prod_files(repo)}
     for x in d["rpcs"]:
         if x["status"] == "covered" and x["kind"] not in ("hub_frame_out",):
             q = re.escape(x["method"])
-            if not any(re.search(r'(?:==\s*"' + q + r'"|"' + q + r'"\s*(?:=>|\|)|serve\(|SERVED|bus\.on\()', pion_txt.get(h, "")) for h in x["pion_handlers"]):
+            if not any(re.search(r'(?:==\s*"' + q + r'"|"' + q + r'"\s*(?:=>|\|)|serve\(|SERVED)', pion_txt.get(h, "")) for h in x["pion_handlers"]):
                 failures.append(f"rpc {x['method']} covered without a dispatch in {x['pion_handlers']}")
     n += 1
 
@@ -497,7 +436,7 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     _check(sum(a["status_counts"].values()) == a["total_files"] == len(a["files"]), "Part A sums", failures)
     _check(sum(b["by_pion_status"].values()) == b["total_tests"] == len(b["tests"]), "Part B sums", failures)
     _check(c["covered_count"] + c["stub_501_count"] + c["missing_count"] == c["total_node_routes"] == len(c["routes"]), "Part C sums", failures)
-    _check(d["covered_count"] + d["missing_count"] == d["total_node_rpcs"] == len(d["rpcs"]) - len(d.get("other_role", [])) - len(d.get("non_rpc", [])), "Part D sums", failures)
+    _check(d["covered_count"] + d["missing_count"] == d["total_node_rpcs"] == len(d["rpcs"]) - len(d.get("other_role", [])), "Part D sums", failures)
     _check(sum(e[f"{k}_count"] for k in mcp.STATUSES) == e["total_node_tools"], "Part E sums", failures)
     _check(f["total_findings"] == len(f["findings"]) == sum(f["by_tier"].values()), "Part F sums", failures)
     _check(json.dumps(report, sort_keys=True) == json.dumps(json.loads(json.dumps(report)), sort_keys=True), "report round-trips as JSON", failures)

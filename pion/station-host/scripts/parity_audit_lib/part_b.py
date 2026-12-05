@@ -224,7 +224,7 @@ def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
                         k += 1
                     names.add("".join(buf))
                     i = k + 1
-            elif is_ts and ident in ("test", "it", "describe"):
+            elif is_ts and ident in ("test", "it"):
                 j = i
                 # Optional `.only` / `.skip` / `.todo`
                 if j < n and clean[j] == ".":

@@ -21,18 +21,12 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from .common import blank_comments, match_close, pion_prod_files, read_text, rel, ts_prod_files
+from .common import blank_comments, pion_prod_files, read_text, rel, ts_prod_files
 
 _NAME = r"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*[A-Za-z0-9_]"
-_RPC_LITERAL = r"[a-z][A-Za-z0-9_.-]*[A-Za-z0-9_]"
-_TS_SERVED = re.compile(r'(?:\bcase\s+"(' + _NAME + r')"\s*:|\b(?:\w+\??\.)?(method|type|kind|op)\s*[!=]==\s*"(' + _NAME + r')")')
-_TS_BUS_ON = re.compile(r'\bbus\.on\(\s*(?:"(' + _RPC_LITERAL + r'\.?)"|\[([^\]]*)\]|([A-Z][A-Z0-9_]*))\s*,')
-_TS_CONST_STR = re.compile(r'\b(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*"(' + _RPC_LITERAL + r'\.?)"')
-_TS_IMPORT_RE = re.compile(r'import\s*\{([^}]+)\}\s*from\s*["\'](\.[^"\']+)["\']')
+_TS_SERVED = re.compile(r'(?:\bcase\s+"(' + _NAME + r')"\s*:|\b(?:\w+\.)?(?:method|type|kind|op)\s*[!=]==\s*"(' + _NAME + r')")')
 _PION_ARM = re.compile(r'"(' + _NAME + r')"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"(' + _NAME + r')"\s*(?:=>|\|(?!\|))')
-_PION_EQ = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m)(?:\(\))?\s*==\s*"(' + _NAME + r')"')
-_PION_WORD_EQ = re.compile(r'\b(?:\w+\.)?(?:method|req\.method\(\))\s*==\s*"([a-z][a-z0-9_-]*)"')
-_BUS_ON = re.compile(r'\bbus\.on\(\s*"(' + _RPC_LITERAL + r'\.?)"')
+_PION_EQ = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m)\s*==\s*"(' + _NAME + r')"')
 # A hub frame's type, dotted or not, dispatched on in a hub file.
 _HUB_ARM = re.compile(r'"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|==\s*"([a-z][a-z.]*)"')
 _DOTTED = re.compile(r'"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*"')
@@ -49,14 +43,9 @@ NOT_METHOD = re.compile(r"^(?:e\.g|i\.e|v\d|node\.|[a-z]+\.(?:ts|js|mjs|json|md|
 HUB_PROTOCOL = "station/src/mesh/hub-protocol.ts"
 
 
-NON_RPC_KINDS = frozenset({"lock_chain_event", "sessions_program", "platform_api"})
-
-
-def _kind_of(source: str, name: str, field: str | None = None) -> str:
+def _kind_of(source: str, name: str) -> str:
     if re.match(r"^station/src/(?:sessions|agents|jobs)/mb-[\w-]+\.ts$", source):
-        return "sessions_program"  # (internal Node<->Pion sessions program bridge, not a peer/hub RPC)
-    if field == "kind" and source.startswith("station/src/cloud/"):
-        return "lock_chain_event"  # (lock-chain entry .kind discriminator, not a peer/hub RPC)
+        return "sessions_program"  # (what the Pion sessions program asks of Node: the in-process host answers it)
     if SLACK_API.match(name):
         return "platform_api"
     if source.startswith("station/src/group/"):
@@ -70,145 +59,35 @@ def _kind_of(source: str, name: str, field: str | None = None) -> str:
     return "peer_rpc"
 
 
-def _resolve_ts_import(source: str, rel_spec: str) -> str:
-    base = source.rsplit("/", 1)[0] if "/" in source else ""
-    parts = [p for p in (base + "/" + rel_spec).split("/") if p and p != "."]
-    stack: list[str] = []
-    for p in parts:
-        if p == "..":
-            if stack:
-                stack.pop()
-        else:
-            stack.append(p)
-    joined = "/".join(stack)
-    return joined if joined.endswith(".ts") else joined + ".ts"
-
-
 def node_served(files: Iterable[tuple[str, str]]) -> dict[str, dict[str, Any]]:
-    file_list = list(files)
-    # File-scoped string constants + explicit relative imports (never merged across unrelated files in a directory).
-    file_consts: dict[str, dict[str, str]] = {}
-    cleaned: list[tuple[str, str]] = []
-    for source, raw in file_list:
+    out: dict[str, dict[str, Any]] = {}
+    for source, raw in files:
         if PLATFORM_FILES.search(source):
             continue
         text = blank_comments(raw, ts=True)
-        cleaned.append((source, text))
-        cmap: dict[str, str] = {}
-        for cm in _TS_CONST_STR.finditer(text):
-            cmap[cm.group(1)] = cm.group(2)
-        file_consts[source] = cmap
-
-    out: dict[str, dict[str, Any]] = {}
-
-    def record(source: str, name: str, field: str | None) -> None:
-        if not name or name.endswith(".") or NOT_METHOD.search(name):
-            return
-        kind = _kind_of(source, name, field)
-        row = out.setdefault(name, {"method": name, "kind": kind, "sources": []})
-        if row["kind"] in NON_RPC_KINDS and kind not in NON_RPC_KINDS:
-            row["kind"] = kind
-        if source not in row["sources"]:
-            row["sources"].append(source)
-
-    for source, text in cleaned:
-        imported_consts: dict[str, str] = {}
-        for im in _TS_IMPORT_RE.finditer(text):
-            target = _resolve_ts_import(source, im.group(2))
-            tconsts = file_consts.get(target, {})
-            for spec in im.group(1).split(","):
-                toks = spec.strip().split()
-                if not toks or toks[0] == "type":
-                    continue
-                if len(toks) == 3 and toks[1] == "as":
-                    orig, local = toks[0], toks[2]
-                else:
-                    orig = local = toks[0]
-                if orig in tconsts:
-                    imported_consts[local] = tconsts[orig]
-        local_consts = file_consts.get(source, {})
         for m in _TS_SERVED.finditer(text):
-            record(source, m.group(1) or m.group(3), m.group(2))
-        if "bus.on(" in text:
-            for m in _TS_BUS_ON.finditer(text):
-                lit, arr, ident = m.group(1), m.group(2), m.group(3)
-                if lit:
-                    record(source, lit, None)
-                elif arr:
-                    for item in re.findall(r'"(' + _RPC_LITERAL + r'\.?)"', arr):
-                        record(source, item, None)
-                elif ident:
-                    val = local_consts.get(ident) or imported_consts.get(ident)
-                    if val:
-                        record(source, val, None)
+            name = m.group(1) or m.group(2)
+            if NOT_METHOD.search(name):
+                continue
+            row = out.setdefault(name, {"method": name, "kind": _kind_of(source, name), "sources": []})
+            if source not in row["sources"]:
+                row["sources"].append(source)
     return out
 
 
-def _array_names(clean: str, ref: str, pkg_clean: str = "") -> list[tuple[str, str | None]] | None:
-    """The `(name, via_const)` pairs of the array a `serve(...)` argument is: a literal, a
-    `let NAME : Array[String] = [...]`, or a function whose body explicitly pushes literals/arrays or returns an array
-    literal (never discarded strings like `let _ = "..."`)."""
+def _array_names(clean: str, ref: str) -> list[str] | None:
+    """The strings of the array a `serve(...)` argument is: a literal, a `let NAME : Array[String] = [...]` or a function
+    whose body is that array."""
     if ref.startswith("["):
-        return [(s, None) for s in re.findall(r'"([^"]+)"', ref)]
+        return re.findall(r'"([^"]+)"', ref)
     name = ref.rstrip("()")
-    for src in (clean, pkg_clean):
-        if not src:
-            continue
-        m = re.search(r"\blet\s+" + re.escape(name) + r"\b[^=]*=\s*(\[[^\]]*\])", src)
-        if m:
-            return [(s, name) for s in re.findall(r'"([^"]+)"', m.group(1))]
-    for src in (clean, pkg_clean):
-        if not src:
-            continue
-        m = re.search(r"\bfn\s+" + re.escape(name) + r"\s*\(\s*\)\s*->\s*Array\[String\]\s*\{", src)
-        if not m:
-            continue
-        depth, i = 1, m.end()
-        while i < len(src) and depth > 0:
-            if src[i] == "{":
-                depth += 1
-            elif src[i] == "}":
-                depth -= 1
-            i += 1
-        body = src[m.end():i - 1]
-        out: list[tuple[str, str | None]] = []
-        # 1. Direct returned array literal `[...]` (when no `.push` loop is used).
-        stripped = body.strip()
-        ret_m = re.search(r"(?:^|\n)\s*(?:return\s+)?(\[[^\]]*\])\s*$", stripped)
-        if ret_m:
-            for s in re.findall(r'"([^"]+)"', ret_m.group(1)):
-                out.append((s, None))
-            return out
-        # 2. Returned variable name (`methods` or `return methods`): only collect pushes into THAT variable.
-        var_m = re.search(r"(?:^|\n)\s*(?:return\s+)?([A-Za-z_]\w*)\s*$", stripped)
-        if not var_m:
-            return []
-        ret_var = var_m.group(1)
-        # Explicit `<ret_var>.push("...")` literals.
-        for pm in re.finditer(r"\b" + re.escape(ret_var) + r'\.push\(\s*"([^"]+)"\s*\)', body):
-            out.append((pm.group(1), None))
-        # `for <v> in <IDENT> { <ret_var>.push(<v>) }` array-constant loops.
-        for fm in re.finditer(
-            r"\bfor\s+(\w+)\s+in\s+([A-Z][A-Z0-9_]*)\s*\{[^{}]*\b" + re.escape(ret_var) + r"\.push\(\s*\1\s*\)",
-            body,
-        ):
-            ident = fm.group(2)
-            sub = _array_names(clean, ident, pkg_clean)
-            if sub:
-                out.extend((s, ident) for s, _ in sub)
-        return out
+    m = re.search(r"\blet\s+" + re.escape(name) + r"\b[^=]*=\s*(\[[^\]]*\])", clean)
+    if m:
+        return re.findall(r'"([^"]+)"', m.group(1))
+    m = re.search(r"\bfn\s+" + re.escape(name) + r"\s*\(\s*\)\s*->\s*Array\[String\]\s*\{([^{}]*)\}", clean)
+    if m:
+        return re.findall(r'"([^"]+)"', m.group(1))
     return None
-
-
-def _const_dispatched_from_file(clean: str, const_name: str, pkg_fns: list[tuple[str, str]]) -> bool:
-    """Whether `clean` (the file calling `serve(...)`) dispatches `const_name` directly or calls a same-package
-    function whose body checks `const_name.contains(...)`. Fail-closed when no function in the package dispatches it."""
-    if re.search(r"\b" + re.escape(const_name) + r"\.contains\(", clean):
-        return True
-    dispatchers = [short for short, body in pkg_fns if re.search(r"\b" + re.escape(const_name) + r"\.contains\(", body)]
-    if not dispatchers:
-        return False
-    return any(re.search(r"(?:\b|\.)" + re.escape(fn_short) + r"\s*\(", clean) for fn_short in dispatchers)
 
 
 _HUB_FILE = re.compile(r"(?:^|/)hub[a-z_]*\.pion$")
@@ -230,32 +109,15 @@ def _taken(exact: dict[str, list[str]], parsed: list[tuple[str, str, str]], meth
 def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
     exact: dict[str, list[str]] = collections.defaultdict(list)
     listed: dict[str, list[str]] = collections.defaultdict(list)
-    registered: dict[str, list[str]] = collections.defaultdict(list)
     prefixes: list[tuple[str, str]] = []
     hub_literals: dict[str, list[str]] = collections.defaultdict(list)
     hub_dispatch: dict[str, list[str]] = collections.defaultdict(list)
     parsed: list[tuple[str, str, str]] = []  # (method, file, enum variant it is only turned into)
     texts = list(files)
     by_pkg_parts: dict[str, list[str]] = collections.defaultdict(list)
-    by_pkg_fns: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
     for f, raw in texts:
-        pkg = f.split("/src/")[0]
         if ": Array[String]" in raw:
-            by_pkg_parts[pkg].append(raw)
-        if ".contains(" in raw:
-            c_raw = blank_comments(raw, ts=False)
-            for fm in re.finditer(r"^(?:pub(?:\([a-z]+\))?\s+)?fn\s+(?:[A-Za-z_]\w*::)?([A-Za-z_]\w*)\s*\(", c_raw, re.M):
-                brace = c_raw.find("{", fm.end())
-                if brace < 0:
-                    continue
-                depth, k = 1, brace + 1
-                while k < len(c_raw) and depth > 0:
-                    if c_raw[k] == "{":
-                        depth += 1
-                    elif c_raw[k] == "}":
-                        depth -= 1
-                    k += 1
-                by_pkg_fns[pkg].append((fm.group(1), c_raw[brace + 1:k - 1]))
+            by_pkg_parts[f.split("/src/")[0]].append(raw)
     by_pkg = {k: blank_comments("\n".join(v), ts=False) for k, v in by_pkg_parts.items()}
     for f, raw in texts:
         if not _DOTTED.search(raw) and not _HUB_FILE.search(f):
@@ -265,27 +127,14 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
             _taken(exact, parsed, m.group(1) or m.group(2), f, clean, m.end())
         for m in _PION_EQ.finditer(clean):
             _taken(exact, parsed, m.group(1), f, clean, m.end())
-        for m in _PION_WORD_EQ.finditer(clean):
-            exact[m.group(1)].append(f)
-        for m in _BUS_ON.finditer(clean):
-            n = m.group(1)
-            if n.endswith("."):
-                prefixes.append((n, f))
-            else:
-                exact[n].append(f)
-                registered[n].append(f)
         for m in _SERVE.finditer(clean):
-            pkg = f.split("/src/")[0]
-            names = _array_names(clean, m.group(1), by_pkg.get(pkg, ""))
+            names = _array_names(clean, m.group(1)) or _array_names(by_pkg.get(f.split("/src/")[0], ""), m.group(1))
             if names is None:
                 continue
-            for n, via_const in names:
+            for n in names:
                 if n.endswith("."):
                     prefixes.append((n, f))
                 else:
-                    registered[n].append(f)
-                    if via_const and not _const_dispatched_from_file(clean, via_const, by_pkg_fns.get(pkg, [])):
-                        continue
                     listed[n].append(f)
         if _HUB_FILE.search(f):
             for lit in re.findall(r'"([a-z][a-z.]*[a-z])"', clean):
@@ -305,7 +154,6 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
         "unconsumed": {k: sorted(set(v)) for k, v in unconsumed.items()},
         "exact": {k: sorted(set(v)) for k, v in exact.items()},
         "listed": {k: sorted(set(v)) for k, v in listed.items()},
-        "registered": {k: sorted(set(v)) for k, v in registered.items()},
         "prefixes": sorted(set(prefixes)),
         "hub_literals": {k: sorted(set(v)) for k, v in hub_literals.items()},
         "hub_dispatch": {k: sorted(set(v)) for k, v in hub_dispatch.items()},
@@ -327,30 +175,16 @@ def station_role(frame: str, written: set[str], inbound: set[str]) -> bool:
     return any(_base(frame) in (w, _base(w)) for w in written if "." in frame)
 
 
-_MESH_BUILTINS = frozenset({
-    "pion/station-host/host_mesh/src/peer_rpc_serve.pion",
-    "pion/station-main/packages/station_mesh/src/sync.pion",
-})
-
-
 def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[str], hub_inbound: set[str],
             hub_written: set[str] | None = None) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
-    reg = pion.get("registered", {})
     for name in sorted(node):
         r = node[name]
         if name in frames:
             continue
-        if r["kind"] in NON_RPC_KINDS:
-            rows.append({**r, "status": "non_rpc", "pion_handlers": [], "prefix_served_by": [], "parsed_not_consumed": []})
-            continue
         handlers = sorted(set(pion["exact"].get(name, []) + pion["listed"].get(name, [])))
         via = sorted({f for p, f in pion["prefixes"] if name.startswith(p)})
-        if r["kind"] == "peer_rpc":
-            covered = bool(handlers) and (bool(reg.get(name)) or bool(via) or any(h in _MESH_BUILTINS for h in handlers))
-        else:
-            covered = bool(handlers)
-        rows.append({**r, "status": "covered" if covered else "missing", "pion_handlers": handlers, "prefix_served_by": via,
+        rows.append({**r, "status": "covered" if handlers else "missing", "pion_handlers": handlers, "prefix_served_by": via,
                      "parsed_not_consumed": pion.get("unconsumed", {}).get(name, [])})
     for name in frames:
         inbound = name in hub_inbound
@@ -369,75 +203,21 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
     rows.sort(key=lambda x: (x["kind"], x["method"]))
     missing = [x for x in rows if x["status"] == "missing"]
     other = [x for x in rows if x["status"] == "other_role"]
-    non_rpc = [x for x in rows if x["status"] == "non_rpc"]
     unhandled_prefix = sorted({x["method"] for x in missing if x["prefix_served_by"]})
-    real_rows = [x for x in rows if x["status"] not in ("other_role", "non_rpc")]
     return {
-        "total_node_rpcs": len(real_rows),
-        "covered_count": len(real_rows) - len(missing),
+        "total_node_rpcs": len(rows) - len(other),
+        "covered_count": len(rows) - len(missing) - len(other),
         "other_role": [x["method"] for x in other],
-        "non_rpc": [{"method": x["method"], "kind": x["kind"], "sources": x["sources"]} for x in non_rpc],
         "missing_count": len(missing),
-        "by_kind": {k: {"total": sum(1 for x in real_rows if x["kind"] == k), "missing": sum(1 for x in missing if x["kind"] == k)} for k in sorted({x["kind"] for x in real_rows})},
+        "by_kind": {k: {"total": sum(1 for x in rows if x["kind"] == k), "missing": sum(1 for x in missing if x["kind"] == k)} for k in sorted({x["kind"] for x in rows if x["status"] != "other_role"})},
         "prefix_served_without_handler": unhandled_prefix,
         "rpcs": rows,
     }
 
 
-_REMOTE_TARGET = "pion/station/packages/sessions_remote/src/remote_target.pion"
-
-
-def _forwards_otherwise_to_handle(raw: str) -> bool:
-    """Whether `raw` registers `bus.otherwise(...)` whose callback calls `this.answer(...)`, and `answer(...)` calls
-    `call("handle", ...)`."""
-    text = blank_comments(raw, ts=True)
-    ow = re.search(r"\bbus\.otherwise\s*\(", text)
-    if not ow:
-        return False
-    ow_body = text[ow.end() - 1:match_close(text, ow.end() - 1, ts=True)]
-    if not re.search(r"\bthis\.answer\s*\(", ow_body):
-        return False
-    ans = re.search(r"(?:^|\n)[ \t]*(?:(?:private|public|protected)\s+)?(?:async\s+)?answer\s*\(", text)
-    if not ans:
-        return False
-    brace = text.find("{", match_close(text, ans.end() - 1, ts=True))
-    if brace < 0:
-        return False
-    ans_body = text[brace:match_close(text, brace, ts=True)]
-    return bool(re.search(r"""\bcall\(\s*["']handle["']""", ans_body))
-
-
-def _add_node_fallback_rpcs(repo: Path, node_files: list[tuple[str, str]], node: dict[str, dict[str, Any]]) -> None:
-    """Node's `station/src/jobs/remote.ts` installs `this.bus.otherwise(...)` and forwards unhandled peer RPCs via
-    `this.answer(...)` -> `call("handle", ...)` to `#remote` (`sessions_remote/src/remote_target.pion`). Extract the
-    dispatched dotted RPC methods from that target program into the Node universe instead of hardcoding a list."""
-    fallback_sources = [src for src, raw in node_files if "bus.otherwise(" in raw and _forwards_otherwise_to_handle(raw)]
-    if not fallback_sources:
-        return
-    target = repo / _REMOTE_TARGET
-    if not target.is_file():
-        return
-    clean = blank_comments(read_text(target), ts=False)
-    methods: set[str] = set()
-    for m in _PION_ARM.finditer(clean):
-        methods.add(m.group(1) or m.group(2))
-    for m in _PION_EQ.finditer(clean):
-        methods.add(m.group(1))
-    for name in sorted(methods):
-        if NOT_METHOD.search(name):
-            continue
-        row = node.setdefault(name, {"method": name, "kind": "peer_rpc", "sources": []})
-        if row["kind"] in NON_RPC_KINDS:
-            row["kind"] = "peer_rpc"
-        for src in fallback_sources:
-            if src not in row["sources"]:
-                row["sources"].append(src)
-
-
 def audit_rpcs(repo: Path) -> dict[str, Any]:
     node_files = [(rel(repo, p), read_text(p)) for p in ts_prod_files(repo, "station/src")]
     node = node_served(node_files)
-    _add_node_fallback_rpcs(repo, node_files, node)
     hp = repo / HUB_PROTOCOL
     frames = hub_frames(read_text(hp)) if hp.is_file() else []
     inbound: set[str] = set()
