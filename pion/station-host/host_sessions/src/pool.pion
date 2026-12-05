@@ -411,6 +411,7 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   if self.name == "session_usage" { return session_usage_tool(self.data,self.session) }
   if self.name == "feedback_send" { return feedback_send_tool(w,self.stop,self.data,self.session,params) }
   if self.name == "feedback_reply" { return feedback_reply_tool(w,self.stop,self.data,self.session,params) }
+  if self.name == "relays" { return relays_tool(w,self,home,params) }
   if self.name == "skill_read" {
     if raw_station == "" { return local_skill(w,self.data,self.assets,home,self.workspace,params) }
     return match workspace_station(self.plane,self.workspace,raw_station) {

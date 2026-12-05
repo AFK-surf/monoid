@@ -10,10 +10,10 @@ pub fn station_alpns() -> Array[String] {
 }
 
 // Whether an accepted connection's protocol (as the shell or the front says it: hex, or as it is) is one of
-// `station_alpns` this host does not serve: the station transport from before its bytes (`stillfail/station/1`),
-// Comma's tools and a mesh's enrollment.
+// `station_alpns` this host does not serve: the station transport from before its bytes (`stillfail/station/1`)
+// and Comma's tools.
 pub fn unserved_alpn(alpn : String) -> Bool {
-  for p in [station_mesh::PEER_ALPN, station_mesh::TOOLS_ALPN, station_mesh::ENROLLMENT_ALPN] {
+  for p in [station_mesh::PEER_ALPN, station_mesh::TOOLS_ALPN] {
     if alpn == p || alpn == base_codec::hex_encode(p.to_bytes()) { return true }
   }
   false

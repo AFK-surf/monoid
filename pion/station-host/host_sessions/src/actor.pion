@@ -26,6 +26,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app))
   remoting.xshare = xshare
   let store_watch = StoreWatch::new(db)
+  match (plane, connects) { (Some(p), Some(c)) => p.busy_terminals(c.open_terminals); _ => () }
   // (what the process before handed over of its sessions: their runners are taken up as they are found running,
   // warm.pion `left_runner`, the turns under way on them followed, adopt_turn.pion; let go once they are)
   let (handed, said) = claim_handover_file(data + "/run")
@@ -232,6 +233,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let now_tick = clock_now_ms(w)
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
         awake.sync(w, data, jobs, owner)
+        // (a serverless station sleeps only while no turn or job runs here: host_mesh hub_fanout.pion)
+        match plane { Some(p) => p.busy_sessions(owner.active.length(), running_jobs(jobs)); None => () }
         let auto_iv = autoarchive_interval_ms(w, data)
         if auto_iv > 0L && now_tick - last_auto >= auto_iv {
           last_auto = now_tick
