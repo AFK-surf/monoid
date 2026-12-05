@@ -1177,6 +1177,8 @@ export function migrate(sql: Sql): boolean {
     }
     version++;
   }
-  sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
+  if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'").length === 0) {
+    sql.exec("CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)");
+  }
   return true;
 }

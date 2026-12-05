@@ -43,6 +43,7 @@ struct FakeDb {
   ran : Array[String]
   mut user_version : Int
   mut has_said : Bool
+  mut pending_station_index : Bool
   // `chat`'s columns and `chat_tag`'s (none while it is not there), and the triggers on `chat` by name.
   chat_cols : Array[String]
   chat_tag_cols : Array[String]
@@ -93,6 +94,7 @@ fn FakeDb::new() -> FakeDb {
     ran: [],
     user_version: 0,
     has_said: false,
+    pending_station_index: false,
     chat_cols: fake_chat_base_cols(),
     chat_tag_cols: [],
     chat_unread_idx: false,
@@ -189,7 +191,11 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   self.ran.push(stmt)
 
   if op == "sql.exec" {
-    if stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() || stmt == sql_ensure_pending_station() {
+    if stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() {
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if stmt == sql_ensure_pending_station() {
+      self.pending_station_index = true
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == migrations()[0] {
@@ -276,6 +282,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   let rows : Array[base_codec::Json] = []
   let mut changed = 0
 
+  if stmt == sql_has_pending_station() {
+    let rows = if self.pending_station_index { [base_codec::json_arr([base_codec::json_int(1)])] } else { [] }
+    return shell::AskResult::Ok(base_codec::json_arr(rows))
+  }
   if stmt == "PRAGMA user_version" {
     rows.push(base_codec::json_arr([base_codec::json_int(self.user_version)]))
   } else if stmt == "PRAGMA table_info(chat)" {

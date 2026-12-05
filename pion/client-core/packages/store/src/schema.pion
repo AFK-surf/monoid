@@ -275,6 +275,10 @@ pub fn version_of(db : sql::Sql) -> sql::SqlResult[Int] {
   }
 }
 
+pub fn sql_has_pending_station() -> String {
+  "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_station'"
+}
+
 pub fn sql_ensure_pending_station() -> String {
   "CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key)"
 }
@@ -307,6 +311,10 @@ pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
         version = next_v
       }
     }
+  }
+  match db.all(sql_has_pending_station()) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
   }
   match db.exec(sql_ensure_pending_station()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
