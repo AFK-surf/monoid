@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "flate"
+import "shell"
 import "sql"
 import "store"
 
@@ -415,5 +416,142 @@ test "edgeAuditR4 editing by old chat link and opening destination share one dra
   let taken = ch_ok(core, 23, "composer.take", "{\"key\":\"" + draft_key_for(b, "chat") + "\"}")
   ch_must(store::get_draft(core.db, b, "chat") is sql::SqlResult::Ok(None), "take cleared the persisted draft")
   ch_must(j_str(taken, "text") == "edited", "take returned " + j_str(taken, "text") + " after the edit was persisted")
+  core.stop()
+}
+
+fn audit_r5_items(checked : Int, state : String) -> String {
+  let station = "{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\",\"checkedAt\":" + checked.to_string() + "}"
+  let runtime = "{\"id\":\"claude\",\"installed\":true,\"updatable\":true,\"newer\":true,\"version\":\"1.0.0\",\"latest\":\"2.0.0\",\"state\":\"" + state + "\",\"checkedAt\":" + checked.to_string() + "}"
+  "[" + station + "," + runtime + "]"
+}
+
+test "finishAuditR5 a routine version check cannot finish a running update" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  let initial = audit_r5_items(100, "idle")
+  let checked = audit_r5_items(200, "idle")
+  let running = audit_r5_items(200, "updating")
+  b6b_event(core, "overview", "{\"updates\":" + initial + "}")
+  let _ = ch_call(core, 41, "software.updateAll", b6b_params(st))
+  let _ = rt.run_ready()
+  station.answer("GET", "/overview", 200, "{\"updates\":" + initial + "}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 1, "runtime update requested")
+  b6b_event(core, "overview-patch", "{\"set\":{\"updates\":" + checked + "}}")
+  station.answer("POST", "/updates", 200, running)
+  let _ = rt.run_ready()
+  let count = station.count("POST", "/updates")
+  ch_must(count == 1, "only checkedAt changed before the runtime began; observed " + count.to_string() + " update requests")
+  core.stop()
+}
+
+test "r6 same-batch routine version check followed by updating waits until real idle completion" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  let initial = audit_r5_items(100, "idle")
+  let checked = audit_r5_items(200, "idle")
+  let running = audit_r5_items(200, "updating")
+  let finished = "[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\",\"checkedAt\":200},{\"id\":\"claude\",\"installed\":true,\"updatable\":true,\"newer\":false,\"version\":\"2.0.0\",\"latest\":\"2.0.0\",\"state\":\"idle\",\"checkedAt\":200}]"
+  b6b_event(core, "overview", "{\"updates\":" + initial + "}")
+  let _ = ch_call(core, 42, "software.updateAll", b6b_params(st))
+  let _ = rt.run_ready()
+  station.answer("GET", "/overview", 200, "{\"updates\":" + initial + "}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 1, "runtime update requested")
+  let prepared = core.events.prepare_sse_chunk([
+    wire::Event::{ id: Some("1"), name: "overview-patch", data: "{\"set\":{\"updates\":" + checked + "}}" },
+    wire::Event::{ id: Some("2"), name: "overview-patch", data: "{\"set\":{\"updates\":" + running + "}}" },
+  ])
+  match core.events.apply_sse_batch(prepared, already_coalesced=true) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  station.answer("POST", "/updates", 200, running)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 1, "idle(checkedAt=200) -> updating must stay waiting for runtime completion")
+  b6b_event(core, "overview-patch", "{\"set\":{\"updates\":" + finished + "}}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 2, "real idle completion advances to station update")
+  core.stop()
+}
+
+test "r6 two overview-patch updates transitions in live prepare_sse_chunk complete before late POST reply" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  let initial = audit_r5_items(100, "idle")
+  let running = audit_r5_items(100, "updating")
+  let finished = "[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\",\"checkedAt\":100},{\"id\":\"claude\",\"installed\":true,\"updatable\":true,\"newer\":false,\"version\":\"2.0.0\",\"latest\":\"2.0.0\",\"state\":\"idle\",\"checkedAt\":100}]"
+  b6b_event(core, "overview", "{\"updates\":" + initial + "}")
+  let _ = ch_call(core, 43, "software.updateAll", b6b_params(st))
+  let _ = rt.run_ready()
+  station.answer("GET", "/overview", 200, "{\"updates\":" + initial + "}")
+  let _ = rt.run_ready()
+  let prepared = core.events.prepare_sse_chunk([
+    wire::Event::{ id: Some("10"), name: "overview-patch", data: "{\"set\":{\"updates\":" + running + "}}" },
+    wire::Event::{ id: Some("11"), name: "overview-patch", data: "{\"set\":{\"updates\":" + finished + "}}" },
+  ])
+  match core.events.apply_sse_batch(prepared, already_coalesced=true) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  station.answer("POST", "/updates", 200, running)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 2, "live chunk updating -> idle overview-patch sequence advances to station update")
+  core.stop()
+}
+
+test "r6 rolled-back SSE burst never delivers batch_updates" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let fail_commit = [false]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_commit[0] && op == "sql.exec" && j_str(args, "sql") == "COMMIT" {
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR_COMMIT" })
+      }
+      sim_db.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "acct-r6-rollback") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let station = ChStation::new()
+  let st = ch_st("st1")
+  let core = ClientCore::new(CH_WS, st, rt, db, station.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => ch_must(false, "me committed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let initial = audit_r5_items(100, "idle")
+  let running = audit_r5_items(100, "updating")
+  let finished = "[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\",\"checkedAt\":100},{\"id\":\"claude\",\"installed\":true,\"updatable\":true,\"newer\":false,\"version\":\"2.0.0\",\"latest\":\"2.0.0\",\"state\":\"idle\",\"checkedAt\":100}]"
+  b6b_event(core, "overview", "{\"updates\":" + initial + "}")
+  let _ = ch_call(core, 44, "software.updateAll", b6b_params(st))
+  let _ = rt.run_ready()
+  station.answer("GET", "/overview", 200, "{\"updates\":" + initial + "}")
+  let _ = rt.run_ready()
+  fail_commit[0] = true
+  let rolled_back = core.events.apply_sse_batch([
+    wire::Event::{ id: Some("r1"), name: "overview-patch", data: "{\"set\":{\"updates\":" + running + "}}" },
+    wire::Event::{ id: Some("r2"), name: "overview-patch", data: "{\"set\":{\"updates\":" + finished + "}}" },
+  ])
+  fail_commit[0] = false
+  ch_must(rolled_back is sql::SqlResult::Err(_), "burst failed and rolled back")
+  station.answer("POST", "/updates", 200, running)
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 1, "rolled-back burst must not advance software batch")
   core.stop()
 }

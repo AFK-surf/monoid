@@ -655,6 +655,27 @@ fn overview_changed(station : String) -> CoreEvent {
   CoreEvent::OverlayApplied(station, "overview", "overview")
 }
 
+fn record_written_overview_updates(
+  ev_name : String,
+  payload : base_codec::Json,
+  batch_updates : Array[base_codec::Json],
+) -> Unit {
+  if ev_name == "overview" {
+    match base_codec::json_get(payload, "updates") {
+      Some(u) => if u is base_codec::Json::Arr(_) { batch_updates.push(u) }
+      None => ()
+    }
+  } else if ev_name == "overview-patch" {
+    match base_codec::json_get(payload, "set") {
+      Some(set) => match base_codec::json_get(set, "updates") {
+        Some(u) => if u is base_codec::Json::Arr(_) { batch_updates.push(u) }
+        None => ()
+      }
+      None => ()
+    }
+  }
+}
+
 /// `overview-patch` (`client/core-ts/src/station/sync.ts` `#held`, `data.ts` `patchOverview`): its `set` fields put on
 /// the overview held and its `del` ones taken off it; none held, it is read whole once the batch is in.
 fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json) -> sql::SqlResult[Int] {
@@ -800,8 +821,12 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
               sql::SqlResult::Ok(_) => {
                 self.overview_refused = None
                 self.outbox.tell(overview_changed(self.station))
+                let batch_updates : Array[base_codec::Json] = match base_codec::json_obj_get(fs, "updates") {
+                  Some(u) => if u is base_codec::Json::Arr(_) { [u] } else { [] }
+                  None => []
+                }
                 let cb = self.on_overview_written
-                cb(self.station, base_codec::json_obj_get(fs, "updates").is_some())
+                cb(self.station, batch_updates)
               }
               sql::SqlResult::Err(_) => ()
             }
