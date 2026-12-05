@@ -128,6 +128,17 @@ selection-intent.ts) ask a model on the wait pool, text-only, on a process or Co
 reporting to mailboxes of the helper's own, never the sessions actor's) or a keyed profile's chat completions; a title is
 kept by the sessions actor only while no person named the chat and no later request asked for one meanwhile.
 
+What a member asks of a session's run (`session_actions.pion`, api/routes/hub.ts) goes as Node's actor takes it. A stop
+lets go of its wait and of what it had yet to take; a turn under way is asked to end (Claude Code an `interrupt` control
+request, its process ended after `STOP_GRACE_MS`; other runtimes their process) and ends `aborted`, never failed, its
+chat told `station.notice.stopped` (`owner.stopping`). A retry's notice is let go (`cancel-retry`), a limit's failure
+moved to another account of its runtime (`reassign`, `select_profile`, a `resume` turn told GO_ON_AFTER_SPENT), an idle
+process ended (`evict`), a session's ended jobs taken off its record (`DELETE /sessions/:key/jobs`, `JobManager::forget`).
+Turns a restart cut off (`adopt_turn.pion` `end_cut_off`) wait in `owner.interrupted`, said in the overview
+(`interrupted`) to their workspace's members, until one is taken up again (RESUME_AFTER_RESTART) or let be. A session
+waking from its own waits without posting is reminded as its starter asked (`silent_progress.pion`, store.ts
+`progressOf`).
+
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
 `profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
 (`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the

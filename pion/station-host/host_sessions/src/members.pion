@@ -113,9 +113,33 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
     ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace))
-    ("POST",4) if key != "" && parts[3] == "archive" => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
+    ("POST",4) if key != "" && parts[3] == "archive" => {
+      if !session_here(db,key) { return said(404,"unknown session " + key) }
+      cancel_waiting(owner,key)
+      match archive_chat(w,db,jobs,owner,None,key) {
+        // (answered with its summary, as hub.ts `read(r, "summary", ...)`)
+        Ok(_) => answer_read(w,db,owner.data,owner.names,ask_lang(ask),"summary",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
+        Err(e) => said(409,e.message)
+      }
+    }
     ("DELETE",4) if key != "" && parts[3] == "archive" => member_show_session(w,s,db,owner,events,ask_lang(ask),key)
     ("POST",4) | ("DELETE",4) if thread != "" && parts[3] == "archive" => member_archive_thread(w,s,db,jobs,owner,events,viewer,ask_lang(ask),thread,ask.method == "POST")
+    ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
+    ("DELETE",4) if key != "" && parts[3] == "jobs" => match clear_ended_jobs(db,jobs,events,key) {
+      Ok(ids) => { let out : Array[base_codec::Json] = []; for id in ids { out.push(base_codec::json_str(id)) }; reply(200,base_codec::json_stringify(base_codec::json_obj([("removed",base_codec::json_arr(out))]))) }
+      Err((code,e)) => said(code,e)
+    }
+    ("POST",3) if parts[1] == "sessions" && parts[2] == "resume-interrupted" => {
+      let resumed = resume_interrupted(w,s,engine,db,owner,ask.body,viewer.workspace,viewer.home)
+      reply(200,"{\"ok\":true,\"resumed\":" + resumed.to_string() + "}")
+    }
+    ("POST",3) if parts[1] == "sessions" && parts[2] == "dismiss-interrupted" => {
+      let dismissed = dismiss_interrupted(db,owner,ask.body,viewer.workspace,viewer.home)
+      reply(200,"{\"ok\":true,\"dismissed\":" + dismissed.to_string() + "}")
+    }
+    ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
     ("POST",4) if key != "" && parts[3] == "settings" => match configure_settings(w,db,owner,key,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
