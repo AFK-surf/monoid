@@ -3676,11 +3676,11 @@ jobs:
   # taken back from staged/), puts the deltas (and the station's archives under their own names: nothing points at them
   # until put writes the feed) and hands put the amended feeds (deltas-<part>-<sha>). Never a reason to hold a release
   # back: put goes on without what this did not make. The four run the same steps (deltas-steps), their part in PART.
-  # The station's five platforms are packed into three balanced shards (`PLATFORMS`, each platform independently
-  # unstaged, diffed with `release-deltas.ts --platform` under a fair-share 210 s budget, and uploaded before copying its
-  # `station-beta.deltas.<platform>.json` fragment for `put --merge`): 1-2 platforms per VM finish in ~65-116 s while
-  # cutting 2 hosted Linux VMs per main station release, and one platform's unstage/delta/upload failure never drops its
-  # shard sibling's deltas.
+  # The station's five platforms are packed into three balanced shards (`PLATFORMS`, each platform bounded as a whole
+  # unstage -> `release-deltas.ts --platform` -> `release-put.sh --files` pipeline under a fair-share 230 s budget via
+  # `scripts/with-timeout.sh` before copying its `station-beta.deltas.<platform>.json` fragment for `put --merge`):
+  # 1-2 platforms per VM finish in ~65-116 s while cutting 2 hosted Linux VMs per main station release, and one
+  # platform's stall or failure never starves or drops its shard sibling's deltas.
   deltas-station:
     needs: [plan, station]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.station.result == 'success' }}
@@ -3724,30 +3724,31 @@ jobs:
           # shellcheck disable=SC2086 # names, one word each
           sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" $HANDED
           mkdir -p "$RUNNER_TEMP/deltas"
-          deadline_end=$(( $(date +%s) + 210 ))
+          deadline_end=$(( $(date +%s) + 230 ))
           # shellcheck disable=SC2086 # platform names, one word each
           set -- $PLATFORMS
           while [ "$#" -gt 0 ]; do
             p=$1; shift
-            rem=$(( deadline_end - $(date +%s) ))
-            if [ "$rem" -le 15 ]; then
-              echo "::warning::deltas-station: skipping $p (${rem}s left of 210s budget)"
+            now=$(date +%s)
+            rem=$(( deadline_end - now ))
+            if [ "$rem" -le 20 ]; then
+              echo "::warning::deltas-station: skipping $p (${rem}s left of 230s budget)"
               break
             fi
             share=$(( rem / ($# + 1) ))
-            [ "$share" -ge 15 ] || share=$rem
-            if ! STILLFAIL_UNSTAGE_MATCH="$p" sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"; then
-              echo "::warning::deltas-station: unstage failed for $p; continuing remaining platforms"
-              continue
-            fi
+            [ "$share" -ge 20 ] || share=$rem
+            plat_end=$(( now + share ))
             pdir="$RUNNER_TEMP/deltas-$p"
-            rm -rf "$pdir" && mkdir -p "$pdir"
-            if ! (unset CLOUDFLARE_API_TOKEN; node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$pdir" --deadline "$share" --platform "$p"); then
-              echo "::warning::deltas-station: delta generation failed for $p; continuing remaining platforms"
-              continue
-            fi
-            if ! sh scripts/release-put.sh --files "$pdir"; then
-              echo "::warning::deltas-station: delta upload failed for $p; skipping its fragment"
+            if ! bash scripts/with-timeout.sh "@$plat_end" sh -ec '
+              p=$1; pdir=$2; plat_end=$3
+              STILLFAIL_UNSTAGE_MATCH="$p" sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"
+              rm -rf "$pdir" && mkdir -p "$pdir"
+              delta_budget=$(( plat_end - $(date +%s) - 15 ))
+              [ "$delta_budget" -ge 10 ] || { echo "::warning::deltas-station: skipping $p deltas (${delta_budget}s left before platform cap)"; exit 1; }
+              (unset CLOUDFLARE_API_TOKEN; node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$pdir" --deadline "$delta_budget" --platform "$p")
+              sh scripts/release-put.sh --files "$pdir"
+            ' _ "$p" "$pdir" "$plat_end"; then
+              echo "::warning::deltas-station: platform $p failed or hit its ${share}s cap; continuing remaining platforms"
               continue
             fi
             cp -a "$pdir"/. "$RUNNER_TEMP/deltas/"
