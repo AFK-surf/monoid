@@ -34,7 +34,7 @@ fn wt_test_owner(d : String) -> TurnOwner {
     box: req_box,
     data: d,
     port: 0,
-    nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), interrupted: Map::new(),
+    nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), interrupted: Map::new(), read_back: Map::new(),
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),

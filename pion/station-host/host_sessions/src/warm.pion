@@ -12,6 +12,8 @@ import "station_sys"
 struct WarmTurn {
   input : RunnerInput
   prompt : String
+  // No turn: its process started ahead of a message (hub.ts `warm`), waiting for its first.
+  warm_only : Bool
 }
 
 struct WarmRunner {
@@ -97,6 +99,11 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
   let mut current = first
   while !host_runtime::cancelled(stop) {
     let t = current
+    if t.warm_only {
+      t.input.inbox.stop()
+      if wait.wait(w,-1).is_err() || host_runtime::cancelled(stop) { break }
+      match box.receive() { Some(req) => { current = req; continue }; None => break }
+    }
     let result = (agent.turn)(t)
     t.input.inbox.stop()
     match result { Err(_) => host_runtime::cancel(stop); Ok(_) => () }

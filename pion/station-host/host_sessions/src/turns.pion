@@ -72,6 +72,9 @@ struct TurnOwner {
   // Sessions whose turn a restart cut off, waiting for a person to take them up again or let them be (hub.ts
   // `interruptedByRestart`).
   interrupted : Map[String,Bool]
+  // Sessions whose context a person cleared to go on afresh (`readBack`), told so as their next conversation starts
+  // (session_context.pion).
+  read_back : Map[String,Bool]
   // Pending waiting-turn deadlines (waiting_timers.pion), by session key.
   waiting : Map[String,WaitingTimer]
   // Sessions archived since the station last let go of what was theirs (forwards).
@@ -138,8 +141,10 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
   Ok(())
 }
 
-fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None) -> Result[Unit,String] {
+fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None) -> Result[Unit,String] {
   cancel_waiting(owner,key)
+  // (a conversation begun anew after its context was cleared is told so first: session_context.pion)
+  let prompt = if compact { given } else { match cleared_note(db,owner,key) { Some(note) => noted_prompt(given,note); None => given } }
   let profile_id = text_column(row,"profile")
   owner.borrow.take_slot(key,profile_id)?
   let (spec,home,instructions) = match preplanned {
@@ -162,7 +167,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     match runner_binary(w,owner.assets) {
       Some(bin) if bin != "" => {
         let claude = spec.runtime is Claude
-        match warm_start(w,s,owner,row,bin,spec,WarmTurn::{input:input,prompt:prompt}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
+        match warm_start(w,s,owner,row,bin,spec,WarmTurn::{input:input,prompt:prompt,warm_only:false}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
         // (the turn asked to stop ends with its process, as one started for it would: Claude Code's goes on warm)
         owner.active.set(key,if claude { run } else { Running::{..run,stop:owner.warm[key].stop} })
         owner.borrow.sync_local_active(owner)

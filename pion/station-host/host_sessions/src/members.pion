@@ -150,6 +150,13 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",2) if parts[1] == "threads" => open_conversation_chat(w,db,owner,events,ask)
     ("POST",3) if parts[1] == "dev" && parts[2] == "inject" => match dev_inject(w,s,engine,db,owner,ask) { Some(r) => r; None => said(404,"no route POST " + path) }
     ("POST",4) if thread != "" && parts[3] == "sessions" => add_to_chat(w,db,owner,events,ask,thread)
+    // (begun, never waited on: hub.ts answers 202 as it starts)
+    ("POST",4) if key != "" && parts[3] == "warm" => {
+      if !session_here(db,key) { return said(404,"unknown session " + key) }
+      match warm_now(w,s,db,owner,key) { Err(e) => io_eprintln(w,"warming " + key + " failed: " + e); Ok(_) => () }
+      reply(202,"{\"ok\":true}")
+    }
+    ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask)) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said(code,e) }
