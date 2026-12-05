@@ -253,7 +253,12 @@ fn preset_input(v : base_codec::Json, home_dir : String) -> Result[Array[(String
       continue
     }
     let path = preset_expand(raw.trim(),home_dir)
-    match station_sys::stat_raw(path) { Some(st) if st.starts_with("dir|") => (); _ => return Err(raw + " is no directory on this station") }
+    match station_sys::stat_raw_err(path) {
+      Ok(st) if st.starts_with("dir|") => ()
+      // station_fs maps PermissionDenied (EPERM/EACCES, e.g. macOS TCC protected dirs) to -3.
+      Err(-3) => ()
+      _ => return Err(raw + " is no directory on this station")
+    }
     if seen.contains(path + "\u{0}") { continue }
     seen.push(path + "\u{0}")
     dirs.push(base_codec::json_obj([("path",base_codec::json_str(path)),("repo",match repo_origin_of(path) { Some(r) => base_codec::json_str(r); None => base_codec::json_null() })]))

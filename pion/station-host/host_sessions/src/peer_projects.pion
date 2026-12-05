@@ -97,7 +97,10 @@ fn project_counts(items : Map[String,Int]) -> base_codec::Json {
 }
 
 fn classify_peer(w : World, remote : Remoting, cloud : base_codec::Json, ws : String, request : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
-  if prop(request,"rename") is Obj(_) { return Err(reject("workspace-wide project rename needs a station that serves project rename history")) }
+  match prop(request,"rename") {
+    Obj(_) => return Err(reject("peer rename must run off-actor on WaitPool"))
+    _ => ()
+  }
   let known = public_project_names(w,remote.data,field(cloud,"workspace"),ws)
   match prop(request,"batch") {
     Arr(items) => {

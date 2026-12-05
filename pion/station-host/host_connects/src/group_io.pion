@@ -106,6 +106,7 @@ pub enum GroupOutboundCmd {
   CardEnded(String, String, String, String)
   Live(String, String, String, String, Option[String])
   DownloadFile(String, String, String, String, String, Channel[Result[String, String]])
+  FindNotice(String, String, String, String, Option[String], Int, Int64, Channel[Result[(Option[String], Option[String], Bool), String]])
   Disconnect(String)
   // Where a chat may be relayed (group/surface.ts `places`, `peopleIn`, `begin`): the spaces it is in (a JSON list of
   // `{id, name, kind: "space"}`); a space's people but its bot (`[{id, name}]`); a topic of its own opened in a space,
@@ -120,10 +121,6 @@ pub fn group_post_timeout_ms(w : World) -> Int64 {
     Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 500L => v; _ => 60000L }
     None => 60000L
   }
-}
-
-fn group_op_expired(deadline_ms : Int64, cancelled : AtomicInt) -> Bool {
-  cancelled.load() != 0 || (deadline_ms > 0L && (clock_monotonic_us() / 1000L) >= deadline_ms)
 }
 
 pub enum GroupRpcKind {

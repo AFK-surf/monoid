@@ -48,6 +48,7 @@ fn fail_group_cmd(cmd : GroupOutboundCmd, reason : String) -> Unit {
     Post(_, _, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     Edit(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DownloadFile(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    FindNotice(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     Places(reply) => { let _ = reply.send(Err(reason)) }
     People(_, reply) => { let _ = reply.send(Err(reason)) }
     OpenTopic(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
