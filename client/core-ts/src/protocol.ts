@@ -35,6 +35,7 @@ export type AuthBoundary = {
   dependentVaultGens?: Record<string, number>;
   scopes?: Record<string, number>;
   vaults?: Record<string, number>;
+  vaultsAll?: Record<string, number>;
 };
 
 /// Optional connection and generation identity carried on subscription messages.

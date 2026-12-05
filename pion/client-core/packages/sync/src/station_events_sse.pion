@@ -545,6 +545,42 @@ fn StationEvents::apply_one_sse_event(
   if ev_name == "thread-removed" {
     return self.apply_sse_thread_removed(b, payload, changed_chats)
   }
+  if ev_name == "chat-moved" {
+    let sess = match j_opt_str(payload, "session") {
+      Some(s) => if s.length() > 0 { s } else { return sql::SqlResult::Ok(0) }
+      None => return sql::SqlResult::Ok(0)
+    }
+    let to_opt : Option[store::MovedTo] = match base_codec::json_get(payload, "station") {
+      Some(base_codec::Json::Null) => None
+      None => return sql::SqlResult::Ok(0)
+      Some(base_codec::Json::Str(dest_id)) =>
+      if dest_id.length() == 0 || dest_id.contains("/") {
+        return sql::SqlResult::Ok(0)
+      } else {
+        let ws_prefix = match self.station.index_of("/") {
+          -1 => ""
+          at => self.station.slice(0, at)
+        }
+        let dest_addr = if ws_prefix.length() > 0 { ws_prefix + "/" + dest_id } else { dest_id }
+        if dest_addr == self.station {
+          None
+        } else {
+          let th = match j_opt_u64(payload, "thread") { Some(n) => Some(n.to_int()); None => None }
+          let there = match j_opt_u64(payload, "there") { Some(n) => Some(n.to_int()); None => None }
+          let at_ms = match j_opt_u64(payload, "at") { Some(n) => Some(n); None => None }
+          Some(store::MovedTo::{ station: dest_addr, thread: th, there: there, at: at_ms, came: false })
+        }
+      }
+      _ => return sql::SqlResult::Ok(0)
+    }
+    match store::put_moved_in_burst(b, self.station, sess, to_opt) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        changed_chats.push(sess)
+        return sql::SqlResult::Ok(1)
+      }
+    }
+  }
   if ev_name == "chat-shared" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
     match self.upsert_chat_shared_in_burst(b, payload) {

@@ -159,6 +159,29 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       self.seeds.set(self.next, self.seed)
       k(Ok(self.next))
     },
+    unseal_with: fn(reason : String, extra : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+      self.asked.push(reason)
+      match self.refuse {
+        Some(w) => {
+          k(Err(w))
+          return
+        }
+        None => ()
+      }
+      if self.id.is_none() {
+        k(Err("personal_no_key"))
+        return
+      }
+      self.fresh = None
+      self.kept_seed = false
+      self.next += 1
+      self.seeds.set(self.next, self.seed)
+      let out : Array[Option[Bytes]] = []
+      for name in extra {
+        out.push(self.extras.get(name))
+      }
+      k(Ok((self.next, out)))
+    },
     sign: fn(h : Int, b : Bytes) -> Option[Bytes] {
       match self.seeds.get(h) {
         Some(s) => {

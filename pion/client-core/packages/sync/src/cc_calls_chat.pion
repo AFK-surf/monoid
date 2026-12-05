@@ -46,20 +46,31 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   if base_codec::json_get(params, "session").is_some() && no_thread {
     return self.call_chat_send_to(id, params)
   }
-  let raw_target_st = match proto_str(params, "station") {
+  let raw_st = match proto_str(params, "station") {
     Some(s) => if s.length() > 0 { s } else { self.station }
     None => self.station
   }
-  let target_st = match self.canonical_write_station(raw_target_st) {
+  let src_st = match self.canonical_write_station(raw_st) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let raw_th = match proto_int(params, "thread") {
+    Some(t) => t
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
+  }
+  let (resolved_st, th) = match store::resolve_chat_now_by_thread(self.db, src_st, raw_th) {
+    sql::SqlResult::Ok(Some(loc)) => match loc.thread {
+      Some(t) => (loc.station, t)
+      None => (src_st, raw_th)
+    }
+    _ => (src_st, raw_th)
+  }
+  let target_st = match self.canonical_write_station(resolved_st) {
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   if !self.can_read_station(target_st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
-  }
-  let th = match proto_int(params, "thread") {
-    Some(t) => t
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
   }
   let ck = match proto_str(params, "idem") {
     Some(s) => s
@@ -156,20 +167,31 @@ fn card_quote(asked : base_codec::Json) -> Option[base_codec::Json] {
 
 /// `decision.answer`.
 fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let raw_target_st = match proto_str(params, "station") {
+  let raw_st = match proto_str(params, "station") {
     Some(s) => if s.length() > 0 { s } else { self.station }
     None => self.station
   }
-  let target_st = match self.canonical_write_station(raw_target_st) {
+  let src_st = match self.canonical_write_station(raw_st) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let raw_th = match proto_int(params, "thread") {
+    Some(t) => t
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
+  }
+  let (resolved_st, th) = match store::resolve_chat_now_by_thread(self.db, src_st, raw_th) {
+    sql::SqlResult::Ok(Some(loc)) => match loc.thread {
+      Some(t) => (loc.station, t)
+      None => (src_st, raw_th)
+    }
+    _ => (src_st, raw_th)
+  }
+  let target_st = match self.canonical_write_station(resolved_st) {
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   if !self.can_read_station(target_st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
-  }
-  let th = match proto_int(params, "thread") {
-    Some(t) => t
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
   }
   let seq = match proto_int(params, "seq") {
     Some(s) => s
@@ -270,20 +292,31 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
 
 /// `chat.read`.
 fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let raw_target_st = match proto_str(params, "station") {
+  let raw_st = match proto_str(params, "station") {
     Some(s) => if s.length() > 0 { s } else { self.station }
     None => self.station
   }
-  let target_st = match self.canonical_write_station(raw_target_st) {
+  let src_st = match self.canonical_write_station(raw_st) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let raw_th = match proto_int(params, "thread") {
+    Some(t) => t
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
+  }
+  let (resolved_st, th) = match store::resolve_chat_now_by_thread(self.db, src_st, raw_th) {
+    sql::SqlResult::Ok(Some(loc)) => match loc.thread {
+      Some(t) => (loc.station, t)
+      None => (src_st, raw_th)
+    }
+    _ => (src_st, raw_th)
+  }
+  let target_st = match self.canonical_write_station(resolved_st) {
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
   if !self.can_read_station(target_st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
-  }
-  let th = match proto_int(params, "thread") {
-    Some(t) => t
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
   }
   let read_seq = match proto_int(params, "seq") {
     Some(s) => s
