@@ -45,7 +45,7 @@ function zeroes<K extends string>(keys: readonly K[]): Record<K, number> {
 export function hubInterval(before: HubSample | undefined, sample: HubSample) {
   if (before === undefined) return null;
   const dt = sample.at - before.at;
-  if (dt <= 0 || dt > GAP) return null;
+  if (dt <= 0) return null;
   const restarted = HUB_COUNTERS.some((key) => sample.load[key] < before.load[key]);
   const delta = zeroes(HUB_COUNTERS);
   for (const key of HUB_COUNTERS) delta[key] = sample.load[key] - (restarted ? 0 : before.load[key]);
@@ -97,7 +97,7 @@ export function hubLoadView(latest: Iterable<HubPodSample>, minutes: Iterable<Hu
       current.active_workspaces += active_workspaces;
       current.active_wakers += active_wakers;
       const interval = hubInterval(sample.before, sample);
-      if (interval) {
+      if (interval && interval.dt <= GAP) {
         const by = zeroes(RATES);
         for (const key of RATES) {
           by[key] = interval.delta[key] / interval.dt * (key === "bytes_in" || key === "bytes_out" ? 1 : 60);

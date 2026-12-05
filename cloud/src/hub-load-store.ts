@@ -1,5 +1,6 @@
 import type { HubLoad } from "./hub-load";
 import { HUB_DAY, HUB_FRESH, HUB_SLOT, HUB_TOTALS, hubInterval, hubLoadView, hubMidnight, hubSlot, type HubMinute, type HubPodSample, type HubTotals } from "./hub-load-view";
+import { GAP } from "./relay-load-view";
 
 /** The week the console shows and a day more. */
 const KEEP = 8 * HUB_DAY;
@@ -15,10 +16,15 @@ export function initHubLoad(sql: SqlStorage): void {
     CREATE TABLE IF NOT EXISTS hub_slots (
       slot INTEGER NOT NULL, pod TEXT NOT NULL,
       dt INTEGER NOT NULL DEFAULT 0, covered_from INTEGER, covered_until INTEGER,
-      bytes_in REAL NOT NULL DEFAULT 0, bytes_out REAL NOT NULL DEFAULT 0, messages_routed REAL NOT NULL DEFAULT 0,
+      bytes_in REAL NOT NULL DEFAULT 0, bytes_out REAL NOT NULL DEFAULT 0,
       streams_opened REAL NOT NULL DEFAULT 0, streams_rst REAL NOT NULL DEFAULT 0, outbox_overflows REAL NOT NULL DEFAULT 0,
       active_stations INTEGER, active_clients INTEGER, active_streams INTEGER,
       PRIMARY KEY (slot, pod)
+    );
+    CREATE TABLE IF NOT EXISTS hub_daily (
+      day INTEGER PRIMARY KEY,
+      bytes_in REAL NOT NULL DEFAULT 0, bytes_out REAL NOT NULL DEFAULT 0, messages_routed REAL NOT NULL DEFAULT 0,
+      streams_opened REAL NOT NULL DEFAULT 0, streams_rst REAL NOT NULL DEFAULT 0, outbox_overflows REAL NOT NULL DEFAULT 0
     );
   `);
 }
@@ -26,6 +32,21 @@ export function initHubLoad(sql: SqlStorage): void {
 export function pruneHubLoad(sql: SqlStorage, now: number): void {
   sql.exec("DELETE FROM hub_pods WHERE at < ?", now - KEEP);
   sql.exec("DELETE FROM hub_slots WHERE slot <= ?", now - KEEP - HUB_SLOT);
+  sql.exec("DELETE FROM hub_daily WHERE day < ?", hubMidnight(now - KEEP));
+}
+
+function putHubDaily(sql: SqlStorage, from: number, at: number, delta: HubTotals): void {
+  for (let day = hubMidnight(from); day < at; day += HUB_DAY) {
+    const share = (Math.min(at, day + HUB_DAY) - Math.max(from, day)) / (at - from);
+    sql.exec(`
+      INSERT INTO hub_daily (day, bytes_in, bytes_out, messages_routed, streams_opened, streams_rst, outbox_overflows)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (day) DO UPDATE SET
+        bytes_in = bytes_in + excluded.bytes_in, bytes_out = bytes_out + excluded.bytes_out,
+        messages_routed = messages_routed + excluded.messages_routed, streams_opened = streams_opened + excluded.streams_opened,
+        streams_rst = streams_rst + excluded.streams_rst, outbox_overflows = outbox_overflows + excluded.outbox_overflows
+    `, day, ...HUB_TOTALS.map((key) => delta[key] * share));
+  }
 }
 
 /** Called in a transaction so the accumulated intervals and the latest sample advance together. */
@@ -36,24 +57,37 @@ export function putHubLoad(sql: SqlStorage, load: HubLoad, now: number): boolean
   if (previous && at <= previous.at) return false;
   const before = previous && { at: previous.at, load: JSON.parse(previous.load) as HubLoad };
   const interval = hubInterval(before, { at, load });
-  if (before && interval) {
-    for (let slot = hubSlot(before.at); slot < at; slot += HUB_SLOT) {
+  if (before && interval && interval.dt <= GAP) {
+    const firstSlot = hubSlot(before.at), lastSlot = hubSlot(at);
+    for (let slot = firstSlot; slot < at; slot += HUB_SLOT) {
       const from = Math.max(before.at, slot), until = Math.min(at, slot + HUB_SLOT);
       const dt = until - from;
       const share = dt / interval.dt;
+      // Carry forward the gauge only between observations. A pod that stops has no following interval.
+      const gauge = slot > firstSlot && slot < lastSlot ? before.load : null;
+      const delta = interval.delta;
       sql.exec(`
         INSERT INTO hub_slots (slot, pod, dt, covered_from, covered_until,
-          bytes_in, bytes_out, messages_routed, streams_opened, streams_rst, outbox_overflows)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          bytes_in, bytes_out, streams_opened, streams_rst, outbox_overflows, active_stations, active_clients, active_streams)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (slot, pod) DO UPDATE SET
           dt = dt + excluded.dt,
           covered_from = MIN(COALESCE(covered_from, excluded.covered_from), excluded.covered_from),
           covered_until = MAX(COALESCE(covered_until, excluded.covered_until), excluded.covered_until),
           bytes_in = bytes_in + excluded.bytes_in, bytes_out = bytes_out + excluded.bytes_out,
-          messages_routed = messages_routed + excluded.messages_routed, streams_opened = streams_opened + excluded.streams_opened,
-          streams_rst = streams_rst + excluded.streams_rst, outbox_overflows = outbox_overflows + excluded.outbox_overflows
-      `, slot, load.hub_id, dt, from, until, ...HUB_TOTALS.map((key) => interval.delta[key] * share));
+          streams_opened = streams_opened + excluded.streams_opened, streams_rst = streams_rst + excluded.streams_rst,
+          outbox_overflows = outbox_overflows + excluded.outbox_overflows,
+          active_stations = COALESCE(active_stations, excluded.active_stations),
+          active_clients = COALESCE(active_clients, excluded.active_clients),
+          active_streams = COALESCE(active_streams, excluded.active_streams)
+      `, slot, load.hub_id, dt, from, until,
+        delta.bytes_in * share, delta.bytes_out * share, delta.streams_opened * share, delta.streams_rst * share, delta.outbox_overflows * share,
+        gauge?.active_stations ?? null, gauge?.active_clients ?? null, gauge?.active_streams ?? null);
     }
+  }
+  // A long gap gives no rate. Its total belongs to a day only if both observations are on that day.
+  if (before && interval && (interval.dt <= GAP || hubMidnight(before.at) === hubMidnight(at))) {
+    putHubDaily(sql, before.at, at, interval.delta);
   }
   sql.exec(`
     INSERT INTO hub_slots (slot, pod, active_stations, active_clients, active_streams)
@@ -74,7 +108,7 @@ export function readHubLoad(sql: SqlStorage, now: number) {
     SELECT COALESCE(ROUND(SUM(bytes_in)), 0) AS bytes_in, COALESCE(ROUND(SUM(bytes_out)), 0) AS bytes_out,
       COALESCE(ROUND(SUM(messages_routed)), 0) AS messages_routed, COALESCE(ROUND(SUM(streams_opened)), 0) AS streams_opened,
       COALESCE(ROUND(SUM(streams_rst)), 0) AS streams_rst, COALESCE(ROUND(SUM(outbox_overflows)), 0) AS outbox_overflows
-    FROM hub_slots WHERE slot >= ?
+    FROM hub_daily WHERE day = ?
   `, hubMidnight(now)).one();
   // Valid intervals for one pod fill one continuous segment per minute. A gap longer than GAP spans more than one minute.
   // Sum only the seconds each segment adds to the union so overlapping pods use the same elapsed time.
@@ -115,8 +149,12 @@ export function nextHubRefresh(sql: SqlStorage, now: number): number {
   }
   const oldest = sql.exec<{ slot: number }>("SELECT slot FROM hub_slots ORDER BY slot LIMIT 1").toArray()[0];
   if (oldest) next = Math.min(next, (Math.floor((oldest.slot + HUB_SLOT + KEEP) / 3600) + 1) * 3600);
-  if (sql.exec("SELECT slot FROM hub_slots WHERE slot >= ? LIMIT 1", hubMidnight(now)).toArray().length > 0) {
-    next = Math.min(next, hubMidnight(now) + HUB_DAY);
+  const day = hubMidnight(now);
+  const { has_data } = sql.exec<{ has_data: number }>(`
+    SELECT EXISTS(SELECT 1 FROM hub_daily WHERE day = ?) OR EXISTS(SELECT 1 FROM hub_slots WHERE slot >= ?) AS has_data
+  `, day, day).one();
+  if (has_data) {
+    next = Math.min(next, day + HUB_DAY);
   }
   return next;
 }
