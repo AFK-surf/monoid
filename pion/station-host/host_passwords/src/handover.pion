@@ -68,6 +68,18 @@ fn PasswordKeeper::export_carried_locked(self : PasswordKeeper, now_sec : Int64)
         } else {
           sec_fields.push(("value", base_codec::json_str(h.secret.value)))
         }
+        if h.secret.custom_fields.length() > 0 {
+          let cf_arr : Array[base_codec::Json] = []
+          for i in 0..<h.secret.custom_fields.length() {
+            let cf = h.secret.custom_fields[i]
+            cf_arr.push(base_codec::json_obj([
+              ("name", base_codec::json_str(cf.name)),
+              ("value", base_codec::json_str(cf.value)),
+              ("hidden", base_codec::json_bool(cf.hidden)),
+            ]))
+          }
+          sec_fields.push(("custom", base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(cf_arr)))))
+        }
         let secret_j = base_codec::json_obj([
           ("kind", base_codec::json_str(h.secret.kind)),
           ("name", base_codec::json_str(h.secret.name)),

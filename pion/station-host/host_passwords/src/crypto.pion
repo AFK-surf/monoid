@@ -170,12 +170,233 @@ pub fn password_record_signed_ok(
   station_rules_bridge::record_sig_valid_with(sig, tag, text, verify_fn)
 }
 
+pub let MIN_HIDDEN_SCRUB_BYTES : Int = 4
+
+pub struct PasswordCustomField {
+  pub name : String
+  pub value : String
+  pub hidden : Bool
+}
+
 pub struct PasswordSecret {
   pub kind : String
   pub name : String
   pub provider : String
   pub value : String
   pub username : Option[String]
+  pub custom_fields : ImmArray[PasswordCustomField]
+}
+
+fn utf8_cp_at(s : String, i : Int) -> (Int, Int) {
+  let n = s.length()
+  let b0 = s.code_unit_at(i)
+  if b0 < 0x80 {
+    return (b0, 1)
+  }
+  if (b0 & 0xe0) == 0xc0 && i + 1 < n {
+    let b1 = s.code_unit_at(i + 1)
+    if (b1 & 0xc0) == 0x80 {
+      return (((b0 & 0x1f) << 6) | (b1 & 0x3f), 2)
+    }
+  } else if (b0 & 0xf0) == 0xe0 && i + 2 < n {
+    let b1 = s.code_unit_at(i + 1)
+    let b2 = s.code_unit_at(i + 2)
+    if (b1 & 0xc0) == 0x80 && (b2 & 0xc0) == 0x80 {
+      return (((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f), 3)
+    }
+  } else if (b0 & 0xf8) == 0xf0 && i + 3 < n {
+    let b1 = s.code_unit_at(i + 1)
+    let b2 = s.code_unit_at(i + 2)
+    let b3 = s.code_unit_at(i + 3)
+    if (b1 & 0xc0) == 0x80 && (b2 & 0xc0) == 0x80 && (b3 & 0xc0) == 0x80 {
+      return (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f), 4)
+    }
+  }
+  (b0, 1)
+}
+
+fn fold_control_chars(s : String) -> String {
+  let sb = StringBuilder::new()
+  let mut run_start = 0
+  let mut in_ctrl = false
+  let mut has_output = false
+  let mut i = 0
+  let n = s.length()
+  while i < n {
+    let (cp, step) = utf8_cp_at(s, i)
+    if cp <= 31 || cp == 127 || cp == 0x2028 || cp == 0x2029 {
+      if i > run_start {
+        sb.write_string(s.slice(run_start, i))
+        has_output = true
+      }
+      if !in_ctrl && has_output {
+        sb.write_char(' ')
+        in_ctrl = true
+      }
+      run_start = i + step
+    } else {
+      in_ctrl = false
+    }
+    i += step
+  }
+  if run_start < n {
+    sb.write_string(s.slice(run_start, n))
+  }
+  sb.to_string().trim()
+}
+
+pub fn sanitize_field_name(name : String) -> String {
+  fold_control_chars(name)
+}
+
+pub fn fold_notice_value(v : String) -> String {
+  fold_control_chars(v)
+}
+
+fn field_env_suffix(name : String) -> String {
+  let upper = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  let sb = StringBuilder::new()
+  let mut in_sep = false
+  let mut started = false
+  for i in 0..<name.length() {
+    let c = name.code_unit_at(i)
+    let idx = if c >= 48 && c <= 57 {
+      c - 48
+    } else if c >= 65 && c <= 90 {
+      10 + (c - 65)
+    } else if c >= 97 && c <= 122 {
+      10 + (c - 97)
+    } else {
+      -1
+    }
+    if idx >= 0 {
+      if in_sep && started {
+        sb.write_char('_')
+      }
+      in_sep = false
+      started = true
+      sb.write_string(upper.slice(idx, idx + 1))
+    } else {
+      in_sep = true
+    }
+  }
+  sb.to_string()
+}
+
+fn parse_custom_fields(entries : Array[(String, base_codec::Json)]) -> Array[PasswordCustomField] {
+  let out : Array[PasswordCustomField] = []
+  let raw = match obj_get(entries, "custom") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+    _ => return out
+  }
+  let parsed = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return out
+  }
+  for i in 0..<parsed.length() {
+    let fe = match parsed[i] {
+      base_codec::Json::Obj(m) => m
+      _ => continue
+    }
+    let name_raw = match obj_get(fe, "name") {
+      Some(base_codec::Json::Str(v)) => sanitize_field_name(v)
+      _ => ""
+    }
+    let value = match obj_get(fe, "value") {
+      Some(base_codec::Json::Str(v)) => v
+      _ => ""
+    }
+    if name_raw == "" || value == "" {
+      continue
+    }
+    // Fail closed: missing or non-boolean `hidden` is treated as hidden.
+    let hidden = match obj_get(fe, "hidden") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => true
+    }
+    out.push(PasswordCustomField::{ name: name_raw, value: value, hidden: hidden })
+  }
+  out
+}
+
+fn password_field_suffix_counts(fields : ImmArray[PasswordCustomField]) -> Map[String, Int] {
+  let counts : Map[String, Int] = Map::new()
+  for i in 0..<fields.length() {
+    let clean = sanitize_field_name(fields[i].name)
+    if clean == "" {
+      continue
+    }
+    let suffix = field_env_suffix(clean)
+    if suffix != "" {
+      counts.set(suffix, counts.get(suffix).unwrap_or(0) + 1)
+    }
+  }
+  counts
+}
+
+pub fn password_field_env(
+  fields : ImmArray[PasswordCustomField],
+  mode : String,
+) -> (Array[(String, String)], Array[String]) {
+  let vars : Array[(String, String)] = []
+  let hidden : Array[String] = []
+  let counts = password_field_suffix_counts(fields)
+  for i in 0..<fields.length() {
+    let f = fields[i]
+    let clean = sanitize_field_name(f.name)
+    if clean == "" {
+      continue
+    }
+    let suffix = field_env_suffix(clean)
+    if suffix == "" || counts.get(suffix) != Some(1) {
+      continue
+    }
+    let key = "STILLFAIL_FIELD_" + suffix
+    if f.hidden {
+      if mode != "env" {
+        continue
+      }
+      if f.value.to_bytes().length() < MIN_HIDDEN_SCRUB_BYTES {
+        continue
+      }
+      vars.push((key, f.value))
+      hidden.push(f.value)
+    } else {
+      vars.push((key, f.value))
+    }
+  }
+  (vars, hidden)
+}
+
+pub fn password_field_notes(fields : ImmArray[PasswordCustomField], mode : String) -> Array[String] {
+  let notes : Array[String] = []
+  let counts = password_field_suffix_counts(fields)
+  for i in 0..<fields.length() {
+    let f = fields[i]
+    let clean = sanitize_field_name(f.name)
+    if clean == "" {
+      continue
+    }
+    let suffix = field_env_suffix(clean)
+    let key = if suffix != "" && counts.get(suffix) == Some(1) {
+      "STILLFAIL_FIELD_" + suffix
+    } else {
+      ""
+    }
+    if f.hidden {
+      if mode != "env" || key == "" {
+        continue
+      }
+      if f.value.to_bytes().length() < MIN_HIDDEN_SCRUB_BYTES {
+        continue
+      }
+      notes.push("Hidden field " + clean + " is available in " + key + " (redacted in output).")
+    } else {
+      let env_label = if key != "" { " (" + key + ")" } else { "" }
+      notes.push("Field " + clean + env_label + ": " + fold_notice_value(f.value))
+    }
+  }
+  notes
 }
 
 fn obj_get(entries : Array[(String, base_codec::Json)], key : String) -> Option[base_codec::Json] {
@@ -239,11 +460,13 @@ pub fn parse_password_secret(raw_bytes : Bytes) -> Result[PasswordSecret, String
   } else {
     None
   }
+  let custom_fields = parse_custom_fields(fields).to_imm()
   Ok(PasswordSecret::{
     kind: kind,
     name: name,
     provider: provider,
     value: value,
     username: username,
+    custom_fields: custom_fields,
   })
 }

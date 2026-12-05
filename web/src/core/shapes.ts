@@ -2686,6 +2686,10 @@ export interface PasswordMatch {
 	id: string;
 	name: string;
 	kind: string;
+	/** Custom field names sent to the agent in the approval notice on Allow. */
+	noticeFields?: string[];
+	/** Custom field names exported to the approved command's environment (STILLFAIL_FIELD_*). */
+	envFields?: string[];
 }
 
 /** An agent's request to use an item from a third-party password manager. */

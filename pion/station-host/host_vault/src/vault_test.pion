@@ -273,9 +273,9 @@ test "SSH grants take a PKCS#1 RSA key and sign rsa-sha2-256 as OpenSSL does; rs
   let sr = station_vault::SshReader::new(signed)
   debug_assert(sr.read_string().unwrap_or("") == "rsa-sha2-256", "signature names rsa-sha2-256")
   let sig = match sr.read_bytes() { Ok(b) => b; Err(e) => panic(e) }
-  debug_assert(crypto::bytes_to_hex(sig) == TEST_RSA_SIG, "the signature is OpenSSL's")
-  for flags in [4, 0] {
-    debug_assert(ask(flags)[0].to_int() == station_vault::SSH_AGENT_FAILURE, "flags " + flags.to_string() + " fail closed")
+  debug_assert(crypto::bytes_to_hex(sig) == TEST_RSA_SIG, "the rsa-sha2-256 signature is OpenSSL's")
+  for flags in [4, 6, 0] {
+    debug_assert(ask(flags)[0].to_int() == station_vault::SSH_AGENT_FAILURE, "flags=" + flags.to_string() + " fails closed")
   }
   key.scrub()
 }

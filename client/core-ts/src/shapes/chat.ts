@@ -616,6 +616,8 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["id", "String"],
     ["name", "String", { said: true }],
     ["kind", "String"],
+    ["noticeFields", opt(vec("String")), { doc: "Custom field names sent to the agent in the approval notice on Allow." }],
+    ["envFields", opt(vec("String")), { doc: "Custom field names exported to the approved command's environment (STILLFAIL_FIELD_*)." }],
   ], { doc: "A matched personal item in the connected password manager." }),
   SignInAsk: struct([
     ["id", "String", { doc: "Its id (`signin.fill`, `signin.self`, `signin.deny`)." }],

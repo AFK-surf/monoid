@@ -1129,7 +1129,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "password_use",
-      "Request approval via card to use an item from the person's password manager: their device answers it from 1Password, the Bitwarden plugin, or a value typed in once on the card. Give name and/or uri and reason. Non-blocking: you are notified once approved on their device (gives a grant id for password_run).",
+      "Request approval via card to use an item from the person's password manager (1Password, Bitwarden, or typed on the card). Give name and/or uri and reason. Non-blocking: approval notifies you with a grant id for password_run. For ssh RSA keys on Pion stations, use -o PubkeyAcceptedAlgorithms=rsa-sha2-256 (or Ed25519).",
       s_obj(
         [
           ("name", s_str("Item name to look up in the person's password manager.")),
@@ -1159,7 +1159,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "password_run",
-      "Run a shell command (sh -c, in your workspace) with a password_use grant. Proxy swaps placeholder (env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; logins set STILLFAIL_USERNAME. Output redacts secret values.",
+      "Run a shell command (sh -c, in your workspace) with a password_use grant. Proxy swaps placeholder on granted HTTPS hosts; ssh sets SSH_AUTH_SOCK (Pion RSA keys need -o PubkeyAcceptedAlgorithms=rsa-sha2-256, or Ed25519); env sets the variable; logins set STILLFAIL_USERNAME; custom fields set STILLFAIL_FIELD_<NAME> (hidden only in env, >=4B). Redacts secrets.",
       s_obj(
         [
           ("grant", s_str("The grant id (p_…) from password_use approval.")),

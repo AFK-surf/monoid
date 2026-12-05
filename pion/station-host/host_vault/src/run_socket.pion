@@ -24,6 +24,7 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
   let stop = host_runtime::CancelToken::new()
   let ready : Channel[Result[String,String]] = Channel::new(1)
   let result : Channel[Result[Ran,String]] = Channel::new(1)
+  let rsa512_refused : Mutex[Array[Bool]] = Mutex::new([false])
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
       let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
@@ -31,11 +32,12 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
         Err(e) => { let _ = ready.send(Err(e)) }
         Ok(r) => {
           let active = fn() -> Bool { self.keeps(w,keep,grant) }
+          let on_refuse = fn() -> Unit { let f = rsa512_refused.lock(); f[0] = true; rsa512_refused.unlock() }
           if fd >= 0 && !r.add(w,fd,0,net::EV_READ) { let _ = ready.send(Err("cannot monitor grant listener")) }
           else if grant.mode == "ssh" {
             if inspect_ssh_pem(grant.secret).is_ok() {
               let _ = ready.send(Ok(""))
-              listen(w,r,stop,fd,end,fn(client : Int,ms : Int) -> Unit { let _ = grant.ssh_connection(w,client,stop,ms,active) })
+              listen(w,r,stop,fd,end,fn(client : Int,ms : Int) -> Unit { let _ = grant.ssh_connection(w,client,stop,ms,active,on_refuse_rsa_sha512=Some(on_refuse)) })
             } else {
               let _ = ready.send(Err("cannot open approved SSH key"))
             }
@@ -83,7 +85,18 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
   let _ = fs_remove(w,dir + "/agent.sock")
   let _ = fs_remove(w,dir + "/ca.pem")
   let _ = vault_remove_directory(dir.as_cstr())
-  result.recv().unwrap_or(Err("grant command stopped"))
+  let res = result.recv().unwrap_or(Err("grant command stopped"))
+  let f = rsa512_refused.lock()
+  let refused = f[0]
+  rsa512_refused.unlock()
+  match res {
+    Ok(r) if refused => {
+      let hint = "SSH agent refused rsa-sha2-512 on this Pion station. Retry with -o PubkeyAcceptedAlgorithms=rsa-sha2-256 (or an Ed25519 key)."
+      let sep = if r.output == "" || r.output.ends_with("\n") { "" } else { "\n" }
+      Ok(Ran::{ ..r, output: r.output + sep + hint })
+    }
+    _ => res
+  }
 }
 
 fn listen(w : World,r : host_runtime::Reactor[Int],stop : host_runtime::CancelToken,fd : Int,end : Int64,serve : (Int,Int) -> Unit) -> Unit {
@@ -194,6 +207,7 @@ pub fn start_test_proxy(
     run_on_name: "",
     secret_json: "",
     timeout_json: "",
+    extra_scrub: empty_imm_strings(),
   }
   let proxy = Proxy::open_with(grant, placeholder, upstream_port, clock_now_ms(w))?
   fs_write_atomic_bytes(bundle_path, proxy_bundle(w, proxy.ca_pem()).to_bytes())?

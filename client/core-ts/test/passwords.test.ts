@@ -33,12 +33,15 @@ import {
   wrapUserKeyWithPin,
 } from "../src/passwords/bitwarden-crypto.ts";
 import {
+  customFieldDisclosure,
   decryptSyncCiphers,
   decryptSyncFolders,
+  filterCustomFieldsForGrant,
   filterItemsByFolder,
   matchBitwardenItems,
   loginPassword,
   normalizeBitwardenUrls,
+  type BitwardenItem,
 } from "../src/passwords/bitwarden.ts";
 import {
   PASSWORD_SEAL_INFO,
@@ -1299,6 +1302,113 @@ test("Hermes URL polyfill matches Node URL on userinfo, @ in query/fragment, IPv
   assert.equal(HermesURL.canParse("https://bank.example:notaport"), false);
 });
 
+test("Bitwarden custom fields: strict type filter (#8), name control-char folding (#7), and mode-aware disclosure (#1/#2/#4)", async () => {
+  const userKey = { encKey: new Uint8Array(32).fill(0x11), macKey: new Uint8Array(32).fill(0x22) };
+  const enc = (plain: string) => encryptEncString(utf8(plain), userKey, new Uint8Array(16).fill(0x02));
+  const ciphers = [
+    {
+      id: "bw-ssh-1",
+      type: 5,
+      name: await enc("Prod Bastion"),
+      sshKey: { privateKey: await enc("-----BEGIN OPENSSH PRIVATE KEY-----\nTEST\n-----END OPENSSH PRIVATE KEY-----") },
+      fields: [
+        { name: await enc("Host\r\nInjected"), value: await enc("bastion.example.com"), type: 0 },
+        { name: await enc("OTP Seed"), value: await enc("JBSWY3DPEHPK3PXP"), type: 1 },
+        { name: await enc("Short PIN"), value: await enc("123"), type: 1 },
+        { name: await enc("Use Agent"), value: await enc("true"), type: 2 },
+        { name: await enc("Linked Field"), value: await enc("100"), type: 3 },
+        { name: await enc("Unknown Type"), value: await enc("secret-unknown"), type: 99 },
+        { name: await enc("String Type"), value: await enc("secret-str-type"), type: "0" },
+        { name: await enc("Missing Type"), value: await enc("secret-missing-type") },
+      ],
+    },
+  ];
+  const items = await decryptSyncCiphers(ciphers as any, userKey);
+  assert.equal(items.length, 1);
+  // #8: only numeric types 0, 1, 2 kept; #7: CR/LF in field name folded to single space
+  assert.deepEqual(items[0]!.fields, [
+    { name: "Host Injected", value: "bastion.example.com", hidden: false },
+    { name: "OTP Seed", value: "JBSWY3DPEHPK3PXP", hidden: true },
+    { name: "Short PIN", value: "123", hidden: true },
+    { name: "Use Agent", value: "true", hidden: false },
+  ]);
+
+  // #1, #2, #4: disclosure reflects exactly what goes to notice vs command env per mode
+  assert.deepEqual(customFieldDisclosure(items[0]!.fields, "env"), {
+    noticeFields: ["Host Injected", "Use Agent"],
+    envFields: ["Host Injected", "OTP Seed", "Use Agent"],
+  });
+  for (const restricted of ["proxy", "ssh", "file"] as const) {
+    assert.deepEqual(customFieldDisclosure(items[0]!.fields, restricted), {
+      noticeFields: ["Host Injected", "Use Agent"],
+      envFields: ["Host Injected", "Use Agent"],
+    });
+  }
+});
+
+test("Bitwarden custom-field host matching (#6): scheme/user isolation, no outranking real URI, single score per item, skip hidden", () => {
+  const mk = (partial: Partial<BitwardenItem> & { id: string; name: string }): BitwardenItem => ({
+    cipherType: 1,
+    kind: "login",
+    uris: [],
+    uriRules: [],
+    fields: [],
+    ...partial,
+  });
+
+  // 1. Multiple weak subdomain hits in custom fields on one item NEVER outrank a real URI match on another item
+  const realUri = mk({ id: "real-uri", name: "App Login", uris: ["https://api.prod.example.com"] });
+  const noisyFields = mk({
+    id: "noisy-fields",
+    name: "Recovery Item",
+    fields: [
+      { name: "Recovery 1", value: "a@a.prod.example.com", hidden: false },
+      { name: "Recovery 2", value: "b@b.prod.example.com", hidden: false },
+      { name: "Recovery 3", value: "c@c.prod.example.com", hidden: false },
+      { name: "Recovery 4", value: "d@d.prod.example.com", hidden: false },
+      { name: "Recovery 5", value: "api.prod.example.com", hidden: false },
+    ],
+  });
+  const ranked = matchBitwardenItems([noisyFields, realUri], { uri: "https://api.prod.example.com" });
+  assert.equal(ranked[0]?.id, "real-uri");
+
+  // 2. HTTPS login does NOT match an SSH URI for the same host under another user
+  const httpsLogin = mk({
+    id: "https-login",
+    name: "Web Portal",
+    uris: ["https://prod.example.com"],
+    fields: [{ name: "Server", value: "prod.example.com", hidden: false }],
+  });
+  assert.deepEqual(matchBitwardenItems([httpsLogin], { uri: "ssh://root@prod.example.com" }), []);
+
+  // 3. Item WITH URIs: custom-field host only matches when query names same scheme and user
+  const withUri = mk({
+    id: "with-uri",
+    name: "Hybrid Entry",
+    uris: ["https://other.example.com"],
+    fields: [{ name: "Bastion", value: "ssh://deploy@prod.example.com", hidden: false }],
+  });
+  assert.equal(matchBitwardenItems([withUri], { uri: "ssh://deploy@prod.example.com" })[0]?.id, "with-uri");
+  assert.deepEqual(matchBitwardenItems([withUri], { uri: "ssh://root@prod.example.com" }), []);
+  assert.deepEqual(matchBitwardenItems([withUri], { uri: "https://prod.example.com" }), []);
+
+  // 4. Item with NO URIs (e.g. Bitwarden SSH key item): matches ssh://user@host and bare host, skips hidden fields
+  const sshKey = mk({
+    id: "ssh-key",
+    name: "Deploy Key",
+    cipherType: 5,
+    kind: "ssh_key",
+    fields: [
+      { name: "Host", value: "deploy@prod.example.com", hidden: false },
+      { name: "Hidden Host", value: "secret.example.com", hidden: true },
+    ],
+  });
+  assert.equal(matchBitwardenItems([sshKey], { uri: "ssh://deploy@prod.example.com", kind: "ssh_key" })[0]?.id, "ssh-key");
+  assert.deepEqual(matchBitwardenItems([sshKey], { uri: "ssh://other@prod.example.com", kind: "ssh_key" }), []);
+  assert.deepEqual(matchBitwardenItems([sshKey], { uri: "https://prod.example.com" }), []);
+  assert.deepEqual(matchBitwardenItems([sshKey], { uri: "ssh://secret.example.com", kind: "ssh_key" }), []);
+});
+
 test("Bitwarden answers a site's sign-in card: choices without secrets, single matched rule, org policy, Farview refusal", async () => {
   const email = "carol@example.com";
   const masterPassword = "carol-master";
@@ -1681,3 +1791,795 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   assert.equal(confirmedAgain.ok?.filled, true);
   assert.equal(fills.length, 7);
 });
+
+test("Bitwarden Round-2 (#4/#6/#7): login user check, port/case tie-break, single-label host, U+2028/2029, NBSP split", () => {
+  const mk = (partial: Partial<BitwardenItem> & { id: string; name: string }): BitwardenItem => ({
+    cipherType: 1,
+    kind: "login",
+    uris: [],
+    uriRules: [],
+    fields: [],
+    ...partial,
+  });
+
+  // (#4a) Login item with username=alice and custom field `ssh://box.example` (no user) must NOT match bob@box.example
+  const aliceLogin = mk({
+    id: "alice-login",
+    name: "Box Login",
+    username: "alice",
+    uris: ["https://portal.example"],
+    fields: [{ name: "SSH", value: "ssh://box.example", hidden: false }],
+  });
+  assert.deepEqual(matchBitwardenItems([aliceLogin], { uri: "ssh://bob@box.example" }), []);
+  assert.equal(matchBitwardenItems([aliceLogin], { uri: "ssh://alice@box.example" })[0]?.id, "alice-login");
+
+  // (#4b & R3 #3) For ssh:// queries, explicit port or username mismatch MUST score 0 (never enter card)
+  const wrongPort = mk({
+    id: "a-wrong-port",
+    name: "AAA Wrong Port",
+    cipherType: 5,
+    kind: "ssh_key",
+    fields: [{ name: "Host", value: "ssh://deploy@box.example:2200", hidden: false }],
+  });
+  const rightPort = mk({
+    id: "z-right-port",
+    name: "ZZZ Right Port",
+    cipherType: 5,
+    kind: "ssh_key",
+    fields: [{ name: "Host", value: "ssh://deploy@box.example:2222", hidden: false }],
+  });
+  const portRanked = matchBitwardenItems([wrongPort, rightPort], { uri: "ssh://deploy@box.example:2222", kind: "ssh_key" });
+  assert.deepEqual(portRanked.map((x) => x.id), ["z-right-port"]);
+
+  const wrongCase = mk({
+    id: "a-wrong-case",
+    name: "AAA Upper User",
+    cipherType: 5,
+    kind: "ssh_key",
+    fields: [{ name: "Host", value: "ssh://Deploy@box.example", hidden: false }],
+  });
+  const rightCase = mk({
+    id: "z-right-case",
+    name: "ZZZ Lower User",
+    cipherType: 5,
+    kind: "ssh_key",
+    fields: [{ name: "Host", value: "ssh://deploy@box.example", hidden: false }],
+  });
+  const caseRanked = matchBitwardenItems([wrongCase, rightCase], { uri: "ssh://deploy@box.example", kind: "ssh_key" });
+  assert.deepEqual(caseRanked.map((x) => x.id), ["z-right-case"]);
+
+  // R3 #3 exact repro: ssh://Deploy@box.example:2222 must return 0 matches for ssh://deploy@box.example:22
+  const bothWrong = mk({
+    id: "wrong-case-port",
+    name: "Wrong Case And Port",
+    cipherType: 5,
+    kind: "ssh_key",
+    fields: [{ name: "Host", value: "ssh://Deploy@box.example:2222", hidden: false }],
+  });
+  assert.deepEqual(matchBitwardenItems([bothWrong], { uri: "ssh://deploy@box.example:22", kind: "ssh_key" }), []);
+  assert.deepEqual(matchBitwardenItems([wrongPort], { uri: "ssh://deploy@box.example:2222", kind: "ssh_key" }), []);
+  assert.deepEqual(matchBitwardenItems([wrongCase], { uri: "ssh://deploy@box.example", kind: "ssh_key" }), []);
+
+  // (#4c) Single-label host on URI-less item matches explicit user@host:port and ssh:// forms
+  const nasKey = mk({
+    id: "nas-key",
+    name: "NAS Deploy",
+    cipherType: 5,
+    kind: "ssh_key",
+    fields: [{ name: "Host", value: "deploy@nas:22", hidden: false }],
+  });
+  assert.equal(matchBitwardenItems([nasKey], { uri: "ssh://deploy@nas:22", kind: "ssh_key" })[0]?.id, "nas-key");
+  assert.deepEqual(matchBitwardenItems([nasKey], { uri: "ssh://root@nas:22", kind: "ssh_key" }), []);
+
+  // (#6) U+2028 / U+2029 folded in field names during decrypt
+  const rawKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawKey[i] = (i * 5 + 1) & 0xff;
+  const userKey = splitSymmetricKey(rawKey);
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x04));
+  const decrypted = decryptSyncCiphers(
+    [
+      {
+        id: "u2028-item",
+        type: 5,
+        name: enc("Unicode Sep"),
+        sshKey: { privateKey: enc("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----") },
+        fields: [{ name: enc("Line\u2028Sep\u2029Name"), value: enc("val"), type: 0 }],
+      },
+    ],
+    userKey,
+  );
+  assert.equal(decrypted[0]?.fields?.[0]?.name, "Line Sep Name");
+
+  // (#7) NBSP (U+00A0) splits custom field tokens identically to ASCII whitespace
+  const nbspKey = mk({
+    id: "nbsp-key",
+    name: "NBSP Hosts",
+    cipherType: 5,
+    kind: "ssh_key",
+    fields: [{ name: "Hosts", value: "deploy@one.example\u00a0deploy@two.example", hidden: false }],
+  });
+  assert.equal(matchBitwardenItems([nbspKey], { uri: "ssh://deploy@two.example", kind: "ssh_key" })[0]?.id, "nbsp-key");
+
+  // (#1) filterCustomFieldsForGrant keeps only mode-disclosed fields
+  const mixedFields = [
+    { name: "Host", value: "prod.example.com", hidden: false },
+    { name: "OTP Seed", value: "JBSWY3DPEHPK3PXP", hidden: true },
+    { name: "Short Pin", value: "123", hidden: true },
+    { name: "dup-key", value: "longsecret1", hidden: true },
+    { name: "dup_key", value: "longsecret2", hidden: true },
+  ];
+  assert.deepEqual(
+    filterCustomFieldsForGrant(mixedFields, "env").map((f) => f.name),
+    ["Host", "OTP Seed"],
+  );
+  for (const mode of ["ssh", "proxy", "file"] as const) {
+    assert.deepEqual(
+      filterCustomFieldsForGrant(mixedFields, mode).map((f) => f.name),
+      ["Host"],
+    );
+  }
+});
+
+test("Bitwarden Round-2 (#1/#3): sealed grant trims fields by mode on device and itemId never falls back to same-name item", async () => {
+  const email = "dan@example.com";
+  const masterPassword = "dan-master-password";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const expectedHash = deriveMasterPasswordHash(masterKey, masterPassword);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 11 + 9) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretchMasterKey(masterKey), new Uint8Array(16).fill(0x05));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x06));
+
+  const syncPayload = {
+    profile: { email, key: protectedKey },
+    folders: [
+      { id: "f-a", name: enc("Folder A") },
+      { id: "f-b", name: enc("Folder B") },
+    ],
+    ciphers: [
+      {
+        id: "item-a",
+        type: 5,
+        folderId: "f-a",
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Shared Name"),
+        sshKey: { privateKey: enc("-----BEGIN OPENSSH PRIVATE KEY-----\nKEY-A\n-----END OPENSSH PRIVATE KEY-----") },
+        fields: [
+          { name: enc("Host"), value: enc("a.example.com"), type: 0 },
+          { name: enc("OTP Seed"), value: enc("JBSWY3DPEHPK3PXP"), type: 1 },
+          { name: enc("Short Pin"), value: enc("123"), type: 1 },
+          { name: enc("dup-key"), value: enc("hidden-dup-1"), type: 1 },
+          { name: enc("dup_key"), value: enc("hidden-dup-2"), type: 1 },
+        ],
+      },
+      {
+        id: "item-b",
+        type: 5,
+        folderId: "f-b",
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Shared Name"),
+        sshKey: { privateKey: enc("-----BEGIN OPENSSH PRIVATE KEY-----\nKEY-B\n-----END OPENSSH PRIVATE KEY-----") },
+        fields: [{ name: enc("Only B"), value: enc("from-item-b"), type: 0 }],
+      },
+    ],
+  };
+
+  const secureStore = new Map<string, Uint8Array>();
+  const postedGrants: Record<string, unknown>[] = [];
+  const stationPriv = new Uint8Array(32).fill(0x41);
+  const stationPub = x25519.getPublicKey(stationPriv);
+
+  const { host, core, push } = await started({ "GET /passwords/requests": { requests: [] } }, 0, undefined, ({ host: h }) => {
+    h.appKeys = true;
+    h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+    h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+    h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+    h.secureAsk = () => Effect.void;
+  });
+  await Effect.runPromise(Signer.make(host));
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw.test.local/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
+    if (req.url.startsWith("https://bw.test.local/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes("grant_type=refresh_token") && !form.includes(encodeURIComponent(expectedHash))) {
+        return Promise.resolve(jsonResponse(400, { error_description: "bad creds" }));
+      }
+      return Promise.resolve(jsonResponse(200, { access_token: "a", refresh_token: "r", expires_in: 3600, Key: protectedKey, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw.test.local/api/sync")) return Promise.resolve(jsonResponse(200, syncPayload));
+    return undefined;
+  });
+  stationReplies(host, (req) => {
+    if (req.method === "POST" && req.url.endsWith("/passwords/grants")) {
+      postedGrants.push(JSON.parse(fromUtf8(req.body ?? new Uint8Array())));
+      return { ok: true };
+    }
+    return undefined;
+  });
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "passwords", workspace: "ws" });
+  await host.settle();
+  assert.equal((await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw.test.local",
+    email,
+    masterPassword,
+    unlockMethod: "biometric",
+  })).ok?.status, "connected");
+
+  const pushReq = (id: string, mode: "ssh" | "env" | "proxy" | "file") => {
+    push("password-request", {
+      id,
+      ws: "ws",
+      chat: "CHAT/1",
+      session: "s1",
+      owner: "u1",
+      query: "Shared Name",
+      kind: "ssh_key",
+      reason: "Test " + mode,
+      command: "ssh host",
+      mode,
+      hosts: mode === "proxy" ? ["api.example.com"] : [],
+      box: `x25519:${hex(stationPub)}`,
+      at: Math.floor(host.nowMs() / 1000),
+      status: "pending",
+    });
+  };
+  const openGrant = (secretB64: string, reqId: string) => {
+    const raw = unb64url(secretB64);
+    const eph = raw.slice(0, 32);
+    const ct = raw.slice(32);
+    const sh = x25519.getSharedSecret(stationPriv, eph);
+    const slt = new Uint8Array(64);
+    slt.set(eph, 0);
+    slt.set(stationPub, 32);
+    const key = hkdf(sha256, sh, slt, utf8(PASSWORD_SEAL_INFO), 32);
+    return JSON.parse(fromUtf8(chacha20poly1305(key, new Uint8Array(12), utf8(passwordGrantContext("ws", reqId))).decrypt(ct)));
+  };
+
+  // (#1) Sealed grant payload per mode contains ONLY the fields disclosed on the card
+  let callId = 10;
+  for (const mode of ["ssh", "proxy", "file", "env"] as const) {
+    const reqId = `req-${mode}`;
+    pushReq(reqId, mode);
+    await host.settle();
+    const res = await askCall(host, core, ui, callId++, "password.approve", {
+      workspace: "ws",
+      request: reqId,
+      itemId: "item-a",
+      noticeFields: ["Host"],
+      envFields: mode === "env" ? ["Host", "OTP Seed"] : ["Host"],
+    });
+    assert.equal(res.ok?.matchedName, "Shared Name");
+    const opened = openGrant(postedGrants.at(-1)!.secret as string, reqId) as { fields: { custom?: string } };
+    const custom = JSON.parse(opened.fields.custom ?? "[]") as { name: string; value: string; hidden: boolean }[];
+    if (mode === "env") {
+      assert.deepEqual(custom.map((f) => f.name), ["Host", "OTP Seed"]);
+    } else {
+      assert.deepEqual(custom.map((f) => f.name), ["Host"]);
+    }
+    assert.equal(opened.fields.custom?.includes("Short Pin"), false);
+    assert.equal(opened.fields.custom?.includes("dup-key"), false);
+    assert.equal(opened.fields.custom?.includes("dup_key"), false);
+  }
+
+  // (R3 #1) Card field-list mismatch (e.g. sync added a field after card display) fails closed
+  const beforeDrift = postedGrants.length;
+  pushReq("req-drift-notice", "ssh");
+  await host.settle();
+  const driftNotice = await askCall(host, core, ui, callId++, "password.approve", {
+    workspace: "ws",
+    request: "req-drift-notice",
+    itemId: "item-a",
+    noticeFields: [],
+    envFields: [],
+  });
+  assert.equal(driftNotice.error?.code, "password_fields_changed");
+  assert.equal(postedGrants.length, beforeDrift);
+
+  pushReq("req-drift-env", "env");
+  await host.settle();
+  const driftEnv = await askCall(host, core, ui, callId++, "password.approve", {
+    workspace: "ws",
+    request: "req-drift-env",
+    itemId: "item-a",
+    noticeFields: ["Host"],
+    envFields: ["Host"], // OTP Seed was added after card display
+  });
+  assert.equal(driftEnv.error?.code, "password_fields_changed");
+  assert.equal(postedGrants.length, beforeDrift);
+
+  // (#3) Restrict visible folder to f-b (hiding item-a while same-name item-b is visible):
+  // approving with itemId="item-a" MUST fail with password_outside_folder, NEVER fall back to item-b
+  await askCall(host, core, ui, 50, "password.setSettings", { workspace: "ws", folderName: "Folder B" });
+  const beforeCount = postedGrants.length;
+  pushReq("req-moved", "ssh");
+  await host.settle();
+  const movedErr = await askCall(host, core, ui, 51, "password.approve", {
+    workspace: "ws",
+    request: "req-moved",
+    itemId: "item-a",
+    noticeFields: ["Host"],
+    envFields: ["Host"],
+  });
+  assert.equal(movedErr.error?.code, "password_outside_folder");
+  assert.equal(postedGrants.length, beforeCount);
+
+  // Unknown itemId MUST fail with password_no_match even when same-name item-b matches the query
+  pushReq("req-gone", "ssh");
+  await host.settle();
+  const goneErr = await askCall(host, core, ui, 52, "password.approve", {
+    workspace: "ws",
+    request: "req-gone",
+    itemId: "item-deleted",
+    noticeFields: [],
+    envFields: [],
+  });
+  assert.equal(goneErr.error?.code, "password_no_match");
+  assert.equal(postedGrants.length, beforeCount);
+});
+
+test("Bitwarden Round-3 (#2 & #5): auto-lock during askPerson rejects grant, and mode='ssh' without kind picks ssh_key over login URI", async () => {
+  const email = "r3@example.com";
+  const masterPassword = "r3-master-password";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const expectedHash = deriveMasterPasswordHash(masterKey, masterPassword);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 13 + 7) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretchMasterKey(masterKey), new Uint8Array(16).fill(0x07));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x08));
+
+  const syncPayload = {
+    profile: { email, key: protectedKey },
+    folders: [],
+    ciphers: [
+      {
+        id: "login-prod",
+        type: 1,
+        folderId: null,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Prod Web Login"),
+        login: {
+          username: enc("deploy"),
+          password: enc("web-pass-123"),
+          uris: [{ uri: enc("https://prod.example.com"), match: null }],
+        },
+        fields: [],
+      },
+      {
+        id: "ssh-prod",
+        type: 5,
+        folderId: null,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Prod Bastion Key"),
+        sshKey: { privateKey: enc("-----BEGIN OPENSSH PRIVATE KEY-----\nPROD-SSH\n-----END OPENSSH PRIVATE KEY-----") },
+        fields: [{ name: enc("Host"), value: enc("deploy@prod.example.com"), type: 0 }],
+      },
+    ],
+  };
+
+  const secureStore = new Map<string, Uint8Array>();
+  const postedGrants: Record<string, unknown>[] = [];
+  const stationPriv = new Uint8Array(32).fill(0x52);
+  const stationPub = x25519.getPublicKey(stationPriv);
+  let lockDuringPrompt = false;
+  let coreRef!: Awaited<ReturnType<typeof started>>["core"];
+  let uiRef!: ReturnType<Awaited<ReturnType<typeof started>>["core"]["connect"]>;
+
+  const { host, core, push } = await started({ "GET /passwords/requests": { requests: [] } }, 0, undefined, ({ host: h }) => {
+    h.appKeys = true;
+    h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+    h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+    h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+    h.secureAsk = () =>
+      Effect.promise(async () => {
+        if (lockDuringPrompt) {
+          // Simulate Bitwarden auto-locking while biometric dialog was open
+          await askCall(host, coreRef, uiRef, 999, "password.lock", { workspace: "ws" });
+        }
+      });
+  });
+  coreRef = core;
+  await Effect.runPromise(Signer.make(host));
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw.r3.local/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
+    if (req.url.startsWith("https://bw.r3.local/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes("grant_type=refresh_token") && !form.includes(encodeURIComponent(expectedHash))) {
+        return Promise.resolve(jsonResponse(400, { error_description: "bad creds" }));
+      }
+      return Promise.resolve(jsonResponse(200, { access_token: "a", refresh_token: "r", expires_in: 3600, Key: protectedKey, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw.r3.local/api/sync")) return Promise.resolve(jsonResponse(200, syncPayload));
+    return undefined;
+  });
+  stationReplies(host, (req) => {
+    if (req.method === "POST" && req.url.endsWith("/passwords/grants")) {
+      postedGrants.push(JSON.parse(fromUtf8(req.body ?? new Uint8Array())));
+      return { ok: true };
+    }
+    return undefined;
+  });
+  const ui = core.connect();
+  uiRef = ui;
+  const values = new Map<number, unknown>();
+  subscribe(core, ui, 1, { topic: "passwords", workspace: "ws" });
+  await host.settle();
+  assert.equal(
+    (
+      await askCall(host, core, ui, 2, "password.connect", {
+        workspace: "ws",
+        serverUrl: "https://bw.r3.local",
+        email,
+        masterPassword,
+        unlockMethod: "biometric",
+      })
+    ).ok?.status,
+    "connected",
+  );
+
+  // (R3 #5) Request mode="ssh" with NO kind: candidate list must pick ssh-prod (NOT login-prod with official URI)
+  push("password-request", {
+    id: "req-ssh-nokind",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "ssh://deploy@prod.example.com",
+    uri: "ssh://deploy@prod.example.com",
+    reason: "SSH into prod",
+    command: "ssh deploy@prod.example.com",
+    mode: "ssh",
+    hosts: [],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  await host.settle();
+  apply(host, values);
+  const pendingRow = (v(values, 1) as { requests: { id: string; matchedItem?: { id: string; kind: string } }[] }).requests.find(
+    (p) => p.id === "req-ssh-nokind",
+  );
+  assert.equal(pendingRow?.matchedItem?.id, "ssh-prod", "mode='ssh' without kind must match ssh_key over login URI");
+  assert.equal(pendingRow?.matchedItem?.kind, "ssh_key");
+
+  // (R3 #2) Auto-lock while askPerson biometric dialog is open MUST reject grant after askPerson returns
+  lockDuringPrompt = true;
+  const lockErr = await askCall(host, core, ui, 3, "password.approve", {
+    workspace: "ws",
+    request: "req-ssh-nokind",
+    itemId: "ssh-prod",
+    noticeFields: ["Host"],
+    envFields: ["Host"],
+  });
+  assert.equal(lockErr.error?.code, "password_locked", `expected password_locked after auto-lock during askPerson, got: ${JSON.stringify(lockErr)}`);
+  assert.equal(postedGrants.length, 0);
+});
+
+test("Bitwarden Round-4 (#2a/#2b/#3): sshMode strict schemeless matching, name-100 conflict exclusion, and approve re-verifies bound item URI", async () => {
+  const mk = (p: Partial<BitwardenItem> & { id: string; name: string }): BitwardenItem => ({
+    cipherType: 5,
+    kind: "ssh_key",
+    uris: [],
+    fields: [],
+    ...p,
+  });
+
+  // (#2a) mode="ssh" with schemeless uri="deploy@box.example:22" MUST enforce strict user case & explicit port
+  const wrongCasePort = mk({
+    id: "wrong-cp",
+    name: "Wrong Case Port",
+    fields: [{ name: "Host", value: "ssh://Deploy@box.example:2222", hidden: false }],
+  });
+  const rightSsh = mk({
+    id: "right-ssh",
+    name: "Right SSH",
+    fields: [{ name: "Host", value: "ssh://deploy@box.example:22", hidden: false }],
+  });
+  assert.deepEqual(
+    matchBitwardenItems([wrongCasePort], { uri: "deploy@box.example:22", kind: "ssh_key", sshMode: true }),
+    [],
+  );
+  assert.deepEqual(
+    matchBitwardenItems([wrongCasePort, rightSsh], { uri: "deploy@box.example:22", kind: "ssh_key", sshMode: true }).map((x) => x.id),
+    ["right-ssh"],
+  );
+
+  // (#2b) Exact-name match (100) MUST NOT outrank or enter card when item has an explicit host/user conflict
+  const wrongHostSameName = mk({
+    id: "wrong-host-same-name",
+    name: "Prod Bastion",
+    fields: [{ name: "Host", value: "ssh://deploy@staging.example.com", hidden: false }],
+  });
+  const wrongUserSameName = mk({
+    id: "wrong-user-same-name",
+    name: "Prod Bastion",
+    fields: [{ name: "Host", value: "ssh://root@prod.example.com", hidden: false }],
+  });
+  const rightHostDiffName = mk({
+    id: "right-host-diff-name",
+    name: "Other Key Name",
+    fields: [{ name: "Host", value: "ssh://deploy@prod.example.com", hidden: false }],
+  });
+  const noHostSameName = mk({
+    id: "no-host-same-name",
+    name: "Prod Bastion",
+    fields: [{ name: "Env", value: "production", hidden: false }],
+  });
+  assert.deepEqual(
+    matchBitwardenItems([wrongHostSameName, wrongUserSameName, rightHostDiffName], {
+      name: "Prod Bastion",
+      uri: "deploy@prod.example.com",
+      kind: "ssh_key",
+      sshMode: true,
+    }).map((x) => x.id),
+    ["right-host-diff-name"],
+  );
+  // Item with no URI and no host-like custom field has no explicit conflict and still matches by name
+  assert.deepEqual(
+    matchBitwardenItems([wrongHostSameName, noHostSameName], {
+      name: "Prod Bastion",
+      uri: "deploy@prod.example.com",
+      kind: "ssh_key",
+      sshMode: true,
+    }).map((x) => x.id),
+    ["no-host-same-name"],
+  );
+
+  // (#2a + #3) End-to-end view + approve:
+  // - mode="ssh" schemeless uri rejects Deploy:2222 in candidate listing
+  // - sync mutating bound item's Host from a.example.com -> b.example.com (unchanged noticeFields=["Host"]) fails closed on approve
+  const email = "r4@example.com";
+  const masterPassword = "r4-master-password";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const expectedHash = deriveMasterPasswordHash(masterKey, masterPassword);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 17 + 3) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretchMasterKey(masterKey), new Uint8Array(16).fill(0x09));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x0a));
+
+  let hostVal = "deploy@a.example.com:22";
+  const makeSync = () => ({
+    profile: { email, key: protectedKey },
+    folders: [],
+    ciphers: [
+      {
+        id: "item-a",
+        type: 5,
+        folderId: null,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Box A Key"),
+        sshKey: { privateKey: enc("-----BEGIN OPENSSH PRIVATE KEY-----\nKEY-A\n-----END OPENSSH PRIVATE KEY-----") },
+        fields: [{ name: enc("Host"), value: enc(hostVal), type: 0 }],
+      },
+      {
+        id: "item-wrong-cp",
+        type: 5,
+        folderId: null,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Wrong Case Port"),
+        sshKey: { privateKey: enc("-----BEGIN OPENSSH PRIVATE KEY-----\nKEY-W\n-----END OPENSSH PRIVATE KEY-----") },
+        fields: [{ name: enc("Host"), value: enc("ssh://Deploy@box.example:2222"), type: 0 }],
+      },
+    ],
+  });
+
+  const secureStore = new Map<string, Uint8Array>();
+  const postedGrants: Record<string, unknown>[] = [];
+  const stationPriv = new Uint8Array(32).fill(0x61);
+  const stationPub = x25519.getPublicKey(stationPriv);
+  const { host, core, push } = await started({ "GET /passwords/requests": { requests: [] } }, 0, undefined, ({ host: h }) => {
+    h.appKeys = true;
+    h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+    h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+    h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+    h.secureAsk = () => Effect.void;
+  });
+  await Effect.runPromise(Signer.make(host));
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw.r4.local/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
+    if (req.url.startsWith("https://bw.r4.local/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes("grant_type=refresh_token") && !form.includes(encodeURIComponent(expectedHash))) {
+        return Promise.resolve(jsonResponse(400, { error_description: "bad creds" }));
+      }
+      return Promise.resolve(jsonResponse(200, { access_token: "a", refresh_token: "r", expires_in: 3600, Key: protectedKey, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw.r4.local/api/sync")) return Promise.resolve(jsonResponse(200, makeSync()));
+    return undefined;
+  });
+  stationReplies(host, (req) => {
+    if (req.method === "POST" && req.url.endsWith("/passwords/grants")) {
+      postedGrants.push(JSON.parse(fromUtf8(req.body ?? new Uint8Array())));
+      return { ok: true };
+    }
+    return undefined;
+  });
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(core, ui, 1, { topic: "passwords", workspace: "ws" });
+  await host.settle();
+  assert.equal(
+    (
+      await askCall(host, core, ui, 2, "password.connect", {
+        workspace: "ws",
+        serverUrl: "https://bw.r4.local",
+        email,
+        masterPassword,
+        unlockMethod: "biometric",
+      })
+    ).ok?.status,
+    "connected",
+  );
+
+  // (#2a) Schemeless uri="deploy@box.example:22" with mode="ssh" must NOT match item-wrong-cp
+  push("password-request", {
+    id: "req-r4-schemeless",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "deploy@box.example:22",
+    uri: "deploy@box.example:22",
+    reason: "SSH check",
+    command: "ssh deploy@box.example",
+    mode: "ssh",
+    hosts: [],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  push("password-request", {
+    id: "req-r4-mutate",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "Box A Key",
+    uri: "deploy@a.example.com:22",
+    reason: "SSH box A",
+    command: "ssh deploy@a.example.com",
+    mode: "ssh",
+    hosts: [],
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  await host.settle();
+  apply(host, values);
+  const rows = (v(values, 1) as { requests: { id: string; matchedItem?: { id: string } }[] }).requests;
+  assert.equal(rows.find((r) => r.id === "req-r4-schemeless")?.matchedItem, undefined, "schemeless mode=ssh must reject Deploy:2222");
+  assert.equal(rows.find((r) => r.id === "req-r4-mutate")?.matchedItem?.id, "item-a");
+
+  // (#3) Vault sync changes item-a Host from a.example.com -> b.example.com (noticeFields stays ["Host"])
+  hostVal = "deploy@b.example.com:22";
+  assert.ok((await askCall(host, core, ui, 3, "password.sync", { workspace: "ws" })).ok);
+  const mutateErr = await askCall(host, core, ui, 4, "password.approve", {
+    workspace: "ws",
+    request: "req-r4-mutate",
+    itemId: "item-a",
+    noticeFields: ["Host"],
+    envFields: ["Host"],
+  });
+  assert.equal(mutateErr.error?.code, "password_no_match", `expected password_no_match when Host mutated A->B, got: ${JSON.stringify(mutateErr)}`);
+  assert.equal(postedGrants.length, 0);
+});
+
+test("Bitwarden Round-5 (#1/#2): SSH exact host & symmetric port-22 check, tightened host field names, and non-SSH no-exclusion", () => {
+  const mk = (p: Partial<BitwardenItem> & { id: string; name: string }): BitwardenItem => ({
+    cipherType: 5,
+    kind: "ssh_key",
+    uris: [],
+    fields: [],
+    ...p,
+  });
+
+  // (#1) SSH rejects subdomain matches on both URI and custom fields
+  const sshUriParent = mk({ id: "ssh-uri-parent", name: "Prod URI", uris: ["ssh://prod.example.com:22"] });
+  const sshFieldParent = mk({
+    id: "ssh-field-parent",
+    name: "Prod Field",
+    fields: [{ name: "Host", value: "ssh://prod.example.com:22", hidden: false }],
+  });
+  assert.deepEqual(
+    matchBitwardenItems([sshUriParent, sshFieldParent], { uri: "ssh://backup.prod.example.com:22", kind: "ssh_key", sshMode: true }),
+    [],
+  );
+  assert.deepEqual(
+    matchBitwardenItems([sshUriParent, sshFieldParent], { uri: "ssh://prod.example.com:22", kind: "ssh_key", sshMode: true }).map((x) => x.id),
+    ["ssh-uri-parent", "ssh-field-parent"],
+  );
+
+  // (#1) SSH default port 22 applies symmetrically to both candidate and query
+  const defaultPortCand = mk({
+    id: "default-22",
+    name: "Default 22",
+    fields: [{ name: "Host", value: "ssh://deploy@box.example", hidden: false }],
+  });
+  assert.deepEqual(
+    matchBitwardenItems([defaultPortCand], { uri: "ssh://deploy@box.example:2222", kind: "ssh_key", sshMode: true }),
+    [],
+  );
+  assert.deepEqual(
+    matchBitwardenItems([defaultPortCand], { uri: "ssh://deploy@box.example:22", kind: "ssh_key", sshMode: true }).map((x) => x.id),
+    ["default-22"],
+  );
+
+  // (#2) Non-SSH (name + HTTPS) login with no URIs and visible field config=deploy.yaml is NOT excluded
+  const webLoginWithYaml = mk({
+    id: "web-yaml",
+    name: "Deploy Console",
+    cipherType: 1,
+    kind: "login",
+    fields: [{ name: "config", value: "deploy.yaml", hidden: false }],
+  });
+  assert.deepEqual(
+    matchBitwardenItems([webLoginWithYaml], { name: "Deploy Console", uri: "https://console.example.com", kind: "login" }).map((x) => x.id),
+    ["web-yaml"],
+  );
+
+  // (#2) Bare domain in non-host field (Notes/Config) neither matches nor excludes; Host/Server/Hostname and URL/user@host do
+  const bareInNotes = mk({
+    id: "bare-notes",
+    name: "Notes Key",
+    fields: [{ name: "Notes", value: "prod.example.com", hidden: false }],
+  });
+  const bareInHostname = mk({
+    id: "bare-hostname",
+    name: "Hostname Key",
+    fields: [{ name: "Hostname", value: "prod.example.com", hidden: false }],
+  });
+  const urlInNotes = mk({
+    id: "url-notes",
+    name: "URL Notes Key",
+    fields: [{ name: "Notes", value: "ssh://deploy@prod.example.com", hidden: false }],
+  });
+  const userHostInNotes = mk({
+    id: "userhost-notes",
+    name: "UserHost Notes Key",
+    fields: [{ name: "Notes", value: "deploy@prod.example.com", hidden: false }],
+  });
+  assert.deepEqual(
+    matchBitwardenItems([bareInNotes], { uri: "ssh://deploy@prod.example.com", kind: "ssh_key", sshMode: true }),
+    [],
+  );
+  assert.deepEqual(
+    matchBitwardenItems([bareInHostname, urlInNotes, userHostInNotes], { uri: "ssh://deploy@prod.example.com", kind: "ssh_key", sshMode: true })
+      .map((x) => x.id)
+      .sort(),
+    ["bare-hostname", "url-notes", "userhost-notes"],
+  );
+  // Non-host field containing another dotted token does NOT trigger SSH conflict exclusion
+  const sshConfigYaml = mk({
+    id: "ssh-config-yaml",
+    name: "Bastion Key",
+    fields: [{ name: "Config", value: "deploy.yaml", hidden: false }],
+  });
+  assert.deepEqual(
+    matchBitwardenItems([sshConfigYaml], { name: "Bastion Key", uri: "ssh://deploy@prod.example.com", kind: "ssh_key", sshMode: true }).map((x) => x.id),
+    ["ssh-config-yaml"],
+  );
+  // Host/Server/Hostname field with a different host DOES trigger SSH conflict exclusion
+  const sshWrongHostname = mk({
+    id: "ssh-wrong-hostname",
+    name: "Bastion Key",
+    fields: [{ name: "Server", value: "other.example.com", hidden: false }],
+  });
+  assert.deepEqual(
+    matchBitwardenItems([sshWrongHostname], { name: "Bastion Key", uri: "ssh://deploy@prod.example.com", kind: "ssh_key", sshMode: true }),
+    [],
+  );
+});
+

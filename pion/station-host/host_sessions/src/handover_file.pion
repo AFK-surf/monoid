@@ -72,7 +72,12 @@ fn write_handover_file(run : String, sessions : Array[base_codec::Json]) -> Resu
 // actor that has any), its notices with it.
 fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new()) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  let told = fn(key : String) -> Array[String] { notices.get(key).unwrap_or([]) }
+  let told = fn(key : String) -> Array[String] {
+    let raw = notices.get(key).unwrap_or([])
+    let cleaned : Array[String] = []
+    for t in raw { cleaned.push(redact_password_notice_for_handover(t)) }
+    cleaned
+  }
   let seen : Map[String, Bool] = Map::new()
   if runners.length() > 0 {
     let ids = match left_runners_sys(station_drivers::runners_dir(data, "/")) { Ok(v) => v; Err(_) => [] }
@@ -133,12 +138,37 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
   out
 }
 
+// Strip item field values and usernames from an undelivered password-manager approval notice
+// before writing `run/handover.json`, so no password item values ever touch disk.
+pub fn redact_password_notice_for_handover(text : String) -> String {
+  let lines = text.split("\n")
+  if lines.length() == 0 { return text }
+  let head = lines[0]
+  if !head.starts_with("Password manager request ") || !head.contains(" was approved") {
+    return text
+  }
+  let mut stripped = false
+  let kept : Array[String] = []
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    if line.starts_with("Field ") || line.starts_with("Username in ") {
+      stripped = true
+      continue
+    }
+    kept.push(line)
+  }
+  if stripped {
+    kept.push("Note: item username and custom field values were omitted from this handover notice across station restart.")
+  }
+  kept.join("\n")
+}
+
 // The notices told each session and not taken yet, by session, as a handover carries them (their texts, in order).
 fn pending_notices(n : InboxNotices) -> Map[String, Array[String]] {
   let out : Map[String, Array[String]] = Map::new()
   for key in n.pending.keys() {
     let texts : Array[String] = []
-    for x in n.pending[key] { texts.push(x.text) }
+    for x in n.pending[key] { texts.push(redact_password_notice_for_handover(x.text)) }
     if texts.length() > 0 { out.set(key, texts) }
   }
   out

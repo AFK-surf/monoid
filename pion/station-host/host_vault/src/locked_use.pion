@@ -37,6 +37,7 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     Ok(RunGrant::{
       id: id, mode: mode, hosts: record.hosts, locked:true, signer:record.signer,device:record.device,sign_key:record.sign_key, secret: record.secret, variable:variable,filename:record.filename, username:record.username, version: key, until: next,
       run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
+      extra_scrub: empty_imm_strings(),
     })
   })
 }

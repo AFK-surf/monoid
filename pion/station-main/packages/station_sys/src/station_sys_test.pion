@@ -163,3 +163,43 @@ test "decode_sys_event parses fs, proc, ctrl, and signal frames" {
     "fixed-size tag with trailing bytes must return None",
   )
 }
+
+test "check_nul_spawn rejects NUL in env value naming only key, never value" {
+  let opts = SpawnOptions::{
+    program: "/bin/true",
+    args: [],
+    env: Some(["STILLFAIL_FIELD_SECRET_TOKEN=LEAK_BEFORE\x00LEAK_AFTER"]),
+    cwd: ".",
+    new_pgid: false,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let err = match check_nul_spawn(opts) {
+    Some(e) => e
+    None => panic("check_nul_spawn must reject NUL in env value")
+  }
+  expect(err.contains("STILLFAIL_FIELD_SECRET_TOKEN"), "error names env key: " + err)
+  expect(err.contains("NUL"), "error mentions NUL: " + err)
+  expect(!err.contains("LEAK_BEFORE") && !err.contains("LEAK_AFTER"), "error must never leak env value: " + err)
+
+  let ok_opts = SpawnOptions::{
+    program: "/bin/true",
+    args: ["--flag"],
+    env: Some(["STILLFAIL_FIELD_OK=clean"]),
+    cwd: ".",
+    new_pgid: false,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  expect(
+    match check_nul_spawn(ok_opts) {
+      None => true
+      Some(_) => false
+    },
+    "clean SpawnOptions allowed",
+  )
+}

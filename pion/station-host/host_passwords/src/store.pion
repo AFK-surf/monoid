@@ -139,7 +139,6 @@ fn commit_pending_decision(
   new_status : String,
   updated_req : base_codec::Json,
   now_ms : Int64 = 0L,
-  notify : Option[(String, String)] = None,
 ) -> Result[Bool, String] {
   let body = base_codec::json_stringify(updated_req)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
@@ -152,10 +151,6 @@ fn commit_pending_decision(
     }
     if now_ms > 0L {
       close_password_card_in_tx(t, updated_req, now_ms)?
-      match notify {
-        Some((session, text)) => notify_session_in_tx(t, session, text, now_ms)?
-        None => ()
-      }
     }
     Ok(true)
   })
@@ -455,38 +450,6 @@ fn close_password_card_in_tx(t : sql_db::Db, req : base_codec::Json, now_ms : In
     }
     None => ()
   }
-  Ok(())
-}
-
-fn notify_session_in_tx(t : sql_db::Db, session : String, text : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
-  let th = match t.first(
-    "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
-    [base_codec::json_str(session)],
-  )? {
-    Some(r) => r
-    None => return Ok(())
-  }
-  let tid = match row_i64(th, "id") {
-    Some(v) => v
-    None => return Ok(())
-  }
-  let msg = station_store::NewMessage::{
-    thread: tid,
-    ts: None,
-    author_kind: "station",
-    author: "station",
-    agent_identity: None,
-    text: Some(text),
-    attachments: None,
-    quotes: None,
-    declared: None,
-    client: None,
-    card: None,
-    options: None,
-    proposal: None,
-    at: now_ms,
-  }
-  let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[session])?
   Ok(())
 }
 

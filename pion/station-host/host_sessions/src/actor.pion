@@ -276,8 +276,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
               remoting.events.tell(ev.name, data_j, to_j, Some(ev.key))
               if ev.wake_session != "" {
-                owner.inbox_changed = true
-                pw_woke = true
+                if ev.notice_text != "" {
+                  match owner.notices.push(db, ev.wake_session, ev.notice_text, now_tick) {
+                    Ok(true) => {
+                      owner.inbox_changed = true
+                      pw_woke = true
+                    }
+                    Err(e) => io_eprintln(w, "could not queue password notice: " + e.message)
+                    _ => ()
+                  }
+                } else {
+                  owner.inbox_changed = true
+                  pw_woke = true
+                }
               }
             }
             if pw_woke {

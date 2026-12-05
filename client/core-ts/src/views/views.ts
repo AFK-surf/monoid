@@ -1198,7 +1198,7 @@ export type ViewsEnv = {
   /// (views/vault.ts askAnswers): each `{answer, lasts?}`, in the order asked.
   vaultAnswers?: (workspace: string, asks: VaultAskOf[]) => J[];
   /// How an agent's request for a third-party password manager item is answered on this device (views/passwords.ts).
-  passwordAnswer?: (workspace: string, ask: { request: string; query?: string; uri?: string; kind?: "token" | "login" | "ssh_key" }) => J;
+  passwordAnswer?: (workspace: string, ask: { request: string; query?: string; uri?: string; kind?: "token" | "login" | "ssh_key"; mode?: string }) => J;
   /// How a workspace's members' devices reach its stations (views/ways.ts), from `/v1/me`; undefined while no account's
   /// is held.
   ways?: (workspace: string) => WaysView | undefined;
@@ -1678,6 +1678,7 @@ export class Views implements Owner {
       ...(typeof ask.query === "string" ? { query: ask.query } : {}),
       ...(typeof ask.uri === "string" ? { uri: ask.uri } : {}),
       ...(ask.kind === "token" || ask.kind === "login" || ask.kind === "ssh_key" ? { kind: ask.kind } : {}),
+      ...(typeof ask.mode === "string" ? { mode: ask.mode } : {}),
     });
     if (!isObject(ans)) return card;
     return { ...card, passwordAsk: { ...ask, ...ans } };
