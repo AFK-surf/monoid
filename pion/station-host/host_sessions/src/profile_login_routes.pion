@@ -12,8 +12,9 @@ fn profile_login_words(words : host_upkeep::Words, ask : host_mesh::MemberAsk) -
   }
 }
 
+// P1-3: Member routes NEVER match empty-workspace (local-admin) logins.
 fn profile_login_same_workspace(p : ProfileLogin, ws : String) -> Bool {
-  p.workspace == "" || ws == "" || p.workspace == ws
+  p.workspace != "" && ws != "" && p.workspace == ws
 }
 
 fn ProfileDoor::pending_login_route(self : ProfileDoor, w : World, pool : Option[WaitPool], connects : Option[host_connects::ConnectsHandle], ask : host_mesh::MemberAsk, path : String, publish : () -> Unit) -> Option[Option[host_http::Reply]] {
@@ -43,7 +44,7 @@ fn ProfileDoor::pending_login_route(self : ProfileDoor, w : World, pool : Option
     }
     match (pool, connects) {
       (Some(wp), Some(svc)) => {
-        let job = LoginBrowserJob::{connects:svc,url:url,ask:ask}
+        let job = LoginBrowserJob::{connects:svc,session_key:"profile-login:" + ws + ":" + id,url:url,ask:ask}
         return if wp.submit(Job::LoginBrowser(job)) { Some(None) } else { Some(Some(said(503,"the station's browser is busy"))) }
       }
       _ => return Some(Some(said(409,"station browser is not available")))

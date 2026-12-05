@@ -56,7 +56,7 @@ fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
   None
 }
 
-fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "") -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = mcp_error(401,"unknown session token")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -354,7 +354,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               Some(result) => result
               None => return None
             }
-            "station_version" => handle_station_version_mcp(w, owner.data, coerced)
+            "station_version" => handle_station_version_mcp(w, owner.data, app, coerced)
             "station_move" => match moves {
               Some(m) => { m.tool_later(base_codec::json_stringify(coerced),session,workspace.unwrap_or(""),base_codec::json_stringify(id),done); return None }
               None => text_result("moving chats is not available on this station",true)

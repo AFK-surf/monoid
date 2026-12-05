@@ -211,9 +211,17 @@ fn read_auto_update_when(w : World, data : String) -> Option[base_codec::Json] {
   }
 }
 
-fn has_release_override(data : String) -> Bool {
-  match station_sys::read_file_strict(data + "/release-override.json") {
-    Ok(raw) => raw.length() > 0
+// P1-6: Read the real `OVERRIDE` file written in the app directory (station/src/updates/override.ts:79, update.pion:773).
+fn has_release_override(app_dir : String) -> Bool {
+  if app_dir == "" { return false }
+  match station_sys::read_file_strict(app_dir + "/OVERRIDE") {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+      Ok(doc) => {
+        let k = field(doc, "kind")
+        k == "bundle" || k == "overlay"
+      }
+      Err(_) => false
+    }
     Err(_) => false
   }
 }
@@ -275,7 +283,7 @@ fn apply_station_version_wait(
   }
 }
 
-fn handle_station_version_mcp(w : World, data : String, args : base_codec::Json) -> base_codec::Json {
+fn handle_station_version_mcp(w : World, data : String, app_dir : String, args : base_codec::Json) -> base_codec::Json {
   let act = field(args, "action").trim()
   let effective = if act == "" { "list" } else { act }
   if effective != "list" && effective != "update" && effective != "back" && effective != "wait" {
@@ -283,7 +291,7 @@ fn handle_station_version_mcp(w : World, data : String, args : base_codec::Json)
   }
   if effective == "wait" {
     let clear = match base_codec::json_get(args, "clear") { Some(Bool(true)) => true; _ => false }
-    let has_ov = has_release_override(data)
+    let has_ov = has_release_override(app_dir)
     if clear {
       match host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
         Ok(apply_station_version_wait(fs, None, has_ov, clock_now_ms(w)))

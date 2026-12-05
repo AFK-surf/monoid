@@ -120,7 +120,7 @@ fn build_overview_fields(
   }
   let by = match viewer { Some(v) => v.email; None => "local" }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
-  let logins_arr = match profile_logins { Some(pl) => pl.overview_json(); None => [] }
+  let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
   base_codec::json_obj([
     ("connects", base_codec::json_arr(connects_arr)),

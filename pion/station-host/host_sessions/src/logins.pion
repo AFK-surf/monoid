@@ -69,6 +69,8 @@ struct Logins {
   sent : Map[String,LoginPeer]
   // Recently ended remote logins kept so `again` replacement notices (`from`) can register the new id in `sent`.
   ended_sent : Map[String,LoginPeer]
+  // One-shot callback relay gate shared with WaitPool worker (prevents double-relay while keeping 409/503 retryable).
+  relayed_gate : Mutex[Map[String,Bool]]
   mut next_event : Int64
   // What to tell agents, said by the actor once it may (`take_tells`).
   mut tells : Array[LoginTell]
@@ -83,7 +85,7 @@ fn open_logins(data : String) -> Logins {
     }
     Err(_) => ()
   }
-  Logins::{data:data,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),next_event:LOGIN_EVENTS,tells:[]}
+  Logins::{data:data,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),next_event:LOGIN_EVENTS,tells:[]}
 }
 
 fn login_now() -> Int64 { host_shim::wall_ms() }

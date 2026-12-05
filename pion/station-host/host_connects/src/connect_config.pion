@@ -604,11 +604,20 @@ pub fn find_slack_connect_cfg(
     return Err("no enabled Slack bot matching " + bot_arg + " in this workspace")
   }
   if session_runtime != "" {
+    let by_rt : Array[LiveConnectConfig] = []
     for c in in_ws {
-      if c.bind_runtime == session_runtime { return Ok(c) }
+      if c.bind_runtime == session_runtime { by_rt.push(c) }
     }
+    if by_rt.length() == 1 { return Ok(by_rt[0]) }
   }
-  if in_ws.length() > 0 { return Ok(in_ws[0]) }
+  if in_ws.length() == 1 { return Ok(in_ws[0]) }
+  if in_ws.length() > 1 {
+    let names : Array[String] = []
+    for c in in_ws {
+      names.push(if c.name != "" { c.id + " (" + c.name + ")" } else { c.id })
+    }
+    return Err("multiple Slack bots available (" + names.join(", ") + "): pass bot to choose one")
+  }
   Err("no matching enabled slack connect in this workspace")
 }
 

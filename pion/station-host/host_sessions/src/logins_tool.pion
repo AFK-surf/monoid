@@ -257,9 +257,12 @@ fn Remoting::logins_said(self : Remoting) -> Unit {
 }
 
 // Relays a validated loopback callback to the login command on the wait pool (logins/relay.ts).
+// P1-1: Listener ownership verification runs here off the sessions actor; on 409 the relay gate is released so retry remains possible.
 struct LoginCallbackJob {
   stop : host_runtime::CancelToken
-  order : ImmArray[String]
+  login_id : String
+  root_pid : Int
+  relayed_gate : Mutex[Map[String,Bool]]
   port : Int
   method : String
   path : String
@@ -269,9 +272,27 @@ struct LoginCallbackJob {
 }
 
 fn LoginCallbackJob::run(self : LoginCallbackJob, w : World) -> Unit {
+  let addrs = match login_listener_addresses(w,self.root_pid,self.port) {
+    Ok(a) => a
+    Err((st,msg)) => {
+      let g = self.relayed_gate.lock()
+      let _ = g.remove(self.login_id)
+      self.relayed_gate.unlock()
+      self.ask.answer(st,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(msg))])))
+      return
+    }
+  }
+  let order = login_callback_order(addrs)
+  if order.length() == 0 {
+    let g = self.relayed_gate.lock()
+    let _ = g.remove(self.login_id)
+    self.relayed_gate.unlock()
+    self.ask.answer(409,"application/json","{\"error\":\"the login command does not listen on a loopback address\"}")
+    return
+  }
   let req_headers : Array[(String,String)] = []
   for kv in self.headers.to_array() { req_headers.push(kv) }
-  match login_callback_send(w,self.stop,self.order.to_array(),self.port,self.method,self.path,req_headers,self.body) {
+  match login_callback_send(w,self.stop,order,self.port,self.method,self.path,req_headers,self.body) {
     Ok(resp) => {
       let hdr_fs : Array[(String,base_codec::Json)] = []
       for kv in resp.headers { hdr_fs.push((kv.0,base_codec::json_str(kv.1))) }
@@ -328,7 +349,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
     if viewer.read_only() { return no(403,"read-only") }
     let url = match self.logins.browser_url(id,inws) { Ok(u) => u; Err((st,msg)) => return no(st,msg) }
     let svc = match connects { Some(c) => c; None => return no(409,"station browser is not available") }
-    let job = LoginBrowserJob::{connects:svc,url:url,ask:ask}
+    let job = LoginBrowserJob::{connects:svc,session_key:"login:" + viewer.workspace + ":" + id,url:url,ask:ask}
     return if pool.submit(Job::LoginBrowser(job)) { Some(None) } else { no(503,"the station's browser is busy") }
   }
   if ask.method == "POST" && parts.length() == 3 && parts[2] == "callback" {
@@ -337,32 +358,44 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
     let cb_method = field(body,"method")
     let cb_path = field(body,"path")
     if cb_method == "" || cb_path == "" { return no(400,"method and path") }
+    match validate_callback_path(cb_path) { Err(e) => return no(400,e); Ok(_) => () }
     let cb_body_b64 = match base_codec::json_get(body,"body") { Some(Str(s)) => Some(s); _ => None }
     let back = match self.logins.manager.check_callback(id,Some(inws),cb_method,cb_path,cb_body_b64) {
       Ok(b) => b
       Err(r) => return no(r.status,r.message)
     }
-    // P1-1: verify listener process belongs to this login command or its descendants before relaying.
-    let root_pid = match self.logins.procs.get(id) { Some(p) => p.child.pid; None => 0 }
-    let addrs = match login_listener_addresses(root_pid,back.port) {
-      Ok(a) => a
-      Err((st,msg)) => return no(st,msg)
-    }
     let filtered : Array[(String,String)] = []
     match base_codec::json_get(body,"headers") {
       Some(Obj(hs)) => {
         for kv in hs {
-          match kv.1 { Str(v) if !station_devices::is_login_hop_header(kv.0) => filtered.push((station_common::ascii_lower(kv.0),v)); _ => () }
+          match kv.1 {
+            Str(v) => {
+              let k = station_common::ascii_lower(kv.0)
+              if !validate_callback_header_name(k) || !validate_callback_header_value(v) {
+                return no(400,"invalid callback header")
+              }
+              if !station_devices::is_login_hop_header(k) { filtered.push((k,v)) }
+            }
+            _ => ()
+          }
         }
       }
       _ => ()
     }
+    let g = self.logins.relayed_gate.lock()
+    let already = g.contains(id)
+    if !already { g.set(id,true) }
+    self.logins.relayed_gate.unlock()
+    if already { return no(409,"this login's callback was relayed already") }
+    let root_pid = match self.logins.procs.get(id) { Some(p) => p.child.pid; None => 0 }
     let decoded_body = match cb_body_b64 { Some(b64) if b64 != "" => match base_codec::base64_decode(b64) { Some(b) => b.to_string(); None => "" }; _ => "" }
-    let job = LoginCallbackJob::{stop:stop,order:ImmArray::from_array(login_callback_order(addrs)),port:back.port,method:if back.post { "POST" } else { "GET" },path:cb_path,headers:ImmArray::from_array(filtered),body:decoded_body,ask:ask}
-    // P1-4: only mark relayed AFTER enqueue succeeds so 503 preserves retry eligibility.
-    if !pool.submit(Job::LoginCallback(job)) { return no(503,"the station is busy; try again shortly") }
-    self.logins.manager.mark_relayed(id,Some(by))
-    self.logins_said()
+    let job = LoginCallbackJob::{stop:stop,login_id:id,root_pid:root_pid,relayed_gate:self.logins.relayed_gate,port:back.port,method:if back.post { "POST" } else { "GET" },path:cb_path,headers:ImmArray::from_array(filtered),body:decoded_body,ask:ask}
+    if !pool.submit(Job::LoginCallback(job)) {
+      let g2 = self.logins.relayed_gate.lock()
+      let _ = g2.remove(id)
+      self.logins.relayed_gate.unlock()
+      return no(503,"the station is busy; try again shortly")
+    }
     return Some(None)
   }
   let view = match self.logins.manager.get_for(id,Some(inws)) {

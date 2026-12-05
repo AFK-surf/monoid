@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_mesh"
 import "host_shim"
 import "host_upkeep"
 import "station_common"
@@ -76,11 +77,19 @@ fn profile_login_job_json(p : ProfileLogin) -> base_codec::Json {
   ])
 }
 
-fn ProfileLogins::overview_json(self : ProfileLogins) -> Array[base_codec::Json] {
+fn ProfileLogins::overview_json(self : ProfileLogins, viewer : Option[host_mesh::Viewer] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
+  match viewer {
+    Some(v) if v.read_only() => return out
+    _ => ()
+  }
   for id in self.pending.keys() {
     let p = self.pending[id]
     if !p.fresh { continue }
+    match viewer {
+      Some(v) => if p.workspace == "" || p.workspace != v.workspace { continue }
+      None => ()
+    }
     let created_j = match p.created { Some(c) => base_codec::json_str(c); None => base_codec::json_null() }
     let cerr_j = match p.create_error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }
     out.push(base_codec::json_obj([

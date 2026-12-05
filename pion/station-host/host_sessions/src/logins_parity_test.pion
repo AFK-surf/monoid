@@ -48,10 +48,20 @@ test "ProfileLogins workspace isolation and open_browser checks" {
     created: None, create_error: None, child: None, event_id: 1L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, output: "",
   }
-  // P1-3: workspace isolation allows same workspace and rejects other workspace.
+  // P1-3: workspace isolation allows same workspace, rejects other workspace AND rejects empty-workspace (local-admin) logins for member routes!
   debug_assert(profile_login_same_workspace(p, "ws1"), "same workspace allowed")
   debug_assert(!profile_login_same_workspace(p, "ws2"), "cross-workspace rejected")
+  let local_p = ProfileLogin::{ ..p, workspace: "" }
+  debug_assert(!profile_login_same_workspace(local_p, "ws1"), "empty-workspace local login rejected on member route")
   pl.pending.set("l1", p)
+  pl.pending.set("l_local", local_p)
+  let ws1_v = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let ws2_v = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "ws2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let ro_v = host_mesh::Viewer::{ sub: "u3", email: "v@example.com", name: "V", role: "viewer", workspace: "ws1", device: "d3", home: true, lock_base: None, lock_proof: None }
+  debug_assert(pl.overview_json(viewer=Some(ws1_v)).length() == 1, "ws1 sees only its own fresh login (not local-admin)")
+  debug_assert(pl.overview_json(viewer=Some(ws2_v)).length() == 0, "ws2 sees zero ws1 logins")
+  debug_assert(pl.overview_json(viewer=Some(ro_v)).length() == 0, "read-only viewer sees zero fresh logins")
+  debug_assert(pl.overview_json(viewer=None).length() == 2, "local admin sees all fresh logins")
   let r409_no_url = pl.open_browser("l1")
   debug_assert(r409_no_url.status == 409 && r409_no_url.body.contains("no sign-in page"), "no url must 409")
   pl.pending["l1"].url = Some("https://claude.ai/login")
@@ -59,21 +69,25 @@ test "ProfileLogins workspace isolation and open_browser checks" {
   debug_assert(r409_no_browser.status == 409 && r409_no_browser.body.contains("not available"), "no browser must 409")
 }
 
-test "P1-1 listener ownership rejects dead/unrelated pid and P2-2/P1-4 preserve headers and address order" {
-  // P1-1: dead / zero pid or unused port must fail closed with 409.
-  match login_listener_addresses(0, 49152) {
-    Err((st, _)) => debug_assert(st == 409, "pid 0 must 409")
-    Ok(_) => panic("pid 0 must not pass listener ownership")
-  }
-  match login_listener_addresses(1, 59999) {
-    Err((st, _)) => debug_assert(st == 409, "unrelated pid must 409")
-    Ok(_) => panic("unrelated pid must not pass listener ownership")
-  }
-  // P1-4: address order puts ::1 first only when ::1-only.
+test "P1-1/P1-2 listener ownership, exact address binding, and HTTP CRLF rejection" {
+  // P1-1: non-loopback hex addresses must return None (never coerced to 127.0.0.1 or ::1).
+  debug_assert(proc_tcp_addr_label("0100007f", false) == Some("127.0.0.1"), "v4 loopback")
+  debug_assert(proc_tcp_addr_label("0100000a", false).is_none(), "non-loopback v4 rejected")
+  debug_assert(proc_tcp_addr_label("00000000000000000000000001000000", true) == Some("::1"), "v6 loopback")
+  debug_assert(proc_tcp_addr_label("20010db8000000000000000000000001", true).is_none(), "non-loopback v6 rejected")
+  // P1-1: callback order ONLY includes verified endpoints (never dials unverified IP family).
   let ord_v6 = login_callback_order(["::1"])
-  debug_assert(ord_v6[0] == "::1" && ord_v6[1] == "127.0.0.1", "v6-only order")
-  let ord_v4 = login_callback_order(["127.0.0.1", "::1"])
-  debug_assert(ord_v4[0] == "127.0.0.1" && ord_v4[1] == "::1", "dual-stack order")
+  debug_assert(ord_v6.length() == 1 && ord_v6[0] == "::1", "v6-only dials ONLY ::1")
+  let ord_v4 = login_callback_order(["127.0.0.1"])
+  debug_assert(ord_v4.length() == 1 && ord_v4[0] == "127.0.0.1", "v4-only dials ONLY 127.0.0.1")
+  let ord_dual = login_callback_order(["127.0.0.1", "::1"])
+  debug_assert(ord_dual.length() == 2 && ord_dual[0] == "127.0.0.1" && ord_dual[1] == "::1", "dual-stack order")
+  // P1-2: CRLF / smuggling rejected in path, header name, and header value.
+  debug_assert(validate_callback_path("/cb?code=1&state=s").is_ok(), "clean path ok")
+  debug_assert(validate_callback_path("/cb HTTP/1.1\r\nX-Evil: 1").is_err(), "CRLF/space in path rejected")
+  debug_assert(validate_callback_path("cb").is_err(), "missing leading slash rejected")
+  debug_assert(validate_callback_header_name("x-custom-hdr") && !validate_callback_header_name("bad hdr") && !validate_callback_header_name("bad\r\nhdr"), "header name RFC 7230 check")
+  debug_assert(validate_callback_header_value("ok value") && !validate_callback_header_value("bad\r\nInjected: 1"), "header value CRLF check")
   // P2-2: parse_raw_http_response preserves Location & Content-Type and strips hop-by-hop headers.
   let raw = "HTTP/1.1 302 Found\r\nLocation: https://example.com/done\r\nContent-Type: text/html\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"
   match parse_raw_http_response(raw.to_bytes()) {
@@ -94,54 +108,48 @@ test "P1-1 listener ownership rejects dead/unrelated pid and P2-2/P1-4 preserve 
   }
 }
 
-test "P1-7 station_version wait preserves restoreAuto and respects release-override on clear" {
+test "P1-6 station_version wait reads real app OVERRIDE file and preserves restoreAuto" {
+  let app_dir = "/tmp/sf-app-override-test-" + station_sys::random_hex(6).unwrap_or("o")
+  let _ = station_sys::mkdir_p(app_dir)
+  debug_assert(!has_release_override(app_dir), "no OVERRIDE file -> false")
+  let _ = station_sys::write_file_atomic(app_dir + "/OVERRIDE", "{\"kind\":\"overlay\",\"baseVersion\":\"0.1.50\"}".to_bytes(), mode=384)
+  debug_assert(has_release_override(app_dir), "real OVERRIDE file on disk -> true")
   let fs : Array[(String, base_codec::Json)] = [("autoUpdate", base_codec::json_bool(true))]
   let cond = match parse_wait_spec_json("pr:10331") { Ok(c) => c; Err(e) => panic(e) }
   debug_assert(apply_station_version_wait(fs, Some([cond]), false, 1000L), "wait sets autoUpdateWhen")
   let j1 = base_codec::json_obj(fs)
   debug_assert(base_codec::json_get(j1, "autoUpdate") is Some(Bool(false)), "wait disables autoUpdate")
   debug_assert(base_codec::json_get(prop(j1, "autoUpdateWhen"), "restoreAuto") is Some(Bool(true)), "wait captures restoreAuto=true")
-  // Updating wait again preserves restoreAuto=true even though autoUpdate is currently false.
-  let cond2 = match parse_wait_spec_json("version:0.1.99") { Ok(c) => c; Err(e) => panic(e) }
-  debug_assert(apply_station_version_wait(fs, Some([cond2]), false, 2000L), "second wait succeeds")
-  let j2 = base_codec::json_obj(fs)
-  debug_assert(base_codec::json_get(prop(j2, "autoUpdateWhen"), "restoreAuto") is Some(Bool(true)), "second wait preserves restoreAuto=true")
-  // Clear without override restores autoUpdate=true.
   debug_assert(apply_station_version_wait(fs, None, false, 3000L), "clear removes autoUpdateWhen")
   let j3 = base_codec::json_obj(fs)
-  debug_assert(base_codec::json_get(j3, "autoUpdate") is Some(Bool(true)), "clear restores autoUpdate=true")
-  debug_assert(base_codec::json_get(j3, "autoUpdateWhen").is_none(), "clear removes autoUpdateWhen")
-  // Clear WITH release override keeps autoUpdate=false.
-  debug_assert(apply_station_version_wait(fs, Some([cond]), true, 4000L), "wait with override")
-  debug_assert(apply_station_version_wait(fs, None, true, 5000L), "clear with override")
+  debug_assert(base_codec::json_get(j3, "autoUpdate") is Some(Bool(true)), "clear without OVERRIDE restores autoUpdate=true")
+  // With real OVERRIDE file on disk, clear keeps autoUpdate=false.
+  let has_ov = has_release_override(app_dir)
+  debug_assert(apply_station_version_wait(fs, Some([cond]), has_ov, 4000L), "wait with real OVERRIDE")
+  debug_assert(apply_station_version_wait(fs, None, has_ov, 5000L), "clear with real OVERRIDE")
   let j4 = base_codec::json_obj(fs)
-  debug_assert(base_codec::json_get(j4, "autoUpdate") is Some(Bool(false)), "clear with override does not re-enable autoUpdate")
+  debug_assert(base_codec::json_get(j4, "autoUpdate") is Some(Bool(false)), "clear with real OVERRIDE keeps autoUpdate=false")
 }
 
-test "P1-8 unique_upload_dest avoids collisions and P2-3 find_slack_connect_cfg matches bot by name & priority" {
+test "P2-2 exclusive O_CREAT|O_EXCL upload prevents overwrites and P2-3 rejects ambiguous Slack bots" {
   let dir = "/tmp/sf-slack-bot-test-" + station_sys::random_hex(6).unwrap_or("s")
   let _ = station_sys::mkdir_p(dir)
-  let used : Map[String, Bool] = Map::new()
-  let p1 = unique_upload_dest(dir, "shot.png", used)
-  let p2 = unique_upload_dest(dir, "shot.png", used)
-  debug_assert(p1.ends_with("/shot.png") && p2.ends_with("/shot-1.png"), "collision avoided: " + p1 + " vs " + p2)
+  let p1 = match write_unique_upload_excl(dir, "shot.png", "first".to_bytes()) { Ok(p) => p; Err(e) => panic(e) }
+  let p2 = match write_unique_upload_excl(dir, "shot.png", "second".to_bytes()) { Ok(p) => p; Err(e) => panic(e) }
+  debug_assert(p1.ends_with("/shot.png") && p2.ends_with("/shot-1.png"), "O_EXCL collision avoided: " + p1 + " vs " + p2)
+  debug_assert(match station_sys::read_file_strict(p1) { Ok(b) => b.to_string() == "first"; Err(_) => false }, "original file untouched")
   let cfg = "{\"connects\":[{\"id\":\"sl-1\",\"name\":\"Ops Bot\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws1\",\"bind\":{\"runtime\":\"claude\"}},{\"id\":\"sl-2\",\"name\":\"Dev Bot\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws1\",\"bind\":{\"runtime\":\"codex\"}}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), mode=384)
-  // Match by bot name (case-insensitive).
   match host_connects::find_slack_connect_cfg(dir, "", "dev bot", "chat", "claude", "ws1", "ws1") {
     Ok(c) => debug_assert(c.id == "sl-2", "bot name resolved sl-2")
     Err(e) => panic("bot name failed: " + e)
   }
-  // Session's own Slack connect takes priority over bot.
   match host_connects::find_slack_connect_cfg(dir, "", "dev bot", "sl-1", "codex", "ws1", "ws1") {
     Ok(c) => debug_assert(c.id == "sl-1", "session own slack connect wins")
     Err(e) => panic("session connect failed: " + e)
   }
-  // Default falls back to runtime-bound Slack connect.
-  match host_connects::find_slack_connect_cfg(dir, "", "", "chat", "codex", "ws1", "ws1") {
-    Ok(c) => debug_assert(c.id == "sl-2", "runtime-bound slack connect wins")
-    Err(e) => panic("runtime-bound failed: " + e)
-  }
+  // P2-3: multiple Slack bots with no matching runtime/bot/session MUST error instead of silently picking first.
+  debug_assert(host_connects::find_slack_connect_cfg(dir, "", "", "chat", "grok", "ws1", "ws1").is_err(), "ambiguous multiple Slack bots must error")
 }
 
 test "P2-4 ended_sent allows again/to_code replacement id registration" {

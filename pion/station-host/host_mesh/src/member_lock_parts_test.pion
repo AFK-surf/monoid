@@ -61,8 +61,14 @@ test "SeenDevices records devices, absorbs endpoint-only rows, filters by role a
     form::Json::Arr(rows) => debug_assert(rows.length() == 1, "disk does not yet have bob before flush")
     _ => panic("expected array")
   }
-  seen.flush(dir)
-  debug_assert(!seen.dirty, "flush clears dirty")
+  let _ = seen.flush(dir)
+  debug_assert(!seen.dirty, "flush clears dirty on successful write")
+  // P2-1: flush on an unwritable path leaves dirty=true (does not swallow write error).
+  let bad_seen = SeenDevices::new()
+  bad_seen.saw("/proc/nonexistent-dir-sf", now, alice_v1, None, sync_persist=false)
+  debug_assert(bad_seen.dirty, "dirty set")
+  debug_assert(!bad_seen.flush("/proc/nonexistent-dir-sf"), "flush returns false on unwritable path")
+  debug_assert(bad_seen.dirty, "dirty preserved after failed flush")
   let other_ws = test_viewer("ws2", "carol", "owner", "ep-3", base=Some(base_c), proof=Some(proof_c))
   seen.saw(dir, now + 30L, other_ws, None)
 

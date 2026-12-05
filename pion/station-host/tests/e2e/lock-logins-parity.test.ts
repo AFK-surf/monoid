@@ -162,53 +162,70 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     assert.equal(waitClr.isError, undefined, JSON.stringify(waitClr));
     assert.ok(!waitClr.content[0].text.includes("autoWhen"), waitClr.content[0].text);
 
-    // P1-6: phone_use reask with no prior request fails; fresh ask creates pending request + card; reask reuses requestId & closes old card; done revokes & closes card.
+    // P1-5 R3: phone_use uses host_devices' canonical `adb.request` card format; reask reuses request id; done revokes & closes card.
     const phoneReaskMissing = await mcpCall(mcpPort, token, 3, "phone_use", { reason: "debug app", reask: true });
     assert.equal(phoneReaskMissing.isError, true, `reask without prior request must fail: ${JSON.stringify(phoneReaskMissing)}`);
     const phoneAsk = await mcpCall(mcpPort, token, 4, "phone_use", { reason: "debug app" });
     assert.equal(phoneAsk.isError, undefined, JSON.stringify(phoneAsk));
-    const askParsed = JSON.parse(phoneAsk.content[0].text) as { requestId: string; status: string };
-    assert.equal(askParsed.status, "pending");
-    assert.ok(askParsed.requestId, "expected requestId");
+    const askParsed = JSON.parse(phoneAsk.content[0].text) as { id?: string; request?: string; status?: string };
+    const reqId = askParsed.id ?? askParsed.request ?? "";
+    assert.ok(reqId, `expected host_devices phone request id: ${phoneAsk.content[0].text}`);
+    {
+      const dbCheck = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+      const cards = dbCheck.prepare("SELECT card FROM entries WHERE author = ? AND card LIKE '%\"adb\":%'").all(key) as { card: string }[];
+      dbCheck.close();
+      assert.equal(cards.length, 1, `expected exactly ONE canonical host_devices adb.request card, got ${cards.length}`);
+      assert.ok(cards[0]!.card.includes(`"request":"${reqId}"`), `expected canonical adb.request card: ${cards[0]!.card}`);
+    }
     const phoneReask = await mcpCall(mcpPort, token, 5, "phone_use", { reason: "debug app", reask: true });
     assert.equal(phoneReask.isError, undefined, JSON.stringify(phoneReask));
-    const reaskParsed = JSON.parse(phoneReask.content[0].text) as { requestId: string; reask: boolean };
-    assert.equal(reaskParsed.requestId, askParsed.requestId, "reask must preserve original requestId");
+    const reaskParsed = JSON.parse(phoneReask.content[0].text) as { request: string; reask: boolean };
+    assert.equal(reaskParsed.request, reqId, "reask must preserve original request id");
     assert.equal(reaskParsed.reask, true);
     const phoneDone = await mcpCall(mcpPort, token, 6, "phone_use", { done: true });
     assert.equal(phoneDone.isError, undefined, JSON.stringify(phoneDone));
     {
       const dbCheck = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
-      const openCards = (dbCheck.prepare("SELECT COUNT(*) AS n FROM entries WHERE author = ? AND card LIKE '%\"type\":\"adb\"%' AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = entries.thread AND c.n = entries.n)").get(key) as { n: number }).n;
+      const openRows = dbCheck.prepare("SELECT thread, n, kind, author_kind, author, card FROM entries WHERE kind = 'message' AND author = ? AND card LIKE '%\"adb\":%' AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = entries.thread AND c.n = entries.n)").all(key);
+      const outcomeRows = dbCheck.prepare("SELECT card FROM entries WHERE kind = 'edit' AND author = ? AND card LIKE '%\"status\":\"ended\"%'").all(key);
       const liveReqs = (dbCheck.prepare("SELECT COUNT(*) AS n FROM adb_requests WHERE session = ? AND status IN ('pending','granted')").get(key) as { n: number }).n;
       dbCheck.close();
-      assert.equal(openCards, 0, "done must close all pending adb cards");
+      assert.equal(openRows.length, 0, `done must close all pending adb cards; phoneDone=${phoneDone.content[0].text} openRows=${JSON.stringify(openRows)}`);
+      assert.ok(outcomeRows.length >= 1, "revoke_phone_grant must record ended outcome edit entry");
       assert.equal(liveReqs, 0, "done must end all pending/granted adb_requests");
     }
 
-    // P2-4: Cross-station login.call -> runs on B, stays active while card is posted, then exits and delivers login.told(ended=true) to A!
-    const remoteLogin = await mcpCall(mcpPort, token, 7, "login", { station: "b", command: "sh -c 'echo starting; sleep 3; echo finished'" });
-    assert.equal(remoteLogin.isError, undefined, JSON.stringify(remoteLogin));
-    const headText = (remoteLogin.content[0].text as string).split("\n\nScreen:")[0];
-    const remoteHead = JSON.parse(headText) as { id: string; state: string };
-    assert.ok(remoteHead.id, `expected login id from station B: ${remoteLogin.content[0].text}`);
-    assert.ok(!["done", "failed", "cancelled"].includes(remoteHead.state), `expected active remote login before exit, got ${remoteHead.state}: ${headText}`);
-    // Insert a pending login card for (remoteHead.id, station=B) in A's DB; login.told(ended=true) from B must close it in closed_cards!
+    // P2-4 + R3: Cross-station login.call (exits non-zero -> failed) -> POST /machine-logins/:id/again on B -> new id registered on A -> exits -> login.told closes new card on A!
+    const ownerB = (await openAdminConn(epOwner, b.id, `127.0.0.1:${pb}`, signMemberJwt("w1", epOwner.id(), "owner", { sub: "u_alice", email: "alice@example.com" }))).conn;
+    const remoteFail = await mcpCall(mcpPort, token, 7, "login", { station: "b", command: "sh -c 'echo fail; sleep 1.2; exit 1'" });
+    assert.equal(remoteFail.isError, undefined, JSON.stringify(remoteFail));
+    const failHead = JSON.parse((remoteFail.content[0].text as string).split("\n\nScreen:")[0]) as { id: string; state: string };
+    assert.ok(failHead.id && !["done", "failed", "cancelled"].includes(failHead.state), `expected active failing login: ${remoteFail.content[0].text}`);
+    // Wait until B marks failHead.id as failed, then trigger POST /machine-logins/:id/again on B!
+    await given("remote login failed on B", async () => {
+      const r = await call(ownerB, "GET", `/machine-logins/${failHead.id}`);
+      return r.status === 200 && r.json?.state === "failed" ? true : null;
+    }, detail);
+    const againRes = await call(ownerB, "POST", `/machine-logins/${failHead.id}/again`);
+    assert.equal(againRes.status, 200, againRes.body);
+    const againId = againRes.json.id as string;
+    assert.ok(againId && againId !== failHead.id, `expected new login id from again: ${againRes.body}`);
+    // Insert a pending login card for the NEW againId on A; when againId finishes on B, login.told must close it on A!
     {
       const dbWrite = new DatabaseSync(join(a.data, "stillfail.db"));
       const th = (dbWrite.prepare("SELECT thread FROM thread_sessions WHERE session = ? LIMIT 1").get(key) as { thread: number }).thread;
       const maxN = (dbWrite.prepare("SELECT COALESCE(MAX(n), 0) AS n FROM entries WHERE thread = ?").get(th) as { n: number }).n;
-      const loginCard = JSON.stringify({ type: "login", login: remoteHead.id, station: b.id });
-      dbWrite.prepare("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, card, at) VALUES(?, ?, 'message', ?, 'agent', ?, 'sign in', ?, ?)").run(th, maxN + 1, `${Date.now()}.9`, key, loginCard, Date.now());
+      const loginCard = JSON.stringify({ type: "login", login: againId, station: b.id });
+      dbWrite.prepare("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, card, at) VALUES(?, ?, 'message', ?, 'agent', ?, 'sign in again', ?, ?)").run(th, maxN + 1, `${Date.now()}.9`, key, loginCard, Date.now());
       dbWrite.close();
     }
-    const cardClosed = await given("login.told(ended=true) closed remote login card on A", () => {
+    const cardClosed = await given("login.told(ended=true) closed again replacement login card on A", () => {
       const dbCheck = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
-      const row = dbCheck.prepare("SELECT COUNT(*) AS n FROM closed_cards c JOIN entries e ON e.thread = c.thread AND e.n = c.n WHERE e.author = ? AND e.card LIKE ?").get(key, `%"login":"${remoteHead.id}"%`) as { n: number };
+      const row = dbCheck.prepare("SELECT COUNT(*) AS n FROM closed_cards c JOIN entries e ON e.thread = c.thread AND e.n = c.n WHERE e.author = ? AND e.card LIKE ?").get(key, `%"login":"${againId}"%`) as { n: number };
       dbCheck.close();
       return row.n > 0 ? row.n : null;
     }, detail);
-    assert.ok(cardClosed && cardClosed > 0, "expected login.told(ended=true) from B to close login card on A");
+    assert.ok(cardClosed && cardClosed > 0, "expected login.told(ended=true) for again replacement id to close card on A");
   } finally {
     await epOwner.close().catch(() => {});
     await epMember.close().catch(() => {});
