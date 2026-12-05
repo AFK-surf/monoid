@@ -151,6 +151,9 @@ type MemState = {
   /// Bumped only by explicit lock/disable/disconnect/sign-out (not by a preceding connect committing), so a queued
   /// `connect` still supersedes an earlier `connect` while being cancelled by any lock/sign-out.
   cancelEpoch: number;
+  /// Serializes the one-time cold-start config read so concurrent callers share a single read and a late read
+  /// can never overwrite newer committed settings.
+  loadLock: ReturnType<typeof Semaphore.makeUnsafe>;
   /// Serializes state-mutating Bitwarden transitions (`connect`, `unlock`, `sync`, `setSettings`, `setEnabled`,
   /// `disconnect`) so overlapping calls cannot interleave config, credentials, token, and user key (matches Pion `pw_in_turn`).
   stateTurn: ReturnType<typeof Semaphore.makeUnsafe>;
@@ -194,6 +197,7 @@ function mem(inner: Inner): MemState {
       connectionEpoch: 0,
       unlockEpoch: 0,
       cancelEpoch: 0,
+      loadLock: Semaphore.makeUnsafe(1),
       stateTurn: Semaphore.makeUnsafe(1),
       requests: new Map(),
       history: new Map(),
@@ -383,29 +387,35 @@ function hasValidCachedToken(m: MemState, config: BitwardenConfig, nowMs: number
 }
 
 function loadConfig(inner: Inner): Effect.Effect<BitwardenConfig | null> {
-  return Effect.gen(function* () {
+  return Effect.suspend(() => {
     const m = mem(inner);
-    if (m.loaded) return m.config;
-    const rawEnabled = yield* Effect.orElseSucceed(inner.host.storageGet(ENABLED_KEY), () => null);
-    const raw = yield* Effect.orElseSucceed(inner.host.storageGet(CONFIG_KEY), () => null);
-    m.loaded = true;
-    m.enabled = rawEnabled !== null && fromUtf8(rawEnabled).trim() === "1";
-    if (!raw) {
-      m.config = null;
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(fromUtf8(raw)) as unknown;
-      if (isObject(parsed) && parsed.v === 1 && parsed.provider === "bitwarden" && typeof parsed.serverUrl === "string" && typeof parsed.email === "string") {
-        m.config = parsed as BitwardenConfig;
-        if (rawEnabled === null) m.enabled = true;
-        return m.config;
-      }
-    } catch {
-      // ignore corrupt config
-    }
-    m.config = null;
-    return null;
+    if (m.loaded) return Effect.succeed(m.config);
+    return m.loadLock.withPermits(1)(
+      Effect.gen(function* () {
+        if (m.loaded) return m.config;
+        const rawEnabled = yield* Effect.orElseSucceed(inner.host.storageGet(ENABLED_KEY), () => null);
+        const raw = yield* Effect.orElseSucceed(inner.host.storageGet(CONFIG_KEY), () => null);
+        if (m.loaded) return m.config;
+        m.loaded = true;
+        m.enabled = rawEnabled !== null && fromUtf8(rawEnabled).trim() === "1";
+        if (!raw) {
+          m.config = null;
+          return null;
+        }
+        try {
+          const parsed = JSON.parse(fromUtf8(raw)) as unknown;
+          if (isObject(parsed) && parsed.v === 1 && parsed.provider === "bitwarden" && typeof parsed.serverUrl === "string" && typeof parsed.email === "string") {
+            m.config = parsed as BitwardenConfig;
+            if (rawEnabled === null) m.enabled = true;
+            return m.config;
+          }
+        } catch {
+          // ignore corrupt config
+        }
+        m.config = null;
+        return null;
+      }),
+    );
   });
 }
 
@@ -1100,11 +1110,11 @@ function stationNameOf(inner: Inner, address: string): string {
   return name === "" ? id.slice(0, 8) : `${name} (${id.slice(0, 6)})`;
 }
 
-function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknown, CoreError> {
+function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntry): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     // Capture account, lock, and connection generations BEFORE the cold-start config read so a sign-out,
     // lock, or replacement connect landing during that read fences this call (matches Pion `pw_fence`).
-    const entry = captureEntry(inner);
+    const entry = outerEntry ?? captureEntry(inner);
     const p = call.params;
     const ws = call.workspace;
 
@@ -1853,11 +1863,14 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const m0 = mem(inner);
         if (!m0.enabled) return yield* fail("password_disabled", t("core-views.passwords.disabled"));
         if (!m0.config) return yield* fail("password_disconnected", t("core-views.passwords.signinConnect"));
+        if (m0.unlockEpoch !== entry.unlockEpoch) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
         // (locked: a biometric unlock is asked now, the person having pressed for it; a PIN or the master password is
         // typed where the plugin is)
         if (!bitwardenProvider(m0).isUnlocked()) {
           if (m0.config.unlockMethod !== "biometric") return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
-          yield* runCall(inner, { ...call, name: "unlock", params: {} }, ctx);
+          yield* runCall(inner, { ...call, name: "unlock", params: {} }, ctx, entry);
         }
         const m = mem(inner);
         if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));

@@ -4351,17 +4351,25 @@ test("password.setSettings removes newly written unlock key when config write fa
     }
     return origStorageSet(key, value);
   };
+  const writtenKeys: string[] = [];
+  const baseSecureSet = host.secureSet!.bind(host);
+  host.secureSet = (key: string, val: Uint8Array, opts: { user: boolean }) => {
+    writtenKeys.push(key);
+    return baseSecureSet(key, val, opts);
+  };
 
   const failBio = await askCall(host, core, ui, 3, "password.setSettings", { workspace: "ws", unlockMethod: "biometric" });
   assert.ok(failBio.error, "setSettings should fail when config write fails");
+  assert.ok(writtenKeys.includes("pw-bw-user-key"), "biometric key must have been written before cleanup");
   assert.equal(secureStore.has("pw-bw-user-key"), false, "newly written biometric key must be cleaned up");
   const st1 = await askCall(host, core, ui, 4, "password.state", { workspace: "ws" });
   assert.equal(st1.ok?.unlockMethod, "password");
 
-  // 2) Refused config write during password -> pin cleans up pw-bw-pin-key
+  // 2) Refused config write during password -> pin cleans up pw-bw-user-key-pin
   const failPin = await askCall(host, core, ui, 5, "password.setSettings", { workspace: "ws", unlockMethod: "pin", pin: "2468" });
   assert.ok(failPin.error, "setSettings should fail when config write fails");
-  assert.equal(secureStore.has("pw-bw-pin-key"), false, "newly written PIN key must be cleaned up");
+  assert.ok(writtenKeys.includes("pw-bw-user-key-pin"), "PIN key must have been written before cleanup");
+  assert.equal(secureStore.has("pw-bw-user-key-pin"), false, "newly written PIN key must be cleaned up");
   failConfigWrite = false;
 
   // 3) Lock racing while biometric key write is in flight aborts before config write and deletes pw-bw-user-key
@@ -4418,16 +4426,16 @@ test("cold-start password.connect and password.unlock abort when signOut or lock
     const secureStore = new Map<string, Uint8Array>();
     secureStore.set("pw-bw-creds", utf8(JSON.stringify({ authMode: "password", refreshToken: "rt-d" })));
     let bwCalls = 0;
+    let configReads = 0;
     let releaseConfigGet!: () => void;
     const configGetHeld = new Promise<void>((r) => {
       releaseConfigGet = r;
     });
-    let callConfigGetStarted!: () => void;
-    const waitCallConfigGetStart = new Promise<void>((r) => {
-      callConfigGetStarted = r;
+    let firstConfigGetStarted!: () => void;
+    const waitFirstConfigGetStart = new Promise<void>((r) => {
+      firstConfigGetStarted = r;
     });
     let holdingConfigGet = true;
-    let watchNextConfigGet = false;
 
     const { host, core } = await started(
       {
@@ -4465,14 +4473,15 @@ test("cold-start password.connect and password.unlock abort when signOut or lock
           ],
         ]);
         h.storageGet = (key: string) => {
-          if (holdingConfigGet && key === "pw-bw-config") {
-            const signal = watchNextConfigGet;
-            if (signal) watchNextConfigGet = false;
-            return Effect.promise(async () => {
-              if (signal) callConfigGetStarted();
-              await configGetHeld;
-              return seeded.get(key) ?? null;
-            });
+          if (key === "pw-bw-config") {
+            configReads += 1;
+            if (holdingConfigGet) {
+              return Effect.promise(async () => {
+                if (configReads === 1) firstConfigGetStarted();
+                await configGetHeld;
+                return seeded.get(key) ?? null;
+              });
+            }
           }
           if (seeded.has(key)) return Effect.sync(() => seeded.get(key) ?? null);
           return origGet(key);
@@ -4489,11 +4498,12 @@ test("cold-start password.connect and password.unlock abort when signOut or lock
     });
 
     const ui = core.connect();
+    await waitFirstConfigGetStart;
     await host.settle();
 
-    watchNextConfigGet = true;
+    // Cold-start unlock queues behind the single in-flight initial config read with its pre-read entry captured
     call(core, ui, 1, "password.unlock", { workspace: "ws", masterPassword: pass });
-    await waitCallConfigGetStart;
+    await host.settle();
 
     // Lock lands while the cold-start config read is still in flight
     const lockRes = await askCall(host, core, ui, 2, "password.lock", { workspace: "ws" });
@@ -4508,6 +4518,7 @@ test("cold-start password.connect and password.unlock abort when signOut or lock
     const unlockReply = host.emitted.splice(unlockIdx, 1)[0]![1] as { error?: { code: string } };
     assert.equal(unlockReply.error?.code, "password_locked", "cold-start unlock must abort after lock during config read");
     assert.equal(bwCalls, 0, "aborted cold-start unlock must not talk to Bitwarden");
+    assert.equal(configReads, 1, "startup hook and RPC must share one single initial config read");
 
     const st = await askCall(host, core, ui, 3, "password.state", { workspace: "ws" });
     assert.equal(st.ok?.unlocked, false);
@@ -4518,16 +4529,16 @@ test("cold-start password.connect and password.unlock abort when signOut or lock
   {
     const secureStore = new Map<string, Uint8Array>();
     let bwCalls = 0;
+    let configReads = 0;
     let releaseConfigGet!: () => void;
     const configGetHeld = new Promise<void>((r) => {
       releaseConfigGet = r;
     });
-    let callConfigGetStarted!: () => void;
-    const waitCallConfigGetStart = new Promise<void>((r) => {
-      callConfigGetStarted = r;
+    let firstConfigGetStarted!: () => void;
+    const waitFirstConfigGetStart = new Promise<void>((r) => {
+      firstConfigGetStarted = r;
     });
     let holdingConfigGet = true;
-    let watchNextConfigGet = false;
 
     const { host, core } = await started(
       {
@@ -4543,13 +4554,14 @@ test("cold-start password.connect and password.unlock abort when signOut or lock
         h.secureAsk = () => Effect.void;
         const origGet = h.storageGet.bind(h);
         h.storageGet = (key: string) => {
-          if (holdingConfigGet && key === "pw-bw-config") {
-            const signal = watchNextConfigGet;
-            if (signal) watchNextConfigGet = false;
-            return Effect.promise(async () => {
-              if (signal) callConfigGetStarted();
-              await configGetHeld;
-            }).pipe(Effect.andThen(origGet(key)));
+          if (key === "pw-bw-config") {
+            configReads += 1;
+            if (holdingConfigGet) {
+              return Effect.promise(async () => {
+                if (configReads === 1) firstConfigGetStarted();
+                await configGetHeld;
+              }).pipe(Effect.andThen(origGet(key)));
+            }
           }
           return origGet(key);
         };
@@ -4568,9 +4580,9 @@ test("cold-start password.connect and password.unlock abort when signOut or lock
     });
 
     const ui = core.connect();
+    await waitFirstConfigGetStart;
     await host.settle();
 
-    watchNextConfigGet = true;
     call(core, ui, 1, "password.connect", {
       workspace: "ws",
       serverUrl: "https://bw-cold.test",
@@ -4579,7 +4591,7 @@ test("cold-start password.connect and password.unlock abort when signOut or lock
       masterPassword: pass,
       unlockMethod: "password",
     });
-    await waitCallConfigGetStart;
+    await host.settle();
 
     const signOutRes = await askCall(host, core, ui, 2, "auth.signOut", { account: "s1" });
     assert.equal(signOutRes.error, undefined, JSON.stringify(signOutRes.error));
@@ -4593,11 +4605,205 @@ test("cold-start password.connect and password.unlock abort when signOut or lock
     const connReply = host.emitted.splice(connIdx, 1)[0]![1] as { error?: { code: string } };
     assert.equal(connReply.error?.code, "auth_stale", "cold-start connect must abort after signOut during config read");
     assert.equal(bwCalls, 0, "aborted cold-start connect must not talk to Bitwarden");
+    assert.equal(configReads, 1, "startup hook and RPC must share one single initial config read");
 
     const st = await askCall(host, core, ui, 3, "password.state", { workspace: "ws" });
     assert.equal(st.ok?.connected, false);
     assert.equal(st.ok?.unlocked, false);
     assert.equal(hash.length > 0, true);
+    core.close();
+  }
+});
+
+test("single-flight cold-start loadConfig cannot overwrite newer committed setSettings and signinFill respects manual lock during loadConfig", async () => {
+  const email = "eve@example.com";
+  const pass = "eve-master-pw";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const mk = deriveMasterKey(pass, email, kdf);
+  const rawKey = new Uint8Array(64).fill(0x95);
+  const protKey = encryptEncString(rawKey, stretchMasterKey(mk), new Uint8Array(16).fill(0xa5));
+
+  // Sub-case 1: slow startup loadConfig shares a single read with concurrent setSettings so timeoutMinutes=4 never reverts to 15
+  {
+    const persisted = new Map<string, Uint8Array>([
+      ["pw-bw-enabled", utf8("1")],
+      [
+        "pw-bw-config",
+        utf8(
+          JSON.stringify({
+            v: 1,
+            provider: "bitwarden",
+            serverUrl: "https://bw-sf.test",
+            email,
+            authMode: "password",
+            deviceId: "00".repeat(16),
+            kdf,
+            protectedKey: protKey,
+            unlockMethod: "password",
+            timeoutMinutes: 15,
+          }),
+        ),
+      ],
+    ]);
+    let configReads = 0;
+    let releaseConfigGet!: () => void;
+    const configGetHeld = new Promise<void>((r) => {
+      releaseConfigGet = r;
+    });
+    let firstConfigGetStarted!: () => void;
+    const waitFirstConfigGetStart = new Promise<void>((r) => {
+      firstConfigGetStarted = r;
+    });
+
+    const { host, core } = await started(
+      {
+        "GET /passwords/requests": { requests: [] },
+      },
+      0,
+      undefined,
+      ({ host: h }) => {
+        h.appKeys = true;
+        const origGet = h.storageGet.bind(h);
+        const origSet = h.storageSet.bind(h);
+        h.storageGet = (key: string) => {
+          if (key === "pw-bw-config") {
+            configReads += 1;
+            const n = configReads;
+            return Effect.promise(async () => {
+              if (n === 1) {
+                firstConfigGetStarted();
+                await configGetHeld;
+              }
+              return persisted.get(key) ?? null;
+            });
+          }
+          if (persisted.has(key)) return Effect.sync(() => persisted.get(key) ?? null);
+          return origGet(key);
+        };
+        h.storageSet = (key: string, val: Uint8Array) => {
+          persisted.set(key, new Uint8Array(val));
+          return origSet(key, val);
+        };
+      },
+    );
+
+    const ui = core.connect();
+    await waitFirstConfigGetStart;
+    await host.settle();
+
+    // Concurrent setSettings waits for the single initial read instead of starting a competing read
+    call(core, ui, 1, "password.setSettings", { workspace: "ws", timeoutMinutes: 4 });
+    await host.settle();
+
+    releaseConfigGet();
+    await host.settle();
+
+    const setIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 1 && ("ok" in (m as object) || "error" in (m as object)));
+    assert.ok(setIdx >= 0);
+    const setReply = host.emitted.splice(setIdx, 1)[0]![1] as { ok?: { timeoutMinutes?: number }; error?: unknown };
+    assert.equal(setReply.error, undefined, JSON.stringify(setReply.error));
+    assert.equal(setReply.ok?.timeoutMinutes, 4);
+    assert.equal(configReads, 1, "concurrent startup hook and setSettings must share a single config read");
+
+    const st = await askCall(host, core, ui, 2, "password.state", { workspace: "ws" });
+    assert.equal(st.ok?.timeoutMinutes, 4, "committed timeoutMinutes must stay 4 and never revert to stale 15");
+    core.close();
+  }
+
+  // Sub-case 2: cold-start signinFill with biometric unlock + manual lock during initial loadConfig must abort without raising biometric prompt
+  {
+    const secureStore = new Map<string, Uint8Array>([
+      ["pw-bw-creds", utf8(JSON.stringify({ authMode: "password", refreshToken: "rt-e" }))],
+      ["pw-bw-user-key", rawKey],
+    ]);
+    let bioSecureGets = 0;
+    let releaseConfigGet!: () => void;
+    const configGetHeld = new Promise<void>((r) => {
+      releaseConfigGet = r;
+    });
+    let firstConfigGetStarted!: () => void;
+    const waitFirstConfigGetStart = new Promise<void>((r) => {
+      firstConfigGetStarted = r;
+    });
+
+    const { host, core } = await started(
+      {
+        "GET /passwords/requests": { requests: [] },
+      },
+      0,
+      undefined,
+      ({ host: h }) => {
+        h.appKeys = true;
+        h.secureGet = (key) =>
+          Effect.sync(() => {
+            if (key === "pw-bw-user-key") bioSecureGets += 1;
+            return secureStore.get(key) ?? null;
+          });
+        h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+        h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+        h.secureAsk = () => Effect.void;
+        const origGet = h.storageGet.bind(h);
+        const seeded = new Map<string, Uint8Array>([
+          ["pw-bw-enabled", utf8("1")],
+          [
+            "pw-bw-config",
+            utf8(
+              JSON.stringify({
+                v: 1,
+                provider: "bitwarden",
+                serverUrl: "https://bw-sf.test",
+                email,
+                authMode: "password",
+                deviceId: "00".repeat(16),
+                kdf,
+                protectedKey: protKey,
+                unlockMethod: "biometric",
+                timeoutMinutes: 15,
+              }),
+            ),
+          ],
+        ]);
+        let heldOnce = false;
+        h.storageGet = (key: string) => {
+          if (key === "pw-bw-config" && !heldOnce) {
+            heldOnce = true;
+            return Effect.promise(async () => {
+              firstConfigGetStarted();
+              await configGetHeld;
+              return seeded.get(key) ?? null;
+            });
+          }
+          if (seeded.has(key)) return Effect.sync(() => seeded.get(key) ?? null);
+          return origGet(key);
+        };
+      },
+    );
+
+    const ui = core.connect();
+    await waitFirstConfigGetStart;
+    await host.settle();
+
+    // signinFill arrives during cold-start loadConfig
+    call(core, ui, 1, "password.signinFill", {
+      workspace: "ws",
+      station: "ws/st1",
+      id: "si-cold-1",
+      site: "https://example.com",
+    });
+    await host.settle();
+
+    // User manually locks before loadConfig resolves
+    const lockRes = await askCall(host, core, ui, 2, "password.lock", { workspace: "ws" });
+    assert.equal(lockRes.error, undefined, JSON.stringify(lockRes.error));
+
+    releaseConfigGet();
+    await host.settle();
+
+    const fillIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 1 && ("ok" in (m as object) || "error" in (m as object)));
+    assert.ok(fillIdx >= 0);
+    const fillReply = host.emitted.splice(fillIdx, 1)[0]![1] as { error?: { code: string } };
+    assert.equal(fillReply.error?.code, "password_locked", "cold-start signinFill must abort after manual lock during loadConfig");
+    assert.equal(bioSecureGets, 0, "aborted cold-start signinFill must not raise biometric secureGet");
     core.close();
   }
 });
