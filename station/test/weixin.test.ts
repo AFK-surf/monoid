@@ -1253,4 +1253,87 @@ describe("weixin QR registration, push updates, privacy, autoSave retry & state 
       /exceeds size limit/i,
     );
   });
+
+  it("in-flight outbound post paused during upload is rejected when rebind stops the binding (0 sends to old or new bot)", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "wx-inflight-rebind-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const state = new WeixinState(join(dir, "state.json"));
+    const sampleFile = join(dir, "report.png");
+    writeFileSync(sampleFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+    let uploadEntered!: () => void;
+    const uploadStarted = new Promise<void>((r) => { uploadEntered = r; });
+    let releaseUpload!: () => void;
+    const uploadGate = new Promise<void>((r) => { releaseUpload = r; });
+    const sentOld: unknown[] = [];
+    const sentNew: unknown[] = [];
+
+    // Mock fetch that intentionally ignores AbortSignal on the CDN upload to verify
+    // the post-upload assertActiveBinding() re-check ALSO blocks sendMessage even if upload resolves!
+    const oldFetch: FetchLike = async (url, init) => {
+      const u = String(url);
+      if (u.includes("/ilink/bot/getuploadurl")) {
+        return new Response(
+          JSON.stringify({ ret: 0, errcode: 0, upload_full_url: "https://novac2c.cdn.weixin.qq.com/c2c/upload?k=1" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (u.includes("/c2c/upload")) {
+        uploadEntered();
+        await uploadGate;
+        return new Response(null, { status: 200, headers: { "x-encrypted-param": "enc-param-1" } });
+      }
+      if (u.includes("/ilink/bot/sendmessage")) {
+        sentOld.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ ret: 0, errcode: 0 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ret: 0, errcode: 0 }), { status: 200 });
+    };
+
+    const newFetch: FetchLike = async (url, init) => {
+      if (String(url).includes("/ilink/bot/sendmessage")) {
+        sentNew.push(JSON.parse(String(init?.body ?? "{}")));
+      }
+      return new Response(JSON.stringify({ ret: 0, errcode: 0 }), { status: 200 });
+    };
+
+    const oldSurface = new WeixinSurface({
+      connect: "wx-rebind-race",
+      bindingId: "bind-old",
+      token: "tok-old",
+      botId: "bot-old@im.bot",
+      userId: "alice@im.wechat",
+      state,
+      fetch: oldFetch,
+    });
+    const newSurface = new WeixinSurface({
+      connect: "wx-rebind-race",
+      bindingId: "bind-new",
+      token: "tok-new",
+      botId: "bot-new@im.bot",
+      userId: "alice@im.wechat",
+      state,
+      fetch: newFetch,
+    });
+
+    const oldThread = { channel: "alice@im.wechat", threadTs: "alice@im.wechat.bind-old" };
+    // Start a file-only post (no text) so execution pauses inside uploadFile before sendMessage.
+    const inflight = oldSurface.post(oldThread, "", [{ name: "report.png", path: sampleFile, size: 8 }]);
+    await uploadStarted;
+
+    // Trigger rebind: stop oldSurface while upload is still in-flight!
+    await oldSurface.stop();
+    releaseUpload();
+
+    await assert.rejects(inflight, /binding was replaced/i);
+    assert.equal(sentOld.length, 0, "old bot must not receive sendmessage after stop/rebind");
+    assert.equal(sentNew.length, 0, "new bot must not receive sendmessage for old thread");
+
+    // Also verify newSurface rejects the old thread immediately.
+    await assert.rejects(
+      () => newSurface.post(oldThread, "late reply", []),
+      /binding was replaced/i,
+    );
+    assert.equal(sentNew.length, 0, "new bot must reject old thread bindingId");
+  });
 });

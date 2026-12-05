@@ -528,7 +528,28 @@ fn persist_group_outbound_in_tx(
   }
 }
 
+fn wx_session_failed_outcome(error : String) -> host_connects::WeixinSendOutcome {
+  host_connects::WeixinSendOutcome::{
+    ok: false,
+    last_id: "",
+    delivered_text: false,
+    delivered_text_body: "",
+    delivered_attachments_json: None,
+    delivered_paths: [],
+    failed_file: "",
+    error: error,
+  }
+}
+
+fn wx_path_in(needle : String, haystack : Array[String]) -> Bool {
+  for p in haystack {
+    if p == needle { return true }
+  }
+  false
+}
+
 fn weixin_post_job_message(
+  w : World,
   data : String,
   connect_id : String,
   to_user_id : String,
@@ -537,7 +558,10 @@ fn weixin_post_job_message(
   card_raw : Option[String],
   files : Array[String],
   session_workspace : String,
-) -> Result[(String, Option[String]), String] {
+) -> host_connects::WeixinSendOutcome {
+  if files.length() > LETTER_FILES_MOST {
+    return wx_session_failed_outcome("at most 10 files per message")
+  }
   let body = match card_raw {
     Some(cr) => match base_codec::json_parse(cr) {
       Ok(card_j) => station_connects::format_weixin_card(text, card_j)
@@ -553,9 +577,91 @@ fn weixin_post_job_message(
       break
     }
   }
-  match found {
-    Some(cfg) => host_connects::weixin_post_message_for_thread(data, cfg, to_user_id, thread_ts, body, files, session_workspace)
-    None => Err("unknown weixin connect " + connect_id)
+  let cfg = match found {
+    Some(c) => c
+    None => return wx_session_failed_outcome("unknown weixin connect " + connect_id)
+  }
+  match host_connects::weixin_recheck_live_binding(data, cfg, to_user_id, thread_ts) {
+    Ok(_) => ()
+    Err(e) => return wx_session_failed_outcome(e)
+  }
+  let specs : Array[host_connects::WeixinSendFileSpec] = []
+  let copied_paths : Array[String] = []
+  if files.length() > 0 {
+    let uploads_real = match uploads_of(data, session_workspace) {
+      None => return wx_session_failed_outcome("cannot open the chat's uploads")
+      Some(_) => {
+        let up = session_workspace + "/uploads"
+        if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) {
+          return wx_session_failed_outcome("cannot open the chat's uploads")
+        }
+        match uploads_of(data, session_workspace) {
+          Some(real) => real
+          None => return wx_session_failed_outcome("cannot open the chat's uploads")
+        }
+      }
+    }
+    let copied = match copy_attachments(session_workspace, uploads_real, files, clock_now_ms(w)) {
+      Ok(xs) => xs
+      Err(e) => return wx_session_failed_outcome(e)
+    }
+    for entry in copied {
+      let orig_name = field(entry, "name")
+      let copy_path = field(entry, "path")
+      copied_paths.push(copy_path)
+      specs.push(host_connects::WeixinSendFileSpec::{ name: orig_name, path: copy_path })
+    }
+  }
+  let outcome = host_connects::weixin_post_outcome_for_thread(
+    data,
+    cfg,
+    to_user_id,
+    thread_ts,
+    body,
+    specs,
+    session_workspace,
+  )
+  // Keep only snapshot copies for files that were confirmed delivered; clean up any undelivered copies.
+  for p in copied_paths {
+    if !wx_path_in(p, outcome.delivered_paths) {
+      let _ = station_sys::unlink(p)
+    }
+  }
+  outcome
+}
+
+fn persist_weixin_partial_outbound(
+  w : World,
+  job : ConnectPostJob,
+  outcome : host_connects::WeixinSendOutcome,
+) -> Unit {
+  if job.existing_tid == 0L { return }
+  let now = clock_now_ms(w)
+  match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
+    Err(_) => ()
+    Ok(wdb) => {
+      let _ = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let msg = station_store::NewMessage::{
+          thread: job.existing_tid,
+          ts: optional(outcome.last_id),
+          author_kind: "agent",
+          author: job.session,
+          agent_identity: Some(job.identity),
+          text: Some(if outcome.delivered_text { outcome.delivered_text_body } else { "" }),
+          attachments: outcome.delivered_attachments_json,
+          quotes: None,
+          declared: None,
+          client: None,
+          card: if outcome.delivered_text { job.card_raw } else { None },
+          options: None,
+          proposal: None,
+          at: now,
+        }
+        let _ = station_store::insert_message_in_tx(t, msg)?
+        Ok(())
+      })
+      wdb.close()
+    }
   }
 }
 
@@ -574,12 +680,16 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       }
       comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
     } else if job.is_weixin {
-      match weixin_post_job_message(job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), job.session_workspace) {
-        Ok((ts, att_opt)) => {
-          posted_attachments = att_opt
-          Ok(ts)
+      let outcome = weixin_post_job_message(w, job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), job.session_workspace)
+      if outcome.ok {
+        posted_attachments = outcome.delivered_attachments_json
+        Ok(outcome.last_id)
+      } else {
+        if outcome.delivered_text || outcome.delivered_attachments_json.is_some() {
+          persist_weixin_partial_outbound(w, job, outcome)
+          if job.box.send(Request::PostProgress(job.session, true)) { wake() }
         }
-        Err(e) => Err(e)
+        Err(outcome.error)
       }
     } else if job.is_slack {
       slack_post_with_card(w, job)
@@ -785,7 +895,6 @@ fn try_post_connect_async(
     Null => None
     v => Some(base_codec::json_stringify(v))
   }
-  let files_imm = parse_files_arg(args).to_imm()
   let rid = base_codec::json_stringify(id)
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
@@ -800,6 +909,15 @@ fn try_post_connect_async(
     }
     None => (false, false, false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
   }
+  let files_arr = if is_weixin {
+    match letter_paths(args) {
+      Ok(ps) => ps
+      Err(e) => return Some(Some(text_result(e, true)))
+    }
+  } else {
+    parse_files_arg(args)
+  }
+  let files_imm = files_arr.to_imm()
   let edit_ts_opt = optional(field(args, "edit").trim())
   let job = ConnectPostJob::{
     stop: stop,

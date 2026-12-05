@@ -573,6 +573,7 @@ export class WeixinClient {
     contextToken?: string;
     item: MessageItem;
     clientId?: string;
+    signal?: AbortSignal;
   }): Promise<string> {
     const clientId = params.clientId ?? `sf-${randomUUID()}`;
     const msg: Record<string, unknown> = {
@@ -589,6 +590,7 @@ export class WeixinClient {
     const resp = await this.postJson<{ ret?: number; errcode?: number; errmsg?: string }>(
       "/ilink/bot/sendmessage",
       { msg, base_info: baseInfo() },
+      { signal: params.signal },
     );
     if (resp.ret === SESSION_EXPIRED_ERRCODE || resp.errcode === SESSION_EXPIRED_ERRCODE) {
       throw new WeixinSessionExpiredError("WeChat session expired (-14)");
@@ -628,6 +630,7 @@ export class WeixinClient {
     rawMd5: string;
     cipherSize: number;
     aesKeyHex: string;
+    signal?: AbortSignal;
   }): Promise<GetUploadUrlResp> {
     const resp = await this.postJson<GetUploadUrlResp>("/ilink/bot/getuploadurl", {
       filekey: req.filekey,
@@ -639,7 +642,7 @@ export class WeixinClient {
       no_need_thumb: true,
       aeskey: req.aesKeyHex,
       base_info: baseInfo(),
-    });
+    }, { signal: req.signal });
     if (resp.ret === SESSION_EXPIRED_ERRCODE || resp.errcode === SESSION_EXPIRED_ERRCODE) {
       throw new WeixinSessionExpiredError("WeChat session expired (-14)");
     }
@@ -651,7 +654,12 @@ export class WeixinClient {
   }
 
   /// Encrypt and upload a local file to the WeChat CDN, returning the CDN media reference.
-  async uploadFile(toUserId: string, filePath: string, filename?: string): Promise<{ mediaType: 1 | 2 | 3; uploaded: UploadedMedia; name: string }> {
+  async uploadFile(
+    toUserId: string,
+    filePath: string,
+    filename?: string,
+    signal?: AbortSignal,
+  ): Promise<{ mediaType: 1 | 2 | 3; uploaded: UploadedMedia; name: string }> {
     const name = filename ?? basename(filePath);
     const mediaType = mediaTypeForFile(name);
     const plaintext = await readFile(filePath);
@@ -674,6 +682,7 @@ export class WeixinClient {
       rawMd5,
       cipherSize,
       aesKeyHex,
+      signal,
     });
     const rawTargetUrl =
       typeof uploadMeta.upload_full_url === "string" && uploadMeta.upload_full_url !== ""
@@ -688,13 +697,16 @@ export class WeixinClient {
     const encrypted = encryptAesEcb(plaintext, aesKey);
     let lastError: Error | null = null;
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error("WeChat upload aborted");
+      }
       try {
         const res = await this.doFetch(targetUrl, {
           method: "POST",
           headers: { "Content-Type": "application/octet-stream" },
           body: new Uint8Array(encrypted),
           redirect: "error",
-          signal: AbortSignal.timeout(DEFAULT_CDN_TIMEOUT_MS),
+          signal: combinedSignal(DEFAULT_CDN_TIMEOUT_MS, signal),
         });
         if (res.status >= 400 && res.status < 500) {
           throw new WeixinApiError(`WeChat CDN upload HTTP ${res.status}`, res.status);
@@ -714,6 +726,9 @@ export class WeixinClient {
           uploaded: { downloadParam, aesKeyHex, aesKeyBase64, rawSize, cipherSize, rawMd5 },
         };
       } catch (error) {
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error ? signal.reason : (error as Error);
+        }
         if (error instanceof WeixinApiError && error.code >= 400 && error.code < 500) throw error;
         lastError = error as Error;
       }

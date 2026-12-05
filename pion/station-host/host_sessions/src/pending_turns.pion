@@ -27,7 +27,7 @@ struct InputBatch {
   mut notices_upto : Int64
 }
 
-fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json]) -> Unit {
+fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json]) -> Unit {
   let mark = InputMark::{
     letter:sql_db::row_val(row,"letter") is Num(n,_) && n==1.0,
     thread:sql_db::row_val(row,"thread"),n:sql_db::row_val(row,"n"),
@@ -49,7 +49,10 @@ fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json
     }
   }
   let address = text_column(row,"channel")+"/"+text_column(row,"thread_ts")
-  self.messages.push("<message thread=\""+address+"\">\n"+text_column(row,"incoming")+"\n</message>")
+  let incoming = text_column(row,"incoming")
+  let unfetched = if mark.letter { "" } else { format_unfetched_files_for_entry(db, mark.thread, mark.n, address) }
+  let body = if unfetched == "" { incoming } else if incoming == "" { unfetched } else { incoming + "\n\n" + unfetched }
+  self.messages.push("<message thread=\""+address+"\">\n"+body+"\n</message>")
 }
 
 fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Unit {
@@ -147,7 +150,7 @@ fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[Inpu
           b
         }
       }
-      batch.add_delivery(row)
+      batch.add_delivery(db,row)
     }
   }
   for key in notices.pending.keys() {

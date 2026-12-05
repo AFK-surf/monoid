@@ -327,9 +327,77 @@ test "weixin_assert_thread_binding and outbound preflight path validation" {
     Err(e) => debug_assert(false, "preflight should succeed: " + e)
   }
 
+  // Write matching live config.json so preflight is reached before any network call
+  let live_cfg = "{\"connects\":[{\"id\":\"wx-out\",\"kind\":\"weixin\",\"enabled\":true,\"weixin\":{\"token\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"alice@im.wechat\",\"bindingId\":\"bind-2\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", live_cfg.to_bytes(), mode=384), "write live config")
+
   // Missing file rejects during preflight before any network call
   match weixin_post_message_for_thread(dir, cfg, "alice@im.wechat", "alice@im.wechat.bind-2", "hello", ["sub/missing.txt"], ws) {
-    Err(e) => debug_assert(e.contains("unreadable"), "missing file fails preflight")
+    Err(e) => debug_assert(e.contains("unreadable"), "missing file fails preflight: " + e)
     Ok(_) => debug_assert(false, "missing file must fail before sending")
   }
+
+  // Should fix #6: > 10 files rejected before reading or sending anything
+  let eleven : Array[String] = []
+  let mut i = 0
+  while i < 11 {
+    eleven.push("sub/note.txt")
+    i = i + 1
+  }
+  match weixin_preflight_outbound_files(ws, eleven) {
+    Err(e) => debug_assert(e.contains("at most 10 files"), "11 files rejected at preflight")
+    Ok(_) => debug_assert(false, "11 files must be rejected")
+  }
+  let eleven_specs : Array[WeixinSendFileSpec] = []
+  for f in eleven { eleven_specs.push(WeixinSendFileSpec::{ name: "note.txt", path: f }) }
+  let over_out = weixin_post_outcome_for_thread("", cfg, "alice@im.wechat", "alice@im.wechat.bind-2", "hello", eleven_specs, ws)
+  debug_assert(!over_out.ok && over_out.error.contains("at most 10 files") && !over_out.delivered_text, "11 files rejected before any send")
+}
+
+test "weixin_recheck_live_binding detects config.json rebind or removal mid-flight" {
+  let dir = make_temp_dir("weixin_recheck")
+  let cfg = test_weixin_cfg("wx-live", "alice@im.wechat", "bind-1")
+  let cfg_v1 = "{\"connects\":[{\"id\":\"wx-live\",\"kind\":\"weixin\",\"enabled\":true,\"weixin\":{\"token\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"alice@im.wechat\",\"bindingId\":\"bind-1\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_v1.to_bytes(), mode=384), "write config v1")
+  debug_assert(weixin_recheck_live_binding(dir, cfg, "alice@im.wechat", "alice@im.wechat.bind-1") is Ok(_), "matching live config passes")
+
+  // Rebind updates bindingId/botId/token in config.json -> in-flight check must reject!
+  let cfg_v2 = "{\"connects\":[{\"id\":\"wx-live\",\"kind\":\"weixin\",\"enabled\":true,\"weixin\":{\"token\":\"tok-new\",\"botId\":\"bot2@im.bot\",\"userId\":\"alice@im.wechat\",\"bindingId\":\"bind-2\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_v2.to_bytes(), mode=384), "write config v2")
+  match weixin_recheck_live_binding(dir, cfg, "alice@im.wechat", "alice@im.wechat.bind-1") {
+    Err(e) => debug_assert(e.contains("binding was replaced"), "rebind rejected on recheck")
+    Ok(_) => debug_assert(false, "rebind must reject in-flight send")
+  }
+
+  // Disabled connect -> rejected
+  let cfg_disabled = "{\"connects\":[{\"id\":\"wx-live\",\"kind\":\"weixin\",\"enabled\":false,\"weixin\":{\"token\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"alice@im.wechat\",\"bindingId\":\"bind-1\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_disabled.to_bytes(), mode=384), "write disabled config")
+  debug_assert(weixin_recheck_live_binding(dir, cfg, "alice@im.wechat", "alice@im.wechat.bind-1") is Err(_), "disabled connect rejected on recheck")
+
+  // Removed connect -> rejected
+  let cfg_empty = "{\"connects\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_empty.to_bytes(), mode=384), "write empty config")
+  debug_assert(weixin_recheck_live_binding(dir, cfg, "alice@im.wechat", "alice@im.wechat.bind-1") is Err(_), "removed connect rejected on recheck")
+}
+
+test "weixin HTTP 200 non-JSON responses fail as unconfirmed" {
+  debug_assert(weixin_validate_sendmessage_200(200, "{\"ret\":0,\"errcode\":0}") is Ok(_), "valid JSON object accepted")
+  debug_assert(weixin_validate_sendmessage_200(200, "{}") is Ok(_), "empty JSON object accepted")
+  match weixin_validate_sendmessage_200(200, "<html><body>Bad Gateway</body></html>") {
+    Err(e) => debug_assert(e.contains("unconfirmed weixin response"), "HTML 200 rejected on sendmessage")
+    Ok(_) => debug_assert(false, "HTML 200 must fail on sendmessage")
+  }
+  debug_assert(weixin_validate_sendmessage_200(200, "") is Err(_), "empty body 200 rejected on sendmessage")
+  debug_assert(weixin_validate_sendmessage_200(200, "null") is Err(_), "JSON null 200 rejected on sendmessage")
+  debug_assert(weixin_validate_sendmessage_200(200, "{\"ret\":-14}") is Err(_), "non-zero ret rejected")
+
+  match weixin_validate_getuploadurl_200(200, "<html><body>error</body></html>") {
+    Err(e) => debug_assert(e.contains("unconfirmed weixin response"), "HTML 200 rejected on getuploadurl")
+    Ok(_) => debug_assert(false, "HTML 200 must fail on getuploadurl")
+  }
+  debug_assert(
+    weixin_validate_getuploadurl_200(200, "{\"ret\":0,\"upload_full_url\":\"https://novac2c.cdn.weixin.qq.com/u\"}")
+    == Ok(("https://novac2c.cdn.weixin.qq.com/u", "")),
+    "valid getuploadurl JSON accepted",
+  )
 }

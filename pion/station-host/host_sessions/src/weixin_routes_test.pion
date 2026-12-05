@@ -358,7 +358,7 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
 
 test "weixin inbound durable ack, restart state persistence, delete cleanup, and connect_print" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
   let dir = station_sys::tmpdir() + "/host-sessions-wxack-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(station_sys::mkdir_p(dir), "mkdir ack test dir")
@@ -422,6 +422,54 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     weixin_binding_upload_name("wx-1", "bind-other", "f1", "photo.png"),
     "distinct bindings get distinct upload_names for identical file names",
   )
+  // Blocking #1: both initial turn prompt (pending_batches) and chat_history (thread_lines)
+  // must expose unresolved deferred_files ids and instructions so agents need no DB shortcut.
+  let batches = match pending_batches(db, InboxNotices::new()) {
+    Ok(bs) => bs
+    Err(e) => panic("pending_batches: " + e.message)
+  }
+  debug_assert(batches.length() == 1, "expected 1 pending turn batch for weixin inbound")
+  let prompt_body = batches[0].messages.join("\n")
+  debug_assert(
+    prompt_body.contains("Unfetched files") &&
+    prompt_body.contains("to=\"u1@im.wechat/u1@im.wechat.bind-xyz\"") &&
+    prompt_body.contains("id=wx-msg-101-0 (photo.png, 7 bytes)"),
+    "initial agent prompt must include deferred file_id: " + prompt_body,
+  )
+  let tid_json = sql_db::row_val(row, "id")
+  let hist_before = match thread_lines(db, tid_json, "", "u1@im.wechat/u1@im.wechat.bind-xyz", base_codec::json_int(20)) {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  debug_assert(
+    hist_before.contains("Unfetched files") &&
+    hist_before.contains("id=wx-msg-101-0 (photo.png, 7 bytes)"),
+    "chat_history thread_lines must include deferred file_id: " + hist_before,
+  )
+  // Once resolved_at is populated, unfetched listing disappears from thread_lines
+  debug_assert(
+    db.exec("UPDATE deferred_files SET resolved_at = 1700001000500 WHERE file_id = 'wx-msg-101-0'").is_ok(),
+    "mark deferred file resolved",
+  )
+  let hist_after = match thread_lines(db, tid_json, "", "u1@im.wechat/u1@im.wechat.bind-xyz", base_codec::json_int(20)) {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  debug_assert(!hist_after.contains("Unfetched files"), "resolved deferred file omitted from thread_lines")
+
+  // Should fix #6: letter_paths enforces max 10 files per message
+  let eleven : Array[base_codec::Json] = []
+  for i in 0..<11 {
+    eleven.push(base_codec::json_str("/tmp/f" + i.to_string() + ".txt"))
+  }
+  debug_assert(
+    match letter_paths(base_codec::json_obj([("files", base_codec::json_arr(eleven))])) {
+      Err(e) => e.contains("at most 10 files")
+      Ok(_) => false
+    },
+    "letter_paths must reject 11 files",
+  )
+
   // Stale in-flight inbound from an old binding must be rejected
   let stale_ev = host_connects::ConnectInboundEvent::{
     ..ev,

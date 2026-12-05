@@ -17,7 +17,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
@@ -187,6 +187,10 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
   // Stand-in CDN server: serves encrypted inbound media, injects 503 for `broken-503`, & accepts encrypted outbound uploads.
   const cdnUploads: Array<{ url: string; body: Buffer }> = [];
   const cdnDownloads: string[] = [];
+  let cdnUploadFail = false;
+  let inflightTargetSize = -1;
+  let inflightFilekey = "";
+  let cdnUploadPause: { resolveHit: () => void; waitRelease: Promise<void> } | null = null;
   const cdnServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? "/";
     if (req.method === "GET" && url.startsWith("/download")) {
@@ -202,6 +206,17 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
     }
     if (req.method === "POST" && url.startsWith("/upload")) {
       const body = await readBody(req);
+      if (cdnUploadPause && inflightFilekey && url.includes(encodeURIComponent(inflightFilekey))) {
+        const hook = cdnUploadPause;
+        cdnUploadPause = null;
+        hook.resolveHit();
+        await hook.waitRelease;
+      }
+      if (cdnUploadFail) {
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        res.end("cdn upload unavailable");
+        return;
+      }
       cdnUploads.push({ url, body });
       res.writeHead(200, { "x-encrypted-param": "enc-download-param-reply-1" });
       res.end("ok");
@@ -218,6 +233,7 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
   const getUpdatesCalls: Array<{ auth: string; buf: string }> = [];
   const uploadUrlCalls: Array<{ auth: string; body: Json }> = [];
   const sendMessageCalls: Array<{ auth: string; body: Json }> = [];
+  let sendMessageHtml200Once = false;
 
   let qrSeq = 0;
   let qrMode: "bot1" | "bot2" = "bot1";
@@ -314,6 +330,9 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
 
     if (url.startsWith("/ilink/bot/getuploadurl")) {
       uploadUrlCalls.push({ auth, body: json });
+      if (inflightTargetSize > 0 && Number(json?.rawsize) === inflightTargetSize) {
+        inflightFilekey = String(json?.filekey ?? "");
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         ret: 0,
@@ -324,6 +343,12 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
     }
 
     if (url.startsWith("/ilink/bot/sendmessage")) {
+      if (sendMessageHtml200Once) {
+        sendMessageHtml200Once = false;
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end("<html><body>502 Bad Gateway</body></html>");
+        return;
+      }
       sendMessageCalls.push({ auth, body: json });
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ret: 0, errcode: 0 }));
@@ -575,39 +600,75 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
       return (await r.json()) as Json;
     };
 
+    // Round 4 Blocking #1: verify BOTH the agent's initial turn prompt AND `chat_history({to})`
+    // expose usable `file_id`s for all unfetched deferred attachments (NO SQLite shortcut!).
+    const promptEntries = readFileSync(promptLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { sid: string; cwd: string; line: string });
+    assert.ok(promptEntries.length >= 1, "agent prompt must be logged");
+    const firstPrompt = promptEntries[0]!.line;
+    assert.ok(firstPrompt.includes("Unfetched files"), `initial agent prompt must list Unfetched files: ${firstPrompt}`);
+    assert.ok(firstPrompt.includes("broken.pdf"), `initial agent prompt must include broken.pdf: ${firstPrompt}`);
+
+    const histBefore = await callMcp(bot1Mcp, "chat_history", { to: bot1Mcp.to });
+    assert.ok(!histBefore.result?.isError, `chat_history({to}) failed: ${JSON.stringify(histBefore)}`);
+    const histBeforeText = String(histBefore.result?.content?.[0]?.text ?? "");
+    const parsedIds: Array<{ id: string; name: string }> = [];
+    for (const m of histBeforeText.matchAll(/- id=(\S+) \(([^,)]+)/g)) {
+      parsedIds.push({ id: m[1]!, name: m[2]! });
+    }
+    assert.equal(parsedIds.length, 2, `chat_history({to}) must expose both deferred file_ids, got: ${histBeforeText}`);
+    const goodFileId = parsedIds.find((f) => f.name !== "broken.pdf")?.id ?? "";
+    const brokenFileId = parsedIds.find((f) => f.name === "broken.pdf")?.id ?? "";
+    assert.ok(goodFileId && brokenFileId, `failed to parse both file_ids from chat_history: ${JSON.stringify(parsedIds)}`);
+    assert.ok(firstPrompt.includes(`id=${goodFileId}`), `initial prompt must include goodFileId=${goodFileId}`);
+    assert.ok(firstPrompt.includes(`id=${brokenFileId}`), `initial prompt must include brokenFileId=${brokenFileId}`);
+
     // Assert SQLite DB has exact surface = "weixin:<connectId>", NO stranger thread, both inbound messages,
-    // non-null outbound agent attachments, and deferred_files rows with binding-isolated upload_names!
-    let goodFileId = "";
-    let brokenFileId = "";
+    // and outbound agent attachment snapshot stored inside `<session.workspace>/uploads/` (Blocking #2).
+    let sessionKey = "";
+    let snapshotPath = "";
     const db = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
     try {
-      const threads = db.prepare("SELECT id, surface, channel, thread_ts FROM threads WHERE surface LIKE 'weixin:%'").all() as Array<Json>;
+      const threads = db.prepare("SELECT id, surface, channel, thread_ts, home FROM threads WHERE surface LIKE 'weixin:%'").all() as Array<Json>;
       assert.equal(threads.length, 1, `expected exactly 1 weixin thread (stranger rejected), got ${JSON.stringify(threads)}`);
       assert.equal(threads[0]!.surface, `weixin:${connectId}`, "thread surface must be weixin:<connectId>");
       assert.equal(threads[0]!.channel, "owner@im.wechat");
       assert.equal(threads[0]!.thread_ts, `owner@im.wechat.${regId}`, "thread ts must include bindingId suffix");
+      sessionKey = String(threads[0]!.home ?? "");
+      assert.ok(sessionKey, "thread home session key must be set");
 
       const entries = db.prepare("SELECT author_kind, text, attachments FROM entries WHERE thread = ? ORDER BY n ASC").all(threads[0]!.id) as Array<Json>;
       assert.ok(entries.some((e) => String(e.text ?? "").includes("hello with image")), "inbound media message persisted");
       assert.ok(entries.some((e) => String(e.text ?? "").includes("plain text after broken media")), "subsequent plain text persisted despite broken-503");
 
       const agentEntry = entries.find((e) => e.author_kind === "agent" && String(e.text ?? "").includes("reply-from-pion"));
-      assert.ok(agentEntry?.attachments, "Should fix #7: outbound agent entry must record non-null attachments JSON");
+      assert.ok(agentEntry?.attachments, "outbound agent entry must record non-null attachments JSON");
       const outAtts = JSON.parse(String(agentEntry.attachments));
       assert.equal(outAtts.length, 1);
       assert.equal(outAtts[0].name, "reply.png");
-      assert.ok(String(outAtts[0].path).endsWith("sub/reply.png"), `outbound attachment path should resolve relative workspace path: ${outAtts[0].path}`);
-
-      const defs = db.prepare("SELECT file_id, name, upload_name, resolved_at FROM deferred_files WHERE thread = ? ORDER BY ord ASC").all(threads[0]!.id) as Array<Json>;
-      assert.equal(defs.length, 2, `expected 2 deferred_files rows, got ${JSON.stringify(defs)}`);
-      assert.ok(String(defs[0]!.upload_name).startsWith("wx-"), "binding-isolated upload_name prefix");
-      assert.notEqual(defs[0]!.upload_name, defs[1]!.upload_name, "distinct upload_names");
-      assert.equal(defs[0]!.resolved_at, null, "deferred before fetch");
-      goodFileId = String(defs[0]!.file_id);
-      brokenFileId = String(defs[1]!.file_id);
+      snapshotPath = String(outAtts[0].path);
+      assert.ok(
+        snapshotPath.startsWith(join(bot1Mcp.cwd, "uploads") + "/"),
+        `Blocking #2: outbound attachment path must be a snapshot inside session uploads/: ${snapshotPath}`,
+      );
+      assert.ok(existsSync(snapshotPath), `snapshot file must exist at ${snapshotPath}`);
     } finally {
       db.close();
     }
+
+    // Round 4 Blocking #2: mutate & delete workspace source file AFTER sending, then fetch history attachment
+    // via `GET /admin-api/sessions/:key/files?name=...` -> HTTP 200 with exact original bytes!
+    writeFileSync(join(bot1Mcp.cwd, "sub", "reply.png"), Buffer.from("MUTATED-SOURCE-FILE"));
+    rmSync(join(bot1Mcp.cwd, "sub", "reply.png"));
+    const histFileRes = await fetch(
+      `${base}/admin-api/sessions/${encodeURIComponent(sessionKey)}/files?name=${encodeURIComponent(basename(snapshotPath))}`,
+    );
+    assert.equal(histFileRes.status, 200, `history attachment download must return 200, got ${histFileRes.status}`);
+    const histFileBytes = Buffer.from(await histFileRes.arrayBuffer());
+    assert.deepEqual(histFileBytes, replyPngBytes, "history attachment bytes must remain intact after source file mutation/deletion");
 
     // On-demand fetch of valid encrypted image via `chat_history(fetch=[goodFileId])` succeeds & decrypts!
     const fetchGood = await callMcp(bot1Mcp, "chat_history", { to: bot1Mcp.to, fetch: [goodFileId] });
@@ -618,26 +679,91 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
     assert.deepEqual(readFileSync(fetchedPath), inboundPngBytes, "decrypted on-demand inbound file matches plaintext PNG");
     assert.ok(cdnDownloads.some((u) => u.includes("enc-inbound-1")), "CDN download performed on demand");
 
-    // Verify deferred_files.resolved_at is now set for goodFileId and still NULL for brokenFileId.
-    const dbAfterFetch = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
-    try {
-      const defGood = dbAfterFetch.prepare("SELECT resolved_at FROM deferred_files WHERE file_id = ?").get(goodFileId) as Json;
-      assert.ok(defGood?.resolved_at, "goodFileId must be marked resolved_at after on-demand fetch");
-    } finally {
-      dbAfterFetch.close();
-    }
+    // After fetching goodFileId, `chat_history({to})` no longer lists goodFileId as unfetched.
+    const histAfterFetch = await callMcp(bot1Mcp, "chat_history", { to: bot1Mcp.to });
+    const histAfterText = String(histAfterFetch.result?.content?.[0]?.text ?? "");
+    assert.ok(!histAfterText.includes(`id=${goodFileId}`), "resolved file_id must no longer appear as unfetched");
+    assert.ok(histAfterText.includes(`id=${brokenFileId}`), "unresolved brokenFileId still listed in chat_history");
 
     // On-demand fetch of broken-503 returns error cleanly without affecting prior messages/files.
     const fetchBroken = await callMcp(bot1Mcp, "chat_history", { to: bot1Mcp.to, fetch: [brokenFileId] });
     assert.equal(fetchBroken.result?.isError, true, "broken-503 on-demand fetch should report error");
 
-    // Pre-flight outbound check (#7): missing file fails BEFORE sending any text message to iLink!
+    // Pre-flight outbound check: missing file fails BEFORE sending any text message to iLink!
     const sendCountBeforeMissing = sendMessageCalls.length;
     const postMissing = await callMcp(bot1Mcp, "chat_post", { to: bot1Mcp.to, text: "must-not-deliver", files: ["sub/does-not-exist.bin"] });
     assert.equal(postMissing.result?.isError, true, "missing outbound file must fail pre-flight");
     assert.equal(sendMessageCalls.length, sendCountBeforeMissing, "failed pre-flight must send 0 text/media messages to iLink");
 
-    // --- Step 5: Rebind to new bot (`bot-2@im.bot`, `tok-bot-2`) ---
+    // Round 4 Should fix #6: > 10 files rejected BEFORE sending any text or file!
+    const extraFile = join(bot1Mcp.cwd, "sub", "extra.txt");
+    writeFileSync(extraFile, "extra-payload");
+    const sendCountBefore11 = sendMessageCalls.length;
+    const post11 = await callMcp(bot1Mcp, "chat_post", {
+      to: bot1Mcp.to,
+      text: "must-not-send-11",
+      files: Array.from({ length: 11 }, () => "sub/extra.txt"),
+    });
+    assert.equal(post11.result?.isError, true, "11 files must be rejected");
+    assert.match(String(post11.result?.content?.[0]?.text ?? ""), /10 files/i);
+    assert.equal(sendMessageCalls.length, sendCountBefore11, "11-file refusal must send 0 messages to iLink");
+
+    // Round 4 Should fix #5: unparseable HTTP 200 HTML response from sendmessage must fail & NOT record history!
+    sendMessageHtml200Once = true;
+    const postHtml200 = await callMcp(bot1Mcp, "chat_post", { to: bot1Mcp.to, text: "html-200-unconfirmed" });
+    assert.equal(postHtml200.result?.isError, true, `HTML 200 sendmessage must fail: ${JSON.stringify(postHtml200)}`);
+    assert.match(String(postHtml200.result?.content?.[0]?.text ?? ""), /unconfirmed weixin response/i);
+
+    // Round 4 Should fix #4: partial delivery (text succeeds, CDN 503 on file) records delivered text in history
+    // and returns a clear retry error naming the failed file (without keeping undelivered snapshot copy).
+    const partialFile = join(bot1Mcp.cwd, "sub", "partial.txt");
+    writeFileSync(partialFile, "partial-file-content");
+    cdnUploadFail = true;
+    const postPartial = await callMcp(bot1Mcp, "chat_post", {
+      to: bot1Mcp.to,
+      text: "partial-delivered-text",
+      files: ["sub/partial.txt"],
+    });
+    cdnUploadFail = false;
+    assert.equal(postPartial.result?.isError, true, `partial delivery must return error: ${JSON.stringify(postPartial)}`);
+    const partialErr = String(postPartial.result?.content?.[0]?.text ?? "");
+    assert.match(partialErr, /partial\.txt/i, `partial error must name failed file: ${partialErr}`);
+    assert.match(partialErr, /delivered|already/i, `partial error must report delivered text: ${partialErr}`);
+    const dbAfterPartial = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
+    try {
+      const partialRows = dbAfterPartial.prepare("SELECT text, attachments FROM entries WHERE author_kind = 'agent'").all() as Array<Json>;
+      assert.ok(
+        !partialRows.some((r) => String(r.text ?? "").includes("html-200-unconfirmed")),
+        "HTML 200 unconfirmed send must NOT be recorded in history",
+      );
+      const partialEntry = partialRows.find((r) => String(r.text ?? "").includes("partial-delivered-text"));
+      assert.ok(partialEntry, "Should fix #4: delivered text from partial failure MUST be persisted in history");
+      assert.equal(partialEntry.attachments, null, "failed file must not be listed in partial delivery attachments");
+    } finally {
+      dbAfterPartial.close();
+    }
+
+    // --- Step 5: Rebind to new bot (`bot-2@im.bot`, `tok-bot-2`) WHILE an outbound file upload is IN-FLIGHT! ---
+    // Round 4 Blocking #3: pause an outbound file upload in CDN, run rebind to completion, then release CDN upload;
+    // the in-flight post MUST recheck live config.json before calling `sendmessage` and fail with "binding was replaced"
+    // with ZERO sendmessage calls to old or new bot!
+    const inFlightFile = join(bot1Mcp.cwd, "sub", "inflight.txt");
+    const inFlightPayload = "inflight-before-rebind-unique-payload-bytes";
+    writeFileSync(inFlightFile, inFlightPayload);
+    inflightTargetSize = Buffer.byteLength(inFlightPayload);
+    let releaseUpload!: () => void;
+    const waitRelease = new Promise<void>((r) => { releaseUpload = r; });
+    const hitUpload = new Promise<void>((resolveHit) => {
+      cdnUploadPause = { resolveHit, waitRelease };
+    });
+    const inFlightPostPromise = callMcp(bot1Mcp, "chat_post", {
+      to: bot1Mcp.to,
+      text: "inflight-text-before-rebind",
+      files: ["sub/inflight.txt"],
+    });
+    await hitUpload;
+    const sendsAtInFlightPause = sendMessageCalls.length;
+
     qrMode = "bot2";
     const rebindRes = await fetch(`${base}/admin-api/weixin/registrations`, {
       method: "POST",
@@ -654,6 +780,27 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
       const reg = (ov.weixinRegistrations ?? []).find((r: Json) => r.id === reg2Id);
       return reg?.state === "done" && reg?.connectId === connectId ? reg : null;
     });
+
+    // Release the paused CDN upload now that config.json points to bot-2 / reg2Id.
+    const sendsAtRelease = sendMessageCalls.length;
+    releaseUpload();
+    const inFlightResult = await inFlightPostPromise;
+    assert.equal(inFlightResult.result?.isError, true, `in-flight upload across rebind must fail: ${JSON.stringify(inFlightResult)}`);
+    assert.match(String(inFlightResult.result?.content?.[0]?.text ?? ""), /binding was replaced/i);
+    assert.equal(
+      sendMessageCalls.length,
+      sendsAtRelease,
+      "in-flight outbound post across rebind must make 0 sendmessage calls after release",
+    );
+    assert.ok(
+      !sendMessageCalls.some((c) => JSON.stringify(c.body).includes("inflight.txt")),
+      "inflight.txt must never be delivered to old or new bot after rebind",
+    );
+    assert.equal(
+      sendMessageCalls.filter((c) => c.auth === "Bearer tok-bot-2").length,
+      0,
+      "new bot-2 must receive 0 sendmessage calls from old thread in-flight post",
+    );
 
     // Verify config.json updated to bot-2 / tok-bot-2 / reg2Id.
     const cfgAfterRebind = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));

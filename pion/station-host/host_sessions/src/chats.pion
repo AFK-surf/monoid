@@ -242,11 +242,58 @@ fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_code
   Ok(lines.to_string())
 }
 
+// Formats unresolved `deferred_files` for a single message entry, matching Node `instructions.ts`
+// so agents see usable `file_id`s both in initial turn prompts and in `chat_history({to})`.
+fn format_unfetched_files_for_entry(
+  db : sql_db::Db,
+  thread : base_codec::Json,
+  entry_n : base_codec::Json,
+  address : String,
+) -> String {
+  let rows = match db.all(
+    "SELECT file_id, name, size FROM deferred_files WHERE thread=?1 AND n=?2 AND resolved_at IS NULL ORDER BY ord ASC, rowid ASC",
+    [thread, entry_n],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return ""
+  }
+  if rows.length() == 0 { return "" }
+  let how = if address != "" {
+    " (call chat_history with to=\"" + address + "\" and fetch=[\"<id>\"] to download what you need)"
+  } else {
+    ""
+  }
+  let sb = StringBuilder()
+  sb.write_string("Unfetched files" + how + ":")
+  for r in rows {
+    let fid = text_column(r, "file_id")
+    let fname = text_column(r, "name")
+    let sz = match sql_db::row_val(r, "size") { Num(d, _) => d.to_int64(); _ => 0L }
+    let size_str = if sz > 0L { ", " + sz.to_string() + " bytes" } else { "" }
+    let note = if sz > 52428800L { ", over 50 MB limit" } else { "" }
+    sb.write_string("\n- id=" + fid + " (" + fname + size_str + note + ")")
+  }
+  sb.to_string()
+}
+
 fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, reference : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
   let lines = StringBuilder()
   let from = thread_before(db,th,before,reference)?
-  let rows = db.all("SELECT ts,author,text FROM (SELECT n,ts,author,text FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
-  for r in rows { lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+text_column(r,"text")+"\n") }
+  let address = match db.first("SELECT channel, thread_ts FROM threads WHERE id=?1", [th])? {
+    Some(tr) => {
+      let ch = text_column(tr, "channel")
+      let tts = text_column(tr, "thread_ts")
+      if ch != "" && tts != "" { ch + "/" + tts } else { reference }
+    }
+    None => reference
+  }
+  let rows = db.all("SELECT n,ts,author,text FROM (SELECT n,ts,author,text FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
+  for r in rows {
+    let body = text_column(r,"text")
+    let unfetched = format_unfetched_files_for_entry(db, th, sql_db::row_val(r, "n"), address)
+    let full = if unfetched == "" { body } else if body == "" { unfetched } else { body + "\n\n" + unfetched }
+    lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+full+"\n")
+  }
   Ok(lines.to_string())
 }
 

@@ -246,6 +246,7 @@ export class WeixinSurface implements Connection {
   private run: (effect: Effect.Effect<void, never>) => Promise<void>;
   private stopped = false;
   private pollAbort: AbortController | null = null;
+  private outboundAbort = new AbortController();
   private typingTickets = new Map<string, { ticket: string; at: number }>();
   /// Serializes inbound message delivery in order.
   private taking: Promise<unknown> = Promise.resolve();
@@ -351,6 +352,7 @@ export class WeixinSurface implements Connection {
 
   async start(handler: Handler): Promise<void> {
     this.stopped = false;
+    this.outboundAbort = new AbortController();
     void this.client.notifyStart();
     void this.run(this.pollLoop(handler)).catch(() => {});
   }
@@ -359,6 +361,7 @@ export class WeixinSurface implements Connection {
     this.stopped = true;
     this.pollAbort?.abort();
     this.pollAbort = null;
+    this.outboundAbort.abort(new Error("WeChat connect binding was replaced; cannot send to old thread"));
     this.setStatus(false, null);
     await this.client.notifyStop();
     await Effect.runPromise(Scope.close(this.scope, Exit.void));
@@ -498,22 +501,34 @@ export class WeixinSurface implements Connection {
     }
   }
 
-  async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
+  private assertActiveBinding(thread: ThreadRef): void {
+    if (this.stopped || this.outboundAbort.signal.aborted) {
+      throw new Error("WeChat connect binding was replaced; cannot send to old thread");
+    }
     this.assertThreadBinding(thread);
+  }
+
+  async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
+    this.assertActiveBinding(thread);
+    const signal = this.outboundAbort.signal;
     const toUserId = thread.channel;
     const contextToken = this.state.contextToken(this.stateKey, toUserId);
     const rendered = filterWeixinMarkdown(formatWeixinCard(message, card));
     const chunks = splitWeixinText(rendered);
     let lastId = "";
     for (const chunk of chunks) {
+      this.assertActiveBinding(thread);
       lastId = await this.client.sendMessage({
         toUserId,
         contextToken,
         item: { type: ITEM_TYPE.TEXT, text_item: { text: chunk } },
+        signal,
       });
     }
     for (const file of files) {
-      const { mediaType, name, uploaded } = await this.client.uploadFile(toUserId, file.path, file.name);
+      this.assertActiveBinding(thread);
+      const { mediaType, name, uploaded } = await this.client.uploadFile(toUserId, file.path, file.name, signal);
+      this.assertActiveBinding(thread);
       const media = {
         encrypt_query_param: uploaded.downloadParam,
         aes_key: uploaded.aesKeyBase64,
@@ -530,13 +545,15 @@ export class WeixinSurface implements Connection {
           file_item: { media, file_name: name, md5: uploaded.rawMd5, len: String(uploaded.rawSize) },
         };
       }
-      lastId = await this.client.sendMessage({ toUserId, contextToken, item });
+      lastId = await this.client.sendMessage({ toUserId, contextToken, item, signal });
     }
     if (lastId === "") {
+      this.assertActiveBinding(thread);
       lastId = await this.client.sendMessage({
         toUserId,
         contextToken,
         item: { type: ITEM_TYPE.TEXT, text_item: { text: " " } },
+        signal,
       });
     }
     return lastId;
