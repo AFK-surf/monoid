@@ -410,3 +410,184 @@ exit 1
   assert.equal(log.filter((l) => l.includes("/jobs")).length, 2, log.join("\n"));
   assert.equal(log.filter((l) => l.includes("/artifacts")).length, 1, log.join("\n"));
 });
+
+test("wait-shell.sh fails fast on main when pipeline is queued with no active builder, and hands off when main-natives-linux is in_progress", { skip: process.platform === "win32" }, (t) => {
+  const runWait = (opts: {
+    ref: string;
+    specs: string[];
+    missingTicks: string[][];
+    pipeRun: string;
+    pipeJobs: string;
+    mnRun?: string;
+    mnJobs?: string;
+    pipeArts?: string;
+    jobEndOffsetSec?: number;
+  }) => {
+    const dir = mkdtempSync(join(tmpdir(), "wait-shell-test-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bin = join(dir, "bin"), calls = join(dir, "calls.log"), tickFile = join(dir, "missing-tick");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(tickFile, "0");
+    const realNode = process.execPath;
+    writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  n=$(cat "${tickFile}")
+  echo $((n + 1)) > "${tickFile}"
+  "${realNode}" -e 'const ticks = JSON.parse(process.argv[1]); const i = Math.min(Number(process.argv[2]), ticks.length - 1); for (const s of ticks[i]) console.log(s);' '${JSON.stringify(opts.missingTicks)}' "$n"
+  exit 0
+fi
+exec "${realNode}" "$@"
+`);
+    writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${calls}"
+if [ "$1" = "api" ]; then
+  case "$2" in
+    *pipeline.yml/runs*) printf '%s\\n' '${opts.pipeRun}' ;;
+    *main-natives-linux.yml/runs*) printf '%s\\n' '${opts.mnRun ?? ""}' ;;
+    *actions/runs/100/jobs*) printf '%s\\n' '${opts.pipeJobs}' ;;
+    *actions/runs/200/jobs*) printf '%s\\n' '${opts.mnJobs ?? "{}"}' ;;
+    *actions/runs/100/artifacts*) printf '%s\\n' '${opts.pipeArts ?? '{"artifacts":[]}'}' ;;
+  esac
+  exit 0
+fi
+exit 1
+`);
+    chmodSync(join(bin, "node"), 0o755);
+    chmodSync(join(bin, "gh"), 0o755);
+    const res = spawnSync("bash", [join(root, "scripts/wait-shell.sh"), ...opts.specs], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        JOB_END: String(Math.floor(Date.now() / 1000) + (opts.jobEndOffsetSec ?? 11)),
+        GITHUB_REPOSITORY: "AFK-surf/monoid",
+        GITHUB_REF: opts.ref,
+        GITHUB_SHA: "deadbeef",
+        GH_TOKEN: "test-token",
+        WAIT_SHELL_POLL_SLEEP: "0",
+        WAIT_SHELL_NO_RUN_GRACE: "0",
+        WAIT_SHELL_RESERVE: "10",
+      },
+    });
+    const log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
+    return { res, log };
+  };
+
+  // 1. Main with pipeline queued (no jobs started) and no main-natives-linux active -> fail fast (exit 1).
+  const queuedMain = runWait({
+    ref: "refs/heads/main",
+    specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
+    missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
+    pipeRun: "100 queued ",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "",
+    jobEndOffsetSec: 11,
+  });
+  assert.equal(queuedMain.res.status, 1, queuedMain.res.stdout + queuedMain.res.stderr);
+  assert.match(queuedMain.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
+
+  // 2. Main with pipeline queued, but main-natives-linux publish job in_progress -> clean handoff (exit 0).
+  const activeMn = runWait({
+    ref: "refs/heads/main",
+    specs: ["shell-station:linux-x64"],
+    missingTicks: [["shell-station:linux-x64"]],
+    pipeRun: "100 queued ",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "200 in_progress ",
+    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · shell)","status":"in_progress","conclusion":null}]}',
+    jobEndOffsetSec: 11,
+  });
+  assert.equal(activeMn.res.status, 0, activeMn.res.stdout + activeMn.res.stderr);
+  assert.match(activeMn.res.stdout, /handing off cleanly to downstream jobs/);
+
+  // 3. Main with pipeline superseded/cancelled while main-natives-linux publishes on tick 2 -> exits 0.
+  const publishedByMn = runWait({
+    ref: "refs/heads/main",
+    specs: ["shell-station:linux-x64", "mesh:linux-x64"],
+    missingTicks: [["shell-station:linux-x64", "mesh:linux-x64"], []],
+    pipeRun: "100 completed cancelled",
+    pipeJobs: '{"jobs":[]}',
+    mnRun: "200 in_progress ",
+    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · shell)","status":"in_progress","conclusion":null}]}',
+    jobEndOffsetSec: 25,
+  });
+  assert.equal(publishedByMn.res.status, 0, publishedByMn.res.stdout + publishedByMn.res.stderr);
+  assert.match(publishedByMn.res.stdout, /published after/);
+
+  // 4. PR branch with queued natives-build skips /artifacts and fails fast at deadline.
+  const queuedPr = runWait({
+    ref: "refs/heads/feat/test",
+    specs: ["shell-station:linux-x64"],
+    missingTicks: [["shell-station:linux-x64"]],
+    pipeRun: "100 in_progress ",
+    pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · shell)","status":"queued","conclusion":null}]}',
+    jobEndOffsetSec: 11,
+  });
+  assert.equal(queuedPr.res.status, 1, queuedPr.res.stdout + queuedPr.res.stderr);
+  assert.equal(queuedPr.log.filter((l) => l.includes("/artifacts")).length, 0, queuedPr.log.join("\n"));
+
+  // 5. PR branch where all watched natives-build jobs failed -> fail fast (exit 1).
+  const failedPr = runWait({
+    ref: "refs/heads/feat/test",
+    specs: ["shell-station:linux-x64"],
+    missingTicks: [["shell-station:linux-x64"]],
+    pipeRun: "100 in_progress ",
+    pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · shell)","status":"completed","conclusion":"failure"}]}',
+    jobEndOffsetSec: 25,
+  });
+  assert.equal(failedPr.res.status, 1, failedPr.res.stdout + failedPr.res.stderr);
+  assert.match(failedPr.res.stdout, /failed\/cancelled\/skipped all watched native targets/);
+});
+
+test("acquire-pipeline-natives.sh waits on main until non-runner parts publish", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "acquire-main-mesh-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), out = join(dir, "out"), tickFile = join(dir, "tick");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(tickFile, "0");
+  const realNode = process.execPath;
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ]; then
+  echo "0123456789abcdef01234567"
+  exit 0
+fi
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  n=$(cat "${tickFile}")
+  echo $((n + 1)) > "${tickFile}"
+  if [ "$n" -lt 2 ]; then echo "mesh:linux-x64"; fi
+  exit 0
+fi
+exec "${realNode}" "$@"
+`);
+  chmodSync(join(bin, "node"), 0o755);
+  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "10", out, "mesh"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      JOB_END: String(Math.floor(Date.now() / 1000) + 120),
+      GITHUB_REF: "refs/heads/main",
+      ACQUIRE_POLL_SLEEP: "0",
+    },
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.match(run.stdout, /published mesh:linux-x64 after/);
+  assert.equal(readFileSync(tickFile, "utf8").trim(), "3");
+});
+
+test("main-natives-linux.yml push paths cover every shell-station and mesh input file", () => {
+  const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
+  const pathsBlock = /paths:\n((?:      - .+\n)+)/.exec(yml);
+  assert.ok(pathsBlock, "main-natives-linux.yml has on.push.paths");
+  const patterns = pathsBlock[1]!.trim().split("\n").map((l) => l.replace(/^\s*-\s*"?([^"]+)"?\s*$/, "$1"));
+  const matches = (file: string) => patterns.some((p) => {
+    if (p.endsWith("/**")) return file.startsWith(p.slice(0, -2));
+    return file === p;
+  });
+  const inputs = [...new Set(["shell-station", "mesh"].flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
+  assert.ok(inputs.length > 50, `${inputs.length} input files`);
+  const uncovered = inputs.filter((f) => !matches(f));
+  assert.deepEqual(uncovered, [], `main-natives-linux.yml paths missing: ${uncovered.join(", ")}`);
+});

@@ -2064,7 +2064,7 @@ async function publishedNames(names: string[]): Promise<Set<string> | null> {
         const variables: Record<string, string> = { owner, repo: repoName, tag: RELEASE };
         batch.forEach((name, i) => {
           varDecls.push(`$n${i}:String!`);
-          fields.push(`a${i}:releaseAssets(first:1,name:$n${i}){nodes{name}}`);
+          fields.push(`a${i}:releaseAssets(first:1,name:$n${i}){nodes{name size}}`);
           variables[`n${i}`] = name;
         });
         const query = `query(${varDecls.join(",")}){repository(owner:$owner,name:$repo){release(tagName:$tag){${fields.join(" ")}}}}`;
@@ -2076,7 +2076,7 @@ async function publishedNames(names: string[]): Promise<Set<string> | null> {
         });
         if (!r.ok) { await r.body?.cancel().catch(() => {}); ok = false; break; }
         const body = await r.json() as {
-          data?: { repository?: { release?: Record<string, { nodes?: { name?: string }[] }> | null } };
+          data?: { repository?: { release?: Record<string, { nodes?: { name?: string; size?: number }[] }> | null } };
           errors?: unknown[];
         };
         const release = body.data?.repository?.release;
@@ -2085,7 +2085,7 @@ async function publishedNames(names: string[]): Promise<Set<string> | null> {
           const nodes = release[`a${i}`]?.nodes;
           if (!Array.isArray(nodes)) { ok = false; break; }
           for (const node of nodes) {
-            if (typeof node?.name === "string") found.add(node.name);
+            if (typeof node?.name === "string" && (node.size === undefined || node.size > 0)) found.add(node.name);
           }
         }
         if (!ok) break;
@@ -2365,10 +2365,17 @@ async function main(argv: string[]) {
           const how = before ? "cached" : JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).from === "built" ? "built" : "downloaded";
           let note = "";
           if (!there && publish) {
-            const file = pack(dir, name, work);
-            upload(file);
-            publishedNow.add(`${p}-${t}`);
-            note = " → published";
+            // Re-check before uploading so a concurrent main publisher (main-natives-linux.yml vs pipeline.yml)
+            // does not trigger `--clobber` deletion of a live asset while downstream jobs are downloading it.
+            const publishedAfterBuild = await publishedNames([name]);
+            if (publishedAfterBuild?.has(name)) {
+              note = ", published already";
+            } else {
+              const file = pack(dir, name, work);
+              upload(file);
+              publishedNow.add(`${p}-${t}`);
+              note = " → published";
+            }
           } else if (!there && publishStore) {
             mkdirSync(join(work, "natives"), { recursive: true });
             pack(dir, name, join(work, "natives"));
