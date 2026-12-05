@@ -212,9 +212,65 @@ pub fn PlaneInbox::ask_batch(self : PlaneInbox, ws : Option[String], peers : Arr
 
 // `ask_to`, waited for on the calling thread (never an actor's).
 pub fn PlaneInbox::ask(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], allow_rig : Bool = false) -> Result[PeerAnswer,String] {
+  self.ask_reply(ws, peer, request, bytes, allow_rig=allow_rig).result
+}
+
+// `ask_to`, returning the typed `PeerReply` (`unreached` distinguishes transport/handover failures by type, never text).
+pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], allow_rig : Bool = false) -> PeerReply {
   let queue = ReplyQueue::new(1)
-  let _=self.ask_to(ws,peer,request,bytes,Reply::{queue:queue,token:0L,wake:0L},allow_rig=allow_rig)
-  match queue.recv_timeout(75000L) { Ok(Some(r)) => r.result; Ok(None) => Err("station mesh stopped"); Err(_) => Err("peer request timed out") }
+  let _ = self.ask_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L }, allow_rig=allow_rig)
+  match queue.recv_timeout(75000L) {
+    Ok(Some(r)) => r
+    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: false }
+    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false }
+  }
+}
+
+pub let RIG_HANDOVER_BACKOFF_MS : Array[Int] = [50, 150, 300]
+
+let RIG_RETRYABLE_METHODS : Array[String] = [
+  "rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added",
+]
+
+pub fn is_rig_retryable_method(method : String) -> Bool {
+  RIG_RETRYABLE_METHODS.contains(method)
+}
+
+// Bounded [50, 150, 300] ms handover retry for idempotent rig reads and owner-signed statements (`station/src/rigs/module.ts` `askRig`).
+// Retries strictly on typed `PeerReply.unreached == true` (never by matching error text); never retries `rig.full`, `rig.join`, or `remote.start`.
+pub fn ask_rig_with_retry(
+  method : String,
+  ask_once : () -> PeerReply,
+  sleep_ms : (Int) -> Unit,
+) -> Result[PeerAnswer, String] {
+  let retryable = is_rig_retryable_method(method)
+  let mut attempt = 0
+  while true {
+    let rep = ask_once()
+    match rep.result {
+      Ok(v) => return Ok(v)
+      Err(e) => {
+        if !retryable || !rep.unreached || attempt >= RIG_HANDOVER_BACKOFF_MS.length() {
+          return Err(e)
+        }
+        sleep_ms(RIG_HANDOVER_BACKOFF_MS[attempt])
+        attempt = attempt + 1
+      }
+    }
+  }
+  Err("unreachable")
+}
+
+pub fn PlaneInbox::ask_rig(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json) -> Result[PeerAnswer, String] {
+  let method = match base_codec::json_get(request, "method") { Some(Str(m)) => m; _ => "" }
+  ask_rig_with_retry(
+    method,
+    fn() -> PeerReply { self.ask_reply(ws, peer, request, None, allow_rig=true) },
+    fn(ms : Int) -> Unit {
+      let q = ReplyQueue::new(1)
+      let _ = q.recv_timeout(ms.to_int64())
+    },
+  )
 }
 
 // The workspace's stations as the control plane lists them (peer.ts `roster`): `{workspace, stations, current}`.
