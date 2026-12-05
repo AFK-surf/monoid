@@ -5,6 +5,40 @@ import "shell"
 import "sql"
 import "store"
 
+test "a destination session list removes the cached row of an offline origin" {
+  let rt = effect::Runtime::new()
+  let source = ChStation::new()
+  let dest = ChStation::new()
+  let core = ch_core(rt, source)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  core.attach_station_transport(b, dest.transport())
+  b6b_event(core, "chat-shared", "{\"id\":\"chat\",\"session\":\"chat\",\"thread\":7,\"title\":\"from A\",\"at\":100}")
+  let events = match core.extra_events.get(b) {
+    Some(e) => e
+    None => panic("destination events not attached")
+  }
+  match events.apply_sse_batch([
+    wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"chat\",\"session\":\"chat\",\"thread\":42,\"title\":\"on B\",\"at\":200}" },
+  ]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  let _ = rt.run_ready()
+  ch_must(b6b_moved_to(core, a, "chat").is_none(), "matching chat IDs alone do not imply a move")
+  core.sessions_read(b)
+  let _ = rt.run_ready()
+  dest.answer("GET", "/sessions", 200, "[{\"key\":\"chat\",\"from\":\"st1\"}]")
+  let _ = rt.run_ready()
+  match b6b_moved_to(core, a, "chat") {
+    Some(route) => ch_must(route.station == b && route.thread == Some(7) && route.there == Some(42), "both stations' thread numbers are kept")
+    None => panic("the destination summary must establish the incoming move")
+  }
+  ch_must(store::get_chat_by_session(core.db, a, "chat") is sql::SqlResult::Ok(None), "the original cached row is removed")
+  ch_must(store::get_chat_by_session(core.db, b, "chat") is sql::SqlResult::Ok(Some(_)), "the destination row is kept")
+  core.stop()
+}
+
 test "r3recheck first unknown destination thread must not use source number" {
   let rt = effect::Runtime::new()
   let source = ChStation::new()

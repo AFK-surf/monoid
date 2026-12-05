@@ -74,6 +74,7 @@ pub fn ClientCore::attach_station_transport(
   streams : Option[StationStreams] = None,
   event_stream : Option[StationEventStream] = None,
   mesh_health_k : Option[(Bool, (effect::Exit[Bool]) -> Unit) -> Unit] = None,
+  on_request_done : Option[(String, String, HttpReply, Int64) -> Unit] = None,
 ) -> Unit {
   let target_ws = self.resolve_station_workspace(station, explicit_ws=workspace)
   if !self.membership.is_workspace_readable(target_ws) {
@@ -87,7 +88,7 @@ pub fn ClientCore::attach_station_transport(
   self.auth.ensure_workspace(target_ws)
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
   self.forget_station_contact(station)
-  let transport = self.with_station_contact(station, transport.with_build(self.build_said))
+  let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done)
   let event_stream = match event_stream {
     Some(es) => Some(es.with_build(self.build_said))
     None => None

@@ -113,12 +113,48 @@ fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock
       return
     }
   }
-  let base = self.device_id
-  if base.length() == 0 || sub.length() == 0 {
-    k(Err(protocol::CoreError::{ code: "invalid_params", message: "this device has no key of its own yet" }))
+  let no_key = protocol::CoreError::{ code: "invalid_params", message: "this device has no key of its own yet" }
+  if sub.length() == 0 {
+    k(Err(no_key))
     return
   }
+  let base = self.device_id
   let epoch = self.account_epoch
+  if base.length() > 0 {
+    self.personal_begin_as_k(host, pair_host, sub, epoch, base, elsewhere, k, still)
+    return
+  }
+  // A cold start obtains its base identity from the pairing endpoint, as personalBegin does through mesh().
+  match pair_host.key_k {
+    Some(make) => make(fn(r : Result[String, String]) -> Unit {
+      if self.account_epoch != epoch || self.membership.effective_sub() != sub {
+        k(Err(signed_out_error(self.lang)))
+        return
+      }
+      if !still() {
+        k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+        return
+      }
+      match r {
+        Ok(id) if id.length() > 0 => self.personal_begin_as_k(host, pair_host, sub, epoch, id, elsewhere, k, still)
+        _ => k(Err(no_key))
+      }
+    })
+    None => k(Err(no_key))
+  }
+}
+
+fn ClientCore::personal_begin_as_k(
+  self : ClientCore,
+  host : PersonalHost,
+  pair_host : PairHost,
+  sub : String,
+  epoch : Int64,
+  base : String,
+  elsewhere : Option[Array[lock::PersonDevice]],
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  still : () -> Bool,
+) -> Unit {
   // (this device's key on the lock, made where none is kept, nobody asked: `makeKey`)
   self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
     let key = match made {

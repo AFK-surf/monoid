@@ -62,8 +62,21 @@ test "personal pair: adb.personalJoin → the trusted device's code → adb.pers
   let g = pp_genesis(tp, k.a1_base, k.a1_sign)
   let (w, th, nh) = pp_world("pp-whole", [g], tp, np)
   pp_must(w.trusted.personal_standing() == "member", "the trusted device on its own lock")
+  let host = match w.fresh.pair.host {
+    Some(h) => h
+    None => panic("no pairing host")
+  }
+  let base = w.fresh.device_id
+  w.fresh.device_id = ""
+  let requested_base : Array[String] = []
+  w.fresh.set_pair_host(PairHost::new(host.credential_k, host.dial_k, key=Some(fn(k : (Result[String, String]) -> Unit) -> Unit {
+    requested_base.push(base)
+    w.fresh.device_id = base
+    k(Ok(base))
+  })))
   pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
   pp_cloud_says(w, [g])
+  pp_must(requested_base == [base], "the cold-start pairing endpoint supplies the base key")
   pp_must(pt_ok(pt_answer(w.fresh, 1)), "joining under way")
   pp_must(w.fresh.personal_standing() == "outside", "the new device outside the lock it read: " + w.fresh.personal_standing())
   pp_must(w.dials.contains(lw_pub_hex(k.a1_base)), "the device on the lock dialled")

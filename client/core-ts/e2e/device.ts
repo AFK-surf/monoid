@@ -92,6 +92,7 @@ export function heldProbe(said: (ms: number) => void): void {
 export function whenChanged<T>(dirs: string[], ok: () => T | undefined | null | false, ms: number, what: () => string, every?: number): Promise<T> {
   return new Promise((resolve, reject) => {
     let done = false;
+    const stops: (() => void)[] = [];
     const end = () => {
       done = true;
       clearTimeout(deadline);
@@ -110,11 +111,21 @@ export function whenChanged<T>(dirs: string[], ok: () => T | undefined | null | 
       else if (!done) (end(), reject(new Error(what())));
     }, ms);
     // (a directory not there yet, as A's `move/` before any move wrote it: not watched, looked at every second instead)
-    const missing = dirs.filter((d) => !existsSync(d));
-    const stops = dirs.filter((d) => existsSync(d)).map((d) => watching(d, () => void look()));
-    const slow = missing.length > 0 && every === undefined ? setInterval(() => void look(), 1000) : undefined;
-    if (slow !== undefined) stops.push(() => clearInterval(slow));
-    look();
+    try {
+      let missing = false;
+      for (const d of dirs) {
+        if (existsSync(d)) stops.push(watching(d, () => void look()));
+        else missing = true;
+      }
+      if (missing && every === undefined) {
+        const slow = setInterval(() => void look(), 1000);
+        stops.push(() => clearInterval(slow));
+      }
+      look();
+    } catch (error) {
+      end();
+      reject(error);
+    }
   });
 }
 
