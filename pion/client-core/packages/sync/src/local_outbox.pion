@@ -485,7 +485,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
           let body_raw = base_codec::json_get(cj, "body")
           // (a classification a run before asked: its answer never came, the station's row stands; login/profile/credential
           // mutations never belong in SQLite `changing` and any legacy row is scrubbed on cold start)
-          if kind_s == "classify" || is_credential_changing_op(kind_s) || is_credential_changing_path(path_s) || is_credential_changing_body(body_raw) {
+          if kind_s == "classify" || is_legacy_credential_change(kind_s, path_s, body_raw) {
             let _ = self.db.run(sql_changing_delete(), params=[base_codec::json_str(cr.station), base_codec::json_int(cr.id)])
             continue
           }

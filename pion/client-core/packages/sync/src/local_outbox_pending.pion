@@ -1204,3 +1204,21 @@ pub fn is_credential_changing_body(body : Option[base_codec::Json]) -> Bool {
     _ => false
   }
 }
+
+/// Cold-load old rows. A copies settings patch may have contained only ordinary settings.
+fn is_legacy_credential_change(kind : String, path : String, body : Option[base_codec::Json]) -> Bool {
+  if is_credential_changing_body(body) {
+    return true
+  }
+  if kind == "copies.setSettings" || path == "/copies/settings" {
+    if body is Some(raw) && base_codec::json_get(raw, "s3") is Some(base_codec::Json::Arr(targets)) {
+      for target in targets {
+        if is_credential_changing_body(Some(target)) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+  is_credential_changing_op(kind) || is_credential_changing_path(path)
+}

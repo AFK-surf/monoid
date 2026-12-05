@@ -143,3 +143,175 @@ test "B6e-2a drive: a silent folder request ends and a refresh recovers it" {
   let frames = ops_frames(core)
   dl_must(base_codec::json_stringify(frame_of(frames, 1).unwrap_or(base_codec::json_null())).contains("a.txt") && frame_of(frames, 3).is_some(), "refresh recovers the folder before answering")
 }
+
+test "B6e-2a R2 drive: a silent directory write times out after one POST" {
+  for give_head in [false, true] {
+    let rt = effect::Runtime::new()
+    let st = HeldStation::new()
+    let core = ops_core(rt, SimAccountDb::new(rt), st)
+    dt_put_workspace(core)
+    let posted : Array[String] = []
+    let cancelled = [0]
+    let hold = fn(m : String, p : String, done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      posted.push(m + " " + p)
+      effect::never_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        cancelled[0] += 1
+        done(ex)
+      })
+    }
+    let transport = StationTransport::{
+      stream_k: st.transport().stream_k,
+      request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, done : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        hold(m, p, fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+            _ => done(effect::Exit::Interrupted)
+          }
+        })
+      },
+    }
+    let streams = StationStreams::{
+      duplex_k: None, screen_k: None,
+      read_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        if give_head {
+          head(200, [("content-type", "application/json")])
+          piece("{".to_bytes())
+        }
+        hold(m, p, done)
+      },
+    }
+    core.attach_station_transport(DL_ST, transport, workspace=OPS_WS, streams=Some(streams))
+    let request = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"silent/folder\"}"
+    dl_must(dl_call(core, 1, "drive.mkdir", request) == "", "directory write waits for the station")
+    let _ = rt.run_ready()
+    rq_step(rt, JSON_IDLE_MS - 1)
+    dl_must(frame_of(ops_frames(core), 1).is_none(), "write waits up to the JSON deadline")
+    rq_step(rt, 2)
+    dl_must(err_code(frame_of(ops_frames(core), 1)) == "timeout", "directory write reports a timeout")
+    rq_step(rt, JSON_IDLE_MS)
+    dl_must(posted == ["POST /drive/mkdir"] && cancelled[0] == 1, "one POST and one interrupted exchange")
+  }
+}
+
+test "B6e-2a R2 drive: folder cache survives restart and 4xx clears it" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let first = ops_core(rt, sim, station)
+  dt_put_workspace(first)
+  let _ = dr_sub(first, 1, "docs")
+  let _ = rt.run_ready()
+  station.answer(200, "{\"entries\":[{\"name\":\"cached.txt\"}]}")
+  let _ = rt.run_ready()
+  dl_must(base_codec::json_stringify(frame_of(ops_frames(first), 1).unwrap_or(base_codec::json_null())).contains("cached.txt"), "first core shows the folder")
+  first.stop()
+
+  let next_station = HeldStation::new()
+  let next = ops_core(rt, sim, next_station)
+  dl_must(dr_sub(next, 1, "docs").contains("cached.txt"), "the cold subscription has the cached folder")
+  let _ = rt.run_ready()
+  next_station.answer(404, "{\"error\":\"Gone\",\"code\":\"not_found\"}")
+  let _ = rt.run_ready()
+  dl_must(err_code(frame_of(ops_frames(next), 1)) == "not_found", "the refusal replaces the cache")
+  next.stop()
+
+  let last = ops_core(rt, sim, HeldStation::new())
+  dl_must(!dr_sub(last, 1, "docs").contains("cached.txt"), "the refused folder is gone after restart")
+}
+
+test "B6e-2a R2 drive: mkdir refreshes a persisted folder before answering even when closed" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim, st)
+  dt_put_workspace(core)
+  let _ = store::upsert_station_doc(core.db, DL_ST, "drive\n/data\ndocs", "{\"entries\":[{\"name\":\"cached.txt\"}]}")
+  let request = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs/new\"}"
+  let _ = dl_call(core, 1, "drive.mkdir", request)
+  let _ = rt.run_ready()
+  st.answer(200, "{}")
+  let _ = rt.run_ready()
+  dl_must(st.seen == ["POST /drive/mkdir", "GET /drive/list?root=%2Fdata&path=docs"] && frame_of(ops_frames(core), 1).is_none(), "a closed persisted folder refreshes before mkdir answers")
+  st.answer(200, "{\"entries\":[{\"name\":\"new\",\"dir\":true}]}")
+  let _ = rt.run_ready()
+  dl_must(frame_of(ops_frames(core), 1).is_some() && dr_sub(core, 2, "docs").contains("\"name\":\"new\""), "the cache contains the new folder")
+}
+
+test "B6e-2a R2 drive: mkdir waits for the newer overlapping refresh" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), st)
+  dt_put_workspace(core)
+  let _ = dr_sub(core, 1, "docs")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"entries\":[{\"name\":\"before.txt\"}]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  let prefix = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":"
+  let _ = dl_call(core, 2, "drive.mkdir", prefix + "\"docs/new\"}")
+  let _ = rt.run_ready()
+  st.answer(200, "{}")
+  let _ = rt.run_ready()
+  let _ = dl_call(core, 3, "drive.refresh", prefix + "\"docs\"}")
+  let _ = rt.run_ready()
+  dl_must(st.seen.length() == 4, "both overlapping folder reads are in flight")
+  st.answer(200, "{\"entries\":[{\"name\":\"stale.txt\"}]}")
+  let _ = rt.run_ready()
+  let stale = ops_frames(core)
+  dl_must(frame_of(stale, 1).is_none() && frame_of(stale, 2).is_none(), "the discarded list must not answer mkdir")
+  st.answer(200, "{\"entries\":[{\"name\":\"new\",\"dir\":true}]}")
+  let _ = rt.run_ready()
+  let fresh = ops_frames(core)
+  dl_must(base_codec::json_stringify(frame_of(fresh, 1).unwrap_or(base_codec::json_null())).contains("\"name\":\"new\"") && frame_of(fresh, 2).is_some() && frame_of(fresh, 3).is_some(), "both callers answer after the new folder appears")
+}
+
+test "B6e-2a R2 drive: a folder without a watch is read on station reconnect" {
+  let rt = effect::Runtime::new()
+  let st = WatchStation::{ seen: [], held: [], streams: [] }
+  let core = dw_core(rt, st)
+  dt_put_workspace(core)
+  dw_sub(core, 1, "docs")
+  let (_, read) = st.held[0]
+  read(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
+  let (_, _, end) = st.streams[0]
+  end(effect::Exit::Failed(effect::EffectError::Custom("events stream status 404")))
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  core.station_stream_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  dl_must(dw_reads(st) == 2 && dw_opens(st) == 1, "the subscribed folder refreshes on reconnect without a watch")
+  for i in 1..<st.held.length() {
+    let (path, read) = st.held[i]
+    if path.starts_with("GET /drive/list") {
+      read(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"entries\":[{\"name\":\"back.txt\"}]}".to_bytes() }))
+    }
+  }
+  let _ = rt.run_ready()
+  let fresh = base_codec::json_stringify(frame_of(ops_frames(core), 1).unwrap_or(base_codec::json_null()))
+  dl_must(fresh.contains("back.txt"), "the folder shows the new list: " + fresh)
+}
+
+test "B6e-2a R2 drive: the bounded JSON reply preserves station headers" {
+  let rt = effect::Runtime::new()
+  let headers = [("content-type", "application/json"), ("etag", "\"folder-version\"")]
+  let station = StationStreams::{
+    duplex_k: None, screen_k: None,
+    read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      head(200, headers)
+      piece("{".to_bytes())
+      piece("}".to_bytes())
+      done(effect::Exit::Succeeded(()))
+    },
+  }
+  let replies : Array[HttpReply] = []
+  let _ = rt.fork_quiet_named("bounded-json-headers", fn(finish : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_json_reply_k(station, "GET", "/drive/list", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      if ex is effect::Exit::Succeeded(reply) {
+        replies.push(reply)
+      }
+      finish(effect::Exit::Succeeded(()))
+    }, fn() -> Bool { true })
+  })
+  let _ = rt.run_ready()
+  dl_must(replies.length() == 1 && replies[0].status == 200 && replies[0].headers == headers && bytes_to_str(replies[0].body) == "{}", "the bounded reply keeps the whole response")
+}

@@ -1,6 +1,8 @@
 // Dropping a workspace: memory and database purge, pending purge retries.
 
 import "base_codec"
+import "i18n"
+import "protocol"
 import "outbox"
 import "sql"
 import "views"
@@ -69,7 +71,11 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   let of_ws = fn(st : String) -> Bool { stations.contains(st) || adb_ws_of(st) == Some(ws) }
   self.browse_held.forget_stations(of_ws)
   self.profile_models.drop_stations(of_ws)
-  self.drive_folders.forget_stations(of_ws)
+  for reply in self.drive_folders.forget_stations(of_ws) {
+    if reply.take() {
+      self.reply_later(protocol::CoreEvent::Err(reply.id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
+    }
+  }
   self.drive_folders.stop_watches(fn(w : DriveWatch) -> Bool {
     let st = topic_text(w.topic, "station")
     stations.contains(st) || adb_ws_of(st) == Some(ws)
