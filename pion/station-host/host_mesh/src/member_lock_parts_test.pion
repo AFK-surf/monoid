@@ -114,7 +114,7 @@ test "Plane lock_logs/heads/given/devices/device-keys routes enforce methods, un
     cloud_entry: CloudEntryWatch::new(dir + "/config.json"),
     mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
     hub: HubRuntime::new(dir, dir + "/config.json", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None,
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
   }
   let owner = test_viewer("ws1", "alice", "owner", "ep-1")
   let now = 1700000100L

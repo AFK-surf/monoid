@@ -235,10 +235,16 @@ runner, SIGKILL `KILL_AFTER_MS` later where the same is still there).
 
 Members' routes Node serves through its parts (host_sessions `member_ops.pion`): `GET /usage/calls/:session` and `GET
 /usage/workload` read on the sessions actor's connection (`answer_read`, their cursors checked as usage.ts
-`cursorInteger`); `PUT /auto-chats` and `PUT /runtimes` kept in config.json through
+`cursorInteger`, with `host_workload.pion` sampling whole-machine CPU/memory beats in `run_host_load` and flushing into
+`host_15m` before workload reads and on shutdown); `PUT /auto-chats` and `PUT /runtimes` kept in config.json through
 `update_config`, the share actor told at once (`ShareHandle::config_changed`) and a turned-off runtime refused where a
 profile is picked (`select_profile`, sessions/accounts.ts `runOn`); `POST /mode` writes `rig_pending` through the plane,
-the one writer of cloud.json (`PlaneInbox::persist_rig_pending`). `GET /link-preview` (`link_preview.pion`,
+the one writer of cloud.json (`PlaneInbox::persist_rig_pending`); `PUT /automatic-decisions`, `/automatic-decisions/policy`,
+`POST /automatic-decisions/review`, and `/automatic-decisions/refresh` (`decisions_engine.pion`, `decisions_member.pion`:
+`jev` and `chat_logprobs` discovery/review off-thread on the wait pool, persisted in `config.json`, `archive_policy`,
+`decision_checks`, `archive_verdicts`, and `archive_suggestions`, reflected in `overview.automaticDecisions`); and on
+Windows `PUT /elevation` (`host_upkeep/src/elevation.pion`, `overview.elevation`: UAC prompt, `elevation-apply.ps1` /
+`elevation-restart.ps1`, `<data>/run/elevation.json`, `windows.json`). `GET /link-preview` (`link_preview.pion`,
 `link_page.pion`, `link_fetch.pion`) runs on the wait pool: a name resolved once (host_native `lookup_all`), every
 address checked public, the connection made to those addresses over the host's own shell sockets (never a proxy, never
 the shell's `fetch`, whose entry race would dial the name again), each redirect checked again, `identity` asked and any
