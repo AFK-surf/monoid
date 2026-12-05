@@ -36,8 +36,10 @@ fn MemberConnects::run(self : MemberConnects, w : World) -> Unit {
     ("GET",4) if parts[0] == "threads" && parts[2] == "relay" && parts[3] == "people" => relay_people(w,self,asker,seg(parts[1]),call.query)
     ("POST",3) if parts[0] == "threads" && parts[2] == "relay" => match relay_post(w,self,asker,seg(parts[1]),input) { Ok(r) => { self.relayed(r); return }; Err(e) => Err(e) }
     ("POST",1) if parts[0] == "connects" => new_slack_connect(w,self,asker,input)
+    ("PUT",2) if parts[0] == "connects" && call.hub_enable != "" => check_connect_enable(w,self,asker,seg(parts[1]),input)
     ("PUT",2) if parts[0] == "connects" => match add_connect_held(w,self,asker,seg(parts[1]),input) { Ok(_) => Ok(Answered::{body:base_codec::json_null(),overview:"*",changed:true,reconnect:""}); Err(r) => Err(r) }
     ("POST",3) if parts[0] == "connects" && parts[2] == "move" => move_connect(w,self,asker,seg(parts[1]),input)
+    ("POST",4) if parts[0] == "connects" && parts[2] == "hub" => hub_move(w,self,asker,seg(parts[1]),parts[3],input)
     ("GET",3) | ("PUT",3) | ("POST",3) if parts[0] == "connects" && parts[2] == "slack-app" => slack_app_route(w,data,asker,call.method,seg(parts[1]),input)
     ("POST",2) if parts[0] == "slack" && parts[1] == "apps" => make_slack_app(w,data,asker,input)
     ("POST",2) if parts[0] == "slack" && parts[1] == "installs" => slack_installed(w,data,asker,input)
@@ -88,7 +90,35 @@ fn add_connect_held(w : World, job : MemberConnects, asker : Asker, id : String,
   if there != "" { return Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",there)]))) }
   let held = held_by(job.plane,ws,kind,own)
   if held != "" { return Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",held)]))) }
+  if !(prop(input,"enabled") is Bool(false)) { hub_check_duplicate(job,ws,connect_print(kind,own))? }
   add_connect(w,job.data,asker,id,input)
+}
+
+fn hub_check_duplicate(job : MemberConnects, workspace : String, fp : String) -> Result[Unit,Refusal] {
+  if fp == "" || workspace == "" { return Ok(()) }
+  match job.plane {
+    Some(plane) if plane.has_hub_connectors() => match plane.connector_ask(job.stop,workspace,"connect.list",base_codec::json_obj([])) {
+      Ok(list) => match prop(list,"connects") {
+        Arr(rows) if hub_move_active(rows,fp) => Err(refusal(409,"These credentials already belong to an active Monoid Hub connector"))
+        _ => Ok(())
+      }
+      Err(e) => Err(refusal(503,e))
+    }
+    _ => Ok(())
+  }
+}
+
+fn check_connect_enable(w : World, job : MemberConnects, asker : Asker, id : String, patch : base_codec::Json) -> Result[Answered,Refusal] {
+  let proposed_cfg = read_config_obj(w,job.data)
+  check_connect_edit(proposed_cfg,id,job.call.hub_enable)?
+  patch_connect(proposed_cfg,asker,id,patch,job.call.local)?
+  let proposed = connects_of(base_codec::json_obj(proposed_cfg))
+  let _ = asker.mine(proposed,id)?
+  let next = match hub_move_entry(proposed,id) { Some(c) => c; None => return Err(refusal(404,"Connector not found")) }
+  let kind = optional(field(next,"kind")).unwrap_or("slack")
+  let ws = optional(host_connects::connect_workspace(next)).unwrap_or(asker.home)
+  hub_check_duplicate(job,ws,connect_print(kind,prop(next,kind)))?
+  Ok(route_answer(base_codec::json_obj([]),"*",false))
 }
 
 fn with_input(input : base_codec::Json, kind : String, own : base_codec::Json) -> base_codec::Json { with_key(with_key(input,"kind",base_codec::json_str(kind)),kind,own) }

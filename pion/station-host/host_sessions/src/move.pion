@@ -5,6 +5,7 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
+import "station_mesh"
 import "station_ops"
 import "station_sys"
 
@@ -225,7 +226,16 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         ins.here = here
         ins.home = home
         ins.lang = host_upkeep::config_lang(w,data)
-        let r = ins.answer(w,req)
+        let r = if method == "handover.begin" {
+          match hub_handover_in(data,here,plane,req) {
+            Ok(None) => ins.answer(w,req)
+            Ok(Some(prepared)) => match ins.answer(w,prepared) {
+              Ok(answer) => Ok(with_key(answer,"hubConnectors",base_codec::json_bool(true)))
+              Err(why) => Err(why)
+            }
+            Err(why) => Err(why)
+          }
+        } else { ins.answer(w,req) }
         // (the gate as the hand-over now stands, before its asker hears: a begin's files come only after its answer, and
         // a begin lets go of older ones of its chats)
         let id = match base_codec::json_parse(req.request) { Ok(j) => field(j,"id"); Err(_) => "" }
@@ -539,6 +549,7 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   self.set("moving",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("label",base_codec::json_str(key)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
+  let hub_connects : Array[base_codec::Json] = []
   // (a chat of several sessions moves whole, all of them at once, which this station does not do yet)
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => {
@@ -548,7 +559,16 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
       let platform = match db.all("SELECT DISTINCT ts.connect FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 50",[base_codec::json_str(key)]) { Ok(rows) => { let out : Array[String] = []; for r in rows { out.push(text_column(r,"connect")) }; Ok(out) }; Err(e) => Err(e.message) }
       db.close()
       if n != 1 { return Err(if n < 0 { "this station could not read the chat's sessions: try again" } else { "a chat of " + n.to_string() + " sessions moves whole, which this station does not do yet: it stays here" }) }
-      if platform?.length() > 0 { return Err(PLATFORM_STAYS) }
+      for local in platform? {
+        match remote_connect_of(data,local) {
+          Some((station,described)) if station == station_mesh::HUB_PEER && field(described,"workspace") == ws => {
+            let (id,origin) = connect_known_of(local,here)
+            let known = base_codec::json_obj([("id",base_codec::json_str(id)),("origin",base_codec::json_str(origin))])
+            hub_connects.push(base_codec::json_obj([("known",known),("station",base_codec::json_str(station)),("described",described),("hubConnectId",base_codec::json_str(remote_hub_wire_id(data,local)))]))
+          }
+          _ => return Err(PLATFORM_STAYS)
+        }
+      }
     }
     Err(e) => return Err(e.message)
   }
@@ -556,9 +576,22 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
   let kept_jobs = keep_jobs_for_chat(w,data,box,key)
   // (HandOut always acquires the orthogonal move lock via `hooks.hold`; stopped-state is forgotten & released only after peer `handover.show` succeeds)
   let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:[key],lang:lang,stopped_for:stopped_for}
-  let handed = host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { ask_station_file(lang,plane,ws,to,req,file) })
+  let handed = host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
+    if field(req,"method") != "handover.begin" || hub_connects.length() == 0 { return ask_station(lang,plane,ws,to,req,bytes) }
+    let answer = ask_station(lang,plane,ws,to,with_key(req,"described",base_codec::json_arr(hub_connects)),bytes)?
+    if !(prop(answer,"hubConnectors") is Bool(true)) { return Err("Update the destination station to move a chat served by a Hub connector") }
+    Ok(answer)
+  },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+    ask_station_file(lang,plane,ws,to,req,file)
+  },routes=Some(hub_handover_routes(plane)))
   match handed {
-    Err(e) => { restore_kept_jobs_for_chat(data,box,kept_jobs); Err(e) }
+    Err(e) => {
+      // A Hub route update can fail after the chat has already gone. Keep its jobs for the move.
+      if kept_jobs.length() > 0 && (hub_connects.length() == 0 || handover_left_session_here(data,key)) {
+        restore_kept_jobs_for_chat(data,box,kept_jobs)
+      }
+      Err(e)
+    }
     Ok(_) => Ok(())
   }
 }
@@ -570,7 +603,7 @@ fn settle(w : World, data : String, plane : host_mesh::PlaneInbox, box : host_ru
   let lang = host_upkeep::config_lang(w,data)
   host_upkeep::settle_outs(w,data,here,only,hooks_for(data,box),fn(to : String, ws : String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]) {
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,bytes) }
-  })
+  },routes=Some(hub_handover_routes(plane)))
 }
 
 fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String) -> Unit {

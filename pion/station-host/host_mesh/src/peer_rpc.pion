@@ -139,6 +139,10 @@ pub struct PeerRequest {
   cancelled : AtomicInt
 }
 
+pub fn PeerRequest::with_request(self : PeerRequest, request : String) -> PeerRequest {
+  PeerRequest::{..self,request}
+}
+
 pub fn PeerRequest::method(self : PeerRequest) -> String {
   station_common::json_str_field(decoded(self.request), "method").unwrap_or("")
 }
@@ -174,6 +178,12 @@ pub fn PeerRequest::bind_chat(self : PeerRequest, chat : String) -> Unit {
 
 pub fn PeerRequest::answer(self : PeerRequest, result : Result[PeerAnswer,String], outside_chat : String = "") -> Unit {
   let message = PlaneMessage::Answered(self.token, result, outside_chat)
+  let _ = self.inbox.input.send(move message)
+}
+
+/// Report a transient failure of a Hub mailbox event to the Plane without adding a wire error.
+pub fn PeerRequest::retry_hub_event(self : PeerRequest, why : String) -> Unit {
+  let message = PlaneMessage::ConnectorRetry(self.token, why)
   let _ = self.inbox.input.send(move message)
 }
 
@@ -720,7 +730,7 @@ fn Plane::outside_chat(self : Plane, token : Int64, chat : String) -> Unit {
 }
 
 fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String],outside_chat : String = "") -> Unit {
-  if self.hub_peer_answer(token,result,clock_monotonic_us()/1000L,host_shim::wall_ms()/1000L) { return }
+  if self.hub_peer_answer(token,result,host_shim::wall_ms()/1000L) { return }
   let q=match self.net.waiting.get(token) { Some(q) => q; None => return }
   let _=self.net.waiting.remove(token)
   if q.outside && outside_chat != "" { q.outside_chat = outside_chat }

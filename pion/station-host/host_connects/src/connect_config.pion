@@ -10,6 +10,7 @@ pub struct LiveConnectConfig {
   pub kind : String
   pub workspace : String
   pub enabled : Bool
+  pub hub_transfer_pending : Bool
   pub mode : String
   pub require_mention : Bool
   pub bind_json : base_codec::Json
@@ -137,6 +138,7 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
       kind: kind,
       workspace: connect_ws,
       enabled: enabled,
+      hub_transfer_pending: base_codec::json_get(item, "hubTransfer") is Some(Obj(_)),
       mode: if mode != "" { mode } else { "socket" },
       require_mention: require_mention,
       bind_json: bind,
@@ -194,6 +196,7 @@ pub fn apply_connect_config_patch(
       next_connects.push(item)
       continue
     }
+    if base_codec::json_get(item,"hubTransfer").is_some() { return Err("Finish or cancel this connector's Hub move first") }
     found = true
     let fs = match item { Obj(pairs) => pairs; _ => [] }
     match base_codec::json_get(patch, "enabled") {
@@ -475,6 +478,9 @@ pub fn build_connects_overview(
         None => base_codec::json_null()
       }),
     ]
+    if cfg.hub_transfer_pending {
+      fields.push(("hubTransferPending", base_codec::json_bool(true)))
+    }
     if cfg.kind == "comma" {
       match comma_team_label(comma_prod, comma_tenant, comma_group) {
         Some(tl) => fields.push(("team", base_codec::json_str(tl)))
@@ -624,6 +630,7 @@ pub fn delete_connect_config_fields(
   let next_connects : Array[base_codec::Json] = []
   for item in connects {
     if j_str(item, "id") == connect_id {
+      if base_codec::json_get(item,"hubTransfer").is_some() { return Err("Finish or cancel this connector's Hub move first") }
       found = true
     } else {
       next_connects.push(item)
