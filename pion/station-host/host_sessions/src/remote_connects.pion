@@ -39,13 +39,19 @@ fn remote_connect_of(data : String, local : String) -> Option[(String, base_code
   }
 }
 
-/// `RemoteConnects.learn`: kept where it changed (0600, written whole).
+/// `RemoteConnects.learn`: kept where it changed (0600, written whole). Never overwrites an existing binding
+/// belonging to a different workspace.
 fn remote_connect_learn(data : String, local : String, station : String, described : base_codec::Json) -> Result[Unit, String] {
   let kept = remote_connects_kept(data)
+  let next_ws = field(described, "workspace")
   let next = base_codec::json_obj([("station", base_codec::json_str(station)), ("described", described)])
   match base_codec::json_get(kept, local) {
-    Some(had) if base_codec::json_stringify(had) == base_codec::json_stringify(next) => return Ok(())
-    _ => ()
+    Some(had) => {
+      let had_ws = field(prop(had, "described"), "workspace")
+      if had_ws != "" && next_ws != "" && had_ws != next_ws { return Err("remote connect belongs to another workspace") }
+      if base_codec::json_stringify(had) == base_codec::json_stringify(next) { return Ok(()) }
+    }
+    None => ()
   }
   match kept { Obj(fs) => base_codec::json_obj_set(fs, local, next); _ => () }
   if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) { Ok(()) } else { Err("the remote connect was not kept") }
@@ -160,8 +166,11 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
 
 /// remote.ts `RemoteSurface.post`: a chat's post in a thread of another station's connect, made by that station
 /// (`connect.call` `post` with Node's arguments: the thread, the words, the files as that station keeps them, the card).
-fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String]) -> Option[Result[String, String]] {
+/// Refuses before sending any RPC if the session's workspace (`want_ws`) does not match the route's workspace.
+fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String]) -> Option[Result[String, String]] {
   let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
+  let route_ws = field(d, "workspace")
+  if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(Err("remote connect workspace mismatch")) }
   if files.length() > 0 { return Some(Err("files to a thread of a connect another station runs are not sent from this station yet: post the words, and share the files another way")) }
   let p = match plane { Some(p) => p; None => return Some(Err("station mesh unavailable")) }
   let here = field(remote_connects_here(data), "station")
@@ -169,11 +178,11 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
   let card = match card_raw { Some(c) => match base_codec::json_parse(c) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
   let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
   let request = base_codec::json_obj([
-    ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(field(d, "workspace"))),
+    ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(route_ws)),
     ("connect", base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])), ("op", base_codec::json_str("post")),
     ("args", base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr([]), card])),
   ])
-  Some(match p.ask_cancel(stop, optional(field(d, "workspace")), station, request, None) {
+  Some(match p.ask_cancel(stop, Some(route_ws), station, request, None) {
     Ok(a) => decode_remote_post_ts(a.json())
     Err(e) => Err(e)
   })

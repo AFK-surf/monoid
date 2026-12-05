@@ -144,9 +144,41 @@ test "remote_connect_post respects caller CancelToken and mesh stop instead of h
   let stop = host_runtime::CancelToken::new()
   host_runtime::cancel(stop)
   let t0 = clock_monotonic_us()
-  let res = remote_connect_post(stop, Some(plane), data, "sl-rem@peer-1", "C1", "300.1", "hello", None, [])
+  let res = remote_connect_post(stop, Some(plane), data, "ws_a", "sl-rem@peer-1", "C1", "300.1", "hello", None, [])
   let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
   debug_assert(res == Some(Err("station stopping")), "cancelled remote post returns Err immediately")
   debug_assert(elapsed_ms < 1000L, "returned promptly")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "remote connect rejects cross-workspace overwrite and blocks mismatched want_ws post before any RPC" {
+  let data = rc_test_dir("wsbind")
+  let desc_a = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("team", base_codec::json_str("T_A")),
+  ])
+  let desc_b = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_b")),
+    ("team", base_codec::json_str("T_B")),
+  ])
+  // Learn local ID under ws_a; another workspace attempting to overwrite the same local ID is refused.
+  debug_assert(remote_connect_learn(data, "sl-dup@peer-1", "peer-1", desc_a).is_ok(), "learn ws_a")
+  debug_assert(remote_connect_learn(data, "sl-dup@peer-1", "peer-2", desc_b).is_err(), "reject ws_b overwrite")
+  match remote_connect_of(data, "sl-dup@peer-1") {
+    Some((st, d)) => debug_assert(st == "peer-1" && field(d, "workspace") == "ws_a", "ws_a binding preserved")
+    None => panic("expected ws_a binding")
+  }
+  // Even if remote-connects.json on disk is rebound to ws_b, an old session with want_ws=ws_a is refused BEFORE any RPC.
+  let rebound = base_codec::json_obj([
+    ("sl-dup@peer-1", base_codec::json_obj([("station", base_codec::json_str("peer-2")), ("described", desc_b)])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(rebound) + "\n").to_bytes(), mode=384), "write rebound cache")
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  let refused = remote_connect_post(stop, Some(plane), data, "ws_a", "sl-dup@peer-1", "C1", "400.1", "secret-from-ws-a", None, [])
+  debug_assert(refused == Some(Err("remote connect workspace mismatch")), "mismatched want_ws refused")
+  debug_assert(plane.input.try_recv().is_err(), "zero RPC enqueued on plane when workspace mismatches")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
