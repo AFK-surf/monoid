@@ -172,16 +172,26 @@ def _array_names(clean: str, ref: str, pkg_clean: str = "") -> list[tuple[str, s
             i += 1
         body = src[m.end():i - 1]
         out: list[tuple[str, str | None]] = []
-        # 1. Explicit `.push("...")` literals.
-        for pm in re.finditer(r'\.push\(\s*"([^"]+)"\s*\)', body):
-            out.append((pm.group(1), None))
-        # 2. Direct returned array literal `[...]` (when no `.push` loop is used).
-        ret_m = re.search(r"(?:^|\n)\s*(?:return\s+)?(\[[^\]]*\])\s*$", body.strip())
+        # 1. Direct returned array literal `[...]` (when no `.push` loop is used).
+        stripped = body.strip()
+        ret_m = re.search(r"(?:^|\n)\s*(?:return\s+)?(\[[^\]]*\])\s*$", stripped)
         if ret_m:
             for s in re.findall(r'"([^"]+)"', ret_m.group(1)):
                 out.append((s, None))
-        # 3. `for <v> in <IDENT> { <arr>.push(<v>) }` array-constant loops.
-        for fm in re.finditer(r"\bfor\s+(\w+)\s+in\s+([A-Z][A-Z0-9_]*)\s*\{[^{}]*\.push\(\s*\1\s*\)", body):
+            return out
+        # 2. Returned variable name (`methods` or `return methods`): only collect pushes into THAT variable.
+        var_m = re.search(r"(?:^|\n)\s*(?:return\s+)?([A-Za-z_]\w*)\s*$", stripped)
+        if not var_m:
+            return []
+        ret_var = var_m.group(1)
+        # Explicit `<ret_var>.push("...")` literals.
+        for pm in re.finditer(r"\b" + re.escape(ret_var) + r'\.push\(\s*"([^"]+)"\s*\)', body):
+            out.append((pm.group(1), None))
+        # `for <v> in <IDENT> { <ret_var>.push(<v>) }` array-constant loops.
+        for fm in re.finditer(
+            r"\bfor\s+(\w+)\s+in\s+([A-Z][A-Z0-9_]*)\s*\{[^{}]*\b" + re.escape(ret_var) + r"\.push\(\s*\1\s*\)",
+            body,
+        ):
             ident = fm.group(2)
             sub = _array_names(clean, ident, pkg_clean)
             if sub:
@@ -192,12 +202,12 @@ def _array_names(clean: str, ref: str, pkg_clean: str = "") -> list[tuple[str, s
 
 def _const_dispatched_from_file(clean: str, const_name: str, pkg_fns: list[tuple[str, str]]) -> bool:
     """Whether `clean` (the file calling `serve(...)`) dispatches `const_name` directly or calls a same-package
-    function whose body checks `const_name.contains(...)`."""
+    function whose body checks `const_name.contains(...)`. Fail-closed when no function in the package dispatches it."""
     if re.search(r"\b" + re.escape(const_name) + r"\.contains\(", clean):
         return True
     dispatchers = [short for short, body in pkg_fns if re.search(r"\b" + re.escape(const_name) + r"\.contains\(", body)]
     if not dispatchers:
-        return True  # Not a `.contains(...)`-dispatched table (ordinary direct `SERVED` array)
+        return False
     return any(re.search(r"(?:\b|\.)" + re.escape(fn_short) + r"\s*\(", clean) for fn_short in dispatchers)
 
 
@@ -359,9 +369,43 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
     }
 
 
+_REMOTE_TARGET = "pion/station/packages/sessions_remote/src/remote_target.pion"
+
+
+def _add_node_fallback_rpcs(repo: Path, node_files: list[tuple[str, str]], node: dict[str, dict[str, Any]]) -> None:
+    """Node's `station/src/jobs/remote.ts` installs `this.bus.otherwise(...)` and forwards unhandled peer RPCs via
+    `call("handle", ...)` to the `#remote` program (`sessions_remote/src/remote_target.pion`). Extract the dispatched
+    dotted RPC methods from that target program into the Node universe instead of hardcoding a list."""
+    fallback_sources = [
+        src for src, raw in node_files
+        if "bus.otherwise(" in blank_comments(raw, ts=True) and 'call("handle"' in blank_comments(raw, ts=True)
+    ]
+    if not fallback_sources:
+        return
+    target = repo / _REMOTE_TARGET
+    if not target.is_file():
+        return
+    clean = blank_comments(read_text(target), ts=False)
+    methods: set[str] = set()
+    for m in _PION_ARM.finditer(clean):
+        methods.add(m.group(1) or m.group(2))
+    for m in _PION_EQ.finditer(clean):
+        methods.add(m.group(1))
+    for name in sorted(methods):
+        if NOT_METHOD.search(name):
+            continue
+        row = node.setdefault(name, {"method": name, "kind": "peer_rpc", "sources": []})
+        if row["kind"] in NON_RPC_KINDS:
+            row["kind"] = "peer_rpc"
+        for src in fallback_sources:
+            if src not in row["sources"]:
+                row["sources"].append(src)
+
+
 def audit_rpcs(repo: Path) -> dict[str, Any]:
     node_files = [(rel(repo, p), read_text(p)) for p in ts_prod_files(repo, "station/src")]
     node = node_served(node_files)
+    _add_node_fallback_rpcs(repo, node_files, node)
     hp = repo / HUB_PROTOCOL
     frames = hub_frames(read_text(hp)) if hp.is_file() else []
     inbound: set[str] = set()

@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import blank_comments, blank_strings, pion_prod_files, read_text, rel
+from .common import blank_comments, blank_strings, match_close, pion_prod_files, read_text, rel
 
 TIERS = ("stub", "needs_review", "runtime_guard")
 
@@ -45,8 +45,9 @@ MSG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("headless_unavailable", re.compile(r"unavailable on headless", re.I)),
 ]
 
-HTTP_503_GUARD = re.compile(
-    r'\b503\b.*"[^"]*(?:unavailable|not available|not supported|unsupported|not implemented|headless|not yet)[^"]*"',
+_HTTP_503_CODE = re.compile(r"\b503\b")
+_HTTP_503_MSG = re.compile(
+    r'"[^"]*(?:unavailable|not available|not supported|unsupported|not implemented|headless|not yet)[^"]*"',
     re.I,
 )
 UNSUPPORTED_KEY = re.compile(r'"station\.[\w.]*(?:Unsupported|NotYet|notYet)\w*"')
@@ -185,11 +186,29 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
                     hits.add((idx, kind))
 
         if "503" in code_only:
-            for m in HTTP_503_GUARD.finditer(clean):
-                idx = line_at(m.start())
-                cln = code_lines[idx - 1] if idx - 1 < len(code_lines) else ""
-                if "503" in cln:
-                    hits.add((idx, "http_503_stub"))
+            for m in _HTTP_503_CODE.finditer(code_only):
+                pos = m.start()
+                # Bound the message search to the enclosing call `(...)` containing `503`, or the current line if bare.
+                open_p = -1
+                depth = 0
+                for k in range(pos - 1, -1, -1):
+                    ch = code_only[k]
+                    if ch == ")":
+                        depth += 1
+                    elif ch == "(":
+                        if depth == 0:
+                            open_p = k
+                            break
+                        depth -= 1
+                    elif ch in "{};\n" and depth == 0 and ch != "\n":
+                        break
+                if open_p >= 0:
+                    end_pos = match_close(code_only, open_p)
+                else:
+                    nl = code_only.find("\n", pos)
+                    end_pos = nl if nl >= 0 else len(code_only)
+                if _HTTP_503_MSG.search(clean[pos:end_pos]):
+                    hits.add((line_at(pos), "http_503_stub"))
 
         if "station." in clean:
             for m in UNSUPPORTED_KEY.finditer(clean):

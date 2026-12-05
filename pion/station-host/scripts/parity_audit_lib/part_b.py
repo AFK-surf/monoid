@@ -11,6 +11,7 @@ import of Node's `read`/`store` is never evidence."""
 
 from __future__ import annotations
 
+import ast
 import collections
 import json
 import re
@@ -265,9 +266,15 @@ def _parse_pion_ref(item: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
-def validate_ledgers(repo: Path, valid_node_tests: set[str], ledger_files: list[Path] | None = None) -> dict[str, Any]:
+def validate_ledgers(
+    repo: Path,
+    valid_node_tests: set[str],
+    ledger_files: list[Path] | None = None,
+    pion_covered_node_tests: set[str] | None = None,
+) -> dict[str, Any]:
     """Machine-check all `test_coverage_*.json` ledgers: <= 800 lines, no duplicate node_test, every node_test exists
-    in `station/test/*.test.ts`, and every cited `pion_ref` (file + test name) exists in the repo."""
+    in `station/test/*.test.ts`, and every cited `pion_ref` (file + test name) exists in the repo and is not a
+    Node-only self-citation."""
     files = discover_ledger_files(repo) if ledger_files is None else ledger_files
     errors: list[str] = []
     seen_tests: dict[str, str] = {}
@@ -278,8 +285,20 @@ def validate_ledgers(repo: Path, valid_node_tests: set[str], ledger_files: list[
     def _declared_names(p: Path) -> set[str]:
         got = names_cache.get(p)
         if got is None:
-            is_ts = p.suffix in (".ts", ".mjs", ".js")
-            got = _find_declared_test_names(read_text(p), is_ts=is_ts)
+            if p.suffix == ".py":
+                try:
+                    tree = ast.parse(read_text(p))
+                except SyntaxError:
+                    got = set()
+                else:
+                    got = {
+                        node.name
+                        for node in ast.walk(tree)
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    }
+            else:
+                is_ts = p.suffix in (".ts", ".mjs", ".js")
+                got = _find_declared_test_names(read_text(p), is_ts=is_ts)
             names_cache[p] = got
         return got
 
@@ -329,6 +348,14 @@ def validate_ledgers(repo: Path, valid_node_tests: set[str], ledger_files: list[
                 if target.suffix not in TEST_SOURCE_EXTS:
                     errors.append(f"{fname}: {ts_path} cites non-test source file {pf} (expected one of {sorted(TEST_SOURCE_EXTS)})")
                     continue
+                pf_rel = rel(repo, target)
+                if pf_rel == ts_path:
+                    errors.append(f"{fname}: {ts_path} cannot cite itself as pion_ref")
+                    continue
+                if pf_rel.startswith("station/test/") and pf_rel.endswith(".test.ts"):
+                    if pion_covered_node_tests is None or pf_rel not in pion_covered_node_tests:
+                        errors.append(f"{fname}: {ts_path} cites non-Pion station/test file {pf_rel}")
+                        continue
                 if tn:
                     if tn not in _declared_names(target):
                         errors.append(f"{fname}: {ts_path} cites missing test {tn!r} in {pf}")
@@ -352,7 +379,8 @@ def audit_station_tests(repo: Path) -> dict[str, Any]:
     tests = sorted((repo / "station" / "test").glob("*.test.ts"), key=lambda p: p.name)
     rows = [classify(p.name, read_text(p), resolvers, e2e) for p in tests]
     valid_paths = {r["path"] for r in rows}
-    ledger = validate_ledgers(repo, valid_paths)
+    pion_covered = {r["path"] for r in rows if r["pion_status"] == "ALREADY_COVERED_ON_PION"}
+    ledger = validate_ledgers(repo, valid_paths, pion_covered_node_tests=pion_covered)
     by_test = ledger.pop("entries_by_test")
     bucket_counts: dict[str, int] = {b: 0 for b in BURNDOWN_BUCKETS}
     for r in rows:
