@@ -14,6 +14,9 @@ import "station_sys"
 // retire-asks.ts RETIRE_OFF.
 pub let RETIRE_OFF : String = "retiring a station is switched off for now: it is being fixed after its first use lost files; nothing was started"
 
+// retire.ts `again`'s refusal where nothing is retiring (POST /retire/again, station_retire again).
+let NOT_RETIRING : String = "this station is not being retired from this workspace"
+
 fn retire_status() -> base_codec::Json {
   base_codec::json_obj([("retiring", base_codec::json_null()), ("taking", base_codec::json_arr([])), ("taken", base_codec::json_arr([]))])
 }
@@ -81,30 +84,37 @@ fn readiness(w : World, data : String, plane : host_mesh::PlaneInbox, ws : Strin
   base_codec::json_obj(base)
 }
 
+// What station_retire asks of this station's retirement from `ws` (retire.ts `agentAsk`), here or over the mesh as
+// `retire.ask`: `preview` (and, with `to`, how that station stands for it), `status`, `again`, `cancel`; `start` and
+// `hand_over` refused while retiring is switched off. Nothing is retiring here: `again` has nothing to try again and
+// `cancel` nothing to call off.
+fn retire_ask_here(w : World, data : String, plane : host_mesh::PlaneInbox, lang : host_upkeep::Words, ws : String, op : String, to : String) -> Result[base_codec::Json, String] {
+  let (here, _) = here_of(plane)
+  let station = base_codec::json_obj([("id", base_codec::json_str(here)), ("name", base_codec::json_str(named_in(w, data, ws, here)))])
+  match op {
+    "preview" => {
+      let reply = retire_answer(w, lang, data, plane, ws, false)
+      if reply.status != 200 { return Err(match base_codec::json_parse(reply.body) { Ok(j) if field(j, "error") != "" => field(j, "error"); _ => reply.body }) }
+      let preview = match base_codec::json_parse(reply.body) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      let ready = if station_replica::is_station(to) { readiness(w, data, plane, ws, here, to) } else { base_codec::json_null() }
+      Ok(base_codec::json_obj([("station", station), ("preview", preview), ("status", retire_status()), ("to", ready)]))
+    }
+    "status" => Ok(base_codec::json_obj([("station", station), ("status", retire_status())]))
+    "start" | "hand_over" => Err(RETIRE_OFF)
+    "again" => Err(NOT_RETIRING)
+    "cancel" => Ok(base_codec::json_obj([("status", retire_status())]))
+    _ => Err("no such station_retire action")
+  }
+}
+
 // `retire.*` from station `req.peer` of the workspace the plane admitted it in.
 fn retire_asked(w : World, data : String, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest, lang : host_upkeep::Words) -> Result[base_codec::Json, String] {
   let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let ws = field(request, "workspace")
   if ws == "" || ws != req.workspace { return Err("not a station of this workspace") }
-  let (here, _) = here_of(plane)
-  let station = base_codec::json_obj([("id", base_codec::json_str(here)), ("name", base_codec::json_str(named_in(w, data, ws, here)))])
   match req.method() {
     // (station_retire on another station of the workspace, asked of this one's retirement)
-    "retire.ask" => match field(request, "op") {
-      "preview" => {
-        let reply = retire_answer(w, lang, data, plane, ws, false)
-        if reply.status != 200 { return Err(match base_codec::json_parse(reply.body) { Ok(j) if field(j, "error") != "" => field(j, "error"); _ => reply.body }) }
-        let preview = match base_codec::json_parse(reply.body) { Ok(j) => j; Err(_) => base_codec::json_null() }
-        let to = field(request, "to")
-        let ready = if station_replica::is_station(to) { readiness(w, data, plane, ws, here, to) } else { base_codec::json_null() }
-        Ok(base_codec::json_obj([("station", station), ("preview", preview), ("status", retire_status()), ("to", ready)]))
-      }
-      "status" => Ok(base_codec::json_obj([("station", station), ("status", retire_status())]))
-      "start" | "hand_over" => Err(RETIRE_OFF)
-      "again" => Err("this station is not being retired from this workspace")
-      "cancel" => Ok(base_codec::json_obj([("status", retire_status())]))
-      _ => Err("no such station_retire action")
-    }
+    "retire.ask" => retire_ask_here(w, data, plane, lang, ws, field(request, "op"), field(request, "to"))
     // (told by a station retired, or taking a retired one's chats: none is, nothing here waits on it)
     "retire.took" | "retire.failed" | "retire.tell" => Err(RETIRE_OFF)
     m => {

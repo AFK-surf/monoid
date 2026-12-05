@@ -262,9 +262,12 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
 
     # D: a method a library only parses is missing while the host matches on nothing it is turned into.
     host_txt = "\n".join(pion_txt[k] for k in pion_txt if k.startswith("pion/station-host/"))
+    cmft = next((x["status"] for x in d["rpcs"] if x["method"] == "cmft.dispatch"), None)
     if "CmftDispatch" not in host_txt:
-        _check(next((x["status"] for x in d["rpcs"] if x["method"] == "cmft.dispatch"), None) == "missing", "cmft.dispatch, parsed but never consumed, is missing", failures)
-        n += 1
+        _check(cmft == "missing", "cmft.dispatch, parsed but never consumed, is missing", failures)
+    else:
+        _check(cmft == "covered", f"cmft.dispatch, which the host consumes, is covered, got {cmft}", failures)
+    n += 1
 
     # B: the tests that once passed for Pion's by naming it, or by starting the reader while testing Node's logic.
     for row in b["tests"]:

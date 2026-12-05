@@ -926,3 +926,53 @@ test("a chat's calls go with it to another station and back, its agent working t
   await beta.stop();
   await alpha.stop();
 });
+
+test("a chat moved without the login it runs on: refused, it needs it there first; asked to go ahead (arriveStopped), it goes and is kept stopped there waiting for it", { skip, timeout: 180_000 }, async () => {
+  const MAX = { id: "max", name: "Claude Max", runtime: "claude", access: { kind: "subscription" }, home: "homes/max", models: ["claude-opus-5-5"] };
+  const w = await twoStations([MAX], [], { claude: fakeClaude }, (a) => {
+    mkdirSync(join(a, "homes", "max"), { recursive: true });
+    writeFileSync(join(a, "homes", "max", ".credentials.json"), claudeLogin(7 * 24 * 3_600_000), { mode: 0o600 });
+  });
+  const { a, b, alpha, both } = w;
+  const one = await chatOn(alpha.door, "claude", "max");
+  await send(alpha.door, one.thread, "a chat on alpha's own login");
+  await given("answered on alpha", async () => (await said(alpha.door, one.thread)).includes("alpha-reply-1"), both);
+  await idle(a.data, one.key);
+  await given("the chat movable to beta", async () => itemOf(await w.page(), "chats", one.key)?.state === "here", async () => JSON.stringify(await w.page()));
+  const account = `own:max@${a.id}`;
+
+  // ── without what it needs: refused in words, nothing went ──
+  const refused = await moved(w, "move", { module: "chats", item: one.key });
+  assert.deepEqual(refused.done, [], JSON.stringify(refused));
+  assert.equal(refused.failed?.error, "it needs account “Claude Max” there first: move that first, or move it together with what it needs (or let it go ahead and wait there for it)", JSON.stringify(refused));
+  assert.equal(handedTo(a.data, one.key), null, "still here");
+
+  // ── gone ahead: there, kept stopped, waiting for the login ──
+  const ahead = await moved(w, "move", { module: "chats", item: one.key, arriveStopped: true });
+  assert.equal(ahead.failed, null, JSON.stringify(ahead));
+  assert.deepEqual(ahead.done, [`chats ${one.key}`], JSON.stringify(ahead));
+  assert.equal(handedTo(a.data, one.key)?.station, b.id);
+  const stopped = await given("kept stopped on beta", () => {
+    const file = join(b.data, "move", "stopped.log");
+    if (!existsSync(file)) return null;
+    const entries = new Map<string, unknown>();
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line) continue;
+      const r = JSON.parse(line) as { k?: string; v?: unknown };
+      if (typeof r.k === "string") {
+        if ("v" in r) entries.set(r.k, r.v);
+        else entries.delete(r.k);
+      }
+    }
+    return entries.get(`chats ${one.key}`) ?? null;
+  }, both);
+  assert.deepEqual(stopped, { item: { module: "chats", id: one.key }, waitsFor: { module: "accounts", id: account, label: "Claude Max", at: a.id }, ws: "w1" });
+
+  // ── a message delivered to the arrived-stopped chat stays queued without starting a turn while held ──
+  const betaThread = Number(new DatabaseSync(join(b.data, "stillfail.db")).prepare("SELECT id FROM threads WHERE home=?").get(one.key)?.id ?? 0);
+  assert.ok(betaThread > 0, "beta has the moved thread");
+  await send(w.beta.door, betaThread, "message while arrived stopped");
+  await new Promise((r) => setTimeout(r, 300));
+  const betaTurns = Number(new DatabaseSync(join(b.data, "stillfail.db")).prepare("SELECT COUNT(*) AS n FROM turns WHERE session_key=?").get(one.key)?.n ?? -1);
+  assert.equal(betaTurns, 1, "no new turn started on beta while chat is arrived-stopped");
+});

@@ -84,6 +84,143 @@ char *hc_http_request(const char *method, const char *url, const char *headers_n
                               out_status, out_len, out_etag, out_etag_cap);
 }
 
+// A request as hc_http_request makes it, its response's header lines ("name: value\n") kept in `out_head` (cut at
+// `out_head_cap`): MCP servers say a session's id and their body's type there.
+char *hc_http_request_head(const char *method, const char *url, const char *headers_nl, const char *body, int32_t body_len,
+                           int32_t timeout_ms, int32_t cancel_fd, int32_t *out_status, int32_t *out_len, char *out_head,
+                           int32_t out_head_cap) {
+  if (out_status) *out_status = 0;
+  if (out_len) *out_len = 0;
+  if (out_head && out_head_cap > 0) out_head[0] = '\0';
+  if (!url || !url[0]) return NULL;
+  hn_request rq = {
+    .method = method && method[0] ? method : "GET", .url = url, .headers = headers_nl, .body = body,
+    .body_len = body && body_len > 0 ? (size_t)body_len : 0, .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
+    .wake = cancel_fd, .most = 16 * 1024 * 1024,
+  };
+  hn_response rs;
+  int ok = hn_http(&rq, &rs);
+  if (ok && out_head && out_head_cap > 1 && rs.head) {
+    size_t n = rs.head_len < (size_t)out_head_cap - 1 ? rs.head_len : (size_t)out_head_cap - 1;
+    memcpy(out_head, rs.head, n);
+    out_head[n] = '\0';
+  }
+  return answer(&rs, ok, out_status, out_len);
+}
+
+typedef struct {
+  hn_response *rs;
+  hn_buf body;
+  hn_buf line;
+  hn_buf ev;
+  int64_t want_id;
+  int checked;
+  int is_sse;
+  int found;
+} hc_mcp_sse_ctx;
+
+static int hc_head_is_sse(const char *head) {
+  for (const char *p = head; p && *p;) {
+    const char *e = strchr(p, '\n');
+    size_t l = e ? (size_t)(e - p) : strlen(p);
+    if (l > 13 && strncasecmp(p, "content-type:", 13) == 0) {
+      for (const char *q = p + 13; q + 17 <= p + l; ++q) {
+        if (strncasecmp(q, "text/event-stream", 17) == 0) return 1;
+      }
+    }
+    if (!e) break;
+    p = e + 1;
+  }
+  return 0;
+}
+
+static void hc_mcp_sse_line(hc_mcp_sse_ctx *ctx, const char *s, size_t n) {
+  if (n > 0 && s[n - 1] == '\r') --n;
+  if (n == 0) {
+    if (ctx->ev.len > 0) {
+      if (hn_int(ctx->ev.p, ctx->ev.len, "id", INT64_MIN) == ctx->want_id) ctx->found = 1;
+      ctx->ev.len = 0;
+    }
+    return;
+  }
+  if (n >= 5 && memcmp(s, "data:", 5) == 0) {
+    const char *d = s + 5;
+    size_t dl = n - 5;
+    if (dl > 0 && d[0] == ' ') { ++d; --dl; }
+    if (ctx->ev.len > 0) hn_put(&ctx->ev, "\n", 1);
+    hn_put(&ctx->ev, d, dl);
+  }
+}
+
+static int hc_mcp_sse_sink(void *vctx, const uint8_t *p, size_t n) {
+  hc_mcp_sse_ctx *ctx = (hc_mcp_sse_ctx *)vctx;
+  if (!ctx->checked) {
+    ctx->checked = 1;
+    ctx->is_sse = (ctx->rs->status >= 200 && ctx->rs->status < 300) && hc_head_is_sse(ctx->rs->head);
+  }
+  hn_put(&ctx->body, (const char *)p, n);
+  if (ctx->body.oom) return 0;
+  if (!ctx->is_sse) return 1;
+  for (size_t i = 0; i < n && !ctx->found; ++i) {
+    if (p[i] == '\n') {
+      hc_mcp_sse_line(ctx, ctx->line.p ? ctx->line.p : "", ctx->line.len);
+      ctx->line.len = 0;
+    } else {
+      char c = (char)p[i];
+      hn_put(&ctx->line, &c, 1);
+      if (ctx->line.oom) return 0;
+    }
+  }
+  return ctx->found ? 0 : 1;
+}
+
+// Streamable HTTP request for MCP: buffers JSON responses normally, and for `text/event-stream` parses SSE events
+// incrementally so receiving the JSON-RPC reply matching `want_id` closes the stream and returns immediately instead
+// of waiting for a keep-alive EOF or timeout.
+char *hc_http_request_mcp_sse(const char *method, const char *url, const char *headers_nl, const char *body,
+                              int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int64_t want_id,
+                              int32_t *out_status, int32_t *out_len, char *out_head, int32_t out_head_cap) {
+  if (out_status) *out_status = 0;
+  if (out_len) *out_len = 0;
+  if (out_head && out_head_cap > 0) out_head[0] = '\0';
+  if (!url || !url[0]) return NULL;
+  hn_response rs;
+  memset(&rs, 0, sizeof rs);
+  hc_mcp_sse_ctx ctx;
+  memset(&ctx, 0, sizeof ctx);
+  ctx.rs = &rs;
+  ctx.want_id = want_id;
+  hn_request rq = {
+    .method = method && method[0] ? method : "POST", .url = url, .headers = headers_nl, .body = body,
+    .body_len = body && body_len > 0 ? (size_t)body_len : 0, .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
+    .wake = cancel_fd, .most = 16 * 1024 * 1024, .sink = hc_mcp_sse_sink, .sink_ctx = &ctx,
+  };
+  int ok = hn_http(&rq, &rs);
+  if (ctx.found) ok = 1;
+  hn_buf_free(&ctx.line);
+  hn_buf_free(&ctx.ev);
+  if (!ok || ctx.body.oom) {
+    hn_buf_free(&ctx.body);
+    hn_response_free(&rs);
+    return NULL;
+  }
+  hn_put(&ctx.body, "", 0);
+  if (ctx.body.oom) {
+    hn_buf_free(&ctx.body);
+    hn_response_free(&rs);
+    return NULL;
+  }
+  if (out_head && out_head_cap > 1 && rs.head) {
+    size_t n = rs.head_len < (size_t)out_head_cap - 1 ? rs.head_len : (size_t)out_head_cap - 1;
+    memcpy(out_head, rs.head, n);
+    out_head[n] = '\0';
+  }
+  if (out_status) *out_status = (int32_t)rs.status;
+  if (out_len) *out_len = (int32_t)ctx.body.len;
+  hn_response_free(&rs);
+  return ctx.body.p;
+}
+
 static void part_name(hn_buf *b, const char *name, const char *filename) {
   hn_puts(b, "Content-Disposition: form-data; name=\"");
   hn_puts(b, name);

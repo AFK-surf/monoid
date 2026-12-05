@@ -18,7 +18,7 @@ import { loadAddon, nodeIroh } from "../src/hosts/node-iroh.ts";
 import { holdLanguage, t } from "../src/i18n.ts";
 import type { BindOptions, Iroh, IrohConnection } from "../src/iroh.ts";
 import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, FALLBACK_ONTO_GRACE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_DIAL_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, lossPenaltyMs, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS,
-  LONG_SLEEP_RECONNECT_RELAYS_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RELAY_TOKEN_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, WAKE_HEDGE_DIAL_MS, WOKEN_ANSWER_MIN_MS, type CredentialSource, type Link } from "../src/mesh.ts";
+  LONG_SLEEP_RECONNECT_RELAYS_MS, WAKE_PROBE_HEAD_START_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RELAY_TOKEN_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, WAKE_HEDGE_DIAL_MS, WOKEN_ANSWER_MIN_MS, type CredentialSource, type Link } from "../src/mesh.ts";
 import { claimBy, lockClaim } from "../src/lock.ts";
 import { TRACES } from "../src/route.ts";
 import { keptFirst } from "../src/station/calls.ts";
@@ -7126,6 +7126,120 @@ sim("suspect_wake_with_zero_open_links_preserves_stuck_and_requests_relay_reconn
   await s.run(recovered.admitted());
   assert.equal(mainBindCount, 2, "preserved #stuck must immediately trigger #rebind on next link()");
   await s.run(mesh.close());
+});
+
+sim("targeted_wake_only_races_target_link_and_skips_other_pinned_relays", async (s) => {
+  const r1 = s.relay("https://r1.scoped.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const r2 = s.relay("https://r2.scoped.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  const st2 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r2], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+  await s.settle(st2.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  const dialsByPeer = new Map<string, number>();
+  const pinnedNotified: string[] = [];
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const pinnedRelay = o.relayOnly && o.relayUrls && o.relayUrls.length === 1 ? o.relayUrls[0] : null;
+        const origConnect = ep.connect.bind(ep);
+        const origNetChange = ep.networkChange.bind(ep);
+        return {
+          ...ep,
+          networkChange: (reconnectRelays?: boolean) => {
+            if (pinnedRelay !== null) pinnedNotified.push(pinnedRelay);
+            return origNetChange(reconnectRelays);
+          },
+          connect: (addr, alpn, extra, givenUp) => {
+            const peer = typeof addr === "string" ? addr : addr.id;
+            dialsByPeer.set(peer, (dialsByPeer.get(peer) ?? 0) + 1);
+            return origConnect(addr, alpn, extra, givenUp);
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1, r2]));
+  try {
+    const l1 = await s.run(mesh.link(st1.id(), grants("ok1", { n: 0 }), [r1]), 20_000);
+    const l2 = await s.run(mesh.link(st2.id(), grants("ok2", { n: 0 }), [r2]), 20_000);
+    await s.time.pass(TICK_MS * 2 + 200);
+    assert.ok(l1.usable() && l2.usable());
+
+    dialsByPeer.clear();
+    pinnedNotified.length = 0;
+
+    // Targeted long wake for st1 only: st1 races immediately, st2 is untouched, and r2's pinned endpoint is not notified.
+    s.wakes.wake(new Wake(s.time.now(), LONG_SLEEP_RECONNECT_RELAYS_MS, false, false, st1.id()));
+    await s.time.pass(50);
+    assert.ok((dialsByPeer.get(st1.id()) ?? 0) >= 1, "target st1 must be raced");
+    assert.equal(dialsByPeer.get(st2.id()) ?? 0, 0, "non-target st2 must not be raced");
+    assert.equal(pinnedNotified.includes(r2), false, "non-target pinned relay r2 must not be notified");
+  } finally {
+    await s.run(mesh.close());
+  }
+});
+
+sim("same_network_moderate_wake_gives_probe_head_start_before_dialling", async (s) => {
+  const r1 = s.relay("https://r1.headstart.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  let dials = 0;
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const origConnect = ep.connect.bind(ep);
+        return {
+          ...ep,
+          connect: (addr, alpn, extra, givenUp) => {
+            dials++;
+            return origConnect(addr, alpn, extra, givenUp);
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1]));
+  try {
+    const link = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })), 20_000);
+    await s.time.pass(TICK_MS * 2 + 200);
+
+    // 1. Healthy link on same-network moderate wake (60s < 10min): probe answers within head-start -> 0 dials.
+    dials = 0;
+    s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+    await s.time.pass(WAKE_PROBE_HEAD_START_MS + 100);
+    assert.equal(dials, 0, "healthy link answering within probe head-start must start 0 dials");
+    assert.equal(mesh.current(st1.id()), link, "existing healthy link must be kept");
+
+    // 2. Network change (network=true): 0ms head-start -> replacement dial starts immediately.
+    dials = 0;
+    s.wakes.wake(new Wake(s.time.now(), 60_000, true, false));
+    await s.time.pass(10);
+    assert.ok(dials >= 1, "network=true wake must start replacement dial immediately without head-start");
+    await s.time.pass(500);
+
+    // 3. Long sleep (>=10min): 0ms head-start -> replacement dial starts immediately.
+    dials = 0;
+    s.wakes.wake(new Wake(s.time.now(), LONG_SLEEP_RECONNECT_RELAYS_MS, false, false));
+    await s.time.pass(10);
+    assert.ok(dials >= 1, "long-sleep wake must start replacement dial immediately without head-start");
+    await s.time.pass(500);
+
+    // 4. Blackholed link on same-network moderate wake: waits WAKE_PROBE_HEAD_START_MS, then starts dialling.
+    dials = 0;
+    s.net.down(r1, 2_000);
+    s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+    await s.time.pass(50);
+    assert.equal(dials, 0, "blackholed link still within probe head-start should not have dialled yet");
+    await s.time.pass(WAKE_PROBE_HEAD_START_MS);
+    assert.ok(dials >= 1, "blackholed link must start dialling right after WAKE_PROBE_HEAD_START_MS");
+    await s.time.pass(2_500);
+  } finally {
+    await s.run(mesh.close());
+  }
 });
 
 suite("mesh", { concurrency: true }, () => {

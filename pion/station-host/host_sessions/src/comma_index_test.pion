@@ -62,7 +62,9 @@ test "an index numbers its rows as they change, tombstones a row gone, keeps a k
   debug_assert(index.write(rows, fn(_r : base_codec::Json) -> Bool { true }) == Ok(0) && index.rev() == 2L, "the same rows again change nothing")
   debug_assert(index.write([(nul, "usage", "{\"day\":\"2026-12-02\"}")], fn(r : base_codec::Json) -> Bool { prop(r, "thread") is Num(_, _) }) == Ok(2) && index.rev() == 4L, "one changed (3), the one not given tombstoned (4)")
   let got = match index.since(0L, 10) { Ok(r) => r; Err(e) => panic(e) }
-  debug_assert(got.length() == 2 && got[0].key_hex == bytes_hex_lower(nul.to_bytes()) && got[0].rev == 3L && got[1].key == "t1" && got[1].removed && got[1].json == "", "kept as given, its NULs too; a tombstone's body never read")
+  debug_assert(got.length() == 2 && got[0].key_hex == bytes_hex_lower(nul.to_bytes()) && got[0].rev == 3L && got[1].key == "t1" && got[1].removed && got[1].json == "{\"thread\":1}", "kept as given, its NULs too; normal since retains tombstone body")
+  let got_wire = match index.since(0L, 10, omit_tombstone_body=true) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(got_wire.length() == 2 && got_wire[1].removed && got_wire[1].json == "", "built-in wire omits tombstone body")
   let epoch = index.epoch()
   debug_assert(epoch.ends_with(".keys1.gc1") && index.epoch() == epoch, "one epoch, the Stats index's naming its keys taken whole")
   // a reader new to it: its first page resets Comma's copy and brings it to the index's revision
