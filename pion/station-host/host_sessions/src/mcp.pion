@@ -318,6 +318,22 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
             "git_identity" => match git_identity_tool(owner.data,db,home_workspace(w,owner.data),session,coerced,clock_now_ms(w)) { Ok(t) => text_result(t,false); Err(e) => text_result(e,true) }
             "archive_policy" => mcp_archive_policy(w, db, owner.data, session, workspace, coerced)
+            "computer" => match remoting.computer_tree(connect_pool,owner,connects,session,id,coerced,done) {
+              Some(Some(result)) => result
+              Some(None) => return None
+              None => match remoting.computer_pixels(connect_pool,owner,connects,screen_agent_name(db,session),id,coerced,done) {
+                Some(result) => result
+                None => return None
+              }
+            }
+            "permissions" => match remoting.agent_permission(connect_pool,owner,workspace,id,coerced,done) {
+              Some(result) => result
+              None => return None
+            }
+            "device_control" => match device_control_mcp(w,db,owner,connect_pool,session,workspace,id,coerced,done) {
+              Some(result) => result
+              None => return None
+            }
             "station_version" => handle_station_version_mcp(w, owner.data, coerced)
             "station_move" => match moves {
               Some(m) => { m.tool_later(base_codec::json_stringify(coerced),session,workspace.unwrap_or(""),base_codec::json_stringify(id),done); return None }

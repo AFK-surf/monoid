@@ -40,6 +40,7 @@ pub struct BrowserManager {
   pub data_dir : String
   pub farview_bin : String
   pub card_sink : Option[SignInCardSink]
+  chrome : ChromeHost
   engines : Map[String, browser_proto::BrowserEngine]
   tabs : Map[String, Array[FarviewTabProc]]
   sign_ins : Map[String, signin_proto::SignInCardState]
@@ -47,11 +48,13 @@ pub struct BrowserManager {
   mut next_tab_seq : Int
 }
 
-pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink]) -> BrowserManager {
+pub fn BrowserManager::new(data_dir : String, farview_bin : String, card_sink : Option[SignInCardSink], users : Option[UserBrowserScreens] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> BrowserManager {
+  let book = match users { Some(book) => book; None => UserBrowserScreens::load(data_dir,false) }
   BrowserManager::{
     data_dir: data_dir,
     farview_bin: farview_bin,
     card_sink: card_sink,
+    chrome: ChromeHost::new(data_dir,book,stop),
     engines: Map::new(),
     tabs: Map::new(),
     sign_ins: Map::new(),
@@ -103,6 +106,7 @@ fn spawn_farview_worker(
   tab_id : String,
   url : String,
   tok : host_runtime::CancelToken,
+  stopping : host_runtime::CancelToken,
   exited : AtomicInt,
   startup_timeout_ms : Int,
 ) -> Result[Int, String] {
@@ -127,7 +131,7 @@ fn spawn_farview_worker(
       let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
       match opened {
         Ok(reactor) => {
-          while !host_runtime::cancelled(tok) {
+          while !host_runtime::cancelled(tok) && !host_runtime::cancelled(stopping) {
             match proc::child_try_wait(w, child) {
               Ok(Some(_)) => break
               _ => ()
@@ -157,7 +161,7 @@ fn spawn_farview_worker(
   // Wait for child to publish host.json with its real listening agent port.
   let mut waited = 0
   let step_ms = 25
-  while waited < startup_timeout_ms && !host_runtime::cancelled(tok) {
+  while waited < startup_timeout_ms && !host_runtime::cancelled(tok) && !host_runtime::cancelled(stopping) {
     if exited.load() != 0 {
       return Err("farview child exited before publishing host.json")
     }
@@ -172,6 +176,7 @@ fn spawn_farview_worker(
     waited = waited + step_ms
   }
   host_runtime::cancel(tok)
+  if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
   Err("farview child did not publish host.json in time")
 }
 
@@ -181,23 +186,27 @@ pub fn BrowserManager::handle_browser_tool(
   s : Scope,
   req : browser_proto::BrowserToolRequest,
 ) -> Result[browser_proto::BrowserToolResponse, String] {
+  if host_runtime::cancelled(self.chrome.stopping) { return Err("connects actor stopped") }
   if req.session == "" { return Err("session is required") }
   match req.engine {
     Some(e) => {
       if self.farview_bin == "" {
         return Err("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.")
       }
+      if e.to_json() != self.engine_for(req.session).to_json() {
+        match e {
+          browser_proto::BrowserEngine::Chrome => self.stop_session(req.session)
+          browser_proto::BrowserEngine::Farview => self.chrome.close_tabs(w,req.session)?
+        }
+      }
       self.engines.set(req.session, e)
     }
     None => ()
   }
   let engine = self.engine_for(req.session)
-  let is_chrome = match engine { browser_proto::BrowserEngine::Chrome => true; _ => false }
   let chat_dir = browser_chat_dir_path(self.data_dir, req.session)
   let action = if req.action == "" { "endpoint" } else { req.action }
-  if is_chrome && (action == "open" || action == "close") {
-    return Err(action + " is Farview's: in Chrome, open and close tabs over its DevTools (action endpoint)")
-  }
+  if engine is browser_proto::BrowserEngine::Chrome { return self.chrome.tool(w,s,req.session,action) }
   if action == "endpoint" || action == "open" {
     let existing = self.tabs.get(req.session).unwrap_or([])
     let need_spawn = action == "open" || existing.length() == 0
@@ -209,12 +218,7 @@ pub fn BrowserManager::handle_browser_tool(
       let url = match req.url { Some(u) if u != "" => u; _ => "about:blank" }
       let tok = host_runtime::CancelToken::new()
       let exited = AtomicInt::new(0)
-      let agent_port = if self.farview_bin != "" {
-        spawn_farview_worker(w, s, self.farview_bin, chat_dir, tab_dir, tab_id, url, tok, exited, 5000)?
-      } else {
-        if !fs_mkdir_p(w, chat_dir + "/profile") { return Err("cannot create isolated chat_dir") }
-        0
-      }
+      let agent_port = spawn_farview_worker(w, s, self.farview_bin, chat_dir, tab_dir, tab_id, url, tok, self.chrome.stopping, exited, 5000)?
       let tab = FarviewTabProc::{
         id: tab_id,
         session: req.session,
@@ -340,6 +344,7 @@ pub fn BrowserManager::stop_session(self : BrowserManager, session : String) -> 
 }
 
 pub fn BrowserManager::stop_all(self : BrowserManager) -> Unit {
+  self.chrome.stop()
   for k in self.tabs.keys() {
     match self.tabs.get(k) {
       Some(list) => {
@@ -370,6 +375,7 @@ pub fn BrowserManager::handle_sign_in(
   self : BrowserManager,
   req : signin_proto::SignInRequest,
 ) -> Result[signin_proto::SignInCardState, String] {
+  if host_runtime::cancelled(self.chrome.stopping) { return Err("connects actor stopped") }
   if req.session == "" { return Err("session is required") }
   if !valid_signin_site(req.site) { return Err("site is the site's host (for example github.com)") }
   let sink = match self.card_sink {

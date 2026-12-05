@@ -94,7 +94,7 @@ fn read_load_avg(w : World) -> (Double, Array[Double]) {
   }
 }
 
-fn host_sample_json(w : World, data : String) -> base_codec::Json {
+fn host_sample_json(w : World, data : String, gpus : base_codec::Json) -> base_codec::Json {
   let hostname = fs_read(w, "/proc/sys/kernel/hostname").unwrap_or("localhost").trim()
   let (cpus, mem_total, mem_used, swap_used, uptime) = machine_info()
   let cpu_model = read_cpu_model(w)
@@ -121,14 +121,15 @@ fn host_sample_json(w : World, data : String) -> base_codec::Json {
     ("stationRssBytes", base_codec::json_int64(rss)),
     ("emberRssBytes", base_codec::json_int64(rss)),
     ("checkedAt", base_codec::json_int64(now)),
-    ("gpus", base_codec::json_arr([])),
+    ("gpus", gpus),
   ])
 }
 
-fn register_host_routes(w : World, routes : host_http::Routes, data : String, local_admin : Bool, parts : Bool, resources : host_upkeep::ProcessWatchHandle) -> Unit {
+fn register_host_routes(w : World, routes : host_http::Routes, data : String, local_admin : Bool, parts : Bool, resources : host_upkeep::ProcessWatchHandle, plane : host_mesh::PlaneInbox) -> Unit {
   if local_admin {
     routes.get("/admin-api/host", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-      host_http::Handler::Respond(host_http::Reply::{ status: 200, body: base_codec::json_stringify(host_sample_json(w, data)) })
+      let gpus = base_codec::json_get(plane.host_load(), "gpus").unwrap_or(base_codec::json_null())
+      host_http::Handler::Respond(host_http::Reply::{status:200,body:base_codec::json_stringify(host_sample_json(w, data, gpus))})
     }))
   }
   if parts {

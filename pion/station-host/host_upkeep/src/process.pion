@@ -2,7 +2,7 @@ import "host_runtime"
 
 extern "C" fn upkeep_command(packed : Ptr, len : Int, argc : Int, cancel : Int, timeout : Int, size : Ptr) -> Ptr
 
-fn command(w : World, token : host_runtime::CancelToken, args : Array[String], timeout : Int) -> Result[String,String] {
+pub fn command(w : World, token : host_runtime::CancelToken, args : Array[String], timeout : Int) -> Result[String,String] {
   let sb = StringBuilder()
   for arg in args {
     if arg.contains("\x00") { return Err("invalid process argument") }

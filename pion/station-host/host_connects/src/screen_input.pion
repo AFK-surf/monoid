@@ -1,0 +1,131 @@
+import "base_codec"
+import "station_common"
+
+struct ScreenInput {
+  mut buttons : Int
+  mut x : Double
+  mut y : Double
+  mut wheel_x : Double
+  mut wheel_y : Double
+  held : Map[String,Int]
+}
+
+fn ScreenInput::new() -> ScreenInput { ScreenInput::{buttons:0,x:0.0,y:0.0,wheel_x:0.0,wheel_y:0.0,held:Map::new()} }
+
+fn member_num(v : base_codec::Json, key : String) -> Option[Double] {
+  match base_codec::json_get(v,key) {
+    Some(Num(n,_)) if n.is_finite() => Some(n)
+    _ => None
+  }
+}
+
+fn screen_bound(n : Double, limit : Double) -> Double {
+  if n < -limit { -limit } else if n > limit { limit } else { n }
+}
+
+fn normalized_pointer(n : Double) -> Double { if n < 0.0 { 0.0 } else if n > 1.0 { 1.0 } else { n } }
+
+fn input_word(key : String, s : String) -> (String,base_codec::Json) { (key,base_codec::json_str(s)) }
+fn input_num(key : String, n : Double) -> (String,base_codec::Json) { (key,base_codec::json_num(n)) }
+fn input_int(key : String, n : Int) -> (String,base_codec::Json) { (key,base_codec::json_int(n)) }
+
+fn port_input_flags(mods : Int) -> Int {
+  (if (mods&1) != 0 { 524288 } else { 0 }) | (if (mods&2) != 0 { 262144 } else { 0 }) |
+  (if (mods&4) != 0 { 1048576 } else { 0 }) | (if (mods&8) != 0 { 131072 } else { 0 })
+}
+
+fn screen_mouse(pipe : ScreenCapture, x : Double, y : Double, kind : String, buttons : Int, bit : Int, extras : Array[(String,base_codec::Json)]) -> Result[Unit,String] {
+  let button = if bit == 2 { 2 } else if bit == 4 { 1 } else { 0 }
+  let mouse = [input_word("op","mouse"),input_word("type",kind),input_num("x",x),input_num("y",y),input_int("button",button)]
+  let portal = [input_word("t","pointer"),input_word("kind",kind),input_num("x",x),input_num("y",y),input_int("buttons",buttons),input_int("button",button)]
+  for item in extras { mouse.push(item); portal.push(item) }
+  let linux = base_codec::json_obj(mouse)
+  mouse.push(input_int("buttons",buttons))
+  mouse.push(input_int("clicks",if kind == "move" { 0 } else { 1 }))
+  pipe.send(base_codec::json_obj(mouse),linux,base_codec::json_obj(portal))
+}
+
+fn member_key(pipe : ScreenCapture, code : String, key : String, down : Bool, mods : Int) -> Result[Unit,String] {
+  let (mac,linux) = match desktop_keycodes(code) { Some(keys) => keys; None => return Ok(()) }
+  let pressed = ("down",base_codec::json_bool(down))
+  pipe.send(
+    base_codec::json_obj([input_word("op","key"),input_int("keycode",mac),input_int("flags",port_input_flags(mods)),pressed]),
+    base_codec::json_obj([input_word("op","key"),input_int("evdev",linux),pressed]),
+    base_codec::json_obj([input_word("t","key"),input_word("kind",if down { "down" } else { "up" }),input_word("key",key),input_word("code",code),input_int("mods",mods)]),
+  )
+}
+
+fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String) -> Result[Unit,String] {
+  let doc = match base_codec::json_parse(raw) { Ok(Obj(items)) => base_codec::json_obj(items); _ => return Ok(()) }
+  let of = fn(key : String) -> String { station_common::json_str_field(doc,key).unwrap_or("") }
+  let kind = of("kind")
+  match of("t") {
+    "pointer" => {
+      if !["up","down","move"].contains(kind) { return Ok(()) }
+      let (x,y) = match (member_num(doc,"x"),member_num(doc,"y")) { (Some(x),Some(y)) => (normalized_pointer(x),normalized_pointer(y)); _ => return Ok(()) }
+      let raw = station_common::json_int_field(doc,"buttons").unwrap_or(0)&7
+      let changed = if kind == "down" { raw & (self.buttons ^ 7) } else { self.buttons & (raw ^ 7) }
+      let bit = changed & -changed
+      self.buttons = raw
+      self.x = x
+      self.y = y
+      let extras : Array[(String,base_codec::Json)] = []
+      if kind == "move" {
+        if (member_num(doc,"dx") is Some(dx)) && (member_num(doc,"dy") is Some(dy)) {
+          extras.push(input_num("dx",screen_bound(dx,10000.0)))
+          extras.push(input_num("dy",screen_bound(dy,10000.0)))
+          if station_common::json_bool_field(doc,"relative").unwrap_or(false) { extras.push(("relative",base_codec::json_bool(true))) }
+        }
+      } else if station_common::json_bool_field(doc,"relative").unwrap_or(false) { extras.push(("relative",base_codec::json_bool(true))) }
+      screen_mouse(pipe,x,y,kind,raw,bit,extras)
+    }
+    "wheel" => {
+      let (x,y,dx,dy) = match (member_num(doc,"x"),member_num(doc,"y"),member_num(doc,"dx"),member_num(doc,"dy")) {
+        (Some(x),Some(y),Some(dx),Some(dy)) => (x,y,dx,dy)
+        _ => return Ok(())
+      }
+      let x = normalized_pointer(x)
+      let y = normalized_pointer(y)
+      let dx = screen_bound(dx,10000.0)
+      let dy = screen_bound(dy,10000.0)
+      self.wheel_x += dx/100.0
+      self.wheel_y += dy/100.0
+      let sx = self.wheel_x.to_int()
+      let sy = self.wheel_y.to_int()
+      self.wheel_x -= sx.to_double()
+      self.wheel_y -= sy.to_double()
+      pipe.send(
+        base_codec::json_obj([input_word("op","scroll"),input_num("x",x),input_num("y",y),input_num("dx",dx),input_num("dy",dy)]),
+        base_codec::json_obj([input_word("op","wheel"),input_num("x",x),input_num("y",y),input_int("dx",sx),input_int("dy",sy)]),
+        base_codec::json_obj([input_word("t","wheel"),input_num("x",x),input_num("y",y),input_num("dx",dx),input_num("dy",dy)]),
+      )
+    }
+    "key" => {
+      let text = of("key")
+      let code = of("code")
+      if code.length() > 64 || text.length() > 64 || (kind != "up" && kind != "down") { return Ok(()) }
+      let mods = station_common::json_int_field(doc,"mods").unwrap_or(0)&15
+      let down = kind == "down"
+      if down && desktop_keycodes(code).is_some() { self.held.set(code,mods) } else { let _ = self.held.remove(code) }
+      member_key(pipe,code,text,down,mods)
+    }
+    "text" => {
+      let text = of("text")
+      if text == "" || text.length() > 4096 { return Ok(()) }
+      let helper = base_codec::json_obj([input_word("op","text"),input_word("text",text)])
+      pipe.send(helper,helper,base_codec::json_obj([input_word("t","text"),input_word("text",text)]))
+    }
+    _ => Ok(())
+  }
+}
+
+fn ScreenInput::release(self : ScreenInput, pipe : ScreenCapture) -> Unit {
+  for bit in [1,2,4] {
+    if (self.buttons&bit) != 0 {
+      self.buttons ^= bit
+      let _ = screen_mouse(pipe,self.x,self.y,"up",self.buttons,bit,[])
+    }
+  }
+  for code in self.held.keys() { let _ = member_key(pipe,code,code,false,0) }
+  self.held.clear()
+}

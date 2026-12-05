@@ -207,24 +207,44 @@ fn ProfileDoor::status_moved(self : ProfileDoor, id : String) -> Unit {
 }
 
 // A member's request of the profiles (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
-fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json) -> Option[Option[host_http::Reply]] {
+fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, publish : () -> Unit = fn() -> Unit {}) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if ask.method == "GET" && path == "/overview" { return Some(Some(reply(200,base_codec::json_stringify(overview())))) }
   if ask.method == "POST" && path.starts_with("/skills/") && path.ends_with("/share") { return self.skill_share(w,ask,path) }
-  if ask.method != "POST" || !path.starts_with("/profiles/") { return None }
+  if path == "/logins" || path.starts_with("/logins/") {
+    return self.pending_login_route(w,ask,path,publish)
+  }
+  if ask.method != "POST" && ask.method != "DELETE" { return None }
+  if !path.starts_with("/profiles/") { return None }
   if ask.viewer.read_only() { return Some(Some(said_json(403,"read-only members cannot change this station"))) }
   let words = host_upkeep::config_lang(w,self.data)
   let body = ask.json()
-  if path == "/profiles/claude-token" {
+  if ask.method == "POST" && path == "/profiles/claude-token" {
     // (what is no token at all is refused before Anthropic is asked)
     if claude_token_of(field(body,"token")).is_none() { return Some(Some(said_json(400,words.tr("station.claudeToken.notToken",[])))) }
     return Some(self.later(NewToken(field(body,"token"),field(body,"login")),ask))
   }
   let parts = path.split("/")
-  if parts.length() != 4 { return None }
+  if parts.length() < 4 { return None }
   let id = http::url_decode(parts[2].replace("+","%2B"))
   let action = parts[3]
+  if action == "login-code" && ask.method == "POST" {
+    let (r,changed) = self.logins.submit_code(id,ask.body,from_profile=true,words=Some(profile_login_words(words,ask)))
+    if changed { publish() }
+    return Some(Some(r))
+  }
+  if action == "login" {
+    if ask.method == "POST" {
+      let r = self.login_profile(w,id,profile_login_words(words,ask))
+      if r.status == 200 { publish() }
+      return Some(Some(r))
+    }
+    if config_profile(w,self.data,id).is_none() { return Some(Some(said(404,"unknown profile "+id))) }
+    if self.logins.drop_login(id).status == 200 { publish() }
+    return Some(Some(reply(200,"{\"job\":null}")))
+  }
+  if parts.length() != 4 || ask.method != "POST" { return None }
   if action != "login-token" && action != "check" && action != "quota" && action != "reset-quota" && action != "share" { return None }
   let p = match config_profile(w,self.data,id) { Some(p) => p; None => return Some(Some(said_json(404,"unknown profile " + id))) }
   match action {

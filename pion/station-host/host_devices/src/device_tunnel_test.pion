@@ -13,17 +13,21 @@ test "whole device tunnel looks up live SQLite attachments in the caller's works
   let rigs : Map[String, RigState] = Map::new()
   let full = fn() -> Result[Bool, RigTunnelError] { Ok(false) }
   let device = "0123456789abcdef"
-  let find = fn(ws : String, id : String) -> Result[Option[(String, Int)], RigTunnelError] {
+  let find = fn(ws : String, id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
     resolve_device_tunnel(store, rigs, ws, "station", id, full)
   }
   debug_assert(device_test_error(find("ws-a", device)).status == 404, "missing attachment")
   device_test_ok(store.db.exec("INSERT INTO devices (id, ws, body) VALUES ('0123456789abcdef', 'ws-a', '{\"kind\":\"tcp\",\"target\":\"192.168.1.10:1234\"}')"))
-  debug_assert(device_test_ok(find("ws-a", device)) == Some(("192.168.1.10", 1234)), "live SQLite row is used")
+  debug_assert(device_test_ok(find("ws-a", device)) is Some(Tcp("192.168.1.10", 1234)), "live SQLite row is used")
   let missing = device_test_error(find("ws-b", "ffffffffffffffff"))
   let other = device_test_error(find("ws-b", device))
   debug_assert(other.status == missing.status && other.message == missing.message, "cross-workspace and missing attachments are indistinguishable")
   device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"serial\",\"target\":\"/dev/ttyUSB0\"}'"))
-  debug_assert(device_test_error(find("ws-a", device)).status == 501, "unsupported kind")
+  debug_assert(device_test_ok(find("ws-a", device)) is Some(Serial("/dev/ttyUSB0", 115200)), "serial baud defaults to 115200")
+  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"serial\",\"target\":\"/dev/ttyUSB0\",\"baud\":9600}'"))
+  debug_assert(device_test_ok(find("ws-a", device)) is Some(Serial("/dev/ttyUSB0", 9600)), "serial baud from the registry")
+  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"serial\",\"target\":\"/dev/ttyUSB0\",\"baud\":0}'"))
+  debug_assert(device_test_error(find("ws-a", device)).status == 502, "invalid baud is refused")
   store.close()
 }
 
@@ -33,7 +37,7 @@ test "whole device tunnel requires signed grants in a rig workspace" {
   let rigs : Map[String, RigState] = Map::new()
   let tasks = fn() -> Result[Bool, RigTunnelError] { Ok(true) }
   let device = "0123456789abcdef"
-  let find = fn(id : String) -> Result[Option[(String, Int)], RigTunnelError] {
+  let find = fn(id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
     resolve_device_tunnel(store, rigs, "ws-a", "station", id, tasks)
   }
   debug_assert(device_test_error(find(device)).status == 403, "SQLite access refused before the rig actor reloads")

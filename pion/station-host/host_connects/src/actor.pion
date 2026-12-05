@@ -1,4 +1,3 @@
-import "browser_proto"
 import "connects_proto"
 import "crypto"
 import "drive_io_proto"
@@ -11,7 +10,7 @@ import "screens_proto"
 import "signin_proto"
 import "terminals_proto"
 
-// ── Flat Vertical Actor: Connects + Browser/sign_in + Drive + Screens + Terminals ──
+// Connects, Drive, Screens and Terminals registry.
 
 enum ConnectsCmd {
   ListOverviews(Channel[String])
@@ -26,9 +25,6 @@ enum ConnectsCmd {
   ListTerminals(String, Channel[String])
   RegisterTerminalRecord(String, String, String, String, Int, Int, Channel[Unit])
   CloseTerminalRecord(String, Channel[Unit])
-  HandleBrowser(String, Channel[Result[String, String]])
-  HandleSignIn(String, Channel[Result[String, String]])
-  BrowsersRunning(Channel[String])
   DriveWalk(String, DriveCaller, Channel[Result[String, String]])
   DrivePart(String, DriveCaller, Channel[Result[String, String]])
   DriveTransferPost(String, DriveCaller, Channel[Result[String, String]])
@@ -37,15 +33,19 @@ enum ConnectsCmd {
 
 pub struct ConnectsHandle {
   box : host_runtime::Mailbox[ConnectsCmd]
+  browser : host_runtime::Mailbox[BrowserCmd]
+  running_browsers : Mutex[ImmArray[(String,Int)]]
   pub data_dir : String
   next_term_id : AtomicInt
   hub_cmds : Channel[HubCmd]
   // The drive's transfers and grants, one for the station's door and the members' (drive_http.pion).
   pub drive : DriveHttpState
+  pub screen_views : ScreenViews
+  pub user_screens : UserBrowserScreens
 }
 
 pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
-  ConnectsHandle::{ box: self.box, data_dir: self.data_dir, next_term_id: self.next_term_id, hub_cmds: self.hub_cmds, drive: self.drive }
+  ConnectsHandle::{ box: self.box, browser:self.browser, running_browsers:self.running_browsers, data_dir: self.data_dir, next_term_id: self.next_term_id, hub_cmds: self.hub_cmds, drive: self.drive, screen_views:self.screen_views, user_screens:self.user_screens }
 }
 
 pub struct ConnectsRoutes {
@@ -108,17 +108,7 @@ fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
   if v.read_only { DriveCaller::read_only() } else { DriveCaller::member_rw() }
 }
 
-fn is_valid_user_screen_id(id : String) -> Bool {
-  if id.length() != 14 || !id.starts_with("u_") { return false }
-  for i in 2..<14 {
-    let c = id.code_unit_at(i)
-    let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
-    if !hex { return false }
-  }
-  true
-}
-
-// Mounts Connects / Screens / Terminals / Drive / sign_in / browser WS boundary routes onto `host_http::Routes`.
+// Mounts connects, screen, terminal and drive routes. The agents’ browser door is wired by host_main.
 // REST admin endpoints use `/admin-api/*`; interactive PTY duplex view uses `POST /admin/api/terminals/new/view`
 // (matching `station/src/terminals/terminals.ts`) via `host_http::Route::Hijack`.
 pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Routes) -> Unit {
@@ -130,29 +120,16 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
   routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_screens_json() })
   }))
-  routes.add("POST", "/admin-api/screens/browser", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
-      let url = match json::obj_get(v, "url") { Some(JStr(s)) => s.trim(); _ => "" }
-      if url == "" {
-        return host_http::Reply::{ status: 400, body: "{\"error\":\"url is required\"}" }
+  routes.add("POST", "/admin-api/screens/browser", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let viewer = viewer_of(req)
+    if viewer.workspace == "" || viewer.read_only {
+      return host_http::Handler::Respond(screen_admin_error(403,"a workspace member with write access is required"))
+    }
+    host_http::Handler::Later(fn(v : json::JsonValue, done : host_http::Pending) -> Unit {
+      if !h.submit_browser_screen("/screens/browser",json::stringify(v),done) {
+        let _ = done.send(screen_admin_error(503,"the station's browser is busy"))
       }
-      match json::obj_get(v, "id") {
-        Some(JStr(id)) if id != "" && !is_valid_user_screen_id(id) =>
-        return host_http::Reply::{ status: 400, body: "{\"error\":\"id must be u_ and 12 hex digits\"}" }
-        _ => ()
-      }
-      host_http::Reply::{ status: 501, body: "{\"error\":\"browser screen launch requires local browser host\"}" }
     })
-  }))
-  routes.pattern("GET", "/browser/:session", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let upgrade = req.head.header("upgrade").unwrap_or("")
-    if upgrade != "websocket" && upgrade != "WebSocket" {
-      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "WebSocket upgrade required\n" })
-    }
-    if req.head.header("sec-websocket-key").unwrap_or("") == "" {
-      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "missing Sec-WebSocket-Key\n" })
-    }
-    host_http::Handler::Respond(host_http::Reply::{ status: 503, body: "browser proxy unavailable\n" })
   }))
   routes.get("/admin-api/terminals", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let viewer = viewer_of(req)
@@ -425,51 +402,6 @@ pub fn ConnectsHandle::close_terminal_record(self : ConnectsHandle, id : String)
   if self.box.send(ConnectsCmd::CloseTerminalRecord(id, ch)) { let _ = ch.recv() }
 }
 
-pub fn ConnectsHandle::handle_browser(
-  self : ConnectsHandle,
-  req : browser_proto::BrowserToolRequest,
-) -> Result[browser_proto::BrowserToolResponse, String] {
-  let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::HandleBrowser(req.to_json(), ch)) { return Err("connects actor stopped") }
-  let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
-  browser_proto::BrowserToolResponse::from_json(raw)
-}
-
-pub fn ConnectsHandle::handle_browser_json(self : ConnectsHandle, raw : String) -> Result[String, String] {
-  let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::HandleBrowser(raw, ch)) { return Err("connects actor stopped") }
-  ch.recv().unwrap_or(Err("connects actor stopped"))
-}
-
-pub fn ConnectsHandle::handle_sign_in_json(self : ConnectsHandle, raw : String) -> Result[String, String] {
-  let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::HandleSignIn(raw, ch)) { return Err("connects actor stopped") }
-  ch.recv().unwrap_or(Err("connects actor stopped"))
-}
-
-// The browser tabs each chat has open now (its key, how many: `GET /status` `edge.browser.running`).
-pub fn ConnectsHandle::browsers_running(self : ConnectsHandle) -> Array[(String,Int)] {
-  let ch : Channel[String] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::BrowsersRunning(ch)) { return [] }
-  // (a line a chat, its key and how many, as a String crosses threads)
-  let out : Array[(String,Int)] = []
-  for line in ch.recv().unwrap_or("").split("\n") {
-    let parts = line.split("\t")
-    if parts.length() == 2 { out.push((parts[0], match base_codec::parse_int64_str(parts[1]) { Some(n) => n.to_int(); None => 0 })) }
-  }
-  out
-}
-
-pub fn ConnectsHandle::handle_sign_in(
-  self : ConnectsHandle,
-  req : signin_proto::SignInRequest,
-) -> Result[signin_proto::SignInCardState, String] {
-  let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::HandleSignIn(req.to_json(), ch)) { return Err("connects actor stopped") }
-  let raw = ch.recv().unwrap_or(Err("connects actor stopped"))?
-  signin_proto::SignInCardState::from_json(raw)
-}
-
 pub fn ConnectsHandle::drive_walk(
   self : ConnectsHandle,
   req : drive_io_proto::DriveWalkRequest,
@@ -513,70 +445,57 @@ pub fn ConnectsHandle::drive_release(
   ch.recv().unwrap_or(Err("connects actor stopped"))
 }
 
-fn connects_actor_loop(
-  w : World,
-  data_dir : String,
-  farview_bin : String,
-  card_sink : Option[SignInCardSink],
-  box : host_runtime::Mailbox[ConnectsCmd],
-  stop : host_runtime::CancelToken,
-  ready : Channel[Bool],
-) -> Unit {
+fn connects_actor_loop(w : World, box : host_runtime::Mailbox[ConnectsCmd], stop : host_runtime::CancelToken, ready : Channel[Bool]) -> Unit {
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   let reactor = match opened {
     Ok(r) => r
-    Err(_) => {
-      let _ = ready.send(false)
-      return
-    }
+    Err(_) => { box.stop(); let _ = ready.send(false); return }
   }
   if !reactor.add(w, box.fd, 0, net::EV_READ) {
     reactor.close(w)
+    box.stop()
     let _ = ready.send(false)
     return
   }
   let channels : Map[String, ChannelRecord] = Map::new()
-  let browser = BrowserManager::new(data_dir, farview_bin, card_sink)
   let drive = DriveManager::new()
   let drive_roots = DriveRootRegistry::new()
   let screens = ScreensRegistry::new()
   let terminals = TerminalsManager::new()
   let _ = ready.send(true)
-  scope(w, fn(browser_scope : Scope) -> Unit {
-    while !host_runtime::cancelled(stop) {
-      let batch = match reactor.wait(w, -1) {
-        Ok(xs) => xs
-        Err(_) => break
-      }
-      for ev in batch {
-        match ev {
-          Source(_, _) => match box.receive() {
-            Some(cmd) => dispatch_cmd(w, browser_scope, cmd, channels, browser, drive, drive_roots, screens, terminals)
-            None => ()
-          }
-          _ => ()
-        }
-      }
+  while !host_runtime::cancelled(stop) {
+    let batch = match reactor.wait(w, -1) { Ok(xs) => xs; Err(_) => break }
+    for ev in batch {
+      if host_runtime::cancelled(stop) { break }
+      if ev is Source(_,_) && box.receive() is Some(cmd) { dispatch_cmd(w,cmd,channels,drive,drive_roots,screens,terminals) }
     }
-    browser.stop_all()
-    drive_roots.close_all()
-    box.stop()
-    while true {
-      match box.receive() {
-        Some(cmd) => dispatch_cmd(w, browser_scope, cmd, channels, browser, drive, drive_roots, screens, terminals)
-        None => break
-      }
-    }
-  })
+  }
+  box.stop()
+  while box.receive() is Some(cmd) { reject_connects_cmd(cmd) }
+  drive_roots.close_all()
   reactor.close(w)
+}
+
+fn reject_connects_cmd(cmd : ConnectsCmd) -> Unit {
+  let error = "connects actor stopped"
+  match cmd {
+    ListOverviews(reply) => { let _ = reply.send("{\"connects\":[]}") }
+    ListScreens(reply) => { let _ = reply.send("{\"screens\":[]}") }
+    ListTerminals(_,reply) => { let _ = reply.send("{\"terminals\":[]}") }
+    RegisterChannel(_,_,_,_,_,reply) | UnregisterChannel(_,reply) | RegisterScreen(_,reply) |
+    RegisterTerminalRecord(_,_,_,_,_,_,reply) | CloseTerminalRecord(_,reply) => { let _ = reply.send(()) }
+    ApplySocketEvent(_,_,reply) => { let _ = reply.send(false) }
+    RegisterGroupChannel(_,_,_,_,reply) | RegisterDriveRoot(_,_,_,reply) => { let _ = reply.send(Err(error)) }
+    BuildOutbound(_,reply) | DriveWalk(_,_,reply) | DrivePart(_,_,reply) |
+    DriveTransferPost(_,_,reply) => { let _ = reply.send(Err(error)) }
+    DriveRelease(_,_,reply) => { let _ = reply.send(Err(error)) }
+  }
 }
 
 fn dispatch_cmd(
   w : World,
-  browser_scope : Scope,
   cmd : ConnectsCmd,
   channels : Map[String, ChannelRecord],
-  browser : BrowserManager,
   drive : DriveManager,
   drive_roots : DriveRootRegistry,
   screens : ScreensRegistry,
@@ -660,31 +579,6 @@ fn dispatch_cmd(
       let _ = terminals.records.remove(id)
       let _ = reply.send(())
     }
-    HandleBrowser(raw, reply) => {
-      let res = match browser_proto::BrowserToolRequest::from_json(raw) {
-        Ok(req) => match browser.handle_browser_tool(w, browser_scope, req) {
-          Ok(st) => Ok(st.to_json())
-          Err(e) => Err(e)
-        }
-        Err(e) => Err(e)
-      }
-      let _ = reply.send(res)
-    }
-    HandleSignIn(raw, reply) => {
-      let res = match signin_proto::SignInRequest::from_json(raw) {
-        Ok(req) => match browser.handle_sign_in(req) {
-          Ok(st) => Ok(st.to_json())
-          Err(e) => Err(e)
-        }
-        Err(e) => Err(e)
-      }
-      let _ = reply.send(res)
-    }
-    BrowsersRunning(reply) => {
-      let lines = StringBuilder()
-      for t in browser.running() { lines.write_string(t.0 + "\t" + t.1.to_string() + "\n") }
-      let _ = reply.send(lines.to_string())
-    }
     DriveWalk(raw, caller, reply) => {
       let res = match drive_io_proto::DriveWalkRequest::from_json(raw) {
         Ok(req) => match drive_walk(drive_roots, caller, req) {
@@ -731,14 +625,19 @@ pub fn with_connects_with_sink(
   farview_bin : String,
   card_sink_factory : () -> Option[SignInCardSink],
   run : (ConnectsHandle) -> Unit,
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[Unit, String] {
   let opened : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(64)
   let box = opened?
+  let browser_open : Result[host_runtime::Mailbox[BrowserCmd],String] = host_runtime::Mailbox::new(64)
+  let browser = match browser_open { Ok(b) => b; Err(e) => { box.release(w); return Err(e) } }
+  let running_browsers : Mutex[ImmArray[(String,Int)]] = Mutex::new([])
+  let browser_ready : Channel[Bool] = Channel::new(1)
   let ready : Channel[Bool] = Channel::new(1)
   let hub_ready : Channel[Unit] = Channel::new(1)
-  let stop = host_runtime::CancelToken::new()
   let hub_cmds : Channel[HubCmd] = Channel::new(256)
   let started = AtomicInt::new(0)
+  let users = UserBrowserScreens::load(data_dir,chrome_binary(w,chrome_browser_setting(data_dir)).is_some())
   scope(w, fn(s : Scope) -> Unit {
     let factory = card_sink_factory
     let pump_cmds = hub_cmds
@@ -748,17 +647,19 @@ pub fn with_connects_with_sink(
     })
     spawn(s, fn() -> Unit {
       let sink = (move factory)()
-      connects_actor_loop(w, data_dir, farview_bin, sink, box, stop, ready)
+      run_browser_actor(w,data_dir,farview_bin,sink,browser,stop,browser_ready,users,running_browsers)
     })
-    if ready.recv() == Some(true) {
+    spawn(s, fn() -> Unit { connects_actor_loop(w,box,stop,ready) })
+    if ready.recv() == Some(true) && browser_ready.recv() == Some(true) {
       let _ = hub_ready.recv()
       started.store(1)
-      run(ConnectsHandle::{ box: box, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)) })
+      run(ConnectsHandle::{ box: box, browser, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:ScreenViews::new(), user_screens:users })
     }
     host_runtime::cancel(stop)
     hub_cmds.close()
   })
   box.release(w)
+  browser.release(w)
   if started.load() == 1 { Ok(()) } else { Err("cannot start connects actor") }
 }
 
@@ -767,6 +668,7 @@ pub fn with_connects(
   data_dir : String,
   farview_bin : String,
   run : (ConnectsHandle) -> Unit,
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[Unit, String] {
-  with_connects_with_sink(w, data_dir, farview_bin, fn() -> Option[SignInCardSink] { None }, run)
+  with_connects_with_sink(w, data_dir, farview_bin, fn() -> Option[SignInCardSink] { None }, run,stop=stop)
 }

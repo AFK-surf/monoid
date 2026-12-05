@@ -1,0 +1,40 @@
+import "host_devices"
+import "host_mesh"
+import "host_http"
+import "host_runtime"
+
+fn serve_whole_device(w : World, devices : host_devices::DevicesService, open : host_mesh::MemberDuplexOpen, station : String, device : String, probe : Bool, check : (String, Int) -> Result[Option[String], host_devices::RigTunnelError], data : String, assets : String) -> Bool {
+  match devices.open_peer_device(w, open.viewer.workspace, station, device, probe, open.cancel, check) {
+    Ok(host_devices::PeerDeviceOpen::SignedRig) => return false
+    Ok(host_devices::PeerDeviceOpen::Probed) => open.reply_raw(w, "{\"status\":200}\n")
+    Ok(host_devices::PeerDeviceOpen::Serial(path, baud)) => serve_whole_serial(w, devices, open, station, device, path, baud)
+    Ok(host_devices::PeerDeviceOpen::Airplay(device)) =>
+    serve_device_http_stream(w,open,host_devices::airplay_http_routes(w,open.cancel,data,assets,device))
+    Ok(host_devices::PeerDeviceOpen::AndroidTv(device)) =>
+    serve_device_http_stream(w,open,host_devices::android_tv_http_routes(w,open.cancel,data,device))
+    Ok(host_devices::PeerDeviceOpen::Connected(fd)) => {
+      let _ = open.pump_socket(w, fd, prefix_to_app=open.carry, prefix_to_client="{\"status\":200}\n")
+    }
+    Err(_) if host_runtime::cancelled(open.cancel) => open.release_aborted(w)
+    Err(e) => open.reply_peer_text(w, e.status, "that machine refused: " + e.message)
+  }
+  true
+}
+
+fn serve_device_http_stream(w : World, open : host_mesh::MemberDuplexOpen, routes : host_http::Routes) -> Unit {
+  let (mesh_fd,app_fd) = match host_mesh::open_duplex_socketpair() {
+    Ok(fds) => fds
+    Err(e) => { open.reply_peer_text(w,503,e); return }
+  }
+  let stop = open.cancel
+  let app_done : Channel[Bool] = Channel::new(1)
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let _ = host_http::serve_connected(w,app_fd,stop,move routes,900000)
+      let _ = app_done.send(true)
+    })
+    let _ = open.pump_socket(w,mesh_fd,prefix_to_app=open.carry,prefix_to_client="{\"status\":200}\n",close_on_app_eof=true)
+    host_runtime::cancel(stop)
+    let _ = app_done.recv()
+  })
+}

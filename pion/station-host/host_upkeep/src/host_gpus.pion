@@ -10,149 +10,15 @@ pub fn host_os_label(w : World, stop : host_runtime::CancelToken) -> String {
   if version == "" { "macOS" } else { "macOS "+version }
 }
 
-fn gpu_int(s : String) -> Option[Int64] {
-  match base_codec::parse_int64_str(s.trim()) { Some(n) if n >= 0L => Some(n); _ => None }
-}
-
-fn gpu_percent(n : Option[Int64]) -> Option[base_codec::Json] {
-  match n { Some(value) if value <= 100L => Some(base_codec::json_num(value.to_double()/100.0)); _ => None }
-}
-
-fn nvidia_rows(raw : String) -> Array[base_codec::Json] {
-  let gpus : Array[base_codec::Json] = []
-  for line in raw.split("\n") {
-    let parts = line.split(",")
-    if parts.length() != 4 || parts[0].trim() == "" { continue }
-    let fields = [("name",base_codec::json_str(parts[0].trim()))]
-    match gpu_int(parts[1]) { Some(n) => fields.push(("memoryTotalBytes",base_codec::json_int64(n*1048576L))); None => () }
-    match gpu_int(parts[2]) { Some(n) => fields.push(("memoryUsedBytes",base_codec::json_int64(n*1048576L))); None => () }
-    match gpu_percent(gpu_int(parts[3])) { Some(n) => fields.push(("busy",n)); None => () }
-    gpus.push(base_codec::json_obj(fields))
-  }
-  gpus
-}
-
-fn ioreg_field(raw : String, key : String) -> String {
-  let label = "\""+key+"\""
-  let at = raw.index_of(label)
-  if at < 0 { return "" }
-  let rest = raw.slice(at+label.length(),raw.length()).trim()
-  if !rest.starts_with("=") { return "" }
-  rest.slice(1,rest.length()).trim()
-}
-
-fn ioreg_integer(raw : String, name : String) -> Option[Int64] {
-  let value = ioreg_field(raw,name)
-  let mut end = 0
-  while end < value.length() && value.code_unit_at(end) >= 48 && value.code_unit_at(end) <= 57 { end += 1 }
-  gpu_int(value.slice(0,end))
-}
-
-fn apple_gpu(raw : String) -> Option[base_codec::Json] {
-  let quoted = ioreg_field(raw,"model").split("\"")
-  let name = if quoted.length() >= 3 && quoted[0] == "" { quoted[1] } else { "" }
-  let cores = ioreg_integer(raw,"gpu-core-count")
-  let busy = gpu_percent(ioreg_integer(raw,"Device Utilization %"))
-  if name == "" && cores.is_none() && busy.is_none() { return None }
-  let fields = [("name",base_codec::json_str(if name == "" { "Apple GPU" } else { name }))]
-  match cores { Some(n) => fields.push(("cores",base_codec::json_int64(n))); None => () }
-  match busy { Some(v) => fields.push(("busy",v)); None => () }
-  Some(base_codec::json_obj(fields))
-}
-
-fn amd_integrated(id : String) -> Bool {
-  let lower = station_common::ascii_lower(id)
-  let id = if lower.starts_with("0x") { lower.slice(2,lower.length()) } else { lower }
-  ["9870","9874","9875","9876","9877","98e4","15d8","15dd","15e7","1636","1638","164c","164d","1681","1435","163f","164e","13c0","1506","15bf","15c8","1900","1901","150e","1586","1114","1902"].contains(id)
-}
-
-fn read_linux_gpus(w : World, has_nvidia : Bool, stop : host_runtime::CancelToken) -> Array[base_codec::Json] {
-  let root = "/sys/class/drm"
-  let candidates : Array[(String,String,String)] = []
-  for device in fs_list_dir(w,root) {
-    if !device.starts_with("card") || gpu_int(device.slice(4,device.length())).is_none() { continue }
-    let path = root+"/"+device+"/device"
-    let vendor = fs_read(w,path+"/vendor").unwrap_or("").trim()
-    if vendor != "0x1002" && (vendor != "0x10de" || has_nvidia) { continue }
-    if vendor == "0x1002" && amd_integrated(fs_read(w,path+"/device").unwrap_or("").trim()) { continue }
-    match station_sys::realpath(path) {
-      Some(real) => {
-        let parts = real.split("/")
-        candidates.push((path,if vendor == "0x1002" { "AMD" } else { "NVIDIA" },parts[parts.length()-1]))
-      }
-      None => ()
-    }
-  }
-  if candidates.length() == 0 { return [] }
-  let names : Map[String,String] = Map::new()
-  let mut slot = ""
-  for line in command(w,stop,["lspci","-D","-vmm"],1500).unwrap_or("").split("\n") {
-    if line.starts_with("Slot:") { slot = line.slice(5,line.length()).trim() }
-    if line.starts_with("Device:") && slot != "" { names.set(slot,line.slice(7,line.length()).trim()) }
-  }
-  let out : Array[base_codec::Json] = []
-  let seen : Map[String,Bool] = Map::new()
-  for item in candidates {
-    let (path,vendor,slot) = item
-    if seen.contains(slot) { continue }
-    seen.set(slot,true)
-    let fields = [("name",base_codec::json_str(vendor+" "+names.get(slot).unwrap_or("GPU")))]
-    for pair in [("mem_info_vram_total","memoryTotalBytes"),("mem_info_vram_used","memoryUsedBytes")] {
-      match gpu_int(fs_read(w,path+"/"+pair.0).unwrap_or("")) { Some(n) => fields.push((pair.1,base_codec::json_int64(n))); None => () }
-    }
-    match gpu_percent(gpu_int(fs_read(w,path+"/gpu_busy_percent").unwrap_or(""))) { Some(v) => fields.push(("busy",v)); None => () }
-    out.push(base_codec::json_obj(fields))
-  }
-  out
-}
-
-fn windows_amd_rows(raw : String) -> Array[base_codec::Json] {
+fn windows_amd_rows(raw : String) -> Array[GpuCard] {
   let rows = match base_codec::json_parse(raw) { Ok(Arr(items)) => items; Ok(Obj(fields)) => [base_codec::json_obj(fields)]; _ => [] }
-  let out : Array[base_codec::Json] = []
+  let out : Array[GpuCard] = []
   for row in rows {
     let name = station_common::json_str_field(row,"Name").unwrap_or("").trim()
     let dev = station_common::ascii_lower(station_common::json_str_field(row,"PNPDeviceID").unwrap_or(""))
     let at = dev.index_of("&dev_")
     if name == "" || (at >= 0 && at+9 <= dev.length() && amd_integrated(dev.slice(at+5,at+9))) { continue }
-    out.push(base_codec::json_obj([("name",base_codec::json_str(name))]))
+    out.push(GpuCard::{vendor:"amd",value:GpuReading::{name,cores:None,total:None,used:None,busy:None}})
   }
   out
-}
-
-fn mac_pcie_rows(raw : String, has_nvidia : Bool) -> Array[base_codec::Json] {
-  let obj = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return [] }
-  let rows = match base_codec::json_get(obj,"SPDisplaysDataType") { Some(Arr(items)) => items; _ => [] }
-  let out : Array[base_codec::Json] = []
-  for item in rows {
-    let get = fn(k : String) -> String { station_common::json_str_field(item,k).unwrap_or("") }
-    if get("sppci_bus") != "spdisplays_pcie_device" { continue }
-    let vendor = station_common::ascii_lower(get("spdisplays_vendor"))
-    let brand = if vendor.contains("amd") || vendor.contains("ati") { "AMD" } else if !has_nvidia && vendor.contains("nvidia") { "NVIDIA" } else { continue }
-    let model = get("sppci_model").trim()
-    let fields = [("name",base_codec::json_str(if model != "" { model } else { brand+" GPU" }))]
-    let capacity = get("spdisplays_vram")
-    let vram = (if capacity == "" { get("_spdisplays_vram") } else { capacity }).trim().split(" ")
-    if vram.length() == 2 {
-      let unit = station_common::ascii_lower(vram[1])
-      let size = if unit == "gb" { 1073741824L } else if unit == "mb" { 1048576L } else { 0L }
-      match gpu_int(vram[0]) { Some(n) if size > 0L => fields.push(("memoryTotalBytes",base_codec::json_int64(n*size))); _ => () }
-    }
-    out.push(base_codec::json_obj(fields))
-  }
-  out
-}
-
-// Each platform command has a bounded deadline; the sampler publishes CPU and memory before invoking it.
-pub fn probe_host_gpus(w : World, stop : host_runtime::CancelToken) -> base_codec::Json {
-  let os = station_sys::os_name()
-  let nvidia = nvidia_rows(command(w,stop,["nvidia-smi","--query-gpu=name,memory.total,memory.used,utilization.gpu","--format=csv,noheader,nounits"],1500).unwrap_or(""))
-  let others : Array[base_codec::Json] = match os {
-    "darwin" if station_sys::arch_name() == "arm64" => match apple_gpu(command(w,stop,["/usr/sbin/ioreg","-rc","AGXAccelerator","-d1"],1500).unwrap_or("")) { Some(v) => [v]; None => [] }
-    "darwin" => mac_pcie_rows(command(w,stop,["/usr/sbin/system_profiler","SPDisplaysDataType","-json"],1500).unwrap_or(""),nvidia.length()>0)
-    "linux" => read_linux_gpus(w,nvidia.length()>0,stop)
-    "win32" => windows_amd_rows(command(w,stop,["powershell.exe","-NoProfile","-NonInteractive","-Command","(Get-CimInstance -ClassName Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI\\VEN_1002*' } | Select-Object Name,PNPDeviceID) | ConvertTo-Json -Compress"],1500).unwrap_or(""))
-    _ => []
-  }
-  for row in others { nvidia.push(row) }
-  if nvidia.length() == 0 { base_codec::json_null() } else { base_codec::json_arr(nvidia) }
 }
