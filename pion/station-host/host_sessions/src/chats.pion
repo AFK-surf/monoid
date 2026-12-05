@@ -22,7 +22,7 @@ fn latest_turn_person(db : sql_db::Db, session : String) -> Result[Option[String
 
 fn caller_thread_id(db : sql_db::Db, caller : String) -> Result[Option[Int64],sql_db::SqlError] {
   let anchor = station_store::conversation_of(db, caller)?
-  match db.first("SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.home=?1 AND m.session=?2 ORDER BY t.id DESC LIMIT 1",[base_codec::json_str(anchor),base_codec::json_str(caller)])? {
+  match db.first("SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.home=?1 AND m.session=?2 ORDER BY m.joined_at DESC, m.rowid DESC LIMIT 1",[base_codec::json_str(anchor),base_codec::json_str(caller)])? {
     Some(r) => return Ok(Some(row_id(r,"id")?))
     None => ()
   }

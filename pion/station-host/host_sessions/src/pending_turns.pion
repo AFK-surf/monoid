@@ -101,32 +101,54 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
 fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
   let said = db.all("SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,m.text AS incoming,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
   let letters = db.all("SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
-  let rows : Array[Map[String,base_codec::Json]] = []
-  let mut i = 0
-  let mut j = 0
-  while i < said.length() || j < letters.length() {
-    if j >= letters.length() || (i < said.length() && pending_row_at(said[i]) <= pending_row_at(letters[j])) {
-      rows.push(said[i])
-      i = i + 1
-    } else {
-      rows.push(letters[j])
-      j = j + 1
+  let keys : Array[String] = []
+  let said_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()
+  let letters_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()
+  for row in said {
+    let key = text_column(row,"key")
+    match said_by_key.get(key) {
+      Some(xs) => xs.push(row)
+      None => { keys.push(key); said_by_key.set(key,[row]) }
+    }
+  }
+  for row in letters {
+    let key = text_column(row,"key")
+    match letters_by_key.get(key) {
+      Some(xs) => xs.push(row)
+      None => {
+        if !said_by_key.contains(key) { keys.push(key) }
+        letters_by_key.set(key,[row])
+      }
     }
   }
   let by_key : Map[String,InputBatch] = Map::new()
   let ordered : Array[InputBatch] = []
-  for row in rows {
-    let key = text_column(row,"key")
-    let batch = match by_key.get(key) {
-      Some(b) => b
-      None => {
-        let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L}
-        by_key.set(key,b)
-        ordered.push(b)
-        b
+  for key in keys {
+    let s_rows = said_by_key.get(key).unwrap_or([])
+    let l_rows = letters_by_key.get(key).unwrap_or([])
+    let mut i = 0
+    let mut j = 0
+    while i < s_rows.length() || j < l_rows.length() {
+      let row = if j >= l_rows.length() || (i < s_rows.length() && pending_row_at(s_rows[i]) <= pending_row_at(l_rows[j])) {
+        let r = s_rows[i]
+        i = i + 1
+        r
+      } else {
+        let r = l_rows[j]
+        j = j + 1
+        r
       }
+      let batch = match by_key.get(key) {
+        Some(b) => b
+        None => {
+          let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L}
+          by_key.set(key,b)
+          ordered.push(b)
+          b
+        }
+      }
+      batch.add_delivery(row)
     }
-    batch.add_delivery(row)
   }
   for key in notices.pending.keys() {
     let row = match by_key.get(key) {

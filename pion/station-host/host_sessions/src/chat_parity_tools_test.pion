@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
 import "station_drivers"
 import "station_jobs"
@@ -453,4 +454,57 @@ test "parity(r3-probe): archive by session retains last heard thread after leavi
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(result.contains("only still.fail chats") && hidden == "", "result=" + result + ", thread 10 hidden_by=" + hidden)
+}
+
+test "parity(r4-probe): unrelated pending input preserves another session's message-letter order" {
+  let db = conv_db()
+  mk_sess(db, "a", "ember", 1L, ws=Some("home"))
+  mk_sess(db, "b", "ember", 1L, ws=Some("home"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'chat','CHAT','a',1),(20,'chat','CHAT','b',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'a','ember',1),(20,'b','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,1,'message','1','person','A','A-message',100),(20,1,'message','2','person','B','B-message',300);" +
+      "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(10,1,'3','agent','sender','A-letter',200,'{}');" +
+      "INSERT INTO letter_deliveries(session,thread,n) VALUES('a',10,1);" +
+      "INSERT INTO deliveries(session,thread,n) VALUES('b',20,1),('a',10,1);",
+    ).is_ok(),
+    "fixture",
+  )
+  let args = base_codec::json_obj([("key", base_codec::json_str("a"))])
+  let expected = match readops_core::pending_deliveries(db, args) {
+    Ok(Arr(xs)) => {
+      let out : Array[String] = []
+      for x in xs { out.push(field(prop(x, "message"), "text")) }
+      out.join(",")
+    }
+    _ => panic("reader failed")
+  }
+  let batches = match pending_batches(db, InboxNotices::new()) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  let mut got = ""
+  for batch in batches {
+    if text_column(batch.session, "key") == "a" {
+      let out : Array[String] = []
+      for m in batch.messages { out.push(if m.contains("A-letter") { "A-letter" } else if m.contains("A-message") { "A-message" } else { m }) }
+      got = out.join(",")
+    }
+  }
+  db.close()
+  debug_assert(expected == "A-message,A-letter" && got == expected, "reader=" + expected + ", host=" + got)
+}
+
+test "parity(r4-probe): opener uses most recently joined of multiple owned threads" {
+  let db = conv_db()
+  mk_sess(db, "owner", "ember", 1L, ws=Some("home"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,created_by,home) VALUES(10,'chat','CHAT','one',1,'one@example.com','owner'),(20,'chat','CHAT','two',2,'two@example.com','owner');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'owner','ember',11),(20,'owner','ember',10);",
+    ).is_ok(),
+    "fixture",
+  )
+  let tid = match caller_thread_id(db, "owner") { Ok(Some(n)) => n; _ => panic("thread") }
+  let by = match resolve_chat_opener(db, "owner", base_codec::json_null()) { Ok(s) => s; Err(e) => panic(e.message) }
+  db.close()
+  debug_assert(tid == 10L && by == "one@example.com", "thread=" + tid.to_string() + ", opener=" + by)
 }
