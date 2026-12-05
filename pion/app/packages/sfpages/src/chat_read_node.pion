@@ -457,7 +457,7 @@ fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
       _ => ()
     }
   }
-  (src.call)("client.focus", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("chat", chat)])), sfbase::answer_unread)
+  sfbase::focus_said(src, mbt_compat::ordered_map_from_array([("chat", chat)]))
 }
 
 ///|
@@ -514,6 +514,17 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
 }
 
 ///|
+/// Chat `r`'s reader moved between a window of this run and the first (sfbase's window_chat.pion): what it last told
+/// the core forgotten, so the page that reads it next tells anew that it shows it, its own window's (its read, where it
+/// is in it, kept: the page there goes on from it as one made again for it does).
+fn chat_read_moved(r : sfbase::ChatRef) -> Unit {
+  match mbt_compat::ordered_map_get_mapkey(chat_reads, r.station + "\u{1}" + r.session) {
+    Some(a) => a.told_focus = ""
+    Option::None => ()
+  }
+}
+
+///|
 /// Chat `r`'s page made as nodes gone (sfapp's chat_left, as the page goes), its view `v` as it was left: the core told
 /// it shows no more, and where it was left, to the pixel (once its list was laid out). False where no such page was the
 /// chat's (the old page's, which tells it itself).
@@ -541,7 +552,7 @@ pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
   find_goes.remove(k)
   match v {
     Some(view) if !src.read_only => {
-      (src.call)("client.focus", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("left", sfbase::focus_chat(r, view, Option::None))])), sfbase::answer_unread)
+      sfbase::focus_said(src, mbt_compat::ordered_map_from_array([("left", sfbase::focus_chat(r, view, Option::None))]))
       chat_read_place(src, r, view, a, exact=true, leaving=true)
     }
     _ => ()

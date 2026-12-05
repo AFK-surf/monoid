@@ -913,6 +913,22 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
         }, tips=tips, shortcut="chat.screen", loc="src/sfdesk/chat_bar_wide_node.mbt:1092:24-1097:44@stillfail")
         me.v = Some(button)
       }, loc="src/sfdesk/chat_bar_wide_node.mbt:1082:7-1100:8@stillfail")
+      // the chat in a window of its own (在新窗口打开: sfbase's window_chat.pion) where windows open in this run, and in
+      // that window, back to the first (移回主窗口): which, as the bar is made in the window it is drawn in (its page
+      // alone, sfbase's lone_page, each window's own)
+      let here_wid = ui::current_window_id()
+      let in_window = if here_wid > 0 { sfbase::window_here_page(here_wid) is Some(.Chat(_)) } else { sfbase::lone_page.v is Some(.Chat(_)) }
+      if in_window {
+        sf::icon_button_node(k, "arrow-left", fn() { sf::t("web-pages.chatWindow.backToMain") }, fn() {
+          sfbase::chat_window_take_back(r, k) |> ignore
+        }, tips=tips)
+        |> ignore
+      } else if sfbase::chat_window_opens(r) {
+        sf::icon_button_node(k, "external", fn() { sf::t("web-pages.chatWindow.open") }, fn() {
+          sfbase::chat_window_open(src, r) |> ignore
+        }, tips=tips)
+        |> ignore
+      }
       // what it is (its info's popover beside it: chat_pops_node's), what is done with it ("…": the menu a row of the sidebar has)
       k.box(fn(b) {
         let button = sf::icon_button_node(b, "info", fn() { sf::t("web-pages.chat.info") }, fn() {

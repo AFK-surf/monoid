@@ -15099,3 +15099,8 @@ pub let chat_open_timing : signals::Ref[Option[(ChatOpenTiming) -> Unit]] = mbt_
 
 /// How many chats' openings were told in this process (chat_open_timing).
 let chat_opens_told : signals::Ref[Int] = mbt_compat::ref_new(0)
+
+// (chat_read_node.pion's chat_read_moved, what sfbase's window_chat.pion tells as a chat's reader moves between windows)
+let __mbt_init_chat_window_moved : Unit = {
+  sfbase::chat_window_moved.v = chat_read_moved
+}

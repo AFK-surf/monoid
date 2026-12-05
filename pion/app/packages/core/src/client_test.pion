@@ -1078,3 +1078,58 @@ test "what the core says to one let go of is taken as it comes, and as a frame i
   unsubscribe(more)
   unheld_said() |> ignore
 }
+
+///|
+/// `client.focus` params from `pairs`.
+fn focus_params(pairs : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
+  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(pairs))
+}
+
+///|
+test "a core started anew is told each window's attention and chat apart, none of one window's over another's" {
+  let sent : Array[String] = []
+  let c = Client::new(fn(m) { sent.push(m) })
+  let chat_of = fn(session : String) {
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String(session))]))
+  }
+  // the first window (no `window`, as a UI of one window says it) shows chat a, not in front
+  c.call("client.focus", params=focus_params([("visible", .True), ("focused", .False), ("workspace", .String("ws1"))])) |> ignore
+  c.call("client.focus", params=focus_params([("chat", chat_of("a"))])) |> ignore
+  // window 2 shows chat b, in front
+  c.call("client.focus", params=focus_params([("window", .Number(2.0, Option::None)), ("visible", .True), ("focused", .True), ("workspace", .String("ws1"))])) |> ignore
+  c.call("client.focus", params=focus_params([("window", .Number(2.0, Option::None)), ("chat", chat_of("b"))])) |> ignore
+  // window 2 leaving chat a (not its own) keeps its b; the first window keeps its a
+  c.call("client.focus", params=focus_params([("window", .Number(2.0, Option::None)), ("left", chat_of("a"))])) |> ignore
+  sent.clear()
+  c.restarted()
+  let told = mbt_compat::arr_filter(sent, fn(m) { m.contains("client.focus") })
+  if told.length() != 4 { panic("4 told again, not \{told.length()}") }
+  if !told[0].contains("\"focused\":false") || told[0].contains("\"window\"") { panic("the first window's attention first: \{told[0]}") }
+  if !told[1].contains("\"session\":\"a\"") || told[1].contains("\"window\"") { panic("the first window's chat: \{told[1]}") }
+  if !told[2].contains("\"window\":2") || !told[2].contains("\"focused\":true") { panic("window 2's attention: \{told[2]}") }
+  if !told[3].contains("\"window\":2") || !told[3].contains("\"session\":\"b\"") { panic("window 2's chat: \{told[3]}") }
+  // window 2 closed: all it told let go of, the first window's as it was
+  c.call("client.focus", params=focus_params([("window", .Number(2.0, Option::None)), ("closed", .True)])) |> ignore
+  sent.clear()
+  c.restarted()
+  let after = mbt_compat::arr_filter(sent, fn(m) { m.contains("client.focus") })
+  if after.length() != 2 { panic("only the first window's told again") }
+  if mbt_compat::arr_filter(after, fn(m : String) { m.contains("\"window\"") || m.contains("\"closed\"") }).length() > 0 { panic("a closed window told again") }
+  // the first window's own `window` (0) is its own slot, the same as none said
+  c.call("client.focus", params=focus_params([("window", .Number(0.0, Option::None)), ("visible", .False), ("focused", .False), ("workspace", .String("ws1"))])) |> ignore
+  sent.clear()
+  c.restarted()
+  let zero = mbt_compat::arr_filter(sent, fn(m) { m.contains("client.focus") })
+  if zero.length() != 2 || !zero[0].contains("\"visible\":false") { panic("window 0 is the first window's slot") }
+  // its own chat left: that window's chat let go of alone
+  c.call("client.focus", params=focus_params([("left", chat_of("a"))])) |> ignore
+  sent.clear()
+  c.restarted()
+  let left = mbt_compat::arr_filter(sent, fn(m) { m.contains("client.focus") })
+  if left.length() != 1 { panic("the chat let go of") }
+  // a client started anew (a replay attaching) tells none
+  c.reset()
+  sent.clear()
+  c.restarted()
+  if mbt_compat::arr_filter(sent, fn(m) { m.contains("client.focus") }).length() != 0 { panic("reset keeps none") }
+}
