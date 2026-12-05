@@ -295,6 +295,8 @@ test "runtime: new:<clientKey> subscriptions converge on same IDs 61..63 when pe
   h.canned.set(store::sql_chat_by_session(), canned_late_row)
   h.canned.set(store::sql_chat_by_session_any(), canned_late_row)
   h.canned.set(store::sql_chat_by_thread(), canned_late_row)
+  h.canned.set(store::sql_chat_by_client_key(), canned_late_row)
+  h.canned.set(store::sql_chat_by_client_key_any(), canned_late_row)
   h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
     base_codec::json_arr([
       base_codec::json_int(77), base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(1),
@@ -310,15 +312,16 @@ test "runtime: new:<clientKey> subscriptions converge on same IDs 61..63 when pe
     "ChatsChanged after pending_made automatically converged original IDs 61..63 to non-null values: " + emitted_text(),
   )
 
-  // Step 3 (R4 P1-1 & P2-1): Reconciling `pending` (`record_resolved_pending` + removing `pending_of`) and emitting `ChatsChanged`
-  // STILL resolves `new:<clientKey>` AND refreshes open `fleet` subscription in `drain_and_emit`!
-  sess.core.local_outbox.record_resolved_pending(station, key, "c-late-77", 77)
+  // Step 3 (R5 P1-1): Reconciling `pending` (removing `pending_of` after `Burst` commit) and resolving via SQLite `chat_client` (`sql_chat_by_client_key`)
+  // STILL resolves `new:<clientKey>` in `drain_and_emit`!
   let burst = sql::Burst::new(sess.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     sess.core.local_outbox.reconcile_pending_chat_in_burst(b, "c-late-77", key, station=Some(station))
-    sql::SqlResult::Ok(())
-  })
-  dc_must(sess.core.local_outbox.pending_of(key).is_none() && sess.core.resolve_made_pending_session(station, key) == Some(("c-late-77", 77)), "resolved_pending survives reconcile in runtime")
+  }) {
+    sql::SqlResult::Ok(_) => sess.core.local_outbox.commit_staged_pending(rt=Some(sess.core.rt))
+    sql::SqlResult::Err(e) => panic("reconcile failed: " + e.to_string())
+  }
+  dc_must(sess.core.local_outbox.pending_of(key).is_none() && sess.core.resolve_made_pending_session(station, key) == Some(("c-late-77", 77)), "chat_client lookup survives reconcile in runtime")
   send(h, sess, "{\"id\":71,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
   let _ = drain_and_emit(sess)
   dc_must(base_codec::json_stringify(emitted_view(71L)).contains("Late Shared Row"), "new:<clientKey> subscription resolves after pending row removed")

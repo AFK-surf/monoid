@@ -555,9 +555,9 @@ pub fn ClientCore::resolve_made_pending_session(self : ClientCore, st : String, 
       }
       None => ()
     }
-    match self.local_outbox.resolved_made(canon_st, sess) {
+    match self.local_outbox.chat_of_client_key(canon_st, sess) {
       Some(m) => return Some(m)
-      None => return self.local_outbox.resolved_made(st, sess)
+      None => return if canon_st != st { self.local_outbox.chat_of_client_key(st, sess) } else { None }
     }
   }
   None

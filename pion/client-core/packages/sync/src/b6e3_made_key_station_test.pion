@@ -465,12 +465,133 @@ test "b6e3 R4 P1-1: new:<clientKey> alias survives real listing & chat-shared ca
     "late POST /sessions 200 did not resurrect pending row and kept alias",
   )
 
-  // Bounded 256 FIFO eviction & lifecycle clear (`stop()` / `clear_account_scoped_runtime_state()`):
-  for idx in 0..<260 {
-    core.local_outbox.record_resolved_pending(station_addr, "new:cap-" + idx.to_string(), "c-cap-" + idx.to_string(), 1000 + idx)
+  // Astra R4 Probe #2 (now GREEN): 256+ ordinary station rows with `clientKey` NEVER evict active `new:mk-1` alias (`chatRow` AND `chat.send` succeed via `chat_client` index)!
+  let rows256 : Array[String] = ["{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Confirmed row\",\"clientKey\":\"new:mk-1\"}"]
+  for i in 0..<260 {
+    let k = i.to_string()
+    rows256.push("{\"id\":\"c-other-" + k + "\",\"session\":\"c-other-" + k + "\",\"thread\":" + (200 + i).to_string() + ",\"clientKey\":\"new:other-" + k + "\"}")
   }
-  b6e3_mk_must(core.resolve_made_pending_session(station_addr, "new:cap-0").is_none(), "FIFO evicted oldest past 256")
-  b6e3_mk_must(core.resolve_made_pending_session(station_addr, "new:cap-259") == Some(("c-cap-259", 1259)), "newest retained")
-  core.clear_account_scoped_runtime_state()
-  b6e3_mk_must(core.resolve_made_pending_session(station_addr, "new:cap-259").is_none(), "cleared on account reset")
+  match core.events.apply_snapshot(b6e3_mk_parse("[" + rows256.join(",") + "]")) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let named_after = b6e3_mk_wire(core, "{\"id\":191,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let real_after = b6e3_mk_wire(core, "{\"id\":192,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"c-made-77\"}}")
+  b6e3_mk_must(named_after.contains("Confirmed row") && real_after.contains("Confirmed row"), "alias survives >256 other rows: " + named_after)
+  let send_after = bp_call(core, 193, "chat.send", "{\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"text\":\"after 260 churn\"}")
+  b6e3_mk_must(send_after.contains("\"ok\"") && send_after.contains("\"thread\":77"), "chat.send by original new:mk-1 key succeeds after >256 rows: " + send_after)
+}
+
+test "b6e3 R5 P1-1..P1-2: Astra #1 op.queue atomic transfer to outbox, Sol Burst rollback non-divergence, and late 503 pending_failed guard" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r5-mk") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+
+  // 1. Astra R4 Probe #1 + Sol P1-1: User calls `chat.send` on `new:mk-1` BEFORE `POST /sessions` returns,
+  // then snapshot/SSE lists the confirmed row (`thread: 77`).
+  // First test Sol rollback non-divergence: inject a mid-Burst SQL failure on `sql_pending_delete` AND on `INSERT INTO list`!
+  let pend_key = "new:mk-1"
+  match core.local_outbox.ask_new_chat(rt, pend_key, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 1L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat failed: " + e)
+  }
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", "/sessions") == 1, "POST /sessions in flight")
+  let sent = bp_call(core, 81, "chat.send", "{\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"text\":\"first message\"}")
+  b6e3_mk_must(sent.contains("\"ok\""), "wire response: " + sent)
+  let before = match sim.pending_rows.get(station_addr + ":" + pend_key) { Some(v) => v; None => panic("no pending") }
+  b6e3_mk_must(before.contains("first message"), "message persisted in pending before listing")
+
+  // Sol probe A: fail `DELETE FROM pending` inside `Burst.in_tx` -> transaction MUST error & roll back, leaving memory AND SQLite untouched!
+  let row = b6e3_mk_parse("[{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Confirmed row\",\"clientKey\":\"new:mk-1\"}]")
+  sim.fail_sql_contains = "DELETE FROM pending"
+  match core.events.apply_snapshot(row) {
+    sql::SqlResult::Ok(_) => panic("expected apply_snapshot to fail when DELETE FROM pending fails")
+    sql::SqlResult::Err(_) => ()
+  }
+  sim.fail_sql_contains = ""
+  b6e3_mk_must(
+    sim.chats.get(station_addr + ":0:c-made-77").is_none() &&
+    sim.pending_rows.get(station_addr + ":" + pend_key).is_some() &&
+    sim.outbox_rows.get(station_addr + ":77").is_none() &&
+    core.local_outbox.pending_of(pend_key).is_some() &&
+    core.local_outbox.pending_message_count() == 0,
+    "rollback on DELETE FROM pending failure kept SQLite and LocalOutbox memory 100% unsplit",
+  )
+
+  // Sol probe B: fail `INSERT INTO list` AFTER `reconcile_pending_chat_in_burst` ran inside `Burst.in_tx` -> rollback MUST also keep memory unsplit!
+  sim.fail_sql_contains = "INSERT INTO list"
+  match core.events.apply_snapshot(row) {
+    sql::SqlResult::Ok(_) => panic("expected apply_snapshot to fail when INSERT INTO list fails")
+    sql::SqlResult::Err(_) => ()
+  }
+  sim.fail_sql_contains = ""
+  b6e3_mk_must(
+    sim.chats.get(station_addr + ":0:c-made-77").is_none() &&
+    sim.pending_rows.get(station_addr + ":" + pend_key).is_some() &&
+    sim.outbox_rows.get(station_addr + ":77").is_none() &&
+    core.local_outbox.pending_of(pend_key).is_some() &&
+    core.local_outbox.pending_message_count() == 0,
+    "rollback after staging reconciled pending kept SQLite and LocalOutbox memory 100% unsplit",
+  )
+
+  // Now let `apply_snapshot` succeed: `op.queue` is atomically transferred into `outbox` (`thread: 77`), `pending` is deleted, and `pending_message_count() == 1`!
+  match core.events.apply_snapshot(row) {
+    sql::SqlResult::Err(e) => panic("apply_snapshot failed: " + e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  b6e3_mk_must(sim.chats.get(station_addr + ":0:c-made-77").is_some(), "confirmed row persisted")
+  b6e3_mk_must(sim.pending_rows.get(station_addr + ":" + pend_key).is_none() && core.local_outbox.pending_of(pend_key).is_none(), "pending deleted on commit")
+  let ob77 = sim.outbox_rows.get(station_addr + ":77").unwrap_or("")
+  b6e3_mk_must(
+    ob77.contains("first message") && core.local_outbox.pending_message_count() == 1,
+    "first sent message durably transferred to SQLite outbox & queued_messages on listing before HTTP 200: " + ob77,
+  )
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", "/threads/77/messages") == 1, "transferred first message immediately dispatched to /threads/77/messages")
+
+  // 2. Sol P1-2: Late HTTP 503 on `POST /sessions` AFTER `chat-shared` reconciled `new:mk-503` MUST NOT resurrect SQLite `pending`!
+  let pend_503 = "new:mk-503"
+  match core.local_outbox.ask_new_chat(rt, pend_503, base_codec::json_obj([("runtime", base_codec::json_str("claude"))]), 5L, station_addr) {
+    Ok(_) => ()
+    Err(e) => panic("ask_new_chat 503 failed: " + e)
+  }
+  let _ = rt.run_ready()
+  let pre_pend = match store::list_all_pending(core.db) {
+    sql::SqlResult::Ok(rs) => rs.length()
+    sql::SqlResult::Err(_) => -1
+  }
+  b6e3_mk_must(pre_pend == 1, "SimAccountDb list_all_pending sees 1 persisted pending row before SSE")
+  let sse_503 = "{\"id\":\"c-made-503\",\"session\":\"c-made-503\",\"thread\":503,\"title\":\"Made Before 503\",\"clientKey\":\"new:mk-503\",\"said\":{}}"
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: Some("sse-503"), name: "chat-shared", data: sse_503 }])
+  // First answer the earlier in-flight POST /sessions (`mk-1`) with 200, then answer `mk-503`'s POST /sessions with 503!
+  st.answer("POST", "/sessions", 200, "{\"key\":\"c-made-77\",\"thread\":{\"id\":77}}")
+  st.answer("POST", "/sessions", 503, "{\"error\":\"gateway_timeout\"}")
+  let _ = rt.run_ready()
+  let post_pend = match store::list_all_pending(core.db) {
+    sql::SqlResult::Ok(rs) => rs.length()
+    sql::SqlResult::Err(_) => -1
+  }
+  b6e3_mk_must(
+    post_pend == 0 &&
+    sim.pending_rows.keys().length() == 0 &&
+    core.local_outbox.pending_of(pend_503).is_none() &&
+    core.resolve_made_pending_session(station_addr, pend_503) == Some(("c-made-503", 503)),
+    "late HTTP 503 did NOT write reconciled pending row back to SQLite pending: count=" + post_pend.to_string(),
+  )
 }

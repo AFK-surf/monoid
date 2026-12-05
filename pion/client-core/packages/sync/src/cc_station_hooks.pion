@@ -51,7 +51,7 @@ fn ClientCore::wire_station_hooks(
     fn(b : sql::Burst, th : Int, n : Int, ck : String) -> Unit {
       local_outbox.reconcile_entry_in_burst(b, th, n, ck, station=Some(station))
     },
-    fn(b : sql::Burst, cid : String, ck : String) -> Unit {
+    fn(b : sql::Burst, cid : String, ck : String) -> sql::SqlResult[Unit] {
       local_outbox.reconcile_pending_chat_in_burst(b, cid, ck, station=Some(station))
     },
     fn() -> Unit {
@@ -228,11 +228,12 @@ fn ClientCore::wire_station_hooks(
   })
   events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
     self.notices_rows_changed(st, rows, first)
-    let changed : Array[(String, String)] = []
-    for i in 0..<rows.length() {
-      changed.push((st, rows[i].id))
-    }
-    self.refresh_chat_rows_and_fleet_for_station(st, rows.length() == 0, changed)
+  })
+  events.woke.on_burst_committed = Some(fn() -> Unit {
+    local_outbox.commit_staged_pending(rt=Some(rt))
+  })
+  events.woke.on_burst_rolled_back = Some(fn() -> Unit {
+    local_outbox.rollback_staged_pending()
   })
   events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String]) -> Unit {
     let changed : Array[(String, String)] = []

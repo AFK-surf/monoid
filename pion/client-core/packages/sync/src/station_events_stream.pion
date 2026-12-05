@@ -345,10 +345,12 @@ pub fn StationEvents::apply_marks_to_db(
   })
   match res {
     sql::SqlResult::Err(e) => {
+      self.burst_rolled_back()
       if is_whole { self.rows_told_clear() }
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok((viewer, refetch)) => {
+      self.burst_committed()
       self.shared_viewer = Some(viewer)
       self.shared_refetch = refetch
       if is_whole {
@@ -361,6 +363,10 @@ pub fn StationEvents::apply_marks_to_db(
       cb(payload, is_whole, affected, scoped_sessions, scoped_threads)
       if affected.length() > 0 {
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, affected))
+        match self.woke.on_chats_changed {
+          Some(cb) => cb(self.station, affected)
+          None => ()
+        }
       }
       if is_whole && !refetch && !self.shared_list_read {
         self.shared_events.clear()
@@ -564,11 +570,13 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   })
   match res {
     sql::SqlResult::Err(e) => {
+      self.burst_rolled_back()
       self.cursor.put_back(cursor_was)
       self.rows_told_clear()
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
+      self.burst_committed()
       for item in deferred_rows { self.shared_events.set(item.0, item.1) }
       if retold_marks.length() > 0 {
         for ticket in self.marks_reads.keys() {

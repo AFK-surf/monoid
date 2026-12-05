@@ -684,18 +684,32 @@ test "b6e3 R4 P1-2, P1-3, P1-4, P2-1, P2-2: authGen retry release, 200 {} empty-
   st1.answer(st1.seen[0], 503, "{\"error\":\"busy\"}")
   let _ = rt1.run_ready()
   let _ = core1.auth.bump_workspace(OPS_WS)
-  rt1.advance(2000)
-  let _ = rt1.run_ready()
-  b6e3_up_must(core1.usage_slot(addr1).inflight_req_id == 0L, "backoff timer released inflight_req_id across authGen bump")
+  // Even BEFORE the old backoff timer fires, an SSE `usage` event in the new `authGen` preempts the stale backoff slot immediately!
   core1.usage_event_told(addr1, base_codec::json_obj([]))
   let _ = rt1.run_ready()
-  b6e3_up_must(st1.seen.length() == 2 && core1.usage_slot(addr1).inflight_req_id != 0L, "subsequent usage event dispatched fresh GET")
+  b6e3_up_must(
+    st1.seen.length() == 2 && core1.usage_slot(addr1).inflight_req_id != 0L && core1.usage_slot(addr1).inflight_gen == core1.station_gen(addr1),
+    "usage event in new authGen immediately preempted stale backoff slot and dispatched fresh GET",
+  )
 
-  // Also verify in-flight HTTP callback (`on_drop` on `bump_workspace`) releases `inflight_req_id` without committing stale 200!
+  // Also verify in-flight HTTP callback across `bump_workspace` never commits stale 200 to SQLite `usage`, and immediately re-fetches for active subscriber!
   let _ = core1.auth.bump_workspace(OPS_WS)
   st1.answer(st1.seen[1], 200, "{\"rows\":[{\"day\":\"2026-10-08\",\"user\":\"alice@example.com\",\"tokens\":99}]}")
   let _ = rt1.run_ready()
-  b6e3_up_must(core1.usage_slot(addr1).inflight_req_id == 0L, "HTTP callback released inflight_req_id across authGen bump")
+  let stale_doc = match store::get_station_doc(core1.db, addr1, kind="usage") {
+    sql::SqlResult::Ok(Some(_)) => true
+    _ => false
+  }
+  b6e3_up_must(
+    !stale_doc && st1.seen.length() == 3 && core1.usage_slot(addr1).inflight_gen == core1.station_gen(addr1),
+    "stale 200 rejected without writing SQLite usage and new authGen fetch issued immediately",
+  )
+  // When unsubscribed, stale HTTP callback releases `inflight_req_id = 0L` without issuing another fetch:
+  let _ = core1.handle_wire("{\"id\":10,\"unsubscribe\":true}")
+  let _ = core1.auth.bump_workspace(OPS_WS)
+  st1.answer(st1.seen[2], 200, "{\"rows\":[]}")
+  let _ = rt1.run_ready()
+  b6e3_up_must(core1.usage_slot(addr1).inflight_req_id == 0L && st1.seen.length() == 3, "unsubscribed stale callback released inflight_req_id == 0L")
 
   // 2. [P1-3 · Sol P1-3] HTTP 200 `{}` empty object is rejected (preserving held usage doc & backing off), while `200 {"rows":[]}` succeeds!
   let rt2 = effect::Runtime::new()
@@ -837,4 +851,103 @@ test "b6e3 R4 P1-2, P1-3, P1-4, P2-1, P2-2: authGen retry release, 200 {} empty-
   }
   let (_, _, later, _, _, _) = rt5.holding()
   b6e3_up_must(later == prior, "0 net live timers added across 10 close/reopen cycles: before=" + prior.to_string() + " after=" + later.to_string())
+}
+
+test "b6e3 R5 P1-3, P2-1, P2-3: Astra #3 inflight_gen preemption on auth confirm, #4 single 3-SQL fleet snapshot refresh, and #5 multi-workspace wake fiber cancellation" {
+  // 1. [Astra R4 Probe #3 · Sol P1-3] 503 backoff in gen=0 -> bump_workspace + confirm_*_auth_key -> IMMEDIATELY issues 2nd GET /usage for gen=1!
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let addr = OPS_WS + "/st1"
+  core.note_station_link(addr, ConnectionState::Connected)
+  let _ = core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + OPS_WS + "\"}}")
+  let _ = rt.run_ready()
+  b6e3_up_must(st.seen.length() == 1, "first GET /usage sent")
+  st.answer(st.seen[0], 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+
+  let expected = core.auth.workspace_auth_gen(OPS_WS).to_int64() + 1L
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, expected, 2L)
+  let _ = core.auth.bump_workspace(OPS_WS)
+  let _ = core.confirm_cloud_auth_key(OPS_WS, "workspace:" + OPS_WS, expected, captured_cred_epoch=2L)
+  let _ = core.confirm_cloud_auth_key(OPS_WS, "stations:" + OPS_WS, expected, captured_cred_epoch=2L)
+  let _ = core.confirm_station_auth_key(OPS_WS, "chats:" + addr, expected, 2L)
+  let _ = rt.run_ready()
+  b6e3_up_must(
+    st.seen.length() == 2 && core.usage_slot(addr).inflight_gen == core.station_gen(addr),
+    "confirming new authGen immediately preempted old backoff slot and issued 2nd GET /usage: " + st.seen.join(","),
+  )
+  // Advancing past old 1000ms backoff timer must NOT clobber req #2 or fire a duplicate 3rd request!
+  rt.advance(60000)
+  let _ = rt.run_ready()
+  b6e3_up_must(st.seen.length() == 2 && core.usage_slot(addr).inflight_req_id != 0L, "old backoff timer exited with 0 side effects")
+
+  // 2. [Astra R4 Probe #4 · Sol P2-1] One-row snapshot on single station runs fleet SQL queries ONCE (3 queries, NOT 6)!
+  let rt_f = effect::Runtime::new()
+  let st_f = CarryStation::new()
+  let sim_f = SimAccountDb::new(rt_f)
+  let core_f = ops_core(rt_f, sim_f, HeldStation::new())
+  let _ = store::upsert_workspace(core_f.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\"}]}")
+  core_f.attach_station_transport(OPS_WS + "/st1", st_f.transport(), workspace=OPS_WS)
+  let addr_f = OPS_WS + "/st1"
+  core_f.note_station_link(addr_f, ConnectionState::Connected)
+  let _ = store::upsert_station_doc(core_f.db, addr_f, "usage", "{\"from\":-99999999999,\"rows\":[],\"history\":{\"days\":[]}}", confirmed=Some(rt_f.now()))
+  let before_f = match core_f.handle_wire("{\"id\":88,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + OPS_WS + "\"}}") {
+    Some((s, _)) => s
+    None => ""
+  }
+  b6e3_up_must(before_f.contains("\"chats\":0"), "initial fleet: " + before_f)
+  let evs_f = match core_f.station_events(addr_f) { Some(v) => v; None => panic("missing fixture") }
+  let _ = core_f.drain_pending_wire_events()
+  let row_f = match base_codec::json_parse("[{\"id\":\"c-live\",\"session\":\"c-live\",\"thread\":17,\"state\":\"run\",\"title\":\"running\"}]") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("bad json")
+  }
+  let _ = rt_f.run_ready()
+  sim_f.ran.clear()
+  match evs_f.apply_snapshot(row_f) { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  let _ = rt_f.run_ready()
+
+  let mut running_q = 0
+  let mut active_q = 0
+  let mut archived_q = 0
+  for stmt in sim_f.ran {
+    if stmt == views::sql_fleet_running() { running_q += 1 }
+    if stmt == views::sql_fleet_active_today() { active_q += 1 }
+    if stmt == views::sql_fleet_archived_days() { archived_q += 1 }
+  }
+  b6e3_up_must(
+    running_q == 1 && active_q == 1 && archived_q == 1,
+    "single-row snapshot executed exactly 1 fleet refresh (3 SQL queries, not 6): " + running_q.to_string() + "/" + active_q.to_string() + "/" + archived_q.to_string(),
+  )
+
+  // 3. [Astra R4 Probe #5] Switching earliest shown workspace 10 times cancels previous wake Fiber (`rt.holding()` live_timers net growth == 0, <= 1 active timer)!
+  let rt_w = effect::Runtime::new()
+  rt_w.advance(1793640600)
+  let st_w = CarryStation::new()
+  let core_w = bp_core(rt_w, st_w)
+  let second_ws = "ws-extra"
+  for i in 0..<2 {
+    let ws = if i == 0 { OPS_WS } else { second_ws }
+    let bt = rt_w.now() - 86400000L * (i + 1).to_int64()
+    let _ = store::upsert_workspace(core_w.db, ws, "{\"id\":\"" + ws + "\",\"name\":\"Ops\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Studio\"}]}")
+    let ov_upd = "{\"id\":\"st1\",\"name\":\"Studio\",\"online\":true,\"connects\":[],\"profiles\":[],\"updates\":[{\"id\":\"station\",\"installed\":true,\"version\":\"0.1.1\",\"latest\":\"0.1.2\",\"newer\":true,\"channel\":\"stable\",\"auto\":false,\"updatable\":true,\"state\":\"idle\",\"builtAt\":" + bt.to_string() + "}]}"
+    let _ = store::upsert_station_doc(core_w.db, ws + "/st1", "overview", ov_upd, confirmed=Some(rt_w.now()))
+  }
+  let _ = core_w.handle_wire("{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\",\"scope\":\"" + OPS_WS + "\"}}")
+  let _ = rt_w.run_ready()
+  let target_w = core_w.station_usage.updates_armed_at
+  b6e3_up_must(target_w > rt_w.now(), "first deadline armed")
+  let (_, _, before_timers, _, _, _) = rt_w.holding()
+  for _ in 0..<10 {
+    let _ = core_w.handle_wire("{\"id\":31,\"subscribe\":{\"topic\":\"stationUpdates\",\"scope\":\"" + second_ws + "\"}}")
+    b6e3_up_must(core_w.station_usage.updates_armed_at < target_w, "earlier deadline selected")
+    let _ = core_w.handle_wire("{\"id\":31,\"unsubscribe\":true}")
+    b6e3_up_must(core_w.station_usage.updates_armed_at == target_w, "later deadline restored")
+  }
+  let (_, _, raw_later_timers, _, _, _) = rt_w.holding()
+  b6e3_up_must(raw_later_timers == before_timers, "0 net timer growth even before run_ready: " + before_timers.to_string() + " -> " + raw_later_timers.to_string())
+  let _ = rt_w.run_ready()
+  let (live_tasks_after, _, settled_timers, _, _, _) = rt_w.holding()
+  b6e3_up_must(settled_timers == before_timers && settled_timers <= 1 && live_tasks_after == 1, "at most 1 active timer and 1 wake fiber after 10 workspace switches: timers=" + settled_timers.to_string() + " tasks=" + live_tasks_after.to_string())
 }

@@ -467,7 +467,10 @@ fn StationEvents::write_chat_listing_in_burst(
         match j_opt_str(item, "clientKey") {
           Some(ck) => {
             let cb = self.on_chat_client_key
-            cb(b, put.id, ck)
+            match cb(b, put.id, ck) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
           }
           None => ()
         }
@@ -646,10 +649,12 @@ pub fn StationEvents::apply_snapshot(
   })
   match res {
     sql::SqlResult::Err(e) => {
+      self.burst_rolled_back()
       self.rows_told_clear()
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(count) => {
+      self.burst_committed()
       match shared_fence {
         Some(fence) if waiting => self.staged_shared = Some(StagedShared::{ rows: chats_arr, reading: self.heard_epoch(), fence })
         Some(_) if reconcile => {
@@ -830,7 +835,13 @@ fn StationEvents::apply_shared_delta_in_burst(
               if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
             }
             match j_opt_str(newer, "clientKey") {
-              Some(ck) => { let cb = self.on_chat_client_key; cb(b, put.id, ck) }
+              Some(ck) => {
+                let cb = self.on_chat_client_key
+                match cb(b, put.id, ck) {
+                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                  sql::SqlResult::Ok(_) => ()
+                }
+              }
               None => ()
             }
             count += 1
@@ -851,7 +862,13 @@ fn StationEvents::apply_shared_delta_in_burst(
           if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
         }
         match j_opt_str(row, "clientKey") {
-          Some(ck) => { let cb = self.on_chat_client_key; cb(b, put.id, ck) }
+          Some(ck) => {
+            let cb = self.on_chat_client_key
+            match cb(b, put.id, ck) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+          }
           None => ()
         }
         count += 1
@@ -875,7 +892,13 @@ fn StationEvents::apply_shared_delta_in_burst(
               if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
             }
             match j_opt_str(row, "clientKey") {
-              Some(ck) => { let cb = self.on_chat_client_key; cb(b, put.id, ck) }
+              Some(ck) => {
+                let cb = self.on_chat_client_key
+                match cb(b, put.id, ck) {
+                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                  sql::SqlResult::Ok(_) => ()
+                }
+              }
               None => ()
             }
             count += 1
@@ -968,10 +991,12 @@ pub fn StationEvents::apply_shared_changed_delta(
   })
   match res {
     sql::SqlResult::Err(e) => {
+      self.burst_rolled_back()
       self.rows_told_clear()
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(n) => {
+      self.burst_committed()
       self.shared_refetch = false
       self.staged_shared = None
       self.shared_events.clear()
@@ -980,6 +1005,12 @@ pub fn StationEvents::apply_shared_changed_delta(
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, affected))
       }
       self.take_rows_told(false)
+      if affected.length() > 0 {
+        match self.woke.on_chats_changed {
+          Some(cb) => cb(self.station, affected)
+          None => ()
+        }
+      }
       sql::SqlResult::Ok(n)
     }
   }

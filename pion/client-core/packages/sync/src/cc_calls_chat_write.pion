@@ -156,7 +156,12 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
   }
   let no_chat = Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.no_chat"))))
-  let thread = match self.local_outbox.pending_thread(station, session) {
+  let canon_st = self.membership.canonicalize(station, fallback_ws=self.workspace)
+  let pend_th = match self.local_outbox.pending_thread(station, session) {
+    Some(v) => Some(v)
+    None => if canon_st != station { self.local_outbox.pending_thread(canon_st, session) } else { None }
+  }
+  let thread = match pend_th {
     Some(Some(th)) => th
     Some(None) => {
       let fields : Array[(String, base_codec::Json)] = [
@@ -258,7 +263,12 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
       Some(s) => s
       None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
     }
-    match self.local_outbox.pending_thread(station, session) {
+    let canon_st = self.membership.canonicalize(station, fallback_ws=self.workspace)
+    let pend_th = match self.local_outbox.pending_thread(station, session) {
+      Some(v) => Some(v)
+      None => if canon_st != station { self.local_outbox.pending_thread(canon_st, session) } else { None }
+    }
+    match pend_th {
       Some(Some(th)) => th
       Some(None) => {
         // (a chat asked for here and not made: asked for again; what waited for it is this device's alone, dropped

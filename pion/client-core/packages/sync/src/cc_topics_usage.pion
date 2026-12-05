@@ -2,6 +2,7 @@
 // 1:1 with `client/core-ts/src/views/views.ts` (`#usage`, `#usageWorkload`, `#agentRates`, `#fleet`, `#chatJobs`, `#longJobs`).
 
 import "base_codec"
+import "effect"
 import "i18n"
 import "present"
 import "protocol"
@@ -975,7 +976,6 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
     }
   }
   let mut earliest : Option[Int64] = None
-  let mut armed_still_valid = false
   for sc in self.station_usage.long_jobs_deadlines.keys() {
     if !active_scopes.contains(sc) {
       self.station_usage.long_jobs_deadlines.remove(sc)
@@ -986,9 +986,6 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
       if target <= now_ms {
         self.station_usage.long_jobs_deadlines.remove(sc)
       } else {
-        if target == self.station_usage.long_jobs_armed_at {
-          armed_still_valid = true
-        }
         earliest = match earliest {
           None => Some(target)
           Some(cur) => if target < cur { Some(target) } else { Some(cur) }
@@ -998,28 +995,37 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
     }
   }
   match earliest {
-    None => ()
+    None => {
+      self.station_usage.cancel_long_jobs_wake()
+      self.station_usage.long_jobs_armed_at = 0L
+      self.station_usage.long_jobs_wake_gen += 1L
+    }
     Some(target) => {
-      if (armed_still_valid && self.station_usage.long_jobs_armed_at > 0L && self.station_usage.long_jobs_armed_at <= target) ||
-      (self.station_usage.long_jobs_armed_at == target && target > now_ms) {
+      if self.station_usage.long_jobs_armed_at == target && self.station_usage.long_jobs_wake_fiber.is_some() && target > now_ms {
         return
       }
+      self.station_usage.cancel_long_jobs_wake()
       self.station_usage.long_jobs_armed_at = target
       self.station_usage.long_jobs_wake_gen += 1L
       let gen = self.station_usage.long_jobs_wake_gen
       let epoch = self.account_epoch
       let wait = target - now_ms
       let delay = if wait <= 0L { 1 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
-      // timer: earliest `longJobs` deadline across all subscribed workspaces
-      self.rt.after_with(delay, fn() -> Unit {
-        if self.station_usage.long_jobs_wake_gen != gen || self.account_epoch != epoch {
-          return
-        }
-        self.station_usage.long_jobs_armed_at = 0L
-        self.device_touch("longJobs")
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "longJobs" })
-        self.arm_earliest_long_jobs_wake(self.rt.now())
-      }, true, "longJobs:next")
+      self.station_usage.long_jobs_wake_fiber = Some(self.rt.fork_quiet_named("longJobs:next", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // timer: earliest `longJobs` deadline across all subscribed workspaces
+        effect::sleep_later_k(delay, true, fn(slept : effect::Exit[Unit]) -> Unit {
+          if slept is effect::Exit::Succeeded(_) &&
+          self.station_usage.long_jobs_wake_gen == gen &&
+          self.account_epoch == epoch {
+            self.station_usage.long_jobs_wake_fiber = None
+            self.station_usage.long_jobs_armed_at = 0L
+            self.device_touch("longJobs")
+            self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "longJobs" })
+            self.arm_earliest_long_jobs_wake(self.rt.now())
+          }
+          done(slept)
+        })
+      }))
     }
   }
 }

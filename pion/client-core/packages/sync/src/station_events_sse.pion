@@ -556,7 +556,10 @@ fn StationEvents::apply_one_sse_event(
         match j_opt_str(payload, "clientKey") {
           Some(ck) => {
             let cb = self.on_chat_client_key
-            cb(b, cid, ck)
+            match cb(b, cid, ck) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
           }
           None => ()
         }

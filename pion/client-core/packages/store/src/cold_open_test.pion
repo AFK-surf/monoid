@@ -486,6 +486,16 @@ test "chat_list indexed window, keyed lookups, local overlays, and account_doc" 
     Some(rec) => cold_open_must(rec.id == "c4", "by session")
     None => cold_open_must(false, "expected c4")
   }
+  db.chats.push(FakeChatRow::{
+    station: "s1", archived: 0, id: "c-ck", ord: 9.0, thread: Some(99), session: Some("c-ck"),
+    pinned_at: None, last_active: 400.to_int64(), mine: 1, hidden: 0, led: 0, watched: 0,
+    json: "{\"id\":\"c-ck\",\"session\":\"c-ck\",\"thread\":99,\"clientKey\":\"new:mk-real\"}",
+  })
+  match unwrap_s(get_chat_by_client_key(sqldb, "s1", "new:mk-real")) {
+    Some(rec) => cold_open_must(rec.id == "c-ck" && rec.archived == 0, "by client_key")
+    None => cold_open_must(false, "expected c-ck by client_key")
+  }
+  cold_open_must(unwrap_s(get_chat_by_client_key(sqldb, "s1", "new:missing")).is_none(), "missing client_key returns None")
   match unwrap_s(get_outbox(sqldb, "s1", 1)) {
     Some(o) => cold_open_must(o.json.contains("queued"), "outbox overlay")
     None => cold_open_must(false, "expected outbox")

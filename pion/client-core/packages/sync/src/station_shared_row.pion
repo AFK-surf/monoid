@@ -542,7 +542,13 @@ fn StationEvents::apply_retold_shared_rows(
           if !put.archived && put.changed { self.tell_row(id, put.before, Some(put.after)) }
           if put.changed { changed.push(id) }
           match j_opt_str(row, "clientKey") {
-            Some(ck) => { let cb = self.on_chat_client_key; cb(b, id, ck) }
+            Some(ck) => {
+              let cb = self.on_chat_client_key
+              match cb(b, id, ck) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
+              }
+            }
             None => ()
           }
         }

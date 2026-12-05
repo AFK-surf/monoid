@@ -10,121 +10,332 @@ import "store"
 
 /// The prefix of a chat asked for here (`views/local.ts` `PENDING_PREFIX`).
 let PENDING_PREFIX : String = "new:"
-let MAX_RESOLVED_PENDING : Int = 256
 
-fn resolved_pending_key(station : String, client_key : String) -> String {
-  station + "\n" + client_key
+struct StagedPendingReconcile {
+  station : String
+  chat_id : String
+  session : String
+  thread : Int
+  client_key : String
+  mut transferred : Array[OutboxMessage]
+  resolved_entries : Array[(Int, String, Int)]
 }
 
-/// Record bounded `new:<clientKey> -> (made_session, made_thread)` alias so `new:<clientKey>` subscriptions and calls
-/// continue resolving after `reconcile_pending_chat_in_burst` removes the pending row (`views/local.ts:370,393`).
-pub fn LocalOutbox::record_resolved_pending(
+fn parse_chat_session_thread(fallback_id : String, raw_json : String) -> (String, Int) {
+  let mut eff_sess = fallback_id
+  let mut th = 0
+  match base_codec::json_parse(raw_json) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let s_f = j_str(j, "session")
+      if s_f.length() > 0 {
+        eff_sess = s_f
+      }
+      match j_opt_int64(j, "thread") {
+        Some(v) => th = v.to_int()
+        None => ()
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => ()
+  }
+  (eff_sess, th)
+}
+
+/// Resolve a listed/archived chat on `station` by its original `client_key` via SQLite `chat_client` index
+/// (`views/local.ts:393` `chatOfClientKey` -> `db/chat-reads.ts` `$chat-client`).
+pub fn LocalOutbox::chat_of_client_key(
   self : LocalOutbox,
   station : String,
   client_key : String,
-  session : String,
-  thread : Int,
-) -> Unit {
-  if !client_key.starts_with(PENDING_PREFIX) || station.length() == 0 || session.length() == 0 {
-    return
+) -> Option[(String, Int)] {
+  if !client_key.starts_with(PENDING_PREFIX) || station.length() == 0 {
+    return None
   }
-  let k = resolved_pending_key(station, client_key)
-  if self.resolved_pending.get(k).is_none() {
-    while self.resolved_pending_order.length() >= MAX_RESOLVED_PENDING {
-      let oldest = self.resolved_pending_order[0]
-      self.resolved_pending.remove(oldest)
-      let trimmed : Array[String] = []
-      for i in 1..<self.resolved_pending_order.length() {
-        trimmed.push(self.resolved_pending_order[i])
-      }
-      self.resolved_pending_order.clear()
-      for i in 0..<trimmed.length() {
-        self.resolved_pending_order.push(trimmed[i])
-      }
-    }
-    self.resolved_pending_order.push(k)
+  match store::get_chat_by_client_key(self.db, station, client_key) {
+    sql::SqlResult::Ok(Some(rec)) => Some(parse_chat_session_thread(rec.id, rec.json))
+    _ => None
   }
-  self.resolved_pending.set(k, (session, thread))
 }
 
-pub fn LocalOutbox::resolved_made(self : LocalOutbox, station : String, client_key : String) -> Option[(String, Int)] {
-  self.resolved_pending.get(resolved_pending_key(station, client_key))
-}
-
-pub fn LocalOutbox::clear_resolved_pending(self : LocalOutbox) -> Unit {
-  self.resolved_pending.clear()
-  self.resolved_pending_order.clear()
-}
-
-fn LocalOutbox::clear_resolved_pending_station(self : LocalOutbox, station : String) -> Unit {
-  let pref = station + "\n"
-  let kept : Array[String] = []
-  for i in 0..<self.resolved_pending_order.length() {
-    let k = self.resolved_pending_order[i]
-    if k.starts_with(pref) {
-      self.resolved_pending.remove(k)
-    } else {
-      kept.push(k)
+fn LocalOutbox::clear_staged_pending_station(self : LocalOutbox, station : String) -> Unit {
+  let kept : Array[StagedPendingReconcile] = []
+  for i in 0..<self.staged_pending_reconciles.length() {
+    if self.staged_pending_reconciles[i].station != station {
+      kept.push(self.staged_pending_reconciles[i])
     }
   }
-  self.resolved_pending_order.clear()
+  self.staged_pending_reconciles.clear()
   for i in 0..<kept.length() {
-    self.resolved_pending_order.push(kept[i])
+    self.staged_pending_reconciles.push(kept[i])
   }
 }
 
-fn LocalOutbox::record_resolved_from_burst(
+fn pending_entry_to_outbox_message(st : String, th : Int, m : base_codec::Json) -> Option[OutboxMessage] {
+  let ck = j_str(m, "idem", fallback=j_str(m, "id"))
+  if ck.length() == 0 {
+    return None
+  }
+  let author = j_str(m, "author", fallback="me")
+  let text = j_str(m, "text")
+  let now = j_int64(m, "createdAt")
+  let att_j = match base_codec::json_get(m, "attachments") { Some(v) => v; None => base_codec::json_arr([]) }
+  let q_j = match base_codec::json_get(m, "quotes") { Some(v) => v; None => base_codec::json_arr([]) }
+  let raw_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(ck)),
+    ("idem", base_codec::json_str(ck)),
+    ("clientKey", base_codec::json_str(ck)),
+    ("author", base_codec::json_str(author)),
+    ("text", base_codec::json_str(text)),
+    ("attachments", att_j),
+    ("quotes", q_j),
+    ("queued", base_codec::json_bool(true)),
+    ("after", base_codec::json_int(0)),
+    ("createdAt", base_codec::json_int64(now)),
+    ("at", base_codec::json_int64(now)),
+    ("state", base_codec::json_str("sending")),
+  ]
+  match base_codec::json_get(m, "client") { Some(v) => raw_fields.push(("client", v)); None => () }
+  match base_codec::json_get(m, "cc") { Some(v) => raw_fields.push(("cc", v)); None => () }
+  let extra = inline_upload_fields(m)
+  for i in 0..<extra.length() {
+    raw_fields.push(extra[i])
+  }
+  Some(OutboxMessage::{
+    station: st,
+    id: ck,
+    client_key: ck,
+    thread: th,
+    author: author,
+    text: text,
+    created_at: now,
+    state: "sending",
+    seq: None,
+    final_failed: false,
+    unreached: false,
+    error: None,
+    raw_json: base_codec::json_obj(raw_fields),
+  })
+}
+
+fn outbox_json_has_key(items : Array[base_codec::Json], ck : String) -> Bool {
+  for i in 0..<items.length() {
+    if j_str(items[i], "idem") == ck || j_str(items[i], "clientKey") == ck || j_str(items[i], "id") == ck {
+      return true
+    }
+  }
+  false
+}
+
+fn LocalOutbox::read_thread_outbox_items_in_burst(
+  self : LocalOutbox,
+  b : sql::Burst,
+  st : String,
+  th : Int,
+) -> sql::SqlResult[Array[base_codec::Json]] {
+  match b.all(store::sql_outbox_one(), params=[base_codec::json_str(st), base_codec::json_int(th)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() > 0 {
+        match base_codec::json_parse(sql::col_text(rows[0], 2)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+            let cp : Array[base_codec::Json] = []
+            for i in 0..<xs.length() { cp.push(xs[i]) }
+            return sql::SqlResult::Ok(cp)
+          }
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) =>
+          return sql::SqlResult::Ok([base_codec::Json::Obj(fs)])
+          _ => ()
+        }
+      }
+      let mem : Array[base_codec::Json] = []
+      for i in 0..<self.queued_messages.length() {
+        let m = self.queued_messages[i]
+        if m.station == st && m.thread == th {
+          mem.push(encode_outbox_item(m))
+        }
+      }
+      sql::SqlResult::Ok(mem)
+    }
+  }
+}
+
+fn LocalOutbox::stage_pending_reconcile_in_burst(
   self : LocalOutbox,
   b : sql::Burst,
   st : String,
   chat_id : String,
   client_key : String,
-) -> Unit {
-  if !client_key.starts_with(PENDING_PREFIX) || chat_id.length() == 0 {
-    return
+) -> sql::SqlResult[Unit] {
+  let op = match self.pending_of(client_key) {
+    Some(o) if o.station == st => o
+    _ => {
+      return match b.run(sql_pending_delete(), params=[base_codec::json_str(client_key), base_codec::json_str(st)]) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    }
   }
-  match self.pending_of(client_key) {
-    Some(op) =>
-    if op.station == st {
-      match op.made {
-        Some((ms, mth)) => {
-          self.record_resolved_pending(st, client_key, ms, mth)
-          return
+  let (eff_sess, th) = match op.made {
+    Some((ms, mth)) if mth > 0 => (ms, mth)
+    _ =>
+    match store::get_chat_by_client_key(b.db, st, client_key) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(rec)) => parse_chat_session_thread(rec.id, rec.json)
+      sql::SqlResult::Ok(None) =>
+      match store::get_chat_by_key(b.db, st, 0, chat_id) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(rec)) => parse_chat_session_thread(rec.id, rec.json)
+        sql::SqlResult::Ok(None) => (chat_id, 0)
+      }
+    }
+  }
+  let transferred : Array[OutboxMessage] = []
+  if op.queue.length() > 0 {
+    match self.keep_refused() {
+      Some(e) => return sql::SqlResult::Err(e)
+      None => ()
+    }
+    if th <= 0 {
+      // Cannot transfer `op.queue` without a valid server `thread`: keep SQLite `pending` intact until `pending_answered`.
+      return sql::SqlResult::Ok(())
+    }
+    let existing = match self.read_thread_outbox_items_in_burst(b, st, th) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(xs) => xs
+    }
+    for i in 0..<op.queue.length() {
+      match pending_entry_to_outbox_message(st, th, op.queue[i]) {
+        Some(msg) =>
+        if self.outbox_entry(st, th, msg.client_key).is_none() && !outbox_json_has_key(existing, msg.client_key) {
+          transferred.push(msg)
+          existing.push(encode_outbox_item(msg))
         }
         None => ()
       }
     }
-    None => ()
-  }
-  let rec_opt = match store::get_chat_by_key(b.db, st, 0, chat_id) {
-    sql::SqlResult::Ok(Some(r)) => Some(r)
-    _ =>
-    match store::get_chat_by_key(b.db, st, 1, chat_id) {
-      sql::SqlResult::Ok(Some(r)) => Some(r)
-      _ => None
-    }
-  }
-  match rec_opt {
-    Some(rec) => {
-      let mut eff_sess = chat_id
-      let mut th = 0
-      match base_codec::json_parse(rec.json) {
-        base_codec::JsonParseResult::Ok(j) => {
-          let s_f = j_str(j, "session")
-          if s_f.length() > 0 {
-            eff_sess = s_f
-          }
-          match j_opt_int64(j, "thread") {
-            Some(v) => th = v.to_int()
-            None => ()
-          }
-        }
-        base_codec::JsonParseResult::Err(_) => ()
+    if existing.length() > 0 {
+      let raw = base_codec::json_stringify(base_codec::json_arr(existing))
+      match b.run(sql_outbox_put(), params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(raw)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
       }
-      self.record_resolved_pending(st, client_key, eff_sess, th)
     }
-    None => ()
   }
+  match b.run(sql_pending_delete(), params=[base_codec::json_str(client_key), base_codec::json_str(st)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  for i in 0..<self.staged_pending_reconciles.length() {
+    let cur = self.staged_pending_reconciles[i]
+    if cur.station == st && cur.client_key == client_key {
+      return sql::SqlResult::Ok(())
+    }
+  }
+  self.staged_pending_reconciles.push(StagedPendingReconcile::{
+    station: st,
+    chat_id: chat_id,
+    session: eff_sess,
+    thread: th,
+    client_key: client_key,
+    transferred: transferred,
+    resolved_entries: [],
+  })
+  sql::SqlResult::Ok(())
+}
+
+fn LocalOutbox::reconcile_staged_entry_in_burst(
+  self : LocalOutbox,
+  b : sql::Burst,
+  st : String,
+  thread : Int,
+  server_n : Int,
+  client_key : String,
+) -> Bool {
+  for i in 0..<self.staged_pending_reconciles.length() {
+    let stg = self.staged_pending_reconciles[i]
+    if stg.station == st && stg.thread == thread {
+      let kept : Array[OutboxMessage] = []
+      let mut hit = false
+      for j in 0..<stg.transferred.length() {
+        if !hit && stg.transferred[j].client_key == client_key {
+          hit = true
+        } else {
+          kept.push(stg.transferred[j])
+        }
+      }
+      if hit {
+        stg.transferred = kept
+        stg.resolved_entries.push((thread, client_key, server_n))
+        match self.read_thread_outbox_items_in_burst(b, st, thread) {
+          sql::SqlResult::Ok(items) => {
+            let filtered : Array[base_codec::Json] = []
+            for k in 0..<items.length() {
+              if j_str(items[k], "idem") != client_key && j_str(items[k], "clientKey") != client_key && j_str(items[k], "id") != client_key {
+                filtered.push(items[k])
+              }
+            }
+            if filtered.length() == 0 {
+              let _ = b.run(sql_outbox_delete(), params=[base_codec::json_str(st), base_codec::json_int(thread)])
+            } else {
+              let raw = base_codec::json_stringify(base_codec::json_arr(filtered))
+              let _ = b.run(sql_outbox_put(), params=[base_codec::json_str(st), base_codec::json_int(thread), base_codec::json_str(raw)])
+            }
+          }
+          sql::SqlResult::Err(_) => ()
+        }
+        return true
+      }
+    }
+  }
+  false
+}
+
+/// Apply staged `reconcile_pending_chat_in_burst` memory updates and events ONLY after `Burst.in_tx` commits.
+pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect::Runtime] = None) -> Unit {
+  if self.staged_pending_reconciles.length() == 0 {
+    return
+  }
+  let batch : Array[StagedPendingReconcile] = []
+  for i in 0..<self.staged_pending_reconciles.length() {
+    batch.push(self.staged_pending_reconciles[i])
+  }
+  self.staged_pending_reconciles.clear()
+  for i in 0..<batch.length() {
+    let item = batch[i]
+    match self.remove_queued_pending(item.station, item.client_key) {
+      Some(op) => {
+        if item.thread > 0 {
+          op.made = Some((item.session, item.thread))
+        }
+        op.queue = []
+      }
+      None => ()
+    }
+    let mut added_any = false
+    for j in 0..<item.transferred.length() {
+      let msg = item.transferred[j]
+      if self.outbox_entry(item.station, item.thread, msg.client_key).is_none() {
+        self.queued_messages.push(msg)
+        self.outbox.tell(CoreEvent::OutboxQueued(item.station, item.thread, msg.client_key, msg.text))
+        added_any = true
+      }
+    }
+    for j in 0..<item.resolved_entries.length() {
+      let (th, ck, sn) = item.resolved_entries[j]
+      self.outbox.tell(CoreEvent::OutboxResolved(item.station, th, ck, sn))
+    }
+    self.outbox.tell(CoreEvent::OverlayApplied(item.station, item.chat_id, "pending_resolved"))
+    if added_any && self.online {
+      match rt {
+        Some(r) => self.pump_thread(r, item.station, item.thread)
+        None => ()
+      }
+    }
+  }
+}
+
+/// Discard staged `reconcile_pending_chat_in_burst` items on `Burst.in_tx` rollback so memory matches SQLite 1:1.
+pub fn LocalOutbox::rollback_staged_pending(self : LocalOutbox) -> Unit {
+  self.staged_pending_reconciles.clear()
 }
 
 /// A pending row as it was kept: a chat asked for by `chat.create` (`{ station, ask, createdAt, queue, failed, made,
@@ -243,7 +454,7 @@ pub fn LocalOutbox::ask_new_chat(
   now : Int64,
   station : String,
 ) -> Result[Unit, String] {
-  if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() || self.resolved_made(station, key).is_some() {
+  if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() || self.chat_of_client_key(station, key).is_some() {
     return Err("newChat.create: a key already used")
   }
   let op = PendingChatOp::{ station, client_key: key, title: "", created_at: now, ask: Some(ask), made: None, failed: None, making: true, queue: [] }
@@ -297,7 +508,7 @@ pub fn LocalOutbox::pending_thread(self : LocalOutbox, station : String, key : S
       }
     }
     None =>
-    match self.resolved_made(station, key) {
+    match self.chat_of_client_key(station, key) {
       Some((_, th)) if th > 0 => Some(Some(th))
       _ => None
     }
@@ -341,6 +552,9 @@ pub fn LocalOutbox::make_pending_again(self : LocalOutbox, rt : effect::Runtime,
 /// Why a chat asked for here could not be made (`views/local.ts` `pendingFailed`): kept, said, asked for again once
 /// its station is reached only when its station was not (`again`).
 fn LocalOutbox::pending_failed(self : LocalOutbox, op : PendingChatOp, why : String, again : Bool) -> Unit {
+  if self.pending_of(op.client_key).is_none() || self.chat_of_client_key(op.station, op.client_key).is_some() {
+    return
+  }
   op.failed = Some(why)
   op.making = again
   op.queue = queue_marked(op.queue, "failed", Some(why), again)
@@ -421,10 +635,12 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
                 base_codec::JsonParseResult::Ok(j) => {
                   let cid = j_str(j, "key", fallback=j_str(j, "id", fallback=op.client_key))
                   let burst = sql::Burst::new(self.db)
-                  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
                     self.reconcile_pending_chat_in_burst(b, cid, op.client_key, station=Some(op.station))
-                    sql::SqlResult::Ok(())
-                  })
+                  }) {
+                    sql::SqlResult::Ok(_) => self.commit_staged_pending(rt=Some(rt))
+                    sql::SqlResult::Err(_) => self.rollback_staged_pending()
+                  }
                 }
                 base_codec::JsonParseResult::Err(_) => ()
               }
@@ -476,11 +692,10 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
   }
   match (session, thread) {
     (Some(s), Some(th)) => {
-      self.record_resolved_pending(op.station, op.client_key, s, th)
       op.made = Some((s, th))
       op.failed = None
       op.making = false
-      let still_pending = self.pending_of(op.client_key).is_some()
+      let still_pending = self.pending_of(op.client_key).is_some() && self.chat_of_client_key(op.station, op.client_key).is_none()
       if op.queue.length() > 0 {
         self.flush_pending_queue(rt, op)
       } else if still_pending {
@@ -725,7 +940,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
     ) {
       // (kept with the pending chat: tried again as its station is next reached)
       sql::SqlResult::Err(_) => {
-        if self.pending_of(op.client_key).is_some() {
+        if self.pending_of(op.client_key).is_some() && self.chat_of_client_key(op.station, op.client_key).is_none() {
           let _ = self.keep_pending(op)
         }
         return
@@ -734,7 +949,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
     }
   }
   op.queue = []
-  if self.pending_of(op.client_key).is_some() {
+  if self.pending_of(op.client_key).is_some() && self.chat_of_client_key(op.station, op.client_key).is_none() {
     let _ = self.keep_pending(op)
   }
 }

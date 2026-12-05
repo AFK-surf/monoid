@@ -592,6 +592,31 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
         }
       }
     }
+  } else if stmt == sql_chat_by_client_key() || stmt == sql_chat_by_client_key_any() {
+    let active_only = stmt == sql_chat_by_client_key()
+    let st = param_str(p, 0)
+    let ck = param_str(p, 1)
+    for i in 0..<self.chats.length() {
+      let c = self.chats[i]
+      if c.station == st && (!active_only || c.archived == 0) {
+        match base_codec::json_parse(c.json) {
+          base_codec::JsonParseResult::Ok(cj) =>
+          match base_codec::json_get(cj, "clientKey") {
+            Some(base_codec::Json::Str(k)) if k == ck => {
+              rows.push(base_codec::json_arr([
+                base_codec::json_str(c.station),
+                base_codec::json_int(c.archived),
+                base_codec::json_str(c.id),
+                base_codec::json_str(c.json),
+              ]))
+              break
+            }
+            _ => ()
+          }
+          base_codec::JsonParseResult::Err(_) => ()
+        }
+      }
+    }
   } else if stmt == sql_chat_by_session() {
     let st = param_str(p, 0)
     let sess = param_str(p, 1)

@@ -682,7 +682,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.local_outbox.on_pending_made = fn(_st : String, _ckey : String) -> Unit { () }
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
-  self.local_outbox.clear_resolved_pending()
+  self.local_outbox.rollback_staged_pending()
   // (what the password manager unlocked wiped as the session stops)
   self.passwords_let_go()
   // (a preview's WebSockets let go of as the session stops, nothing said)
