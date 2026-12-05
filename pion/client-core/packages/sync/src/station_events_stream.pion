@@ -295,11 +295,9 @@ pub fn StationEvents::apply_marks_to_db(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-        if changed {
-          match self.drop_unlisted_shared_in_burst(b, rows, staged_ids) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => ()
-          }
+        match self.drop_unlisted_shared_in_burst(b, rows, staged_ids) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
         }
         match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -981,6 +979,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       k(effect::Exit::Interrupted)
       return
     }
+    self.cancel_marks_retry()
     self.stop_idle_watch()
     self.active_stream_fiber = None
     self.active_cancel = None

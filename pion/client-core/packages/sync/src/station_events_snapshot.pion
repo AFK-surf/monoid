@@ -499,22 +499,21 @@ pub fn StationEvents::apply_snapshot(
     }
     _ => (false, [])
   }
-  let deferred : Array[base_codec::Json] = []
+  // The station's shared endpoint returns an array. The legacy envelope may also carry shared rows.
+  let mut authoritative = shared_fence.is_some() && snapshot is base_codec::Json::Arr(_)
+  let mut waiting = authoritative && self.marks_pending && chats_arr.length() == 0
   let immediate : Array[base_codec::Json] = []
-  let mut shared = false
   for row in chats_arr {
-    if is_shared_chat_row(row) {
-      shared = true
-      if shared_fence.is_some() && self.marks_pending {
-        deferred.push(row)
+    if shared_fence.is_some() && is_shared_chat_row(row) {
+      authoritative = true
+      if self.marks_pending {
+        waiting = true
         continue
       }
     }
     immediate.push(row)
   }
-  let waiting = deferred.length() > 0
-  let refetch = shared_fence.is_some() && self.shared_refetch
-  let reconcile = !waiting && shared_fence.is_some() && (shared || refetch)
+  let reconcile = authoritative && !waiting
   let rows = if reconcile { self.retold_shared_rows(immediate) } else { immediate }
   // (the station's rows read for the first time: where its notices start from, `account.ts` `#markListed`)
   let first : Array[Bool] = [false]
@@ -528,8 +527,6 @@ pub fn StationEvents::apply_snapshot(
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-      }
-      if refetch {
         match self.drop_unlisted_shared_in_burst(b, rows, changed_chats) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
@@ -654,8 +651,8 @@ pub fn StationEvents::apply_snapshot(
     }
     sql::SqlResult::Ok(count) => {
       match shared_fence {
-        Some(fence) if waiting => self.staged_shared = Some(StagedShared::{ rows: deferred, reading: self.heard_epoch(), fence })
-        Some(_) if shared || refetch => {
+        Some(fence) if waiting => self.staged_shared = Some(StagedShared::{ rows: chats_arr, reading: self.heard_epoch(), fence })
+        Some(_) if reconcile => {
           self.shared_refetch = false
           self.staged_shared = None
           self.shared_events.clear()

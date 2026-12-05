@@ -42,7 +42,7 @@ fn ClientCore::wire_station_hooks(
       !events.heard_needs_refresh()
       if can_resume {
         let was_restored = events.take_restored()
-        if was_restored || events.shared_viewer.is_none() {
+        if was_restored || events.shared_viewer.is_none() || events.marks_pending {
           self.schedule_marks_read(station, sync, [], [], true, at_once=true)
         }
         // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
@@ -514,6 +514,7 @@ fn ClientCore::drain_marks_wanted(
   station : String,
   sync : SyncScheduler,
   mw : MarksWanted,
+  attempt : Int = 0,
 ) -> Unit {
   let _ = self.rt.fork_quiet_named("marks-reread:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     let want_whole = mw.whole
@@ -539,12 +540,38 @@ fn ClientCore::drain_marks_wanted(
     // `marks_follow_focus`; sync.ts `#marksAsk`)
     let ev = sync.events
     let heard_epoch = ev.heard_epoch()
-    if want_whole { ev.marks_pending = true }
+    let fence = sync.shared_read_fence()
+    let stream = ev.stream_no()
+    if want_whole {
+      ev.cancel_marks_retry()
+      ev.marks_pending = true
+    }
     sync.fetch_marks_k(
       self.marks_priority(station),
       fn(ex : effect::Exit[Array[String]]) -> Unit {
         if want_whole && !mw.gone {
           ev.heard_list_read("marks", heard_epoch, ex is effect::Exit::Succeeded(_))
+        }
+        if want_whole && ex is effect::Exit::Failed(effect::EffectError::IoError(_)) &&
+        attempt < 5 && !mw.gone && ev.marks_pending && ev.state is ConnectionState::Connected &&
+        fence == sync.shared_read_fence() && stream == ev.stream_no() && ev.active_stream_fiber.is_some() {
+          ev.marks_retry = Some(self.rt.fork_quiet_named("marks-retry:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            // timer: retry a transient whole marks read with bounded exponential backoff (sync.ts #marksWhole).
+            effect::sleep_k(2000 << attempt, fn(slept : effect::Exit[Unit]) -> Unit {
+              if slept is effect::Exit::Succeeded(_) {
+                ev.marks_retry = None
+                if !mw.gone && ev.marks_pending && ev.state is ConnectionState::Connected &&
+                fence == sync.shared_read_fence() && stream == ev.stream_no() && ev.active_stream_fiber.is_some() {
+                  mw.whole = true
+                  if !mw.in_flight {
+                    mw.in_flight = true
+                    self.drain_marks_wanted(station, sync, mw, attempt=attempt + 1)
+                  }
+                }
+              }
+              done(slept)
+            })
+          }))
         }
         if !mw.gone && ex is effect::Exit::Succeeded(_) && ev.shared_refetch {
           let _ = self.rt.fork_quiet_named("shared-identity:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {

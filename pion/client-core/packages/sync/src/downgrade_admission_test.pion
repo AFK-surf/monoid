@@ -1567,7 +1567,9 @@ fn make_r4_mesh_harness(reject_lock_initially : Bool) -> R4MeshHarness {
           stream_req_buf.set(sid, full)
           if full.contains("\"/admin/api/events") {
             stream_resp.set(sid, "{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"}}\n: ok\n\n")
-          } else if full.contains("\"/admin/api/chats\"") {
+          } else if full.contains("\"/admin/api/chats?marks=1&own=1") {
+            stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n{\"reads\":{},\"pins\":{}}")
+          } else if full.contains("\"/admin/api/chats?shared=1") {
             stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n[{\"id\":\"c-r4\",\"session\":\"sess-r4\",\"station\":\"" + DA_ST1 + "\",\"thread\":7,\"title\":\"R4 Live Chat\",\"lastActive\":1700000020000}]")
           } else {
             stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n[]")

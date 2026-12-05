@@ -341,7 +341,7 @@ fn lock_retry_backoff_ms(attempt : Int) -> Int {
   }
 }
 
-/// Structured transport-layer retry classifier for `GET /lock` (called ONLY on
+/// Structured station transport-layer retry classifier (called ONLY on
 /// `self.transport.request_k` failures, never on HTTP response bodies or lock verification):
 /// 1. `mesh::mesh_error_of(e)`: retry ONLY `code == "mesh" || code == "host"` (language-independent).
 /// 2. `effect::EffectError::IoError(_)`: always transient.
@@ -349,7 +349,7 @@ fn lock_retry_backoff_ms(attempt : Int) -> Int {
 /// 4. `Interrupt` / `QueueShutdown`: never retry.
 /// 5. `Custom(msg)` (non-mesh `shell.fetch_k` / test mock transport): strict transport whitelist,
 ///    explicitly excluding `transport_epoch_changed`, `lock_unconfirmed:*`, and `lock_station:*`.
-fn is_transient_lock_transport_error(e : effect::EffectError) -> Bool {
+fn is_transient_station_transport_error(e : effect::EffectError) -> Bool {
   match mesh::mesh_error_of(e) {
     Some(me) => return me.code == "mesh" || me.code == "host"
     None => ()
@@ -357,7 +357,7 @@ fn is_transient_lock_transport_error(e : effect::EffectError) -> Bool {
   match e {
     effect::EffectError::IoError(_) => true
     effect::EffectError::BothFailed(a, b) =>
-    is_transient_lock_transport_error(a) || is_transient_lock_transport_error(b)
+    is_transient_station_transport_error(a) || is_transient_station_transport_error(b)
     effect::EffectError::Interrupt | effect::EffectError::QueueShutdown => false
     effect::EffectError::Custom(msg) => {
       if msg == "transport_epoch_changed" ||
@@ -671,10 +671,15 @@ pub fn SyncScheduler::fetch_marks_k(
             }
             match ex {
               effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => fk(effect::Exit::Failed(e))
+              effect::Exit::Failed(e) => {
+                let err = if is_transient_station_transport_error(e) { effect::EffectError::IoError(effect_error_text(e)) } else { e }
+                fk(effect::Exit::Failed(err))
+              }
               effect::Exit::Succeeded(reply) => {
                 if reply.status < 200 || reply.status >= 300 {
-                  fk(effect::Exit::Failed(effect::EffectError::Custom("marks fetch status " + reply.status.to_string())))
+                  let message = "marks fetch status " + reply.status.to_string()
+                  let err = if reply.status >= 500 { effect::EffectError::IoError(message) } else { effect::EffectError::Custom(message) }
+                  fk(effect::Exit::Failed(err))
                   return
                 }
                 match base_codec::json_parse(bytes_to_str(reply.body)) {

@@ -44,6 +44,15 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
       k : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
       self.seen.push(m + " " + p)
+      if p.starts_with("/chats?marks=1") && self.marks_json == "review503" {
+        self.marks_json = "{\"reads\":{},\"pins\":{}}"
+        k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
+        return
+      }
+      if p.starts_with("/chats?marks=1") && self.marks_json == "reviewHold" {
+        self.shared_reply = Some(k)
+        return
+      }
       if p == "/threads" && self.fail_threads {
         k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: "{\"error\":\"boom\"}".to_bytes() }))
         return
@@ -343,5 +352,114 @@ test "a malformed HTTP 200 marks answer preserves stored marks and leaves the re
   rs_must(protocol::json_equal(before, shared_fixture_row(sim, key)), "bad answer left the original chat row intact")
   rs_must(core.events.heard_needs_refresh(), "marks list remains owed")
   rs_must(store::heard_read(db, OPS_WS, address) != Some("abcdef.2"), "new cursor was not confirmed")
+  core.stop()
+}
+
+test "R3review marks retries on a healthy stream" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "r3-review-503", sim=Some(sim))
+  let st = ResumedStation::new()
+  st.shared_json = "[{\"id\":\"row-key\",\"thread\":2,\"title\":\"Delivery\",\"mineOf\":[]}]"
+  st.marks_json = "review503"
+  let core = rs_core(rt, db, st)
+  core.start()
+  let _ = rt.run_ready()
+  let stream = st.streams[0]
+  (stream.on_headers)([("content-type", "text/event-stream")])
+  (stream.on_chunk)("id: abcdef.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  for i in 0..<60 {
+    (stream.on_chunk)(": keepalive\n\n".to_bytes())
+    rt.advance(1000)
+    let _ = rt.run_ready()
+  }
+  (stream.on_chunk)("id: abcdef.2\nevent: chat-shared\ndata: {\"id\":\"row-key\",\"thread\":2,\"title\":\"Updated\",\"mineOf\":[]}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let count = rs_count_prefix(st, "GET /chats?marks=1")
+  let row = sim.chats.get(OPS_WS + "/st-res:0:row-key")
+  rs_must(row.is_some(), "row absent after 60 seconds; marks HTTP reads=" + count.to_string() + ", staged=" + core.events.staged_shared.is_some().to_string() + ", deferred SSE ids=" + core.events.shared_events.length().to_string())
+  core.stop()
+}
+
+test "R3review missed snapshot replaces old shared rows" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "r3-review-missed", sim=Some(sim))
+  let st = ResumedStation::new()
+  st.shared_json = "[{\"id\":\"row-key\",\"thread\":2,\"title\":\"Delivery\",\"mineOf\":[]}]"
+  let core = rs_core(rt, db, st)
+  core.start()
+  let _ = rt.run_ready()
+  let stream = st.streams[0]
+  (stream.on_headers)([("content-type", "text/event-stream")])
+  (stream.on_chunk)("id: abcdef.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let key = OPS_WS + "/st-res:0:row-key"
+  rs_must(sim.chats.get(key).is_some(), "fixture did not install row")
+  st.shared_json = "[]"
+  (stream.on_chunk)("id: abcdef.2\nevent: missed\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rs_must(sim.chats.get(key).is_none(), "stale chat after empty authoritative snapshot; shared GETs=" + rs_count(st, "GET /chats?shared=1").to_string() + ", owed=" + core.events.heard_needs_refresh().to_string())
+  core.stop()
+}
+
+test "R3review missed while baseline in flight" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "r3-review-coalesce", sim=Some(sim))
+  let st = ResumedStation::new()
+  st.shared_json = "[{\"id\":\"row-key\",\"thread\":2,\"title\":\"Delivery\",\"mineOf\":[]}]"
+  st.hold_shared = true
+  let core = rs_core(rt, db, st)
+  core.start()
+  let _ = rt.run_ready()
+  let stream = st.streams[0]
+  (stream.on_headers)([("content-type", "text/event-stream")])
+  (stream.on_chunk)("id: abcdef.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let old_reply = st.shared_reply
+  st.hold_shared = false
+  (stream.on_chunk)("id: abcdef.2\nevent: missed\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  match old_reply {
+    Some(reply) => reply(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+    None => panic("fixture missing old request")
+  }
+  let _ = rt.run_ready()
+  let key = OPS_WS + "/st-res:0:row-key"
+  rs_must(sim.chats.get(key).is_some(), "new epoch row absent; shared GETs=" + rs_count(st, "GET /chats?shared=1").to_string() + ", owed=" + core.events.heard_needs_refresh().to_string())
+  core.stop()
+}
+
+test "R3review delayed shared create ack clears pending" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, "r3-review-clientkey", sim=Some(sim))
+  let address = OPS_WS + "/st-res"
+  let _ = store::heard_put(db, OPS_WS, address, "abcdef.1")
+  let st = ResumedStation::new()
+  st.marks_json = "reviewHold"
+  let core = rs_core(rt, db, st)
+  core.start()
+  let _ = rt.run_ready()
+  let stream = st.streams[0]
+  (stream.on_headers)([("stillfail-resumed", "1")])
+  (stream.on_chunk)(": resumed\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rs_must(rs_count(st,"GET /chats?shared=1") == 0 && st.shared_reply.is_some(), "fixture needs resumed stream")
+  core.local_outbox.set_online(false)
+  let _ = core.local_outbox.create_pending_chat(rt, "new:review", "Delivery", 1000L, station=Some(address))
+  rs_must(core.local_outbox.pending_of("new:review").is_some(), "pending fixture missing")
+  (stream.on_chunk)("id: abcdef.2\nevent: chat-shared\ndata: {\"id\":\"row-key\",\"thread\":2,\"title\":\"Delivery\",\"clientKey\":\"new:review\",\"mineOf\":[]}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rs_must(core.events.shared_events.length() == 1, "expected buffered ack")
+  match st.shared_reply {
+    Some(reply) => reply(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"reads\":{},\"pins\":{}}".to_bytes() }))
+    None => panic("expected marks request")
+  }
+  let _ = rt.run_ready()
+  rs_must(sim.chats.get(address + ":0:row-key").is_some(), "server row should be installed")
+  rs_must(core.local_outbox.pending_of("new:review").is_none(), "confirmed chat installed alongside its pending create")
   core.stop()
 }
