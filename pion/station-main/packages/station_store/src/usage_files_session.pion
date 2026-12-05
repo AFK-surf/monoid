@@ -71,6 +71,9 @@ pub fn usage_files_session_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlErr
   }
 }
 
+pub let USAGE_FILES_PAGE_INDEXED_SQL : String =
+"SELECT u.* FROM usage_files_by_session k CROSS JOIN usage_files u ON u.path = k.path AND u.session = k.session WHERE k.session = ?1 AND k.path > ?2 ORDER BY k.path LIMIT ?3"
+
 pub fn chat_page_usage_files(
   db : sql_db::Db,
   session : base_codec::Json,
@@ -78,7 +81,7 @@ pub fn chat_page_usage_files(
   limit : Int,
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
   let sql = if usage_files_session_ready(db)? {
-    "SELECT u.* FROM usage_files_by_session k CROSS JOIN usage_files u ON u.path = k.path AND u.session = k.session WHERE k.session = ?1 AND k.path > ?2 ORDER BY k.path LIMIT ?3"
+    USAGE_FILES_PAGE_INDEXED_SQL
   } else {
     "SELECT * FROM usage_files WHERE session = ?1 AND path > ?2 ORDER BY path LIMIT ?3"
   }
