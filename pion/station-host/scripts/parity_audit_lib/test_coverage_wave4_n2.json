@@ -287,7 +287,7 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(inbound-existing-lookup): Store::insert_message read-only fast path returns duplicate while writer holds BEGIN IMMEDIATE"
+          "test": "parity(inbound-existing-lookup): Store::insert_message read-only fast path, exact ts, and explicit empty ts dedup"
         }
       ],
       "bugs_fixed": [
@@ -452,7 +452,7 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(last-known-read-bounded): 40 viewers x 1000 threads, negative numbering, and bounded LAST_READ_N_SQL plan"
+          "test": "parity(last-known-read-bounded): 40 viewers x 1000 threads, SQLite VM/fullscan step bound, and LAST_READ_N_SQL plan"
         }
       ],
       "bugs_fixed": [
@@ -498,7 +498,11 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, end_left_behind_job signal guard, and v13 ran_at compat"
+          "test": "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, and non-blocking start_end_left_behind_job escalation"
+        },
+        {
+          "file": "pion/station-host/host_main/src/schema_v13_test.pion",
+          "test": "parity(v13-ran-at): open_schema_db under write lock then update_job_state and insert_job both auto-migrate ran_at"
         }
       ],
       "bugs_fixed": [

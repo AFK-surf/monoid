@@ -212,13 +212,16 @@ struct PendingLeftBehind {
   pgid : Int
   deadline_ms : Int64
   mut next_poll_ms : Int64
+  on_done : Array[() -> Unit]
 }
 
-/// Non-blocking start of left-behind job cleanup, aligning with Node `jobs.ts:446,857` & `ops/group.ts:27-50`
+/// Non-blocking start of left-behind job cleanup, aligning with Node `jobs.ts:446-451,857` & `ops/group.ts:27-50`
 /// (`leftBehind` + `stillOurs` + `endGroup` + `forgetProcess`): verifies `processes.runtime == "job"` and
 /// `stillOurs` (leader start time within 5000 ms, or on POSIX where a process group outlives its leader,
 /// leader exited while `group_alive(pgid)` is true). Sends `SIGTERM` immediately and queues a non-blocking
-/// grace tracker (`PendingLeftBehind`) for `tick_left_behind_jobs` so the sessions actor thread never blocks.
+/// grace tracker (`PendingLeftBehind`) so the sessions actor never blocks; `on_done` fires only once the
+/// process group has actually exited or the 5 s grace expires and `SIGKILL` is sent (or immediately when
+/// no signal is needed).
 fn start_end_left_behind_job(
   db : sql_db::Db,
   pending : Array[PendingLeftBehind],
@@ -232,12 +235,24 @@ fn start_end_left_behind_job(
   proc_start_ms : (Int) -> Option[Int64],
   group_alive : (Int) -> Bool,
   signal_group : (Int, Int) -> Unit,
+  on_done : () -> Unit,
 ) -> Bool {
-  if pgid <= 0 { return false }
-  for r in running { if r.pgid == pgid { return false } }
+  if pgid <= 0 {
+    on_done()
+    return false
+  }
+  for r in running {
+    if r.pgid == pgid {
+      on_done()
+      return false
+    }
+  }
   let rec = match station_store::process_by_group(db, pgid.to_int64()) {
     Ok(Some(p)) if p.runtime == "job" => p
-    _ => return false
+    _ => {
+      on_done()
+      return false
+    }
   }
   let ours = match proc_start_ms(pgid) {
     Some(actual_ms) => abs_i64(actual_ms - rec.started_at) < 5000L
@@ -246,22 +261,20 @@ fn start_end_left_behind_job(
   if ours && group_alive(pgid) {
     unfollow(id)
     signal_group(pgid, station_sys::SIG_TERM)
-    let mut tracked = false
     for p in pending {
       if p.pgid == pgid {
-        tracked = true
-        break
+        p.on_done.push(on_done)
+        return true
       }
     }
-    if !tracked {
-      let grace = if grace_ms > 0L { grace_ms } else { 100L }
-      let poll = if grace < 100L { grace } else { 100L }
-      // timer: poll left-behind job group exit during SIGTERM->SIGKILL grace without blocking actor
-      pending.push(PendingLeftBehind::{ pgid, deadline_ms: now_ms + grace, next_poll_ms: now_ms + poll })
-    }
+    let grace = if grace_ms > 0L { grace_ms } else { 100L }
+    let poll = if grace < 100L { grace } else { 100L }
+    // timer: poll left-behind job group exit during SIGTERM->SIGKILL grace without blocking actor
+    pending.push(PendingLeftBehind::{ pgid, deadline_ms: now_ms + grace, next_poll_ms: now_ms + poll, on_done: [on_done] })
     return true
   }
   let _ = station_store::forget_process(db, pgid)
+  on_done()
   false
 }
 
@@ -285,6 +298,7 @@ fn tick_left_behind_jobs(
 ) -> Unit {
   if pending.length() == 0 { return }
   let keep : Array[PendingLeftBehind] = []
+  let finished : Array[Array[() -> Unit]] = []
   for p in pending {
     if now < p.next_poll_ms && now < p.deadline_ms {
       keep.push(p)
@@ -292,11 +306,13 @@ fn tick_left_behind_jobs(
     }
     if !group_alive(p.pgid) {
       let _ = station_store::forget_process(db, p.pgid)
+      finished.push(p.on_done)
       continue
     }
     if now >= p.deadline_ms {
       signal_group(p.pgid, station_sys::SIG_KILL)
       let _ = station_store::forget_process(db, p.pgid)
+      finished.push(p.on_done)
       continue
     }
     // timer: next non-blocking poll during SIGTERM->SIGKILL grace
@@ -305,6 +321,19 @@ fn tick_left_behind_jobs(
   }
   pending.clear()
   for p in keep { pending.push(p) }
+  for callbacks in finished {
+    for cb in callbacks { cb() }
+  }
+}
+
+fn flush_left_behind_jobs(pending : Array[PendingLeftBehind]) -> Unit {
+  if pending.length() == 0 { return }
+  let finished : Array[Array[() -> Unit]] = []
+  for p in pending { finished.push(p.on_done) }
+  pending.clear()
+  for callbacks in finished {
+    for cb in callbacks { cb() }
+  }
 }
 
 fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts {
@@ -327,8 +356,8 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
         station_sys::proc_start_time_ms,
         fn(g : Int) -> Bool { alive(g, true) },
         fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) },
+        fn() { reply(Ok(base_codec::json_null())) },
       )
-      reply(Ok(base_codec::json_null()))
     },
     follow:fn(id : String, pgid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_bool(alive(pgid,true) && self.jobs.get(id).is_some())))

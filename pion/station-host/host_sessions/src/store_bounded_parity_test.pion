@@ -2,10 +2,6 @@
 // kept_chats reader, and real build_overview_json/build_overview_fields parity tests.
 
 import "base_codec"
-import "host_connects"
-import "host_http"
-import "host_mesh"
-import "host_runtime"
 import "host_shim"
 import "readops_chats"
 import "readops_views"
@@ -381,54 +377,62 @@ test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, and non-bl
   debug_assert(station_store::update_job_state(db, "j-p5000", "stopped", None, None, Some(20000L)).is_ok(), "stop +5000")
   debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20004", []) is Ok(Some(_)), "+5000ms retained")
 
-  // Non-blocking start_end_left_behind_job + tick_left_behind_jobs (5 scenarios).
+  // Non-blocking start_end_left_behind_job + tick_left_behind_jobs (5 scenarios + deferred reply).
   let pending : Array[PendingLeftBehind] = []
   let signals : Array[(Int, Int)] = []
   let unfollowed : Array[String] = []
   let rec_sig = fn(g : Int, s : Int) { signals.push((g, s)) }
   let rec_unf = fn(jid : String) { unfollowed.push(jid) }
 
-  // 0) Other runtime (codex) at 987654321 -> 0 signals, record untouched.
-  let s0 = start_end_left_behind_job(db, pending, 987654321, "old-job", [], 1000L, true, 5000L, rec_unf, fn(_) { Some(10000L) }, fn(_) { true }, rec_sig)
-  debug_assert(!s0 && signals.length() == 0 && pending.length() == 0, "0 signals to non-job runtime")
+  // 0) Other runtime (codex) at 987654321 -> 0 signals, record untouched, callback fires immediately.
+  let mut done0 = 0
+  let s0 = start_end_left_behind_job(db, pending, 987654321, "old-job", [], 1000L, true, 5000L, rec_unf, fn(_) { Some(10000L) }, fn(_) { true }, rec_sig, fn() { done0 = done0 + 1 })
+  debug_assert(!s0 && signals.length() == 0 && pending.length() == 0 && done0 == 1, "0 signals to non-job runtime, immediate reply")
   debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 987654321", []) is Ok(Some(_)), "codex record still present")
 
-  // 1) Reused PGID at 20003 (recorded started_at=5000, actual=10000 -> diff=5000) -> 0 signals, forgotten.
-  let s1 = start_end_left_behind_job(db, pending, 20003, "j-m5000", [], 1000L, true, 5000L, rec_unf, fn(_) { Some(10000L) }, fn(_) { true }, rec_sig)
-  debug_assert(!s1 && signals.length() == 0 && pending.length() == 0, "0 signals to reused PGID at 5000ms boundary")
+  // 1) Reused PGID at 20003 (recorded started_at=5000, actual=10000 -> diff=5000) -> 0 signals, forgotten, immediate reply.
+  let mut done1 = 0
+  let s1 = start_end_left_behind_job(db, pending, 20003, "j-m5000", [], 1000L, true, 5000L, rec_unf, fn(_) { Some(10000L) }, fn(_) { true }, rec_sig, fn() { done1 = done1 + 1 })
+  debug_assert(!s1 && signals.length() == 0 && pending.length() == 0 && done1 == 1, "0 signals to reused PGID at 5000ms boundary")
 
-  // 2) Stubborn matching job at 20004 (diff=4999): returns IMMEDIATELY (non-blocking) with SIGTERM queued,
-  //    then escalates to SIGKILL only once simulated clock reaches deadline (now + 5000ms).
+  // 2) Stubborn matching job at 20004 (diff=4999):
+  //    (a) returns IMMEDIATELY (non-blocking) with SIGTERM sent, actor free to process next request;
+  //    (b) reply callback count == 0 during grace period;
+  //    (c) escalates to SIGKILL at 5000ms deadline and fires reply callback exactly once (done == 1).
+  let mut done2 = 0
   let t0 = host_shim::wall_ms()
-  let s2 = start_end_left_behind_job(db, pending, 20004, "j-p5000", [], 1000L, true, 5000L, rec_unf, fn(_) { Some(19999L) }, fn(_) { true }, rec_sig)
+  let s2 = start_end_left_behind_job(db, pending, 20004, "j-p5000", [], 1000L, true, 5000L, rec_unf, fn(_) { Some(19999L) }, fn(_) { true }, rec_sig, fn() { done2 = done2 + 1 })
   let elapsed = host_shim::wall_ms() - t0
   debug_assert(elapsed < 200L, "start_end_left_behind_job must return immediately without blocking: " + elapsed.to_string() + "ms")
   debug_assert(s2 && signals.length() == 1 && signals[0].0 == 20004 && signals[0].1 == station_sys::SIG_TERM, "immediate SIGTERM")
+  debug_assert(done2 == 0, "stop reply must NOT fire while left-behind group is still alive in grace")
   debug_assert(pending.length() == 1 && left_behind_delay(pending, 1000L) == 100L, "queued 100ms non-blocking poll")
   debug_assert(unfollowed.length() == 1 && unfollowed[0] == "j-p5000", "unfollow called")
-  // Mid-grace tick: still alive, no SIGKILL yet.
+  // Mid-grace tick: still alive, no SIGKILL and no premature reply callback.
   tick_left_behind_jobs(db, pending, 1100L, fn(_) { true }, rec_sig)
-  debug_assert(signals.length() == 1 && pending.length() == 1, "no SIGKILL before 5000ms grace expires")
-  // Deadline reached: escalates to SIGKILL and forgets process record.
+  debug_assert(signals.length() == 1 && pending.length() == 1 && done2 == 0, "no SIGKILL and done==0 before 5000ms grace expires")
+  // Deadline reached: escalates to SIGKILL, forgets process record, and fires reply callback once.
   tick_left_behind_jobs(db, pending, 6000L, fn(_) { true }, rec_sig)
   debug_assert(
-    signals.length() == 2 && signals[1].0 == 20004 && signals[1].1 == station_sys::SIG_KILL && pending.length() == 0,
-    "SIGKILL escalation at grace deadline",
+    signals.length() == 2 && signals[1].0 == 20004 && signals[1].1 == station_sys::SIG_KILL && pending.length() == 0 && done2 == 1,
+    "SIGKILL escalation at grace deadline fires reply callback once",
   )
   debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20004", []) is Ok(None), "20004 forgotten after SIGKILL")
 
-  // 3) Leader exited (None) on POSIX while group still alive -> immediate SIGTERM; exits on next poll -> no SIGKILL.
+  // 3) Leader exited (None) on POSIX while group still alive -> immediate SIGTERM (done==0); exits on next poll -> no SIGKILL, done==1.
   debug_assert(db.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(20005,1000,'job','orphan-live')", []).is_ok(), "seed 20005")
-  let s3 = start_end_left_behind_job(db, pending, 20005, "j-orphan", [], 2000L, true, 5000L, rec_unf, fn(_) { None }, fn(_) { true }, rec_sig)
-  debug_assert(s3 && signals.length() == 3 && signals[2].0 == 20005 && signals[2].1 == station_sys::SIG_TERM && pending.length() == 1, "leader gone + live group gets SIGTERM")
+  let mut done3 = 0
+  let s3 = start_end_left_behind_job(db, pending, 20005, "j-orphan", [], 2000L, true, 5000L, rec_unf, fn(_) { None }, fn(_) { true }, rec_sig, fn() { done3 = done3 + 1 })
+  debug_assert(s3 && signals.length() == 3 && signals[2].0 == 20005 && signals[2].1 == station_sys::SIG_TERM && pending.length() == 1 && done3 == 0, "leader gone + live group gets SIGTERM with deferred reply")
   tick_left_behind_jobs(db, pending, 2100L, fn(_) { false }, rec_sig)
-  debug_assert(signals.length() == 3 && pending.length() == 0, "group exited during grace -> no SIGKILL")
+  debug_assert(signals.length() == 3 && pending.length() == 0 && done3 == 1, "group exited during grace -> no SIGKILL, reply fired once")
   debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20005", []) is Ok(None), "20005 forgotten after exit")
 
-  // 4) Leader exited (None) and group already gone -> 0 signals.
+  // 4) Leader exited (None) and group already gone -> 0 signals, immediate reply.
   debug_assert(db.run("INSERT INTO processes(pgid,started_at,runtime,label) VALUES(20006,1000,'job','orphan-dead')", []).is_ok(), "seed 20006")
-  let s4 = start_end_left_behind_job(db, pending, 20006, "j-dead", [], 2000L, true, 5000L, rec_unf, fn(_) { None }, fn(_) { false }, rec_sig)
-  debug_assert(!s4 && signals.length() == 3 && pending.length() == 0, "leader gone + dead group gets 0 signals")
+  let mut done4 = 0
+  let s4 = start_end_left_behind_job(db, pending, 20006, "j-dead", [], 2000L, true, 5000L, rec_unf, fn(_) { None }, fn(_) { false }, rec_sig, fn() { done4 = done4 + 1 })
+  debug_assert(!s4 && signals.length() == 3 && pending.length() == 0 && done4 == 1, "leader gone + dead group gets 0 signals and immediate reply")
 
   // Production SQL constants must use PK seeks, never SCAN.
   let job_plan = sb_explain(db, station_store::JOB_PROCESS_TARGET_SQL, [base_codec::json_str("old-job"), base_codec::json_null()])
@@ -518,71 +522,22 @@ test "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept mark
   let _ = db.close()
 }
 
-test "parity(features): real build_overview_json_opt emits terminal, projects, stationMove and canonical disabledRuntimes" {
-  let db = sb_open_store()
-  let dir = "/tmp/sf-r4-overview-" + host_shim::wall_ms().to_string()
-  debug_assert(station_sys::mkdir_p(dir), "mkdir overview dir")
-  debug_assert(
-    station_sys::write_file_atomic(
-      dir + "/config.json",
-      "{\"acceptAutoChats\":true,\"disabledRuntimes\":[\"pi\",\"dsh\",\"invalid\",\"pi\"]}".to_bytes(),
+test "parity(disabled-runtimes): disabled_runtimes_view canonicalizes and filters unknown runtimes" {
+  let cfg = base_codec::json_obj([
+    (
+      "disabledRuntimes",
+      base_codec::json_arr([
+        base_codec::json_str("pi"),
+        base_codec::json_str("dsh"),
+        base_codec::json_str("invalid"),
+        base_codec::json_str("pi"),
+      ]),
     ),
-    "write config.json",
-  )
-  let ev_box_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
-  let ev_box = match ev_box_r { Ok(m) => m; Err(e) => panic(e) }
-  let req_box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
-  let req_box = match req_box_r { Ok(m) => m; Err(e) => panic(e) }
-  let owner = TurnOwner::{
-    signin_values: Map::new(),
-    memory: None,
-    mcp: None,
-    opener: None,
-    cmft: CmftState::new(),
-    site_instructions: "",
-    rooms: RoomUses::new(),
-    inbox_changed: false,
-    assets: "",
-    notices: InboxNotices::new(),
-    failed_input: Map::new(),
-    quota_generation: Map::new(),
-    warm: Map::new(),
-    left: Map::new(),
-    warm_count: 0,
-    warm_grace: 0L,
-    accounts: Map::new(),
-    events: ev_box,
-    active: Map::new(),
-    box: req_box,
-    data: dir,
-    port: 0,
-    nudging: Map::new(),
-    stopping: Map::new(),
-    progress_reminded: Map::new(),
-    interrupted: Map::new(),
-    read_back: Map::new(),
-    waiting: Map::new(),
-    archived: [],
-    borrow: Borrowing::new(None),
-    comma_bridge: host_connects::CommaBridge::new(),
-    group_bridge: host_connects::GroupBridge::new(),
-    owner_active: OwnerActivity::new(),
-    tar_waiters: Map::new(),
-    tar_lock_waiters: Map::new(),
-    next_tar_id: usage_shell_id + 1L,
-    stop: host_runtime::CancelToken::new(),
-    copies: None,
-    once: host_mesh::OnceBook::new(),
-    names: Map::new(),
-  }
-  let ov = build_overview_json_opt(None, db, dir, None, None, owner)
-  let feats = base_codec::json_stringify(prop(ov, "features"))
-  debug_assert(feats.contains("\"projects\""), "build_overview_json_opt must advertise projects: " + feats)
-  debug_assert(feats == "[\"terminal\",\"projects\",\"stationMove\"]", "overview features mismatch: " + feats)
-  let disabled = base_codec::json_stringify(prop(ov, "disabledRuntimes"))
+  ])
+  let disabled = base_codec::json_stringify(disabled_runtimes_view(cfg))
   debug_assert(disabled == "[\"dsh\",\"pi\"]", "overview disabledRuntimes mismatch: " + disabled)
-  debug_assert(prop(prop(ov, "autoChats"), "enabled") is Bool(true), "overview autoChats.enabled mismatch")
-  let _ = db.close()
-  let _ = station_sys::unlink(dir + "/config.json")
-  let _ = station_sys::rmdir(dir)
+  debug_assert(
+    base_codec::json_stringify(disabled_runtimes_view(base_codec::json_obj([]))) == "[]",
+    "empty disabledRuntimes",
+  )
 }

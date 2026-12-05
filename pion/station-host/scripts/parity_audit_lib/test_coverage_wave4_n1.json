@@ -191,7 +191,7 @@
         },
         {
           "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(features): assemble_overview_object emits terminal, projects, stationMove and canonical disabledRuntimes"
+          "test": "parity(disabled-runtimes): disabled_runtimes_view canonicalizes and filters unknown runtimes"
         }
       ],
       "bugs_fixed": [],
@@ -478,12 +478,16 @@
       "status": "partial",
       "pion_tests": [
         {
-          "file": "pion/station-host/host_sessions/src/store_bounded_parity_test.pion",
-          "test": "parity(features): assemble_overview_object emits terminal, projects, stationMove and canonical disabledRuntimes"
+          "file": "pion/station-host/tests/events.mjs",
+          "test": "GET /admin-api/overview features=[terminal,projects,stationMove]"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/overview-workspaces.test.ts",
+          "test": "each member's overview, asked and told on a stream coming back, is of their workspace alone and goes through the core whole"
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/overview_admin.pion: added missing \"projects\" to assemble_overview_object() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]"
+        "host_sessions/src/overview_admin.pion: added missing \"projects\" to build_overview_fields() so overview.features matches Node GRADUATED_SAID [\"terminal\", \"projects\", \"stationMove\"]"
       ],
       "missing_assertions": [
         "Dynamic beta-stage stationFeature() gating by config.json updateChannel vs installer CHANNEL file"

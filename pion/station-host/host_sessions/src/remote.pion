@@ -546,6 +546,7 @@ fn Remoting::close(self : Remoting) -> Unit {
     None => ()
   }
   self.hosts = None
+  flush_left_behind_jobs(self.left_behind)
   for token in self.asks.keys() { match self.asks.get(token) { Some(done) => done(Err("station stopping")); None => () } }
   self.asks.clear()
   self.peer_in.close()
