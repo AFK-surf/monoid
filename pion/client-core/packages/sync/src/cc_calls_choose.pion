@@ -97,7 +97,11 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
     Some(b) => base_codec::json_stringify(b).to_bytes()
     None => Bytes::new(0)
   }
-  let headers = [("accept", "application/json"), ("content-type", "application/json")]
+  let headers : Array[(String, String)] = [
+    ("accept", "application/json"),
+    ("content-type", "application/json"),
+    ("stillfail-runtimes", "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro"),
+  ]
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still() {
       k(Err(match self.write_refused(st) { Some(e) => e; None => self.gate_err() }))
@@ -109,20 +113,55 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
       effect::Exit::Failed(e) => k(Err(host_failure(lang, effect_error_text(e))))
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {
-        // (what it changed read again, as `stations.perform`'s `afterWrite` does: the overview, which the forms and
-        // the controls read; the station's own word of it comes on its stream too)
-        match req.effect {
-          OpEffect::Overview | OpEffect::Connect(_) | OpEffect::Slack => self.station_overview_again(canon)
-          _ => ()
-        }
-        if reply.body.length() == 0 {
-          k(Ok(base_codec::Json::Null))
+        let parsed = if reply.body.length() == 0 {
+          base_codec::Json::Null
         } else {
           match base_codec::json_parse(bytes_to_str(reply.body)) {
-            base_codec::JsonParseResult::Ok(j) => k(Ok(j))
-            base_codec::JsonParseResult::Err(_) => k(Ok(base_codec::Json::Null))
+            base_codec::JsonParseResult::Ok(j) => j
+            base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
           }
         }
+        // (what it changed read again, as `stations.perform`'s `afterWrite` does: `login` steps shown at once, and an
+        // inline `overview` in `{id, overview}` or full overview response committed before answering)
+        match req.effect {
+          OpEffect::Login(id_opt, from_opt) => {
+            let eff_id = match id_opt {
+              Some(lid) => if lid.length() > 0 { Some(lid) } else { present::cj_string(parsed, "id") }
+              None => present::cj_string(parsed, "id")
+            }
+            match eff_id {
+              Some(lid) => if lid.length() > 0 {
+                self.step_login(canon, lid, present::cj_get(parsed, "job"), from_opt)
+              }
+              None => ()
+            }
+          }
+          OpEffect::Overview | OpEffect::Connect(_) | OpEffect::Slack => {
+            let inline_ov : Option[base_codec::Json] = match present::cj_get(parsed, "overview") {
+              Some(ov) => if present::cj_is_obj(ov) { Some(ov) } else { None }
+              None =>
+              if present::cj_is_obj(parsed) && present::cj_get(parsed, "profiles").is_some() {
+                Some(parsed)
+              } else {
+                None
+              }
+            }
+            match inline_ov {
+              Some(ov) => {
+                let _ = store::upsert_station_doc(self.db, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now()))
+                self.choose_overview_came(canon)
+                self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
+                self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+                  t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profilesOverview" || t.name == "newChat" || t.name == "pick"
+                })
+              }
+              None => ()
+            }
+            self.station_overview_again(canon)
+          }
+          _ => ()
+        }
+        k(Ok(parsed))
       } else {
         k(Err(station_http_error(lang, reply.status, reply.body)))
       }

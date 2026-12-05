@@ -162,6 +162,31 @@ fn ClientCore::station_display_name(self : ClientCore, st : String) -> String {
   sid
 }
 
+/// `^station\.[a-zA-Z]+\.[a-zA-Z.]+$` (`requests.ts` `httpError`).
+fn is_station_error_key(s : String) -> Bool {
+  if !s.starts_with("station.") {
+    return false
+  }
+  let rest = s.slice(8, s.length())
+  let dot = rest.index_of(".")
+  if dot <= 0 || dot >= rest.length() - 1 {
+    return false
+  }
+  for i in 0..<dot {
+    let c = rest.code_unit_at(i)
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+      return false
+    }
+  }
+  for i in (dot + 1)..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46) {
+      return false
+    }
+  }
+  true
+}
+
 /// The error a station's refusal is said by (`station/requests.ts` `httpError`): its `code` when it is a
 /// word, else `http_<status>`; its `error` words, or that the request failed with the status.
 pub fn station_http_error(lang : String, status : Int, body : Bytes) -> protocol::CoreError {
@@ -175,9 +200,15 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes) -> protocol
   }
   let failed = i18n::tr(lang, "station.core.requestFailed", [("status", status.to_string())])
   let said = match base_codec::json_get(data, "error") {
-    // A refusal said by the key of its words (`station.files.notFound`…) the TypeScript core says in the
-    // device's words; this core's catalog holds only the keys its sources name, so it says the request failed.
-    Some(base_codec::Json::Str(e)) => if e.starts_with("station.") { failed } else { e }
+    // A refusal said by the key of its words (`station.files.notFound`…: `station/src/read/sessions.ts`) in this device's language.
+    Some(base_codec::Json::Str(e)) =>
+    if is_station_error_key(e) {
+      i18n::tr(lang, e)
+    } else if e.length() > 0 {
+      e
+    } else {
+      failed
+    }
     _ => failed
   }
   // (a station older than this core talks to: `oldest.ts` `stationTooOld`'s words)
@@ -284,6 +315,12 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
     if call_name == "memory.put" {
       match ex {
         effect::Exit::Succeeded(reply) => if (reply.status >= 200 && reply.status < 300) || reply.status == 409 { self.memory_doc_written(st) }
+        _ => ()
+      }
+    }
+    if call_name == "move.start" || call_name == "move.back" || call_name == "move.stop" {
+      match ex {
+        effect::Exit::Succeeded(reply) => if reply.status >= 200 && reply.status < 300 { self.moves_again(st) }
         _ => ()
       }
     }

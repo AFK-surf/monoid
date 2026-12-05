@@ -527,15 +527,39 @@ fn ClientCore::evaluate_draft_topic(self : ClientCore, id : Int64, topic : proto
   None
 }
 
+fn ClientCore::resolve_made_pending_session(self : ClientCore, st : String, sess : String) -> Option[(String, Int)] {
+  if sess.starts_with("new:") {
+    match self.local_outbox.pending_of(sess) {
+      Some(op) =>
+      if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == self.membership.canonicalize(st, fallback_ws=self.workspace) {
+        return op.made
+      }
+      None => ()
+    }
+  }
+  None
+}
+
 /// The `chatRow` topic.
 fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
   }
-  let sess = match topic.param("session") {
+  let mut sess = match topic.param("session") {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
+  }
+  if sess.starts_with("new:") {
+    match self.resolve_made_pending_session(st, sess) {
+      Some((made_sess, _)) => sess = made_sess
+      None => {
+        if !self.can_read_station(st) {
+          return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+        }
+        return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+      }
+    }
   }
   let mut final_st = st
   match store::resolve_chat_now(self.db, st, sess) {
@@ -582,12 +606,18 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
   }
-  let sess = match topic.param("session") {
+  let mut sess = match topic.param("session") {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
   if sess.length() == 0 {
     return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+  }
+  if sess.starts_with("new:") {
+    match self.resolve_made_pending_session(st, sess) {
+      Some((made_sess, _)) => sess = made_sess
+      None => return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+    }
   }
   let mut final_st = st
   let mut final_sess = sess

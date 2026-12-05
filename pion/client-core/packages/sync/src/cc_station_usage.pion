@@ -1,0 +1,284 @@
+// Live station usage fetch and incremental `usage-part` refresh for `ClientCore`,
+// 1:1 with `client/core-ts/src/station/sync.ts` (`#usage`, `#usageChanged`, `#event` `"usage"`).
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+import "present"
+import "views"
+
+let g_station_updates_wake_gen : Array[Int64] = [0L]
+
+/// Arm a deduplicated one-shot wake at the earliest future `builtAt + STALE_BUILD_MS`
+/// across active `stationUpdates` subscriptions (`views.ts` `#moments.reached(builtAt + STALE_BUILD_MS, true)`).
+pub fn ClientCore::arm_station_updates_stale_wake(self : ClientCore) -> Unit {
+  g_station_updates_wake_gen[0] += 1L
+  let gen = g_station_updates_wake_gen[0]
+  let epoch = self.account_epoch
+  let now = self.rt.now()
+  let subs = self.router.active_subs_snapshot()
+  let mut earliest : Option[Int64] = None
+  for i in 0..<subs.length() {
+    let t = subs[i].1
+    if t.name == "stationUpdates" {
+      let sc = topic_text(t, "scope")
+      let ws = if sc.length() > 0 { sc } else { self.workspace }
+      match views::next_station_updates_stale_at(self.db, ws, now) {
+        Some(target) =>
+        match earliest {
+          None => earliest = Some(target)
+          Some(cur) => if target < cur { earliest = Some(target) }
+        }
+        None => ()
+      }
+    }
+  }
+  match earliest {
+    None => ()
+    Some(target) => {
+      let wait = target - now
+      let delay = if wait <= 0L { 0 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
+      // timer: a station build becomes stale (>7d) by wall clock (`stationUpdates` `#moments.reached`)
+      self.rt.after_with(delay, fn() -> Unit {
+        if g_station_updates_wake_gen[0] != gen || self.account_epoch != epoch {
+          return
+        }
+        self.device_touch("stationUpdates")
+        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
+        self.arm_station_updates_stale_wake()
+      }, true, "stationUpdates:stale-build")
+    }
+  }
+}
+
+struct StationUsageSyncSlot {
+  mut epoch : Int64
+  mut current : Bool
+  /// `0`: undefined (never dirtied since whole read), `-1`: null (requires whole read), `> 0`: earliest changed ms.
+  mut from_state : Int64
+  mut inflight_seq : Int64
+  mut next_seq : Int64
+}
+
+let g_station_usage_slots : Map[String, StationUsageSyncSlot] = Map::new()
+
+fn ClientCore::usage_slot(self : ClientCore, st : String) -> StationUsageSyncSlot {
+  match g_station_usage_slots.get(st) {
+    Some(slot) => {
+      if slot.epoch != self.account_epoch {
+        slot.epoch = self.account_epoch
+        slot.current = false
+        slot.from_state = -1L
+        slot.inflight_seq = 0L
+      }
+      slot
+    }
+    None => {
+      let slot = StationUsageSyncSlot::{
+        epoch: self.account_epoch,
+        current: false,
+        from_state: 0L,
+        inflight_seq: 0L,
+        next_seq: 0L,
+      }
+      g_station_usage_slots.set(st, slot)
+      slot
+    }
+  }
+}
+
+fn ClientCore::usage_in_use_for_station(self : ClientCore, st : String) -> Bool {
+  let ws = present::choose_scope_of(st)
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    let t = subs[i].1
+    if t.name == "usage" {
+      let sc = topic_text(t, "scope")
+      let eff = if sc.length() > 0 { sc } else { self.workspace }
+      if eff == ws {
+        return true
+      }
+    }
+  }
+  false
+}
+
+fn ClientCore::read_held_station_usage_json(self : ClientCore, st : String) -> base_codec::Json {
+  match store::get_station_doc(self.db, st, kind="usage") {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+    }
+    _ => base_codec::json_null()
+  }
+}
+
+fn ClientCore::write_held_station_usage_json(self : ClientCore, st : String, doc : base_codec::Json) -> Unit {
+  let _ = store::upsert_station_doc(self.db, st, "usage", base_codec::json_stringify(doc), confirmed=Some(self.rt.now()))
+  self.device_touch("usage")
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    if t.name != "usage" {
+      return false
+    }
+    let sc = topic_text(t, "scope")
+    let eff = if sc.length() > 0 { sc } else { self.workspace }
+    eff == present::choose_scope_of(st)
+  })
+}
+
+/// Called when `usage` topic is subscribed (`topic_shown`).
+pub fn ClientCore::usage_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let sc = topic_text(topic, "scope")
+  let ws = if sc.length() > 0 { sc } else { self.workspace }
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    return
+  }
+  let briefs = self.confirmed_station_briefs(ws)
+  for i in 0..<briefs.length() {
+    let st = briefs[i].address
+    let slot = self.usage_slot(st)
+    if !slot.current && self.station_transport_of(st).is_some() {
+      self.fetch_station_usage(st)
+    }
+  }
+}
+
+/// Called when a station's SSE stream opens (`station_stream_opened`).
+pub fn ClientCore::usage_stream_opened(self : ClientCore, st : String, resumed : Bool) -> Unit {
+  let slot = self.usage_slot(st)
+  if !resumed {
+    slot.current = false
+    slot.from_state = -1L
+  }
+  if !slot.current && self.usage_in_use_for_station(st) {
+    self.fetch_station_usage(st)
+  }
+}
+
+/// Called when SSE `event: usage` arrives (`sync.ts` `#usageChanged`).
+pub fn ClientCore::usage_event_told(self : ClientCore, st : String, data : base_codec::Json) -> Unit {
+  let slot = self.usage_slot(st)
+  slot.current = false
+  let event_from : Option[Int64] = match base_codec::json_get(data, "from") {
+    Some(base_codec::Json::Num(d, _)) =>
+    if d == d && d > 0.0 && d < 9007199254740992.0 { Some(d.floor().to_int64()) } else { None }
+    _ => None
+  }
+  match event_from {
+    None => slot.from_state = -1L
+    Some(f) =>
+    if slot.from_state == -1L {
+      slot.from_state = -1L
+    } else if slot.from_state == 0L || f < slot.from_state {
+      slot.from_state = f
+    }
+  }
+  if self.usage_in_use_for_station(st) && slot.inflight_seq == 0L {
+    self.fetch_station_usage(st)
+  }
+}
+
+/// Fetch full or incremental `/usage` for `st` (`sync.ts` `#usage`).
+pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
+  if !self.can_read_station(st) || self.station_transport_of(st).is_none() {
+    return
+  }
+  let slot = self.usage_slot(st)
+  if slot.inflight_seq != 0L {
+    return
+  }
+  let changed = slot.from_state
+  slot.current = true
+  slot.from_state = 0L
+  slot.next_seq += 1L
+  let seq = slot.next_seq
+  slot.inflight_seq = seq
+
+  let now = self.rt.now()
+  let offset = self.utc_offset_min
+  let (_, today_from) = usage_day_of(now, offset)
+  let from_ms = today_from - 59L * USAGE_DAY_MS
+  let held_before = self.read_held_station_usage_json(st)
+
+  if changed > 0L && changed >= from_ms && usage_holds_whole(held_before, from_ms) {
+    let (part_day, part_from) = usage_day_of(changed, offset)
+    let path = "/usage?from=" + part_from.to_string() + "&tz=" + offset.to_string()
+    let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
+      let cur_slot = self.usage_slot(st)
+      if cur_slot.inflight_seq == seq {
+        cur_slot.inflight_seq = 0L
+      }
+      match got {
+        StationGot::Answered(status, answer) =>
+        if status >= 200 && status < 300 {
+          let held_now = self.read_held_station_usage_json(st)
+          if usage_holds_whole(held_now, from_ms) && usage_same_detail_coverage(held_now, answer) {
+            let merged = usage_with_part(held_now, answer, part_day, part_from)
+            self.write_held_station_usage_json(st, merged)
+            if !cur_slot.current && self.usage_in_use_for_station(st) {
+              self.fetch_station_usage(st)
+            }
+          } else {
+            cur_slot.current = false
+            cur_slot.from_state = -1L
+            if self.usage_in_use_for_station(st) {
+              self.fetch_station_usage(st)
+            }
+          }
+        } else {
+          cur_slot.current = false
+        }
+        StationGot::NotAnswered(_) => cur_slot.current = false
+      }
+    })
+    if !sent {
+      slot.inflight_seq = 0L
+      slot.current = false
+    }
+    return
+  }
+
+  let (hist_from, hist_to) = usage_history_range(now, offset)
+  let eight_days = now - 8L * USAGE_DAY_MS
+  let remote_from = if from_ms > eight_days { from_ms } else { eight_days }
+  let path = "/usage?from=" +
+  from_ms.to_string() +
+  "&tz=" +
+  offset.to_string() +
+  "&history=1&historyFrom=" +
+  hist_from.to_string() +
+  "&historyTo=" +
+  hist_to.to_string() +
+  "&remoteFrom=" +
+  remote_from.to_string() +
+  "&allowPartial=1"
+  let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
+    let cur_slot = self.usage_slot(st)
+    if cur_slot.inflight_seq == seq {
+      cur_slot.inflight_seq = 0L
+    }
+    match got {
+      StationGot::Answered(status, answer) =>
+      if status >= 200 && status < 300 {
+        let stamped = if base_codec::json_get(answer, "from").is_some() {
+          answer
+        } else {
+          present::cj_with(answer, "from", base_codec::json_int64(from_ms))
+        }
+        self.write_held_station_usage_json(st, stamped)
+        if !cur_slot.current && self.usage_in_use_for_station(st) {
+          self.fetch_station_usage(st)
+        }
+      } else {
+        cur_slot.current = false
+      }
+      StationGot::NotAnswered(_) => cur_slot.current = false
+    }
+  })
+  if !sent {
+    slot.inflight_seq = 0L
+    slot.current = false
+  }
+}

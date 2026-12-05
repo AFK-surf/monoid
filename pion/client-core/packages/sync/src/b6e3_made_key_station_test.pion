@@ -1,0 +1,316 @@
+// 1:1 parity suite for:
+// - `client/core-ts/test/made-key.test.ts` (all 7 `session`-addressed topics answer a `new:<clientKey>` chat before & after `op.made`)
+// - `client/core-ts/test/station-updates.test.ts` (live `ClientCore` reactive `TestClock` rollover on `stationUpdates`)
+// - `client/core-ts/test/station-os.test.ts` (`keep_os` write-once-on-change & `stations`/`station` `osIcon` vs workspace `emoji`)
+// - `client/core-ts/test/station-words.test.ts` (`shared_row_words` & `station_http_error` `station.<group>.<key>`)
+// - `client/core-ts/test/features.test.ts` (live `ClientCore` `prefs` topic + `prefs.set` `experimental` switches & `invalid_params`)
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "sql"
+import "store"
+import "views"
+
+fn b6e3_mk_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("b6e3_made_key_station_test failed: " + msg)
+  }
+}
+
+fn b6e3_mk_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+}
+
+fn b6e3_mk_wire(core : ClientCore, msg : String) -> String {
+  match core.handle_wire(msg) {
+    Some((txt, _)) => txt
+    None => ""
+  }
+}
+
+test "b6e3 made-key: all 7 session-addressed topics (chat, chatRow, chatPeek, chatFeedback, chatJobs, chatSubchats, imageNear) resolve new:<key> -> op.made" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-mk") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  let pend_key = "new:mk-1"
+
+  // Seed a pending chat op `new:mk-1` on `ws-choose/st1` before the station creates it.
+  let _ = core.local_outbox.create_pending_chat(rt, pend_key, "Pending Title", 1L, station=Some(station_addr))
+
+  // Before `op.made`: `chat` and `chatJobs` follow `new:mk-1`, `OF_A_SESSION` (`chatRow`, `chatPeek`, `chatFeedback`) return null/empty without error!
+  let pre_row = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let pre_peek = b6e3_mk_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chatPeek\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let pre_fb = b6e3_mk_wire(core, "{\"id\":3,\"subscribe\":{\"topic\":\"chatFeedback\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let pre_chat = b6e3_mk_wire(core, "{\"id\":4,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let pre_jobs = b6e3_mk_wire(core, "{\"id\":5,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let pre_img = b6e3_mk_wire(core, "{\"id\":6,\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"path\":\"/a.png\"}}")
+  let pre_sub = b6e3_mk_wire(core, "{\"id\":7,\"subscribe\":{\"topic\":\"chatSubchats\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"q\":\"\"}}")
+
+  b6e3_mk_must(pre_row.contains("\"value\":null"), "pre-made chatRow null: " + pre_row)
+  b6e3_mk_must(pre_peek.contains("\"value\":null") && st.asked.length() == 0, "pre-made chatPeek null with 0 cold HTTP fetches: " + pre_peek)
+  b6e3_mk_must(pre_fb.contains("\"reports\":[]"), "pre-made chatFeedback empty: " + pre_fb)
+  b6e3_mk_must(pre_chat.contains("\"value\":"), "pre-made chat value: " + pre_chat)
+  b6e3_mk_must(pre_jobs.contains("\"hasJobs\":false"), "pre-made chatJobs empty: " + pre_jobs)
+  b6e3_mk_must(pre_img.contains("\"value\":"), "pre-made imageNear value: " + pre_img)
+  b6e3_mk_must(pre_sub.contains("\"value\":"), "pre-made chatSubchats value: " + pre_sub)
+
+  // Station now creates the chat as `(made_session = "c-made-77", thread = 77)` with a row, feedback report, and running job!
+  match core.local_outbox.pending_of(pend_key) {
+    Some(op) => op.made = Some(("c-made-77", 77))
+    None => panic("missing pending op")
+  }
+  let chat_doc = "{\"id\":\"c-made-77\",\"session\":\"c-made-77\",\"thread\":77,\"title\":\"Made Chat Title\",\"agents\":[{\"id\":\"a1\",\"jobs\":[{\"id\":\"j-77\",\"session\":\"c-made-77\",\"name\":\"Dev Server\",\"state\":\"running\",\"port\":3000,\"command\":\"npm start\"}]}]}"
+  let chat_key = station_addr + ":0:c-made-77"
+  sim.chat_order.push(chat_key)
+  sim.chats.set(chat_key, SimChatRow::{
+    station: station_addr,
+    archived: 0,
+    id: "c-made-77",
+    ord: 1800000000.0,
+    thread: Some(77),
+    session: Some("c-made-77"),
+    pinned_at: None,
+    last_active: 1800000000L,
+    unread: 0,
+    tone: None,
+    asks: 0,
+    json: chat_doc,
+  })
+  let _ = store::put_thread_json(
+    core.db,
+    station_addr,
+    77,
+    "{\"id\":77,\"session\":\"c-made-77\",\"title\":\"Made Chat Title\",\"last\":1}",
+  )
+  let _ = store::put_workspace_pref(
+    core.db,
+    CH_WS,
+    "feedback",
+    "{\"feedback\":[{\"id\":\"f1\",\"number\":12,\"station\":\"st1\",\"session\":\"c-made-77\",\"title\":\"Broken\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"Fixed in main\",\"created_at\":1790000000}]}]}",
+  )
+
+  // Re-subscribing with the SAME `session: "new:mk-1"` resolves all 7 topics to `"c-made-77"` / thread `77`!
+  let post_row = b6e3_mk_wire(core, "{\"id\":11,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let post_peek = b6e3_mk_wire(core, "{\"id\":12,\"subscribe\":{\"topic\":\"chatPeek\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let post_fb = b6e3_mk_wire(core, "{\"id\":13,\"subscribe\":{\"topic\":\"chatFeedback\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let post_chat = b6e3_mk_wire(core, "{\"id\":14,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let post_jobs = b6e3_mk_wire(core, "{\"id\":15,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\"}}")
+  let post_img = b6e3_mk_wire(core, "{\"id\":16,\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"path\":\"/a.png\"}}")
+  let post_sub = b6e3_mk_wire(core, "{\"id\":17,\"subscribe\":{\"topic\":\"chatSubchats\",\"station\":\"" + station_addr + "\",\"session\":\"" + pend_key + "\",\"q\":\"\"}}")
+
+  b6e3_mk_must(post_row.contains("Made Chat Title"), "post-made chatRow resolves new: -> c-made-77: " + post_row)
+  b6e3_mk_must(post_peek.contains("Made Chat Title"), "post-made chatPeek resolves new: -> c-made-77: " + post_peek)
+  b6e3_mk_must(post_fb.contains("Fixed in main"), "post-made chatFeedback resolves new: -> c-made-77: " + post_fb)
+  b6e3_mk_must(post_chat.contains("c-made-77"), "post-made chat includes madeAs c-made-77: " + post_chat)
+  b6e3_mk_must(post_jobs.contains("\"hasJobs\":true") && post_jobs.contains("j-77"), "post-made chatJobs resolves new: -> thread 77: " + post_jobs)
+  b6e3_mk_must(post_img.contains("\"value\":"), "post-made imageNear value: " + post_img)
+  b6e3_mk_must(post_sub.contains("\"value\":"), "post-made chatSubchats value: " + post_sub)
+}
+
+test "b6e3 station-updates reactive clock: advancing runtime clock past 7d flips subscribed stationUpdates to stale: true" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"alpha\"}]}",
+  )
+  let fresh_built = rt.now() - views::STALE_BUILD_MS + 60000L
+  ch_overview(
+    core,
+    "st1",
+    "{\"id\":\"st1\",\"name\":\"alpha\",\"builtAt\":" +
+    fresh_built.to_string() +
+    ",\"updates\":[{\"id\":\"station\",\"installed\":true,\"version\":\"0.1.120\",\"latest\":\"0.1.120\",\"newer\":false,\"channel\":\"stable\",\"auto\":true,\"updatable\":true,\"state\":\"idle\"}]}",
+  )
+  core.choose_overview_came(ch_st("st1"))
+
+  let sub0 = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"stationUpdates\",\"scope\":\"" + CH_WS + "\"}}")
+  b6e3_mk_must(sub0.contains("\"items\":[]"), "6d+23h59m build with auto:true not shown yet: " + sub0)
+
+  rt.advance(59999)
+  b6e3_mk_must(core.drain_pending_wire_events().length() == 0, "quiet 1ms before 7d")
+
+  rt.advance(1)
+  let pushed = core.drain_pending_wire_events()
+  b6e3_mk_must(
+    pushed.length() > 0 && pushed[0].0.contains("\"stale\":true"),
+    "stationUpdates flips reactively at 7d deadline: " + (if pushed.length() > 0 { pushed[0].0 } else { "empty" }),
+  )
+}
+
+test "b6e3 station-os [2],[3]: keep_os writes only on OS change and stations/station show osIcon unless workspace emoji is set" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"},{\"id\":\"st2\",\"name\":\"box\"}]}",
+  )
+  let count_puts = fn() -> Int {
+    match core.db.all("SELECT value FROM workspace_pref WHERE workspace = ? AND key = 'stationOs'", params=[base_codec::json_str(CH_WS)]) {
+      sql::SqlResult::Ok(rows) => rows.length()
+      sql::SqlResult::Err(_) => 0
+    }
+  }
+  b6e3_mk_must(count_puts() == 0, "initially no stationOs pref")
+
+  // Before host reading: `stations` row has no `icon`.
+  let init_stations = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"}}")
+  b6e3_mk_must(!init_stations.contains("glyph:linux"), "no icon before host reading: " + init_stations)
+
+  // Host reading arrives with Linux 6.8.0 -> kept once; second Linux 6.9.1 reading does not change `stationOs`; Test OS ignored; macOS recorded.
+  core.keep_os(ch_st("st1"), Some("Linux 6.8.0"))
+  let v1 = store::get_workspace_pref(core.db, CH_WS, "stationOs")
+  core.station_host.touched = false
+  core.keep_os(ch_st("st1"), Some("Linux 6.9.1"))
+  b6e3_mk_must(!core.station_host.touched, "same OS kind Linux 6.9.1 writes nothing")
+  core.keep_os(ch_st("st2"), Some("Test OS"))
+  b6e3_mk_must(!core.station_host.touched, "Test OS writes nothing")
+  core.keep_os(ch_st("st2"), Some("macOS 15.2"))
+  b6e3_mk_must(core.station_host.touched, "new OS kind macOS writes once")
+  let kept = match store::get_workspace_pref(core.db, CH_WS, "stationOs") {
+    sql::SqlResult::Ok(Some(txt)) => txt
+    _ => ""
+  }
+  let _ = v1
+  b6e3_mk_must(kept == "{\"st1\":\"linux\",\"st2\":\"macos\"}", "keptOs matches: " + kept)
+
+  // `stations` and `station` show `icon: "glyph:linux"` and `osIcon: true` when station has no workspace `emoji`.
+  let after_host_stations = b6e3_mk_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"}}")
+  let after_host_page = b6e3_mk_wire(core, "{\"id\":3,\"subscribe\":{\"topic\":\"station\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\"}}")
+  b6e3_mk_must(after_host_stations.contains("\"icon\":\"glyph:linux\"") && after_host_stations.contains("\"osIcon\":true"), "stations osIcon: " + after_host_stations)
+  b6e3_mk_must(after_host_page.contains("\"icon\":\"glyph:linux\"") && after_host_page.contains("\"osIcon\":true"), "station page osIcon: " + after_host_page)
+
+  // Workspace sets custom `emoji: "🦊"` -> `emoji` shown, `osIcon` omitted!
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\",\"emoji\":\"🦊\"}]}",
+  )
+  let marked_stations = b6e3_mk_wire(core, "{\"id\":4,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"}}")
+  b6e3_mk_must(
+    marked_stations.contains("\"emoji\":\"🦊\"") && !marked_stations.contains("\"glyph:linux\"") && !marked_stations.contains("\"osIcon\":true"),
+    "workspace emoji overrides osIcon: " + marked_stations,
+  )
+}
+
+test "b6e3 station-words [1],[3]: shared_row_words and station_http_error translate station keys in device language" {
+  // Case 1: `shared_row_words`
+  let row1 = b6e3_mk_parse("{\"id\":\"k\",\"title\":\"\",\"last\":{\"seq\":1,\"authorKind\":\"person\",\"author\":\"local\",\"authorName\":null,\"text\":\"\",\"quotedOnly\":true}}")
+  let named1 = b6e3_mk_parse("{\"thread\":{\"surface\":\"ember\",\"channel\":\"CHAT\",\"title\":null,\"autoTitle\":null},\"firstText\":null,\"channelName\":null}")
+  let w1 = shared_row_words(row1, named1, true, true, "en")
+  b6e3_mk_must(
+    j_str(w1, "title") == "New chat" &&
+    j_str(shared_field(w1, "last"), "authorName") == "Admin" &&
+    j_str(shared_field(w1, "last"), "text") == "Quoted a message" &&
+    base_codec::json_get(shared_field(w1, "last"), "quotedOnly").is_none(),
+    "shared_row_words ember + quotedOnly + localAdmin: " + base_codec::json_stringify(w1),
+  )
+  let dm = shared_row_words(
+    b6e3_mk_parse("{\"title\":\"\"}"),
+    b6e3_mk_parse("{\"thread\":{\"surface\":\"slack:T\",\"channel\":\"D1\",\"title\":null,\"autoTitle\":null},\"firstText\":null,\"channelName\":null}"),
+    false,
+    false,
+    "en",
+  )
+  let dm_k = "station.chat." + "directMessage"
+  b6e3_mk_must(j_str(dm, "title") == i18n::tr("en", dm_k) && j_str(dm, "title") == "DM", "Slack DM title: " + j_str(dm, "title"))
+  let first = shared_row_words(
+    b6e3_mk_parse("{\"title\":\"\"}"),
+    b6e3_mk_parse("{\"thread\":{\"surface\":\"slack:T\",\"channel\":\"C1\",\"title\":null,\"autoTitle\":null},\"firstText\":\"<@U1> deploy  it\\nmore\",\"channelName\":null}"),
+    false,
+    false,
+    "en",
+  )
+  b6e3_mk_must(j_str(first, "title") == "deploy it", "Slack firstText title: " + j_str(first, "title"))
+  let plan = shared_row_words(
+    b6e3_mk_parse("{\"title\":\"\"}"),
+    b6e3_mk_parse("{\"thread\":{\"surface\":\"ember\",\"title\":\" Plan \",\"autoTitle\":null}}"),
+    false,
+    false,
+    "en",
+  )
+  b6e3_mk_must(j_str(plan, "title") == "Plan", "trimmed thread title")
+  let legacy = b6e3_mk_parse("{\"id\":\"k\",\"title\":\"新对话\",\"last\":{\"author\":\"x\",\"authorKind\":\"person\",\"authorName\":\"Ann\",\"text\":\"hi\"}}") // non-ui: legacy fixture
+  let legacy_out = shared_row_words(legacy, base_codec::json_null(), false, false, "en")
+  b6e3_mk_must(base_codec::json_stringify(legacy_out) == base_codec::json_stringify(legacy), "legacy worded row unchanged")
+
+  // Case 3: `station_http_error` translates `station.<group>.<key>` and preserves plain error strings!
+  let outside_k = "station.files." + "outside"
+  let e_zh = station_http_error("zh", 403, "{\"error\":\"station.files.outside\"}".to_bytes())
+  b6e3_mk_must(
+    e_zh.message == i18n::tr("zh", outside_k) && e_zh.message != outside_k,
+    "403 station.files.outside translated in zh: " + e_zh.message,
+  )
+  let e_plain = station_http_error("zh", 400, "{\"error\":\"after must be an integer\"}".to_bytes())
+  b6e3_mk_must(e_plain.message == "after must be an integer", "400 plain error preserved: " + e_plain.message)
+  let e_en = station_http_error("en", 404, "{\"error\":\"station.files.notFound\"}".to_bytes())
+  b6e3_mk_must(e_en.message == "No such file", "404 station.files.notFound in en: " + e_en.message)
+}
+
+test "b6e3 features [4]: live ClientCore prefs subscription reflects experimental switches and rejects invalid/graduated ids with invalid_params" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let sub0 = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"prefs\"}}")
+  b6e3_mk_must(
+    sub0.contains("\"experimental\":{}") &&
+    sub0.contains("\"board\":false") &&
+    !sub0.contains("\"terminal\":") &&
+    sub0.contains("\"experimentalItems\":[{\"id\":\"board\"") &&
+    sub0.contains("\"selectionIntent\"") &&
+    sub0.contains("\"cmdQuote\""),
+    "initial prefs experimental view: " + sub0,
+  )
+
+  let set_on = b6e3_mk_wire(core, "{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"board\":true,\"selectionIntent\":true}}}")
+  b6e3_mk_must(set_on.contains("\"ok\":null"), "prefs.set board+selectionIntent ok: " + set_on)
+  let get_on = b6e3_mk_wire(core, "{\"id\":3,\"call\":\"prefs.get\",\"params\":{}}")
+  b6e3_mk_must(
+    get_on.contains("\"experimental\":{\"board\":true,\"selectionIntent\":true}") &&
+    get_on.contains("\"features\":{\"board\":true,\"selectionIntent\":true"),
+    "prefs.get reflects enabled switches: " + get_on,
+  )
+
+  // Refused: unknown id, beta/station id, graduated `chatPage`/`farviewNative`, non-boolean value -> `invalid_params`
+  for bad in [
+    "{\"experimental\":{\"gone\":true}}",
+    "{\"experimental\":{\"terminal\":true}}",
+    "{\"experimental\":{\"chatPage\":true}}",
+    "{\"experimental\":{\"farviewNative\":true}}",
+    "{\"experimental\":{\"board\":\"on\"}}",
+  ] {
+    let resp = b6e3_mk_wire(core, "{\"id\":9,\"call\":\"prefs.set\",\"params\":" + bad + "}")
+    b6e3_mk_must(resp.contains("\"code\":\"invalid_params\""), "refused " + bad + ": " + resp)
+  }
+
+  // Turning off via `null` and `false` clears `experimental` back to `{}`.
+  let _ = b6e3_mk_wire(core, "{\"id\":10,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"board\":null}}}")
+  let _ = b6e3_mk_wire(core, "{\"id\":11,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"selectionIntent\":false}}}")
+  let get_off = b6e3_mk_wire(core, "{\"id\":12,\"call\":\"prefs.get\",\"params\":{}}")
+  b6e3_mk_must(
+    get_off.contains("\"experimental\":{}") && get_off.contains("\"features\":{\"board\":false,\"selectionIntent\":false"),
+    "experimental cleared when last switch turned off: " + get_off,
+  )
+}

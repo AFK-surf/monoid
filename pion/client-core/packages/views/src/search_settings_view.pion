@@ -528,6 +528,169 @@ pub fn project_settings(
   ]))
 }
 
+fn extract_station_software_ssv(doc : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_get(doc, "software") {
+    Some(base_codec::Json::Obj(fs)) => return base_codec::Json::Obj(fs)
+    _ => ()
+  }
+  match base_codec::json_get(doc, "overview") {
+    Some(ov) =>
+    match base_codec::json_get(ov, "software") {
+      Some(base_codec::Json::Obj(fs)) => return base_codec::Json::Obj(fs)
+      _ => ()
+    }
+    None => ()
+  }
+  let src = match base_codec::json_get(doc, "updates") {
+    Some(base_codec::Json::Arr(_)) => doc
+    _ =>
+    match base_codec::json_get(doc, "overview") {
+      Some(ov) => ov
+      None => base_codec::json_null()
+    }
+  }
+  match base_codec::json_get(src, "updates") {
+    Some(base_codec::Json::Arr(us)) => {
+      for i in 0..<us.length() {
+        let u = us[i]
+        if j_str(u, "id") == "station" {
+          match u {
+            base_codec::Json::Obj(ufs) => {
+              if base_codec::json_get(u, "builtAt").is_some() {
+                return u
+              }
+              match base_codec::json_get(src, "builtAt") {
+                Some(bt) => {
+                  let merged = ufs.copy()
+                  merged.push(("builtAt", bt))
+                  return base_codec::Json::Obj(merged)
+                }
+                None => return u
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_null()
+}
+
+fn workspace_manages_ssv(db : sql::Sql, ws_scope : String) -> Bool {
+  if ws_scope.length() == 0 {
+    return true
+  }
+  match store::get_workspace(db, ws_scope) {
+    sql::SqlResult::Ok(Some(wr)) => {
+      let ws_doc = parse_json_or_null(wr.json)
+      match j_opt_str(ws_doc, "role") {
+        Some(role) => role == "owner" || role == "admin"
+        None => true
+      }
+    }
+    _ => true
+  }
+}
+
+fn dismissed_updates_map_ssv(db : sql::Sql) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(prefs) =>
+    match base_codec::json_get(prefs, "stationUpdatesDismissed") {
+      Some(base_codec::Json::Obj(fs)) => {
+        for i in 0..<fs.length() {
+          match fs[i].1 {
+            base_codec::Json::Str(v) => if v.length() > 0 { out.set(fs[i].0, v) }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  out
+}
+
+fn station_doc_online_ssv(db : sql::Sql, address : String, doc : base_codec::Json) -> Bool {
+  let doc_on = match base_codec::json_get(doc, "online") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => true
+  }
+  if !doc_on {
+    return false
+  }
+  match store::get_station_doc(db, address, kind="link") {
+    sql::SqlResult::Ok(Some(lrow)) => {
+      let ldoc = parse_json_or_null(lrow.json)
+      let st = j_str(ldoc, "state")
+      if st.length() > 0 {
+        return !link_down(st, j_opt_str(ldoc, "last"), j_opt_str(ldoc, "cause"))
+      }
+    }
+    _ => ()
+  }
+  true
+}
+
+fn round_percent_ssv(sw : base_codec::Json) -> Option[Int] {
+  match base_codec::json_get(sw, "percent") {
+    Some(base_codec::Json::Num(d, _)) => {
+      if d != d {
+        return None
+      }
+      let rounded = (d + 0.5).floor().to_int()
+      let clamped = if rounded < 0 { 0 } else if rounded > 100 { 100 } else { rounded }
+      Some(clamped)
+    }
+    _ => None
+  }
+}
+
+/// Earliest future `builtAt + STALE_BUILD_MS` (`> now_ms`) among `updatable` stations in `ws_scope`.
+pub fn next_station_updates_stale_at(
+  db : sql::Sql,
+  ws_scope : String,
+  now_ms : Int64,
+) -> Option[Int64] {
+  if !workspace_manages_ssv(db, ws_scope) {
+    return None
+  }
+  let st_rows = match store::list_workspace_stations_merged(db, ws_scope) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => return None
+  }
+  let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
+  let mut earliest : Option[Int64] = None
+  for i in 0..<st_rows.length() {
+    let r = st_rows[i]
+    if prefix.length() > 0 && !r.address.starts_with(prefix) {
+      continue
+    }
+    let doc = parse_json_or_null(r.json)
+    let sw = extract_station_software_ssv(doc)
+    if !j_bool(sw, "updatable") {
+      continue
+    }
+    match j_opt_int64(sw, "builtAt") {
+      Some(bt) =>
+      if bt > 0L {
+        let target = bt + STALE_BUILD_MS
+        if target > now_ms {
+          match earliest {
+            None => earliest = Some(target)
+            Some(cur) => if target < cur { earliest = Some(target) }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  earliest
+}
+
 /// Project `stationUpdates` topic (`station-updates.ts`):
 /// lists stations waiting for a person to update them (omitting auto-updated unless stale >7d,
 /// omitting offline unless currently updating, omitting dismissed non-stale releases).
@@ -536,12 +699,22 @@ pub fn project_station_updates(
   ws_scope : String,
   now_ms : Int64,
   allow_station : Option[(String) -> Bool] = None,
+  is_online : Option[(String) -> Bool] = None,
   lang : String = "zh",
 ) -> sql::SqlResult[base_codec::Json] {
+  if !workspace_manages_ssv(db, ws_scope) {
+    return sql::SqlResult::Ok(base_codec::json_obj([
+      ("items", base_codec::json_arr([])),
+      ("offered", base_codec::json_int(0)),
+      ("labelText", base_codec::json_str("")),
+      ("titleText", base_codec::json_str(i18n::tr(lang, "core-views.stationUpdates.title"))),
+    ]))
+  }
   let st_rows = match store::list_workspace_stations_merged(db, ws_scope) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
+  let dismissed_map = dismissed_updates_map_ssv(db)
   let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
   let items : Array[base_codec::Json] = []
   let mut offered = 0
@@ -562,27 +735,17 @@ pub fn project_station_updates(
       Some(nm) => nm
       None => r.address
     }
-    let online = match base_codec::json_get(doc, "online") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => true
+    let online_base = station_doc_online_ssv(db, r.address, doc)
+    let online = match is_online {
+      Some(pred) => online_base && pred(r.address)
+      None => online_base
     }
-    let sw = match base_codec::json_get(doc, "software") {
-      Some(s) => s
-      None =>
-      match base_codec::json_get(doc, "overview") {
-        Some(ov) =>
-        match base_codec::json_get(ov, "software") {
-          Some(s) => s
-          None => base_codec::json_null()
-        }
-        None => base_codec::json_null()
-      }
-    }
+    let sw = extract_station_software_ssv(doc)
     if !j_bool(sw, "updatable") {
       continue
     }
     let stale = match j_opt_int64(sw, "builtAt") {
-      Some(bt) => bt > 0.to_int64() && now_ms > bt && (now_ms - bt) >= stale_build_ms_ssv
+      Some(bt) => is_build_stale(bt, now_ms)
       None => false
     }
     if j_bool(sw, "auto") && !stale {
@@ -603,7 +766,10 @@ pub fn project_station_updates(
     }
     let channel = j_str(sw, "channel")
     let latest = j_str(sw, "latest")
-    let dismissed = j_opt_str(doc, "dismissedUpdate")
+    let dismissed = match dismissed_map.get(r.address) {
+      Some(d) => Some(d)
+      None => j_opt_str(doc, "dismissedUpdate")
+    }
     if state == "offered" && !stale {
       match dismissed {
         Some(d) => if d == channel + ":" + latest { continue }
@@ -653,7 +819,7 @@ pub fn project_station_updates(
       row.push(("stale", base_codec::json_bool(true)))
     }
     if state == "updating" {
-      push_opt_int(row, "percent", j_opt_int(sw, "percent"))
+      push_opt_int(row, "percent", round_percent_ssv(sw))
     }
     items.push(base_codec::json_obj(row))
   }

@@ -1,6 +1,7 @@
 // Call routing (`handle_request`): local reads, station operations, local calls, router.
 
 import "base_codec"
+import "i18n"
 import "protocol"
 import "views"
 
@@ -70,6 +71,9 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
+  if !call_name.starts_with("client.") {
+    self.use_count_call(call_name)
+  }
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
       Some(ev) => return Some(ev)
@@ -93,6 +97,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
     "chat.read" => return self.call_chat_read(req, id, call_name, params)
     "profile.put" if is_profile_models_call(call_name, params) => return self.call_profile_models(id, params)
+    "login.new" | "login.code" | "login.drop" | "profile.newClaudeToken" | "profile.loginToken" | "profile.addModel" =>
+    return self.call_direct_profile_login_op(id, call_name, params)
     "profiles.reorder" => return self.call_profiles_reorder(id, params)
     "station.join" => return self.call_station_join(id, params)
     "device.add" => return self.call_device(id, call_name, params)
@@ -237,6 +243,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "auth.begin" => self.call_auth_begin(req, id, params)
     "auth.complete" => self.call_auth_complete(req, id, params)
     "auth.cancel" => self.call_auth_cancel(req, id)
+    "auth.signOut" if self.is_comma_provider() => self.call_comma_sign_out(id, params)
+    "auth.password" if self.is_comma_provider() => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "core-misc.comma.sign_in") }))
     "preset.copy" => self.call_preset_copy(req, id, params)
     "prefs.get" => self.call_prefs_get(req, id)
     "prefs.set" => self.call_prefs_set(req, id, params)
@@ -313,9 +321,10 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           if !self.can_read_station(st_target) {
             return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
           }
-          // (a read; `memory.put`, where a 409 refusal must reach the page; and `signin.fill`, which carries
+          // (a read; `memory.put`, where a 409 refusal must reach the page; `move.start`/`move.back`/`move.stop`,
+          // which go to the station at once and surface 409 refusals; and `signin.fill`, which carries
           // credentials that must never enter the outbox and whose station refusal must reach the sign-in card)
-          if req.method == "GET" || call_name == "memory.put" || call_name == "signin.fill" {
+          if req.method == "GET" || call_name == "memory.put" || call_name == "signin.fill" || call_name == "move.start" || call_name == "move.back" || call_name == "move.stop" {
             return Some(self.call_station_read(id, call_name, req, st_target))
           }
         }

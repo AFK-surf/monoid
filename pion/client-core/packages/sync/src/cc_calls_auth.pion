@@ -10,6 +10,9 @@ import "views"
 // ── Batch 2 calls: auth / vault / preset ──
 /// `auth.begin`.
 fn ClientCore::call_auth_begin(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if self.is_comma_provider() {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "core-misc.comma.sign_in") }))
+  }
   self.auth_seq += 1
   let redirect_uri = match proto_str(params, "redirect_uri") {
     Some(s) => s
@@ -69,6 +72,9 @@ fn ClientCore::call_auth_begin(self : ClientCore, req : protocol::CoreRequest, i
 
 /// `auth.complete`.
 fn ClientCore::call_auth_complete(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if self.is_comma_provider() {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "core-misc.comma.sign_in") }))
+  }
   let outcome = match proto_str(params, "query") {
     Some(q) => self.login_flow.complete_oauth_query(q, lang=self.lang)
     None => {
