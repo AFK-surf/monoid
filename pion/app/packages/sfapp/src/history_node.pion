@@ -48,11 +48,17 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
     }
   }
   sf::nav_bar_node(v, fn() { sfbase::tr("common.back") }, fn() { sfbase::tr("android-chat.history.title") }, fn() { sfbase::go_back() |> ignore }, top=fn() { frame().top }, trailing_shown=fn() { (agent() is Some(_) && history_tab.get() == 0) || (title() != "" && link() != "") }, trailing=fn(e) {
-    e.show(at_once=true, fn() { agent() is Some(_) && history_tab.get() == 0 }, fn(f) {
+    let filter_shown = fn() { agent() is Some(_) && history_tab.get() == 0 }
+    let filter_on = signals::signal(signals::untracked(filter_shown))
+    e.reacts(filter_shown, fn(on) { view::transition(within=e, fn() { filter_on.set(on) }) }, at_start=false)
+    e.show(along_row=true, fn() { filter_on.get() }, fn(f) {
       let on = fn() { sfpages::history_only_io() }
       sf::round_key_node(f, "filter", fn() { sf::t("web-main.history.onlyIo") }, fn() { sfpages::history_only_io_flip() }, icon_size=18.0, ink=fn() { if on() { sf::theme().p.accent } else { sf::theme().p.text } }, loc="src/sfapp/history_node.mbt:49:9-56:10@stillfail")
     }, loc="src/sfapp/history_node.mbt:47:7-57:9@stillfail")
-    e.show(at_once=true, fn() { title() != "" && link() != "" }, fn(k) {
+    let copy_shown = fn() { title() != "" && link() != "" }
+    let copy_on = signals::signal(signals::untracked(copy_shown))
+    e.reacts(copy_shown, fn(on) { view::transition(within=e, fn() { copy_on.set(on) }) }, at_start=false)
+    e.show(along_row=true, fn() { copy_on.get() }, fn(k) {
       sf::round_key_node(k, "copy", fn() { sfbase::tr("web-mobile.history.copyLink") }, fn() {
         sfbase::copy_chat_link(signals::untracked(title), signals::untracked(link))
       }, icon_size=18.0, loc="src/sfapp/history_node.mbt:59:9-61:27@stillfail")

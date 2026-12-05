@@ -49,6 +49,7 @@ fn ClientCore::personal_put_seen(self : ClientCore, chain : Array[form::Json], n
   }
   if chain.length() > 0 {
     st.unheld = false
+    self.pair_personal_moved()
   }
   // (what is seen makes a first vault's candidate too: the pages showing the vaults told)
   if st.prereg.is_some() {
@@ -291,6 +292,7 @@ fn ClientCore::personal_heard_now_k(
       // (told only where it changed: what is told asks the stations refusing this device again)
       if self.personal_stands() != was {
         self.pair_told(false, true)
+        self.pair_personal_moved()
       }
       // (a station of theirs answered: what is pending here is brought to them now)
       if stations {

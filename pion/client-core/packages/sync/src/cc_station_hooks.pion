@@ -24,6 +24,7 @@ fn ClientCore::wire_station_hooks(
   let rt = self.rt
   let local_outbox = self.local_outbox
   let target_ws = events.workspace
+  events.log_indices = Some(self.log_indices)
   events.shared_lang = self.lang
   let contacts = self.station_contacts
   let clock = self.choose.wall_now
@@ -240,10 +241,10 @@ fn ClientCore::wire_station_hooks(
     self.local_outbox.retire_renamed_rows(st, rows)
     self.notices_rows_changed(st, rows, first)
   })
-  events.set_on_overview_written(fn(st : String, batch_updates : Array[base_codec::Json]) -> Unit {
+  events.set_on_overview_written(fn(st : String, origin_changed : Bool, batch_updates : Array[base_codec::Json]) -> Unit {
     self.choose_overview_came(st)
     self.forms_station_changed(st)
-    self.station_origin_noted(st)
+    if origin_changed { self.station_origin_noted(st) }
     if batch_updates.length() > 0 {
       self.software_batch_updates(st, batch_updates)
     }

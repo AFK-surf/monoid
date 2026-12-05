@@ -10,6 +10,7 @@
 // core wrote is held read-only (`read_only`, its handle too: `Sql::set_read_only`): nothing is migrated or written in
 // it.
 
+import "base_codec"
 import "effect"
 import "protocol"
 import "shell"
@@ -33,6 +34,10 @@ struct AccountDbSlot {
 /// The session's databases: one slot an account signed in here, and the signed-out `:memory:` one.
 struct AccountDbPool {
   mut first_chats : Option[effect::Deferred[Unit]]
+  dir : String
+  histories : Map[String, FormerHistory]
+  publishing_import : Map[String, Bool]
+  opening : Map[String, Bool]
   slots : Map[String, AccountDbSlot]
   /// The accounts whose databases are to be deleted once nothing holds them (`pool_forget_db`).
   pending_delete : Map[String, Bool]
@@ -44,8 +49,8 @@ struct AccountDbPool {
   mut next_gen : Int
 }
 
-fn AccountDbPool::new() -> AccountDbPool {
-  AccountDbPool::{ first_chats: None, slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1 }
+fn AccountDbPool::new(dir : String = "") -> AccountDbPool {
+  AccountDbPool::{ dir, publishing_import: Map::new(), histories: Map::new(), opening: Map::new(), first_chats: None, slots: Map::new(), pending_delete: Map::new(), mem: None, opened: 0, closed: 0, next_gen: 1 }
 }
 
 fn AccountDbPool::gen_next(self : AccountDbPool) -> Int {
@@ -92,11 +97,19 @@ fn AccountDbPool::slot(self : AccountDbPool, sub : String) -> Option[AccountDbSl
 /// closed and the file deleted first (`data.ts` `accounts`: a sign-in after a sign-out opens after its delete), so a
 /// sign-in again starts empty.
 fn AccountDbPool::open(self : AccountDbPool, sh : shell::Shell, sub : String) -> Result[AccountDbSlot, String] {
+  if self.opening.contains(sub) { return Err("account database is opening") }
+  self.opening.set(sub,true)
+  let result = self.open_once(sh,sub)
+  self.opening.remove(sub)
+  result
+}
+
+fn AccountDbPool::open_once(self : AccountDbPool, sh : shell::Shell, sub : String) -> Result[AccountDbSlot, String] {
   if sub.length() == 0 {
     return Err("account_sub_mismatch: empty subject")
   }
   if self.pending_delete.get(sub).is_some() {
-    match self.purge(sh, sub) {
+    match self.purge_once(sh, sub) {
       Ok(_) => ()
       // (the old file could not be deleted: never opened again as it is, the deletion still owed)
       Err(e) => return Err("account database of a sign-out not deleted: " + e)
@@ -106,9 +119,11 @@ fn AccountDbPool::open(self : AccountDbPool, sh : shell::Shell, sub : String) ->
     Some(slot) => return Ok(slot)
     None => ()
   }
-  match open_account_db_slot(sh, encode_account_db_name(sub)) {
+  match open_account_db_slot(sh, encode_account_db_name(sub), dir=self.dir) {
     Err(e) => Err(e)
     Ok((db, read_only)) => {
+      if self.pending_delete.contains(sub) { db.close(); return Err("account signed out during open") }
+      match self.slots.get(sub) { Some(held) => { db.close(); return Ok(held) }; None => () }
       let slot = AccountDbSlot::{ sub: sub, db: db, read_only: read_only, staged: 0, gen: self.gen_next() }
       self.slots.set(sub, slot)
       self.opened += 1
@@ -121,6 +136,7 @@ fn AccountDbPool::open(self : AccountDbPool, sh : shell::Shell, sub : String) ->
 fn AccountDbPool::close(self : AccountDbPool, sub : String) -> Unit {
   match self.slots.get(sub) {
     Some(slot) => {
+      match self.histories.get(sub) { Some(job) => { job.stop(); self.histories.remove(sub) }; None => () }
       self.slots.remove(sub)
       slot.db.close()
       self.closed += 1
@@ -132,13 +148,32 @@ fn AccountDbPool::close(self : AccountDbPool, sub : String) -> Unit {
 /// `sub`'s database closed (whoever still holds it as staged: their staging goes nowhere, `pool_unstage` by its
 /// `gen`) and its file deleted, no longer waiting; a deletion refused stays owed (`pending_delete`).
 fn AccountDbPool::purge(self : AccountDbPool, sh : shell::Shell, sub : String) -> Result[Unit, String] {
+  if self.opening.contains(sub) { return Err("account database is opening") }
+  self.opening.set(sub,true)
+  let result = self.purge_once(sh,sub)
+  self.opening.remove(sub)
+  result
+}
+
+fn AccountDbPool::purge_once(self : AccountDbPool, sh : shell::Shell, sub : String) -> Result[Unit, String] {
+  let name = encode_account_db_name(sub)
   self.close(sub)
-  match sql::delete_db(sh, encode_account_db_name(sub)) {
+  match sql::delete_db(sh, name) {
     sql::SqlResult::Err(e) => {
       log_runtime_warn("account database not deleted (" + sub + "): " + e.to_string())
       Err(e.to_string())
     }
     sql::SqlResult::Ok(_) => {
+      match delete_storage_key(sh, "db-damaged/" + name) {
+        Err(e) => log_runtime_warn("could not clear damage marker for " + name + ": " + e)
+        Ok(_) => ()
+      }
+      if former_file_exists(self.dir) {
+        if self.publishing_import.contains("former-imported/" + name) { return Err("former import marker write pending") }
+        write_storage_json(sh, "former-imported/" + name, former_mark("signed_out"))?
+        if sync_accounts_dir(self.dir) != 0 { return Err("could not sync former account marker") }
+      }
+      if self.dir != "" && sync_accounts_dir(self.dir + "/databases") != 0 { return Err("could not sync deleted database") }
       self.pending_delete.remove(sub)
       Ok(())
     }
@@ -172,6 +207,8 @@ fn AccountDbPool::close_all(self : AccountDbPool, sh : shell::Shell) -> Unit {
     Some(d) => { self.first_chats = None; let _ = d.succeed(()) }
     None => ()
   }
+  for k in self.histories.keys() { match self.histories.get(k) { Some(job) => job.stop(); None => () } }
+  self.histories.clear()
   let ks = self.slots.keys()
   for i in 0..<ks.length() {
     self.close(ks[i])
@@ -261,7 +298,7 @@ fn pool_staged_valid(sess : RuntimeSession, sub : String, gen : Int) -> Bool {
 /// `sub`'s database for a staging (a sign-in or a switch about to mount it): the one held, else opened, held open
 /// till `pool_unstage` whether or not its account is signed in meanwhile.
 fn pool_stage(sess : RuntimeSession, sub : String) -> Result[AccountDbSlot, String] {
-  match sess.pool.open(sess.sh, sub) {
+  match open_runtime_account(sess,sub) {
     Err(e) => Err(e)
     Ok(slot) => {
       slot.staged += 1
@@ -286,7 +323,7 @@ fn pool_unstage(sess : RuntimeSession, sub : String, gen : Int) -> Unit {
 /// cannot be opened is left for its next read to open.
 fn pool_open_signed_in(sess : RuntimeSession) -> Unit {
   for a in sess.accounts {
-    match sess.pool.open(sess.sh, a.sub) {
+    match open_runtime_account(sess,a.sub) {
       Ok(_) => ()
       Err(e) => log_runtime_warn("account database not opened (" + a.sub + "): " + e)
     }
@@ -324,5 +361,27 @@ fn pool_chats_sent(sess : RuntimeSession, topic : protocol::Topic) -> Unit {
       let _ = d.succeed(())
     }
     None => ()
+  }
+}
+
+fn open_runtime_account(sess : RuntimeSession, sub : String) -> Result[AccountDbSlot, String] {
+  let held = sess.pool.slots.get(sub)
+  match sess.pool.open(sess.sh, sub) {
+    Ok(slot) => {
+      if held.is_none() {
+        let history = import_former_account(sess.sh, sess.dir, slot.db, sess.accounts, sub)
+        // Reading old device records can deliver a sign-out while the import starts.
+        match sess.pool.slots.get(sub) {
+          Some(current) if current.gen == slot.gen => ()
+          _ => {
+            match history { Some(job) => job.stop(); None => () }
+            return Err("account changed during import")
+          }
+        }
+        match history { Some(job) => sess.pool.histories.set(sub, job); None => () }
+      }
+      Ok(slot)
+    }
+    Err(e) => Err(e)
   }
 }

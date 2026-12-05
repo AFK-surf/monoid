@@ -195,24 +195,25 @@ fn test_farview_env_fv_state_dir(w : World, base : String) -> Result[Unit, Strin
   // Reads $FV_STATE_DIR directly from environment (matching Farview release 29078d90)!
   let script = "#!/bin/sh\n" +
   "URL=\"$3\"\n" +
-  "printf '%s' \"$URL\" > \"" + url_record + "\"\n" +
+  "if [ \"$URL\" != 'about:blank' ]; then printf '%s' \"$URL\" > \"" + url_record + "\"; fi\n" +
   "if [ -z \"$FV_STATE_DIR\" ]; then exit 2; fi\n" +
   "printf '{\"pid\":%d,\"port\":24566,\"agent\":24567,\"frame\":24568}' \"$$\" > \"$FV_STATE_DIR/host.json\"\n" +
   "exec sleep 60\n"
   if fs_write(w, script_path, script).is_err() { return Err("write fake_farview.sh failed") }
+  if fs_write(w, base + "/agent.exe", "fixture").is_err() { return Err("write Farview agent fixture failed") }
   let _ = chmod(script_path.as_cstr(), 493)
   let mgr = host_connects::BrowserManager::new(base + "/fv", script_path, None)
   let mut err_msg : Option[String] = None
   scope(w, fn(s : Scope) -> Unit {
     match mgr.handle_browser_tool(w, s, browser_proto::BrowserToolRequest::{
       session: "chat:c-alpha",
-      action: "endpoint",
+      action: "open",
       tab: None,
       url: Some("https://example.org/login"),
       engine: Some(browser_proto::BrowserEngine::Farview),
     }) {
       Ok(opened) => {
-        if !opened.ok || !opened.running || opened.tabs.length() != 1 || opened.tabs[0].agent_port != 24567 {
+        if !opened.ok || !opened.running || opened.tabs.length() != 2 || opened.tabs[1].agent_port != 24567 {
           err_msg = Some("expected published agent_port 24567")
         }
       }
@@ -692,6 +693,12 @@ pub fn main(w : World) -> Int {
     for i in 3..<args.length() { reqs.push(args[i]) }
     return run_interop_verify(w, args[2], reqs)
   }
+  if args.length() >= 2 && args[1] == "--screen-stream" {
+    match test_screen_stream_release_parity(w) {
+      Ok(_) => { io_println(w, "PASS: screen_stream_release_parity"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   let base = "/tmp/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
   let hub_only = args.length() >= 2 && args[1] == "--terminal-hub"
@@ -755,6 +762,14 @@ pub fn main(w : World) -> Int {
   }
   match test_group_fallback_late_ack_preserves_card_raw(w, base) {
     Ok(_) => io_println(w, "PASS: group_fallback_late_ack_preserves_card_raw")
+    Err(e) => return fail(w, e)
+  }
+  match test_machine_sessions_concurrency(w, base) {
+    Ok(_) => io_println(w, "PASS: machine_sessions_concurrency")
+    Err(e) => return fail(w, e)
+  }
+  match test_screen_stream_release_parity(w) {
+    Ok(_) => io_println(w, "PASS: screen_stream_release_parity")
     Err(e) => return fail(w, e)
   }
   0

@@ -30,6 +30,7 @@ async function start(n, ports) {
   await once(server, "listening");
   const connected = once(server, "connection");
   const child = spawn(binary, ["run", "--app", data, "--data", data, "--launcher-pipe", name, "--launcher-ports", ports.join(",")], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_SCREEN_SVC: join(data, "missing-screen-service.exe") },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const ended = once(child, "exit");
@@ -87,6 +88,22 @@ try {
   assert.equal(JSON.parse(await readFile(join(runDir, "mcp.json"), "utf8")).port, ports[0]);
   assert.match(await cli("status"), /0\.1\.0/);
   step("status answered on status.sock");
+
+  // The agents door serves these local administration routes. The fake launcher does not forward its public port.
+  const { port: agentsPort } = served.find(({ serving }) => serving === "mcp");
+  const admin = `http://127.0.0.1:${agentsPort}/admin-api`;
+  const overview = await fetch(admin + "/overview", { signal: AbortSignal.timeout(10000) });
+  assert.equal(overview.status, 200);
+  assert.deepEqual((await overview.json()).screenService, {
+    on: false, running: false, canChange: false, available: false, manage: true,
+  });
+  const changeScreenService = body => fetch(admin + "/screen-service", {
+    method: "PUT", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(20000),
+  });
+  assert.equal((await changeScreenService('{"on":"true"}')).status, 400);
+  const unavailable = await changeScreenService('{"on":true}');
+  assert.equal(unavailable.status, 409, await unavailable.text());
+  step("screen service unavailable with no bundled binary");
 
   // A second station on its own finds the directory held, and says so.
   const second = await run(binary, ["run", "--app", data, "--data", data, "--port", "0"], { timeout: 20000 }).then(() => 0, (e) => e.code);

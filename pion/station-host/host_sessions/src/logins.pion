@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_shim"
+import "host_connects"
 import "sql_db"
 import "station_devices"
 import "station_sys"
@@ -23,6 +24,8 @@ struct LoginProc {
   child : station_sys::ChildProcess
   event : Int64
   opened : String
+  page : host_connects::LoginPageLife
+  mut page_by : Option[station_devices::LoginPerson]
   mut exited : Bool
   mut out_eof : Bool
   mut err_eof : Bool
@@ -56,6 +59,7 @@ enum LoginTell {
 
 struct Logins {
   data : String
+  connects : Option[host_connects::ConnectsHandle]
   manager : station_devices::LoginsManager
   procs : Map[String,LoginProc]
   events : Map[Int64,String]
@@ -76,7 +80,7 @@ struct Logins {
   mut tells : Array[LoginTell]
 }
 
-fn open_logins(data : String) -> Logins {
+fn open_logins(data : String, connects : Option[host_connects::ConnectsHandle] = None) -> Logins {
   let history : Array[base_codec::Json] = []
   match station_sys::read_file_strict(data + "/logins/history.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) {
@@ -85,7 +89,7 @@ fn open_logins(data : String) -> Logins {
     }
     Err(_) => ()
   }
-  Logins::{data:data,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),next_event:LOGIN_EVENTS,tells:[]}
+  Logins::{data:data,connects,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),next_event:LOGIN_EVENTS,tells:[]}
 }
 
 fn login_now() -> Int64 { host_shim::wall_ms() }
@@ -101,8 +105,7 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
   let logins = run_dir + "/logins"
   for dir in [run_dir,shims,logins] { let _ = station_sys::mkdir_mode(dir,mode=448) }
   // The stand-in browser: the page it is asked to open written down, nothing opened on this machine (index.ts).
-  let shim = "#!/bin/sh\n[ -n \"$STILLFAIL_LOGIN_OPENED\" ] || exit 0\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$STILLFAIL_LOGIN_OPENED\"; done\nexit 0\n".to_bytes()
-  for name in ["browser","open","xdg-open"] { let _ = station_sys::write_file_atomic(shims + "/" + name,shim,mode=493) }
+  write_login_browser_shims(shims)
   let opened = logins + "/" + view.id + ".opened"
   let env : Array[(String,String)] = []
   let mut home = ""
@@ -132,7 +135,7 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
       Err("the login command did not start: " + e)
     }
     Ok(child) => {
-      self.procs.set(view.id,LoginProc::{child:child,event:event,opened:opened,exited:false,out_eof:false,err_eof:false,code:None,signal:None,quiet_at:now+LOGIN_QUIET_MS})
+      self.procs.set(view.id,LoginProc::{child:child,event:event,opened:opened,page:host_connects::LoginPageLife::new(),page_by:None,exited:false,out_eof:false,err_eof:false,code:None,signal:None,quiet_at:now+LOGIN_QUIET_MS})
       self.events.set(event,view.id)
       Ok(view)
     }
@@ -175,12 +178,12 @@ fn Logins::on_sys(self : Logins, event : Int64, bytes : Bytes) -> Bool {
   if p.exited && p.out_eof && p.err_eof {
     self.read_opened(id)
     if run.active() { let _ = run.on_settled(None) }
-    let _ = self.procs.remove(id)
     let _ = self.events.remove(event)
     let _ = p.child.close()
     let _ = station_sys::unlink(p.opened)
     // (one cancelled or out of time ended already, as it was told so)
     if run.active() { match self.manager.finish_exit(id,p.code,p.signal,login_now()) { Some(v) => self.ended(v); None => () } }
+    let _ = self.procs.remove(id)
   }
   true
 }
@@ -301,6 +304,7 @@ fn Logins::tell(self : Logins, id : String, view : station_devices::LoginView, t
 // A login ended: kept in the history, the calls waiting on it answered, the agent it is for told.
 fn Logins::ended(self : Logins, view : station_devices::LoginView) -> Unit {
   let id = view.id
+  let view = self.close_machine_page(view)
   self.record(view)
   let _ = self.wake(id)
   let _ = self.asking.remove(id)
@@ -315,6 +319,7 @@ fn Logins::ended(self : Logins, view : station_devices::LoginView) -> Unit {
 fn Logins::stop(self : Logins) -> Unit {
   for id in self.procs.keys() {
     let p = self.procs[id]
+    if let Some(connects) = self.connects { connects.close_login_page(p.page,"") }
     let _ = p.child.kill(station_sys::SIG_KILL,true)
     let _ = p.child.close()
     let _ = station_sys::unlink(p.opened)
@@ -512,6 +517,7 @@ fn login_json(v : station_devices::LoginView, kept : Bool) -> base_codec::Json {
   text("again",v.again)
   text("from",v.from)
   if !kept && v.by_code { f.push(("byCode",base_codec::json_bool(true))) }
+  if !kept && v.browser { f.push(("browser",base_codec::json_bool(true))); text("screen",v.screen) }
   base_codec::json_obj(f)
 }
 
@@ -554,4 +560,9 @@ fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, 
     Ok(())
   })
   authors
+}
+
+fn write_login_browser_shims(shims : String) -> Unit {
+  let shim = "#!/bin/sh\numask 077\n[ -n \"$STILLFAIL_LOGIN_OPENED\" ] || exit 0\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$STILLFAIL_LOGIN_OPENED\"; done\nexit 0\n".to_bytes()
+  for name in ["browser","open","xdg-open"] { let _ = station_sys::write_file_atomic(shims + "/" + name,shim,mode=493) }
 }

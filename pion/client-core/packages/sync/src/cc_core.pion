@@ -60,6 +60,7 @@ pub struct ClientCore {
   pub mut db : sql::Sql
   pub md_store : store::MdStore
   pub md_stores : store::MdStores
+  log_indices : LogIndices
   md_ahead : MdAheadState
   pub outbox : outbox::FrameOutbox[CoreEvent]
   pub mut events : StationEvents
@@ -377,7 +378,13 @@ pub fn ClientCore::new(
   if workspace.length() > 0 && workspace != "ws-default" && station.length() > 0 {
     let _ = membership.bind_station(workspace, station)
   }
-  let md_stores = store::MdStores::new(db, station)
+  let md_ahead = MdAheadState::new()
+  let stale = fn(st : String, th : Int, text : String, key : String, old : String) -> Unit {
+    let idle = md_ahead.remaining() == 0
+    md_ahead.refresh(st, th, text, key, old)
+    if idle { on_frame_wake() }
+  }
+  let md_stores = store::MdStores::new(db, station, on_stale=Some(stale))
   let md_store = md_stores.default_store
   let router = protocol::Slice1Router::new(db, md_store, workspace=workspace, md_stores=Some(md_stores))
   let core = ClientCore::{
@@ -387,7 +394,8 @@ pub fn ClientCore::new(
     db: db,
     md_store: md_store,
     md_stores: md_stores,
-    md_ahead: MdAheadState::new(),
+    md_ahead,
+    log_indices: LogIndices::new(),
     outbox: frame_outbox,
     events: events,
     local_outbox: local_outbox,

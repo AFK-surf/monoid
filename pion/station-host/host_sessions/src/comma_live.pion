@@ -49,6 +49,15 @@ fn verify_comma_connect_scope(w : World, data : String, connect_id : String, dia
   Ok(target_ws)
 }
 
+// The workspace a Comma Task of connect `connect_id` is of: the connect's own here (`verify_comma_connect_scope`), or
+// `scoped`, the one another station's connect handed it in (comma_relay.pion), as long as this station is in it.
+fn comma_scope_of(w : World, data : String, connect_id : String, connect_ws : String, scoped : Option[String]) -> Result[Option[String], String] {
+  match scoped {
+    Some(ws) => if ws != "" && session_member(w, data, Some(ws)) { Ok(Some(ws)) } else { Err("station is not a member of the connect workspace") }
+    None => verify_comma_connect_scope(w, data, connect_id, connect_ws)
+  }
+}
+
 fn comma_task_models_map(data : String) -> Map[String, Array[String]] {
   let out : Map[String, Array[String]] = Map::new()
   let raw = match station_sys::read_file_strict(data + "/config.json") {
@@ -145,8 +154,9 @@ fn handle_comma_invite(
   thread_ts : String,
   runtime : Option[String],
   links_json : String,
+  scoped : Option[String] = None,
 ) -> Result[String, String] {
-  let target_ws = verify_comma_connect_scope(w, data, connect_id, connect_ws)?
+  let target_ws = comma_scope_of(w, data, connect_id, connect_ws, scoped)?
   let home_ws = home_workspace(w, data).unwrap_or("")
   let eff_ws = target_ws.unwrap_or(home_ws)
   let skey = connect_id + ":TASK:" + thread_ts
@@ -191,8 +201,9 @@ fn handle_comma_put(
   bind_runtime : String,
   bind_profile : String,
   answered : Int64,
+  scoped : Option[String] = None,
 ) -> Result[String, String] {
-  let target_ws = verify_comma_connect_scope(w, data, connect_id, connect_ws)?
+  let target_ws = comma_scope_of(w, data, connect_id, connect_ws, scoped)?
   let start = match base_codec::json_parse(start_json) {
     Ok(j) => j
     Err(e) => return Err("invalid start json: " + e)
@@ -405,6 +416,25 @@ fn handle_comma_verify_task_ws(
   }
 }
 
+let COMMA_PENDING_COUNT_SQL : String =
+"SELECT (SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending " +
+"JOIN entries m ON m.thread = d.thread AND m.n = d.n AND m.kind = 'message' " +
+"JOIN threads t ON t.id = d.thread " +
+"JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session " +
+"WHERE d.session = ?1 AND d.delivered_at IS NULL) + " +
+"(SELECT COUNT(*) FROM letter_deliveries d INDEXED BY letter_deliveries_pending " +
+"JOIN letters l ON l.thread = d.thread AND l.n = d.n " +
+"JOIN threads t ON t.id = d.thread " +
+"JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session " +
+"WHERE d.session = ?1 AND d.delivered_at IS NULL) AS n"
+
+fn comma_pending_count(db : sql_db::Db, key : String) -> Int {
+  match db.first(COMMA_PENDING_COUNT_SQL, [base_codec::json_str(key)]) {
+    Ok(Some(pr)) => match sql_db::row_val(pr, "n") { Num(d, _) => d.to_int(); _ => 0 }
+    _ => 0
+  }
+}
+
 fn handle_comma_status(
   w : World,
   db : sql_db::Db,
@@ -412,8 +442,9 @@ fn handle_comma_status(
   connect_id : String,
   thread_ts : String,
   connect_ws : String,
+  scoped : Option[String] = None,
 ) -> Result[String, String] {
-  let target_ws = verify_comma_connect_scope(w, data, connect_id, connect_ws)?
+  let target_ws = comma_scope_of(w, data, connect_id, connect_ws, scoped)?
   let home_ws = home_workspace(w, data).unwrap_or("")
   let eff_ws = target_ws.unwrap_or(home_ws)
   let key = connect_id + ":TASK:" + thread_ts
@@ -429,13 +460,7 @@ fn handle_comma_status(
     Some(r) if text_column(r, "ws") != eff_ws => Ok("{\"state\":\"gone\",\"pending\":0,\"for_ms\":null,\"last_failure\":null}")
     Some(r) => {
       let running = match sql_db::row_val(r, "running") { Num(d, _) if d != 0.0 => true; Bool(true) => true; _ => false }
-      let pending = match db.first(
-        "SELECT COUNT(*) AS n FROM deliveries WHERE session=?1 AND delivered_at IS NULL",
-        [base_codec::json_str(key)],
-      ) {
-        Ok(Some(pr)) => match sql_db::row_val(pr, "n") { Num(d, _) => d.to_int(); _ => 0 }
-        _ => 0
-      }
+      let pending = comma_pending_count(db, key)
       Ok(base_codec::json_stringify(base_codec::json_obj([
         ("state", base_codec::json_str(if running { "running" } else { "idle" })),
         ("pending", base_codec::json_int(pending)),
@@ -455,8 +480,9 @@ fn handle_comma_leave(
   connect_id : String,
   thread_ts : String,
   connect_ws : String,
+  scoped : Option[String] = None,
 ) -> Result[String, String] {
-  let target_ws = verify_comma_connect_scope(w, data, connect_id, connect_ws)?
+  let target_ws = comma_scope_of(w, data, connect_id, connect_ws, scoped)?
   let home_ws = home_workspace(w, data).unwrap_or("")
   let eff_ws = target_ws.unwrap_or(home_ws)
   let key = connect_id + ":TASK:" + thread_ts
@@ -507,6 +533,10 @@ fn handle_comma_rpc(
       handle_comma_router_say(w, s, engine, db, data, owner, remoting, rpc.connect_id, cws, tref, text, key, req, close_card, exp_seq, req_email, rpc.reply)
       return
     }
+    Relay(cws, station, op, task, params_j) => {
+      handle_comma_relay(w, data, remoting, rpc.connect_id, cws, station, op, task, params_j, rpc.reply)
+      return
+    }
     _ => ()
   }
   let res = match rpc.kind {
@@ -516,7 +546,8 @@ fn handle_comma_rpc(
     Leave(_task, tts, cws) => handle_comma_leave(w, db, data, rpc.connect_id, tts, cws)
     VerifyTaskWorkspace(tts, cws) => handle_comma_verify_task_ws(w, db, data, rpc.connect_id, tts, cws)
     Capabilities(_cid, cws, owner_email) => {
-      let fields : Array[(String, base_codec::Json)] = [("task_models", comma_task_models_json(data))]
+      // (CMFT v2 `cmft.dispatch` served: cmft_dispatch.pion)
+      let fields : Array[(String, base_codec::Json)] = [("task_models", comma_task_models_json(data)), ("cmft_v2", base_codec::json_int(1))]
       if owner.comma_bridge.index_kept.load() > 0 { fields.push(("stats_index", base_codec::json_int(1))) }
       match comma_workspace_meta_json(w, data, cws) {
         Some(meta_j) => fields.push(("stillfail_workspace", meta_j))
@@ -537,7 +568,11 @@ fn handle_comma_rpc(
         Err(e) => Err(e)
       }
     }
-    RouterRead(_, _, _, _) | RouterReadFile(_, _, _, _, _) | RouterSay(_, _, _, _, _, _, _, _) => Ok("{}")
+    CmftDispatch(cws, server, params) => match verify_comma_connect_scope(w, data, rpc.connect_id, cws) {
+      Ok(_) => cmft_dispatch(w, s, engine, db, owner, rpc.connect_id, cws, server, params)
+      Err(_) => Err("cmft.dispatch is not enabled on this station or workspace is out of scope")
+    }
+    RouterRead(_, _, _, _) | RouterReadFile(_, _, _, _, _) | RouterSay(_, _, _, _, _, _, _, _) | Relay(_, _, _, _, _) => Ok("{}")
   }
   let _ = rpc.reply.send(res)
 }
@@ -555,13 +590,18 @@ fn comma_post_message(
   files : Array[String],
 ) -> Result[String, String] {
   let home_ws = home_workspace(w, data).unwrap_or("")
-  let cfg = host_connects::find_connect_cfg(w, data, "comma", connect_id, want_ws, home_ws)?
-  let target_ws = verify_comma_connect_scope(w, data, connect_id, cfg.workspace)?
-  let eff_ws = target_ws.unwrap_or(home_ws)
   let store = host_connects::CommaTasksStore::load_strict(w, data + "/comma-tasks.json")?
   let rec = match store.by_thread(connect_id, thread_ts) {
     Some(r) => r
     None => return Err("unknown comma task for thread " + thread_ts)
+  }
+  // (a Task another station's connect handed here: of the workspace it was handed in, asked of Comma through it)
+  let eff_ws = if rec.extra_str("relayStation") != "" {
+    if want_ws != "" && want_ws != rec.workspace { return Err("comma task belongs to a different workspace") }
+    comma_scope_of(w, data, connect_id, "", Some(rec.workspace))?.unwrap_or(rec.workspace)
+  } else {
+    let cfg = host_connects::find_connect_cfg(w, data, "comma", connect_id, want_ws, home_ws)?
+    verify_comma_connect_scope(w, data, connect_id, cfg.workspace)?.unwrap_or(home_ws)
   }
   let post_key = match station_sys::random_hex(16) {
     Ok(h) => h

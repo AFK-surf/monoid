@@ -228,7 +228,10 @@ pub fn ClientCore::keep_moved_logs(self : ClientCore, ws : String, chains : Arra
   match self.moved_logs_next(ws, chains) {
     Ok(Some(logs)) =>
     match store::put_workspace_pref(self.db, ws, "lockLogs", mv_logs_json(logs)) {
-      sql::SqlResult::Ok(_) => Ok(true)
+      sql::SqlResult::Ok(_) => {
+        self.hand_over_topic_changed(ws)
+        Ok(true)
+      }
       sql::SqlResult::Err(e) => Err("lockLogs not written: " + e.to_string())
     }
     Ok(None) => Ok(false)
@@ -241,7 +244,7 @@ fn ClientCore::moved_logs_next(self : ClientCore, ws : String, chains : Array[ba
   if chains.length() == 0 {
     return Ok(None)
   }
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let own = self.personal_root()
   let logs = match self.moved_logs_held(ws) {
     Ok(h) => h
@@ -376,7 +379,10 @@ pub fn ClientCore::keep_moved_bodies(self : ClientCore, ws : String, given : Arr
   match self.moved_bodies_next(ws, given, None) {
     Ok(Some(all)) =>
     match store::put_workspace_pref(self.db, ws, "lockBodies", mv_bodies_json(all)) {
-      sql::SqlResult::Ok(_) => Ok(true)
+      sql::SqlResult::Ok(_) => {
+        self.hand_over_topic_changed(ws)
+        Ok(true)
+      }
       sql::SqlResult::Err(e) => Err("lockBodies not written: " + e.to_string())
     }
     Ok(None) => Ok(false)
@@ -626,18 +632,56 @@ pub struct MovedMade {
   pub eff : Option[views::EffectiveLockState]
   pub span : Option[(Double, Double)]
   pub unread : Bool
+  carried : Option[MovedCarried]
+  off_statement : Option[(String, String)]
 }
 
 /// The state in force in `ws` by the chain `entries` (`inForceOf`): folded where it moved nowhere (nothing kept beside
 /// it read), else the rules' state of the person logs and bodies kept here and the person's own pinned log, by this
 /// device's clock. What is kept not read: `waiting`, nobody listed (never the chain's roster, never off), `unread`.
 pub fn ClientCore::moved_made_of(self : ClientCore, ws : String, entries : Array[form::Json], now_secs : Double, kept : Option[MovedKept] = None) -> MovedMade {
-  let c = native_lock_crypto()
-  let folded = fn(unread : Bool) -> MovedMade {
-    MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: unread }
-  }
+  self.moved_make(ws, entries, now_secs, kept, None)
+}
+
+struct MovedCarried {
+  head : String
+  root : String
+  value : lock::Moved
+}
+
+fn ClientCore::moved_make(
+  self : ClientCore,
+  ws : String,
+  entries : Array[form::Json],
+  now_secs : Double,
+  kept : Option[MovedKept],
+  cached : Option[MovedCarried],
+) -> MovedMade {
+  let c = self.verified_lock_crypto()
+  let pc = self.verified_person_crypto()
   if !mv_has_moved(entries) {
-    return folded(false)
+    return MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: false, carried: None, off_statement: None }
+  }
+  let carried = match cached {
+    Some(x) => x
+    None => {
+      // The workspace chain and its carried roster have different signature rules. Check each at its own boundary.
+      let st = match lock::fold(entries, Some(now_secs), c) {
+        Ok(s) => s
+        Err(_) => return MovedMade::{ eff: None, span: None, unread: false, carried: None, off_statement: None }
+      }
+      let root = match st.moved {
+        Some(r) => r
+        None => return MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: false, carried: None, off_statement: None }
+      }
+      MovedCarried::{ head: st.head, root, value: lock::moved_of(entries, pc) }
+    }
+  }
+  let make = fn(chains : Array[Array[form::Json]], bodies : Array[form::Json]) -> (views::EffectiveLockState, Option[(String, String)]) {
+    views::moved_effective_with_off(ws, carried.root, carried.value, chains, bodies, now_secs, pc)
+  }
+  let unread = fn() -> MovedMade {
+    MovedMade::{ eff: Some(make([], []).0), span: None, unread: true, carried: Some(carried), off_statement: None }
   }
   // (what is to be kept in the same write as the chain, where given: made of that, never of what is kept now)
   let (chains, bodies) = match kept {
@@ -645,11 +689,11 @@ pub fn ClientCore::moved_made_of(self : ClientCore, ws : String, entries : Array
     None => {
       let chains = match self.moved_logs_of(ws, false) {
         Ok(l) => l
-        Err(_) => return folded(true)
+        Err(_) => return unread()
       }
       let bodies = match self.moved_bodies_held(ws) {
         Ok(b) => b
-        Err(_) => return folded(true)
+        Err(_) => return unread()
       }
       (chains, bodies)
     }
@@ -658,10 +702,8 @@ pub fn ClientCore::moved_made_of(self : ClientCore, ws : String, entries : Array
   for i in 0..<chains.length() {
     pcs.push(chains[i].1)
   }
-  match views::effective_state(ws, entries, pcs, bodies, now_secs, c) {
-    Ok(e) => MovedMade::{ eff: Some(e), span: Some(mv_good_for(pcs, now_secs, e.state.devices.values(), entries)), unread: false }
-    Err(_) => MovedMade::{ eff: None, span: None, unread: false }
-  }
+  let (e, off_statement) = make(pcs, bodies)
+  MovedMade::{ eff: Some(e), span: Some(mv_good_for(pcs, now_secs, e.state.devices.values(), entries)), unread: false, carried: Some(carried), off_statement }
 }
 
 /// The state in force alone (`moved_made_of`), nothing held of it.
@@ -672,6 +714,20 @@ pub fn ClientCore::moved_effective_of(self : ClientCore, ws : String, entries : 
 /// What a state made says of its making held for the lock of `ws` it is put on: the span it stands for, and whether it
 /// is to be made again at the next read.
 fn ClientCore::moved_install(self : ClientCore, ws : String, m : MovedMade) -> Unit {
+  match m.carried {
+    Some(_) => {
+      let part = self.lock_read_part(ws)
+      part.moved_carried = m.carried
+      part.off_statement = m.off_statement
+    }
+    None => match self.lock_writes.reads.get(ws) {
+      Some(p) => {
+        p.moved_carried = None
+        p.off_statement = None
+      }
+      None => ()
+    }
+  }
   match m.span {
     Some(sp) => self.moved_span.set(ws, sp)
     None => self.moved_span.remove(ws)
@@ -756,7 +812,15 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
     None => return
   }
   let now_secs = self.rt.now().to_double() / 1000.0
-  let made = self.moved_made_of(ws, entries, now_secs)
+  // Reuse only the roster verified for the current head by the strict moved-lock rules.
+  let carried = match self.lock_writes.reads.get(ws) {
+    Some(p) => match p.moved_carried {
+      Some(m) => if m.head == state.head { Some(m) } else { None }
+      None => None
+    }
+    None => None
+  }
+  let made = self.moved_make(ws, entries, now_secs, None, carried)
   let next = made.eff
   let (new_full, new_sec) = canonical_lock_digest(lock_auth_state(state, next))
   let prev_full = self.lock_digest_by_ws.get(ws)

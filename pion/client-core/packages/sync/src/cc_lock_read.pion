@@ -85,6 +85,12 @@ struct LockReadPart {
   stood : Map[String, Bool]
   // (the reads of each station's lock, numbered as they begin, `stoodReads`: only the latest begun stands as it ends)
   read_nos : Map[String, Int]
+  refusals : Map[String, LockStationRefusal]
+  refusal_revs : Map[String, Int64]
+  mut refusal_seq : Int64
+  mut moved_carried : Option[MovedCarried]
+  mut off_statement : Option[(String, String)]
+  mut hand_over_view : Option[HandOverViewMemo]
 }
 
 /// Whether station `id` answered an ask of the lock (`unreachable`): an answer, or its refusal of this device or of
@@ -113,7 +119,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new() }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -173,8 +179,15 @@ fn ClientCore::lock_named_stations(self : ClientCore, ws : String, was : LockWas
     return []
   }
   if was.moved {
-    let now_secs = self.rt.now().to_double() / 1000.0
-    return match self.moved_effective_of(ws, was.entries, now_secs) {
+    let current = self.held_lock_state(ws)
+    let cached = match (current, was.head) {
+      (Some(state), Some(head)) if state.head == head.hash => {
+        self.moved_effective_check(ws)
+        self.held_effective_lock(ws)
+      }
+      _ => self.moved_effective_of(ws, was.entries, self.rt.now().to_double() / 1000.0)
+    }
+    return match cached {
       Some(e) => if e.moved && e.on != "waiting" { e.state.stations.keys() } else { [] }
       None => []
     }
@@ -307,6 +320,7 @@ struct LockServed {
   /// of it; of a `given_later` station only once that read came whole and was kept, `lock_read_given_later_k`): one
   /// thing a read's end and whether its read stands both go by.
   mut complete : Bool
+  mut accepted : Bool
 }
 
 /// How a keeper's chain of the lock held stands to it (`ahead`).
@@ -395,6 +409,9 @@ fn ClientCore::lock_read_ask_k(
   let p = self.lock_read_part(ws)
   // (read again: it stands only once this read of it is whole and taken, `lock_station_read_stands`)
   let read_no = self.lock_read_begins(ws + "/" + id)
+  let ends = p.ends
+  let refusal_rev = p.refusal_seq
+  let off_before = self.lock_off_statement(ws)
   let may = Some(fn() -> Bool { self.lock_read_stands(f) })
   let after = match was.head {
     Some(h) => if was.off { -1 } else { h.seq }
@@ -427,6 +444,12 @@ fn ClientCore::lock_read_ask_k(
     let j = match mv_ok(said) {
       Some(j) => j
       None => {
+        match said {
+          StationSaid::Answered(409, raw) => if proto_str(raw, "error") == Some("left") || proto_str(raw, "code") == Some("lock_unconfirmed") || proto_str(raw, "code") == Some("lock_station") {
+            let _ = self.note_lock_station_refusal(ws, id, raw)
+          }
+          _ => ()
+        }
         if lock_said_transient(said) && !refused[0] {
           transient()
         }
@@ -489,12 +512,13 @@ fn ClientCore::lock_read_ask_k(
             asked: moved_asked_none(),
             given_later: None,
             complete: true,
+            accepted: false,
           }))
           None => k(None)
         }
       }
       match head {
-        Some(h) => if kept_moved && !was.off && h.genesis == was_genesis && (serves.contains("heads") || (serves.contains("bodies") && serves.contains("logs"))) {
+        Some(h) => if kept_moved && !was.off && h.genesis == was_genesis && h.seq == was.entries.length() - 1 && lock_entry_hash(was.entries[h.seq], native_lock_crypto()) == h.hash && (serves.contains("heads") || (serves.contains("bodies") && serves.contains("logs"))) {
           let mf = self.moved_read_fence(ws, was_genesis)
           self.moved_given_of_k(mf, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(g : MovedGiven) -> Unit {
             // (taken only whole; not whole, or not kept, the read's failure, the sync to read again; its head never
@@ -506,7 +530,13 @@ fn ClientCore::lock_read_ask_k(
             } else {
               match self.keep_moved_given(mf, g.logs, g.bodies) {
                 Err(e) => given_err(id, e)
-                Ok(_) => ()
+                Ok(_) => {
+                  if self.moved_still_lacked(ws, g.asked) {
+                    given_err(id, "what the moved chain is made of not read whole of " + id)
+                  } else if p.ends == ends && self.lock_read_stands(f) && self.moved_read_stands(mf) {
+                    self.lock_read_admitted(ws, id, refusal_rev, off_before)
+                  }
+                }
               }
             }
             then()
@@ -612,6 +642,7 @@ fn ClientCore::lock_read_ask_k(
             given_later: later,
             // (what a chain held only now is made of not read yet: whole only once it is, and kept)
             complete: later.is_none() && (!asked || g.complete),
+            accepted: false,
           }))
         }
         let nothing = MovedGiven::{ bodies: [], lacking: [], logs: [], answered: false, complete: false, asked: moved_asked_none() }
@@ -701,6 +732,8 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let was = self.lock_was(ws)
   let p = self.lock_read_part(ws)
   let ends = p.ends
+  let refusal_rev = p.refusal_seq
+  let off_before = self.lock_off_statement(ws)
   // (what a station no longer the workspace's said of it let go of; nothing where who they are is not known)
   match self.try_lock_stations(ws) {
     Some(now_of) => {
@@ -763,7 +796,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
     }
     // (what a station that says no `told` gave of the moved chain held, not read whole or not kept: the read's
     // failure beside whatever it decides)
-    self.lock_read_decide_k(f, was, ends, stations, served, fn(out : LockReadOut) -> Unit {
+    self.lock_read_decide_k(f, was, ends, stations, served, refusal_rev, off_before, fn(out : LockReadOut) -> Unit {
       // (each lock held: the person's own lock for them looked at, a turn after, `hold`'s `ownLockFor`; known only once
       // what was decided was read whole and kept, never by a read that failed in part)
       if out.got && self.lock_read_stands(f) {

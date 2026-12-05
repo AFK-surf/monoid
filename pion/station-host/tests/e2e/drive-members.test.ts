@@ -53,7 +53,7 @@ test("members' drive over the member door: upload, list, read whole with its hea
     assert.deepEqual(view.roots.map((r: any) => r.path), [homeRoot]);
     assert.equal(view.write, true);
     assert.equal(view.manage, true);
-    assert.equal(view.watch, false, "no watch over the member door: the app reads a folder again as it shows it");
+    assert.equal(view.watch, true, "a folder shown is followed over the member door (GET /drive/watch, members-copies-move-drive.test.ts)");
     const lookerView = json((await adminRaw(looker.conn, "GET", "/drive")).body);
     assert.equal(lookerView.write, false);
     assert.equal(lookerView.manage, false);

@@ -59,6 +59,7 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
   if ws_scope.length() > 0 && !self.can_read_confirmed_key(ws_scope, "stations:" + ws_scope) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  self.keep_missing_overview_fits(ws_scope)
   match views::project_stations(
     self.db,
     ws_scope,
@@ -157,6 +158,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     present::fm_served,
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
+    keep_rows=self.profile_models.edits.length() == 0,
     decorate=Some(self.profile_decorator()),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
   ) {

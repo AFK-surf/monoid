@@ -32,7 +32,7 @@ test "Android's recordings replayed: where their words are drawn here, frame by 
           mbt_compat::mbt_println(("TAPE   " + d).to_string())
         }
       }
-      Option::None => mbt_compat::mbt_println(("TAPE \{name}: not found").to_string())
+      Option::None => panic("missing Android tape recording: ../tapes/" + name)
     }
   }
 }

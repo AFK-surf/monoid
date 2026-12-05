@@ -48,11 +48,12 @@ pub fn read_error_message(e : ReadError) -> String {
 pub struct PlaceCache {
   pub listed : Map[String, (Double, Array[String])]
   pub tree_listed : Map[String, (String, Array[String])]
+  pub session_repos : Map[String, (Double, Array[String])]
   pub mut mounted : Option[(Double, Array[String])]
 }
 
 pub fn PlaceCache::new() -> PlaceCache {
-  PlaceCache::{ listed: Map::new(), tree_listed: Map::new(), mounted: None }
+  PlaceCache::{ listed: Map::new(), tree_listed: Map::new(), session_repos: Map::new(), mounted: None }
 }
 
 /// Process-lifetime state created once per `Reader` and passed explicitly to `readops_*` ops.

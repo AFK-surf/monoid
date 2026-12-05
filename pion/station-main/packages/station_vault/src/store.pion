@@ -215,13 +215,29 @@ pub fn sql_db_vault_port(db : sql_db::Db) -> VaultDbPort {
     first: fn(sql : String, params : Array[base_codec::Json]) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] { db.first(sql, params) },
     all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { db.all(sql, params) },
     tx: fn(f : (VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] {
-      db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] { f(sql_db_vault_port(txdb)) })
+      if db.autocommit() {
+        db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] { f(sql_db_vault_port(txdb)) })
+      } else {
+        db.savepoint_err(
+          "vault_store_tx",
+          fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] { f(sql_db_vault_port(txdb)) },
+          fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+        )
+      }
     },
     read_tx: fn(f : (VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] {
-      db.deferred_tx_err(
-        fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
-        fn() -> Result[Unit, sql_db::SqlError] { f(sql_db_vault_port(db)) },
-      )
+      if db.autocommit() {
+        db.deferred_tx_err(
+          fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+          fn() -> Result[Unit, sql_db::SqlError] { f(sql_db_vault_port(db)) },
+        )
+      } else {
+        db.savepoint_swallow_err(
+          "vault_store_read",
+          fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] { f(sql_db_vault_port(txdb)) },
+          fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+        )
+      }
     },
   }
 }

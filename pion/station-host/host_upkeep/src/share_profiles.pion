@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "station_common"
+import "station_drivers"
 import "station_ops"
 import "station_sys"
 
@@ -110,6 +111,15 @@ pub fn share_refusal(p : base_codec::Json) -> Option[String] {
   if subscription(p) && runtime == "devin" { return Some("a Devin account cannot be shared with other stations yet") }
   if subscription(p) && runtime == "kiro" { return Some("a Kiro account cannot be shared with other stations yet") }
   if jstr(access,"provider") == "kimi-code" && jtrue(access,"login") { return Some("a Kimi Code sign-in cannot be shared with other stations yet") }
+  if jstr(access,"kind") == "api-provider" {
+    let prov = jstr(access,"provider")
+    if prov != "" {
+      match station_drivers::find_source(prov) {
+        Some(src) if src.served => return Some("a model server this station runs serves this station's sessions alone")
+        _ => ()
+      }
+    }
+  }
   None
 }
 

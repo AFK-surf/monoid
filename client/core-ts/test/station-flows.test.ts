@@ -662,6 +662,33 @@ test("notice_bring_retries_offline_non_lock_link_after_wake_and_respects_lock_re
   core.close();
 });
 
+test("scoped_client_wake_does_not_bounce_cloud_ws_or_other_station_stream", async () => {
+  const { host, core } = await started(base());
+  const ui = core.connect();
+  const origWs = host.websocket.bind(host);
+  let wsOpens = 0;
+  host.websocket = (url, protocols) => {
+    wsOpens++;
+    return origWs(url, protocols);
+  };
+  const streamOpens = () => host.requests.filter((r) => r.url.includes("/admin/api/events")).length;
+  const beforeStreams = streamOpens();
+
+  // Advance 60s with no traffic so an untargeted wake would drop both ST's stream and cloud WS.
+  await host.time.pass(30_000, 1_000);
+  call(core, ui, 1, "client.wake", { away: 60_000, station: "ws/other" });
+  await host.settle();
+  assert.equal(wsOpens, 0, "station-scoped wake must not bounce cloud WebSocket");
+  assert.equal(streamOpens(), beforeStreams, "station-scoped wake for another station must not drop ST's stream");
+
+  // Targeting ST itself wakes ST's stream while still leaving cloud WS untouched.
+  call(core, ui, 2, "client.wake", { away: 60_000, station: ST });
+  await host.settle();
+  assert.equal(wsOpens, 0, "station-scoped wake for ST must still not bounce cloud WebSocket");
+  assert.ok(streamOpens() > beforeStreams, "station-scoped wake for ST must wake ST's stream");
+  core.close();
+});
+
 test("notice_bring_fetches_missing_thread_summary_so_chat_view_opens_without_waiting", async () => {
   const answers: J = {
     ...base(),

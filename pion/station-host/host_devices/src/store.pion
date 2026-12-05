@@ -505,6 +505,10 @@ pub fn DevicesStore::get_phone_request(self : DevicesStore, id : String) -> Resu
   }
 }
 
+pub let ADB_GRANTS_BY_OWNER_SQL : String = "SELECT id, body FROM adb_requests WHERE owner = ?1 AND status = 'granted'"
+
+pub let ADB_GRANTS_BY_SESSION_SQL : String = "SELECT id, body FROM adb_requests WHERE session = ?1 AND status = 'granted'"
+
 // Fail-closed: any SQLite error OR corrupt body JSON returns Err (NEVER falls back to empty list).
 // Enforces both `exp > now_secs` AND 1-hour `idle` expiration (`IDLE_FOR_MS`).
 pub fn DevicesStore::load_live_phone_grants(
@@ -512,7 +516,7 @@ pub fn DevicesStore::load_live_phone_grants(
   owner : String,
   now_ms : Int64,
 ) -> Result[Array[grant_proto::PhoneRequestRecord], String] {
-  let stmt = match self.db.prepare("SELECT id, body FROM adb_requests WHERE owner = ?1 AND status = 'granted'") {
+  let stmt = match self.db.prepare(ADB_GRANTS_BY_OWNER_SQL) {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
   }
@@ -548,7 +552,7 @@ pub fn DevicesStore::load_live_phone_grants_for_session(
   session : String,
   now_ms : Int64,
 ) -> Result[Array[grant_proto::PhoneRequestRecord], String] {
-  let stmt = match self.db.prepare("SELECT id, body FROM adb_requests WHERE session = ?1 AND status = 'granted'") {
+  let stmt = match self.db.prepare(ADB_GRANTS_BY_SESSION_SQL) {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
   }

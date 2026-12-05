@@ -146,9 +146,19 @@ fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::J
     }
     "remoteQueueJobs" => {
       let out : Array[base_codec::Json] = []
-      for j in self.jobs.list(None) {
-        if j.state is Running && (j.queued || j.screen || j.small || j.id.starts_with("remote_")) {
-          out.push(base_codec::json_obj([("id",base_codec::json_str(j.id)),("sessionKey",base_codec::json_str(j.session)),("startedAt",base_codec::json_int64(j.started_at)),("ranAt",opt_i64(j.ran_at)),("queued",base_codec::json_bool(j.queued)),("screen",base_codec::json_bool(j.screen)),("small",base_codec::json_bool(j.small))]))
+      match station_store::list_remote_queue_jobs(self.db) {
+        Ok(rows) => {
+          for r in rows {
+            let ran = match self.jobs.get(r.id) { Some(j) => j.ran_at; None => None }
+            out.push(base_codec::json_obj([("id",base_codec::json_str(r.id)),("sessionKey",base_codec::json_str(r.session_key)),("startedAt",base_codec::json_int64(r.started_at)),("ranAt",opt_i64(ran)),("queued",base_codec::json_bool(r.queued.unwrap_or(0L)!=0L)),("screen",base_codec::json_bool(r.screen.unwrap_or(0L)!=0L)),("small",base_codec::json_bool(r.small.unwrap_or(0L)!=0L))]))
+          }
+        }
+        Err(_) => {
+          for j in self.jobs.list(None) {
+            if j.state is Running && (j.queued || j.screen || j.small || j.id.starts_with("remote_")) {
+              out.push(base_codec::json_obj([("id",base_codec::json_str(j.id)),("sessionKey",base_codec::json_str(j.session)),("startedAt",base_codec::json_int64(j.started_at)),("ranAt",opt_i64(j.ran_at)),("queued",base_codec::json_bool(j.queued)),("screen",base_codec::json_bool(j.screen)),("small",base_codec::json_bool(j.small))]))
+            }
+          }
         }
       }
       reply(Ok(base_codec::json_arr(out)))
@@ -362,6 +372,9 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
       if restarted { j.restarts += 1 }
       j.state = station_jobs::JobState::Running
       self.persist(j)
+      if !restarted && j.session.starts_with("remote:") {
+        let _ = station_store::note_remote_run(self.db, j.id, started, j.session)
+      }
       self.procs.set(event,TaskProc::{id:id,pgid:child.pid,child:child,ran_at:now})
       reply(Ok(base_codec::json_int(child.pid)))
     }

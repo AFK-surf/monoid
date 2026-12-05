@@ -265,6 +265,10 @@ test "r2 p1-4 & p2-2: claude auth URL, claude_code_of, output cap, and 15m timeo
     exited: false,
     exit_code: None,
     output: "",
+    opened: "",
+    page: host_connects::LoginPageLife::new(),
+    browser: false,
+    screen: None,
   }
   pl.pending.set(p.id, p)
   debug_assert(pl.delay(1000L) == PROFILE_LOGIN_TIMEOUT_MS, "delay reports 15m remaining")

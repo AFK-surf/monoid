@@ -11,6 +11,9 @@
 //   a post while it waits for it. task.file: a file of a Task's Message, read a part at a time.
 // - task.status: where the session stands. task.leave: the Task runs elsewhere; the session leaves its thread.
 // - task.hello: as it connects, the Tasks it takes part in and how far it has each; Comma gives what it missed.
+// - start.station (task.invite): the Task runs on that station of the workspace instead (`peers`, relayed.ts): what
+//   Comma asks of it goes there (`comma.task`), what its session asks of Comma comes back (`comma.task_back`), and this
+//   station keeps how far Comma gave it, as for its own.
 // - stats.index, task.index (to Comma): the workspace's statistics and its chats as Comma lists the Tasks its stations
 //   host (stats.ts), what Comma lacks of them a page at a time, as it connects and as they change; Comma answers what
 //   it holds.
@@ -34,7 +37,8 @@ import { type Handler, type InboundFile, type ModelChoice, type Person, type Thr
 import { sessionKey } from "../sessions/hub.ts";
 import type { Attachment, Store } from "../store/store.ts";
 import { type CommaStats, type IndexRow, type RevIndex, IndexSync, heldFrom, probePage, statsWire, taskWireFor, validRequesterEmail } from "./stats.ts";
-import { type CommaTasks, type Start, type Task, type TaskLinks, type TaskMemory, TASK_CHANNEL, validTaskLinks, validTaskMemory } from "./tasks.ts";
+import { type CommaTasks, type Start, type Task, type TaskLinks, type TaskMemory, type TaskPlace, TASK_CHANNEL, validTaskLinks, validTaskMemory } from "./tasks.ts";
+import { TASK_BACK_OPS, TASK_OPS } from "./peer.ts";
 import { type CommaPeerInfo, commaDisplayName, commaPeerFromFrame, commaTeamLabel } from "./identity.ts";
 
 type Json = any;
@@ -391,6 +395,18 @@ export type CommaSurfaceOptions = {
   stationId?: () => string | null;
   /// CMFT v2 `/v1/connect` dispatch bridge; when present and in scope, advertises `cmft_v2: 1` and `session_scoped_mcp: 1`.
   cmft?: CommaCmftBridge | null;
+  /// The workspace's other stations a Task may be asked to run on (`start.station`); none, every Task runs here.
+  peers?: CommaTaskPeers | null;
+};
+
+/// How a connect reaches the other stations of its workspace for the Tasks Comma asks to run there (module.ts).
+export type CommaTaskPeers = {
+  /// This station's id (null before it has one).
+  self(): string | null;
+  /// Throws unless `station` is another station of the connect's workspace now.
+  check(station: string): void;
+  /// Asks `station` what Comma asked of a Task that runs there (`comma.task`).
+  ask(station: string, op: string, params: Json): Promise<Json>;
 };
 
 export type CommaCmftBridge = {
@@ -431,6 +447,7 @@ export class CommaSurface extends ConnectedSurface {
   private readonly onOwnerActiveChange: ((changed: () => void) => () => void) | null;
   private readonly stationId: (() => string | null) | null;
   private readonly cmft: CommaCmftBridge | null;
+  private readonly peers: CommaTaskPeers | null;
   /// Stays the same across the sockets of one process (Comma tells a process replaced from a socket dialed again).
   private readonly instance = randomUUID();
   /// The socket now, once Comma said it is connected; and the requests to Comma waiting for their answer.
@@ -449,7 +466,7 @@ export class CommaSurface extends ConnectedSurface {
   private posting = new Map<string, { task: string; files: Attachment[] }>();
   /// The files of the Messages being heard, by the id they are named by here, until they are fetched.
   private shared = new Map<string, { task: string; session: string; seq: number; id?: string; index: number }>();
-  private handler: Handler | null = null;
+  protected handler: Handler | null = null;
   /// Product & target org/swarm/workspace learned from Salix `connected` frame.
   private peerInfo: CommaPeerInfo = { product: null, tenantName: null, groupName: null };
 
@@ -478,6 +495,7 @@ export class CommaSurface extends ConnectedSurface {
     this.onOwnerActiveChange = options.onOwnerActiveChange ?? null;
     this.stationId = options.stationId ?? null;
     this.cmft = options.cmft ?? null;
+    this.peers = options.peers ?? null;
   }
 
   // ── the connection ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -660,7 +678,7 @@ export class CommaSurface extends ConnectedSurface {
   }
 
   /// Asks Comma: its answer, or why not (not connected, refused, no answer in time).
-  private ask(method: string, params: Json, ms = REQUEST_MS): Promise<Json> {
+  protected ask(method: string, params: Json, ms = REQUEST_MS): Promise<Json> {
     if (this.socket_ === null) {
       const err = new Error(tr(this.lang, "station.comma.notConnected")) as Error & { notSent?: boolean };
       err.notSent = true;
@@ -865,16 +883,26 @@ export class CommaSurface extends ConnectedSurface {
 
   private async handle(method: string, params: Json): Promise<Json> {
     switch (method) {
-      case "task.invite":
-        return this.invited(params);
-      case "task.put":
-        return await this.put(params);
-      case "task.status":
-        return this.standing(params);
-      case "task.leave":
-        return this.leave(params);
-      case "task.posted_file":
-        return await this.postedFile(params);
+      case "task.invite": {
+        const station = this.stationAsked(params);
+        return station === null ? this.invited(params) : await this.invitedThere(station, params);
+      }
+      case "task.put": {
+        const there = this.runsThere(params);
+        return there === null ? await this.put(params) : await this.putThere(there, params);
+      }
+      case "task.status": {
+        const there = this.runsThere(params);
+        return there === null ? this.standing(params) : await this.standingThere(there, params);
+      }
+      case "task.leave": {
+        const there = this.runsThere(params);
+        return there === null ? this.leave(params) : await this.leaveThere(there, params);
+      }
+      case "task.posted_file": {
+        const there = this.runsThere(params);
+        return there === null ? await this.postedFile(params) : await this.peers!.ask(there.targetStation!, "task.posted_file", params);
+      }
       case "task.read": {
         if (this.chats === null || !this.inScope()) throw new Error("task.read is not something this station does in this workspace");
         const after = typeof params?.after === "number" && params.after >= 0 ? params.after : 0;
@@ -942,19 +970,31 @@ export class CommaSurface extends ConnectedSurface {
     return { runtime: start.runtime, model: null };
   }
 
-  /// task.invite: the session the Task is to be here (made as its first Message is heard).
-  private invited(params: Json): Json {
+  /// What a task.invite asks: the Task, how it was started, whether to replace one (refused).
+  private inviteOf(params: Json): { task: string; s: Json; start: Start } {
     const task = text(params, "task");
     if (task === "") throw new Error("task is required");
     const s = params?.start;
     if (s === null || typeof s !== "object" || Array.isArray(s)) throw new Error("start is required");
-    const had = this.tasks.get(this.id, task);
     if (params?.replace === true) throw new Error(tr(this.lang, "station.comma.oneModel"));
     const memory = validTaskMemory(s.memory);
     const start: Start = { requester: text(s, "requester"), title: text(s, "title") || null, runtime: text(s, "runtime") || null, model: text(s, "model") || null, ...(memory !== null ? { memory } : {}) };
+    return { task, s, start };
+  }
+
+  /// Where a Task Comma asks of this connect is kept besides its connect (a station's whose connect it is: relayed.ts).
+  protected place(): TaskPlace | undefined {
+    return undefined;
+  }
+
+  /// task.invite: the session the Task is to be here (made as its first Message is heard).
+  private invited(params: Json): Json {
+    const { task, s, start } = this.inviteOf(params);
+    const memory = validTaskMemory(s.memory);
+    const had = this.tasks.get(this.id, task);
     this.choice(start);
     const links = validTaskLinks(params?.links);
-    const t = had !== null && had.left !== true ? had : this.tasks.invited(this.id, task, start, count(params?.answered) ?? 0, links);
+    const t = had !== null && had.left !== true ? had : this.tasks.invited(this.id, task, start, count(params?.answered) ?? 0, links, this.place());
     if (had !== null && had.left !== true && memory !== null) this.tasks.setMemory(this.id, task, memory);
     if (links !== null) {
       this.tasks.setLinks(this.id, task, links);
@@ -962,6 +1002,99 @@ export class CommaSurface extends ConnectedSurface {
     }
     log.info("comma", "a Comma Task for an agent here", { connect: this.id, task, session: this.session(t) });
     return { session: this.session(t), thread: `${TASK_CHANNEL}/${t.threadTs}` };
+  }
+
+  // ── Tasks that run on another station of the workspace ─────────────────────────────────────────────────────────
+
+  /// The other station a task.invite asks the Task to run on (`start.station`); null: this one.
+  private stationAsked(params: Json): string | null {
+    const station = text(params?.start, "station");
+    if (station === "" || station === this.peers?.self()) return null;
+    if (this.peers === null) throw new Error("this connect runs its Tasks on its own station only");
+    return station;
+  }
+
+  /// The Task a request names, when it runs on another station (null: here, or none).
+  private runsThere(params: Json): Task | null {
+    if (this.peers === null) return null;
+    const t = this.tasks.get(this.id, text(params, "task"));
+    return t !== null && t.left !== true && typeof t.targetStation === "string" && t.targetStation !== "" ? t : null;
+  }
+
+  /// task.invite of a Task to run on `station`: asked there (with this connect's own runtime when Comma named none, as
+  /// here), and kept here once that station took it. A Task taking part already runs where it was invited first.
+  private async invitedThere(station: string, params: Json): Promise<Json> {
+    const { task, s, start } = this.inviteOf(params);
+    const had = this.tasks.get(this.id, task);
+    if (had !== null && had.left !== true && had.targetStation !== station) throw new Error("this Task runs on another station already");
+    this.peers!.check(station);
+    const asked: Json = { ...s };
+    delete asked.station;
+    if (start.runtime === null) {
+      const own = this.models()[0];
+      if (own !== undefined) {
+        asked.runtime = own.runtime;
+        start.runtime = own.runtime;
+        if (own.model !== null) asked.model = start.model = own.model;
+      }
+    }
+    const answer = await this.peers!.ask(station, "task.invite", { ...params, start: asked });
+    if (typeof answer?.session !== "string" || typeof answer?.thread !== "string") throw new Error("the station this Task runs on did not take it");
+    const links = validTaskLinks(params?.links);
+    if (had === null || had.left === true) this.tasks.invited(this.id, task, start, count(params?.answered) ?? 0, links, { targetStation: station });
+    else if (links !== null) this.tasks.setLinks(this.id, task, links);
+    log.info("comma", "a Comma Task for an agent on another station", { connect: this.id, task, station });
+    return { session: answer.session, thread: answer.thread };
+  }
+
+  /// task.put of a Task that runs on another station: heard there, and how far Comma gave it kept here (task.hello).
+  private async putThere(t: Task, params: Json): Promise<Json> {
+    const answer = await this.peers!.ask(t.targetStation!, "task.put", params);
+    if (answer?.gone !== true) {
+      const links = validTaskLinks(params?.links);
+      if (links !== null) this.tasks.setLinks(this.id, t.task, links);
+      this.tasks.given(this.id, t.task, count(params?.through), count(params?.answered));
+    }
+    return answer;
+  }
+
+  /// task.status of a Task that runs on another station: as that station says; not reached, said so.
+  private async standingThere(t: Task, params: Json): Promise<Json> {
+    try {
+      return await this.peers!.ask(t.targetStation!, "task.status", params);
+    } catch (error) {
+      throw new Error(`the station this Task runs on did not answer: ${(error as Error).message}`);
+    }
+  }
+
+  /// task.leave of a Task that runs on another station: left here at once, and there as that station answers (one not
+  /// reached hears nothing of it more from here).
+  private async leaveThere(t: Task, params: Json): Promise<Json> {
+    this.tasks.left(this.id, t.task);
+    try {
+      await this.peers!.ask(t.targetStation!, "task.leave", params);
+    } catch (error) {
+      log.warn("comma", "the station a Comma Task ran on was not told it left", { connect: this.id, task: t.task, station: t.targetStation, error: (error as Error).message });
+    }
+    log.info("comma", "a Comma Task runs elsewhere now", { connect: this.id, task: t.task });
+    return {};
+  }
+
+  /// What another station asks of a Task here, for the connect of `peer` it is handed (`comma.task`, relayed.ts).
+  async serveTask(op: string, params: Json): Promise<Json> {
+    if (!TASK_OPS.includes(op)) throw new Error(`${op} is not something a still.fail station does`);
+    return await this.handle(op, params);
+  }
+
+  /// What the station `peer` a Task of this connect runs on asks Comma of it (`comma.task_back`): only of a Task that
+  /// runs there now, in this connect's workspace.
+  async answerBack(peer: string, workspace: string, op: string, params: Json): Promise<Json> {
+    if (!TASK_BACK_OPS.includes(op)) throw new Error("no such request");
+    if (this.ofWorkspace !== workspace || !this.inScope()) throw new Error("that connect is not of this workspace");
+    const t = this.tasks.get(this.id, text(params, "task"));
+    if (t === null || t.left === true || t.targetStation !== peer) throw new Error("no such Task runs on that station");
+    const files = Array.isArray(params?.files) && params.files.length > 0;
+    return await this.ask(op, { ...params, task: t.task }, op === "task.post" && files ? FILE_POST_MS : REQUEST_MS);
   }
 
   /// task.put: the Task's Messages, each heard in its thread here in order.

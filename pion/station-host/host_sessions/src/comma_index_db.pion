@@ -86,8 +86,9 @@ fn RevIndex::guard_prunes(self : RevIndex) -> Unit {
 
 fn json_int64_of(v : base_codec::Json) -> Int64 { match v { Num(d, _) => d.to_int64(); _ => 0L } }
 
-fn RevIndex::since(self : RevIndex, since : Int64, limit : Int) -> Result[Array[IndexRow], String] {
-  let rows = ix(self.db.all("SELECT lower(hex(CAST(key AS BLOB))) AS k, kind, rev, removed, CASE WHEN removed IS NOT 0 THEN '' ELSE json END AS json FROM " + self.name + " WHERE rev > ?1 ORDER BY rev LIMIT ?2", [sql_db::int64_to_json(since), base_codec::json_int(limit)]))?
+fn RevIndex::since(self : RevIndex, since : Int64, limit : Int, omit_tombstone_body : Bool = false) -> Result[Array[IndexRow], String] {
+  let body_col = if omit_tombstone_body { "CASE WHEN removed IS NOT 0 THEN '' ELSE json END AS json" } else { "json" }
+  let rows = ix(self.db.all("SELECT lower(hex(CAST(key AS BLOB))) AS k, kind, rev, (removed IS NOT 0) AS removed, " + body_col + " FROM " + self.name + " WHERE rev > ?1 ORDER BY rev LIMIT ?2", [sql_db::int64_to_json(since), base_codec::json_int(limit)]))?
   let out : Array[IndexRow] = []
   for r in rows {
     let k = match sql_db::row_val(r, "k") { Str(s) => s; _ => "" }
@@ -132,7 +133,7 @@ fn RevIndex::write(self : RevIndex, given : Array[(String, String, String)], dro
     let (key, kind, json) = g
     let hex = bytes_hex_lower(key.to_bytes())
     keys.set(hex, true)
-    let had = ix(self.db.first("SELECT json, removed FROM " + self.name + " WHERE key = ?1", [base_codec::json_str(key)]))?
+    let had = ix(self.db.first("SELECT json, (removed IS NOT 0) AS removed FROM " + self.name + " WHERE key = ?1", [base_codec::json_str(key)]))?
     let same = match had {
       Some(r) => match sql_db::row_val(r, "json") { Str(t) => t == json && json_int64_of(sql_db::row_val(r, "removed")) == 0L; _ => false }
       None => false
@@ -188,7 +189,7 @@ struct NextPage {
   row_limited : Bool
 }
 
-fn read_next_page(index : RevIndex, held : IndexHeld, wire : (IndexRow) -> Option[base_codec::Json], reset_if : (Int64, Int64, String) -> Bool, requested : Int) -> Result[NextPage, String] {
+fn read_next_page(index : RevIndex, held : IndexHeld, wire : (IndexRow) -> Option[base_codec::Json], reset_if : (Int64, Int64, String) -> Bool, requested : Int, omit_tombstone_body : Bool = false) -> Result[NextPage, String] {
   let slice = index.db.read_snapshot_err(index_db_err, fn() -> Result[(String, Int64, Bool, Int64, Int, Option[Array[IndexRow]]), String] {
     let epoch = index.epoch()
     let rev = index.rev()
@@ -200,11 +201,11 @@ fn read_next_page(index : RevIndex, held : IndexHeld, wire : (IndexRow) -> Optio
     let since = if reset { 0L } else { held.through }
     let mut limit = if reset { INDEX_PAGE_ROWS } else { requested }
     if !reset && since >= rev { return Ok((epoch, rev, reset, since, limit, None)) }
-    let mut changed = index.since(since, limit + 1)?
+    let mut changed = index.since(since, limit + 1, omit_tombstone_body=omit_tombstone_body)?
     // (never a boundary within equal revisions: Comma acknowledges a revision alone)
     if limit < INDEX_PAGE_ROWS && changed.length() > limit && changed[limit - 1].rev == changed[limit].rev {
       limit = INDEX_PAGE_ROWS
-      changed = index.since(since, limit + 1)?
+      changed = index.since(since, limit + 1, omit_tombstone_body=omit_tombstone_body)?
     }
     Ok((epoch, rev, reset, since, limit, Some(changed)))
   })?
@@ -246,7 +247,7 @@ fn IndexSync::new(index : RevIndex) -> IndexSync {
 }
 
 // The next page after Comma answered `held`; None once it holds all of the index.
-fn IndexSync::next(self : IndexSync, index : RevIndex, held : IndexHeld, wire : (IndexRow) -> Option[base_codec::Json]) -> Result[Option[String], String] {
+fn IndexSync::next(self : IndexSync, index : RevIndex, held : IndexHeld, wire : (IndexRow) -> Option[base_codec::Json], omit_tombstone_body : Bool = false) -> Result[Option[String], String] {
   let epoch_now = index.epoch()
   index.observed(self.token, if held.epoch == Some(epoch_now) { held.through } else { 0L })
   let mut floor = 0L
@@ -254,10 +255,10 @@ fn IndexSync::next(self : IndexSync, index : RevIndex, held : IndexHeld, wire : 
     floor = seen
     held.epoch == Some(epoch) && (held.through > rev || (held.through < seen && (!self.resetting || seen > self.reset_floor)))
   }
-  let mut result = read_next_page(index, held, wire, reset_if, self.page_rows)?
+  let mut result = read_next_page(index, held, wire, reset_if, self.page_rows, omit_tombstone_body=omit_tombstone_body)?
   if result.limit < INDEX_PAGE_ROWS && result.row_limited {
     // (small rows came: a whole page read again in a snapshot of its own, never rows of two snapshots together)
-    result = read_next_page(index, held, wire, reset_if, INDEX_PAGE_ROWS)?
+    result = read_next_page(index, held, wire, reset_if, INDEX_PAGE_ROWS, omit_tombstone_body=omit_tombstone_body)?
   }
   // (learnt from the size on the wire, not as kept: a large Task body can make a small row)
   self.page_rows = if result.byte_limited { let n = 2 * (result.taken + 1); if n < 8 { 8 } else if n > INDEX_PAGE_ROWS { INDEX_PAGE_ROWS } else { n } } else { INDEX_PAGE_ROWS }

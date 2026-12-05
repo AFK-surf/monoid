@@ -109,7 +109,8 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
       case "authComplete":
         return Effect.map(inner.accounts.completeSignIn(call.query), ([account, returnTo]) => ({ account, return_to: returnTo }));
       case "wake": {
-        const wake = new Wake(inner.host.nowMs(), Math.max(call.away, 0), call.network && !call.retry, call.retry);
+        const target = call.station !== null && call.station.length > 0 ? call.station : null;
+        const wake = new Wake(inner.host.nowMs(), Math.max(call.away, 0), call.network && !call.retry, call.retry, target);
         // What is asked again as the wake fails what was under way goes on new connections.
         if (wake.suspectsConnections()) inner.host.resetConnections();
         inner.wakes.wake(wake);
@@ -119,6 +120,7 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
         span.set("stillfail.away_ms", Math.round(wake.away));
         if (wake.network) span.set("stillfail.network", true);
         if (wake.retry) span.set("stillfail.retry", true);
+        if (wake.target !== null) span.set("stillfail.station", wake.target);
         span.set("stillfail.reset", wake.suspectsConnections());
         span.end();
         return Effect.succeed({});

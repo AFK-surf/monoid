@@ -103,7 +103,7 @@ test "R2 P2: release version accepts any 0.<digits>.<build> minor and rejects no
   debug_assert(!is_valid_release_version("0.2.998", 999L), "wrong build rejected")
 }
 
-test "R2 P1-6: signin_asks state machine enforces single-tx pending/person transitions and card outcome" {
+test "sign-in transitions update the request and its card in one transaction" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE signin_asks (id TEXT PRIMARY KEY, owner TEXT, status TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, target INTEGER, card TEXT)")
@@ -111,35 +111,16 @@ test "R2 P1-6: signin_asks state machine enforces single-tx pending/person trans
   let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target,card) VALUES(7,1,'message','1700.001','agent','bot','sign in',1700000,NULL,'{\"type\":\"signin\",\"signin\":{\"id\":\"si_1\"}}')", [])
   let _ = db.run("INSERT INTO signin_asks(id,owner,status,body) VALUES('si_1','alice@example.com','pending','{\"id\":\"si_1\",\"status\":\"pending\",\"thread\":7,\"cardTs\":\"1700.001\"}')", [])
 
-  // Wrong owner refused
-  let r_owner = handle_signin_action_in_db(db, 1700001L, "si_1", "self", "bob@example.com", "{}")
-  debug_assert(r_owner.status == 409, "wrong owner refused")
-
-  // First self takeover (done=false): pending -> person succeeds
-  let r_take = handle_signin_action_in_db(db, 1700002L, "si_1", "self", "alice@example.com", "{}")
-  debug_assert(r_take.status == 200, "first self takeover succeeds")
-
-  // Second self takeover (done=false) while already person MUST be refused (409)
-  let r_take2 = handle_signin_action_in_db(db, 1700003L, "si_1", "self", "alice@example.com", "{}")
-  debug_assert(r_take2.status == 409, "repeat self takeover refused")
-
-  // fill while person MUST be refused (409), not 501
-  let r_fill = handle_signin_action_in_db(db, 1700004L, "si_1", "fill", "alice@example.com", "{}")
-  debug_assert(r_fill.status == 409, "fill refused once not pending")
-
-  // self(done=true): person -> left succeeds and writes card outcome + closed_cards in same tx
-  let r_done = handle_signin_action_in_db(db, 1700005L, "si_1", "self", "alice@example.com", "{\"done\":true}")
-  debug_assert(r_done.status == 200, "self done=true succeeds from person")
-
-  // After terminal 'left', both self and deny MUST be refused (409)
-  debug_assert(handle_signin_action_in_db(db, 1700006L, "si_1", "self", "alice@example.com", "{}").status == 409, "self after left refused")
-  debug_assert(handle_signin_action_in_db(db, 1700007L, "si_1", "deny", "alice@example.com", "{}").status == 409, "deny after left refused")
-
-  let edit_card = match db.first("SELECT card FROM entries WHERE thread=7 AND kind='edit' LIMIT 1", []) {
-    Ok(Some(r)) => match r.get("card") { Some(Str(s)) => s; _ => "" }
-    _ => ""
-  }
-  debug_assert(edit_card.contains("\"status\":\"left\""), "card edit records outcome.status=left")
+  let pending = signin_by_id(db,"si_1").unwrap_or(base_codec::json_null())
+  debug_assert(signin_record_state(db,1700002L,pending,"person",why="self").is_ok(),"enter manual sign-in")
+  let person = signin_by_id(db,"si_1").unwrap_or(base_codec::json_null())
+  debug_assert(field(person,"status") == "person" && field(person,"why") == "self","persist the manual state")
+  debug_assert(db.first("SELECT n FROM closed_cards",[]) is Ok(None),"manual sign-in leaves the card open")
+  debug_assert(signin_record_state(db,1700003L,person,"done",close=true).is_ok(),"complete sign-in")
+  debug_assert(field(signin_by_id(db,"si_1").unwrap_or(base_codec::json_null()),"status") == "done","persist completion")
+  debug_assert(db.first("SELECT n FROM closed_cards WHERE thread=7 AND n=1",[]) is Ok(Some(_)),"close the member's card")
+  let edit = match db.first("SELECT card FROM entries WHERE thread=7 AND kind='edit' ORDER BY n DESC LIMIT 1",[]) { Ok(Some(edit)) => edit; _ => panic("expected an edit") }
+  debug_assert(text_column(edit,"card").contains("\"status\":\"done\""),"card edit records outcome.status")
   db.close()
 }
 
@@ -376,10 +357,11 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let warm_map : Map[String, WarmRunner] = Map::new()
   warm_map.set("s-home", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-home"), stamp: "st1", signature: "sig", box: warm_box, stop: warm_stop, leave: warm_leave, joined: warm_joined, told: Channel::new(1), idle_at: 0L })
 
-  let owner = TurnOwner::{memory:None,mcp:None,
+  let owner = TurnOwner::{signin_values:Map::new(),memory:None,mcp:None,
     opener: None,
+    cmft: CmftState::new(),
     site_instructions: "",
-    rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",
+    rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
     active: active, box: req_box, data: d1, port: 0, nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), interrupted: Map::new(), read_back: Map::new(), waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
@@ -756,22 +738,15 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   }
   let c_v = cnt("SELECT COUNT(*) AS c FROM vaults WHERE ws='w1' AND id='v1'")
   let c_i = cnt("SELECT COUNT(*) AS c FROM vault_items WHERE ws='w1' AND vault='v1'")
-  let c_a = cnt("SELECT COUNT(*) AS c FROM vault_asks WHERE ws='w1' AND vault='v1'")
-  let c_j = cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'")
-  debug_assert(c_v == 0 && c_i == 0 && c_a == 0 && c_j == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
-
+  debug_assert(cnt("SELECT COUNT(*) AS c FROM vault_asks WHERE ws='w1' AND vault='v1'") == 0 && cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'") == 0 && c_v == 0 && c_i == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
   // (3) Single-source-of-truth `move/vaults.json` (1:1 Node contract):
   // (3a) Pion `put` -> Node `back` (clears JSON) -> write v2 -> Pion `back`: missing key is no-op, v2 100% preserved!
   debug_assert(db2.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-new','alice@example.com',2,'{\"name\":\"v2-keep\"}')", []).is_ok(), "write v2 after Node back")
   db2.close()
   debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "Pion back after Node back is no-op")
   let db3 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  let v2_a = match db3.first("SELECT version FROM vault_plain WHERE ws='w1' AND id='p-new'", []) {
-    Ok(Some(r)) => match r.get("version") { Some(Num(d, _)) => d.to_int(); _ => 0 }
-    _ => 0
-  }
+  let v2_a = match db3.first("SELECT version FROM vault_plain WHERE ws='w1' AND id='p-new'", []) { Ok(Some(r)) => match r.get("version") { Some(Num(d, _)) => d.to_int(); _ => 0 }; _ => 0 }
   debug_assert(v2_a == 2, "P1-1: Pion back after Node back preserved v2")
-
   // (3b) Two consecutive Node move-in + rollback rounds with the exact same ID `p-dup`: BOTH delete `p-dup`!
   let dup_body = "{\"plain\":[\"p-dup\"],\"vaults\":[],\"items\":[]}"
   let mut round = 0
@@ -779,22 +754,17 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
     debug_assert(db3.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-dup','alice@example.com',1,'{}')", []).is_ok(), "seed p-dup round")
     let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", ("{\"w1\\u0000alice@example.com\":" + dup_body + "}").to_bytes())
     debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "round back ok")
-    let dup_cnt = match db3.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-dup'", []) {
-      Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
-      _ => -1
-    }
+    let dup_cnt = match db3.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-dup'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
     debug_assert(dup_cnt == 0, "P1-1: both Node move rounds rolled back p-dup cleanly")
     round = round + 1
   }
-
   // (3c) JSON rewrite failure on `back` MUST return Err (never swallow error!)
   let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", ("{\"w1\\u0000alice@example.com\":" + dup_body + "}").to_bytes())
-  let _ = chmod((dir + "/move").as_cstr(), 365) // 0555 read-only dir
+  let _ = chmod((dir + "/move").as_cstr(), 365)
   let ro_back = host_vault::move_vault_back_local(dir, "w1", back_req)
-  let _ = chmod((dir + "/move").as_cstr(), 493) // 0755 restore
+  let _ = chmod((dir + "/move").as_cstr(), 493)
   debug_assert(ro_back.is_err(), "P1-1: move/vaults.json rewrite failure returns Err instead of swallowing")
   db3.close()
-
   // (4) P1-5: Corrupt legacy move/vaults.json fails closed AND leaves original bytes untouched!
   let _ = station_sys::mkdir_p(dir + "/move")
   let bad_json = "{corrupt-node-manifest"

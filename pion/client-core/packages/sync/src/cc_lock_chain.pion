@@ -128,7 +128,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
     return Err(msg)
   }
 
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let kept_hashes : Map[String, Bool] = Map::new()
   for i in 0..<cur_kept_entries.length() {
     let h = lock_entry_hash(cur_kept_entries[i], c)
@@ -178,7 +178,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
             Err(msg) => return Err(msg)
           }
         }
-        return verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now)
+        return verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now, c=c)
       }
       None => {
         let msg = "no valid lock entries"
@@ -200,7 +200,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
     all.push(fresh[i])
   }
 
-  match verify_workspace_lock(all, root_hash, votes=lock::Votes::Roles, now=now) {
+  match verify_workspace_lock(all, root_hash, votes=lock::Votes::Roles, now=now, c=c) {
     Err(why) => {
       tell_rejected(why)
       Err(why)

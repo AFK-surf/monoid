@@ -556,6 +556,7 @@ class Loopback {
       return this.#json(res, 200, { deleted: true });
     }
     if (method === "GET" && p === "/v1/me") {
+      if (this.meError) return this.#json(res, this.meError.status, { error: this.meError.code });
       return this.#json(res, 200, {
         user: { sub: account.sub, email: account.email, name: account.name },
         workspaces: [{ id: WS, name: "Contract Workspace", role: "owner", created_at: 1700000000, stations: 1, members: 1 }],
@@ -1253,3 +1254,276 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("an external SQLite writer leaves the account temporary while the runtime owns its directory", { timeout: 30_000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-account-busy-"));
+  const procs = [];
+  let external;
+  t.after(async () => {
+    await Promise.all(procs.map(p => p.stop()));
+    external?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const start = () => {
+    const p = new Core(dir, "");
+    procs.push(p);
+    return p;
+  };
+  signedIn(dir, new Loopback());
+  fs.mkdirSync(path.join(dir, "databases"));
+  const file = path.join(dir, "databases", "account-u-live.db");
+  external = new DatabaseSync(file);
+  external.exec("CREATE TABLE sentinel(value); INSERT INTO sentinel VALUES (42); BEGIN EXCLUSIVE");
+  const first = start();
+  const initial = await first.waitFor(m => m.fatal || m.auth);
+  assert.ok(initial.auth, JSON.stringify(initial));
+  assert.ok(!(await first.call(1, "prefs.get")).error);
+  assert.deepEqual(external.prepare("SELECT name FROM sqlite_master").all().map(r => r.name), ["sentinel"]);
+  const second = start();
+  assert.match((await second.waitFor(m => m.fatal || m.auth)).fatal, /data_dir_locked/);
+  external.exec("COMMIT");
+  external.close();
+  external = undefined;
+  first.proc.stdin.end();
+  await first.exited;
+  const restarted = start();
+  assert.ok((await restarted.waitFor(m => m.fatal || m.auth)).auth);
+  restarted.proc.stdin.end();
+  await restarted.exited;
+  external = new DatabaseSync(file);
+  assert.equal(external.prepare("SELECT value FROM sentinel").get().value, 42);
+  assert.ok(external.prepare("SELECT sql FROM sqlite_master WHERE name='outbox'").get());
+});
+
+test("a new directory owner signs the same account in again after a refused second instance", { timeout: 40_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const account = { email: "lin@example.com", password: "example-password-012345", name: "Lin" };
+  cloud.passwordAccounts = [account];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-relogin-"));
+  const procs = [];
+  t.after(async () => {
+    await Promise.all(procs.map(p => p.stop()));
+    await cloud.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const start = () => { const p = new Core(dir, cloud.origin); procs.push(p); return p; };
+  const first = start();
+  assert.ok((await first.waitFor(m => m.auth || m.fatal)).auth);
+  const signIn = p => p.call(1, "auth.password", { email: account.email, password: account.password });
+  const login = await signIn(first);
+  assert.equal(login.ok?.account?.email, account.email);
+  const saved = () => JSON.parse(fs.readFileSync(path.join(dir, "accounts"), "utf8"))[0];
+  const earlier = saved();
+  const second = start();
+  assert.match((await second.waitFor(m => m.fatal || m.auth)).fatal, /data_dir_locked/);
+  assert.deepEqual(saved(), earlier);
+  assert.ok(!(await first.call(2, "auth.signOut", { account: earlier.sub })).error);
+  first.proc.stdin.end();
+  await first.exited;
+  const next = start();
+  assert.ok((await next.waitFor(m => m.auth || m.fatal)).auth);
+  assert.equal((await signIn(next)).ok?.account?.sub, earlier.sub);
+  const later = saved();
+  assert.ok(later.session && later.session !== earlier.session);
+  next.proc.stdin.end();
+  await next.exited;
+  const restarted = start();
+  assert.ok((await restarted.waitFor(m => m.auth || m.fatal)).auth);
+  const result = await restarted.call(3, "cloud.sync");
+  assert.equal(result.ok?.email, account.email, JSON.stringify(result));
+  assert.equal(saved().session, later.session);
+});
+
+test("runtime SQLite corruption rebuilds the account with its six local tables, and NOTADB opens anew", { timeout: 40_000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-account-damaged-"));
+  const procs = [];
+  const file = path.join(dir, "databases", "account-u-live.db");
+  const marker = path.join(dir, "db-damaged%2Faccount-u-live");
+  t.after(async () => {
+    await Promise.all(procs.map(p => p.stop()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const boot = async () => {
+    const p = new Core(dir, "");
+    procs.push(p);
+    const frame = await p.waitFor(m => m.fatal || m.auth);
+    assert.ok(frame.auth, JSON.stringify(frame));
+    return p;
+  };
+  const close = async p => { p.proc.stdin.end(); await p.exited; };
+  signedIn(dir, new Loopback());
+  await close(await boot());
+  const tables = new Map([
+    ["outbox", ["station", "thread"]], ["pending", ["key", "station"]], ["first", ["station", "session"]],
+    ["changing", ["station", "id"]], ["draft", ["station", "chat"]], ["workspace_pref", ["workspace", "key"]],
+  ]);
+  const doc = '{"text":"made on this device"}';
+  let db = new DatabaseSync(file);
+  for (const [table, [a, b]] of tables) {
+    db.prepare(`INSERT INTO ${table} (${a},${b},json) VALUES (?,?,?)`).run("1", 2, doc);
+  }
+  db.prepare("INSERT INTO meta(key,value) VALUES ('from-old-file','1')").run();
+  const root = db.prepare("SELECT rootpage FROM sqlite_master WHERE name='account_doc'").get().rootpage;
+  const page = db.prepare("PRAGMA page_size").get().page_size;
+  db.close();
+  const fd = fs.openSync(file, "r+");
+  try { fs.writeSync(fd, Buffer.of(0xff), 0, 1, (root - 1) * page); } finally { fs.closeSync(fd); }
+  const damaged = new Core(dir, "");
+  procs.push(damaged);
+  await damaged.waitFor(m => m.fatal || m.auth);
+  await close(damaged);
+  assert.match(fs.readFileSync(marker, "utf8"), /malformed|CORRUPT/);
+  await close(await boot());
+  assert.equal(fs.existsSync(marker), false);
+  db = new DatabaseSync(file);
+  try {
+    assert.equal(db.prepare("SELECT value FROM meta WHERE key='imported'").get().value, "made again");
+    assert.equal(db.prepare("SELECT value FROM meta WHERE key='from-old-file'").get(), undefined);
+    for (const table of tables.keys()) assert.equal(db.prepare(`SELECT json FROM ${table} WHERE json=?`).get(doc)?.json, doc, table);
+  } finally { db.close(); }
+  // A damage flag left after recovery refers to the current database.
+  db = new DatabaseSync(file);
+  try {
+    db.prepare("UPDATE draft SET json=? WHERE json=?").run("edited after recovery", doc);
+    db.exec("INSERT INTO draft VALUES ('st','new','new draft')");
+    db.exec("DELETE FROM pending");
+    db.exec("INSERT INTO outbox VALUES ('st','bad thread','invalid')");
+  } finally { db.close(); }
+  fs.writeFileSync(marker, JSON.stringify({error: "database disk image is malformed"}));
+  await close(await boot());
+  assert.equal(fs.existsSync(marker), false);
+  db = new DatabaseSync(file);
+  try {
+    assert.deepEqual(db.prepare("SELECT json FROM draft ORDER BY json").all().map(r => r.json), ["edited after recovery", "new draft"]);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM pending").get().n, 0);
+    assert.deepEqual(db.prepare("SELECT json FROM outbox").all().map(r => r.json), [doc]);
+  } finally { db.close(); }
+  fs.writeFileSync(file, Buffer.alloc(4096, 0x7f));
+  await close(await boot());
+  db = new DatabaseSync(file);
+  try {
+    assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    assert.equal(db.prepare("SELECT value FROM meta WHERE key='imported'").get().value, "made again");
+  } finally { db.close(); }
+});
+
+for (const refused of [false, true]) {
+  test(`a temporary account keeps its ${refused ? "NOT_BETA tombstone" : "live memberships"} until offline disk recovery`, { timeout: 45_000 }, async (t) => {
+    const cloud = await new Loopback().listen();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-me-recovery-"));
+    const procs = [];
+    let external;
+    t.after(async () => {
+      await Promise.all(procs.map(p => p.stop()));
+      external?.close();
+      await cloud.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    signedIn(dir, cloud);
+    const boot = async origin => {
+      const core = new Core(dir, origin);
+      procs.push(core);
+      const first = await core.waitFor(m => m.auth || m.fatal);
+      assert.ok(first.auth, JSON.stringify(first));
+      return core;
+    };
+    const close = async core => { core.proc.stdin.end(); await core.exited; };
+    const file = path.join(dir, "databases", "account-u-live.db");
+    const choice = () => JSON.parse(fs.readFileSync(path.join(dir, "device%2Fchoice"), "utf8"));
+    await close(await boot(""));
+    external = new DatabaseSync(file);
+    const old = { sub: "u-live", workspaces: [{ id: "old", name: "Old", role: "owner" }] };
+    external.prepare("INSERT OR REPLACE INTO account_doc(name,json) VALUES ('me',?)").run(JSON.stringify(old));
+    external.exec("BEGIN EXCLUSIVE");
+    const temporary = await boot(cloud.origin);
+    await settle(temporary, cloud);
+    const synced = await temporary.call(1, "cloud.sync");
+    assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
+    assert.equal(choice().pendingMe["u-live"].workspaces[0].id, WS);
+    if (refused) {
+      cloud.meError = { status: 403, code: "not_beta" };
+      const candidate = jwtLike("candidate");
+      cloud.sessions.set(candidate, { sub: "candidate", sid: "other", kind: "access" });
+      const before = choice();
+      assert.ok((await temporary.call(4, "cloud.sync", {token:candidate})).error);
+      assert.deepEqual(choice(),before);
+      assert.ok((await temporary.call(2, "cloud.sync")).error);
+      assert.equal(choice().pendingMe["u-live"], null);
+      cloud.meError = { status: 503, code: "temporarily_unavailable" };
+      assert.ok((await temporary.call(3, "cloud.sync")).error);
+      assert.equal(choice().pendingMe["u-live"], null);
+    }
+    assert.equal(choice().pendingMeSessions["u-live"], WS);
+    await close(temporary);
+    assert.deepEqual(JSON.parse(external.prepare("SELECT json FROM account_doc WHERE name='me'").get().json), old);
+    external.exec("COMMIT");
+    external.close();
+    external = null;
+    await close(await boot(""));
+    const db = new DatabaseSync(file);
+    try {
+      const got = db.prepare("SELECT json FROM account_doc WHERE name='me'").get();
+      if (refused) assert.equal(got, undefined);
+      else assert.deepEqual(JSON.parse(got.json).workspaces.map(w => w.id), [WS]);
+    } finally { db.close(); }
+    assert.equal(choice().pendingMe?.["u-live"], undefined);
+  });
+}
+
+test("a sign-out queues each former credential and a signed-out restart retries the refused key", { timeout: 30_000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-credential-delete-"));
+  const cloud = await new Loopback().listen();
+  const procs = [];
+  t.after(async () => {
+    await Promise.all(procs.map(p => p.stop()));
+    await cloud.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  signedIn(dir, cloud);
+  const key = "credential/u-live/old";
+  const file = k => path.join(dir, encodeURIComponent(k));
+  const choice = file("device/choice");
+  fs.writeFileSync(choice, JSON.stringify({ "credWorkspaces/u-live": ["old"], keep: 9 }));
+  fs.mkdirSync(file(key));
+  fs.writeFileSync(file(key + "/others"), "old record");
+  const start = async () => {
+    const core = new Core(dir, cloud.origin);
+    procs.push(core);
+    assert.ok((await core.waitFor(m => m.auth || m.fatal)).auth);
+    return core;
+  };
+  const first = await start();
+  assert.ok(!(await first.call(1, "auth.signOut", { account: "u-live" })).error);
+  first.proc.stdin.end();
+  await first.exited;
+  assert.equal(fs.existsSync(file(key + "/others")), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(choice)).pendingCredentialDeletes, [key]);
+  fs.rmdirSync(file(key));
+  fs.writeFileSync(file(key), "old record");
+  const next = await start();
+  next.proc.stdin.end();
+  await next.exited;
+  assert.equal(fs.existsSync(file(key)), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(choice)), { keep: 9 });
+});
+
+import { formerAccountCases } from "./former-account-cases.mjs";
+test("confirmed 401 eviction deletes the former credentials in the running process", {timeout:30_000}, async t => {
+  const cloud = await new Loopback().listen();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),"pion-401-cleanup-"));
+  signedIn(dir,cloud);
+  const core = new Core(dir,cloud.origin);
+  t.after(async () => { await core.stop(); await cloud.close(); fs.rmSync(dir,{recursive:true,force:true}); });
+  assert.ok((await core.waitFor(m => m.auth || m.fatal)).auth);
+  await settle(core, cloud);
+  assert.equal((await core.call(1, "cloud.sync")).ok?.email, "lin@example.com");
+  const name = encodeURIComponent("credential/u-live/" + WS);
+  const file = path.join(dir,name);
+  fs.writeFileSync(file,"old");
+  cloud.revoke("s");
+  assert.ok((await core.call(2,"auth.refresh")).error);
+  await untilFile(path.join(dir, "accounts"), () => !fs.existsSync(file), core);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,"accounts"))),[]);
+});
+
+formerAccountCases(Core, Loopback, signedIn, untilFile, WS);
