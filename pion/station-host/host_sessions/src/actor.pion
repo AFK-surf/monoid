@@ -369,11 +369,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
             }
-            Some(SharesChanged(ids)) => {
-              let rows : Array[base_codec::Json] = []
-              for id in ids.split(",") { match base_codec::parse_int64_str(id) { Some(t) => rows.push(base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(t)),("entries",base_codec::json_arr([]))])); None => () } }
-              remoting.events.changed(rows)
-              let _ = admin.send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))})
+            Some(SharesChanged(raw)) => {
+              let rows = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
+              if rows.length() > 0 {
+                remoting.events.changed(rows)
+                let _ = admin.send(host_http::Publication::{name:"changes",data:raw})
+              }
             }
             Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
             Some(ConnectsPause(ids,reply)) => {

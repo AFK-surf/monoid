@@ -140,7 +140,7 @@ struct XTrust {
 }
 
 struct XShares {
-  w : World
+  w : Option[World]
   data : String
   plane : host_mesh::PlaneInbox
   box : host_runtime::Mailbox[Request]
@@ -185,13 +185,13 @@ pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mes
     }
   })
   let jobs : Channel[XWork] = Channel::new(64)
-  spawn(s, fn() -> Unit { run_xwork(w, data, jobs, h.input, box) })
+  spawn(s, fn() -> Unit { run_xwork(w, data, plane, jobs, h.input, box) })
   spawn(s, fn() -> Unit {
     match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
       Ok(db) => {
         let now = clock_now_ms(w)
         let x = XShares::{
-          w: w, data: data, plane: plane, box: box, answers: h.answers, db: db, state: read_xstate(data, now), world: read_world(w, data, plane),
+          w: Some(w), data: data, plane: plane, box: box, answers: h.answers, db: db, state: read_xstate(data, now), world: read_world(w, data, plane),
           asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
           listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: now, lapse_at: -1L, sending: Map::new(), listed_now: h.listed, dirty: true, jobs: jobs,
         }
@@ -230,10 +230,10 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
   // included, is in it, so nothing is taken in later as index.ts `keepLateGrants` takes it)
   self.lapse_later()
   self.reconcile()
-  self.plane.reach(self.state.reach_pairs())
+  self.sync_reach()
   self.list_borrowed()
   while true {
-    let now = clock_now_ms(self.w)
+    let now = self.now()
     let mut wait = -1L
     for at in [self.retry_at, self.lapse_at] { if at >= 0L { let left = if at > now { at - now } else { 0L }; if wait < 0L || left < wait { wait = left } } }
     let got = if wait < 0L { match h.input.recv() { Some(m) => Ok(Some(m)); None => Ok(None) } } else { h.input.recv_timeout(wait) }
@@ -242,35 +242,37 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
       Err(_) => ()
       Ok(Some(XPeer(req))) => self.serve(req)
       Ok(Some(XHeard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(a, r) }; None => () }
-      Ok(Some(XChanged)) => { h.roster_pending.store(0); self.world = read_world(self.w, self.data, self.plane); self.reconcile() }
+      Ok(Some(XChanged)) => { h.roster_pending.store(0); match self.w { Some(w) => self.world = read_world(w, self.data, self.plane); None => () }; self.reconcile() }
       Ok(Some(XStore(rows))) => self.store_said(rows)
       Ok(Some(XPageAsk(page, done))) => { let _ = done.send(self.page(page)) }
       Ok(Some(XPageLater(page, done))) => { let (status, body) = self.page(page); let _ = done.send(host_http::Reply::{ status: status, body: body }) }
-      Ok(Some(XSending(session, grant))) => { let k = session + "\n" + grant; self.sending.set(k, self.sending.get(k).unwrap_or(0) + 1) }
-      Ok(Some(XSent(session, grant, took, done))) => { self.sent(session, grant, took); let _ = done.send(true) }
-      Ok(Some(XAnswered(session, grant))) => self.answered_from(session, grant)
+      Ok(Some(XSending(session, grant))) => { let k = session + "\n" + grant; self.sending.set(k, self.sending.get(k).unwrap_or(0) + 1); self.sync_reach() }
+      Ok(Some(XSent(session, grant, took, done))) => { self.sent(session, grant, took); self.sync_reach(); let _ = done.send(true) }
+      Ok(Some(XAnswered(session, grant))) => { self.answered_from(session, grant); self.sync_reach() }
       Ok(Some(XAddress(station, request, done))) => { let _ = done.send(self.address(station, request)) }
     }
-    let at = clock_now_ms(self.w)
+    let at = self.now()
     if self.retry_at >= 0L && self.retry_at <= at { self.retry_at = -1L; self.reconcile() }
     if self.lapse_at >= 0L && self.lapse_at <= at { self.lapse_at = -1L; self.lapse_later(); self.reconcile() }
-    self.plane.reach(self.state.reach_pairs())
+    self.sync_reach()
     if self.dirty { self.list_borrowed() }
   }
   for token in self.asks.keys() {
     match self.asks.get(token) {
-      Some(XAfter(XNotice(req, _, _))) => req.answer(Err("station stopping"))
-      Some(XTrusts(id)) => match self.trusts.get(id) { Some(t) => match t.then { XNotice(req, _, _) => { let _ = self.trusts.remove(id); req.answer(Err("station stopping")) }; _ => () }; None => () }
+      Some(XAfter(XNotice(req, _, _))) => xs_refuse(req, "station stopping")
+      Some(XTrusts(id)) => match self.trusts.get(id) { Some(t) => match t.then { XNotice(req, _, _) => { let _ = self.trusts.remove(id); xs_refuse(req, "station stopping") }; _ => () }; None => () }
       _ => ()
     }
   }
 }
 
-fn XShares::now(self : XShares) -> Int64 { clock_now_ms(self.w) }
+fn XShares::now(self : XShares) -> Int64 { match self.w { Some(w) => clock_now_ms(w); None => host_shim::wall_ms() } }
+
+fn XShares::log(self : XShares, msg : String) -> Unit { match self.w { Some(w) => io_eprintln(w, msg); None => () } }
 
 fn XShares::save(self : XShares) -> Unit {
   self.dirty = true
-  match write_xstate(self.data, self.state) { Err(e) => io_eprintln(self.w, "xshare: chat shares not written: " + e); Ok(_) => () }
+  match write_xstate(self.data, self.state) { Err(e) => self.log("xshare: chat shares not written: " + e); Ok(_) => () }
 }
 
 fn XShares::home(self : XShares) -> String { self.world.home }
@@ -301,16 +303,90 @@ fn XShares::title(self : XShares, chat : String, thread : Option[Int64]) -> Stri
 }
 
 fn XShares::shares(self : XShares) -> Array[(String, station_store::ChatShare)] {
-  match station_store::chat_shares(self.db, self.now()) { Ok(s) => s; Err(e) => { io_eprintln(self.w, "xshare: shares not read: " + e.message); [] } }
+  match station_store::chat_shares(self.db, self.now()) { Ok(s) => s; Err(e) => { self.log("xshare: shares not read: " + e.message); [] } }
 }
 
-// The views of these chats changed (a share given, gone or lapsed): told as the store's changes are (store.ts `#with`).
-fn XShares::views_changed(self : XShares, threads : Array[Int64]) -> Unit {
+// All currently authorized outside `session.put` targets `(peer, as_ws, target_ws, session, expires_at_ms)` for
+// pre-spool rejection of unauthorized/read-only guests in `Plane::spool_decide` and revocation cuts in `outside_still`.
+fn XShares::put_grants(self : XShares) -> Array[(String, String, String, String, Int64)] {
+  let out : Array[(String, String, String, String, Int64)] = []
+  let now = self.now()
+  for cs in self.shares() {
+    let (chat, share) = cs
+    if !share.write || share.thread.is_none() { continue }
+    let target_ws = self.chat_ws(chat)
+    if target_ws == "" { continue }
+    for t in share.to {
+      match self.state.chat_guest_stations(chat, t.workspace) {
+        Some(g) => {
+          let exp = t.used + station_store::XSHARE_IDLE_MS
+          for st in g.stations.keys { out.push((st, t.workspace, target_ws, chat, exp)) }
+        }
+        None => ()
+      }
+    }
+  }
+  for k in self.sending.keys() {
+    if self.sending.get(k).unwrap_or(0) <= 0 { continue }
+    let nl = k.index_of("\n")
+    if nl <= 0 { continue }
+    let session = k.slice(0, nl)
+    let grant = k.slice(nl + 1, k.length())
+    let slash = grant.index_of("/")
+    if slash <= 0 { continue }
+    let as_ws = grant.slice(0, slash)
+    let peer = grant.slice(slash + 1, grant.length())
+    let target_ws = self.chat_ws(session)
+    if target_ws != "" { out.push((peer, as_ws, target_ws, session, 0L)) }
+  }
+  for session in self.state.replies.keys {
+    let target_ws = self.chat_ws(session)
+    if target_ws == "" { continue }
+    let answered = self.state.answered.get(session)
+    for grant in self.state.replies.get(session).unwrap_or([]) {
+      if !self.state.grant_kept(session, grant, now) { continue }
+      let slash = grant.index_of("/")
+      if slash <= 0 { continue }
+      let as_ws = grant.slice(0, slash)
+      let peer = grant.slice(slash + 1, grant.length())
+      let at = match answered { Some(a) => a.get(grant).unwrap_or(0L); None => 0L }
+      out.push((peer, as_ws, target_ws, session, at + station_store::XSHARE_IDLE_MS))
+    }
+  }
+  out
+}
+
+fn XShares::sync_reach(self : XShares) -> Unit {
+  self.plane.reach(self.state.reach_pairs(), owed=self.state.owed_pairs())
+  self.plane.reach_put(self.put_grants())
+}
+
+// The views of these chats changed (a share given, gone or lapsed): told as the store's changes are (store.ts:2376,2418).
+fn XShares::views_changed(self : XShares, sessions : Array[String], threads : Array[Int64]) -> Unit {
   self.dirty = true
-  if threads.length() == 0 { return }
-  let ids : Array[String] = []
-  for t in threads { ids.push(t.to_string()) }
-  if self.box.try_send(Request::SharesChanged(ids.join(","))) { wake() }
+  if sessions.length() == 0 && threads.length() == 0 { return }
+  let rows : Array[base_codec::Json] = []
+  for t in threads {
+    rows.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(t)), ("entries", base_codec::json_arr([]))]))
+  }
+  let now = self.now()
+  for key in sessions {
+    if key == "" { continue }
+    let (live_to, write) = match station_store::chat_share(self.db, key, now) {
+      Ok(Some(s)) => {
+        let arr : Array[base_codec::Json] = []
+        for t in s.to { arr.push(base_codec::json_obj([("workspace", base_codec::json_str(t.workspace)), ("name", base_codec::json_str(t.name))])) }
+        (arr, s.write)
+      }
+      _ => ([], false)
+    }
+    rows.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))]))
+    rows.push(base_codec::json_obj([
+      ("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", base_codec::json_str(key)),
+      ("share", base_codec::json_obj([("to", base_codec::json_arr(live_to)), ("write", base_codec::json_bool(write))])),
+    ]))
+  }
+  if rows.length() > 0 && self.box.try_send(Request::SharesChanged(base_codec::json_stringify(base_codec::json_arr(rows)))) { wake() }
 }
 
 // What the store said changed: a shared chat's name (told again), a session gone (no longer shared: index.ts `begin`).
@@ -337,11 +413,11 @@ fn XShares::lapse_later(self : XShares) -> Unit {
     Ok((gone, next)) => {
       let threads : Array[Int64] = []
       for key in gone { for t in station_store::session_thread_ids(self.db, key).unwrap_or([]) { if !threads.contains(t) { threads.push(t) } } }
-      self.views_changed(threads)
+      self.views_changed(gone, threads)
       self.lapsed = now
       self.lapse_at = next.unwrap_or(-1L)
     }
-    Err(e) => io_eprintln(self.w, "xshare: lapsed shares not read: " + e.message)
+    Err(e) => self.log("xshare: lapsed shares not read: " + e.message)
   }
 }
 
@@ -350,7 +426,7 @@ fn XShares::ask(self : XShares, station : String, ws : String, request : base_co
   self.asks.set(self.next, what)
   if self.round { self.outstanding += 1 }
   // (the plane told whom this station reaches as it is now, before it is asked to reach one: outside.pion)
-  self.plane.reach(self.state.reach_pairs())
+  self.sync_reach()
   let _ = self.plane.ask_to(Some(ws), station, request, None, host_mesh::Reply::{ queue: self.answers, token: self.next, wake: 0L })
 }
 

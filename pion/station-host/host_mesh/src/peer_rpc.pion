@@ -380,6 +380,9 @@ struct Exchange {
   mut outsider : Bool // of a station no workspace here admits: each request refused, nothing else of it served
   // With a station of another workspace a chat is shared with (outside.pion): asked by it, or of it.
   mut outside : Bool
+  // Caller workspace (`as`) and `session.put` target session (`to`) for inbound outside exchanges, checked on revoke.
+  mut outside_as : String
+  mut outside_put_to : String
   mut req_cancelled : Option[AtomicInt]
 }
 
@@ -481,7 +484,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
     priority:if answer.is_some() { Some(false) } else { None },background:false,
     deadline:deadline,peer:peer,workspace:ws,head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,req_cancelled:None,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_put_to:"",req_cancelled:None,
   }
 }
 

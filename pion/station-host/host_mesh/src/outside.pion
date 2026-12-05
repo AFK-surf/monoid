@@ -9,25 +9,40 @@ pub let OUTSIDE_METHODS : Array[String] = [
   "describe", "xshare.list", "xshare.roster", "xshare.changed", "session.read", "session.file", "session.put", "session.message",
 ]
 
-// The stations of other workspaces this one may ask, each with the workspace it is asked in (`station\nworkspace`).
+// The stations of other workspaces this one may ask, each with the workspace it is asked in (`station\nworkspace`),
+// `owed` (stations still owed an outbound `xshare.changed { gone: true }` removal notice — outbound dial only, never
+// inbound admission), and the specific `(peer, as_ws, target_ws, session)` targets authorized to spool outside
+// `session.put` bodies (`put_grants`: value `0L` for in-flight reply sends, else expiry timestamp in ms).
 pub struct Reaches {
   pairs : Mutex[Map[String, Bool]]
+  owed : Mutex[Map[String, Bool]]
+  put_grants : Mutex[Map[String, Int64]]
 }
 
-pub fn Reaches::new() -> Reaches { Reaches::{ pairs: Mutex::new(Map::new()) } }
+pub fn Reaches::new() -> Reaches { Reaches::{ pairs: Mutex::new(Map::new()), owed: Mutex::new(Map::new()), put_grants: Mutex::new(Map::new()) } }
 
 fn reach_key(station : String, ws : String) -> String { station + "\n" + ws }
 
+fn put_grant_key(peer : String, as_ws : String, target_ws : String, to : String) -> String {
+  peer + "\n" + as_ws + "\n" + target_ws + "\n" + to
+}
+
 // Every station of another workspace reached now, in place of those before: `(station, workspace)`.
-pub fn Reaches::set(self : Reaches, pairs : Array[(String, String)]) -> Unit {
+// Returns `true` when any previously reached `(station, workspace)` pair was removed (set shrunk).
+pub fn Reaches::set(self : Reaches, pairs : Array[(String, String)]) -> Bool {
   let now : Map[String, Bool] = Map::new()
   for p in pairs {
     let (station, ws) = p
     if station != "" && ws != "" { now.set(reach_key(station, ws), true) }
   }
-  let _ = self.pairs.lock()
+  let prev = self.pairs.lock()
+  let mut shrunk = false
+  for k in prev.keys() {
+    if !now.get(k).unwrap_or(false) { shrunk = true; break }
+  }
   self.pairs.set(now)
   self.pairs.unlock()
+  shrunk
 }
 
 pub fn Reaches::has(self : Reaches, station : String, ws : String) -> Bool {
@@ -37,11 +52,86 @@ pub fn Reaches::has(self : Reaches, station : String, ws : String) -> Bool {
   found
 }
 
+pub fn Reaches::set_owed(self : Reaches, pairs : Array[(String, String)]) -> Unit {
+  let now : Map[String, Bool] = Map::new()
+  for p in pairs {
+    let (station, ws) = p
+    if station != "" && ws != "" { now.set(reach_key(station, ws), true) }
+  }
+  let _ = self.owed.lock()
+  self.owed.set(now)
+  self.owed.unlock()
+}
+
+pub fn Reaches::can_dial(self : Reaches, station : String, ws : String) -> Bool {
+  if self.has(station, ws) { return true }
+  let owed = self.owed.lock()
+  let found = owed.get(reach_key(station, ws)).unwrap_or(false)
+  self.owed.unlock()
+  found
+}
+
+// Replaces the set of authorized outside `session.put` targets `(peer, as_ws, target_ws, to_session, expires_at_ms)`.
+// Returns `true` when any previously authorized target was removed or its expiry tightened.
+pub fn Reaches::set_put_grants(self : Reaches, grants : Array[(String, String, String, String, Int64)]) -> Bool {
+  let now : Map[String, Int64] = Map::new()
+  for g in grants {
+    let (peer, as_ws, target_ws, to, exp) = g
+    if peer == "" || as_ws == "" || target_ws == "" || to == "" { continue }
+    let k = put_grant_key(peer, as_ws, target_ws, to)
+    match now.get(k) {
+      Some(prev) => if prev != 0L && (exp == 0L || exp > prev) { now.set(k, exp) }
+      None => now.set(k, exp)
+    }
+  }
+  let prev = self.put_grants.lock()
+  let mut shrunk = false
+  for k in prev.keys() {
+    let old_exp = prev.get(k).unwrap_or(-1L)
+    match now.get(k) {
+      None => { shrunk = true; break }
+      Some(new_exp) => if (old_exp == 0L && new_exp != 0L) || (old_exp > 0L && new_exp > 0L && new_exp < old_exp) { shrunk = true; break }
+    }
+  }
+  self.put_grants.set(now)
+  self.put_grants.unlock()
+  shrunk
+}
+
+pub fn Reaches::can_put(self : Reaches, peer : String, as_ws : String, target_ws : String, to : String, now_ms : Int64) -> Bool {
+  let grants = self.put_grants.lock()
+  let allowed = match grants.get(put_grant_key(peer, as_ws, target_ws, to)) {
+    Some(exp) => exp == 0L || now_ms < exp
+    None => false
+  }
+  self.put_grants.unlock()
+  allowed
+}
+
 // Whether this station may ask `station` of workspace `ws` (not one of its own) anything: xshare/index.ts `reaches`.
 pub fn PlaneInbox::reaches(self : PlaneInbox, station : String, ws : String) -> Bool { self.reach.has(station, ws) }
 
+// Whether outside station `peer` acting for `as_ws` is pre-authorized to write (`session.put`) to `(target_ws, to)`.
+pub fn PlaneInbox::can_put(self : PlaneInbox, peer : String, as_ws : String, target_ws : String, to : String, now_ms : Int64) -> Bool {
+  self.reach.can_put(peer, as_ws, target_ws, to, now_ms)
+}
+
 // The stations of other workspaces this one reaches now (`ChatShares`' hosts and guests).
-pub fn PlaneInbox::reach(self : PlaneInbox, pairs : Array[(String, String)]) -> Unit { self.reach.set(pairs) }
+// When the set shrinks, wakes the plane to cut revoked in-flight outside exchanges immediately.
+pub fn PlaneInbox::reach(self : PlaneInbox, pairs : Array[(String, String)], owed : Array[(String, String)] = []) -> Unit {
+  self.reach.set_owed(owed)
+  if self.reach.set(pairs) {
+    let _ = self.input.send(PlaneMessage::ReachShrunk)
+  }
+}
+
+// Authorized outside `session.put` targets now (`ChatShares`' writable shares and live reply grants).
+// When the set shrinks, wakes the plane to cut revoked in-flight outside spool streams immediately.
+pub fn PlaneInbox::reach_put(self : PlaneInbox, grants : Array[(String, String, String, String, Int64)]) -> Unit {
+  if self.reach.set_put_grants(grants) {
+    let _ = self.input.send(PlaneMessage::ReachShrunk)
+  }
+}
 
 // Requests of stations of other workspaces (`OUTSIDE_METHODS`) go to `queue`, each `PeerRequest::outside`, followed by
 // the system event `wake` (0: none): bus.ts `outside`. With none registered, every one is refused as before.
@@ -65,11 +155,11 @@ fn outside_admits(store : station_cloud::CloudStore, self_id : String, served : 
 }
 
 // Whether `station` of workspace `ws` is asked as another workspace's (peer.ts `workspaceFor`): `ws` not one of this
-// station's, this station in one, and the part keeping the shares saying it reaches it.
+// station's, this station in one, and the part keeping the shares saying it reaches it (or owes it a removal notice).
 fn outside_target(store : station_cloud::CloudStore, reach : Reaches, wanted : Option[String], station : String, secs : Int64) -> Option[String] {
   let ws = match wanted { Some(w) if w != "" => w; _ => return None }
   if store.removed() || store.home().is_none() || store.membership(ws, secs.to_double()).is_some() { return None }
-  if reach.has(station, ws) { Some(ws) } else { None }
+  if reach.can_dial(station, ws) { Some(ws) } else { None }
 }
 
 // The addresses a station of another workspace is dialed at: those a workspace this station shares with it lists
@@ -94,12 +184,37 @@ fn outside_peer(store : station_cloud::CloudStore, station : String, secs : Int6
   base_codec::json_obj([("id", base_codec::json_str(station)), ("ips", base_codec::json_arr(listed))])
 }
 
+// Pre-spool check for `session.put` headers: validates size, sender/destination fields, and for outside peers verifies
+// pre-authorized write/reply grant before a single byte is written to disk. Returns `Ok(size)` or `Err(reason)`.
+fn outside_session_put_check(reach : Reaches, q : Exchange, env : station_mesh::PeerRequestEnvelope, outside : Bool) -> Result[Int64, String] {
+  let size = station_common::json_strict_int64_field(env.request, "size").unwrap_or(-1L)
+  let from = station_common::json_str_field(env.request, "session").unwrap_or("")
+  let to = station_common::json_str_field(env.request, "to").unwrap_or("")
+  let to_ws = station_common::json_str_field(env.request, "toWorkspace").unwrap_or("")
+  let caller = station_common::json_str_field(env.request, "as").unwrap_or("")
+  if size < 0L || size > 52428800L { return Err("file limit exceeded") }
+  if from == "" || to == "" || to_ws != env.workspace || (if outside { caller == "" || caller == env.workspace } else { caller != "" && caller != env.workspace }) {
+    return Err("the file needs a sender and a destination in this workspace")
+  }
+  if outside {
+    if !reach.can_put(q.peer, caller, env.workspace, to, host_shim::wall_ms()) {
+      return Err("that chat is not shared with your workspace to write")
+    }
+    q.outside_put_to = to
+  }
+  Ok(size)
+}
+
 // Whether an exchange with a station of another workspace may go on (`peer_exchanges_check`, `answer_head`): one it
-// asked, while it reaches that station still; one it heard, while this station is a full one of the workspace it named.
+// asked, while it reaches that station still; one it heard, while this station is a full one of the workspace it named
+// and still reaches the calling peer for its declared workspace (`outside_as`), plus write authorization for `session.put`.
 fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchange, secs : Int64) -> Bool {
   if store.removed() || store.home().is_none() { return false }
-  if q.answer.is_some() { return reach.has(q.peer, q.workspace) && store.membership(q.workspace, secs.to_double()).is_none() }
-  store.rig_in(q.workspace).is_none() && store.membership(q.workspace, secs.to_double()).is_some()
+  if q.answer.is_some() { return reach.can_dial(q.peer, q.workspace) && store.membership(q.workspace, secs.to_double()).is_none() }
+  if store.rig_in(q.workspace).is_some() || store.membership(q.workspace, secs.to_double()).is_none() { return false }
+  if q.outside_as != "" && !reach.has(q.peer, q.outside_as) { return false }
+  if q.outside_put_to != "" && !reach.can_put(q.peer, q.outside_as, q.workspace, q.outside_put_to, secs * 1000L) { return false }
+  true
 }
 
 // A request of a station no workspace here admits for it, or of one asking in a workspace it is not of here: heard as
@@ -111,12 +226,15 @@ fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRe
   }
   q.workspace = env.workspace
   q.outside = true
+  q.outside_as = if method == "xshare.changed" { "" } else { station_common::json_str_field(env.request, "as").unwrap_or("") }
+  q.outside_put_to = if method == "session.put" { station_common::json_str_field(env.request, "to").unwrap_or("") } else { "" }
   let token = self.serial - 1L
   let (raw, spool) = match (env.has_bytes, q.frame.spool) {
     (false, _) => (None, None)
     (true, Some(s)) => (None, Some(s.finish()))
     (true, None) => (Some(q.frame.body().to_string()), None)
   }
+  let spool_path = match spool { Some(sp) => sp.path; None => "" }
   q.detach_gate()
   let req_cancelled = AtomicInt::new(0)
   let asked = PeerRequest::{
@@ -132,7 +250,15 @@ fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRe
       q.req_cancelled = Some(req_cancelled)
       self.net.waiting.set(token, q)
     }
-    Some(false) => { req_cancelled.store(1); self.reply(q, station_mesh::encode_peer_answer_err("station stopping", true), None) }
-    None => { req_cancelled.store(1); self.reply(q, station_mesh::encode_peer_answer_err("the station is busy; try again shortly", true), None) }
+    Some(false) => {
+      req_cancelled.store(1)
+      if spool_path != "" { let _ = station_sys::unlink(spool_path) }
+      self.reply(q, station_mesh::encode_peer_answer_err("station stopping", true), None)
+    }
+    None => {
+      req_cancelled.store(1)
+      if spool_path != "" { let _ = station_sys::unlink(spool_path) }
+      self.reply(q, station_mesh::encode_peer_answer_err("the station is busy; try again shortly", true), None)
+    }
   }
 }

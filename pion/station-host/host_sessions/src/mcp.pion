@@ -211,7 +211,12 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
                   Ok(listed) => Ok(listed + shared_listing(remoting.xshare,workspace.unwrap_or(field(remoting.cloud_state(),"workspace")),coerced))
                   Err(e) => Err(e)
                 }
-                _ => chat_query(db,session,call_name,coerced)
+                _ => {
+                  let cloud = remoting.cloud_state()
+                  let home = field(cloud,"workspace")
+                  let ws = workspace.unwrap_or(home)
+                  chat_query(db,session,call_name,coerced,caller_ws=ws,home_ws=home,own_station=field(cloud,"station"),now=clock_now_ms(w))
+                }
               }
               match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
             }
@@ -295,15 +300,18 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               Err(e) => text_result(e,true)
               Ok(letter) => {
                 let cloud = remoting.cloud_state()
-                let ws = workspace.unwrap_or(field(cloud,"workspace"))
+                let home = field(cloud,"workspace")
+                let own_station = field(cloud,"station")
+                let ws = workspace.unwrap_or(home)
                 let link = peer_chat_location(letter.to)
                 match link {
                   // (one of another workspace goes the shared way where this station reaches it: xshare.pion)
-                  Some((there,station,_)) if there!=ws && (remoting.xshare.is_none() || station==field(cloud,"station")) => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result("that chat is not shared with your workspace",true)}.to_json()))
+                  Some((there,_,_)) if there!=ws && remoting.xshare.is_none() => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result("that chat is not shared with your workspace",true)}.to_json()))
                   _ => ()
                 }
-                let local = match link { Some((_,station,key)) if station==field(cloud,"station") => key; _ => letter.to }
-                let remote = remote_chat_reference(letter.to,field(cloud,"station")).is_some() || handed_to(db,session,field(cloud,"workspace"),local).is_some()
+                let local = match link { Some((_,station,key)) if station==own_station => key; _ => letter.to }
+                let target_ws : Option[String] = match link { Some((there,station,_)) if station==own_station => Some(there); _ => None }
+                let remote = remote_chat_reference(letter.to,own_station).is_some() || handed_to(db,session,home,local).is_some()
                 if remote {
                   let fields = match coerced { Obj(f) => f; _ => [] }
                   base_codec::json_obj_set(fields,"to",base_codec::json_str(local))
@@ -313,8 +321,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
                 } else {
                   match letter_paths(coerced) {
                     Err(e) => text_result(e,true)
-                    Ok(paths) if paths.length() == 0 => send_letter(w,db,session,Letter::{to:local,text:letter.text})
-                    Ok(paths) => match send_letter_files(db,waits,owner.data,owner.box,session,local,letter.text,paths,base_codec::json_stringify(id),done) {
+                    Ok(paths) if paths.length() == 0 => send_letter(w,db,session,Letter::{to:local,text:letter.text},caller_ws=ws,target_ws=target_ws,home_ws=home)
+                    Ok(paths) => match send_letter_files(db,waits,owner.data,owner.box,session,local,letter.text,paths,base_codec::json_stringify(id),done,now=clock_now_ms(w),caller_ws=ws,target_ws=target_ws,home_ws=home) {
                       None => return None
                       Some(why) => text_result(why,true)
                     }

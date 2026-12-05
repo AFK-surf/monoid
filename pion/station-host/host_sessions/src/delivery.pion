@@ -113,8 +113,8 @@ fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, te
   match row { Some(r) => Ok(sql_db::row_val(r,"n")); None => Err(reject("letter was not stored")) }
 }
 
-fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter) -> base_codec::Json {
-  match letter_here(db,sender,request.to,request.text,clock_now_ms(w),base_codec::json_null()) {
+fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "") -> base_codec::Json {
+  match letter_here(db,sender,request.to,request.text,clock_now_ms(w),base_codec::json_null(),caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws) {
     Ok(said) => text_result(said,false)
     Err(e) => text_result(e.message,true)
   }
@@ -122,14 +122,14 @@ fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter) ->
 
 // session_send to chat `to` here: the letter kept in its chat for its agents (with the files kept in its uploads,
 // `attachments`), and in the sender's own as sent.
-fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, now : Int64, attachments : base_codec::Json) -> Result[String,sql_db::SqlError] {
+fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, now : Int64, attachments : base_codec::Json, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "") -> Result[String,sql_db::SqlError] {
   if sender == to { return Err(reject("use chat_post for your own conversation")) }
   let text = given.trim()
   if text == "" { return Err(reject("a letter needs text")) }
   if text.length() > LETTER_MOST && js_json::points(text).length() > LETTER_MOST { return Err(reject("text is too long (at most " + LETTER_MOST.to_string() + " characters): put the rest in a file and name its path")) }
   db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     let from = base_codec::json_str(sender)
-    let row = letter_thread(t,sender,to)?
+    let row = letter_thread(t,sender,to,now=now,caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws)?
     let tid = sql_db::row_val(row,"id")
     let targets = recipients(t,tid,Some(sql_db::row_val(row,"ws")))?
     for key in targets { if key == sender { return Err(reject("use chat_post for your own conversation")) } }
@@ -147,11 +147,41 @@ fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, no
   })
 }
 
-// The chat a letter of `sender`'s goes to: in its workspace, not archived by hand.
-fn letter_thread(t : sql_db::Db, sender : String, to : String) -> Result[Map[String,base_codec::Json],sql_db::SqlError] {
-  let row = match t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title,src.ws,COALESCE(src.title,src.key) sender_title,src.workspace room FROM sessions src JOIN sessions s ON s.key=?2 AND s.ws IS src.ws JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE src.key=?1 AND src.archived_at IS NULL ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(sender),base_codec::json_str(to)])? {
+// The chat a letter of `sender`'s goes to: in its workspace, or shared to write with its workspace on this station
+// (others.ts `reachable`/`isSharedWith`), not archived by hand.
+fn letter_thread(t : sql_db::Db, sender : String, to : String, now : Int64 = 0L, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "") -> Result[Map[String,base_codec::Json],sql_db::SqlError] {
+  let cross_ws = match target_ws { Some(w) if caller_ws != "" && w != caller_ws => true; _ => false }
+  let same = if cross_ws { None } else {
+    t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title,s.ws,COALESCE(src.title,src.key) sender_title,src.workspace room FROM sessions src JOIN sessions s ON s.key=?2 AND s.ws IS src.ws JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE src.key=?1 AND src.archived_at IS NULL ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(sender),base_codec::json_str(to)])?
+  }
+  let row = match same {
     Some(r) => r
-    None => return Err(reject("unknown chat"))
+    None => {
+      if caller_ws == "" { return Err(reject(if cross_ws { "that chat is not shared with your workspace" } else { "unknown chat" })) }
+      let eff = match station_store::session_ws(t, to)? {
+        Some(Some(w)) => w
+        Some(None) => home_ws
+        None => return Err(reject(if cross_ws { "that chat is not shared with your workspace" } else { "unknown chat" }))
+      }
+      match target_ws {
+        Some(want) if want != "" && eff != want => return Err(reject("that chat is not shared with your workspace"))
+        _ => ()
+      }
+      match (station_store::chat_share(t, to, now)?, station_store::share_thread(t, to)?) {
+        (Some(share), Some(st)) if share.with(caller_ws) => {
+          if !share.write { return Err(reject("that chat is shared with your workspace to read only: nothing can be sent to it")) }
+          let _ = station_store::used_chat_share(t, to, [caller_ws], now)
+          match t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title,s.ws,COALESCE(src.title,src.key) sender_title,src.workspace room FROM sessions src JOIN sessions s ON s.key=?2 JOIN threads th ON th.id=?3 WHERE src.key=?1 AND src.archived_at IS NULL LIMIT 1",[base_codec::json_str(sender),base_codec::json_str(to),sql_db::int64_to_json(st.id)])? {
+            Some(r) => r
+            None => return Err(reject("unknown chat"))
+          }
+        }
+        _ => {
+          if station_store::chat_share_lapsed(t, to, Some([caller_ws]), now).unwrap_or(false) { return Err(reject(station_store::LAPSED)) }
+          return Err(reject(if cross_ws { "that chat is not shared with your workspace" } else { "unknown chat" }))
+        }
+      }
+    }
   }
   if text_column(row,"hidden_by") == "manual" || text_column(row,"archived_by") == "manual" { return Err(reject("that chat was archived by hand")) }
   Ok(row)

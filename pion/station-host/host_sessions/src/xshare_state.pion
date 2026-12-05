@@ -57,13 +57,14 @@ struct Guest {
 }
 
 // A chat shared from here: its version, each `<workspace>/<station>` told at which version, the workspace it is of, the
-// removals still owed for a workspace it was of before.
+// removals still owed for a workspace it was of before, and its own per-share guest stations (isolated from other chats).
 struct Hosted {
   mut version : Int64
   mut hash : String
   told : Kept[Int64]
   mut from : String
   stale_from : Kept[Array[String]]
+  guests : Kept[Guest]
 }
 
 // A chat of another workspace shared with one of this station's (index.ts `Borrowed`); `as_ws` "" for the home one.
@@ -156,7 +157,17 @@ fn xstate_of(j : base_codec::Json, now : Int64) -> XState {
     for t in xs_pairs(base_codec::json_get(h, "told").unwrap_or(base_codec::json_null())) { let (k, v) = t; told.set(k, xs_num(v).unwrap_or(-1L)) }
     let stale : Kept[Array[String]] = Kept::new()
     for t in xs_pairs(base_codec::json_get(h, "staleFrom").unwrap_or(base_codec::json_null())) { let (k, v) = t; stale.set(k, xs_strings(v)) }
-    s.hosted.set(chat, Hosted::{ version: xs_num(base_codec::json_get(h, "version").unwrap_or(base_codec::json_null())).unwrap_or(0L), hash: xs_str(h, "hash"), told: told, from: xs_str(h, "from"), stale_from: stale })
+    let hguests : Kept[Guest] = Kept::new()
+    for gv in xs_pairs(base_codec::json_get(h, "guests").unwrap_or(base_codec::json_null())) {
+      let (ws, g) = gv
+      let stations : Kept[String] = Kept::new()
+      for st in xs_pairs(base_codec::json_get(g, "stations").unwrap_or(base_codec::json_null())) {
+        let (id, name) = st
+        stations.set(id, match name { Str(n) => n; _ => id })
+      }
+      hguests.set(ws, Guest::{ name: xs_str(g, "name"), stations: stations })
+    }
+    s.hosted.set(chat, Hosted::{ version: xs_num(base_codec::json_get(h, "version").unwrap_or(base_codec::json_null())).unwrap_or(0L), hash: xs_str(h, "hash"), told: told, from: xs_str(h, "from"), stale_from: stale, guests: hguests })
   }
   for kv in xs_pairs(base_codec::json_get(j, "borrowed").unwrap_or(base_codec::json_null())) {
     let (k, b) = kv
@@ -220,6 +231,11 @@ fn XState::to_json(self : XState) -> base_codec::Json {
       let fields = [("version", sql_db::int64_to_json(h.version)), ("hash", base_codec::json_str(h.hash)), ("told", kept_json(h.told, fn(v : Int64) -> base_codec::Json { sql_db::int64_to_json(v) }))]
       if h.from != "" { fields.push(("from", base_codec::json_str(h.from))) }
       if h.stale_from.length() > 0 { fields.push(("staleFrom", kept_json(h.stale_from, str_list))) }
+      if h.guests.length() > 0 {
+        fields.push(("guests", kept_json(h.guests, fn(g : Guest) -> base_codec::Json {
+          base_codec::json_obj([("name", base_codec::json_str(g.name)), ("stations", kept_json(g.stations, fn(n : String) -> base_codec::Json { base_codec::json_str(n) }))])
+        })))
+      }
       base_codec::json_obj(fields)
     })),
     ("borrowed", kept_json(self.borrowed, borrowed_json)),
@@ -284,6 +300,14 @@ fn XState::host_of(self : XState, station : String, as_ws : String, workspace : 
 // index.ts `guestOf`: the workspace a station is in that chats here are shared with.
 fn XState::guest_of(self : XState, station : String) -> Option[String] {
   for ws in self.guests.keys { match self.guests.get(ws) { Some(g) if g.stations.has(station) => return Some(ws); _ => () } }
+  for chat in self.hosted.keys {
+    match self.hosted.get(chat) {
+      Some(h) => {
+        for ws in h.guests.keys { match h.guests.get(ws) { Some(g) if g.stations.has(station) => return Some(ws); _ => () } }
+      }
+      None => ()
+    }
+  }
   None
 }
 
@@ -291,16 +315,44 @@ fn XState::guest_has(self : XState, ws : String, station : String) -> Bool {
   match self.guests.get(ws) { Some(g) => g.stations.has(station); None => false }
 }
 
+// Guest stations authorized for a specific chat in workspace `ws`: per-share `hosted[chat].guests[ws]` if recorded
+// (so client-submitted stations on chat A never widen access to chat B), falling back to legacy `state.guests[ws]`.
+fn XState::chat_guest_stations(self : XState, chat : String, ws : String) -> Option[Guest] {
+  match self.hosted.get(chat) {
+    Some(h) => match h.guests.get(ws) {
+      Some(g) => Some(g)
+      None => if h.guests.length() > 0 { None } else { self.guests.get(ws) }
+    }
+    None => self.guests.get(ws)
+  }
+}
+
+fn XState::chat_guest_has(self : XState, chat : String, ws : String, station : String) -> Bool {
+  match self.chat_guest_stations(chat, ws) { Some(g) => g.stations.has(station); None => false }
+}
+
+// Whether `station` is a guest of workspace `ws` for at least one chat (or legacy station-wide roster).
+fn XState::any_guest_has(self : XState, ws : String, station : String) -> Bool {
+  if self.guest_has(ws, station) { return true }
+  for chat in self.hosted.keys {
+    match self.hosted.get(chat) {
+      Some(h) => match h.guests.get(ws) { Some(g) if g.stations.has(station) => return true; _ => () }
+      None => ()
+    }
+  }
+  false
+}
+
 // index.ts `reaches`: a station approved in `hosts` or a guest station chats are shared with (a `borrowed`-only row
 // never grants it).
 fn XState::reaches(self : XState, target : String, workspace : String) -> Bool {
   for k in self.hosts.keys { match self.hosts.get(k) { Some(h) if host_station(k) == target && h.workspace == workspace => return true; _ => () } }
-  self.guest_has(workspace, target)
+  self.any_guest_has(workspace, target)
 }
 
 // index.ts `reachesFor`: whether workspace `as_ws` of this station's may address `station` in `workspace`.
 fn XState::reaches_for(self : XState, station : String, as_ws : String, workspace : String, home : String) -> Bool {
-  self.host_of(station, as_ws, Some(workspace), home).is_some() || self.guest_has(workspace, station)
+  self.host_of(station, as_ws, Some(workspace), home).is_some() || self.any_guest_has(workspace, station)
 }
 
 // index.ts `workspaceOf`: the workspace a station not of workspace `as_ws` is in, as far as this one knows.
@@ -311,8 +363,46 @@ fn XState::workspace_of(self : XState, station : String, as_ws : String, home : 
 // Every pair this station reaches (outside.pion `Reaches`): its hosts' and its guests' stations.
 fn XState::reach_pairs(self : XState) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  for k in self.hosts.keys { match self.hosts.get(k) { Some(h) => out.push((host_station(k), h.workspace)); None => () } }
-  for ws in self.guests.keys { match self.guests.get(ws) { Some(g) => { for st in g.stations.keys { out.push((st, ws)) } }; None => () } }
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(st : String, ws : String) -> Unit {
+    let k = st + "\n" + ws
+    if !seen.get(k).unwrap_or(false) { seen.set(k, true); out.push((st, ws)) }
+  }
+  for k in self.hosts.keys { match self.hosts.get(k) { Some(h) => add(host_station(k), h.workspace); None => () } }
+  for ws in self.guests.keys { match self.guests.get(ws) { Some(g) => { for st in g.stations.keys { add(st, ws) } }; None => () } }
+  for chat in self.hosted.keys {
+    match self.hosted.get(chat) {
+      Some(h) => {
+        for ws in h.guests.keys { match h.guests.get(ws) { Some(g) => { for st in g.stations.keys { add(st, ws) } }; None => () } }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+// Stations still owed an outbound `xshare.changed { gone: true }` removal notice (`told` / `staleFrom`).
+fn XState::owed_pairs(self : XState) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add_key = fn(key : String) -> Unit {
+    match self.told_target(key) {
+      (Some(ws), st) if ws != "" && st != "" => {
+        let k = st + "\n" + ws
+        if !seen.get(k).unwrap_or(false) { seen.set(k, true); out.push((st, ws)) }
+      }
+      _ => ()
+    }
+  }
+  for chat in self.hosted.keys {
+    match self.hosted.get(chat) {
+      Some(h) => {
+        for k in h.told.keys { add_key(k) }
+        for s in h.stale_from.keys { for k in h.stale_from.get(s).unwrap_or([]) { add_key(k) } }
+      }
+      None => ()
+    }
+  }
   out
 }
 

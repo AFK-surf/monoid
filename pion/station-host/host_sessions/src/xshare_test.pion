@@ -11,7 +11,7 @@ fn xs_test_db(name : String) -> sql_db::Db {
   let dir = "/tmp/sf-xshare-" + name + "-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
   db
 }
 
@@ -131,4 +131,161 @@ test "xshare: a chat's link and how its host describes it are checked to be of t
   debug_assert(match xs_stations_of(base_codec::json_arr([])) { Err(_) => true; Ok(_) => false }, "one station at least")
   debug_assert(match xs_stations_of(base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("bad id"))])])) { Err(e) => e == "a station's id is its public key"; Ok(_) => false }, "ids checked")
   debug_assert(xs_stations_of(base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("abcdef0123456789"))])])) .unwrap_or([]) == [("abcdef0123456789", "abcdef01")], "a station named by its id's head")
+}
+
+fn xs_harness(name : String) -> (String, XShares, host_mesh::PlaneInbox, host_runtime::Mailbox[Request]) {
+  let dir = "/tmp/sf-xshare-h-" + name + "-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  let plane = host_mesh::PlaneInbox::new()
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let peers : Map[String, Array[(String, String)]] = Map::new()
+  peers.set("w1", [("st-here", "Here")])
+  peers.set("w2", [("st-here", "Here")])
+  let names : Map[String, String] = Map::new()
+  names.set("w1", "Home")
+  names.set("w2", "Local2")
+  let world = XWorld::{ station: "st-here", home: "w1", current: true, origin: "https://still.fail", names: names, peers: peers }
+  let x = XShares::{
+    w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(32), db: db, state: XState::new(), world: world,
+    asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
+    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: 0L, lapse_at: -1L, sending: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false, jobs: Channel::new(16),
+  }
+  (dir, x, plane, box)
+}
+
+test "xshare security: sharing chat A with fake station X never grants access to chat B shared with the same workspace" {
+  let (_, x, _, box) = xs_harness("iso")
+  xs_session(x.db, "chatA", None, "alice@example.com")
+  xs_session(x.db, "chatB", None, "bob@example.com")
+  let thA = xs_thread(x.db, "10.0", Some("chatA"), ["chatA"])
+  let thB = xs_thread(x.db, "20.0", Some("chatB"), ["chatB"])
+  // Bob shares chatB with workspace W for legitimate station st-good (write: true).
+  let good_stations = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st-good")), ("name", base_codec::json_str("Good"))])])
+  debug_assert(x.share("chatB", [("w-ext", "Ext", good_stations)], true, "bob@example.com", Some(thB)).is_ok(), "share chatB")
+  // Verify SharesChanged emitted thread + session + chatMark (P2-3).
+  match box.receive() {
+    Some(Request::SharesChanged(raw)) => {
+      let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => panic("expected json array") }
+      let mut has_thread = false
+      let mut has_session = false
+      let mut has_mark = false
+      for item in arr {
+        match field(item, "type") {
+          "thread" => has_thread = true
+          "session" if field(item, "key") == "chatB" => has_session = true
+          "chatMark" if field(item, "session") == "chatB" && prop(item, "thread") is Null => has_mark = true
+          _ => ()
+        }
+      }
+      debug_assert(has_thread && has_session && has_mark, "SharesChanged emits thread, session, chatMark: " + raw)
+    }
+    _ => panic("expected SharesChanged")
+  }
+  // Alice shares chatA with the SAME workspace W, supplying attacker station st-evil.
+  let evil_stations = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st-evil")), ("name", base_codec::json_str("Evil"))])])
+  debug_assert(x.share("chatA", [("w-ext", "Ext", evil_stations)], true, "alice@example.com", Some(thA)).is_ok(), "share chatA")
+
+  // 1. xshare.list for st-evil returns ONLY chatA, never chatB; st-good sees ONLY chatB.
+  let evil_list = x.list("st-evil", "w1", ["w-ext"])
+  let evil_chats = values(prop(evil_list, "chats"))
+  debug_assert(evil_chats.length() == 1 && field(evil_chats[0], "chat") == "chatA", "st-evil lists only chatA")
+  let good_list = x.list("st-good", "w1", ["w-ext"])
+  let good_chats = values(prop(good_list, "chats"))
+  debug_assert(good_chats.length() == 1 && field(good_chats[0], "chat") == "chatB", "st-good lists only chatB")
+
+  // 2. st-evil CANNOT read or write chatB; st-good CAN still read and write chatB.
+  let read_b = base_codec::json_obj([("method", base_codec::json_str("session.read")), ("tool", base_codec::json_str("chat_read")), ("args", base_codec::json_obj([("chat", base_codec::json_str("chatB"))]))])
+  let msg_b = base_codec::json_obj([("method", base_codec::json_str("session.message")), ("to", base_codec::json_str("chatB")), ("toWorkspace", base_codec::json_str("w1"))])
+  debug_assert(x.check("st-evil", ["w-ext"], read_b, false, "w1", false).is_err(), "st-evil cannot read chatB")
+  debug_assert(x.check("st-evil", ["w-ext"], msg_b, true, "w1", false).is_err(), "st-evil cannot write chatB")
+  debug_assert(x.check("st-good", ["w-ext"], read_b, false, "w1", false) == Ok(("chatB", thB)), "st-good can read chatB")
+  debug_assert(x.check("st-good", ["w-ext"], msg_b, true, "w1", false) == Ok(("chatB", thB)), "st-good can write chatB")
+
+  // 3. st-evil calling xshare.roster CANNOT inject itself into chatB or station-wide guests[w-ext].
+  let roster_req = base_codec::json_obj([("stations", base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("st-evil")), ("name", base_codec::json_str("Evil"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st-evil2")), ("name", base_codec::json_str("Evil2"))]),
+  ]))])
+  debug_assert(x.roster_of("st-evil", "w-ext", roster_req).is_ok(), "st-evil updates only its own chatA roster")
+  debug_assert(!x.state.chat_guest_has("chatB", "w-ext", "st-evil"), "chatB still excludes st-evil")
+  debug_assert(!x.state.chat_guest_has("chatB", "w-ext", "st-evil2"), "chatB still excludes st-evil2")
+  debug_assert(x.state.chat_guest_has("chatB", "w-ext", "st-good"), "chatB still includes st-good")
+  debug_assert(x.state.guests.get("w-ext").is_none(), "station-wide guests not polluted")
+  x.db.close()
+}
+
+test "xshare security: rejected session.put discards spool, revoke invalidates in-flight xwork, and untrusted gone is a no-op" {
+  let (dir, x, plane, _) = xs_harness("spool")
+  xs_session(x.db, "s1", None, "lin@example.com")
+  let th1 = xs_thread(x.db, "30.0", Some("s1"), ["s1"])
+  let st_arr = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st-g")), ("name", base_codec::json_str("G"))])])
+  debug_assert(x.share("s1", [("w-ext", "Ext", st_arr)], false, "lin@example.com", Some(th1)).is_ok(), "read-only share")
+
+  // Rejected session.put from read-only guest discards its spool file immediately.
+  let sp_path = dir + "/leaked.part"
+  debug_assert(station_sys::write_file_mode(sp_path, "payload".to_bytes(), 384, false), "write temp spool")
+  let sp = host_mesh::Spooled::{ path: sp_path, sha256: "abc", error: "" }
+  let put_req = host_mesh::PeerRequest::local(
+    "w1", "st-g",
+    "{\"method\":\"session.put\",\"as\":\"w-ext\",\"to\":\"s1\",\"toWorkspace\":\"w1\",\"session\":\"x1\"}",
+    plane, spool=Some(sp),
+  )
+  let put_outside = host_mesh::PeerRequest::{ ..put_req, outside: true }
+  x.serve(put_outside)
+  debug_assert(station_sys::lstat_raw(sp_path).is_none(), "rejected session.put unlinked spool file")
+
+  // In-flight xwork re-check fails immediately after share revocation.
+  let job = XWork::{ req: host_mesh::PeerRequest::local("w1", "st-g", "{}", plane), chat: "s1", thread: th1, as_ws: "w-ext", target_ws: "w1", write: false, via_grant: false, grant: None }
+  debug_assert(xwork_still_allowed(host_shim::wall_ms(), x.db, plane, job), "allowed while shared")
+  debug_assert(x.share("s1", [], false, "lin@example.com", Some(th1)).is_ok(), "revoke share")
+  debug_assert(!xwork_still_allowed(host_shim::wall_ms(), x.db, plane, job), "in-flight xwork refused immediately after revoke")
+
+  // Untrusted xshare.changed { gone: true } with no matching borrowed row is a no-op (does not write state.json).
+  let _ = station_sys::unlink(xstate_path(dir))
+  let gone_req = host_mesh::PeerRequest::local("w1", "st-unknown", "{\"method\":\"xshare.changed\",\"from\":\"w-rogue\",\"chat\":\"c9\",\"gone\":true}", plane)
+  let gone_out = host_mesh::PeerRequest::{ ..gone_req, outside: true }
+  x.serve(gone_out)
+  debug_assert(station_sys::lstat_raw(xstate_path(dir)).is_none(), "untrusted gone did not rewrite state.json")
+  x.db.close()
+}
+
+test "xshare local multi-workspace: chat_read and session_send respect local chat_shares" {
+  let (_, x, _, _) = xs_harness("local-multi")
+  xs_session(x.db, "s1", None, "lin@example.com")
+  xs_session(x.db, "s2", Some("w2"), "lin@example.com")
+  xs_session(x.db, "s_priv", None, "lin@example.com")
+  let th1 = xs_thread(x.db, "40.0", Some("s1"), ["s1"])
+  let _ = xs_thread(x.db, "41.0", Some("s2"), ["s2"])
+  let _ = xs_thread(x.db, "42.0", Some("s_priv"), ["s_priv"])
+  debug_assert(x.db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,1,'40.1','message','person','lin','secret in w1',10)", [sql_db::int64_to_json(th1)]).is_ok(), "insert entry")
+  let link1 = "https://still.fail/o/w1/st-here/s1"
+  let link_priv = "https://still.fail/o/w1/st-here/s_priv"
+  let now = 50000L
+
+  // Before sharing: s2 in w2 cannot read or send to s1.
+  debug_assert(chat_query(x.db, "s2", "chat_read", base_codec::json_obj([("chat", base_codec::json_str(link1))]), caller_ws="w2", home_ws="w1", own_station="st-here", now=now).is_err(), "unshared chat_read refused")
+  debug_assert(letter_here(x.db, "s2", "s1", "hi", now, base_codec::json_null(), caller_ws="w2", target_ws=Some("w1"), home_ws="w1").is_err(), "unshared session_send refused")
+
+  // Share s1 with w2 (read-only): s2 CAN read via link, CANNOT send.
+  let _ = station_store::set_chat_share(x.db, "s1", [("w2", "Local2")], false, "lin@example.com", Some(th1), now)
+  match chat_query(x.db, "s2", "chat_read", base_codec::json_obj([("chat", base_codec::json_str(link1))]), caller_ws="w2", home_ws="w1", own_station="st-here", now=now) {
+    Ok(text) => debug_assert(text.contains("secret in w1"), text)
+    Err(e) => panic("expected local shared chat_read ok: " + e.message)
+  }
+  match letter_here(x.db, "s2", "s1", "hi", now, base_codec::json_null(), caller_ws="w2", target_ws=Some("w1"), home_ws="w1") {
+    Err(e) => debug_assert(e.message.contains("to read only"), e.message)
+    Ok(_) => panic("read-only local share must refuse session_send")
+  }
+  debug_assert(chat_query(x.db, "s2", "chat_read", base_codec::json_obj([("chat", base_codec::json_str(link_priv))]), caller_ws="w2", home_ws="w1", own_station="st-here", now=now).is_err(), "unshared s_priv still refused")
+
+  // Upgrade to write: true -> s2 CAN send to s1.
+  let _ = station_store::set_chat_share(x.db, "s1", [("w2", "Local2")], true, "lin@example.com", Some(th1), now)
+  match letter_here(x.db, "s2", "s1", "hello across local ws", now, base_codec::json_null(), caller_ws="w2", target_ws=Some("w1"), home_ws="w1") {
+    Ok(said) => debug_assert(said == "Sent to s1.", said)
+    Err(e) => panic("expected writable local shared send ok: " + e.message)
+  }
+  x.db.close()
 }

@@ -156,6 +156,8 @@ pub enum PlaneMessage {
   Answered(Int64,Result[PeerAnswer,String])
   // Where requests of stations of other workspaces go (outside.pion `serve_outside`).
   ServeOutside(PeerQueue,Int64)
+  // Outside reachability or put-grants shrunk: re-check active outside exchanges immediately.
+  ReachShrunk
   Roster(Option[String],Reply)
   Rosters(Reply)
   // Told `{changed: true}` each time the control plane's word on this station's workspaces may have changed.
@@ -761,6 +763,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(Serve(methods,describe,queue,wake,spooled,dir,gate))) => p.serve(methods.split(","),decoded(describe),queue,wake,if spooled=="" { [] } else { spooled.split(",") },dir,gate)
       Ok(Some(Answered(token,result))) => p.answered(token,result)
       Ok(Some(ServeOutside(queue,wake))) => p.net.outside = Some((queue,wake))
+      Ok(Some(ReachShrunk)) => p.peer_exchanges_check(clock_now_ms(w)/1000L)
       Ok(Some(Forward(request,to))) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Watch(to))) => p.watchers.push(to)

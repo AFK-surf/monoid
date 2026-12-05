@@ -592,8 +592,10 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   if q.outsider && !outside { return Some("peer not admitted") }
   // (and a station of another workspace's file is written only where this station reaches it in the workspace it names:
   // a guest of a share, a host answering a session here; never one of any station that only asks)
-  if outside && !self.inbox.reach.has(q.peer, station_common::json_str_field(env.request, "as").unwrap_or("")) { return Some("this station shares no chat with your workspace") }
+  let outside_caller = station_common::json_str_field(env.request, "as").unwrap_or("")
+  if outside && !self.inbox.reach.has(q.peer, outside_caller) { return Some("this station shares no chat with your workspace") }
   q.outside = outside
+  if outside { q.outside_as = outside_caller }
   if !outside && eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
     if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() {
       return Some("peer not admitted")
@@ -610,16 +612,7 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
     Some(s) if s.spooled.contains(method) && self.net.data != "" => {
       // (a sync's packed pieces are PACKED at most, dirsync.ts: as the bytes kept in memory are)
       let max_b = if method == "file.put" { 1073741824L } else if method == "sync.put" { MAX_BODY.to_int64() } else if method == "session.put" {
-        let size = station_common::json_strict_int64_field(env.request,"size").unwrap_or(-1L)
-        let from = station_common::json_str_field(env.request,"session").unwrap_or("")
-        let to = station_common::json_str_field(env.request,"to").unwrap_or("")
-        let to_ws = station_common::json_str_field(env.request,"toWorkspace").unwrap_or("")
-        let caller = station_common::json_str_field(env.request,"as").unwrap_or("")
-        if size < 0L || size > 52428800L { return Some("file limit exceeded") }
-        if from == "" || to == "" || to_ws != env.workspace || (if outside { caller == "" || caller == env.workspace } else { caller != "" && caller != env.workspace }) {
-          return Some("the file needs a sender and a destination in this workspace")
-        }
-        size
+        match outside_session_put_check(self.inbox.reach, q, env, outside) { Ok(sz) => sz; Err(why) => return Some(why) }
       } else { SPOOL_MOST }
       if method == "file.put" {
         match base_codec::json_get(env.request, "size") {
@@ -730,7 +723,13 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
   }
   for id in self.net.active.keys() {
     let q = match self.net.active.get(id) { Some(v) => v; None => continue }
-    if q.stage is Reply || q.stage is ReplyBody || q.stage is End || q.stage is Handle { continue }
+    if q.stage is Reply || q.stage is ReplyBody || q.stage is End { continue }
+    if q.stage is Handle {
+      if q.outside && revoked(q) {
+        match q.req_cancelled { Some(flag) => flag.store(1); None => () }
+      }
+      continue
+    }
     if !revoked(q) { continue }
     q.cancel_reason = "peer membership changed"
     host_runtime::cancel(q.cancel)

@@ -27,10 +27,10 @@ fn xs_changed(chat : String, from : String) -> base_codec::Json {
 
 // The stations a chat is shared with now, each by `<workspace>/<station>` (this station, in another of its
 // workspaces, is told nothing: it has the chat): index.ts `audience`.
-fn XShares::audience(self : XShares, share : station_store::ChatShare) -> Array[(String, String, String)] {
+fn XShares::audience(self : XShares, chat : String, share : station_store::ChatShare) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   for t in share.to {
-    match self.state.guests.get(t.workspace) {
+    match self.state.chat_guest_stations(chat, t.workspace) {
       Some(g) => { for st in g.stations.keys { if st != self.world.station { out.push((t.workspace + "/" + st, t.workspace, st)) } } }
       None => ()
     }
@@ -73,7 +73,7 @@ fn XShares::tell_hosted(self : XShares) -> Unit {
     if link == "" {
       if self.chat_ws(chat) == "" {
         let threads = station_store::set_chat_share(self.db, chat, [], false, "", None, self.now()).unwrap_or([])
-        self.views_changed(threads)
+        self.views_changed([chat], threads)
         let _ = shared.pop()
       }
       continue
@@ -88,7 +88,7 @@ fn XShares::tell_hosted(self : XShares) -> Unit {
     let hash = xs_hash(base_codec::json_obj(fields))
     let hosted = match self.state.hosted.get(chat) {
       Some(h) => h
-      None => { let h = Hosted::{ version: 0L, hash: "", told: Kept::new(), from: "", stale_from: Kept::new() }; self.state.hosted.set(chat, h); h }
+      None => { let h = Hosted::{ version: 0L, hash: "", told: Kept::new(), from: "", stale_from: Kept::new(), guests: Kept::new() }; self.state.hosted.set(chat, h); h }
     }
     self.state.expand_legacy_told(hosted)
     let prev = hosted.from
@@ -115,7 +115,7 @@ fn XShares::tell_hosted(self : XShares) -> Unit {
     if hosted.hash != hash || upgrade { hosted.version += 1L; hosted.hash = hash }
     if from != "" { hosted.from = from }
     // (a share kept with no chat, from before the chat was kept with it, gives none: its stations are told it is gone)
-    let audience = if share.thread.is_none() { [] } else { self.audience(share) }
+    let audience = if share.thread.is_none() { [] } else { self.audience(chat, share) }
     // (a removal still owed for the workspace the chat is in again is superseded: index.ts `dropSuperseded`)
     if from != "" {
       match hosted.stale_from.get(from) {
@@ -248,7 +248,8 @@ fn XShares::round_done(self : XShares) -> Unit {
   let used : Array[String] = []
   for cs in self.shares() { let (chat, share) = cs; shared.push(chat); for t in share.to { if !used.contains(t.workspace) { used.push(t.workspace) } } }
   for chat in self.state.hosted.list() {
-    match self.state.hosted.get(chat) { Some(h) if !shared.contains(chat) && h.told.length() == 0 && h.stale_from.length() == 0 => self.state.hosted.remove(chat); _ => () }
+    let still_lapsed = station_store::chat_share_lapsed(self.db, chat, None, self.now()).unwrap_or(false)
+    match self.state.hosted.get(chat) { Some(h) if !shared.contains(chat) && !still_lapsed && h.told.length() == 0 && h.stale_from.length() == 0 => self.state.hosted.remove(chat); _ => () }
   }
   for ws in station_store::lapsed_share_workspaces(self.db, Some(self.state.guests.list()), self.now()).unwrap_or([]) { if !used.contains(ws) { used.push(ws) } }
   for ws in self.state.guests.list() {

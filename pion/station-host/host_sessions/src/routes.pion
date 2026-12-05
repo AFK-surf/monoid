@@ -173,12 +173,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
         routes.pattern("PUT","/admin-api/sessions/:key/xshare",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
           let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
           host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-            if !x.send(XPageLater(XShareChat(own,key,body),done)) { () }
+            if !x.send(XPageLater(XShareChat(own,key,body),done)) { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }
           })
         }))
         routes.add("PUT","/admin-api/xshare/hosts",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
           host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-            if !x.send(XPageLater(XTrustHost(own,body),done)) { () }
+            if !x.send(XPageLater(XTrustHost(own,body),done)) { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }
           })
         }))
       }
