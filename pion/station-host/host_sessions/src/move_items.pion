@@ -23,6 +23,34 @@ let TOLD_EVERY_MS : Int64 = 5000L
 // told.ts ENDED_MOST: the ended steps kept for an ask of them again.
 let STEPS_ENDED_MOST : Int = 256
 
+// Waiters for async `move.repo.made` callbacks when a peer's `move.repo.make` returns `{ cloning: true }`.
+let REPO_MADE_WAITERS : Mutex[Map[String, Channel[Result[Unit, String]]]] = Mutex::new(Map::new())
+
+fn repo_made_register(url : String) -> Channel[Result[Unit, String]] {
+  let ch : Channel[Result[Unit, String]] = Channel::new(1)
+  let m = REPO_MADE_WAITERS.lock()
+  m.set(url, ch)
+  REPO_MADE_WAITERS.unlock()
+  ch
+}
+
+fn repo_made_unregister(url : String) -> Unit {
+  let m = REPO_MADE_WAITERS.lock()
+  let _ = m.remove(url)
+  REPO_MADE_WAITERS.unlock()
+}
+
+fn repo_made_notify(url : String, err : String) -> Unit {
+  let m = REPO_MADE_WAITERS.lock()
+  let ch = m.get(url)
+  if ch.is_some() { let _ = m.remove(url) }
+  REPO_MADE_WAITERS.unlock()
+  match ch {
+    Some(c) => { let _ = c.send(if err == "" { Ok(()) } else { Err(err) }) }
+    None => ()
+  }
+}
+
 pub struct MoveItems {
   peers : host_mesh::PeerQueue
   // The told steps run here for other stations, by station and key: `running`, or their end as JSON.
@@ -124,7 +152,7 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
       if told == "" { return Some(host_upkeep::move_repo_drop(w, data, url)) }
       Some(self.run_step(w, s, data, lang, plane, req.peer, req.workspace, told, StepWork::Drop(url)).0)
     }
-    "move.repo.made" => Some(Ok(items_ok()))
+    "move.repo.made" => { repo_made_notify(url, field(request, "error")); Some(Ok(items_ok())) }
     "move.setting.put" => Some(host_upkeep::move_setting_put(w, data, req.peer, request, lang))
     "move.setting.back" => Some(host_upkeep::move_setting_back(w, data, request))
     "move.job.start" => Some(job_start(w, data, box, request))

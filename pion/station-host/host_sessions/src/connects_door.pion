@@ -91,12 +91,11 @@ fn ConnectsDoor::new(data : String, stop : host_runtime::CancelToken, box : host
 
 // The routes this door serves (connects.ts, slack.ts, feishu.ts, comma.ts, group.ts, workspace.ts `move`).
 // Whether `path` is one of this door's (its segments as Node's patterns read them, `/*connects/+(x)/*`: none empty).
-fn connects_route_of(path : String) -> Bool {
+fn connects_route_of(method : String, path : String) -> Bool {
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
   let n = parts.length()
-  // (`PUT`/`DELETE /connects/:id` are every connect's edits, not this door's)
-  (n == 3 || n == 4) && parts[0] == "threads" && parts[2] == "relay" || n >= 1 && ["slack","feishu","comma","group"].contains(parts[0]) || (n == 1 || n == 3) && parts[0] == "connects" || n >= 2 && parts[0] == "me" && parts[1] == "slack"
+  (n == 3 || n == 4) && parts[0] == "threads" && parts[2] == "relay" || n >= 1 && ["slack","feishu","comma","group"].contains(parts[0]) || (n == 1 || n == 3 || (n == 2 && (method == "PUT" || method == "DELETE"))) && parts[0] == "connects" || n >= 2 && parts[0] == "me" && parts[1] == "slack"
 }
 
 fn seg(s : String) -> String { http::url_decode(s.replace("+","%2B")) }
@@ -119,14 +118,14 @@ fn asker_of(w : World, data : String, call : ConnectsCall) -> Asker {
 fn ConnectsDoor::route(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
-  if !connects_route_of(path) { return None }
+  if !connects_route_of(ask.method,path) { return None }
   let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false}
   Some(self.take(w,db,owner,ask.viewer,call,ByMember(ask)))
 }
 
 // The station's own door's (`/admin-api/...`), as the station's owner of its home workspace.
 fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending) -> Unit {
-  if !connects_route_of(path) { let _ = done.send(said_error(404,"no route " + method + " " + path)); return }
+  if !connects_route_of(method,path) { let _ = done.send(said_error(404,"no route " + method + " " + path)); return }
   let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true}
   match self.take(w,db,owner,viewer,call,ByStation(done)) { Some(r) => { let _ = done.send(r) }; None => () }
 }
@@ -140,7 +139,54 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   let input = match base_codec::json_parse(call.body) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let cfg = base_codec::json_obj(read_config_obj(w,self.data))
   // (a connect of another workspace is none of theirs before anything is asked: `mine`)
-  if n == 3 && parts[0] == "connects" { match asker_words.mine(connects_of(cfg),seg(parts[1])) { Ok(_) => (); Err(r) => return Some(said_error(r.status,r.words)) } }
+  if (n == 2 || n == 3) && parts[0] == "connects" { match asker_words.mine(connects_of(cfg),seg(parts[1])) { Ok(_) => (); Err(r) => return Some(said_error(r.status,r.words)) } }
+  if call.method == "PUT" && n == 2 && parts[0] == "connects" {
+    let cid = seg(parts[1])
+    if !(input is Obj(_)) { return Some(said_error(400,"invalid JSON")) }
+    if host_upkeep::connect_busy(w,self.data,cid) { return Some(said_error(409,"connect " + cid + " is moving to another station: edit it once it is there")) }
+    let mut existing = base_codec::json_null()
+    for c in connects_of(cfg) { if field(c,"id") == cid { existing = c; break } }
+    if existing is Null {
+      // Creating a new connect: run on connect_pool to check cross-station `held_by` dedup (connects_calls.pion).
+      self.next = self.next + 1L
+      self.asks.set(self.next,(asker,call))
+      let job = MemberConnects::{call:call,data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,groups:self.groups.clone(),token:self.next}
+      if self.pool.submit(ConnectsAsked(job)) { return None }
+      let _ = self.asks.remove(self.next)
+      return Some(said_error(503,"the station is busy; try again shortly"))
+    }
+    let old_bind = prop(existing,"bind")
+    match update_connect(w,self.data,asker_words,cid,input) {
+      Err(r) => return Some(said_error(r.status,r.words))
+      Ok(_) => {
+        match sync_single_session_bind(w,db,owner,self.data,cid,old_bind) {
+          Err((st,msg)) => {
+            restore_connect_entry(w,self.data,cid,existing)
+            return Some(said_error(st,msg))
+          }
+          Ok(_) => ()
+        }
+        owner.comma_bridge.clear_auth_failed(cid)
+        owner.group_bridge.clear_auth_failed(cid)
+        return self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",relay:None})
+      }
+    }
+  }
+  if call.method == "DELETE" && n == 2 && parts[0] == "connects" {
+    let cid = seg(parts[1])
+    if host_upkeep::connect_busy(w,self.data,cid) { return Some(said_error(409,"connect " + cid + " is moving to another station: delete it once it is there")) }
+    match remove_connect(w,self.data,asker_words,cid) {
+      Err(r) => return Some(said_error(r.status,r.words))
+      Ok(_) => {
+        owner.comma_bridge.clear_auth_failed(cid)
+        owner.group_bridge.clear_auth_failed(cid)
+        owner.group_bridge.mark_pending_delete(cid)
+        let _ = owner.group_bridge.begin_disconnect(cid)
+        return self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",relay:None})
+      }
+    }
+  }
+  if n == 2 && parts[0] == "connects" { return Some(said_error(404,"no route " + call.method + " " + call.path)) }
   if call.method == "GET" && n == 2 && parts[0] == "slack" && parts[1] == "create-app-url" {
     let name = match query_param("/?" + call.query,"name") { Some(x) => x.trim(); None => "" }
     if name == "" { return Some(said_error(400,"name is required")) }
@@ -210,6 +256,63 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   }
   asker.answer(done.status,body)
   false
+}
+
+// Restores `prev` into config.json after a bound-session sync failure so config.json never diverges from SQLite.
+fn restore_connect_entry(w : World, data : String, cid : String, prev : base_codec::Json) -> Unit {
+  let _ = host_upkeep::update_config(w,data,fn(fs : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    let list : Array[base_codec::Json] = []
+    for c in connects_of(base_codec::json_obj(fs)) {
+      if field(c,"id") == cid { list.push(prev) } else { list.push(c) }
+    }
+    base_codec::json_obj_set(fs,"connects",base_codec::json_arr(list))
+    Ok(true)
+  })
+}
+
+// When an existing single-session connect's `bind` changes in this PUT, propagate ONLY the changed bind fields
+// to its bound session and surface any failure to the caller (1:1 with Node `api/routes/connects.ts:296-320`).
+// Unchanged bind fields (e.g. an unrelated edit like `requireMention`) never overwrite session overrides.
+fn sync_single_session_bind(w : World, db : sql_db::Db, owner : TurnOwner, data : String, cid : String, old_bind : base_codec::Json) -> Result[Unit,(Int,String)] {
+  let cfg = base_codec::json_obj(read_config_obj(w,data))
+  let mut next = base_codec::json_null()
+  for c in connects_of(cfg) { if field(c,"id") == cid { next = c; break } }
+  if next is Null || field(next,"mode") != "single-session" { return Ok(()) }
+  let new_bind = prop(next,"bind")
+  if base_codec::json_stringify(old_bind) == base_codec::json_stringify(new_bind) { return Ok(()) }
+  let bound = match db.first("SELECT session_key FROM bindings WHERE connect = ?1",[base_codec::json_str(cid)]) {
+    Ok(Some(r)) => text_column(r,"session_key")
+    Ok(None) => ""
+    Err(e) => return Err((500,e.message))
+  }
+  if bound == "" { return Ok(()) }
+  let run : Array[(String,base_codec::Json)] = []
+  let old_rt = field(old_bind,"runtime")
+  let new_rt = field(new_bind,"runtime")
+  let moved = new_rt != "" && new_rt != old_rt
+  if moved { run.push(("runtime",base_codec::json_str(new_rt))) }
+  let differs = fn(k : String) -> Bool {
+    base_codec::json_stringify(prop(old_bind,k)) != base_codec::json_stringify(prop(new_bind,k))
+  }
+  if moved || differs("model") { run.push(("model",prop(new_bind,"model"))) }
+  if moved || differs("model") || differs("effort") { run.push(("effort",prop(new_bind,"effort"))) }
+  if moved || differs("profile") || differs("profiles") {
+    match prop(new_bind,"profiles") {
+      Arr(ps) if ps.length() > 0 => {
+        run.push(("profiles",base_codec::json_arr(ps)))
+        if ps.length() == 1 { run.push(("profile",ps[0])) }
+      }
+      _ => match prop(new_bind,"profile") {
+        Str(p) if p != "" => { run.push(("profile",base_codec::json_str(p))); run.push(("profiles",base_codec::json_arr([base_codec::json_str(p)]))) }
+        _ => { run.push(("profile",base_codec::json_null())); run.push(("profiles",base_codec::json_null())) }
+      }
+    }
+  }
+  if run.length() == 0 { return Ok(()) }
+  match configure_settings(w,db,owner,bound,base_codec::json_obj(run)) {
+    Ok(_) => Ok(())
+    Err(e) => Err((500,e.message))
+  }
 }
 
 // ── single-session binding (lifecycle.ts `bindSingle`) ──────────────────────────────────────────────────────────
