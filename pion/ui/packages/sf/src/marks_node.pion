@@ -106,7 +106,7 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
         if tinted {
           // (in one ink, the page's: its shapes in that ink as it is now)
           v
-          .shapes(.Is(paint::vector_shapes(d, w, v.pixel_scale(), tint=0x000000FFL)), loc="src/controls/marks_node.mbt:117:11-118:85@ui")
+          .shapes(.By(fn() { paint::vector_shapes(d, w, v.pixel_scale(), tint=0x000000FFL) }), loc="src/controls/marks_node.mbt:117:11-118:85@ui")
           .tint(.By(fn() {
             match tint {
               Some(f) => f().unwrap_or(0L)
