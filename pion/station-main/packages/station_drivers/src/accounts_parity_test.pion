@@ -22,6 +22,7 @@ test "accounts-models parity: model_sees_images and base_model_key match Node VI
     "qwen3.7-max",
     "longcat-2.0",
     "kimi-k2.6",
+    "custom/gpt-5-unknown-text",
   ]
   for m in no {
     debug_assert(!model_sees_images(m), "text-only model must return false: " + m)

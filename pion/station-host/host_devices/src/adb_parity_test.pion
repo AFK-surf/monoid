@@ -54,17 +54,17 @@ test "adb-grants-bounded parity: EXPLAIN QUERY PLAN on production SQL constants 
   let _ = ins_live.step()
   let _ = ins_live.finalize()
 
-  // 1. EXPLAIN QUERY PLAN directly on production constants.
+  // 1. EXPLAIN QUERY PLAN directly on production constants with exact composite index constraints.
   let p_owner = explain_plan(store.db, ADB_GRANTS_BY_OWNER_SQL)
-  debug_assert(p_owner.contains("SEARCH adb_requests USING INDEX adb_requests_by_owner"), "owner plan uses adb_requests_by_owner: " + p_owner)
+  debug_assert(p_owner.contains("SEARCH adb_requests USING INDEX adb_requests_by_owner (owner=? AND status=?)"), "owner plan must bind (owner=? AND status=?): " + p_owner)
   debug_assert(!p_owner.contains("SCAN ") && !p_owner.contains("TEMP B-TREE"), "owner plan has no scan/temp: " + p_owner)
 
   let p_sess = explain_plan(store.db, ADB_GRANTS_BY_SESSION_SQL)
-  debug_assert(p_sess.contains("SEARCH adb_requests USING INDEX adb_requests_by_session"), "session plan uses adb_requests_by_session: " + p_sess)
+  debug_assert(p_sess.contains("SEARCH adb_requests USING INDEX adb_requests_by_session (session=? AND status=?)"), "session plan must bind (session=? AND status=?): " + p_sess)
   debug_assert(!p_sess.contains("SCAN ") && !p_sess.contains("TEMP B-TREE"), "session plan has no scan/temp: " + p_sess)
 
   let p_pend = explain_plan(store.db, ADB_PENDING_BY_SESSION_SQL)
-  debug_assert(p_pend.contains("SEARCH adb_requests USING INDEX adb_requests_by_session"), "pending plan uses adb_requests_by_session: " + p_pend)
+  debug_assert(p_pend.contains("SEARCH adb_requests USING INDEX adb_requests_by_session (session=? AND status=?)"), "pending plan must bind (session=? AND status=?): " + p_pend)
   debug_assert(!p_pend.contains("SCAN ") && !p_pend.contains("TEMP B-TREE"), "pending plan has no scan/temp: " + p_pend)
 
   // 2. Functional isolation: owner and session queries return only the 1 granted row; pending reuses p-0.

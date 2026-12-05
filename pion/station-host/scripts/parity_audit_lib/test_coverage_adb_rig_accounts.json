@@ -3,9 +3,9 @@
   "scope": "station/test/adb*.test.ts (11) + station/test/rig*.test.ts (10) + station/test/accounts*.test.ts (9)",
   "total": 30,
   "summary": {
-    "deferred_gap": 4,
+    "deferred_gap": 5,
     "deferred_parity4": 3,
-    "partial": 23
+    "partial": 22
   },
   "entries": [
     {
@@ -89,7 +89,7 @@
       "missing_assertions": [
         "SQLite statement proxy row-fetch counters (reads=[1,1], titles=[0,0]) on PhoneGrants.linked() link-change callbacks"
       ],
-      "notes": "EXPLAIN QUERY PLAN directly on production constants ADB_GRANTS_BY_OWNER_SQL, ADB_GRANTS_BY_SESSION_SQL, and ADB_PENDING_BY_SESSION_SQL verified with zero SCAN/TEMP B-TREE and 400-pending isolation."
+      "notes": "EXPLAIN QUERY PLAN directly on production constants ADB_GRANTS_BY_OWNER_SQL, ADB_GRANTS_BY_SESSION_SQL, and ADB_PENDING_BY_SESSION_SQL strictly asserts composite (owner=? AND status=?) / (session=? AND status=?) index bindings with zero SCAN/TEMP B-TREE and 400-pending isolation."
     },
     {
       "ts_file": "station/test/adb-grants.test.ts",
@@ -432,18 +432,13 @@
     },
     {
       "ts_file": "station/test/accounts-console.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/profiles_parity_test.pion",
-          "test": "accounts-quota: opencode, kimi, minimax, glm, copilot, grok, codex"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live OpenCode Console device-code sign-in flow, token renewal in home, and local mock server token exchange"
+        "OpenCode Console device-code OAuth sign-in flow, token renewal in home, and concurrent token-write race handling"
       ],
-      "notes": "OpenCode quota parsing covered in profiles_parity_test.pion; live OpenCode Console OAuth device-code login flow remains partial."
+      "notes": "Original test covers OpenCode Console OAuth login, token renewal, and write-race safety (not quota parsing); not yet ported to Pion."
     },
     {
       "ts_file": "station/test/accounts-cursor.test.ts",
@@ -516,12 +511,13 @@
         }
       ],
       "bugs_fixed": [
-        "pion/station-main/packages/station_drivers/src/bridge.pion: model_sees_images now checks station_sessions::base_model_key against Node VISION set (deepseek-v4.1-flash, glm-5.3-flash, kimi-k3, omen-alpha, qwen3.8-flash)"
+        "pion/station-main/packages/station_drivers/src/bridge.pion: model_sees_images now matches Node VISION set (deepseek-v4.1-flash, glm-5.3-flash, kimi-k3, omen-alpha, qwen3.8-flash) + claude- family via base_model_key, eliminating false-positive broad substring matches such as custom/gpt-5-unknown-text"
       ],
       "missing_assertions": [
+        "Catalog-driven facts(model)?.input?.includes('image') lookup inside model_sees_images",
         "lineOf(model) version-tuple extraction, newerOf(model, offered) replacement, and uncheckOutdated(raw, found, done) config migration"
       ],
-      "notes": "Fixed real Pion bug in model_sees_images missing Node's 5 VISION models; base_model_key and seesImages covered, while lineOf/newerOf/uncheckOutdated are not yet ported."
+      "notes": "Fixed model_sees_images to match Node VISION set + claude- family without broad substring false positives; catalog-backed image lookup and lineOf/newerOf/uncheckOutdated remain partial."
     },
     {
       "ts_file": "station/test/accounts-quota.test.ts",

@@ -295,4 +295,256 @@ test "move-scheduler parity: arrive_stopped waits for missing need, rollback ret
   debug_assert(rolled_back, "acc-1 rolled back")
   debug_assert(r2.returned.length() == 1, "returned records acc-1")
   debug_assert(r2.returned[0].id == "acc-1", "returned id is acc-1")
+  debug_assert(r2.stopped.length() == 0, "no stale stopped entries after rollback")
+}
+
+test "move-scheduler parity: 3-layer recursive cannotOf (again=true blocks arrive_stopped; again=false preserves hint)" {
+  let where_map : Map[String, String] = Map::new()
+  where_map.set("accounts acc-tmp", "here")
+  where_map.set("accounts acc-perm", "here")
+  where_map.set("chats c-tmp", "here")
+  where_map.set("chats c-perm", "here")
+  where_map.set("jobs j-tmp", "here")
+  where_map.set("jobs j-perm", "here")
+
+  let state_fn = fn(it : MoveItem) -> MoveItemStateKind {
+    match where_map.get(it.module_id + " " + it.id) {
+      Some("there") => MoveItemStateKind::There
+      _ => MoveItemStateKind::Here
+    }
+  }
+  let m_acct = MoveModule::{
+    id: "accounts",
+    needs: [],
+    plan: fn(_ws, _to) {
+      Ok([
+        MoveItem::{ ..mk_item("accounts", "acc-tmp", "Tmp", cannot=Some("retry later")), again: true },
+        MoveItem::{ ..mk_item("accounts", "acc-perm", "Perm", cannot=Some("machine login")), again: false },
+      ])
+    },
+    move_item: fn(_it, _to, _w) { Ok(()) },
+    back_item: fn(_it, _from, _w) { Ok(()) },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: false,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let m_chats = MoveModule::{
+    id: "chats",
+    needs: ["accounts"],
+    plan: fn(_ws, _to) {
+      Ok([
+        mk_item("chats", "c-tmp", "C Tmp", needs=[MoveNeed::{ module_id: "accounts", id: "acc-tmp" }]),
+        mk_item("chats", "c-perm", "C Perm", needs=[MoveNeed::{ module_id: "accounts", id: "acc-perm" }]),
+      ])
+    },
+    move_item: fn(_it, _to, _w) { Ok(()) },
+    back_item: fn(_it, _from, _w) { Ok(()) },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: true,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let m_jobs = MoveModule::{
+    id: "jobs",
+    needs: ["chats"],
+    plan: fn(_ws, _to) {
+      Ok([
+        mk_item("jobs", "j-tmp", "J Tmp", needs=[MoveNeed::{ module_id: "chats", id: "c-tmp" }]),
+        mk_item("jobs", "j-perm", "J Perm", needs=[MoveNeed::{ module_id: "chats", id: "c-perm" }]),
+      ])
+    },
+    move_item: fn(_it, _to, _w) { Ok(()) },
+    back_item: fn(_it, _from, _w) { Ok(()) },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: false,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let sched = match MoveScheduler::new([m_acct, m_chats, m_jobs]) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+
+  // 1. 3-layer job -> chat -> account (again=true) with with_needs + arrive_stopped: refused with 0 moved!
+  let r_tmp = match sched.move_forward("ws1", "B", mk_sel(module_id=Some("jobs"), item=Some("j-tmp"), with_needs=true, arrive_stopped=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(r_tmp.done.length() == 0, "temporary transitive cannot moves nothing even with arrive_stopped")
+  debug_assert(r_tmp.refused.length() == 1 && r_tmp.refused[0].item.id == "j-tmp", "j-tmp refused")
+  debug_assert(r_tmp.refused[0].why.contains("retry later"), "preserves root transient reason")
+  debug_assert(!r_tmp.refused[0].why.contains("arriving stopped"), "transient refusal omits arrive_stopped hint")
+
+  // 2. 3-layer job -> chat -> account (again=false) without arrive_stopped: refused with root reason + arrive_stopped hint.
+  let r_perm = match sched.move_forward("ws1", "B", mk_sel(module_id=Some("jobs"), item=Some("j-perm"), with_needs=true, arrive_stopped=false)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(r_perm.done.length() == 0, "permanent transitive cannot moves nothing")
+  debug_assert(r_perm.refused.length() == 1 && r_perm.refused[0].item.id == "j-perm", "j-perm refused")
+  debug_assert(r_perm.refused[0].why.contains("machine login"), "preserves root permanent reason")
+  debug_assert(r_perm.refused[0].why.contains("arriving stopped"), "permanent refusal includes arrive_stopped hint")
+}
+
+test "move-scheduler parity: 3-layer rollback returns chat->account in reverse, clears moved_set, and resumes stopped chats" {
+  let where_map : Map[String, String] = Map::new()
+  where_map.set("accounts acc-root", "here")
+  where_map.set("chats c-mid", "here")
+  where_map.set("jobs j-fail", "here")
+  let back_order : Array[String] = []
+  let resumed_ids : Array[String] = []
+  let stopped_ids : Array[String] = []
+
+  let state_fn = fn(it : MoveItem) -> MoveItemStateKind {
+    match where_map.get(it.module_id + " " + it.id) {
+      Some("there") => MoveItemStateKind::There
+      _ => MoveItemStateKind::Here
+    }
+  }
+  let m_acct = MoveModule::{
+    id: "accounts",
+    needs: [],
+    plan: fn(_ws, _to) { Ok([mk_item("accounts", "acc-root", "Root Acct")]) },
+    move_item: fn(it, _to, _w) {
+      where_map.set("accounts " + it.id, "there")
+      Ok(())
+    },
+    back_item: fn(it, _from, _w) {
+      back_order.push("accounts:" + it.id)
+      where_map.set("accounts " + it.id, "here")
+      Ok(())
+    },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: false,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let m_chats = MoveModule::{
+    id: "chats",
+    needs: ["accounts"],
+    plan: fn(_ws, _to) {
+      Ok([mk_item("chats", "c-mid", "Mid Chat", needs=[MoveNeed::{ module_id: "accounts", id: "acc-root" }])])
+    },
+    move_item: fn(it, _to, _w) {
+      where_map.set("chats " + it.id, "there")
+      Ok(())
+    },
+    back_item: fn(it, _from, _w) {
+      back_order.push("chats:" + it.id)
+      where_map.set("chats " + it.id, "here")
+      Ok(())
+    },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: false,
+    stop_item: fn(it, _w) {
+      stopped_ids.push(it.id)
+      Ok(())
+    },
+    resume_item: fn(it) {
+      resumed_ids.push(it.id)
+      Ok(())
+    },
+    abandon: fn() { () },
+  }
+  let m_jobs = MoveModule::{
+    id: "jobs",
+    needs: ["chats"],
+    plan: fn(_ws, _to) {
+      Ok([mk_item("jobs", "j-fail", "Fail Job", needs=[MoveNeed::{ module_id: "chats", id: "c-mid" }])])
+    },
+    move_item: fn(_it, _to, _w) { Err("job start refused") },
+    back_item: fn(_it, _from, _w) { Ok(()) },
+    state: state_fn,
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_items) { Ok(()) },
+    has_stop: false,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let sched = match MoveScheduler::new([m_acct, m_chats, m_jobs]) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+
+  // Note: when acc-root moves first for j-fail, c-mid is stopped before acc-root moves, then c-mid moves,
+  // then j-fail fails -> rollback returns c-mid first, clears moved_set["chats c-mid"], then returns acc-root!
+  // Also test c-fail stopping itself on acc-root: when acc-root rolls back, stopped==0 & resumed has stopped chat.
+  let out = match sched.move_forward("ws1", "B", mk_sel(module_id=Some("jobs"), item=Some("j-fail"), with_needs=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(out.failures.length() == 1 && out.failures[0].item.id == "j-fail", "j-fail failed")
+  debug_assert(out.done.length() == 0, "all rolled-back needs removed from done")
+  debug_assert(out.returned.length() == 2, "both c-mid and acc-root rolled back")
+  debug_assert(back_order.length() == 2 && back_order[0] == "chats:c-mid" && back_order[1] == "accounts:acc-root", "reverse rollback order chat->account")
+  debug_assert(out.stopped.length() == 0, "stopped cleared after rollback")
+  debug_assert(stopped_ids.length() == 0, "no bystander stopped in 3-layer non-stopping chain")
+
+  // Verify direct 2-layer case where c-fail stays in self.stopped when acc-root rolls back -> resumed!
+  let where2 : Map[String, String] = Map::new()
+  where2.set("accounts acc-1", "here")
+  where2.set("chats c-fail", "here")
+  let resumed2 : Array[String] = []
+  let state2 = fn(it : MoveItem) -> MoveItemStateKind {
+    match where2.get(it.module_id + " " + it.id) { Some("there") => MoveItemStateKind::There; _ => MoveItemStateKind::Here }
+  }
+  let sched2 = match MoveScheduler::new([
+    MoveModule::{
+      id: "accounts", needs: [], plan: fn(_w, _t) { Ok([mk_item("accounts", "acc-1", "A1")]) },
+      move_item: fn(it, _t, _w) { where2.set("accounts " + it.id, "there"); Ok(()) },
+      back_item: fn(it, _f, _w) { where2.set("accounts " + it.id, "here"); Ok(()) },
+      state: state2, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: false, stop_item: fn(_, _) { Ok(()) }, resume_item: fn(_) { Ok(()) }, abandon: fn() { () },
+    },
+    MoveModule::{
+      id: "chats", needs: ["accounts"], plan: fn(_w, _t) { Ok([mk_item("chats", "c-fail", "CF", needs=[MoveNeed::{ module_id: "accounts", id: "acc-1" }])]) },
+      move_item: fn(_, _, _) { Err("boom") }, back_item: fn(_, _, _) { Ok(()) },
+      state: state2, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: true, stop_item: fn(_, _) { Ok(()) },
+      resume_item: fn(it) { resumed2.push(it.id); Ok(()) }, abandon: fn() { () },
+    },
+  ]) { Ok(s) => s; Err(e) => panic(e) }
+  let out2 = match sched2.move_forward("ws1", "B", mk_sel(module_id=Some("chats"), item=Some("c-fail"), with_needs=true)) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(out2.returned.length() == 1 && out2.returned[0].id == "acc-1", "acc-1 returned")
+  debug_assert(out2.stopped.length() == 0, "stopped cleared on rollback")
+  debug_assert(out2.resumed.length() == 1 && out2.resumed[0].id == "c-fail", "c-fail resumed on rollback")
+  debug_assert(resumed2.length() == 1 && resumed2[0] == "c-fail", "resume_item callback invoked")
+  debug_assert(match sched2.state_of(mk_item("chats", "c-fail", "CF")) { MoveItemStateKind::Here => true; _ => false }, "c-fail no longer stopped in scheduler")
 }

@@ -3,25 +3,20 @@
   "scope": "station/test/workspace*.test.ts (9) + station/test/peer*.test.ts (8) + station/test/move*.test.ts (8)",
   "total": 25,
   "summary": {
-    "deferred_gap": 3,
-    "partial": 21,
+    "deferred_gap": 6,
+    "partial": 18,
     "ported_new": 1
   },
   "entries": [
     {
       "ts_file": "station/test/workspace-activity.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/workspace_parity_test.pion",
-          "test": "workspace-working-bounded parity: production HAS_PENDING_MESSAGE_SQL and HAS_PENDING_LETTER_SQL use covering indexes"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
         "workspace_activity table DDL/triggers across recursive_triggers ON/OFF, bounded backfill resumption after handover, and selected-workspace lookup scan bound"
       ],
-      "notes": "builders_legacy/src/activity.pion implements activity_step and pending-delivery indexes are verified; workspace_activity table/trigger DDL is not yet installed in station_store."
+      "notes": "builders_legacy/src/activity.pion implements activity_step, but workspace_activity table/trigger DDL is not yet installed in station_store."
     },
     {
       "ts_file": "station/test/workspace-connects.test.ts",
@@ -48,7 +43,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [],
-      "notes": "100% of workspace-settings.test.ts assertions ported and green: default null for member/viewer, empty workspace/sub 403, non-manager 403 without event, owner/admin LWW rev merge & event emit, workspace isolation, all 5 invalid bodies -> 400, and 5000B -> 413."
+      "notes": "100% of workspace-settings.test.ts assertions ported and green: default null for member/viewer, empty workspace/sub 403, non-manager 403 with exact 0 events, owner/admin LWW rev merge with exact ev.log.after() event count (1, 1, 2) and target workspace 'w1', workspace isolation, all 5 invalid bodies -> 400, and 5000B -> 413."
     },
     {
       "ts_file": "station/test/workspace-size.test.ts",
@@ -62,18 +57,13 @@
     },
     {
       "ts_file": "station/test/workspace-sweep-bounded.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/workspace_parity_test.pion",
-          "test": "workspace-working-bounded parity: production HAS_PENDING_MESSAGE_SQL and HAS_PENDING_LETTER_SQL use covering indexes"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Workspace sweep ignoring unrelated running jobs, fallback while active-job lookup prepares, and MEASURED_MOST latest-active cap"
+        "Workspace sweep ignoring unrelated running jobs, including only running sessions/processes/jobs/waits, fallback while active-job lookup prepares, and MEASURED_MOST latest-active cap"
       ],
-      "notes": "Pending-delivery covering index seeks verified; full workspace sweep scheduler & job-lookup fallback tests remain partial."
+      "notes": "Original test checks workspace sweep job/session/wait selection and MEASURED_MOST bounds; not yet ported to Pion."
     },
     {
       "ts_file": "station/test/workspace-up-jobs-index.test.ts",
@@ -107,18 +97,13 @@
     },
     {
       "ts_file": "station/test/workspace-working-bounded.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/workspace_parity_test.pion",
-          "test": "workspace-working-bounded parity: production HAS_PENDING_MESSAGE_SQL and HAS_PENDING_LETTER_SQL use covering indexes"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Single-workspace recheck SQLite read-count bound proving unrelated sessions are never read and waiting turns/jobs are followed"
+        "Single-workspace recheck SQLite read-count bound proving unrelated sessions are never read and own session/jobs/waiting turn are followed"
       ],
-      "notes": "Indexed pending message/letter seeks verified via EXPLAIN QUERY PLAN; per-session SQLite row-count proxy assertions remain partial."
+      "notes": "Original test checks single-workspace session/jobs/waiting-turn recheck isolation; not yet ported to Pion."
     },
     {
       "ts_file": "station/test/workspaces-routes.test.ts",
@@ -375,14 +360,16 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/move_reads_parity_test.pion",
-          "test": "move-reads-bounded parity: chat_page limit<=2 across chat_tables and EXPLAIN QUERY PLAN on production live-profile SQL"
+          "test": "move-reads-bounded parity: chat_page limit<=2 across seeded tables and strict EXPLAIN QUERY PLAN on production SQL"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/move_lend.pion: move_uses_answer now executes production constant station_store::LIVE_ON_PROFILE_SQL directly instead of an inline duplicate SQL string"
+      ],
       "missing_assertions": [
         "sessionsOfWs home (NULL + home + handed:home) merged-key pagination across page boundaries, sessionsOfConnect/handedChats EXPLAIN QUERY PLAN, and per-query SQLite proxy watch"
       ],
-      "notes": "chat_page limit<=2 across all chat_tables and EXPLAIN QUERY PLAN directly on production LIVE_ON_PROFILE_SQL, LIVE_WITNESSES_ON_PROFILES_SQL, LIVE_PROFILE_OF_SESSION_SQL, and IN_USE_SESSION_PATHS_SQL verified green."
+      "notes": "Verified chat_page limit<=2 across 14 tables (including seeded deferred_files, entry_proposals, proposal_outcomes), BorrowedProfileTracker::dirty_keys observable behavior, and strict EXPLAIN QUERY PLAN on production LIVE_ON_PROFILE_SQL (used by move_lend.pion), LIVE_WITNESSES_ON_PROFILES_SQL, LIVE_PROFILE_OF_SESSION_SQL, and IN_USE_SESSION_PATHS_SQL."
     },
     {
       "ts_file": "station/test/move-scheduler.test.ts",
@@ -395,6 +382,14 @@
         {
           "file": "pion/station-main/packages/station_replica/src/move_parity_test.pion",
           "test": "move-scheduler parity: arrive_stopped waits for missing need, rollback returns moved need on dependent failure"
+        },
+        {
+          "file": "pion/station-main/packages/station_replica/src/move_parity_test.pion",
+          "test": "move-scheduler parity: 3-layer recursive cannotOf (again=true blocks arrive_stopped; again=false preserves hint)"
+        },
+        {
+          "file": "pion/station-main/packages/station_replica/src/move_parity_test.pion",
+          "test": "move-scheduler parity: 3-layer rollback returns chat->account in reverse, clears moved_set, and resumes stopped chats"
         },
         {
           "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
@@ -410,13 +405,14 @@
         }
       ],
       "bugs_fixed": [
-        "pion/station-main/packages/station_replica/src/move_scheduler.pion: enqueue_move_item now propagates a non-there/non-usable-there need's `cannot` refusal to its dependent instead of trying the need and failing with generic needs-first",
-        "pion/station-main/packages/station_replica/src/move_scheduler.pion: MoveScheduler::move_forward now rolls back items moved solely as needs for dependents that failed/did not go and records them in MoveOutcome.returned"
+        "pion/station-main/packages/station_replica/src/move_scheduler.pion: recursive cannot_of in enqueue_move_item now propagates transitive cannot refusals across arbitrary depth (blocking arrive_stopped on again=true and preserving root reason + arrive_stopped hint on again=false)",
+        "pion/station-main/packages/station_replica/src/move_scheduler.pion: MoveScheduler::move_forward now rolls back items moved solely as needs for failed dependents in reverse order, clears moved_set, invokes resume_item for local items stopped waiting on them, and updates MoveOutcome.returned/stopped/resumed"
       ],
       "missing_assertions": [
-        "Disk-persisted chatFailures across restarts, single-item `last.asked` recording on turn-level refusal, and lateOrder placement of unshareable accounts right before their chats"
+        "Production host wiring in pion/station-host/host_sessions/src/move.pion (Go branch currently does not invoke MoveScheduler::move_forward and writes empty refused/stopped/resumed; both fixes above are verified at the station_replica library layer)",
+        "Disk-persisted chatFailures across restarts, single-item last.asked recording on turn-level refusal, and lateOrder placement of unshareable accounts right before their chats"
       ],
-      "notes": "Fixed 2 real Pion bugs in MoveScheduler::move_forward (cannot propagation + dependent-failure rollback); core dependency/with_needs/move_back/arrive_stopped/SCC/would_stop/lend-then-host-after covered."
+      "notes": "Fixed 2 real bugs in station_replica MoveScheduler::move_forward (recursive cannot_of + multi-layer rollback/resume) with 3-layer regression tests; host_sessions/src/move.pion wiring remains an open production gap."
     },
     {
       "ts_file": "station/test/move-sizes.test.ts",

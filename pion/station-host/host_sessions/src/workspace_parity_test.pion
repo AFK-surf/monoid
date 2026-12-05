@@ -3,8 +3,21 @@ import "host_mesh"
 import "sql_db"
 import "station_store"
 
-// Parity tests for station/test/workspace-settings.test.ts,
-// station/test/workspace-working-bounded.test.ts, and station/test/workspace-sweep-bounded.test.ts.
+// Parity tests for station/test/workspace-settings.test.ts and pending-delivery index EQP.
+
+fn ws_assert_eqp_all(details : Array[String], required : Array[String], label : String) -> Unit {
+  let joined = details.join(" | ")
+  for d in details {
+    if d.starts_with("SCAN ") || d.contains("AUTOMATIC ") || d.contains("TEMP B-TREE") {
+      panic(label + ": forbidden scan/automatic/temp in EQP: " + joined)
+    }
+  }
+  for req in required {
+    if !joined.contains(req) {
+      panic(label + ": missing expected EQP clause `" + req + "` in: " + joined)
+    }
+  }
+}
 
 test "workspace-settings parity: full role/LWW/isolation/validation/413 contract" {
   let dir = scratch("ws-settings-parity")
@@ -25,29 +38,37 @@ test "workspace-settings parity: full role/LWW/isolation/validation/413 contract
   debug_assert(workspace_settings(db, ev, sask(no_ws, "GET", "")).status == 403, "empty workspace 403")
   debug_assert(workspace_settings(db, ev, sask(no_sub, "GET", "")).status == 403, "empty sub 403")
 
-  // Non-managers cannot write and emit no event.
+  // Non-managers cannot write and emit 0 events.
   let seq0 = ev.log.at()
+  let n0 = match ev.log.seq_of(seq0) { Some(n) => n; None => panic("bad seq0") }
   debug_assert(workspace_settings(db, ev, sask(member, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1,\"at\":10}}")).status == 403, "member PUT 403")
   debug_assert(workspace_settings(db, ev, sask(viewer, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1,\"at\":10}}")).status == 403, "viewer PUT 403")
-  debug_assert(ev.log.at() == seq0, "no event on 403")
+  debug_assert(ev.log.at() == seq0 && ev.log.after(seq0).length() == 0, "exact 0 events on 403")
 
-  // Owner writes -> stored and announced; member reads it; other workspace stays isolated.
+  // Owner writes -> stored and announced EXACTLY ONCE for w1; member reads it; other workspace stays isolated.
   let put1 = workspace_settings(db, ev, sask(owner, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1796223000000,\"at\":1796223000000}}"))
   debug_assert(put1.status == 200 && put1.body == "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":1796223000000,\"at\":1796223000000}}", "owner PUT ok")
   let seq1 = ev.log.at()
-  debug_assert(seq1 > seq0, "event emitted on owner PUT")
+  let n1 = match ev.log.seq_of(seq1) { Some(n) => n; None => panic("bad seq1") }
+  let evs1 = ev.log.after(seq0)
+  debug_assert(n1 == n0 + 1L && evs1.length() == 1, "exact 1 event on owner PUT")
+  debug_assert(field(evs1[0].to, "workspace") == "w1" && evs1[0].text.contains("event: workspaceSettings") && evs1[0].text.contains("\"workspace\":\"w1\""), "event 1 targets w1")
   debug_assert(workspace_settings(db, ev, sask(member, "GET", "")).body == put1.body, "member reads saved")
   debug_assert(workspace_settings(db, ev, sask(viewer_of("w2", false, "owner"), "GET", "")).body == "{\"workspaceSettings\":null}", "w2 isolated")
 
-  // Stale rev from admin does not overwrite or emit.
+  // Stale rev from admin does not overwrite or emit (still exact 1 total event since seq0).
   let stale = workspace_settings(db, ev, sask(admin, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":false,\"rev\":1796222999999,\"at\":1796222999999}}"))
   debug_assert(stale.status == 200 && stale.body == put1.body, "stale rev ignored")
-  debug_assert(ev.log.at() == seq1, "no event on stale rev")
+  debug_assert(ev.log.at() == seq1, "stale rev emits 0 additional events")
 
-  // Newer rev from admin wins and emits.
+  // Newer rev from admin wins and emits exact 2nd event for w1 (["w1", "w1"]).
   let put2 = workspace_settings(db, ev, sask(admin, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":false,\"rev\":1796223000001,\"at\":1796223000001}}"))
   debug_assert(put2.status == 200 && put2.body == "{\"workspaceSettings\":{\"agyFileInput\":false,\"rev\":1796223000001,\"at\":1796223000001}}", "admin newer rev wins")
-  debug_assert(ev.log.at() > seq1, "event emitted on admin newer rev")
+  let seq2 = ev.log.at()
+  let n2 = match ev.log.seq_of(seq2) { Some(n) => n; None => panic("bad seq2") }
+  let evs2 = ev.log.after(seq1)
+  debug_assert(n2 == n0 + 2L && evs2.length() == 1, "exact 2nd event after admin newer rev")
+  debug_assert(field(evs2[0].to, "workspace") == "w1" && evs2[0].text.contains("event: workspaceSettings") && evs2[0].text.contains("\"workspace\":\"w1\""), "event 2 targets w1")
 
   // Bad bodies -> 400; >5000B body -> 413.
   let bads = [
@@ -67,21 +88,33 @@ test "workspace-settings parity: full role/LWW/isolation/validation/413 contract
   db.close()
 }
 
-test "workspace-working-bounded parity: production HAS_PENDING_MESSAGE_SQL and HAS_PENDING_LETTER_SQL use covering indexes" {
+test "pending-delivery EQP: HAS_PENDING_MESSAGE_SQL and HAS_PENDING_LETTER_SQL bind session=? on partial pending indexes with zero scans" {
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
 
   let p1 = eqp_details(db, station_store::HAS_PENDING_MESSAGE_SQL, [base_codec::json_str("chat:c-1")])
-  assert_no_table_scan(p1, "deliveries", "HAS_PENDING_MESSAGE_SQL")
-  let mut uses_deliv = false
-  for d in p1 { if d.contains("deliveries_pending") { uses_deliv = true } }
-  debug_assert(uses_deliv, "HAS_PENDING_MESSAGE_SQL uses deliveries_pending index")
+  ws_assert_eqp_all(
+    p1,
+    [
+      "SEARCH d USING INDEX deliveries_pending (session=?)",
+      "SEARCH m USING INDEX sqlite_autoindex_entries_1 (thread=? AND n=?)",
+      "SEARCH t USING INTEGER PRIMARY KEY (rowid=?)",
+      "SEARCH ts USING COVERING INDEX sqlite_autoindex_thread_sessions_1 (thread=? AND session=?)",
+    ],
+    "HAS_PENDING_MESSAGE_SQL",
+  )
 
   let p2 = eqp_details(db, station_store::HAS_PENDING_LETTER_SQL, [base_codec::json_str("chat:c-1")])
-  assert_no_table_scan(p2, "letter_deliveries", "HAS_PENDING_LETTER_SQL")
-  let mut uses_ldeliv = false
-  for d in p2 { if d.contains("letter_deliveries_pending") { uses_ldeliv = true } }
-  debug_assert(uses_ldeliv, "HAS_PENDING_LETTER_SQL uses letter_deliveries_pending index")
+  ws_assert_eqp_all(
+    p2,
+    [
+      "SEARCH d USING INDEX letter_deliveries_pending (session=?)",
+      "SEARCH l USING COVERING INDEX sqlite_autoindex_letters_1 (thread=? AND n=?)",
+      "SEARCH t USING INTEGER PRIMARY KEY (rowid=?)",
+      "SEARCH ts USING COVERING INDEX sqlite_autoindex_thread_sessions_1 (thread=? AND session=?)",
+    ],
+    "HAS_PENDING_LETTER_SQL",
+  )
 
   db.close()
 }
