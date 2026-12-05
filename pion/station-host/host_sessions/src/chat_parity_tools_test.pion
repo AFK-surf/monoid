@@ -361,3 +361,52 @@ test "parity(chat-configure): ?history= targets page chat, Slack refused for lea
   }
   db.close()
 }
+
+test "parity(r2-probe): peer_letter_thread surface, first-person platform attribution, and global delivery rowid thread selection" {
+  let db = conv_db()
+  mk_sess(db, "agent", "cl", 1L, ws=Some("home"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'slack:T','C','a',1),(20,'slack:T','C','b',2);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'agent','cl',1),(20,'agent','cl',2);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,100,'message','1','person','U1','first',1),(20,1,'message','2','person','U2','second',2);" +
+      "INSERT INTO deliveries(session,thread,n) VALUES('agent',10,100),('agent',20,1);",
+    ).is_ok(),
+    "fixture",
+  )
+  let b = match pending_batches(db, InboxNotices::new()) { Ok(x) => x; Err(e) => panic(e.message) }
+  debug_assert(b.length() == 1, "one batch")
+  debug_assert(b[0].person == Some("slack:cl:U1"), "first person in batch with platform prefix: " + b[0].person.unwrap_or("none"))
+  debug_assert(base_codec::json_stringify(b[0].trigger) == "10", "trigger thread matches first person message")
+
+  let row = match peer_letter_thread(db, "agent", "home", "home", only_thread=Some(20L)) { Ok(r) => r; Err(e) => panic(e.message) }
+  let regular = match peer_letter_thread(db, "agent", "home", "home") { Ok(r) => r; Err(e) => panic(e.message) }
+  debug_assert(text_column(row, "surface") == "slack:T", "only_thread surface: " + text_column(row, "surface"))
+  debug_assert(text_column(regular, "surface") == "slack:T", "regular surface: " + text_column(regular, "surface"))
+  let hdr = opening_named(parity_words(), "Build", "https://example.com", surface=text_column(row, "surface"))
+  debug_assert(hdr == "From <https://example.com|Build>:", "slack letter header: " + hdr)
+
+  let current_thread = match caller_thread_id(db, "agent") { Ok(Some(t)) => t; _ => panic("current") }
+  debug_assert(current_thread == 20L, "global delivery rowid selects thread 20, got " + current_thread.to_string())
+
+  // Session-key chat_archive target also uses latest delivery rowid thread (refusing Slack thread 20 over chat thread 30).
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(30,'chat','CHAT','c',3);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(30,'agent','ember',3);",
+    ).is_ok(),
+    "add higher-id chat thread without newer delivery",
+  )
+  mk_sess(db, "caller", "ember", 1L, ws=Some("home"))
+  let dir = "/tmp/sf-r2-probe-" + station_sys::random_hex(4).unwrap_or("x")
+  let _ = station_sys::mkdir_p(dir)
+  let cloud = parity_cloud("home", "st-1")
+  let jobs = parity_jobs(dir)
+  let owner = tar_owner(dir)
+  match archive_chat_tool_at(db, jobs, owner, cloud, "caller", "agent", 5000L) {
+    Err(e) => debug_assert(e.message.contains("only still.fail chats"), "session-key target resolves latest delivered Slack thread: " + e.message)
+    Ok(v) => panic("expected Slack refusal for session-key target whose latest delivery is Slack, got: " + v)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  db.close()
+}

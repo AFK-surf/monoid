@@ -393,7 +393,7 @@
       "bugs_fixed": [
         "pion/station/packages/builders_recent/src/page.pion: reject negative limit (< 0) before binding SQLite LIMIT across global/workspace/home paths"
       ],
-      "notes": "Zero and negative page size rejection verified across global, workspace, and home scopes.",
+      "notes": "Zero returns an empty page and negative page size is rejected across global, workspace, and home scopes.",
       "missing_assertions": [
         "Zero and negative limit checks across all 4 Node read helpers (JS non-integer/NaN/Infinity inputs are excluded by Pion Int typing)."
       ]
