@@ -118,6 +118,9 @@ const RETRY_MAX_MS = 5 * 60_000;
 const SLOT_LEASE_MS = 5 * 60_000;
 /// How often a borrower renews its active concurrency slot leases while holding at least one slot (no timer when idle).
 const SLOT_RENEW_MS = 2 * 60_000;
+/// How long a turn on a borrowed profile waits for its host to answer `share.slotClaim` before it starts under the
+/// local cap. The person's message waits on this, so it is far below the mesh's 30 s ask timeout; the ask goes on.
+const SLOT_CLAIM_WAIT_MS = 3000;
 const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CODEX_TOKEN_URL = "https://auth.openai.com/oauth/token";
 
@@ -454,6 +457,8 @@ export class Sharing {
   private borrowedHostCap = new Map<string, number | null>();
   /// Active borrowed concurrency slots currently held by local sessions, keyed by local session key.
   private borrowedHeldSlots = new Map<string, { host: string; shareId: string; profileId: string }>();
+  /// When each host last answered a share request: a late slot claim failing after it does not mark it unreachable.
+  private heardAt = new Map<string, number>();
   /// Last observed `slotEpoch` per host station (detects host restarts to re-register active slots).
   private hostSlotEpoch = new Map<string, string>();
   /// Hosts whose borrowed slot state has been reconciled once in this process run.
@@ -2355,6 +2360,7 @@ export class Sharing {
   /// borrowed from it: accounts marked unavailable meanwhile (`borrowUnavailable`) would otherwise stay out of the pool
   /// until the next retry, and sessions fall over to accounts paid by use.
   private reachable(host: string) {
+    this.heardAt.set(host, this.time.now());
     if (!this.unreachable.delete(host)) return;
     this.deps.recheck?.(host);
     this.deps.changed();
@@ -2374,15 +2380,45 @@ export class Sharing {
       this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
       return { ok: true, fallback: true };
     }
+    const sentAt = this.time.now();
+    const asked = this.deps.ask(host, null, { method: "share.slotClaim", id: shareId, session, ...(force ? { force: true } : {}) });
+    let stop = () => {};
+    const slow = new Promise<"slow">((resolve) => {
+      stop = this.time.after(SLOT_CLAIM_WAIT_MS, () => resolve("slow")); // timer: a deadline for the host's answer
+    });
+    const first = await Promise.race([asked.then(() => "answered" as const, () => "answered" as const), slow]);
+    stop();
+    if (first === "slow") {
+      // Start now under the local cap; the late answer or failure is still taken as it comes.
+      log.info("share", "host slow to answer concurrency slot claim; starting under the local cap", { profile: profile.id });
+      this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
+      void this.claimAnswered(asked, profile, host, shareId, session, sentAt).catch(() => {});
+      return { ok: true, fallback: true };
+    }
+    return this.claimAnswered(asked, profile, host, shareId, session);
+  }
+
+  /// Takes the host's answer to `share.slotClaim`. A `late` one comes after the turn began under the local cap: the
+  /// slot is kept only while that turn still holds it, else given back, so a turn ended meanwhile leaves no lease.
+  private async claimAnswered(asked: Promise<Json>, profile: Json, host: string, shareId: string, session: string, lateFrom: number | null = null): Promise<SlotClaimResult> {
+    const late = lateFrom !== null;
+    const hold = () => {
+      const held = this.borrowedHeldSlots.get(session);
+      if (late && (held?.host !== host || held?.shareId !== shareId)) {
+        void this.deps.ask(host, null, { method: "share.slotRelease", id: shareId, session }).catch(() => {});
+        return;
+      }
+      this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
+    };
     try {
-      const got = await this.deps.ask(host, null, { method: "share.slotClaim", id: shareId, session, ...(force ? { force: true } : {}) });
+      const got = await asked;
       this.reachable(host);
       this.applyBorrowedSlotSnapshot(shareId, got?.otherActive, got?.cap);
       if (typeof got?.slotEpoch === "string") this.noteHostSlotEpoch(host, got.slotEpoch);
       if (got?.ok === false && got?.capped === true) {
         return { ok: false, capped: true, active: Number(got.active ?? 0), cap: Number(got.cap ?? 0), protection: got.protection === true };
       }
-      this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
+      hold();
       return { ok: true };
     } catch (e) {
       if (notOurs(e) || hostDisabled(e)) {
@@ -2393,11 +2429,13 @@ export class Sharing {
         this.slotUnsupportedHosts.add(host);
         return { ok: true, fallback: true };
       }
+      // A late claim failing after the host answered something newer (it came back meanwhile) says nothing of it now.
+      if (late && (this.heardAt.get(host) ?? -Infinity) > lateFrom) return { ok: true, fallback: true };
       this.unreachable.set(host, this.time.now());
       this.scheduleRetry();
       this.deps.changed();
       log.warn("share", "host did not answer concurrency slot claim; falling back to local cap", { profile: profile.id, error: (e as Error).message });
-      this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
+      if (!late) this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
       return { ok: true, fallback: true };
     }
   }
