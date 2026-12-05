@@ -70,3 +70,77 @@ test "P1-7: disabled ExporterHandle (no reader) fails fast across 10 consecutive
   let elapsed_ms = (clock_monotonic_us() - started) / 1000L
   debug_assert(elapsed_ms < 500L, "10 consecutive calls returned immediately without blocking on channel")
 }
+
+test "W16B.12: slow replica exporter killed and reaped during normal shutdown returns Ok(()) with warning" {
+  // 1. Slow exporter misses grace window, gets SIGKILLed, actor reaps it and reports forced exit -> Ok(())
+  let ended1 : Channel[Result[Unit, String]] = Channel::new(1)
+  let pid1 = AtomicInt::new(4242)
+  let mut killed_pid = 0
+  let warnings : Array[String] = []
+  let res1 = stop_exporter_shutdown(
+    ended1,
+    pid1,
+    true,
+    5L,
+    5L,
+    5,
+    fn(p : Int) -> Unit {
+      killed_pid = p
+      pid1.store(0)
+      let _ = ended1.send(Err("replica exporter exited with an error"))
+    },
+    fn(msg : String) -> Unit { warnings.push(msg) },
+  )
+  debug_assert(res1 == Ok(()), "normal shutdown SIGKILL + reap must return Ok(())")
+  debug_assert(killed_pid == 4242, "SIGKILL sent to exporter pid")
+  debug_assert(warnings.length() == 1 && warnings[0].contains("killed and reaped"), "warning logged on forced shutdown reap")
+
+  // 2. Unreapable exporter (never sends on `ended` within kill budget) -> Err
+  let ended2 : Channel[Result[Unit, String]] = Channel::new(1)
+  let pid2 = AtomicInt::new(4343)
+  let mut kill_count = 0
+  let res2 = stop_exporter_shutdown(
+    ended2,
+    pid2,
+    true,
+    5L,
+    5L,
+    2,
+    fn(_p : Int) -> Unit { kill_count = kill_count + 1 },
+    fn(_msg : String) -> Unit { () },
+  )
+  debug_assert(res2 == Err("replica exporter did not end in time"), "unreaped exporter must still fail")
+  debug_assert(kill_count == 2, "kill attempted up to max_kill_attempts")
+
+  // 3. Reap failure (`wait failed`) during normal shutdown -> Err
+  let ended3 : Channel[Result[Unit, String]] = Channel::new(1)
+  let pid3 = AtomicInt::new(4444)
+  let res3 = stop_exporter_shutdown(
+    ended3,
+    pid3,
+    true,
+    5L,
+    5L,
+    3,
+    fn(_p : Int) -> Unit {
+      let _ = ended3.send(Err("replica exporter wait failed: ECHILD"))
+    },
+    fn(_msg : String) -> Unit { () },
+  )
+  debug_assert(res3 == Err("replica exporter wait failed: ECHILD"), "wait failure must propagate as Err")
+
+  // 4. Non-shutdown (`stopped = false`) timeout + kill -> Err
+  let ended4 : Channel[Result[Unit, String]] = Channel::new(1)
+  let pid4 = AtomicInt::new(4545)
+  let res4 = stop_exporter_shutdown(
+    ended4,
+    pid4,
+    false,
+    5L,
+    5L,
+    3,
+    fn(_p : Int) -> Unit { let _ = ended4.send(Ok(())) },
+    fn(_msg : String) -> Unit { () },
+  )
+  debug_assert(res4 == Err("replica exporter did not end in time"), "non-shutdown timeout must fail")
+}

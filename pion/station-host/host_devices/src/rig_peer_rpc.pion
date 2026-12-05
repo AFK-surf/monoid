@@ -26,6 +26,58 @@ fn push_rig_device_event(event_subs : Array[DeviceEventsQueue], workspace : Stri
   for sub in event_subs { sub.push(ev) }
 }
 
+fn parse_chain_form_array(raw : String) -> Option[Array[form::Json]] {
+  match form::parse_json(raw) {
+    Ok(form::Json::Arr(xs)) => Some(xs)
+    _ => None
+  }
+}
+
+fn sync_local_decide_to_rig_grants(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  rig : RigState,
+  existing : rig_use_proto::StationUseRecord,
+  peer_station : String,
+  sg_json : base_codec::Json,
+  chain_json_opt : Option[String],
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  match find_rig_for_workspace(rigs, existing.ws) {
+    Some(primary) if primary.rig_id != rig.rig_id => return Ok(())
+    _ => ()
+  }
+  if rig_mod.grants.load_failed {
+    let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
+    let _ = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
+  }
+  let chain_form : Option[Array[form::Json]] = match chain_json_opt {
+    Some(cj) => parse_chain_form_array(cj)
+    None => match query_person_chain_raw(store.db, rig.person) {
+      Ok(Some(cj)) => parse_chain_form_array(cj)
+      _ => None
+    }
+  }
+  match rig_mod.grants.grant(existing.ws, peer_station, host_base_to_form(sg_json), chain_form) {
+    Ok(_) => Ok(())
+    Err(refusal) => {
+      let is_runtime_dev = match (refusal.code, existing.device) {
+        (station_rig::RefusalCode::NoDevice, Some(did)) => rig.runtime_devices.contains(did)
+        _ => false
+      }
+      if is_runtime_dev {
+        push_rig_device_event(event_subs, existing.ws, "rig.grant", now_ms)
+        Ok(())
+      } else {
+        Err(refusal.message)
+      }
+    }
+  }
+}
+
 fn find_rig_for_workspace(rigs : Map[String, RigState], workspace : String) -> Option[RigState] {
   for k in rigs.keys() {
     match rigs.get(k) {

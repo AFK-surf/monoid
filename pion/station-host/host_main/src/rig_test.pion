@@ -125,3 +125,34 @@ test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or w
   debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws1", "peer1", req, allow_rig=false).is_err(), "non-object rig field must fail closed")
   let _ = station_sys::unlink(base + "/mesh/cloud.json")
 }
+
+test "RigTell stops immediately on explicit Refused (!unreached) and caps transient unreached retries at 1 hour" {
+  // 1. Explicit peer refusal (`unreached: false`) drops immediately without retry.
+  let t1 = RigTell::new("ws1", "peer1", None, 10000L)
+  let refused = host_mesh::PeerReply::{ token: 0L, result: Err("not a rig of this workspace"), unreached: false }
+  debug_assert(!t1.on_reply(Some(refused), 10100L), "explicit Refused must stop retrying immediately")
+
+  // 2. Transient unreachable (`unreached: true`) backs off 1s -> 2s -> ... -> 60s and stops at 1h (3_600_000 ms).
+  let t2 = RigTell::new("ws1", "peer1", None, 10000L)
+  let unreached = host_mesh::PeerReply::{ token: 0L, result: Err("peer offline"), unreached: true }
+  let expected_delays = [1000L, 2000L, 4000L, 8000L, 16000L, 32000L, 60000L, 60000L]
+  let mut now = 10000L
+  for d in expected_delays {
+    debug_assert(t2.on_reply(Some(unreached), now), "unreached before 1h deadline keeps retrying")
+    debug_assert(t2.due == now + d, "backoff due advances by expected delay")
+    now = t2.due
+  }
+  // At or past 1 hour (`10000L + 3600000L`), retry stops cleanly.
+  debug_assert(!t2.on_reply(Some(unreached), 10000L + 3600000L), "unreached at 1h deadline must stop retrying")
+  debug_assert(!t2.retry(10000L + 3600001L), "direct retry past 1h deadline must stop")
+
+  // 3. Closed reply channel (`None`) drops cleanly without spinning.
+  let t3 = RigTell::new("ws1", "peer1", None, 50000L)
+  debug_assert(!t3.on_reply(None, 50100L), "closed reply queue stops retrying")
+
+  // 4. Dirty flag on in-flight refusal resets window for the newer change.
+  let t4 = RigTell::new("ws1", "peer1", None, 10000L)
+  t4.dirty = true
+  debug_assert(t4.on_reply(Some(refused), 20000L), "dirty entry reschedules once for newer change")
+  debug_assert(!t4.dirty && t4.delay == 1000L && t4.due == 20000L && t4.until == 20000L + 3600000L, "dirty reset refreshes 1h window")
+}

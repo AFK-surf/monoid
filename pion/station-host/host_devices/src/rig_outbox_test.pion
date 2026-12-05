@@ -1,4 +1,7 @@
 import "base_codec"
+import "form"
+import "rig_proto"
+import "rig_use_proto"
 import "station_rig"
 
 test "R16 P1-3: rig_snapshot_order_accept drops stale rev and retired boot" {
@@ -74,5 +77,122 @@ test "R16 P1-3: reconcile_rig_snapshot rejects cross-rig and cross-workspace for
     Some(r) if r.status is station_rig::RequestStatus::Ended => ()
     _ => panic("legitimate ended from r.rig in r.ws must end grant")
   }
+  store.close()
+}
+
+test "P1-4c: local decide_station_use on mixed-mode rig persists to rig/grants.json, updates rig.describe, and emits rig.changed" {
+  let genesis = "d1cc09f921474491e58a19f853db7f3bc6e6a857bb251d57d7667c66bbc84283"
+  let chain_json = "[{\"v\":1,\"ws\":\"person:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"device\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"id\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"label\":\"Lin Device\"}},\"sig\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"alg\":\"Ed25519\",\"sig\":\"21e1042f8237f983afd7908c49104be1bfd57200c6779e1bfb293f5a3eafd300d46d7e3592b619c6cb2c892dbb9897fbdb07ecd18b806914533638004da68c0c\"}}]"
+  let grant_json = "{\"body\":{\"v\":1,\"sub\":\"user-lin\",\"ws\":\"ws-mixed\",\"rig\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"station\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"session\":\"sess-mixed\",\"chat\":\"CHAT/mixed\",\"request\":\"rigreq-mixed-1\",\"title\":\"Mixed test\",\"by\":\"lin@example.com\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":3600},\"at\":1700000300,\"exp\":1700003900},\"sig\":{\"key\":\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\",\"sig\":\"b245f763264448b94955c2ec49cf27c26a5d64a62d958cf4e0328006ab0012764918d8e4ac3020cc3dafcde0d0c06ef0a6e8709b74759f2a2385761679789d07\"}}"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_st = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let now_secs = 1700000350L
+  let now_ms = now_secs * 1000L
+
+  let store = match DevicesStore::open(":memory:", "ws-mixed", station_id=rig_id) {
+    Ok(s) => s
+    Err(e) => panic("open store: " + e)
+  }
+  let rigs : Map[String, RigState] = Map::new()
+  rigs.set(rig_map_key("ws-mixed", rig_id), RigState::new(rig_id, "ws-mixed", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
+  let rig_reqs = build_host_rig_requests(store, fn() -> Int64 { now_ms }, [0L])
+  let ev_q = DeviceEventsQueue::new()
+  let event_subs : Array[DeviceEventsQueue] = [ev_q]
+  let grants_buf : Array[String] = [""]
+  let gdeps = station_rig::GrantsDeps::{
+    read_text: fn() -> Option[String] { if grants_buf[0] == "" { None } else { Some(grants_buf[0]) } },
+    write_text: fn(text : String) -> Result[Unit, String] { grants_buf[0] = text; Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+      match find_rig_for_workspace(rigs, ws) {
+        Some(r) => Some(station_rig::RigWs::{ id: r.rig_id, workspace: r.workspace, owner: r.owner, person: r.person })
+        None => None
+      }
+    },
+    workspaces: fn() -> Array[station_rig::RigWs] {
+      [station_rig::RigWs::{ id: rig_id, workspace: "ws-mixed", owner: "user-lin", person: genesis }]
+    },
+    busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
+    stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+    ended: fn(_ev : station_rig::Ended) -> Unit { () },
+    cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
+    changed: fn(ws : String) -> Unit { push_rig_device_event(event_subs, ws, "rig.changed", now_ms) },
+    held: false,
+    crypto: station_rig::default_rig_crypto(),
+  }
+  let grants = station_rig::RigGrants::new(gdeps)
+  let log_backend = station_rig::LogBackend::{
+    ensure_dir: fn(_p : String) -> Bool { true },
+    stat_size: fn(_p : String) -> Int64 { 0L },
+    rename: fn(_a : String, _b : String) -> Bool { true },
+    append: fn(_p : String, _d : Bytes) -> Bool { true },
+    read_tail: fn(_p : String, _m : Int64) -> Option[(Bytes, Int64)] { None },
+  }
+  let mdeps = station_rig::RigModuleDeps::{
+    boot: "b-test",
+    now_ms: fn() -> Int64 { now_ms },
+    is_rig_workspace: fn(ws : String) -> Bool { ws == "ws-mixed" },
+    owner_meta: fn(_ws : String) -> Option[station_rig::RigOwnerMeta] { None },
+    on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
+    on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
+    on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
+    reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
+    stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+  }
+  let rig_mod = station_rig::Rig::new(grants, station_rig::CommandLog::new("/tmp/unused.log", log_backend), mdeps)
+  let pending = rig_use_proto::StationUseRecord::{
+    id: "rigreq-mixed-1",
+    ws: "ws-mixed",
+    session: "sess-mixed",
+    chat: Some("CHAT/mixed"),
+    station: Some(peer_st),
+    rig: rig_id,
+    rig_name: Some("Mixed Rig"),
+    owner: "user-lin",
+    owner_email: Some("lin@example.com"),
+    reason: "mixed test",
+    timeout: Some(rig_use_proto::UseTimeout::{ kind: "fixed", seconds: 3600L }),
+    status: rig_use_proto::UseStatus::Pending,
+    at: 1700000300L,
+    exp: Some(1700003900L),
+    until: None,
+    delivered: Some(false),
+    device: None,
+    why: None,
+    signed: None,
+    chain: None,
+  }
+  debug_assert(store.create_rig_request(pending).is_ok(), "create pending rig_request")
+  let sg_val = match base_codec::json_parse(grant_json) { Ok(v) => v; Err(e) => panic(e) }
+  let dec = rig_use_proto::StationUseDecision::{
+    request_id: "rigreq-mixed-1",
+    workspace: "ws-mixed",
+    approve: true,
+    exp: None,
+    thread: None,
+    card_n: None,
+    viewer: "user-lin",
+    signed_grant: Some(sg_val),
+    chain_json: Some(chain_json),
+  }
+  let cfg = DevicesConfig::{ db_path: "/tmp/p1-4c-unused/stillfail.db", home_workspace: "ws-mixed", self_pid: 1 }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_station_use(cfg, store, rigs, rig_reqs, rig_mod, event_subs, now_ms, now_secs, dec, "user-lin", reply)
+  match reply.recv() {
+    Some(Ok(body)) => debug_assert(body.contains("\"status\":\"granted\""), "decide granted: " + body)
+    Some(Err(e)) => panic("expected Ok granted, got Err: " + e)
+    None => panic("expected Ok granted, got None")
+  }
+  debug_assert(grants_buf[0].contains("rigreq-mixed-1") && grants_buf[0].contains("ws-mixed"), "rig/grants.json must persist approved grant")
+  let desc_str = form::json_stringify(rig_mod.described("ws-mixed"))
+  debug_assert(desc_str.contains("rigreq-mixed-1"), "rig.describe must immediately reflect approved grant: " + desc_str)
+  let evs = ev_q.drain()
+  let mut saw_changed = false
+  for ev in evs {
+    if ev.name == "rig.changed" && ev.workspace == "ws-mixed" { saw_changed = true }
+  }
+  debug_assert(saw_changed, "local decide must emit rig.changed event to notify workspace peers")
   store.close()
 }

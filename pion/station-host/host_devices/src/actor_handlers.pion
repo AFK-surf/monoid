@@ -280,7 +280,7 @@ fn handle_command(
     }
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {
-        Ok(dec) => handle_decide_station_use(store, rigs, rig_reqs, now_ms, now_secs, dec, owner, reply)
+        Ok(dec) => handle_decide_station_use(cfg, store, rigs, rig_reqs, rig_mod, event_subs, now_ms, now_secs, dec, owner, reply)
         Err(e) => { let _ = reply.send(Err("invalid station_use decision: " + e)) }
       }
     }

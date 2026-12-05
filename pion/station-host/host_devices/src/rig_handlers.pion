@@ -273,9 +273,12 @@ fn handle_ask_station_use(
 }
 
 fn handle_decide_station_use(
+  cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
   rig_reqs : RigReqHostState,
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
   now_ms : Int64,
   now_secs : Int64,
   dec : rig_use_proto::StationUseDecision,
@@ -362,6 +365,14 @@ fn handle_decide_station_use(
           Ok(_) => ()
         }
         match store.save_rig_grant_last_used(existing.ws, existing.id, now_secs) {
+          Err(e) => {
+            let _ = rig.verified_grants.remove(existing.id)
+            let _ = reply.send(Err(e))
+            return
+          }
+          Ok(_) => ()
+        }
+        match sync_local_decide_to_rig_grants(cfg, store, rigs, rig_mod, event_subs, rig, existing, peer_station, sg_json, dec.chain_json, now_ms) {
           Err(e) => {
             let _ = rig.verified_grants.remove(existing.id)
             let _ = reply.send(Err(e))
