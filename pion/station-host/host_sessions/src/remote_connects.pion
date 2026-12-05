@@ -1,0 +1,146 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "station_sys"
+
+// connects/remote.ts and workspace.ts `taken`: a connect runs on one station of its workspace, and a chat of its thread
+// may run on another. That other station takes the connect's platform events it is handed (`connect.event`), keeping
+// what the connect's station said of it in `<data>/remote-connects.json` (Node's `RemoteConnects`, the same shape:
+// `{<id here>: {station, described}}`), and its chats' posts go back through that station (`connect.call` `post`).
+// A connect is known here as `<id>@<origin>` (remote.ts `localOf`), so its session and thread keep that id as it moves.
+
+let REMOTE_FILE : String = "remote-connects.json"
+
+fn remote_connects_kept(data : String) -> base_codec::Json {
+  match station_sys::read_file_strict_capped(data + "/" + REMOTE_FILE, 4194304L) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(v) if v is Obj(_) => v; _ => base_codec::json_obj([]) }
+    Err(_) => base_codec::json_obj([])
+  }
+}
+
+/// remote.ts `localOf`: the connect's id on this station.
+fn connect_local_of(id : String, origin : String, here : String) -> String { if origin == here { id } else { id + "@" + origin } }
+
+/// remote.ts `knownOf`: the connect an id here names (its id where it was added, and that station).
+fn connect_known_of(local : String, here : String) -> (String, String) {
+  let mut at = -1
+  for i in 0..<local.length() { if local.code_unit_at(i) == 64 { at = i } }
+  if at > 0 && at < local.length() - 1 { (local.slice(0, at), local.slice(at + 1, local.length())) } else { (local, here) }
+}
+
+/// What this station keeps of a connect of another station's (`RemoteConnects.surface`): its station and description.
+fn remote_connect_of(data : String, local : String) -> Option[(String, base_codec::Json)] {
+  let kept = remote_connects_kept(data)
+  match base_codec::json_get(kept, local) {
+    Some(r) if field(r, "station") != "" => Some((field(r, "station"), prop(r, "described")))
+    _ => None
+  }
+}
+
+/// `RemoteConnects.learn`: kept where it changed (0600, written whole).
+fn remote_connect_learn(data : String, local : String, station : String, described : base_codec::Json) -> Result[Unit, String] {
+  let kept = remote_connects_kept(data)
+  let next = base_codec::json_obj([("station", base_codec::json_str(station)), ("described", described)])
+  match base_codec::json_get(kept, local) {
+    Some(had) if base_codec::json_stringify(had) == base_codec::json_stringify(next) => return Ok(())
+    _ => ()
+  }
+  match kept { Obj(fs) => base_codec::json_obj_set(fs, local, next); _ => () }
+  if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) { Ok(()) } else { Err("the remote connect was not kept") }
+}
+
+fn local_connect_ids(data : String) -> Array[String] {
+  let out : Array[String] = []
+  match station_sys::read_file_strict(data + "/config.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(cfg) => { for c in values(prop(cfg, "connects")) { if field(c, "id") != "" { out.push(field(c, "id")) } } }
+      Err(_) => ()
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+/// A platform's event as the sessions actor takes a connect's (live_connects.pion `ConnectInboundEvent`), or why it is
+/// none (an event this station does not take for any connect of its own either).
+fn remote_inbound(local : String, d : base_codec::Json, event : base_codec::Json) -> Result[Option[host_connects::ConnectInboundEvent], String] {
+  let kind = field(d, "kind")
+  let team = field(d, "team")
+  let surface = if kind == "slack" { "slack:" + team } else if team != "" { kind + ":" + team } else { kind }
+  let bind = prop(d, "bind")
+  match field(event, "type") {
+    "message" => {
+      let m = prop(event, "message")
+      let addressed = prop(m, "addressed") is Bool(true) || prop(d, "requireMention") is Bool(false)
+      Ok(Some(host_connects::ConnectInboundEvent::{
+        kind, connect_id: local, workspace: field(d, "workspace"), surface, channel: field(m, "channel"),
+        thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author: field(m, "user"),
+        text: field(m, "text"), is_mention: addressed, bind_runtime: field(bind, "runtime"), bind_profile: "",
+      }))
+    }
+    "changed" => Ok(Some(host_connects::ConnectInboundEvent::{
+      kind: "slack-edit", connect_id: local, workspace: field(d, "workspace"), surface, channel: field(event, "channel"),
+      thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: "", text: field(event, "text"),
+      is_mention: false, bind_runtime: field(bind, "runtime"), bind_profile: "",
+    }))
+    // (the connect's own notice, for its station's echo of a proposal: nothing for a chat here)
+    "ownNotice" => Ok(None)
+    other => Err("a " + other + " event of another station's connect is not taken on this station")
+  }
+}
+
+/// workspace.ts `taken`: an event of a connect another station runs, for a chat of its thread here.
+fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
+  let here = field(self.cloud_state(), "station")
+  let known = prop(request, "connect")
+  let (id, origin) = (field(known, "id"), field(known, "origin"))
+  if id == "" || origin == "" { req.answer(Err("no such connect")); return }
+  let local = connect_local_of(id, origin, here)
+  let d = if prop(request, "kept") is Bool(true) {
+    match remote_connect_of(self.data, local) { Some((_, d)) => d; None => { req.answer(Err("no such connect")); return } }
+  } else {
+    let d = prop(request, "described")
+    if field(d, "kind") == "" || field(d, "workspace") != req.workspace { req.answer(Err("no such connect")); return }
+    if local_connect_ids(self.data).contains(local) { req.answer(Err("that connect runs on this station")); return }
+    match remote_connect_learn(self.data, local, req.peer, d) { Err(e) => { req.answer(Err(e)); return }; Ok(_) => () }
+    d
+  }
+  match remote_inbound(local, d, prop(request, "event")) {
+    Err(e) => req.answer(Err(e))
+    Ok(None) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+    Ok(Some(ev)) => {
+      if handle_connect_inbound(w, self.db, self.data, ev) {
+        match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+      }
+      req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+    }
+  }
+}
+
+/// remote.ts `RemoteSurface.post`: a chat's post in a thread of another station's connect, made by that station
+/// (`connect.call` `post` with Node's arguments: the thread, the words, the files as that station keeps them, the card).
+fn remote_connect_post(plane : Option[host_mesh::PlaneInbox], data : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String]) -> Option[Result[String, String]] {
+  let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
+  if files.length() > 0 { return Some(Err("files to a thread of a connect another station runs are not sent from this station yet: post the words, and share the files another way")) }
+  let p = match plane { Some(p) => p; None => return Some(Err("station mesh unavailable")) }
+  let here = field(remote_connects_here(data), "station")
+  let (id, origin) = connect_known_of(local, here)
+  let card = match card_raw { Some(c) => match base_codec::json_parse(c) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
+  let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
+  let request = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(field(d, "workspace"))),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])), ("op", base_codec::json_str("post")),
+    ("args", base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr([]), card])),
+  ])
+  Some(match p.ask(optional(field(d, "workspace")), station, request, None) {
+    Ok(a) => match a.json() { Str(ts) => Ok(ts); Num(n, _) => Ok(base_codec::json_stringify(base_codec::json_num(n))); other => Ok(base_codec::json_stringify(other)) }
+    Err(e) => Err(e)
+  })
+}
+
+fn remote_connects_here(data : String) -> base_codec::Json {
+  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(v) => v; Err(_) => base_codec::json_null() }
+    Err(_) => base_codec::json_null()
+  }
+}

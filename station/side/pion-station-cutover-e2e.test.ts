@@ -2568,7 +2568,7 @@ test("W17B-5.7 S3: Pure Pion native replica restore via launcher (<data>/restore
   assert.equal(Number(m[1]), SCHEMA_VERSION);
 });
 
-test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma.read_file", { skip: "blocked: cross-station connect.event / remote connects is a separate track per pion/station-host/AGENTS.md" }, async () => {
+test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma.read_file", async () => {
   const mesh = resolveMeshAddon();
   const { grantKeys } = makeGrantKeysAndSigner();
   const pionBin = resolvePionBinary();
@@ -2586,7 +2586,33 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
     assert.equal(idRes.status, 0, idRes.stderr);
     const stationId = idRes.stdout.trim();
 
-    const peerEp = await bindClientEp(mesh);
+    // The connect's own station: it answers the `connect.call` a chat here posts through (remote.ts `answerCall`).
+    const peerEp = await bindClientEp(mesh, [PEER_BYTES_ALPN]);
+    const peerIps = peerEp.sockets().filter((a) => a.startsWith("127.0.0.1:"));
+    const calls: any[] = [];
+    void (async () => {
+      for (;;) {
+        const conn = await peerEp.accept().catch(() => null);
+        if (!conn) return;
+        void (async () => {
+          for (;;) {
+            const stream = await conn.acceptBi().catch(() => null);
+            if (!stream) return;
+            const chunks: Buffer[] = [];
+            for (;;) {
+              const c = await stream.read().catch(() => null);
+              if (c === null) break;
+              chunks.push(c);
+              if (c.includes(10)) break;
+            }
+            const head = JSON.parse(Buffer.concat(chunks).toString("utf8").split("\n")[0]!);
+            const answer = head.request?.method === "connect.call" ? (calls.push(head), { result: "1800.000200" }) : { error: "not served here" };
+            await stream.write(Buffer.from(JSON.stringify(answer) + "\n")).catch(() => {});
+            await stream.finish().catch(() => {});
+          }
+        })();
+      }
+    })();
     const peerId = peerEp.id();
 
     // Seed an upload file inside a session workspace for comma.read_file
@@ -2620,7 +2646,7 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
         workspace_name: "RemB5WS",
         station: stationId,
         name: "rem-b5-station",
-        peers: [{ id: peerId, name: "peer-b5", relay: null }],
+        peers: [{ id: peerId, name: "peer-b5", relay: null, ips: peerIps }],
         relay_urls: [],
         grant_keys: grantKeys,
       }),
@@ -2679,6 +2705,46 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
     });
     assert.deepEqual(ev2.result, { ok: true });
 
+    // A chat here posts in that thread: the post goes back through the connect's station (`connect.call` `post`).
+    const remoteSess = await until("Scenario 2 session of the remote connect's thread", () => {
+      const ro = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true });
+      try {
+        return ro.prepare("SELECT s.key, s.token FROM sessions s JOIN thread_sessions m ON m.session=s.key JOIN threads t ON t.id=m.thread WHERE t.channel='C_REM' AND t.thread_ts='500.001'").get() as { key: string; token: string } | undefined;
+      } finally {
+        ro.close();
+      }
+    }, 10_000);
+    const posted = await httpCall(
+      readMcpPort(dataDir),
+      "POST",
+      "/mcp",
+      { "content-type": "application/json", authorization: `Bearer ${remoteSess.token}` },
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "chat_post", arguments: { to: "C_REM/500.001", text: "reply-through-origin" } } }),
+    );
+    assert.equal(posted.status, 200, posted.body);
+    assert.notEqual(JSON.parse(posted.body).result?.isError, true, posted.body);
+    assert.equal(calls.length, 1, JSON.stringify(calls));
+    assert.deepEqual(calls[0], {
+      workspace: "ws-rem-b5",
+      request: {
+        method: "connect.call",
+        workspace: "ws-rem-b5",
+        connect: { id: "slack-rem", origin: peerId },
+        op: "post",
+        args: [{ channel: "C_REM", threadTs: "500.001" }, "reply-through-origin", [], null],
+      },
+    });
+    // A file is refused with the reason, never dropped silently.
+    const withFile = await httpCall(
+      readMcpPort(dataDir),
+      "POST",
+      "/mcp",
+      { "content-type": "application/json", authorization: `Bearer ${remoteSess.token}` },
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "chat_post", arguments: { to: "C_REM/500.001", text: "with a file", files: [uploadPath] } } }),
+    );
+    assert.equal(JSON.parse(withFile.body).result?.isError, true, withFile.body);
+    assert.equal(calls.length, 1);
+
     // Verify comma.read_file peer RPC returns exact base64 bytes of upload
     const rfRes = await peerRpc(peerEp, stationId, `127.0.0.1:${udpPort}`, "ws-rem-b5", {
       method: "comma.read_file",
@@ -2699,6 +2765,10 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
     ro.close();
     assert.ok(rows.some((r) => r.kind === "message" && r.text === "remote-msg-on-pion"));
     assert.ok(rows.some((r) => r.kind === "edit" && r.text === "remote-msg-edited-on-pion"));
+    const ro2 = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true });
+    const said = ro2.prepare("SELECT ts, author_kind FROM entries WHERE text = 'reply-through-origin'").all() as { ts: string; author_kind: string }[];
+    ro2.close();
+    assert.deepEqual(said.map((r) => r.ts), ["1800.000200"], "the post is kept here under the ts its station gave");
   }
 
   // Scenario 4: connect.call wire shape + native connect.event without test env flag

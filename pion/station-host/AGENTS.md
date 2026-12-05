@@ -265,8 +265,8 @@ station_ops' process-wide cells, which other threads cannot read.
 A whole station's move (`all`, `move_station.pion`) first stops the workspace's connects taking what their platforms
 say (each worker ended, what it took in the store: the sessions actor says so), then takes its plan: a chat of a
 platform's thread among its chats (archived ones too), or a thread its connects' move would route elsewhere, refuses the
-whole move before anything goes, since this host hands no connect's
-messages on between stations (that and remote connects are a track of their own). Else it hands every chat (their
+whole move before anything goes, since this host hands none of its own connects'
+messages on to another station's chat (it takes another station's: below). Else it hands every chat (their
 logins lent first), then moves the hosts of the logins of one plan (`whole_accounts`, the move page's and the retire
 preview's too: those its chats run on, its connects are bound to, its service accounts; the share actor's
 `share_take.pion`: `share.take` with every sign-in file of the login, refused whole for one it does not know; each move
@@ -402,6 +402,12 @@ message), so replies there reach the agent. Not here yet: the agent's first post
 (`hub.openings`), and a Slack bot's own `channels:join` (the shell gives no headers, so no open channel is offered;
 one asked to join by id is joined). Not here yet: an effort checked against what the profiles
 report (accounts.ts `modelEfforts`) and a Slack 429's own `Retry-After` (the shell gives no headers: a second is waited).
+
+A chat here of a thread of a connect another station runs (connects/remote.ts, workspace.ts `taken`) takes that
+connect's events as that station hands them (`connect.event`, host_sessions `remote_connects.pion`: the connect known here
+as `<id>@<origin>`, what its station said of it kept in `<data>/remote-connects.json` in Node's shape), and its
+`chat_post` there goes back through that station (`connect.call` `post` in Node's arguments, on the wait pool); a file
+with it is refused with the reason, never dropped.
 
 A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
 its words through station_connects' `slack_markdown_blocks`; a press (Socket Mode `interactive`, acknowledged by the
