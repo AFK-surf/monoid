@@ -129,7 +129,6 @@ test "radio_chip_group/item and check_chip_node: Radio arrows & sticky selected,
   { let __mbt_aa_67 = side_changes; let __mbt_aa_68 = [true, false]; let __mbt_aa_69 : String = "disabled check_chip_node ignores clicks"; if !(__mbt_aa_67 == __mbt_aa_68) { panic("assert_eq failed at chip_node_wbtest.mbt:133" + ": " + __mbt_aa_69) } }
 }
 
-
 ///|
 test "check_chip_node: toggling check icon slides sibling chip smoothly along_row" {
   let on = signals::signal(true)

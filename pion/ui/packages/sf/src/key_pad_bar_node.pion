@@ -146,7 +146,7 @@ pub struct KeyPadKey {
 
 ///|
 /// Keys `keys` in a row in `parent` (key_cap_node's `Pill`s, laid out as `look` says), as wide as it is given: where
-/// it has not the room for them all, the least used leave it (KeyPadKey's `drop`; a modifier held never), and a ⋯ key
+/// it has not the room for them all, the least used leave it (KeyPadKey's `drop`; a droppable modifier held stays pinned on the first face after release until the row turns via ⋯), and a ⋯ key
 /// at its end turns the row to them, as a keyboard turns to its other keys (lit while turned; pressed again, on to those
 /// that had not the room there either, or back): nothing scrolled, nothing wrapped. `turned`: the names of the keys
 /// the row is turned to, none on its first face (kept by its caller, the row as it was left as it is made again).

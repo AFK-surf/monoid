@@ -75,10 +75,8 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
       Some(f) =>
       b.show(state_shown, fn(s) {
         style_node(s, fn() { head_state }, loc="src/controls/own_head_node.mbt:71:11-71:45@ui")
-        // (going on in the next line on narrow where its line has not the room: wide keeps a non-wrapping row so state pills glide along_row)
-        if narrow {
-          s.wraps(view::Live::Is(Some(0.0)), loc="src/controls/own_head_node.mbt:73:11-73:33@ui") |> ignore
-        }
+        // (going on in the next line where its line has not the room: head_state's flow)
+        s.wraps(view::Live::Is(Some(0.0)), loc="src/controls/own_head_node.mbt:73:11-73:33@ui") |> ignore
         f(s)
       }, loc="src/controls/own_head_node.mbt:70:9-75:11@ui")
       Option::None => ()

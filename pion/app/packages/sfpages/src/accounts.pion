@@ -576,22 +576,27 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
     }, loc="src/sfpages/accounts.mbt:624:5-646:7@stillfail")
   }
   if sf::look_node(st) is .Wide {
-    st.box(fn(info) {
-      sf::style_node(info, fn() { pf_state }, loc="src/sfpages/accounts.mbt:591:5-591:41@stillfail")
-      info.shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:592:5-592:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:592:5-592:47@stillfail") |> ignore
-      info.reacts(fn() { (pill_state(), check_words()) }, at_start=false, fn(_) {
-        info.resizes(across=true, uncut=true, loc="src/sfpages/accounts.mbt:583:3-589:5@stillfail") |> ignore
-      })
-      pill_in(info)
-      sf::words_node(info, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
-      .shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
-      .cuts(.Is(true), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
-      .allow_ellipsis(.Is(true), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+    st.box(fn(row) {
+      sf::style_node(row, fn() { pf_state }, loc="src/sfpages/accounts.mbt:591:5-591:41@stillfail")
+      row.shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:592:5-592:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:592:5-592:47@stillfail") |> ignore
+      row.box(fn(info) {
+        sf::style_node(info, fn() { pf_state }, loc="src/sfpages/accounts.mbt:591:5-591:41@stillfail")
+        info.shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:592:5-592:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:592:5-592:47@stillfail") |> ignore
+        info.reacts(fn() { (pill_state(), check_words()) }, at_start=false, fn(_) {
+          info.resizes(across=true, uncut=true, loc="src/sfpages/accounts.mbt:583:3-589:5@stillfail") |> ignore
+        })
+        pill_in(info)
+        sf::words_node(info, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+        .cuts(.Is(true), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfpages/accounts.mbt:593:5-622:32@stillfail")
+        |> ignore
+      }, loc="src/sfpages/accounts.mbt:590:3-639:5@stillfail")
       |> ignore
+      action_in(row)
     }, loc="src/sfpages/accounts.mbt:590:3-639:5@stillfail")
     |> ignore
-    action_in(st)
   } else {
     pill_in(st)
     st.box(fn(b) {

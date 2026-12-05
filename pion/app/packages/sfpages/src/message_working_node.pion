@@ -538,6 +538,15 @@ fn working_words_node(v : view::View, shown : () -> ActivityShown, came : () -> 
                     }
                   }), loc="src/sfpages/message_working_node.mbt:510:9-510:50@stillfail")
                   .clips(.By(fn() { settle.shown_on(k) < 1.0 }), loc="src/sfpages/message_working_node.mbt:510:9-510:50@stillfail")
+                  .fades(.By(fn() {
+                    let p = settle.shown_on(k)
+                    if p >= 1.0 {
+                      (0.0, 0.0, 0.0, 0.0)
+                    } else {
+                      let gone = (settle_to.v - settle_from.v).abs()
+                      (0.0, 0.0, ui::cut_soft(gone * p, gone * (1.0 - p)), 0.0)
+                    }
+                  }), loc="src/sfpages/message_working_node.mbt:510:9-510:50@stillfail")
                   |> ignore
                 }
                 settle_from.v = fw
