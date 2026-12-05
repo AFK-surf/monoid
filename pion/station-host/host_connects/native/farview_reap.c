@@ -14,41 +14,67 @@
 
 #if defined(__APPLE__)
 #include <libproc.h>
+#include <mach/vm_prot.h>
 #include <sys/event.h>
 #else
 #include <sys/syscall.h>
 #endif
 
-static int same_file(const char *actual, const char *expected) {
-    struct stat a, b;
-    return stat(actual, &a) == 0 && stat(expected, &b) == 0 &&
-        a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+enum { HOST_UNCERTAIN = -1, HOST_GONE = 0, HOST_VERIFIED = 1 };
+
+static int same_inode(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
 
-// The Node launcher detaches its host and sets its working directory to the
-// tab directory. Match both that directory and the installed executable before
-// signaling anything. A stale or forged host.json alone grants no authority.
-static int is_farview(pid_t pid, const char *cwd, const char *exe) {
-    if (getsid(pid) != pid) return 0;
+#if defined(__APPLE__)
+static int same_vnode(const struct vinfo_stat *actual, const struct stat *expected) {
+    return actual->vst_dev == (uint32_t)expected->st_dev && actual->vst_ino == expected->st_ino;
+}
+
+// proc_pidpath can name a replacement file. Confirm the vnode of the running
+// executable's text mappings before trusting the current installation.
+static int maps_executable(pid_t pid, const struct stat *exe) {
+    uint64_t address = 0;
+    for (unsigned i = 0; i < 1024; ++i) {
+        struct proc_regionwithpathinfo region;
+        if (proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, address, &region, sizeof region) != (int)sizeof region) break;
+        if ((region.prp_prinfo.pri_protection & VM_PROT_EXECUTE) && same_vnode(&region.prp_vip.vip_vi.vi_stat, exe)) return 1;
+        uint64_t next = region.prp_prinfo.pri_address + region.prp_prinfo.pri_size;
+        if (next <= address) break;
+        address = next;
+    }
+    return 0;
+}
+#endif
+
+// HOST_GONE allows the caller to remove a stale record. A running process in
+// the tab directory remains an obstacle until its executable is verified.
+int32_t hc_farview_host_state(int32_t pid, const char *cwd, const char *exe) {
+    if (pid <= 1) return HOST_GONE;
+    if (kill(pid, 0) < 0) return errno == ESRCH ? HOST_GONE : HOST_UNCERTAIN;
+    struct stat directory, expected, actual;
+    if (stat(cwd, &directory) < 0) return HOST_UNCERTAIN;
 #if defined(__APPLE__)
     struct proc_vnodepathinfo paths;
     char binary[PROC_PIDPATHINFO_MAXSIZE];
-    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &paths, (int)sizeof paths) != (int)sizeof paths ||
-        proc_pidpath(pid, binary, (uint32_t)sizeof binary) <= 0) return 0;
-    return same_file(paths.pvi_cdir.vip_path, cwd) && same_file(binary, exe);
+    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &paths, sizeof paths) != (int)sizeof paths) return HOST_UNCERTAIN;
+    if (!same_vnode(&paths.pvi_cdir.vip_vi.vi_stat, &directory)) return HOST_GONE;
+    if (getsid(pid) != pid || stat(exe, &expected) < 0 || proc_pidpath(pid, binary, sizeof binary) <= 0 ||
+        stat(binary, &actual) < 0 || !same_inode(&actual, &expected) || !maps_executable(pid, &expected)) return HOST_UNCERTAIN;
 #else
     char path[64];
     snprintf(path, sizeof path, "/proc/%d/cwd", pid);
-    if (!same_file(path, cwd)) return 0;
+    if (stat(path, &actual) < 0) return errno == ENOENT || errno == ESRCH ? HOST_GONE : HOST_UNCERTAIN;
+    if (!same_inode(&actual, &directory)) return HOST_GONE;
     snprintf(path, sizeof path, "/proc/%d/exe", pid);
-    return same_file(path, exe);
+    if (getsid(pid) != pid || stat(exe, &expected) < 0 || stat(path, &actual) < 0 || !same_inode(&actual, &expected)) return HOST_UNCERTAIN;
 #endif
+    return HOST_VERIFIED;
 }
 
-// Returns zero for a terminated process or a record that no longer names a
-// matching host. A verified host that cannot be stopped leaves its files intact.
 int32_t hc_end_inherited_farview(int32_t pid, const char *cwd, const char *exe) {
-    if (pid <= 1 || !is_farview(pid, cwd, exe)) return 0;
+    int state = hc_farview_host_state(pid, cwd, exe);
+    if (state != HOST_VERIFIED) return state;
 #if defined(__APPLE__)
     int fd = kqueue();
     if (fd < 0) return -1;
@@ -67,7 +93,8 @@ int32_t hc_end_inherited_farview(int32_t pid, const char *cwd, const char *exe) 
     int result = -1;
     const int signals[] = { SIGTERM, SIGKILL };
     for (unsigned i = 0; i < sizeof signals / sizeof signals[0]; ++i) {
-        if (!is_farview(pid, cwd, exe)) { result = 0; break; }
+        state = hc_farview_host_state(pid, cwd, exe);
+        if (state != HOST_VERIFIED) { result = state; break; }
 #if defined(__APPLE__)
         const struct timespec no_wait = { 0, 0 };
         int gone = kevent(fd, NULL, 0, &ev, 1, &no_wait);
@@ -90,6 +117,13 @@ int32_t hc_end_inherited_farview(int32_t pid, const char *cwd, const char *exe) 
     return result;
 }
 #else
+int32_t hc_farview_host_state(int32_t pid, const char *cwd, const char *exe) {
+    (void)pid;
+    (void)cwd;
+    (void)exe;
+    return 0;
+}
+
 int32_t hc_end_inherited_farview(int32_t pid, const char *cwd, const char *exe) {
     (void)pid;
     (void)cwd;

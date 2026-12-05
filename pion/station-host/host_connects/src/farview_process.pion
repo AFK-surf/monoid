@@ -111,6 +111,11 @@ fn spawn_farview_worker(
 
 fn FarviewTabProc::wait_ended(self : FarviewTabProc) -> Result[Unit,String] {
   if self.exited.load() != 0 { return Ok(()) }
+  if let Some(host) = self.inherited {
+    host.end()?
+    self.exited.store(1)
+    return Ok(())
+  }
   match self.done.recv_timeout(5000L) {
     Ok(Some(true)) => Ok(())
     _ => Err("Farview's host did not stop in time")

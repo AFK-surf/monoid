@@ -39,6 +39,7 @@ fn run_browser_actor(w : World, data : String, farview : String, sink : Option[S
   let browser = BrowserManager::new(data,farview,sink,users=Some(users),stop=stop,notices=Some(box),views=views)
   let _ = ready.send(true)
   scope(w,fn(proc_scope : Scope) -> Unit {
+    browser.resume_farview(w,proc_scope)
     while !host_runtime::cancelled(stop) {
       let batch = match reactor.wait(w,-1) { Ok(xs) => xs; Err(_) => break }
       for event in batch {

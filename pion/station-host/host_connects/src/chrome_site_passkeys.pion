@@ -84,6 +84,14 @@ fn site_key_breakpoint(socket : SiteKeySocket, sid : String) -> Result[String,St
   let script = "stillfail-passkey-"+sid+".js"
   let _ = socket.ask(sid,"Page.enable",[])?
   let _ = socket.ask(sid,"Debugger.enable",[])?
+  // This CDP session pauses only in its own script. Interactive debugging
+  // sessions keep their own pause rules.
+  let pattern = "^(?!stillfail-passkey-"+sid+"[.]js$).*"
+  let blackbox = socket.ask(sid,"Debugger.setBlackboxPatterns",[("patterns",base_codec::json_arr([base_codec::json_str(pattern)]))])
+  if let Err(e) = blackbox {
+    let _ = socket.ask(sid,"Debugger.disable",[])
+    return Err(e)
+  }
   let breakpoint = socket.ask(sid,"Debugger.setBreakpointByUrl",[input_int("lineNumber",1),input_word("url",script)])?
   let source = "if (window === window.top) {\n  Boolean(window);\n}\n//# sourceURL="+script
   let _ = socket.ask(sid,"Page.addScriptToEvaluateOnNewDocument",[input_word("source",source),input_word("worldName","stillfail-passkeys")])?

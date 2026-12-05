@@ -33,6 +33,7 @@ pub struct FarviewTabProc {
   pub token : host_runtime::CancelToken
   pub exited : AtomicInt
   pub done : Channel[Bool]
+  inherited : Option[InheritedFarview]
 }
 
 pub struct BrowserManager {

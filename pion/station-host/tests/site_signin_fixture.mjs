@@ -80,6 +80,7 @@ window.fixtureRegister = async () => {
     await fetch("/site-passkey", { method: "POST", body: String(e) + " focused=" + document.hasFocus() + " visibility=" + document.visibilityState });
   }
 };
+debugger;
 fixtureRegister();
 </script>` : "";
     res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Signed in</title>" + passkey);

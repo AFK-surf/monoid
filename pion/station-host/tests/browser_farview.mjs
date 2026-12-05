@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createReadStream } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rm, watch, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readFile, rename, rm, watch, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -230,6 +231,7 @@ try {
     dir: join(data, "browser", "farview"),
     config: () => ({ dir, host: join(dir, "bin", "host.exe"), agent, engine: "farview", sessions: [] }),
   });
+  await former.choose(oldChat.key, "farview");
   const primary = await former.endpoint(oldChat.key);
   const oldTab = await former.open(oldChat.key, fixture + "/fixture");
   const [, hash, tab] = /fv_([a-f0-9]{24})_(\d+)$/.exec(oldTab.id) ?? [];
@@ -241,11 +243,19 @@ try {
   former.close();
   for (const pid of leftByNode) process.kill(pid, 0);
   origin = await start();
-  const takenUp = await call(origin, oldChat.token, { engine: "farview", action: "endpoint" });
+  const listing = await call(origin, oldChat.token, { action: "tabs" });
+  assert.equal(listing.isError ?? false, false, listing.content[0].text);
+  assert.ok(listing.content[0].text.includes(oldTab.id), listing.content[0].text);
+  const takenUp = await call(origin, oldChat.token, { engine: "farview", action: "endpoint", tab: oldTab.id });
   assert.equal(takenUp.isError ?? false, false, takenUp.content[0].text);
-  const replacement = JSON.parse(await readFile(primaryRecord, "utf8")).pid;
-  assert.notEqual(replacement, primary.pid);
-  process.kill(replacement, 0);
+  const inheritedSecondary = JSON.parse(await readFile(join(inheritedFolder, "tabs", tab, "host.json"), "utf8"));
+  assert.ok(takenUp.content[0].text.includes(`127.0.0.1 ${inheritedSecondary.agent}`));
+  const { stdout: inheritedPage } = await runFile(agent, ["127.0.0.1", String(inheritedSecondary.agent), "look"], { timeout: 20000 });
+  assert.match(inheritedPage, /Farview actually loaded this page/);
+  assert.equal(JSON.parse(await readFile(primaryRecord, "utf8")).pid, primary.pid);
+  const closed = await call(origin, oldChat.token, { action: "close", tab: oldTab.id });
+  assert.equal(closed.isError ?? false, false, closed.content[0].text);
+  await assert.rejects(access(join(inheritedFolder, "tabs", tab)), { code: "ENOENT" });
   const preserved = await call(origin, b, { engine: "farview" });
   assert.equal(preserved.isError ?? false, false, preserved.content[0].text);
   const otherMetadata = await readFile(join(otherFolder, "tabs", "0", "host.json"));
@@ -265,9 +275,34 @@ try {
     assert.ok(processState === "" || processState.startsWith("Z"), `inherited Farview ${pid} is still running (${processState})`);
     leftByNode.delete(pid);
   }
-  assert.throws(() => process.kill(replacement, 0), { code: "ESRCH" });
   process.kill(unrelated, 0);
   assert.equal(await readFile(join(otherFolder, "session"), "utf8"), otherKey);
+
+  const reinstall = await session(origin, "Farview reinstall handover");
+  await stop();
+  const oldInstall = new FarviewTabs({
+    dir: join(data, "browser", "farview"),
+    config: () => ({ dir, host: join(dir, "bin", "host.exe"), agent, engine: "farview", sessions: [] }),
+  });
+  await oldInstall.choose(reinstall.key, "farview");
+  const oldHost = await oldInstall.endpoint(reinstall.key);
+  assert.ok(oldHost.pid);
+  leftByNode.add(oldHost.pid);
+  oldInstall.close();
+  const binaryPath = join(dir, "bin", "host.exe");
+  await copyFile(binaryPath, binaryPath + ".replacement");
+  await rename(binaryPath + ".replacement", binaryPath);
+  origin = await start();
+  const reinstallRefused = await call(origin, reinstall.token, { engine: "farview", action: "endpoint" });
+  assert.equal(reinstallRefused.isError, true, reinstallRefused.content[0].text);
+  assert.match(reinstallRefused.content[0].text, /could not verify or stop the Farview host/);
+  const reinstalled = await fetch(origin + "/admin-api/sessions/" + encodeURIComponent(reinstall.key) + "/archive", { method: "POST" });
+  assert.equal(reinstalled.status, 200, await reinstalled.text());
+  await call(origin, b, { action: "status" });
+  const installHash = createHash("sha256").update(reinstall.key).digest("hex").slice(0, 24);
+  const kept = join(data, "browser", "farview", installHash, "tabs", "0", "host.json");
+  assert.equal(JSON.parse(await readFile(kept, "utf8")).pid, oldHost.pid);
+  process.kill(oldHost.pid, 0);
 
 } finally {
   server.close();

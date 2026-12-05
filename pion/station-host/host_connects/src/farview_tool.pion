@@ -4,7 +4,8 @@ import "host_runtime"
 import "station_sys"
 
 fn FarviewTabProc::active(self : FarviewTabProc) -> Bool {
-  self.exited.load() == 0 && !host_runtime::cancelled(self.token)
+  if self.exited.load() != 0 || host_runtime::cancelled(self.token) { return false }
+  match self.inherited { Some(host) => host.state() == 1; None => true }
 }
 
 pub fn BrowserManager::tabs_info(self : BrowserManager, session : String) -> Array[browser_proto::FarviewTabInfo] {
@@ -24,12 +25,16 @@ fn FarviewTabProc::address(self : FarviewTabProc) -> String {
   }
 }
 
+fn farview_tab_id(session : String, number : Int) -> String {
+  "fv_"+browser_chat_dir_name(session)+(if number == 0 { "" } else { "_"+number.to_string() })
+}
+
 fn BrowserManager::start_farview(self : BrowserManager, w : World, s : Scope, install : FarviewInstall, session : String, number : Int, address : String, window : Option[FarviewWindow] = None) -> Result[FarviewTabProc,String] {
   let relative = "browser/farview/"+browser_chat_dir_name(session)
   let chat_dir = self.data_dir+"/"+relative
   let tab_relative = relative+"/tabs/"+number.to_string()
   let tab_dir = self.data_dir+"/"+tab_relative
-  let id = "fv_"+browser_chat_dir_name(session)+(if number == 0 { "" } else { "_"+number.to_string() })
+  let id = farview_tab_id(session,number)
   if !station_sys::mkdir_p(tab_dir) { return Err("cannot create Farview's tab directory") }
   for previous in self.tabs.get(session).unwrap_or([]) {
     if previous.number == number { previous.wait_ended()? }
@@ -48,7 +53,7 @@ fn BrowserManager::start_farview(self : BrowserManager, w : World, s : Scope, in
   let done : Channel[Bool] = Channel::new(1)
   let profile_id = match window { Some(window) => window.id; None => id }
   let process = spawn_farview_worker(w,s,install.host,chat_dir,tab_dir,profile_id,url,token,exited,done,self.stop,20000,window=window)?
-  let tab = FarviewTabProc::{id,number,profile_id,tab_dir,url,agent_port:process.agent,frame_port:process.frame,token,exited,done}
+  let tab = FarviewTabProc::{id,number,profile_id,tab_dir,url,agent_port:process.agent,frame_port:process.frame,token,exited,done,inherited:None}
   let live : Array[FarviewTabProc] = []
   if number == 0 { live.push(tab) }
   for old in self.tabs.get(session).unwrap_or([]) { if old.active() && old.number != number { live.push(old) } }
@@ -93,6 +98,7 @@ fn BrowserManager::farview_tool(self : BrowserManager, w : World, s : Scope, ins
   let id = req.tab.unwrap_or("")
   let dir = browser_chat_dir_path(self.data_dir,session)
   let drive = fn(port : Int) -> String { install.agent+" 127.0.0.1 "+port.to_string()+" <step>..." }
+  self.adopt_farview_tabs(w,s,install,session)?
   let message = match action {
     "endpoint" | "open" => {
       install.ready(w,self.stop)?
@@ -127,7 +133,11 @@ fn BrowserManager::farview_tool(self : BrowserManager, w : World, s : Scope, ins
       self.close_farview_tab(w,tab)?
       "Closed "+id+"."
     }
-    "stop" => { self.stop_session(session)?; "This chat's browser is closed (its cookies and storage stay)." }
+    "stop" => {
+      self.stop_session(session)?
+      self.reap_inherited_farview(w,session)?
+      "This chat's browser is closed (its cookies and storage stay)."
+    }
     _ => return Err("unknown action "+action+": endpoint, tabs, open, close, status or stop")
   }
   let tabs = self.tabs_info(session)
@@ -146,11 +156,11 @@ pub fn BrowserManager::handle_browser_tool(self : BrowserManager, w : World, s :
       None => return Err("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.")
     }
     if chosen is browser_proto::BrowserEngine::Farview { farview.ready(w,self.stop)? }
-    save_browser_engine(self.data_dir,req.session,chosen)?
     match chosen {
-      browser_proto::BrowserEngine::Chrome => self.stop_session(req.session)?
+      browser_proto::BrowserEngine::Chrome => { self.stop_session(req.session)?; self.reap_inherited_farview(w,req.session)? }
       browser_proto::BrowserEngine::Farview => self.chrome.close_tabs(w,req.session)?
     }
+    save_browser_engine(self.data_dir,req.session,chosen)?
     engine = chosen
   }
   let action = if req.action == "" { "endpoint" } else { req.action }
