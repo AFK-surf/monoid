@@ -453,8 +453,18 @@ fn validate_keyed_profile_input(body : base_codec::Json) -> Result[(String, Stri
       ("id", base_codec::json_str("cand")),
       ("access", access),
     ])
+    let dp = driver_profile_of_json(cand)
     let rts = resolved_profile_runtimes(cand)
-    if rts.length() == 0 {
+    // P1-2 R6: Distinguish unknown api-provider (400) from registered decision-only providers like Jev (`at.decision.is_some()`).
+    let has_decision = if kind == "api-provider" {
+      match station_drivers::api_source(station_drivers::profile_via(dp)) {
+        Some((_, at)) => match at.decision { Some(d) => d != ""; None => false }
+        None => return Err("unknown api-provider " + field(access, "provider").trim())
+      }
+    } else {
+      false
+    }
+    if rts.length() == 0 && !has_decision {
       return Err("no supported runtime for access " + kind)
     }
     if raw_rt != "" && !rts.contains(raw_rt) {
@@ -581,7 +591,16 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
   }
 }
 
-// P1-3, P1-4, P1-5: Verify machine login, atomically check duplicate + link Codex auth.json + persist manager fields inside update_config lock.
+// P1-1 R6: Existing `homes/machine-codex/auth.json` may only be reused if it is a live symlink resolving to the exact probed `codex_src`.
+fn codex_auth_matches_source(dst : String, codex_src : String) -> Bool {
+  if station_sys::readlink(dst).is_none() { return false }
+  match (station_sys::realpath_err(dst), station_sys::realpath_err(codex_src)) {
+    (Ok(rp_dst), Ok(rp_src)) => rp_dst != "" && rp_dst == rp_src
+    _ => false
+  }
+}
+
+// P1-3, P1-4, P1-5, P1-1/P2 R6: Verify machine login, atomically check duplicate + verify/link Codex auth.json + persist manager fields inside update_config lock.
 fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, list_json : String, body_raw : String = "{}") -> Result[String, (Int, String)] {
   let id = "machine-" + runtime
   let list : Array[base_codec::Json] = match base_codec::json_parse(list_json) { Ok(Arr(items)) => items; _ => [] }
@@ -598,59 +617,83 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
   }
   let body = match base_codec::json_parse(body_raw) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
   let mut conflict = false
-  // P1-3 R5: Never unlink pre-existing credentials; stage exclusive dir inside lock and clean up only exclusive resources inside lock.
-  match host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-    let existing_list : Array[base_codec::Json] = []
-    match base_codec::json_get(base_codec::json_obj(fs), "profiles") {
-      Some(Arr(ps)) => {
-        for p in ps {
-          if field(p, "id") == id { conflict = true; return Err("machine login already used") }
-          existing_list.push(p)
+  let mut placed_home = ""
+  let mut created_link = ""
+  // P1-1 & P2 R6: Exclusive staging via `mkdir_exclusive`, strict existing `auth.json` target check (409 on mismatch), in-lock rollback on write failure.
+  match host_upkeep::update_config(
+    w,
+    data,
+    fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+      let existing_list : Array[base_codec::Json] = []
+      match base_codec::json_get(base_codec::json_obj(fs), "profiles") {
+        Some(Arr(ps)) => {
+          for p in ps {
+            if field(p, "id") == id { conflict = true; return Err("machine login already used") }
+            existing_list.push(p)
+          }
+        }
+        _ => ()
+      }
+      let homes_dir = data + "/homes"
+      let _ = station_sys::mkdir_p(homes_dir)
+      let home = homes_dir + "/" + id
+      let existed = station_sys::read_dir(home).is_some()
+      let codex_src = if runtime == "codex" {
+        let user_home = env_get(w, "HOME").unwrap_or(".")
+        let codex_home = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home + "/.codex" }
+        codex_home + "/auth.json"
+      } else {
+        ""
+      }
+      if !existed {
+        let stage = homes_dir + "/.stage-" + id + "-" + station_sys::random_hex(6).unwrap_or("s")
+        if !station_sys::mkdir_exclusive(stage) { return Err("cannot prepare machine profile home") }
+        if runtime == "codex" && !station_sys::symlink(codex_src, stage + "/auth.json") {
+          let _ = (station_jobs::sys_fs().remove_dir_all)(stage)
+          return Err("cannot link Codex auth.json")
+        }
+        if !station_sys::rename(stage, home) {
+          let _ = (station_jobs::sys_fs().remove_dir_all)(stage)
+          return Err("cannot place machine profile home")
+        }
+        placed_home = home
+      } else if runtime == "codex" {
+        let dst = home + "/auth.json"
+        let has_dst = station_sys::readlink(dst).is_some() || !(station_sys::read_file_strict(dst) is Err(station_sys::StrictReadErr::NotFound))
+        if has_dst {
+          if !codex_auth_matches_source(dst, codex_src) {
+            conflict = true
+            return Err("existing machine-codex auth.json points elsewhere")
+          }
+        } else {
+          if !station_sys::symlink(codex_src, dst) {
+            return Err("cannot link Codex auth.json")
+          }
+          created_link = dst
         }
       }
-      _ => ()
-    }
-    let home = data + "/homes/" + id
-    let existed = station_sys::read_dir(home).is_some()
-    let codex_src = if runtime == "codex" {
-      let user_home = env_get(w, "HOME").unwrap_or(".")
-      let codex_home = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home + "/.codex" }
-      codex_home + "/auth.json"
-    } else {
-      ""
-    }
-    if !existed {
-      let stage = data + "/homes/.stage-" + id + "-" + station_sys::random_hex(4).unwrap_or("s")
-      if !station_sys::mkdir_p(stage) { return Err("cannot prepare machine profile home") }
-      if runtime == "codex" && !station_sys::symlink(codex_src, stage + "/auth.json") {
-        let _ = (station_jobs::sys_fs().remove_dir_all)(stage)
-        return Err("cannot link Codex auth.json")
+      let made_fields : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(id)),
+        ("name", base_codec::json_str(name)),
+        ("runtime", base_codec::json_str(runtime)),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ("home", base_codec::json_str("homes/" + id)),
+        ("env", base_codec::json_obj([])),
+        ("machine", base_codec::json_bool(true)),
+      ]
+      append_profile_manager_fields(made_fields, body)
+      existing_list.push(base_codec::json_obj(made_fields))
+      base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(existing_list))
+      Ok(true)
+    },
+    on_fail=Some(fn() {
+      if placed_home != "" {
+        let _ = (station_jobs::sys_fs().remove_dir_all)(placed_home)
+      } else if created_link != "" {
+        let _ = station_sys::unlink(created_link)
       }
-      if !station_sys::rename(stage, home) {
-        let _ = (station_jobs::sys_fs().remove_dir_all)(stage)
-        return Err("cannot place machine profile home")
-      }
-    } else if runtime == "codex" {
-      let dst = home + "/auth.json"
-      let has_dst = station_sys::readlink(dst).is_some() || !(station_sys::read_file_strict(dst) is Err(station_sys::StrictReadErr::NotFound))
-      if !has_dst && !station_sys::symlink(codex_src, dst) {
-        return Err("cannot link Codex auth.json")
-      }
-    }
-    let made_fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(id)),
-      ("name", base_codec::json_str(name)),
-      ("runtime", base_codec::json_str(runtime)),
-      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
-      ("home", base_codec::json_str("homes/" + id)),
-      ("env", base_codec::json_obj([])),
-      ("machine", base_codec::json_bool(true)),
-    ]
-    append_profile_manager_fields(made_fields, body)
-    existing_list.push(base_codec::json_obj(made_fields))
-    base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(existing_list))
-    Ok(true)
-  }) {
+    }),
+  ) {
     Ok(_) => Ok(id)
     Err(e) => Err((if conflict { 409 } else { 500 }, e))
   }
