@@ -284,7 +284,13 @@ written to config.json's `backup` in Node's form through `update_config`), try a
 read the backup history (`GET /copies/history`: `<data>/replica/history.json` in Node's form, written by both threads
 and the S3 worker, `copies_history.pion`) on host_sessions' wait pool (`member_copies.pion`). One chat of a copy kept here is read for another
 station's handoff (`replica.chat`, `copies_chat.pion`: `--builder replica-chat` in a process of its own, one at a time,
-three waiting at most, one asked again meanwhile sharing its reading, the last four kept). Copies are not handed over between keepers here yet.
+three waiting at most, one asked again meanwhile sharing its reading, the last four kept), and for this station's own
+(`POST /copies/handoff`, host_sessions `member_handoff.pion`: refused while that station answers `replica.hello`, the
+newest copy read first among the keepers, the chat opened on the sessions actor as the member's with the handoff prompt,
+its key made of the client's so a retry finds it). A lost station's copy is brought from a station that keeps it into
+`<data>/restore/` (`POST /copies/restore`, `copies_restore.pion`, only into a station with no chat of its own), and the
+station asks the launcher to start it again (`CopiesHandle.restarts`) for `take_back.pion` to put it in; from an S3
+target it is not brought yet. Copies are not handed over between keepers here yet.
 
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back` and `/move/stop` (station_move

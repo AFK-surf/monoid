@@ -230,9 +230,10 @@ fn leave_chat(w : World, db : sql_db::Db, session : String, args : base_codec::J
   Ok("Left " + to + ".")
 }
 
-fn new_chat(w : World, t : sql_db::Db, data : String, title_text : String, creator : base_codec::Json, runtime : base_codec::Json, profile : base_codec::Json, model : base_codec::Json, effort : base_codec::Json, workspace : base_codec::Json, now : Int64) -> Result[(String,Int64),sql_db::SqlError] {
+// `fixed_id`: the chat's id where the asker's key makes it (a handoff's, lifecycle.ts `newSession`), else a new one.
+fn new_chat(w : World, t : sql_db::Db, data : String, title_text : String, creator : base_codec::Json, runtime : base_codec::Json, profile : base_codec::Json, model : base_codec::Json, effort : base_codec::Json, workspace : base_codec::Json, now : Int64, fixed_id : Option[String] = None) -> Result[(String,Int64),sql_db::SqlError] {
   let at = sql_db::int64_to_json(now)
-  let id = match station_sys::random_hex(5) { Ok(s) => "c-"+s; Err(e) => return Err(reject(e)) }
+  let id = match fixed_id { Some(i) => i; None => match station_sys::random_hex(5) { Ok(s) => "c-"+s; Err(e) => return Err(reject(e)) } }
   let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
   let key = "chat:"+id
   let keyarg = base_codec::json_str(key)

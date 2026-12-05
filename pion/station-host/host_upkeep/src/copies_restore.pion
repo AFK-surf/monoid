@@ -1,0 +1,136 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "station_replica"
+import "sql_db"
+import "station_sys"
+
+// A lost station's copy brought here to be taken back (station/src/replica/copies.ts `restore`, `#bring`; restore.ts):
+// generation `gen` of `origin`'s copy in `ws`, from a station that keeps it (this one too), into `<data>/restore/copy/`
+// as a place keeps it (its batches, each checked by the hash its name starts with; its files, each by its hash, one
+// missing or changed left out as Node leaves it; the transcript manifest's objects first where its head names one), then
+// `ready.json`, and the station started again for the copy's restore builder to put it in before its store opens
+// (host_main `take_back.pion`). Only into a station with no chat of its own. Its failure is in the copies' history.
+// From an S3 target it is not brought here yet.
+
+// Whether a restore is under way here (copies.ts `#restoring` without an error).
+let RESTORING : Mutex[Array[String]] = Mutex::new([])
+
+fn restore_dir(data : String) -> String { data + "/restore" }
+
+fn copy_dir(data : String) -> String { restore_dir(data) + "/copy" }
+
+// What the station has of its own: any chat (copies.ts `#passed.empty`, the export's word that it has none).
+fn has_chats(data : String) -> Bool {
+  match sql_db_any(data) { Ok(any) => any; Err(_) => true }
+}
+
+fn sql_db_any(data : String) -> Result[Bool, String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let r = match db.first("SELECT 1 FROM sessions LIMIT 1", []) { Ok(Some(_)) => Ok(true); Ok(None) => Ok(false); Err(e) => Err(e.message) }
+  db.close()
+  r
+}
+
+// One object of the copy from `station` (peers.ts `PeerPlace.read`, here a file read under the copies' root): a batch or
+// head of `gen`, or a file (`gen` empty). None where it is not kept there.
+fn copy_object(data : String, plane : host_mesh::PlaneInbox, stop : AtomicInt, here : String, ws : String, station : String, origin : String, gen : String, name : String) -> Result[Option[Bytes], String] {
+  if station == here { return kept_read(kept_root(real_data(data)), ws, origin, gen, name) }
+  let asked = req("replica.get", ws, origin, [("gen", if gen == "" { base_codec::json_null() } else { base_codec::json_str(gen) }), ("name", base_codec::json_str(name)), ("whole", base_codec::json_bool(true))])
+  match ask_place(plane, stop, ws, station, asked, None) {
+    Ok(a) => match a.bytes() { Some(b) if b.length() <= PLACE_MOST => Ok(Some(b)); Some(_) => Err("too large"); None => Err(station + " sent nothing of " + name) }
+    Err(f) if !f.unreached && f.why.ends_with("is not kept here") => Ok(None)
+    Err(f) => Err(f.why)
+  }
+}
+
+fn write_part(path : String, bytes : Bytes) -> Result[Unit, String] {
+  if station_sys::write_file_atomic(path, bytes) { Ok(()) } else { Err("cannot write " + path) }
+}
+
+// POST /copies/restore from a station (copies.ts `restore`): refused at once where the names are not a copy's, the station
+// has chats of its own or a restore is under way (409), else begun (202) on a thread of the asker's.
+pub fn CopiesHandle::restore_begins(self : CopiesHandle, data : String, ws : String, origin : String, gen : String) -> Result[Unit, String] {
+  if !station_replica::is_station(origin) || !station_replica::is_gen(gen) || !station_replica::is_workspace(ws) { return Err("not a copy's name") }
+  if has_chats(data) { return Err("this station has chats of its own: a copy is taken back only into a new one") }
+  let r = RESTORING.lock()
+  if r.length() > 0 { RESTORING.unlock(); return Err("a restore is under way") }
+  r.push(origin)
+  RESTORING.unlock()
+  Ok(())
+}
+
+// The copy brought (copies.ts `#bring`), after `restore_begins` said it may; `restart` asks for the start that puts it
+// in. Its failure kept in the history, named as the settings name `from` (`name`).
+pub fn CopiesHandle::restore_bring(self : CopiesHandle, w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, from_name : String, restart : () -> Bool) -> Unit {
+  let r = self.bring(data, plane, here, ws, origin, gen, from, restart)
+  match r {
+    Ok(_) => ()
+    Err((reason, why)) => {
+      io_eprintln(w, "copies: a copy not brought (" + origin + " from " + from + "): " + why)
+      let _ = self.history.record(ws, clock_now_ms(w), "restore", "station", from, from_name, false, (0, 0, 0, 0L), reason, Some(why))
+    }
+  }
+  let m = RESTORING.lock()
+  m.clear()
+  RESTORING.unlock()
+}
+
+fn CopiesHandle::bring(self : CopiesHandle, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, restart : () -> Bool) -> Result[Unit, (String, String)] {
+  let gone = fn(why : String) -> (String, String) { ("gone", why) }
+  let failed = fn(why : String) -> (String, String) { ("error", why) }
+  let held = if from == here { kept_held(kept_root(real_data(data)), ws, origin) } else {
+    match place_held(plane, self.stop, ws, from, origin) { Ok(h) => h; Err(f) => return Err((if f.unreached { "offline" } else { "error" }, f.why)) }
+  }
+  let mut head : Option[station_replica::Head] = None
+  for g in held.gens { if g.gen == gen { match g.head { Some(h) if h.workspace == ws && h.origin == origin && h.gen == gen => head = Some(h); _ => () } } }
+  let head = match head { Some(h) => h; None => return Err(gone("that copy is not kept there")) }
+  let held_files : Map[String, Bool] = Map::new()
+  for f in held.files { if station_replica::is_hash(f) { held_files.set(f, true) } }
+  let dir = copy_dir(data)
+  let _ = remove_tree_under_root(data, restore_dir(data) + "/copy")
+  if !station_sys::mkdir_p(dir + "/" + gen + "/log") || !station_sys::mkdir_p(dir + "/files") { return Err(failed("cannot make " + dir)) }
+  let get = fn(g : String, name : String) -> Result[Option[Bytes], String] { copy_object(data, plane, self.stop, here, ws, from, origin, g, name) }
+  // (a head naming a manifest: its root and leaves first, strictly checked; what it names the transcripts it brings)
+  let transcripts : Map[String, Int64] = Map::new()
+  match head.transcript_manifest {
+    Some(root) => {
+      let blobs : Array[(String, Bytes)] = []
+      let loaded = station_replica::load_transcript_manifest(root, fn(hash : String, most : Int) -> Result[Option[Bytes], String] {
+        if !station_replica::is_hash(hash) { return Err("unsafe manifest blob hash: " + hash) }
+        match get("", hash)? { Some(b) if b.length() <= most => { blobs.push((hash, b)); Ok(Some(b)) }; Some(_) => Err("too large"); None => Ok(None) }
+      })
+      let loaded = match loaded { Ok(l) => l; Err(e) => return Err(failed(e)) }
+      for kv in blobs { match write_part(dir + "/files/" + kv.0, kv.1) { Ok(_) => (); Err(e) => return Err(failed(e)) } }
+      for k in loaded.files.keys() { transcripts.set(k, loaded.files[k]) }
+    }
+    None => match head.transcript_files { Some(t) => { for k in t.keys() { transcripts.set(k, t[k]) } }; None => () }
+  }
+  for b in head.batches {
+    if !station_replica::is_batch(b) { return Err(failed("unsafe restored batch name in head.batches: " + b)) }
+    let bytes = match get(gen, b) { Ok(Some(x)) => x; Ok(None) => return Err(gone("that copy is not kept there")); Err(e) => return Err(failed(e)) }
+    // (its name's third part, the first 8 hex of its SHA-256)
+    let parts = b.split("-")
+    if parts.length() < 3 || !crypto::sha256_hex(bytes).starts_with(parts[2].slice(0, 8)) { return Err(failed("restored batch sha256 prefix mismatch for " + b)) }
+    match write_part(dir + "/" + gen + "/log/" + b, bytes) { Ok(_) => (); Err(e) => return Err(failed(e)) }
+  }
+  // (a chat's file missing or changed there is left out, as a transcript chunk is: the chats come back all the same)
+  let bring_file = fn(hash : String) -> Result[Unit, (String, String)] {
+    if !station_replica::is_hash(hash) { return Err(failed("unsafe restored file hash: " + hash)) }
+    match get("", hash) {
+      Ok(Some(bytes)) => if crypto::sha256_hex(bytes) == hash { match write_part(dir + "/files/" + hash, bytes) { Ok(_) => Ok(()); Err(e) => Err(failed(e)) } } else { Ok(()) }
+      Ok(None) => Ok(())
+      Err(e) => Err(failed(e))
+    }
+  }
+  for hash in head.files.keys() { bring_file(hash)? }
+  for hash in transcripts.keys() { if !head.files.contains(hash) && held_files.contains(hash) { bring_file(hash)? } }
+  match write_part(dir + "/" + gen + "/head.json", station_replica::head_to_bytes(head)) { Ok(_) => (); Err(e) => return Err(failed(e)) }
+  // (still no chat of its own as it is about to be put in)
+  if has_chats(data) { return Err(("notEmpty", "this station has chats of its own: a copy is taken back only into a new one")) }
+  let ready = base_codec::json_obj([("origin", base_codec::json_str(origin)), ("workspace", base_codec::json_str(ws)), ("gen", base_codec::json_str(gen)), ("name", base_codec::json_str(head.name)), ("from", base_codec::json_str(from))])
+  match write_part(restore_dir(data) + "/ready.json", base_codec::json_stringify(ready).to_bytes()) { Ok(_) => (); Err(e) => return Err(failed(e)) }
+  // (no launcher to start it again: it is taken back as the station next starts, copies.ts `restart: true`)
+  let _ = restart()
+  Ok(())
+}

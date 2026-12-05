@@ -131,6 +131,8 @@ pub enum Request {
   Decisions(DecisionsDone)
   // A profile created on the wait pool (POST /profiles or /profiles/machine): answer with scrubbed viewer overview & publish (P0).
   ProfileCreated(String, host_mesh::MemberAsk)
+  // A handoff's chat to open (member_handoff.pion `handoff_open`), its answer as JSON.
+  HandoffOpen(String,Channel[String])
 }
 
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is

@@ -121,7 +121,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
-  if path.starts_with("/copies/") && !(ask.method == "GET" && path == "/copies/settings") { return copies_route(owner,pool,ask,path,query) }
+  if path.starts_with("/copies/") && !(ask.method == "GET" && path == "/copies/settings") { return copies_route(owner,pool,remoting,ask,path,query) }
   match session_files_route(w,s,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
   match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w)) { Some(r) => return Some(r); None => () }
   let parts = path.split("/")
