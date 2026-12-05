@@ -179,10 +179,11 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     # Part D: `req.method()` and `bus.on(...)` recognized; lock-chain `.kind`, `platform_api`, and `mb-*.ts` separated as `non_rpc`.
     pion_d2 = rpcs.pion_served([
         ("pion/station-host/host_sessions/src/r.pion",
-         'fn h(req : Req) -> Unit {\n  if req.method() == "rig.add" { return }\n  bus.on("custom.ping", f)\n}\n'),
+         'fn start(p : P) -> Unit { let _ = p.serve(["rig."], h) }\n'
+         'fn h(req : Req) -> Unit {\n  if req.method() == "rig.add" { return }\n  if req.method() == "unreg.op" { return }\n  bus.on("custom.ping", f)\n}\n'),
     ])
     node_d2 = rpcs.node_served([
-        ("station/src/rig/x.ts", 'switch (r.method) { case "rig.add": return 1; case "custom.ping": return 2; }\n'),
+        ("station/src/rig/x.ts", 'switch (r.method) { case "rig.add": return 1; case "custom.ping": return 2; case "unreg.op": return 3; }\n'),
         ("station/src/cloud/state.ts", 'const s = b?.kind === "member.remove" ? 1 : b?.kind === "station.remove" ? 2 : 0;\n'),
         ("station/src/cloud/vault-lock.ts", 'if (e?.kind !== "device.remove") return;\n'),
         ("station/src/sessions/mb-actor.ts", 'switch (msg.method) { case "chat.standsAt": return; }\n'),
@@ -191,9 +192,11 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     st_d2 = {x["method"]: x["status"] for x in cmp_d2["rpcs"]}
     _check(st_d2.get("rig.add") == "covered" and st_d2.get("custom.ping") == "covered",
            f"req.method() and bus.on() are recognized, got {st_d2}", failures)
+    _check(st_d2.get("unreg.op") == "missing",
+           f"unregistered peer_rpc without serve()/bus.on() is missing, got {st_d2}", failures)
     _check(all(st_d2.get(m) == "non_rpc" for m in ("member.remove", "station.remove", "device.remove", "chat.standsAt")),
            f"lock-chain .kind and mb-*.ts bridge messages are separated as non_rpc, got {st_d2}", failures)
-    _check(cmp_d2["missing_count"] == 0 and cmp_d2["total_node_rpcs"] == 2,
+    _check(cmp_d2["missing_count"] == 1 and cmp_d2["total_node_rpcs"] == 3,
            f"non_rpc excluded from real RPC counts, got {cmp_d2}", failures)
     # Part D: file-scoped TS constants & single-word non-RPC match arm.
     ts_scoped = rpcs.node_served([
@@ -351,7 +354,13 @@ fn dispatch(w : W) -> Unit { if self.peer_session(w) { return } }
         led_py_helper.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "common.py", "test": "read_text"}]}]), encoding="utf-8")
         _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_py_helper])["errors"]),
                "ledger rejects non-test Python production helper", failures)
-        n += 14
+        prod_pion = tmp / "pion" / "t" / "prod.pion"
+        prod_pion.write_text("fn helper() -> Unit { () }\n", encoding="utf-8")
+        led_file_only = tmp / "test_coverage_file_only.json"
+        led_file_only.write_text(json.dumps([{"ts_file": "station/test/a.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/t/prod.pion"}]}]), encoding="utf-8")
+        _check(bool(part_b.validate_ledgers(tmp, {"station/test/a.test.ts"}, [led_file_only])["errors"]),
+               "ledger rejects file-only citation with zero declared tests", failures)
+        n += 16
     return n
 
 

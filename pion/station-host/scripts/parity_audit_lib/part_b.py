@@ -361,9 +361,12 @@ def validate_ledgers(
                     if pion_covered_node_tests is None or pf_rel not in pion_covered_node_tests:
                         errors.append(f"{fname}: {ts_path} cites non-Pion station/test file {pf_rel}")
                         continue
+                declared = _declared_names(target)
                 if tn:
-                    if tn not in _declared_names(target):
+                    if tn not in declared:
                         errors.append(f"{fname}: {ts_path} cites missing test {tn!r} in {pf}")
+                elif not declared:
+                    errors.append(f"{fname}: {ts_path} cites {pf} which declares no tests")
             if ts_path not in entries_by_test and status in LEDGER_STATUSES:
                 entries_by_test[ts_path] = {"status": status, "ledger": fname, "pion_refs_count": len(refs)}
 

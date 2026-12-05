@@ -230,6 +230,7 @@ def _taken(exact: dict[str, list[str]], parsed: list[tuple[str, str, str]], meth
 def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
     exact: dict[str, list[str]] = collections.defaultdict(list)
     listed: dict[str, list[str]] = collections.defaultdict(list)
+    registered: dict[str, list[str]] = collections.defaultdict(list)
     prefixes: list[tuple[str, str]] = []
     hub_literals: dict[str, list[str]] = collections.defaultdict(list)
     hub_dispatch: dict[str, list[str]] = collections.defaultdict(list)
@@ -272,6 +273,7 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
                 prefixes.append((n, f))
             else:
                 exact[n].append(f)
+                registered[n].append(f)
         for m in _SERVE.finditer(clean):
             pkg = f.split("/src/")[0]
             names = _array_names(clean, m.group(1), by_pkg.get(pkg, ""))
@@ -280,9 +282,10 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
             for n, via_const in names:
                 if n.endswith("."):
                     prefixes.append((n, f))
-                elif via_const and not _const_dispatched_from_file(clean, via_const, by_pkg_fns.get(pkg, [])):
-                    continue
                 else:
+                    registered[n].append(f)
+                    if via_const and not _const_dispatched_from_file(clean, via_const, by_pkg_fns.get(pkg, [])):
+                        continue
                     listed[n].append(f)
         if _HUB_FILE.search(f):
             for lit in re.findall(r'"([a-z][a-z.]*[a-z])"', clean):
@@ -302,6 +305,7 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
         "unconsumed": {k: sorted(set(v)) for k, v in unconsumed.items()},
         "exact": {k: sorted(set(v)) for k, v in exact.items()},
         "listed": {k: sorted(set(v)) for k, v in listed.items()},
+        "registered": {k: sorted(set(v)) for k, v in registered.items()},
         "prefixes": sorted(set(prefixes)),
         "hub_literals": {k: sorted(set(v)) for k, v in hub_literals.items()},
         "hub_dispatch": {k: sorted(set(v)) for k, v in hub_dispatch.items()},
@@ -323,9 +327,16 @@ def station_role(frame: str, written: set[str], inbound: set[str]) -> bool:
     return any(_base(frame) in (w, _base(w)) for w in written if "." in frame)
 
 
+_MESH_BUILTINS = frozenset({
+    "pion/station-host/host_mesh/src/peer_rpc_serve.pion",
+    "pion/station-main/packages/station_mesh/src/sync.pion",
+})
+
+
 def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[str], hub_inbound: set[str],
             hub_written: set[str] | None = None) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
+    reg = pion.get("registered", {})
     for name in sorted(node):
         r = node[name]
         if name in frames:
@@ -335,8 +346,8 @@ def compare(node: dict[str, dict[str, Any]], pion: dict[str, Any], frames: list[
             continue
         handlers = sorted(set(pion["exact"].get(name, []) + pion["listed"].get(name, [])))
         via = sorted({f for p, f in pion["prefixes"] if name.startswith(p)})
-        if handlers == [_REMOTE_TARGET] and not via:
-            covered = False
+        if r["kind"] == "peer_rpc":
+            covered = bool(handlers) and (bool(reg.get(name)) or bool(via) or any(h in _MESH_BUILTINS for h in handlers))
         else:
             covered = bool(handlers)
         rows.append({**r, "status": "covered" if covered else "missing", "pion_handlers": handlers, "prefix_served_by": via,
@@ -393,7 +404,7 @@ def _forwards_otherwise_to_handle(raw: str) -> bool:
     if brace < 0:
         return False
     ans_body = text[brace:match_close(text, brace, ts=True)]
-    return 'call("handle"' in ans_body
+    return bool(re.search(r"""\bcall\(\s*["']handle["']""", ans_body))
 
 
 def _add_node_fallback_rpcs(repo: Path, node_files: list[tuple[str, str]], node: dict[str, dict[str, Any]]) -> None:
