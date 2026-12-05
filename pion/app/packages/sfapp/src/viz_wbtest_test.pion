@@ -542,7 +542,7 @@ test "a page that said its height stays covered till its host has drawn it (its 
 
 ///|
 test "inline HTML type follows the system font scale without WebKit text inflation" {
-  let sizes : mbt_compat::Ref[Array[(String, String)]] = mbt_compat::ref_new([])
+  let sizes : signals::Ref[Array[(String, String)]] = mbt_compat::ref_new([])
   let t = ui::Tester::new(fn(_) { sizes.v = sfbase::viz_tokens(false) }, loc="src/sfapp/viz_wbtest.mbt:552:11-552:67@stillfail")
   t.draw()
   let before = sizes.v

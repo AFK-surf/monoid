@@ -93,7 +93,7 @@ fn stories_made(root : view::View, first : String) -> Unit {
   let side_w = fn() { if wide() { side_width() } else { 0.0 } }
   let main_w = fn() { Some(sf::dmax(0.0, root.window_w() - side_w())) }
   // (the bar's 跳转, what the jump goes beside however it is asked: by its button or by ⌘K / Ctrl+K)
-  let jump : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let jump : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   // (what is drawn under it all: the root's own ground is the host's)
   root.box(fn(page) {
     page
@@ -252,7 +252,7 @@ fn side_node(side : view::View, all : Array[Story], chosen : signals::Signal[Int
 /// parts are shown at (where the window has the room for it to mean anything); the jump to any page (⌘K); the colour
 /// theme's dots in a panel of their own; light or dark. `jump` says what the jump goes beside, its button. Before the
 /// jump, the workbench's 环境 (matrix.mbt): its words saying what is chosen where the bar has the room, else its icon.
-fn bar_node(main : view::View, all : Array[Story], chosen : signals::Signal[Int], width : signals::Signal[Int], query : signals::Signal[String], wide : () -> Bool, jump : mbt_compat::Ref[Option[view::View]], env : Env) -> Unit {
+fn bar_node(main : view::View, all : Array[Story], chosen : signals::Signal[Int], width : signals::Signal[Int], query : signals::Signal[String], wide : () -> Bool, jump : signals::Ref[Option[view::View]], env : Env) -> Unit {
   // (the room for 环境's words beside the width's choice and the bar's buttons, more chosen said longer)
   let env_worded = fn() { main.window_w() >= 1008.0 }
   main.box(fn(bar) {
@@ -364,7 +364,7 @@ fn accents_node(v : view::View) -> Unit {
 /// The jump to any page (⌘K, the bar's 跳转): a pick of every page by its name, the foundations and the parts, its
 /// search over them (what is typed finds a page by its name, its group or its file; Enter goes to the first found),
 /// beside the bar's button; chosen, that page.
-fn jump_open(all : Array[Story], chosen : signals::Signal[Int], jump : mbt_compat::Ref[Option[view::View]]) -> Unit {
+fn jump_open(all : Array[Story], chosen : signals::Signal[Int], jump : signals::Ref[Option[view::View]]) -> Unit {
   guard jump.v is Some(at) else { return }
   let choices = [sf::choice("-1", "总览", note="\{all.length()} 页")]
   for i, s in all {

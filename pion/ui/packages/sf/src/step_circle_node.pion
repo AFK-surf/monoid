@@ -10,6 +10,7 @@
 
 import "headless"
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -45,7 +46,7 @@ pub fn StepLook::__mbt_debug_repr(self : StepLook) -> mbt_compat::MbtDebugRepr {
 pub fn step_circle_node(parent : view::View, n : () -> String, look? : StepLook, first_line? : ui::TextSize, leading? : ui::Leading, loc~ : String = "") -> view::View {
   let look = match look { Some(__mbt_v) => __mbt_v, None => StepLook::Step }
 
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let circle = fn(at : view::View) {
     at.box(made_for=loc, fn(c) {
       made.v = Some(c)

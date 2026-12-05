@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "dmath"
 import "glass"
 import "hostapi"
@@ -1372,8 +1373,8 @@ struct ThemeCacheKey {
   more : Bool
   plain : Bool
 }
-impl mbt_compat::MbtHash for ThemeCacheKey {
-  fn hash_combine(self : ThemeCacheKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for ThemeCacheKey {
+  fn hash_combine(self : ThemeCacheKey, hasher : collections::Hasher) -> Unit {
     self.dark.hash_combine(hasher)
     self.touch.hash_combine(hasher)
     self.accent.hash_combine(hasher)
@@ -1386,7 +1387,7 @@ pub fn ThemeCacheKey::hash(self : ThemeCacheKey) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for ThemeCacheKey {
+impl collections::MapKey for ThemeCacheKey {
   fn key_hash(self : ThemeCacheKey) -> Int {
     mbt_compat::mbt_hash(self)
   }

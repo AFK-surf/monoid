@@ -51,7 +51,7 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
   // click whichever: message_menu_node)
   let offered = share
   let share = if sf::more_held() { None } else { share }
-  let menu_on : mbt_compat::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
+  let menu_on : signals::Ref[() -> Bool] = mbt_compat::ref_new(fn() { false })
   let node = v.box(fn(row) {
     sf::style_node(row, fn() { if share is Some(_) { msg_row_share } else { msg_row } }, loc="src/sfpages/message_others_node.mbt:47:5-47:89@stillfail")
     match share {

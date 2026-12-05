@@ -68,7 +68,7 @@ fn rmc_check_rows(t : ui::Tester, phase : String, click_each? : Bool) -> Unit {
 }
 
 ///|
-fn rmc_make_source(order : signals::Signal[Array[Int]], ver : mbt_compat::Ref[Int]) -> sfbase::Source {
+fn rmc_make_source(order : signals::Signal[Array[Int]], ver : signals::Ref[Int]) -> sfbase::Source {
   let base = fixture_app("home")
   { let __mbt_su_b_10 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chats" {

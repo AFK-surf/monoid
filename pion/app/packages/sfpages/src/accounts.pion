@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -2510,7 +2511,7 @@ fn env_editor_node(k : view::View, core : settings::Core, address : String, id :
     sf::button_node(f, fn() { sf::t("common.save") }, fn() {
       // what changed: a name gone or renamed null, a secret left blank kept as it is
       let now = rows.untracked()
-      let patch : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let patch : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       let kept = mbt_compat::arr_map(now, fn(r) { mbt_compat::str_trim(r.key.text(), chars=" \t\n") })
       for e in env {
         if !kept.contains(settings::text(Some(e), "key")) {
@@ -2565,7 +2566,7 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
   // (each series with its models, the Fusion pairs listed in their own section left out of them)
   let shown_series = fn() -> Array[(String, Array[String])] {
     let f = fusion()
-    let fusion_uids : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+    let fusion_uids : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
     if f is Some(mbt_compat::MbtJson::Object(_)) {
       let sides = settings::items(f, "sides")
       for lead in settings::items(f, "leads") {

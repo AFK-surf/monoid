@@ -22,7 +22,7 @@ import "view"
 ///|
 /// A window with a button 开 that opens a menu at its Right (`modal` or not), and a button 下面 under it, each counting its
 /// presses (`under`), the menu's closings unchosen counted in `cancels`.
-fn side_menu_tester(modal : Bool, open : signals::Signal[Bool], cancels : mbt_compat::Ref[Int], under : mbt_compat::Ref[Int], leave_open? : Bool, solid? : Bool) -> ui::Tester {
+fn side_menu_tester(modal : Bool, open : signals::Signal[Bool], cancels : signals::Ref[Int], under : signals::Ref[Int], leave_open? : Bool, solid? : Bool) -> ui::Tester {
   let leave_open = match leave_open { Some(__mbt_v) => __mbt_v, None => false }
   let solid = match solid { Some(__mbt_v) => __mbt_v, None => false }
 

@@ -101,7 +101,7 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
   // (a finger held on its control: Held while it is down, Lifted a while once it is let go, till then or the next
   // press, wherever it lands; Free otherwise)
   let hand : signals::Signal[TipHeld] = signals::signal(TipHeld::Free, same=fn(a, b) { a == b })
-  let lifted_end : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let lifted_end : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   // (how it comes in, this time it is shown: from when, from how far in it was (shown again as it went: as far as it
   // had gone), whether it is in whole yet, and the moment that says so: this showing's own, let go as it goes)
   let fade = TipFade::new()
@@ -154,11 +154,11 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
   // (made in its layer as it is first shown where there is one then (none yet: shown the next time it is, as there is
   // one), held there for its control, let go with it)
   let made = mbt_compat::ref_new(false)
-  let holder_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let holder_v : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tip_id = mbt_compat::ref_new(0)
-  let close_tip : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let close_tip : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   // (Escape while it shows: its, before what is under it (a viewer it is over) is asked; gone, shut as a press shuts it)
-  let escaped : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let escaped : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let make = fn() -> Bool {
     guard (tips.layer)() is Some(l) else { return false }
     let holder = l.box(fn(h) { h.transitions_only().over(.Is(true), loc="src/controls/tip_node.mbt:171:32-171:67@ui") |> ignore }, loc="src/controls/tip_node.mbt:171:18-171:80@ui").lives_with(anchor)

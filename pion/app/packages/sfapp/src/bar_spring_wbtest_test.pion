@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -221,7 +222,7 @@ test "bar: capsule and action circle share one liquid glass backdrop capture" {
 test "glass capture sharing: Small home and chat each use at most 2 distinct liquid glass captures" {
   for mode in ["home", "chat"] {
     let t = tester(mode)
-    let runs : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+    let runs : collections::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
     let liquids = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 })
     for g in liquids {
       { let __mbt_aa_56 = g.5 > 0; let __mbt_aa_57 : String = "\{mode}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = liquids; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.5).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_56) { panic("assertion failed at bar_spring_wbtest.mbt:215: " + __mbt_aa_57) } }

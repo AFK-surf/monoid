@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
+import "collections"
 import "mbt_compat"
 
 ///|
@@ -22,7 +23,7 @@ test "what a value weighs is its JSON's bytes; its heaviest paths, a list's item
     bytes += if u < 0x80 { 1 } else if u < 0x800 { 2 } else if u < 0x10000 { 3 } else { 4 }
   } }
   { let __mbt_aa_1 = n; let __mbt_aa_2 = bytes; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at weights_test.mbt:18") } }
-  let by : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let by : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   for p in paths {
     by.set(p.0, p.1)
   }
@@ -73,7 +74,7 @@ test "weights: exact UTF-8 byte count across 1/2/3/4-byte chars and long strings
   } }
   { let __mbt_aa_20 = n; let __mbt_aa_21 = bytes; if !(__mbt_aa_20 == __mbt_aa_21) { panic("assert_eq failed at weights_test.mbt:76") } }
   // `body` is 20 * (1 + 2 + 3 + 4) = 200 UTF-8 bytes + 2 quotes = 202
-  let by : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let by : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   for p in paths {
     by.set(p.0, p.1)
   }

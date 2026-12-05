@@ -48,7 +48,7 @@ test "what the first page shows never come: shown first_page_ms after the worksp
   for w in [390.0, 1280.0] {
     new_run()
     let slow = signals::signal(true)
-    let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+    let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
     let src = first_slow_src(slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0, platform=0, loc="src/sfapp/first_page_moment_wbtest.mbt:38:13-38:97@stillfail")
     t_ref.v = Some(t)
@@ -67,7 +67,7 @@ test "the core's status, read for the splash's words over the first page, let go
   new_run()
   let slow = signals::signal(true)
   let let_go : Array[(String, Double)] = []
-  let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+  let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let src = first_slow_src(slow, let_go, fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:57:11-57:100@stillfail")
   t_ref.v = Some(t)
@@ -91,7 +91,7 @@ test "a chat opened over the first page before what it shows is answered: status
   new_run()
   let slow = signals::signal(true)
   let let_go : Array[(String, Double)] = []
-  let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+  let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let home = first_slow_src(slow, let_go, fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
   // (the chat answered later than what the first page shows: never, here)
   let src = { let __mbt_su_b_18 : sfbase::Source = home; sfbase::Source::{ topic_read: fn(name, params) {
@@ -147,7 +147,7 @@ test "what the first page shows answered in the moment the workspace comes into 
       let unseen = signals::signal(true)
       let slow = signals::signal(true)
       let let_go : Array[(String, Double)] = []
-      let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+      let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
       let src = first_unseen_src(gate, unseen, slow, let_go, fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
       let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:149:15-149:99@stillfail")
       t_ref.v = Some(t)
@@ -159,7 +159,7 @@ test "what the first page shows answered in the moment the workspace comes into 
       // (which say the page the wide frame's pane lands on: what that reads declared only as they are answered)
       let at = t.time() + first_between_ms
       let last = at + first_later_ms
-      let read_before : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+      let read_before : signals::Ref[Bool] = mbt_compat::ref_new(false)
       t.fake.due(at, "the workspace's \{gate} answered", fn() { unseen.set(false) })
       t.fake.due(last, "what the first page shows answered", fn() {
         read_before.v = !mbt_compat::arr_iter(let_go).any(fn(g) { g.0 == "status {}" })
@@ -194,7 +194,7 @@ test "wide: a chat landed on over Home before what the first page shows is answe
     new_run()
     let slow = signals::signal(true)
     let let_go : Array[(String, Double)] = []
-    let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+    let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
     let home = first_slow_src(slow, let_go, fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
     let src = { let __mbt_su_b_44 : sfbase::Source = home; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "chat" {
@@ -266,7 +266,7 @@ test "workspaces arrive after 300ms in Reading while a non-critical first-page t
     new_run()
     let unseen = signals::signal(true)
     let slow = signals::signal(true)
-    let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+    let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
     let src = first_unseen_src("workspaces", unseen, slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0, platform=0, loc="src/sfapp/first_page_moment_wbtest.mbt:274:13-274:97@stillfail")
     t_ref.v = Some(t)
@@ -304,7 +304,7 @@ test "A1: bottom bar is hidden and non-interactive while first_page_waits, then 
   // Now cold-start with chats unanswered so first_page_waits stays true.
   new_run()
   let slow = signals::signal(true)
-  let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+  let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let src = first_slow_src(slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:312:11-312:100@stillfail")
   t_ref.v = Some(t)
@@ -344,7 +344,7 @@ test "A2: workspaces arrive at 800ms (due=1100ms <= 1200ms) with chats unanswere
     first_page_timing.v = Some(fn(shown, in_view, waited, expired) { told.push((shown, in_view, waited, expired)) })
     let unseen = signals::signal(true)
     let slow = signals::signal(true)
-    let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+    let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
     let src = first_unseen_src("workspaces", unseen, slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:352:13-352:102@stillfail")
     t_ref.v = Some(t)
@@ -381,7 +381,7 @@ test "A2: workspaces arrive at 950ms (due=1250ms > 1200ms) with chats unanswered
   new_run()
   let unseen = signals::signal(true)
   let slow = signals::signal(true)
-  let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+  let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let src = first_unseen_src("workspaces", unseen, slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:389:11-389:100@stillfail")
   t_ref.v = Some(t)
@@ -419,7 +419,7 @@ test "P0-6: remounting first_page_node after transient Failed/Starting re-arms e
   new_run()
   let fatal_msg : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   let slow = signals::signal(true)
-  let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+  let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let base = first_slow_src(slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
   let src : sfbase::Source = { let __mbt_su_b_148 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_148.topic_read, topic_key: __mbt_su_b_148.topic_key, topic_keyed: __mbt_su_b_148.topic_keyed, topic_scope: __mbt_su_b_148.topic_scope, topic_alive: __mbt_su_b_148.topic_alive, topic_lease_own: __mbt_su_b_148.topic_lease_own, waits: __mbt_su_b_148.waits, generation: __mbt_su_b_148.generation, call: __mbt_su_b_148.call, call_bytes: __mbt_su_b_148.call_bytes, read_bytes: __mbt_su_b_148.read_bytes, read_going: __mbt_su_b_148.read_going, stream: __mbt_su_b_148.stream, cancel: __mbt_su_b_148.cancel, sign_in: __mbt_su_b_148.sign_in, signing_in: __mbt_su_b_148.signing_in, sign_in_step: __mbt_su_b_148.sign_in_step, picture: __mbt_su_b_148.picture, picture_waits: __mbt_su_b_148.picture_waits, fatal: fn() { fatal_msg.get() }, file: __mbt_su_b_148.file, poster: __mbt_su_b_148.poster, draft_picture: __mbt_su_b_148.draft_picture, images: __mbt_su_b_148.images, now: __mbt_su_b_148.now, leave: __mbt_su_b_148.leave, release: __mbt_su_b_148.release, refresh: __mbt_su_b_148.refresh, read_only: __mbt_su_b_148.read_only, reads_ahead: __mbt_su_b_148.reads_ahead, asks_devices: __mbt_su_b_148.asks_devices, asks_outline: __mbt_su_b_148.asks_outline, switches_ahead: __mbt_su_b_148.switches_ahead, asks_station_updates: __mbt_su_b_148.asks_station_updates, asks_station_move: __mbt_su_b_148.asks_station_move, asks_station_workspaces: __mbt_su_b_148.asks_station_workspaces, asks_terminals: __mbt_su_b_148.asks_terminals, asks_agent_rates: __mbt_su_b_148.asks_agent_rates, swr_views: __mbt_su_b_148.swr_views, gates_opens: __mbt_su_b_148.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:428:11-428:100@stillfail")
@@ -686,7 +686,7 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
   //    over full-opacity (alpha=1.0) Home with 0pt list-row displacement.
   new_run()
   let slow = signals::signal(true)
-  let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+  let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let src = first_slow_src(slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:732:11-732:100@stillfail")
   t_ref.v = Some(t)
@@ -742,7 +742,7 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
   // 3) Skeleton wait (past first_page_ms) -> real days arrive -> pure alpha fade with zero vertical displacement
   new_run()
   let skel = signals::signal(true)
-  let t2_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+  let t2_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
   let src2 = first_slow_src(skel, [], fn() { mbt_compat::opt_map(t2_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
   let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:804:12-804:103@stillfail")
   t2_ref.v = Some(t2)
@@ -901,7 +901,7 @@ test "a first page let in by first_page_ms before what it shows was answered tel
     first_page_timing.v = Some(fn(shown, in_view, waited, expired) { shown_told.push((shown, in_view, waited, expired)) })
     first_page_ready_timing.v = Some(fn(ready, in_view) { ready_told.push((ready, in_view)) })
     let slow = signals::signal(true)
-    let t_ref : mbt_compat::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
+    let t_ref : signals::Ref[Option[ui::Tester]] = mbt_compat::ref_new(Option::None)
     let src = first_slow_src(slow, [], fn() { mbt_compat::opt_map(t_ref.v, fn(t) { t.time() }).unwrap_or(0.0) })
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2)
     t_ref.v = Some(t)

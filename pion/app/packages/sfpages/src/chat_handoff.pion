@@ -75,7 +75,7 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
   let refused : signals::Signal[String] = signals::signal("")
   let refusal_words = st_problem_bad.then(ui::text_style(dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25)))))
   let shown = mbt_compat::ref_new(true)
-  let shut_by : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let shut_by : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   let lines = [
     sf::t("web-pages.chat.handoff.running"),
     sf::t("web-pages.chat.handoff.files"),

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 3136ed9f406169f247d13583dd0a21e50d9b40e7a0c6dc75d1a53a2baf7cbdb2
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "settings"
@@ -66,7 +67,7 @@ fn wide_budget_open(w : Double, h : Double, platform : Int, a11y? : Bool, local_
   let local_station = match local_station { Some(__mbt_v) => __mbt_v, None => "" }
 
   let c = sfrealsize::RealSizeChanging::new()
-  let src_ref : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src_ref : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src_ref.v {
       Some(s) => s
@@ -677,7 +678,7 @@ test "wide switch budget (dim 5b): side panel passive tabs hot-return with 0 bod
   let c = sfrealsize::RealSizeChanging::new()
   let tabs_sig : signals::Signal[(Array[String], String)] = signals::signal(([], ""))
   let tabs_ver : signals::Signal[Int] = signals::signal(0)
-  let src_ref : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src_ref : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src_ref.v {
       Some(s) => s
@@ -691,11 +692,11 @@ test "wide switch budget (dim 5b): side panel passive tabs hot-return with 0 bod
             let ver = tabs_ver.get()
             match st.value {
               Some(mbt_compat::MbtJson::Object(m)) => {
-                let copy : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+                let copy : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
                 { let __mbt_mit_669 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_669.next)() { Some((k, v)) => {
                   copy.set(k, v)
                 }, None => break } } }
-                let tabs_obj : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("open", mbt_compat::MbtJson::Array(mbt_compat::arr_map(open, mbt_compat::MbtJson::string))), ("shown", if shown == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(shown) }), ("canReopen", mbt_compat::MbtJson::False)])
+                let tabs_obj : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("open", mbt_compat::MbtJson::Array(mbt_compat::arr_map(open, mbt_compat::MbtJson::string))), ("shown", if shown == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(shown) }), ("canReopen", mbt_compat::MbtJson::False)])
                 copy.set("tabs", mbt_compat::MbtJson::Object(tabs_obj))
                 { let __mbt_su_b_234 : sfbase::Topic = st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_234.error, version: st.version + ver } }
               }

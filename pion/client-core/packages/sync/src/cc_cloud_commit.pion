@@ -891,6 +891,8 @@ pub fn ClientCore::invalidate_session(
     if self.auth_store.accounts.length() == 0 {
       self.membership.set_unauthenticated(true)
     }
+    // A plain stop discards folder calls. The account boundary owes them a final error.
+    let drive_replies = self.drive_folders.clear()
     self.stop()
     self.events.reset_state()
     let eks = self.extra_events.keys()
@@ -904,6 +906,7 @@ pub fn ClientCore::invalidate_session(
     // (whether sibling accounts remain or not!).
     self.clear_account_scoped_runtime_state()
     let _ = self.auth.bump_all()
+    self.drive_replies_stale(drive_replies)
   }
   if persist_accounts {
     let persisted = serialize_stored_accounts(self.auth_store.accounts, sessions=Some(self.account_sessions))

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "ui"
@@ -114,7 +115,7 @@ fn kept_book(text : String, markdown : Bool) -> ReadBook {
 test "indents: a paragraph's own spacing replaced by two ideographic spaces, a heading left; offsets follow" {
   let chunk = "第一章 车站\n  他到了。\n\u{3000}\u{3000}她也到了。\n"
   // (the core says the first line is a heading: the block starts at 100 of the text)
-  let heads : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_from_array([(100, true)])
+  let heads : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_from_array([(100, true)])
   let drawn = render_chunk(chunk, 100, heads, true)
   { let __mbt_aa_28 = drawn; let __mbt_aa_29 = "第一章 车站\n\u{3000}\u{3000}他到了。\n\u{3000}\u{3000}她也到了。\n"; if !(__mbt_aa_28 == __mbt_aa_29) { panic("assert_eq failed at reader_text_wbtest.mbt:107") } }
   let raw = mbt_compat::opt_unwrap(mbt_compat::str_find(chunk, "他"))

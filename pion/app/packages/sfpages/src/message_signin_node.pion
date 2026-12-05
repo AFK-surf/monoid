@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -36,8 +37,8 @@ struct SigninChoiceKey {
   idx : Int
   id : String
 }
-impl mbt_compat::MbtHash for SigninChoiceKey {
-  fn hash_combine(self : SigninChoiceKey, hasher : mbt_compat::MbtHasher) -> Unit {
+impl collections::Hash for SigninChoiceKey {
+  fn hash_combine(self : SigninChoiceKey, hasher : collections::Hasher) -> Unit {
     self.idx.hash_combine(hasher)
     self.id.hash_combine(hasher)
   }
@@ -47,7 +48,7 @@ pub fn SigninChoiceKey::hash(self : SigninChoiceKey) -> Int {
   mbt_compat::mbt_hash(self)
 }
 
-impl mbt_compat::MapKey for SigninChoiceKey {
+impl collections::MapKey for SigninChoiceKey {
   fn key_hash(self : SigninChoiceKey) -> Int {
     mbt_compat::mbt_hash(self)
   }
@@ -356,7 +357,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
           // (a button that opens the pick of the vault's logins beside itself: each made, its own node)
           let picks = fn(label : () -> String, tone : sf::Tone, busy : () -> Bool, disabled : () -> Bool) -> (view::View, Bool) -> Unit {
             fn(at, across) {
-              let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+              let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
               made.v = Some(sf::button_node(at, label, fn() {
                 match made.v {
                   Some(b) => signin_pick_manual(core, station, session, now(), b, still)

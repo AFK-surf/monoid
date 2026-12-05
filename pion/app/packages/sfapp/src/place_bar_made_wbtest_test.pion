@@ -48,7 +48,7 @@ test "用量 as a place on a phone: its days and its share in the place's top ba
   }
 
   sfbase::share_card_of.v = fn(_, w) { shared.push(w.id) }
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let days : Array[String] = []
   let t = place_bar_tester("usage", wrap=fn(base) {
     let base = topic_asked(base, "usage", "days", days)

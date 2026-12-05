@@ -8,9 +8,11 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
+import "signals"
 
 // The app's words: the catalog's (client/i18n/catalog), in Chinese (`zh`), Traditional Chinese (`zh-TW`), English
 // (`en`), Japanese (`ja`), and Korean (`ko`) (@sf.language: the core's `lang`, else the device's), written by
@@ -30,11 +32,11 @@ import "sf"
 // moved to 00_init_order.pion: ko_cache
 
 ///|
-fn lazy_words_table(cache : mbt_compat::Ref[Option[mbt_compat::OrderedMap[String, String]]], packed : String) -> mbt_compat::OrderedMap[String, String] {
+fn lazy_words_table(cache : signals::Ref[Option[collections::OrderedMap[String, String]]], packed : String) -> collections::OrderedMap[String, String] {
   match cache.v {
     Some(m) => m
     Option::None => {
-      let m : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+      let m : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
       for entry in packed.split("\u{1e}") {
         if mbt_compat::str_is_empty(entry) {
           continue
@@ -51,7 +53,7 @@ fn lazy_words_table(cache : mbt_compat::Ref[Option[mbt_compat::OrderedMap[String
 }
 
 ///|
-fn lookup_in(table : mbt_compat::OrderedMap[String, String], key : String, args : Array[(String, String)]) -> Option[String] {
+fn lookup_in(table : collections::OrderedMap[String, String], key : String, args : Array[(String, String)]) -> Option[String] {
   if mbt_compat::arr_iter(args).any(fn(a) { a.0 == "n" && a.1 == "1" }) && mbt_compat::ordered_map_get_mapkey(table, key + ".one") is Some(one) {
     return Some(one)
   }

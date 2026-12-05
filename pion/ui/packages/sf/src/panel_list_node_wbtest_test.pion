@@ -8,7 +8,9 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -63,7 +65,7 @@ fn lists_meeting(n : Int, at : Double, room : Double) -> Int {
 /// A window 400 wide holding at its right panel_list_node (`capped`: capped_node holding all its rows, then words under
 /// it, and at its left a Ctx::capped holding the same), each 180 wide, from 10 across, `n` rows of lists_row_h each; a
 /// list in a room lists_room tall filling it, capped in a column 400 tall. How many of the node one's rows are made now.
-fn lists_tester(n : Int, capped? : Bool, platform? : Int) -> (ui::Tester, mbt_compat::Ref[Int]) {
+fn lists_tester(n : Int, capped? : Bool, platform? : Int) -> (ui::Tester, signals::Ref[Int]) {
   let capped = match capped { Some(__mbt_v) => __mbt_v, None => false }
   let platform = match platform { Some(__mbt_v) => __mbt_v, None => 0 }
 
@@ -137,9 +139,9 @@ fn lists_new_said(t : ui::Tester, at : String) -> String {
 ///|
 /// What is drawn of a column's words where they meet its room (and its `end`, under it), each as `name` row (or `end`)
 /// at x, y in the column's own terms, its alpha: the old's (`side` "old") or the node's ("new"), by what they say.
-fn lists_words_of(t : ui::Tester, side : String) -> mbt_compat::OrderedMap[String, (Double, Double, Double)] {
+fn lists_words_of(t : ui::Tester, side : String) -> collections::OrderedMap[String, (Double, Double, Double)] {
   let dx = if side == "old" { 10.0 } else { 10.0 + lists_apart }
-  let out : mbt_compat::OrderedMap[String, (Double, Double, Double)] = mbt_compat::ordered_map_new()
+  let out : collections::OrderedMap[String, (Double, Double, Double)] = mbt_compat::ordered_map_new()
   for w in t.words() {
     // (a row's words where they meet its room: those past it cut away, whether made or not)
     if w.0.starts_with(side + " ") && (w.0 == side + " end" || (w.2 + w.4 > 0.0 && w.2 < lists_room)) {
@@ -272,7 +274,7 @@ test "panel_list_node: the wheel over it, at each moment after as it was beside 
 ///|
 /// Drags the column `side` up by `by` with a finger from its middle, then where its words stand at moments after it is
 /// let go: each moment's, by its row.
-fn lists_flung(t : ui::Tester, side : String, by : Double) -> Array[mbt_compat::OrderedMap[String, (Double, Double, Double)]] {
+fn lists_flung(t : ui::Tester, side : String, by : Double) -> Array[collections::OrderedMap[String, (Double, Double, Double)]] {
   let x = if side == "old" { 100.0 } else { 100.0 + lists_apart }
   t.drag(x, 250.0, x, 250.0 - by)
   let from = t.time()

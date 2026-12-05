@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -27,7 +28,7 @@ import "ui"
 fn keyed_of(chat : mbt_compat::MbtJson) -> signals::KeyedList[String, mbt_compat::MbtJson] {
   let list : signals::KeyedList[String, mbt_compat::MbtJson] = signals::keyed_list()
   let keys : Array[String] = []
-  let vals : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let vals : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for m in settings::items(Some(chat), "messages") {
     let k = keyed_key(m)
     keys.push(k)
@@ -97,7 +98,7 @@ fn keyed_faults(chat : mbt_compat::MbtJson, name : String, sending? : Array[sfba
 
 ///|
 /// Chat value `chat` with `fields` set.
-fn keyed_with(chat : mbt_compat::MbtJson, fields : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+fn keyed_with(chat : mbt_compat::MbtJson, fields : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
   guard chat is mbt_compat::MbtJson::Object(o) else { return chat }
   let out = o.copy()
   { let __mbt_mit_84 = mbt_compat::ordered_map_iter_lazy(fields); while true { match (__mbt_mit_84.next)() { Some((k, v)) => {
@@ -131,7 +132,7 @@ test "a chat's rows by key are its rows made whole" {
       ms[3] = mbt_compat::MbtJson::Object(m3)
       // (agents' long answers: one in pieces of its paragraphs, one of a table's rows, its pieces worked out of its JSON
       // as of it read whole; one a card is drawn in the place of, and a system line, in none)
-      let long_of = fn(i : Int, fields : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { if false { return Err(MbtFailure::Failure("")) }; Ok({
+      let long_of = fn(i : Int, fields : collections::OrderedMap[String, mbt_compat::MbtJson]) { if false { return Err(MbtFailure::Failure("")) }; Ok({
         guard ms[i] is mbt_compat::MbtJson::Object(m) else { return Err(Failure("no message \{i}")) }
         let m = m.copy()
         m.set("text", mbt_compat::MbtJson::String(long))

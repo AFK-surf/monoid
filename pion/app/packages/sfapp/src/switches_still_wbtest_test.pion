@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "core"
 import "halt"
 import "mbt_compat"
@@ -170,7 +171,7 @@ fn switches_share_left(mode : String) -> Bool {
 
 ///|
 /// A switch's key on a screen: its kind, name and which of those of that kind and name it is.
-fn switch_key(sw : (String, view::Role, String), seen : mbt_compat::OrderedMap[String, Int]) -> String {
+fn switch_key(sw : (String, view::Role, String), seen : collections::OrderedMap[String, Int]) -> String {
   let base = "\{sw.0} 「\{sw.2}」"
   let n = mbt_compat::ordered_map_get_mapkey(seen, base).unwrap_or(0)
   seen.set(base, n + 1)
@@ -184,7 +185,7 @@ fn switch_key(sw : (String, view::Role, String), seen : mbt_compat::OrderedMap[S
 ///|
 /// The switches on `t`'s screen now, by key (switch_key).
 fn switches_keyed(t : ui::Tester) -> Array[(String, (String, view::Role, String))] {
-  let seen : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   mbt_compat::arr_map(switches_on(t), fn(sw) { (switch_key(sw, seen), sw) })
 }
 
@@ -252,7 +253,7 @@ fn switch_settle(ms : Double) -> Double {
 /// Where the named nodes of `t`'s screen are now, by role and name, each cut to what holds it (a node its holders cut to
 /// nothing, as a row closed to nothing does what is in it, is none). What is in the toasts' region (`Region`) or a tip
 /// (`Tooltip`) is none of the page's: left out (the file's head).
-fn switch_places(t : ui::Tester) -> mbt_compat::OrderedMap[String, (Double, Double, Double, Double)] {
+fn switch_places(t : ui::Tester) -> collections::OrderedMap[String, (Double, Double, Double, Double)] {
   // (each node's `parent` is where its holder is in this same list; what its holders cut it to and whether one of them
   // shows over the page worked out once a node, from its holder's, so a frame's walk is as long as its nodes: walked up
   // from each node to the root it was the longest part of the sweep's every frame on a chat's deep tree)
@@ -263,7 +264,7 @@ fn switch_places(t : ui::Tester) -> mbt_compat::OrderedMap[String, (Double, Doub
   let done : Array[Bool] = Array::make(n, false)
   // (what holds node `i` cuts it to, as (x0, y0, x1, y1), and whether one of its holders shows over the page)
   let __mbt_cap_1_all = all; let __mbt_cap_1_cut = cut; let __mbt_cap_1_done = done; let __mbt_cap_1_n = n; let __mbt_cap_1_over = over; ()
-  let out : mbt_compat::OrderedMap[String, (Double, Double, Double, Double)] = mbt_compat::ordered_map_new()
+  let out : collections::OrderedMap[String, (Double, Double, Double, Double)] = mbt_compat::ordered_map_new()
   for i, node in all {
     if node.label == "" || node.hidden || switch_over_page(node) {
       continue
@@ -319,11 +320,11 @@ fn switch_running(pressed : Bool, first : Bool, later : Bool, clock : Bool) -> B
 /// frame at 60, the moments it differs from the frame before by a named node moved, sized otherwise, come or gone
 /// (`skip`'s, the pressed control's own and what it opened, not counted); frames in a row that differ are one change,
 /// a way's: running (switch_running) where every frame of it is. Stops where what is on top is no longer `top`.
-fn switch_measure(t : ui::Tester, press : () -> Unit, skip : mbt_compat::OrderedMap[String, Bool], top : String, ms : Double) -> (Double, Array[SwitchChange]) {
+fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::OrderedMap[String, Bool], top : String, ms : Double) -> (Double, Array[SwitchChange]) {
   let from = t.time()
   let mut last = switch_places(t)
   // (what was told since the press, by id: a later telling of one of them is no first answer)
-  let told : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let told : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   switch_heard.clear()
   switch_asked.clear()
   t.clock_came(from) |> ignore
@@ -434,7 +435,7 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : mbt_compat::Ordered
 /// out), its changes counted and those running, when, and where it changed more than once what each changed; and its
 /// row (`row`, the press's screen size, screen and switch) where it changed more than once, kept in `found` with how
 /// many times.
-fn switch_said(t : ui::Tester, at : String, row : String, from : Double, changes : Array[SwitchChange], found : mbt_compat::OrderedMap[String, Int]) -> Unit {
+fn switch_said(t : ui::Tester, at : String, row : String, from : Double, changes : Array[SwitchChange], found : collections::OrderedMap[String, Int]) -> Unit {
   let ways = mbt_compat::arr_filter(t.ways_set_out(), fn(w) { w.at > from + 0.5 && !w.made.contains("kit/toast_node.mbt") })
   let counted = mbt_compat::arr_filter(changes, fn(c) { !c.running }).length()
   let running = changes.length() - counted
@@ -478,8 +479,8 @@ fn switch_choices(t : ui::Tester) -> Array[String] {
 /// again where a press took away one not pressed yet); what opens a menu or a pick pressed in two steps, it and then
 /// each choice it shows not chosen; what each press set going printed and, where it changed more than once, kept in
 /// `found` (switch_said). What `switches_left_out` names is said and not pressed.
-fn switches_walk(mode : String, s : Screen, ms : Double, found : mbt_compat::OrderedMap[String, Int]) -> Unit {
-  let pressed : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+fn switches_walk(mode : String, s : Screen, ms : Double, found : collections::OrderedMap[String, Int]) -> Unit {
+  let pressed : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for let mut opened = 0; opened < 6; opened = opened + 1 {
     let t = switch_tester(mode, s, ms)
     switch_leaks("\{s.name} \{mode}, core \{mbt_compat::double_to_string(ms)} ms: opened")
@@ -545,7 +546,7 @@ fn switches_walk(mode : String, s : Screen, ms : Double, found : mbt_compat::Ord
           }
           continue
         }
-        let menu : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_from_array([(own, true)])
+        let menu : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_from_array([(own, true)])
         { let __mbt_mit_548 = mbt_compat::ordered_map_iter_lazy(switch_places(t)); while true { match (__mbt_mit_548.next)() { Some((k, _)) => {
           if !mbt_compat::ordered_map_contains_mapkey(shut, k) {
             menu.set(k, true)
@@ -621,7 +622,7 @@ fn switches_walk(mode : String, s : Screen, ms : Double, found : mbt_compat::Ord
 /// What `found` (each press of the screens `walked` names that changed more than once, by its row, with how many
 /// times) says against `switches_known`: each line to write there, none where they agree. A row whose screen this run
 /// did not walk is another test's.
-fn switches_against_known(walked : Array[String], found : mbt_compat::OrderedMap[String, Int]) -> Array[String] {
+fn switches_against_known(walked : Array[String], found : collections::OrderedMap[String, Int]) -> Array[String] {
   let out = []
   { let __mbt_mit_625 = mbt_compat::ordered_map_iter_lazy(found); while true { match (__mbt_mit_625.next)() { Some((row, n)) => {
     match mbt_compat::ordered_map_get_mapkey(switches_known, row) {
@@ -648,7 +649,7 @@ fn switches_against_known(walked : Array[String], found : mbt_compat::OrderedMap
 /// slow ones (the share cards', about 55 s each) stay apart wherever new screens move them.
 fn switches_part(part : Int, parts : Int) -> Unit {
   let slot = if parts == 320 { (part % 10) * 32 + part / 10 } else { part }
-  let found : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let found : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let walked = []
   for i, mode in switches_modes {
     if mbt_compat::mod_checked_i32(i, parts) != slot {

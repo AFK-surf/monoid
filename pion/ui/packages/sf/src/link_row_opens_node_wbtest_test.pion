@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -19,7 +20,7 @@ import "view"
 /// A page `w` wide (its look by its width) holding a node taking the focus ("别处") and a row "账号" that opens a panel
 /// "面板" from itself (link_row_opens_node), the times it opened counted in `opened`; on a window `w` × 800 pointed at as `platform`
 /// says.
-fn opens_row_tester(platform : Int, w : Double, opened : mbt_compat::Ref[Int]) -> ui::Tester {
+fn opens_row_tester(platform : Int, w : Double, opened : signals::Ref[Int]) -> ui::Tester {
   presenters_reset()
   let t = ui::Tester::new(fn(_) { }, w=w, h=800.0, platform=platform, loc="src/controls/link_row_opens_node_wbtest.mbt:10:11-10:62@ui")
   ui::set_view_app(fn(root) {

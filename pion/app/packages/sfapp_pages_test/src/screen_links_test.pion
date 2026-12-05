@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -47,7 +48,7 @@ fn screen_links_core(streams : Array[Streamed], cancelled : Array[Int], calls : 
   }; let __mbt_su_f_3 : (String, mbt_compat::MbtJson, Option[Bytes], (mbt_compat::MbtJson, Option[Bytes]) -> Unit, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Int = fn(_name, params, _bytes, on_value, _done) {
     streams.push(Streamed::{ params: params, on_value: on_value })
     streams.length()
-  }; let __mbt_su_f_4 : (Int) -> Unit = fn(id) { cancelled.push(id) }; let __mbt_su_f_5 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) { over(name, base.topic(name, params).get().snapshot()) }; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, stream: __mbt_su_f_3, cancel: __mbt_su_f_4, topic_read: __mbt_su_f_5 } }
+  }; let __mbt_su_f_4 : (Int) -> Unit = fn(id) { cancelled.push(id) }; let __mbt_su_f_5 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) { over(name, base.topic(name, params).get().snapshot()) }; sfbase::Source::{ ..__mbt_su_b_1, call: __mbt_su_f_2, stream: __mbt_su_f_3, cancel: __mbt_su_f_4, topic_read: __mbt_su_f_5 } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, h264=h264, loc="src/sfapp_pages_test/screen_links_test.mbt:39:11-39:107@stillfail")
   t.run_for(ui::move_most_ms)

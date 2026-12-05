@@ -316,6 +316,42 @@ fn admin_get_overview_full(
   }
 }
 
+fn resolve_local_overview_or_park(
+  overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild,
+  pending : PendingOverviews,
+  done : host_http::Pending,
+  now_mono_ms : Int64,
+) -> Option[host_http::Reply] {
+  match overview_for(None) {
+    Ready(ov) => Some(reply(200, base_codec::json_stringify(ov)))
+    Err(e) => Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+    NotReady => {
+      match pending.failed_err {
+        Some(e) => Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+        None => {
+          if pending.park_local(done, now_mono_ms) {
+            None
+          } else {
+            Some(reply(503, "{\"error\":\"too many pending overview requests\"}"))
+          }
+        }
+      }
+    }
+  }
+}
+
+fn admin_get_overview_or_park(
+  w : World,
+  data : String,
+  overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild,
+  pending : PendingOverviews,
+  done : host_http::Pending,
+  now_mono_ms : Int64,
+) -> Option[host_http::Reply] {
+  if is_rig_station(w, data) { return Some(reply(404, "unknown path\n")) }
+  resolve_local_overview_or_park(overview_for, pending, done, now_mono_ms)
+}
+
 fn admin_post_machine_profile_validate(
   w : World,
   data : String,

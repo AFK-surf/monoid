@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "signals"
@@ -53,8 +54,8 @@ fn bounds_attachment(name : String) -> Attachment {
 test "chats' pictures beyond their budget: the least lately asked for let go of, image and all, and asked of the core again as it is shown again" {
   bounds_run()
   let images = ChatImages::new(budget=100)
-  let asked : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let done : mbt_compat::OrderedMap[String, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ordered_map_new()
+  let asked : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let done : collections::OrderedMap[String, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ordered_map_new()
   let get = fn(id : String) {
     images.get("st", id, "mem:ci/" + id, fn(_, d) {
       asked.set(id, mbt_compat::ordered_map_get_mapkey(asked, id).unwrap_or(0) + 1)
@@ -88,7 +89,7 @@ test "chats' pictures beyond their budget: the least lately asked for let go of,
 test "a chat's picture a node shows is never let go of for the budget, however long ago it was asked for" {
   bounds_run()
   let images = ChatImages::new(budget=100)
-  let done : mbt_compat::OrderedMap[String, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ordered_map_new()
+  let done : collections::OrderedMap[String, (Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ordered_map_new()
   let get = fn(id : String) { images.get("st", id, "mem:ci/" + id, fn(_, d) { done.set(id, d) }) }
   get("a") |> ignore
   (mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(done, "a")))(Ok((mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), Some(bounds_bytes(40)))))
@@ -294,7 +295,7 @@ test "a first frame a node grabbed is never let go of for the bound while that n
   // (come to what it is before its node is made: its picture here)
   pv_first.set("draft/v", FirstFrame::{ view: Option::None, picture: "mem:pv-first/v" })
   let on = signals::signal(true)
-  let shown : mbt_compat::Ref[() -> String] = mbt_compat::ref_new(fn() { "" })
+  let shown : signals::Ref[() -> String] = mbt_compat::ref_new(fn() { "" })
   let t = ui::Tester::new(fn(_c) { }, tree=fn(root) {
     root.show(fn() { on.get() }, fn(b) { shown.v = bytes_first_frame_node(b, "draft/v", "v.mp4", "file".to_bytes()) }, loc="src/sfbase/memory_bounds_wbtest.mbt:291:7-291:113@stillfail")
   }, w=400.0, h=300.0, loc="src/sfbase/memory_bounds_wbtest.mbt:288:11-295:4@stillfail")
@@ -363,7 +364,7 @@ test "a viewer read ahead beside the one shown, no longer beside it: let go of, 
   let key = far.image_name()
   ui::add_image(key, bounds_bytes(10))
   far.image = key
-  let kept : mbt_compat::OrderedMap[String, Viewer] = mbt_compat::ordered_map_new()
+  let kept : collections::OrderedMap[String, Viewer] = mbt_compat::ordered_map_new()
   kept.set(far.thumb_id(), far)
   shown.read_near(src, Option::None, Option::None, kept=kept)
   { let __mbt_aa_102 = kept.is_empty(); if !(__mbt_aa_102) { panic("assertion failed at memory_bounds_wbtest.mbt:368: expected true") } }

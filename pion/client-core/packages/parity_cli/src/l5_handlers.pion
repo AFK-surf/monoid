@@ -83,6 +83,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
 
   // ── Gate #5: Real SQLite SSE batch ingestion & last_event_id commit guard ──
   if op == "l5real.fullStationBurst" { return Some(full_station_burst(world)) }
+  if op == "l5real.pendingCopiesSettings" { return Some(pending_copies_settings(world, args)) }
   if op == "l5real.chatReadChanges" { return Some(declared_chat_changes(world,args)) }
   if op == "l5real.sseApply" {
     let rt = effect::Runtime::new()

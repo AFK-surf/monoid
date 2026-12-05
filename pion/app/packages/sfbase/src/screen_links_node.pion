@@ -234,7 +234,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
   // (each frame waiting acknowledged in its turn: the first at once, each next peek_ms after the one before was sent)
   let next_at = mbt_compat::ref_new(0.0)
   let waits = mbt_compat::ref_new(false)
-  let ack_next : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let ack_next : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   ack_next.v = fn() {
     guard !waits.v && p.run == .PeekOn && p.waiting.length() > 0 else { return }
     let view = p.view

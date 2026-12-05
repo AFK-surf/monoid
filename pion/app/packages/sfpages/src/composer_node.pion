@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "paint"
@@ -34,7 +35,7 @@ import "view"
 /// moment, let_go_ms), when typing last warmed its agent, the quotes' comment fields, the restores asked.
 struct ComposingNode {
   held : sf::LiveMap[String, Bool]
-  warmed : mbt_compat::OrderedMap[String, (Int, Double)]
+  warmed : collections::OrderedMap[String, (Int, Double)]
   mut shown : String
   mut quiet : Bool
   quiet_n : signals::Signal[Int]
@@ -312,7 +313,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
   })
   // (what comes into its draft from outside its field, taken as it is told)
   // (what its box does before what is given its draft is taken in: composer_box_node's, said as it is made)
-  let before_take_in : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let before_take_in : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   // (a new chat held with no station yet: what was given its draft left waiting till its station is known and
   // new_composer_place_node makes it anew for that station, as the old new_chat.mbt's Held("") did)
   if r.station != "" {
@@ -464,7 +465,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
     })
     // (how far its ground's top is drawn off where it is laid out as its shape goes: what is said over it with it)
     // (its box's, said as it is made, after what is over it: read as said, `drawn_top_said`)
-    let drawn_top : mbt_compat::Ref[(view::View) -> Double] = mbt_compat::ref_new(fn(_) { 0.0 })
+    let drawn_top : signals::Ref[(view::View) -> Double] = mbt_compat::ref_new(fn(_) { 0.0 })
     let drawn_top_said = signals::signal(0)
     let from_fresh = made is Option::None && signals::untracked(fn() { sfbase::fresh.became.get() }) == Some(r)
     let over_in : Option[motion::NodeWay] = if from_fresh && !ui::reduced_motion() {
@@ -772,7 +773,7 @@ fn composer_alone_node(v : view::View, src : sfbase::Source, station : String, d
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: station, session: "", title: "", station_name: "" }
   let w = signals::untracked(fn() { sfbase::writing(src, draft) })
   // (what its box does before what is given its draft is taken in: composer_box_node's, said as it is made)
-  let before_take_in : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let before_take_in : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   take_in_node(v, src, r, w, fn() { false }, before=before_take_in)
   v.by_room(fn(foot, room) {
     let stand : Stand = Stand::{
@@ -799,7 +800,7 @@ fn composer_alone_node(v : view::View, src : sfbase::Source, station : String, d
 ///|
 /// The composer's box in `foot`, `width()` wide: its capsule or its box, its field, ＋, what it says before send, send;
 /// a chat's, or as `spec` says, or a new chat's (`own`) as that says.
-fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, tips : sf::TipLayer, head : () -> Option[sfbase::ChatView], note : () -> Array[(String, String)], no_files : () -> Bool, stand : Stand, foot_shift : motion::NodeWay, drawn_top : ((view::View) -> Double) -> Unit, width : () -> Double, spec? : BoxSpec, from_at? : Option[(Double, Double, Double, Double)], own? : Option[ComposerNodeFor], before_take_in? : mbt_compat::Ref[() -> Unit], over_in? : Option[motion::NodeWay], shared? : ChatBoxShared) -> Unit {
+fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, tips : sf::TipLayer, head : () -> Option[sfbase::ChatView], note : () -> Array[(String, String)], no_files : () -> Bool, stand : Stand, foot_shift : motion::NodeWay, drawn_top : ((view::View) -> Double) -> Unit, width : () -> Double, spec? : BoxSpec, from_at? : Option[(Double, Double, Double, Double)], own? : Option[ComposerNodeFor], before_take_in? : signals::Ref[() -> Unit], over_in? : Option[motion::NodeWay], shared? : ChatBoxShared) -> Unit {
   let spec = match spec { Some(__mbt_v) => __mbt_v, None => chat_box_spec() }
   let from_at = match from_at { Some(__mbt_v) => __mbt_v, None => Option::None }
   let own = match own { Some(__mbt_v) => __mbt_v, None => Option::None }
@@ -893,7 +894,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // (its height and the foot's room going their way for what changes them, said in the change of each cause: the
   // cursor come or let go, a line typed or taken out, a file or a quote put in by a hand here (View::resizes); what an
   // answer of the core's puts in is there at once, as an answer is)
-  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   // (how far it is a box (1) or a capsule (0), on the way its height goes as it opens or is let go)
   let shape = motion::NodeWay::new(if signals::untracked(multiline) { 1.0 } else { 0.0 })
   // (how far it is drawn as a box (1) or a capsule (0) where it is opened from a capsule with nothing in it or let go to
@@ -1028,9 +1029,9 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // (the rooms of what waits to go, over its words, while it holds any: composer_extras_node's, its top inset pad_room,
   // its quotes' and its files', each growing or shrinking its own way; and how many of each it held as last told)
   let extras_mounted = signals::signal(signals::untracked(fn() { w.quotes.get().length() > 0 || w.files.get().length() > 0 }), same=fn(a, b) { a == b })
-  let pad_room : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let quotes_room : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let files_room : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let pad_room : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let quotes_room : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let files_room : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let counts_was = mbt_compat::ref_new(signals::untracked(fn() { (w.quotes.get().length(), w.files.get().length()) }))
   let is_user_move = fn(v : view::View) -> Bool {
     v.allows_transition() || sfbase::writing_by_user(w)
@@ -1988,7 +1989,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
   let shown_was = mbt_compat::ref_new(signals::untracked(fn() { w.field.composed_said() }))
   let composing_was = mbt_compat::ref_new(signals::untracked(fn() { w.field.composing() }))
   let text_was = mbt_compat::ref_new(signals::untracked(fn() { w.field.text() }))
-  let before_edit : mbt_compat::Ref[Option[(String, String)]] = mbt_compat::ref_new(Option::None)
+  let before_edit : signals::Ref[Option[(String, String)]] = mbt_compat::ref_new(Option::None)
   let sync_height = fn(was : String, now : String) {
     let max_lines = signals::untracked(live_max_lines)
     match field_comes_other(w.field, signals::untracked(wl_now), max_lines, was, now) {
@@ -2305,7 +2306,7 @@ fn cc_mark_node(parent : view::View, via : String) -> Unit {
 /// said about it (the one the core asks the focus for takes it; Enter in it goes back to the words), then the files: a
 /// picture as its tile, pasted words, a station's file, a link or any other file as its card; each with its ✕ hung on
 /// its corner. Made while there is any, coming in and going down the composer's column as what comes does.
-fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, tips : sf::TipLayer, stand : Stand, alive : signals::Signal[Bool], extras_mounted : signals::Signal[Bool], foot_at_rest : mbt_compat::Ref[Bool], sent_at : mbt_compat::Ref[Double], reshaped_at : mbt_compat::Ref[Double], is_user_move : (view::View) -> Bool, grown : (view::View) -> Double, morph_dy : (view::View) -> Double, pad_room : mbt_compat::Ref[Option[view::View]], quotes_room : mbt_compat::Ref[Option[view::View]], files_room : mbt_compat::Ref[Option[view::View]]) -> Unit {
+fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, tips : sf::TipLayer, stand : Stand, alive : signals::Signal[Bool], extras_mounted : signals::Signal[Bool], foot_at_rest : signals::Ref[Bool], sent_at : signals::Ref[Double], reshaped_at : signals::Ref[Double], is_user_move : (view::View) -> Bool, grown : (view::View) -> Double, morph_dy : (view::View) -> Double, pad_room : signals::Ref[Option[view::View]], quotes_room : signals::Ref[Option[view::View]], files_room : signals::Ref[Option[view::View]]) -> Unit {
   let inner = fn() { stand.at(fn() { sf::composer_inner() }) }
   let live_count = mbt_compat::ref_new(0)
   let track_live = fn(v : view::View) {
@@ -2476,7 +2477,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
         if q_any {
           qs_room.resizes(open_top=true, loc="src/sfpages/composer_node.mbt:2810:9-2810:39@stillfail") |> ignore
         }
-        let q_moves : mbt_compat::Ref[Option[motion::Moves]] = mbt_compat::ref_new(Option::None)
+        let q_moves : signals::Ref[Option[motion::Moves]] = mbt_compat::ref_new(Option::None)
         let q_first : Array[view::View] = []
         qs_room.box(fn(qs) {
           // (each 10 over what follows it, within it; padding collapses to 0 when empty so no gone_empty out-flag blocks focus)
@@ -2594,7 +2595,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
         if f_any {
           fs_room.resizes(uncut=true, loc="src/sfpages/composer_node.mbt:2964:9-2964:36@stillfail") |> ignore
         }
-        let f_moves : mbt_compat::Ref[Option[motion::Moves]] = mbt_compat::ref_new(Option::None)
+        let f_moves : signals::Ref[Option[motion::Moves]] = mbt_compat::ref_new(Option::None)
         let f_first : Array[view::View] = []
         fs_room.box(fn(fs) {
           fs
@@ -2770,7 +2771,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
   let remove = fn() { sfbase::writing_remove(src, w, id) }
   // (its picture as it is told while the draft holds it; taken out, the one it showed then: a tile leaving fades as
   // it stood, whatever its picture does as it goes, pop_leave.mbt)
-  let shown : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let shown : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   let held_now = fn() { mbt_compat::arr_iter(w.files.get()).any(fn(f) { settings::text(Some(f), "id") == id }) }
   let picture_told = fn() {
     let held = held_now()
@@ -2821,7 +2822,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
       sf::with_corner_remove_node(p, fn() { remove_label(v(), name()) }, signals::untracked(inner), fn(at) {
         // (as wide as a file's card, or the composer where it is narrower)
         at.width(.By(fn() { Some(sf::dmin(sf::file_card_w, stand.at(stand.composer_w))) }), loc="src/sfpages/composer_node.mbt:3245:11-3245:93@stillfail") |> ignore
-        let card : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+        let card : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
         let as_ = fn() { waiting_as(v()) }
         let ref_ = fn() { settings::field(v(), "ref") }
         let error = fn() { settings::text(v(), "error") }
@@ -3006,7 +3007,7 @@ fn preview_waiting(station : String, id : String, name : String, picture : Strin
 fn notice_restore(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
   composing.restoring.put(key, true)
   composing.restore_errors.remove(key, loc="src/sfpages/composer_node.mbt:3456:3-3456:39@stillfail")
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("archived", mbt_compat::MbtJson::False)])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(r.station)), ("session", mbt_compat::MbtJson::String(r.session)), ("archived", mbt_compat::MbtJson::False)])
   match mbt_compat::opt_bind(sfbase::chat_view_now(src, r), fn(h) { h.thread }) {
     Some(th) => p.set("thread", mbt_compat::MbtJson::Number(th, Option::None))
     None => ()
@@ -3045,7 +3046,7 @@ fn no_files_reason(src : sfbase::Source, r : sfbase::ChatRef) -> String {
 /// What is put into draft `w` from outside its field taken in as it is given, at its moment (take_in's, a node's: sfbase's
 /// draft_taker while it shows; take_given), the cursor in its field after words a visualization asked to send; none of
 /// what holds files while no file is taken in (`no_files`).
-fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, no_files : () -> Bool, before? : mbt_compat::Ref[() -> Unit]) -> Unit {
+fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, no_files : () -> Bool, before? : signals::Ref[() -> Unit]) -> Unit {
   let before = match before { Some(__mbt_v) => __mbt_v, None => mbt_compat::ref_new(fn() { }) }
 
   let take = fn() {
@@ -3314,14 +3315,14 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
   }
   let found = fn() -> Option[(Int, String, sfbase::Topic, Array[mbt_compat::MbtJson])] {
     guard at() is Some((start, query)) else { return Option::None }
-    let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(into)), ("query", mbt_compat::MbtJson::String(query)), ("station", mbt_compat::MbtJson::String(r.station)), ("limit", mbt_compat::MbtJson::Number(ref_shown.to_double(), Option::None)), ("elsewhere", mbt_compat::MbtJson::True), ("exclude", mbt_compat::MbtJson::String(r.session))])
+    let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String(into)), ("query", mbt_compat::MbtJson::String(query)), ("station", mbt_compat::MbtJson::String(r.station)), ("limit", mbt_compat::MbtJson::Number(ref_shown.to_double(), Option::None)), ("elsewhere", mbt_compat::MbtJson::True), ("exclude", mbt_compat::MbtJson::String(r.session))])
     let topic = sfbase::refs_search(src, w.key, params)
     Some((start, query, topic, settings::items(topic.value, "items")))
   }
   // (what it shows: what is found now, or, its `@` gone (picked, let go), what it showed then, kept as it leaves: so its
   // words, rows and height go with it as they were, never turned to what it says when it has none on its way out;
   // what opens it, what it waits for and what a pick takes read what is found now alone)
-  let kept_found : mbt_compat::Ref[Option[(String, sfbase::Topic, Array[mbt_compat::MbtJson])]] = mbt_compat::ref_new(Option::None)
+  let kept_found : signals::Ref[Option[(String, sfbase::Topic, Array[mbt_compat::MbtJson])]] = mbt_compat::ref_new(Option::None)
   let shown_found = fn() {
     match found() {
       Some((_, q, topic, list)) => {
@@ -3335,7 +3336,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
   let chats = fn() { mbt_compat::opt_map(shown_found(), fn(f) { f.2 }).unwrap_or([]) }
   let key_of = fn(x : mbt_compat::MbtJson) { settings::text(Some(x), "station") + "\t" + settings::text(Some(x), "id") }
   // (the chats found by their key, once for every row: a row reads its own by its key)
-  let by_key : signals::Computed[mbt_compat::OrderedMap[String, mbt_compat::MbtJson]] = signals::computed(fn(_) {
+  let by_key : signals::Computed[collections::OrderedMap[String, mbt_compat::MbtJson]] = signals::computed(fn(_) {
     mbt_compat::ordered_map_from_array(mbt_compat::arr_map(chats(), fn(x) { (key_of(x), x) }))
   }, loc="src/sfpages/composer_node.mbt:3808:55-3810:5@stillfail")
   let current = signals::signal(0, same=fn(a, b) { a == b })
@@ -3349,7 +3350,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     }
   }
   let wait_since = signals::signal(0.0, same=fn(a, b) { a == b })
-  let last_query : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let last_query : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   // (the words typed after the `@` another: the first chosen again, and its wait from now)
   box.reacts(fn() { mbt_compat::opt_map(at(), fn(a) { a.1 }) }, fn(q) {
     if q is Some(_) && last_query.v != q {
@@ -3465,7 +3466,7 @@ fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, 
     Some((start, query, rt, sfbase::skills_filter(all, query), loaded, failed))
   }
   // Keep the last shown query/rows while closing so the popover leaves smoothly without flashing empty text.
-  let kept_found : mbt_compat::Ref[Option[(String, String, Array[sfbase::SkillOffer], Bool, Bool)]] = mbt_compat::ref_new(Option::None)
+  let kept_found : signals::Ref[Option[(String, String, Array[sfbase::SkillOffer], Bool, Bool)]] = mbt_compat::ref_new(Option::None)
   let shown_found = fn() {
     match found() {
       Some((_, q, rt, list, loaded, failed)) => {
@@ -3478,7 +3479,7 @@ fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, 
   }
   let offers = fn() { mbt_compat::opt_map(shown_found(), fn(f) { f.2 }).unwrap_or([]) }
   let shown_runtime = fn() { mbt_compat::opt_map(shown_found(), fn(f) { f.1 }).unwrap_or("") }
-  let by_name : signals::Computed[mbt_compat::OrderedMap[String, sfbase::SkillOffer]] = signals::computed(fn(_) {
+  let by_name : signals::Computed[collections::OrderedMap[String, sfbase::SkillOffer]] = signals::computed(fn(_) {
     mbt_compat::ordered_map_from_array(mbt_compat::arr_map(offers(), fn(s) { (s.name, s) }))
   }, loc="src/sfpages/composer_node.mbt:3993:70-3995:5@stillfail")
   let current = signals::signal(0, same=fn(a, b) { a == b })
@@ -3489,7 +3490,7 @@ fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, 
     }
   }
   let wait_since = signals::signal(0.0, same=fn(a, b) { a == b })
-  let last_query : mbt_compat::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
+  let last_query : signals::Ref[Option[String]] = mbt_compat::ref_new(Option::None)
   around.reacts(fn() { mbt_compat::opt_map(at(), fn(a) { a.1 }) }, fn(q) {
     if q is Some(_) && last_query.v != q {
       current.set(0)

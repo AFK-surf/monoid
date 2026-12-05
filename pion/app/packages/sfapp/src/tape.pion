@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "halt"
 import "hostapi"
 import "mbt_compat"
@@ -95,8 +96,8 @@ fn tape_read(json : String) -> Tape {
 ///|
 /// A topic as this app asks it, as the tape names it: Android's chat by its thread asked by the session this app opened
 /// it with ("thread:N", tape_open).
-fn tape_topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let key : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
+fn tape_topic_key(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+  let key : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
   { let __mbt_mit_81 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_81.next)() { Some((k, v)) => {
     match (k, v) {
       ("session", String(s)) if s.starts_with("thread:") => {
@@ -118,7 +119,7 @@ fn tape_topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_com
 /// `base` (a made-up core's, the caller's: the app's own code links none). `at` read where it is followed (a signal's):
 /// what reads a topic of it follows the moment as it moves on.
 fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { tape.wall + at() }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { tape.wall + at() }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let want = tape_topic_key(name, params)
     let mut value : Option[mbt_compat::MbtJson] = Option::None
     let mut version = 0
@@ -226,7 +227,7 @@ pub fn tape_differences(json : String, base~ : sfbase::Source, trace? : Array[St
   let t0 = t.time()
   let out : Array[String] = []
   // each word's frames that differ: from, to, how many, how many not drawn here, the worst offset (here less Android's)
-  let runs : mbt_compat::OrderedMap[String, TapeRun] = mbt_compat::ordered_map_new()
+  let runs : collections::OrderedMap[String, TapeRun] = mbt_compat::ordered_map_new()
   let order : Array[String] = []
   // what the person did: taps (by their words or where they were), a finger's down, moves and up, pages pushed, back
   let taps = mbt_compat::arr_filter(tape.events, fn(e) {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 
@@ -52,11 +53,11 @@ pub fn chosen_none() -> Chosen {
 #derive(Eq)
 pub struct BrowseView {
   pub arrangement : Arrangement
-  pub folders : mbt_compat::OrderedMap[String, Array[String]]
+  pub folders : collections::OrderedMap[String, Array[String]]
   pub count_text : Option[String]
   pub chosen : Chosen
   pub open : Array[String]
-  pub widths : mbt_compat::OrderedMap[String, Double]
+  pub widths : collections::OrderedMap[String, Double]
   pub keys : Array[String]
 }
 
@@ -103,7 +104,7 @@ pub fn chosen_of(v : Option[mbt_compat::MbtJson]) -> Chosen {
 pub fn browse_view_of(v : Option[mbt_compat::MbtJson]) -> Option[BrowseView] {
   match v {
     Some(mbt_compat::MbtJson::Object(_)) => {
-      let folders : mbt_compat::OrderedMap[String, Array[String]] = mbt_compat::ordered_map_new()
+      let folders : collections::OrderedMap[String, Array[String]] = mbt_compat::ordered_map_new()
       match settings::field(v, "folders") {
         Some(mbt_compat::MbtJson::Object(m)) =>
         { { let __mbt_mit_95 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_95.next)() { Some((k, x)) => {
@@ -111,7 +112,7 @@ pub fn browse_view_of(v : Option[mbt_compat::MbtJson]) -> Option[BrowseView] {
         }, None => break } } } }
         _ => ()
       }
-      let widths : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+      let widths : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
       match settings::field(v, "widths") {
         Some(mbt_compat::MbtJson::Object(m)) =>
         { { let __mbt_mit_103 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_103.next)() { Some((k, x)) => {
@@ -139,10 +140,10 @@ pub fn browse_view_of(v : Option[mbt_compat::MbtJson]) -> Option[BrowseView] {
 ///|
 /// Where a place is, as its topic and its calls say it (`owner`: page or tab; `place`: the client's own name for this
 /// one; `view`: columns, tree or list; `write`: names changed and things deleted there).
-pub fn browse_where(owner : String, place : String, view : String, station : String, root : String, path : String, write? : Bool) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+pub fn browse_where(owner : String, place : String, view : String, station : String, root : String, path : String, write? : Bool) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   let write = match write { Some(__mbt_v) => __mbt_v, None => false }
 
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("owner", mbt_compat::MbtJson::String(owner)), ("place", mbt_compat::MbtJson::String(place)), ("view", mbt_compat::MbtJson::String(view)), ("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path))])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("owner", mbt_compat::MbtJson::String(owner)), ("place", mbt_compat::MbtJson::String(place)), ("view", mbt_compat::MbtJson::String(view)), ("station", mbt_compat::MbtJson::String(station)), ("root", mbt_compat::MbtJson::String(root)), ("path", mbt_compat::MbtJson::String(path))])
   if write {
     o.set("write", mbt_compat::MbtJson::True)
   }
@@ -151,7 +152,7 @@ pub fn browse_where(owner : String, place : String, view : String, station : Str
 
 ///|
 /// The place's topic as it stands.
-pub fn browse_topic(src : Source, where_ : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[BrowseView] {
+pub fn browse_topic(src : Source, where_ : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[BrowseView] {
   match browse_read.value(src, where_) {
     Some(v) => v
     Option::None => Option::None
@@ -169,7 +170,7 @@ pub fn browse_topic(src : Source, where_ : mbt_compat::OrderedMap[String, mbt_co
 pub fn dv_in_order(names : Option[Array[String]], entries : Array[DvEntry]) -> Option[Array[DvEntry]] {
   match names {
     Some(ns) => {
-      let by : mbt_compat::OrderedMap[String, DvEntry] = mbt_compat::ordered_map_new()
+      let by : collections::OrderedMap[String, DvEntry] = mbt_compat::ordered_map_new()
       for e in entries {
         by.set(e.name, e)
       }
@@ -189,7 +190,7 @@ pub fn dv_in_order(names : Option[Array[String]], entries : Array[DvEntry]) -> O
 ///|
 /// The order and whether hidden files show, changed (`drive.arrange`: what is not said stays).
 pub fn dv_arrange(src : Source, by? : String, down? : Bool, hidden? : Bool) -> Unit {
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   match by {
     Some(b) => o.set("by", mbt_compat::MbtJson::String(b))
     Option::None => ()
@@ -250,7 +251,7 @@ fn dv_orders_reset() -> Unit {
 pub fn dv_in_order_held(key : String, names : Option[Array[String]], entries : Array[DvEntry]) -> Option[Array[DvEntry]] {
   match names {
     Some(ns) => {
-      let have : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+      let have : collections::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
       for e in entries {
         have.insert(e.name)
       }

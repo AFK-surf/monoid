@@ -12,6 +12,7 @@ import "mbt_compat"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 import "view"
 
@@ -22,7 +23,7 @@ import "view"
 ///|
 /// The fixture's source of chat-viz, the core's answer to mermaid.chart as `answer` says ("made": the fixture's,
 /// "refused", "coming": none yet), what it was asked counted in `asked`.
-fn mm_src(answer : String, asked : mbt_compat::Ref[Int]) -> sfbase::Source {
+fn mm_src(answer : String, asked : signals::Ref[Int]) -> sfbase::Source {
   let base = sffixture::fixture("chat-viz")
   { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     if name == "mermaid.chart" {

@@ -19,6 +19,7 @@ pub struct ConnectInboundEvent {
   pub bind_runtime : String
   pub bind_profile : String
   pub ack : Option[Channel[Bool]]
+  pub files_json : String
 }
 
 fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Bytes) {
@@ -181,6 +182,7 @@ fn run_slack_worker(
                 bind_runtime: cfg.bind_runtime,
                 bind_profile: cfg.bind_profile,
                 ack: None,
+                files_json: "",
               }
               let _ = inbound.send(move ev_item)
             }
@@ -196,12 +198,15 @@ fn run_slack_worker(
             let subtype = j_str(ev, "subtype")
             let ev_bot = j_str(ev, "bot_id")
             let ev_user = j_str(ev, "user")
-            if (etype == "app_mention" || etype == "message") && subtype == "" && ev_bot == "" && ev_user != "" && ev_user != bot_uid {
+            let is_talk = subtype == "" || subtype == "file_share" || subtype == "thread_broadcast"
+            if (etype == "app_mention" || etype == "message") && is_talk && ev_bot == "" && ev_user != "" && ev_user != bot_uid {
               let ch = j_str(ev, "channel")
               let ts = j_str(ev, "ts")
               let tts = j_str(ev, "thread_ts")
               let root_ts = if tts != "" { tts } else { ts }
-              let ev_text = j_str(ev, "text")
+              let ev_text = slack_message_text(ev)
+              let ev_files = slack_message_files(ev)
+              let files_json = if ev_files.length() > 0 { base_codec::json_stringify(base_codec::json_arr(ev_files)) } else { "" }
               let ev_team = j_str(payload, "team_id")
               let tid = if ev_team != "" { ev_team } else { team_id }
               let is_at = etype == "app_mention" || (bot_uid != "" && ev_text.contains("<@" + bot_uid + ">"))
@@ -220,6 +225,7 @@ fn run_slack_worker(
                 bind_runtime: cfg.bind_runtime,
                 bind_profile: cfg.bind_profile,
                 ack: None,
+                files_json,
               }
               let _ = inbound.send(move ev_item)
             } else if etype == "message" && subtype == "message_changed" {
@@ -233,7 +239,7 @@ fn run_slack_worker(
                   kind: "slack-edit", connect_id: cfg.id, workspace: cfg.workspace,
                   surface: "slack:" + (if ev_team != "" { ev_team } else { team_id }), channel: j_str(ev, "channel"),
                   thread_ts: if tts != "" { tts } else { ts }, message_ts: ts, author: j_str(changed, "user"), text: j_str(changed, "text"),
-                  attachments: None, is_mention: false, bind_runtime: cfg.bind_runtime, bind_profile: cfg.bind_profile, ack: None,
+                  attachments: None, is_mention: false, bind_runtime: cfg.bind_runtime, bind_profile: cfg.bind_profile, ack: None, files_json: "",
                 }
                 let _ = inbound.send(move edit)
               }
@@ -352,8 +358,7 @@ fn run_feishu_worker(
       match feishu_frame_decode(data) {
         Ok(frame) => {
           if frame.method == FEISHU_DATA {
-            let ack_bytes = feishu_frame_ack(frame)
-            let _ = ws_write_bytes(ws, 2, ack_bytes)
+            let mut ack_data : Option[String] = None
             if frame.payload.length() > 0 {
               match base_codec::json_parse(frame.payload.to_string()) {
                 Ok(env) => {
@@ -398,15 +403,19 @@ fn run_feishu_worker(
                           bind_runtime: cfg.bind_runtime,
                           bind_profile: cfg.bind_profile,
                           ack: None,
+                          files_json: feishu_inbound_files_json(msg, parsed.message_id),
                         }
                         let _ = inbound.send(move ev_item)
                       }
                     }
+                  } else if j_str(hdr, "event_type") == "card.action.trigger" {
+                    ack_data = feishu_run_card_action(cfg, hdr, env, inbound)
                   }
                 }
                 Err(_) => ()
               }
             }
+            let _ = ws_write_bytes(ws, 2, feishu_frame_ack_data(frame, ack_data))
           }
         }
         Err(_) => ()
@@ -706,7 +715,7 @@ pub fn connect_worker_fingerprint(data : String, cfg : LiveConnectConfig) -> Str
 
 // What tells the sessions actor a pause it asked for is done (`Pause`).
 fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
-  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",ack:None}
+  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",ack:None,files_json:""}
 }
 
 // The connects the registry lists now, by id.

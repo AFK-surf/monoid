@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sfbase"
@@ -56,7 +57,7 @@ pub struct FixWrite {
   pub mut version : Int
   pub mut taken : Option[(String, Array[mbt_compat::MbtJson], Array[mbt_compat::MbtJson])]
   pub mut taken_kept : Bool
-  pub recall : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
+  pub recall : collections::OrderedMap[String, mbt_compat::MbtJson]
 }
 
 ///|
@@ -94,7 +95,7 @@ pub fn fix_write(f : Fixture, key : String) -> FixWrite {
       }
       if !seeded.is_empty() && !seeded_in {
         fix_composers.set(key, mbt_compat::arr_concat(have, mbt_compat::arr_mapi(seeded, fn(i, a) {
-          let f : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("seed-\{i}")), ("name", mbt_compat::MbtJson::String(settings::text(Some(a), "name"))), ("size", mbt_compat::MbtJson::Number(settings::number(Some(a), "size"), Option::None))])
+          let f : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("seed-\{i}")), ("name", mbt_compat::MbtJson::String(settings::text(Some(a), "name"))), ("size", mbt_compat::MbtJson::Number(settings::number(Some(a), "size"), Option::None))])
           match settings::field(Some(a), "sent") {
             Some(sent) => f.set("sent", sent)
             Option::None => f.set("done", a)
@@ -136,7 +137,7 @@ pub fn fix_compose_view(f : Fixture, key : String) -> mbt_compat::MbtJson {
       _ => q
     }
   })
-  let v : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String(w.text)), ("rev", mbt_compat::MbtJson::Number(w.rev.to_double(), Option::None)), ("quotes", mbt_compat::MbtJson::Array(quotes)), ("files", mbt_compat::MbtJson::Array(mbt_compat::arr_filter(files, fn(x) { settings::text(Some(x), "quote") == "" }))), ("uploading", (if uploading { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("ready", (if ready { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("starting", (if w.starting { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("version", mbt_compat::MbtJson::Number(w.version.to_double(), Option::None))])
+  let v : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String(w.text)), ("rev", mbt_compat::MbtJson::Number(w.rev.to_double(), Option::None)), ("quotes", mbt_compat::MbtJson::Array(quotes)), ("files", mbt_compat::MbtJson::Array(mbt_compat::arr_filter(files, fn(x) { settings::text(Some(x), "quote") == "" }))), ("uploading", (if uploading { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("ready", (if ready { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("starting", (if w.starting { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("version", mbt_compat::MbtJson::Number(w.version.to_double(), Option::None))])
   if w.focus != "" {
     v.set("focus", mbt_compat::MbtJson::String(w.focus))
   }
@@ -272,7 +273,7 @@ pub fn fix_compose_call(f : Fixture, name : String, params : mbt_compat::MbtJson
           _ => q
         }
       })
-      let paths : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
+      let paths : collections::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
       let attachments = mbt_compat::arr_filter_map(sent, fn(f) {
         match settings::field(Some(f), "done") {
           Some(a) => {

@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 73ed131e23348bc4fb11387132b4f7feb8738e446e70536a279a8ae7598e58e4
 
+import "collections"
 import "core"
 import "font"
 import "hostapi"
@@ -17,6 +18,7 @@ import "sfapp"
 import "sfbase"
 import "sfcore"
 import "sfpages"
+import "signals"
 import "svg"
 import "ui"
 import "webpage"
@@ -33,7 +35,7 @@ import "webpage"
 // moved to 00_init_order.pion: dumped
 
 ///|
-fn core_topic(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic {
+fn core_topic(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic {
   // (read in a computed, followed: Sub.changes)
   let s = core::follow_topic(name, params=sfbase::core_topic_params(name, params))
   if dump {
@@ -80,7 +82,7 @@ fn logged(name : String, v : mbt_compat::MbtJson) -> String {
 /// device holds it, at once (no bytes where it has none: core-ts asks.ts pictureKept).
 fn picture_asked(kept : Bool) -> (String, (Option[Bytes]) -> Unit) -> Unit {
   fn(url, done) {
-    let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("url", mbt_compat::MbtJson::String(url))])
+    let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("url", mbt_compat::MbtJson::String(url))])
     if kept {
       params.set("kept", mbt_compat::MbtJson::True)
     }
@@ -102,7 +104,7 @@ fn picture_asked(kept : Bool) -> (String, (Option[Bytes]) -> Unit) -> Unit {
 ///|
 fn chat_file(station : String, key : String, name : String) -> String {
   let id = sfbase::file_image_id(station, key, name)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("thumb", mbt_compat::MbtJson::True), ("progress", mbt_compat::MbtJson::True)])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name)), ("thumb", mbt_compat::MbtJson::True), ("progress", mbt_compat::MbtJson::True)])
   // its name at the end: a scripted run finds it by it (`tap img:NAME`)
   chat_images.get(station, id, "mem:chat-file/\{ui::stable_hash(id)}/\{mbt_compat::utf16_len(id)}/\{name}", fn(heard, done) {
     core::stream_bytes("station.file", params=mbt_compat::MbtJson::Object(params), on_value=fn(v, _) { heard(v) }, on_done=done)
@@ -115,7 +117,7 @@ fn chat_file(station : String, key : String, name : String) -> String {
 /// when there is none (the station could not make one, or is from before posters).
 fn chat_poster(station : String, key : String, name : String) -> String {
   let id = sfbase::poster_image_id(station, key, name)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("name", mbt_compat::MbtJson::String(name))])
   chat_images.get(station, id, "mem:chat-poster/\{ui::stable_hash(id)}/\{mbt_compat::utf16_len(id)}/\{name}", fn(_, done) {
     core::call_bytes("station.poster", params=mbt_compat::MbtJson::Object(params), on_done=done)
   })
@@ -126,7 +128,7 @@ fn chat_poster(station : String, key : String, name : String) -> String {
 /// while it comes, "!" when none is kept.
 fn draft_picture(key : String, id : String) -> String {
   let at = "draft\u{1}" + key + "\u{1}" + id
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("id", mbt_compat::MbtJson::String(id))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("id", mbt_compat::MbtJson::String(id))])
   chat_images.get("", at, "mem:draft-picture/\{ui::stable_hash(at)}/\{mbt_compat::utf16_len(at)}", fn(_, done) {
     core::call_bytes("composer.picture", params=mbt_compat::MbtJson::Object(params), on_done=fn(r) {
       match r {
@@ -302,7 +304,7 @@ fn main() -> Unit {
     }, bytes_max=bytes_max)
     // first, what the app was started with (sfcore.begin reads it: the local cloud, its made-up account, what is asked
     // of signing in), for a replay's app to be started the same (src/sfreplay: Flow::start)
-    let started : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+    let started : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
     // (and where the host keeps downloads in a scripted run: what it says of a file kept, which the app tells the core)
     for name in mbt_compat::arr_concat(sfcore::started_by, ["MBUI_DOWNLOADS_DIR"]) {
       let v = sfcore::env_text(name)
@@ -322,11 +324,11 @@ fn main() -> Unit {
     let own_station = match mbt_compat::mbt_json_parse(raw_station) { Ok(__mbt_ok_3) => __mbt_ok_3, Err(_) => mbt_compat::MbtJson::Null }
     hostapi::log("CORETRACE " + ({ let __mbt_asc_3 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("host", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("localStation", own_station)])))])); __mbt_asc_3 }).stringify())
     // and what the host said of its views (a video's frames' times, a frame grabbed), at the core's clock, beside it
-    ui::trace_views(fn(m) { core::trace_note(m) })
+    ui::trace_views(fn(m) { core::trace_note(mbt_compat::json_map_of_codec(m)) })
     // and what it gives the frames (the window's size and scale, the system and its settings), first as the first
     // frame begins and again where it changes: a replay's Tester is made by it, never by defaults (src/sfreplay:
     // Flow::start)
-    ui::trace_settings(fn(m) { core::trace_note(m) })
+    ui::trace_settings(fn(m) { core::trace_note(mbt_compat::json_map_of_codec(m)) })
     // and each frame's moment as its host gave it (`{"frame":T}`, beside the core's clock `w` as it began): where the
     // run's display drew, for a replay's strict pass to draw there (src/sfreplay), not on a grid of its own
     ui::trace_frames(fn(t) { core::trace_note(({ let __mbt_pairs_528_47 : Array[(String, mbt_compat::MbtJson)] = [("frame", mbt_compat::MbtJson::Number(t, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_528_47) })) })
@@ -334,7 +336,7 @@ fn main() -> Unit {
     // went to the host (`"acted":true`), at the same clock: when the run took each step and when it acted, for a replay
     // to take it when the run did (src/core/replay.mbt: Replay::step_at)
     ui::trace_steps(fn(step, moment) {
-      let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("step", mbt_compat::MbtJson::String(step))])
+      let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("step", mbt_compat::MbtJson::String(step))])
       if moment == ui::Acted {
         m.set("acted", mbt_compat::MbtJson::True)
       }
@@ -426,7 +428,7 @@ fn main() -> Unit {
     out
   })
   ui::perf_also("screens", sfpages::screens_perf)
-  let boot_ready_sent : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  let boot_ready_sent : signals::Ref[Bool] = mbt_compat::ref_new(false)
   ui::run_legacy_ctx(run_title(), fn(c) {
     // (what the core said since the last frame is handed to @core.receive as the frame begins, before this:
     // sfcore.start)
@@ -467,7 +469,7 @@ fn __mbt_local_logged_scrub_1(__mbt_cap_1_name : String, v : mbt_compat::MbtJson
   let __mbt_self_1_scrub = fn(__mbt_sp0 : mbt_compat::MbtJson) -> mbt_compat::MbtJson { __mbt_local_logged_scrub_1(__mbt_cap_1_name, __mbt_sp0) };
   match v {
     mbt_compat::MbtJson::Object(m) => {
-      let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+      let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
       { let __mbt_mit_456 = mbt_compat::ordered_map_iter_lazy(m); while true { match (__mbt_mit_456.next)() { Some((k, x)) => {
         out.set(k, if secret_fields.contains(k) || (k == "text" && __mbt_cap_1_name.starts_with("agentEnv")) || (k == "servers" && __mbt_cap_1_name.starts_with("mcpServers")) {
           match x {

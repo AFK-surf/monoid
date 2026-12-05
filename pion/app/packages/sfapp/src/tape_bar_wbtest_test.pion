@@ -33,7 +33,7 @@ fn tape_bar_in(mode : String, lang : signals::Signal[String], platform? : Int, w
   let h = match h { Some(__mbt_v) => __mbt_v, None => 900.0 }
   let wrap = match wrap { Some(__mbt_v) => __mbt_v, None => fn(s) { s } }
 
-  let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+  let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let made = fn() {
     match src.v {
       Some(s) => s
@@ -143,7 +143,7 @@ test "on the tape 用量 made once: its bar the tree's, its title where a chat's
       }
 
       sfbase::share_card_of.v = fn(_, w) { shared.push(w.id) }
-      let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
+      let src : signals::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
       let t = tape_bar_in("settings-usage", signals::signal(""), wrap=fn(base) {
         let s : sfbase::Source = { let __mbt_su_b_25 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
           let got = base.topic(name, params).get().snapshot()

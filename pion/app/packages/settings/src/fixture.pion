@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "zip"
@@ -20,10 +21,10 @@ import "zip"
 ///|
 /// What the made-up settings changed since they started (a station renamed, a chat restored), and how often.
 struct SettingsFixture {
-  names : mbt_compat::OrderedMap[String, String]
-  restored : mbt_compat::OrderedMap[String, Bool]
+  names : collections::OrderedMap[String, String]
+  restored : collections::OrderedMap[String, Bool]
   mut version : Int
-  marks : mbt_compat::OrderedMap[String, String]
+  marks : collections::OrderedMap[String, String]
   mut auto : Bool
   mut congestion : String
   mut afresh : Bool
@@ -66,14 +67,14 @@ struct SettingsFixture {
   vault_workspace_requests : Array[String]
   mut vault_workspace_roster_extra : Bool
   mut vault_discover : String
-  skills_shared : mbt_compat::OrderedMap[String, Bool]
+  skills_shared : collections::OrderedMap[String, Bool]
   mut resets_used : Int
   mut reset_expiry : Bool
   mut reset_kinds : Bool
   mut fable_used : Bool
   models_added : Array[String]
-  models_disabled : mbt_compat::OrderedMap[String, Array[String]]
-  profiles_withheld : mbt_compat::OrderedMap[String, Array[String]]
+  models_disabled : collections::OrderedMap[String, Array[String]]
+  profiles_withheld : collections::OrderedMap[String, Array[String]]
   mut key_enabled : Bool
   mut cc_enabled : Bool
   mut cc_claude_artifacts : Bool
@@ -146,7 +147,7 @@ fn fx_kept_file(key : String, name : String, size : Double, bytes : Double, open
   if fx.kept_cleared.contains(name) {
     return Option::None
   }
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", str(key)), ("name", str(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("bytes", mbt_compat::MbtJson::Number(bytes, Option::None)), ("opened", mbt_compat::MbtJson::Number(opened, Option::None))])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", str(key)), ("name", str(name)), ("size", mbt_compat::MbtJson::Number(size, Option::None)), ("bytes", mbt_compat::MbtJson::Number(bytes, Option::None)), ("opened", mbt_compat::MbtJson::Number(opened, Option::None))])
   match station {
     Some(s) => o.set("station", str(s))
     Option::None => ()
@@ -1622,7 +1623,7 @@ fn fx_quota_windows() -> Array[mbt_compat::MbtJson] {
 ///|
 fn fx_profile(id : String, name : String, kind : String, tone : String, check : String, group : String, title : String, more : Array[(String, mbt_compat::MbtJson)]) -> mbt_compat::MbtJson {
   let rt = if group == "chatgpt" { "codex" } else if group == "agy" { "agy" } else { "claude" }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", str(id)), ("name", str(name)), ("runtime", str(rt)), ("runtimes", mbt_compat::MbtJson::Array([str(rt)])), ("access", obj([("kind", str(kind)), ("key", str(if kind == "subscription" { "" } else { "sk-…a41f" }))])), ("home", mbt_compat::MbtJson::String("")), ("homeExists", mbt_compat::MbtJson::True), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5"), mbt_compat::MbtJson::String("claude-sonnet-5"), mbt_compat::MbtJson::String("claude-haiku-5")])), ("named", mbt_compat::MbtJson::Array([])), ("env", mbt_compat::MbtJson::Array([])), ("usedBy", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("k1")])), ("loginCommand", mbt_compat::MbtJson::String("")), ("checkText", str(check)), ("checkTone", str(tone)), ("planText", str(if id == "cc" { "Ultra" } else if id == "cx" { "Pro 200" } else { "" })), (// (the core's words of it: present.ts profile)
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", str(id)), ("name", str(name)), ("runtime", str(rt)), ("runtimes", mbt_compat::MbtJson::Array([str(rt)])), ("access", obj([("kind", str(kind)), ("key", str(if kind == "subscription" { "" } else { "sk-…a41f" }))])), ("home", mbt_compat::MbtJson::String("")), ("homeExists", mbt_compat::MbtJson::True), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5"), mbt_compat::MbtJson::String("claude-sonnet-5"), mbt_compat::MbtJson::String("claude-haiku-5")])), ("named", mbt_compat::MbtJson::Array([])), ("env", mbt_compat::MbtJson::Array([])), ("usedBy", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("k1")])), ("loginCommand", mbt_compat::MbtJson::String("")), ("checkText", str(check)), ("checkTone", str(tone)), ("planText", str(if id == "cc" { "Ultra" } else if id == "cx" { "Pro 200" } else { "" })), (// (the core's words of it: present.ts profile)
     "signInProvider", str(if group == "chatgpt" { "ChatGPT" } else { "Claude" })), ("signInKind", str(if group == "chatgpt" { "chatgpt" } else { "claude" })), ("group", str(group)), ("groupTitle", str(title)), ("makers", obj([])), ("names", obj([("claude-opus-5-5", str("Opus 5.5")), ("claude-sonnet-5", str("Sonnet 5")), ("claude-haiku-5", str("Haiku 5"))])), ("series", mbt_compat::MbtJson::Array([obj([("name", str("Opus")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-opus-5-5")]))]), obj([("name", str("Sonnet")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-sonnet-5")]))]), obj([("name", str("Haiku")), ("models", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude-haiku-5")]))])])), ("modelsText", str({
     let dis = fx.models_disabled.get(id).unwrap_or([])
     let all = ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"]
@@ -1686,7 +1687,7 @@ fn fx_profiles() -> Array[mbt_compat::MbtJson] {
     obj([("profile", str("cc")), ("runtime", str("claude")), ("state", str("failed")), ("error", str("授权码已过期")), ("startedAt", mbt_compat::MbtJson::Number(0.0, Option::None)), ("expiresAt", mbt_compat::MbtJson::Number(0.0, Option::None))])
     state => fx_login_job("cc", state)
   })]))); __mbt_sp_9.push(fx_profile("cx", "ChatGPT 团队", "subscription", "green", "可用", "chatgpt", "ChatGPT 订阅", fx_cx_more())); for __mbt_spe_13 in if fx_key_priority_profiles.v {
-    let key_defs : mbt_compat::OrderedMap[String, (String, String, String, String)] = mbt_compat::ordered_map_from_array([
+    let key_defs : collections::OrderedMap[String, (String, String, String, String)] = mbt_compat::ordered_map_from_array([
       ("ds", ("DeepSeek", "deepseek", "deepseek", "DeepSeek Harness · Claude Code")),
       ("vertex", ("Google Vertex AI", "google-vertex", "google", "Antigravity CLI")),
       ("or", ("OpenRouter", "openrouter", "openrouter", "Claude Code · Codex · DeepSeek Harness")),
@@ -1937,7 +1938,7 @@ fn fx_station_profile_groups(profiles : Array[mbt_compat::MbtJson]) -> Array[mbt
 
 ///|
 fn fx_station_profile_states(profiles : Array[mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
-  let states : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let states : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for p in profiles {
     let pv = Some(p)
     let trouble = field(pv, "trouble")
@@ -2064,7 +2065,7 @@ fn fx_cx_more() -> Array[(String, mbt_compat::MbtJson)] {
     "gpt-5-mini", "o9", "o9-mini",
   ]; mbt_compat::arr_append(__mbt_cas_18, fx.models_added); __mbt_cas_18 }
 
-  let names : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let names : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for m in ids {
     names.set(m, str(mbt_compat::str_to_upper(m)))
   }
@@ -2951,7 +2952,7 @@ fn pairing_places() -> Array[mbt_compat::MbtJson] {
 
 ///|
 /// A made-up settings topic, None for one these do not make.
-pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+pub fn fixture_topic(mode : String, name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   if name == "lock" && mode.starts_with("lock-") {
     return Some(waiting_lock(mode))
   }

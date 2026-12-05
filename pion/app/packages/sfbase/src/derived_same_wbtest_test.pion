@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "signals"
@@ -19,7 +20,7 @@ import "ui"
 ///|
 /// A source whose topic is `value` as it is now, followed by what reads it through `changes` (the core client's
 /// subscription's changes, as it says them).
-fn same_source(value : mbt_compat::Ref[mbt_compat::MbtJson], changes : signals::Signal[Int]) -> Source {
+fn same_source(value : signals::Ref[mbt_compat::MbtJson], changes : signals::Signal[Int]) -> Source {
   made_source(topic=fn(_, _) {
     changes.get() |> ignore
     Some(value.v)
@@ -51,7 +52,7 @@ test "a topic changed where its Derived's work does not read runs nothing that r
     worked.v += 1
     same_work(v, was)
   })
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1"))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1"))])
   // (what reads it: only what `work` made, as a page's part reads a derived value)
   let made = signals::computed(fn(_) { d.read(src, params).0 }, loc="src/sfbase/derived_same_wbtest.mbt:41:14-41:64@stillfail")
   let ran = mbt_compat::ref_new(0)
@@ -86,7 +87,7 @@ test "a Derived's own value tells nothing where work makes the same again, by it
   let changes = signals::signal(0)
   let src = same_source(value, changes)
   let d : Derived[(Int, String)] = Derived::new("same", same_work)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1"))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1"))])
   // (made by its first read; read after it by the computed it keeps alone, not the topic: what Derived's `same` tells)
   d.read(src, params) |> ignore
   let key = topic_key("same", params)
@@ -115,7 +116,7 @@ test "what reads a Derived's value alone, a watch over it, is not told as its to
   let changes = signals::signal(0)
   let src = same_source(value, changes)
   let d : Derived[(Int, String)] = Derived::new("same", same_work)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1"))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1"))])
   let w = signals::watch(fn() { })
   { let __mbt_aa_20 = w.read(fn() { d.value(src, params) }); if !(__mbt_aa_20 == Some((1, "n=1"))) { panic("assert_eq failed at derived_same_wbtest.mbt:105") } }
   // the topic changes in what `work` does not read: the watch not told
@@ -138,7 +139,7 @@ test "what reads Derived::read follows its topic as well: told as the topic chan
   let changes = signals::signal(0)
   let src = same_source(value, changes)
   let d : Derived[(Int, String)] = Derived::new("same", same_work)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1"))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1"))])
   let w = signals::watch(fn() { })
   w.read(fn() { d.read(src, params).0 }) |> ignore
   value.v = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
@@ -173,7 +174,7 @@ test "Derived::read_said, its key given, reads what Derived::read does" {
   let changes = signals::signal(0)
   let src = same_source(value, changes)
   let d : Derived[(Int, String)] = Derived::new("same", same_work)
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1")), ("q", mbt_compat::MbtJson::String("a\"b"))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1")), ("q", mbt_compat::MbtJson::String("a\"b"))])
   let w = signals::watch(fn() { })
   let by_key = w.read(fn() { d.read_said(src, params, topic_key("same", params)) })
   let whole = w.read(fn() { d.read(src, params) })
@@ -189,8 +190,8 @@ test "a topic declared again is found by the key it was declared with: kept once
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/derived_same_wbtest.mbt:174:17-174:44@stillfail")
   declared_reset()
   let src = made_source(topic=fn(_, _) { Some(mbt_compat::MbtJson::Number(1.0, Option::None)) })
-  let a : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("mine", mbt_compat::MbtJson::False)])
-  let b : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("mine", mbt_compat::MbtJson::True)])
+  let a : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("mine", mbt_compat::MbtJson::False)])
+  let b : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("w")), ("mine", mbt_compat::MbtJson::True)])
   declare_topic(src, "chats", a) |> ignore
   declare_topic(src, "chats", a.copy()) |> ignore
   declare_topic(src, "chats", b) |> ignore

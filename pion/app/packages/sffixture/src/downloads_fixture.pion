@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -67,7 +68,7 @@ pub fn fix_download_shown(d : FixDownload) -> mbt_compat::MbtJson {
   let percent = if d.size > 0.0 { (d.loaded / d.size * 100.0).floor().to_int() } else { 100 }
   let total = sf::file_size(d.size)
   let rate = if d.state == "going" { mbt_compat::ordered_map_get_mapkey(fix_rates, fix_download_id(d)).unwrap_or(0.0) } else { 0.0 }
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(fix_download_id(d))), ("station", mbt_compat::MbtJson::String(d.station)), ("name", mbt_compat::MbtJson::String(d.name)), ("title", mbt_compat::MbtJson::String(d.name)), ("size", mbt_compat::MbtJson::Number(d.size, Option::None)), ("loaded", mbt_compat::MbtJson::Number(d.loaded, Option::None)), ("progress", mbt_compat::MbtJson::Number(if d.size > 0.0 {
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(fix_download_id(d))), ("station", mbt_compat::MbtJson::String(d.station)), ("name", mbt_compat::MbtJson::String(d.name)), ("title", mbt_compat::MbtJson::String(d.name)), ("size", mbt_compat::MbtJson::Number(d.size, Option::None)), ("loaded", mbt_compat::MbtJson::Number(d.loaded, Option::None)), ("progress", mbt_compat::MbtJson::Number(if d.size > 0.0 {
     d.loaded / d.size
   } else if d.state == "going" {
     0.0
@@ -152,7 +153,7 @@ pub fn fix_keeping_shown(k : FixKeeping) -> mbt_compat::MbtJson {
   let total = sf::file_size(k.size)
   let rate = if k.state == "going" { fix_rates.get(fix_keeping_id(k)).unwrap_or(0.0) } else { 0.0 }
   let speed = if rate > 0.0 { " · \{sf::file_size(rate)}/s" } else { "" }
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(fix_keeping_id(k))), ("station", mbt_compat::MbtJson::String(k.station)), ("name", mbt_compat::MbtJson::String(k.name)), ("title", mbt_compat::MbtJson::String(k.title)), ("size", mbt_compat::MbtJson::Number(k.size, Option::None)), ("loaded", mbt_compat::MbtJson::Number(k.loaded, Option::None)), ("progress", mbt_compat::MbtJson::Number(if k.size > 0.0 { k.loaded / k.size } else { 0.0 }, Option::None)), ("state", mbt_compat::MbtJson::String(k.state)), ("statusText", mbt_compat::MbtJson::String(match k.state {
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(fix_keeping_id(k))), ("station", mbt_compat::MbtJson::String(k.station)), ("name", mbt_compat::MbtJson::String(k.name)), ("title", mbt_compat::MbtJson::String(k.title)), ("size", mbt_compat::MbtJson::Number(k.size, Option::None)), ("loaded", mbt_compat::MbtJson::Number(k.loaded, Option::None)), ("progress", mbt_compat::MbtJson::Number(if k.size > 0.0 { k.loaded / k.size } else { 0.0 }, Option::None)), ("state", mbt_compat::MbtJson::String(k.state)), ("statusText", mbt_compat::MbtJson::String(match k.state {
     _ if k.wanted && k.state != "waiting" => "正在加载 \{percent}% · \{total}\{speed}"
     "going" => "后台缓存 \{percent}% · \{total}\{speed}"
     "waiting" => "等待连接 station · \{percent}% · \{total}"
@@ -185,7 +186,7 @@ pub fn fixture_downloads_topic() -> mbt_compat::MbtJson {
 
 ///|
 /// The prefs' `fillOff`, `fillMax` as the made-up core keeps them, into the `prefs` topic's `o`.
-pub fn fix_fill_prefs_into(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+pub fn fix_fill_prefs_into(o : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   if fix_fill.off {
     o.set("fillOff", mbt_compat::MbtJson::True)
   }
@@ -420,7 +421,7 @@ pub fn fixture_download_read(params : mbt_compat::MbtJson, done : (Result[(mbt_c
   for d in fix_downloads {
     if fix_download_id(d) == settings::text(p, "id") && d.root != "" {
       // a drive's, as the made-up drive reads (drive_fixture.mbt)
-      let asked : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("root", mbt_compat::MbtJson::String(d.root)), ("path", mbt_compat::MbtJson::String(d.path)), ("offset", mbt_compat::MbtJson::Number(settings::number(p, "offset"), Option::None)), ("length", mbt_compat::MbtJson::Number(settings::number(p, "length"), Option::None))])
+      let asked : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("root", mbt_compat::MbtJson::String(d.root)), ("path", mbt_compat::MbtJson::String(d.path)), ("offset", mbt_compat::MbtJson::Number(settings::number(p, "offset"), Option::None)), ("length", mbt_compat::MbtJson::Number(settings::number(p, "length"), Option::None))])
       match fixture_drive_read("drive.read", mbt_compat::MbtJson::Object(asked)) {
         Some(r) => done(r)
         Option::None => done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("not_found")), ("message", mbt_compat::MbtJson::String("这份假数据没有 " + d.path))]))))
@@ -428,7 +429,7 @@ pub fn fixture_download_read(params : mbt_compat::MbtJson, done : (Result[(mbt_c
       return true
     }
     if fix_download_id(d) == settings::text(p, "id") {
-      let asked : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("key", mbt_compat::MbtJson::String(d.key)), ("name", mbt_compat::MbtJson::String(d.name)), ("offset", mbt_compat::MbtJson::Number(settings::number(p, "offset"), Option::None)), ("length", mbt_compat::MbtJson::Number(settings::number(p, "length"), Option::None))])
+      let asked : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(d.station)), ("key", mbt_compat::MbtJson::String(d.key)), ("name", mbt_compat::MbtJson::String(d.name)), ("offset", mbt_compat::MbtJson::Number(settings::number(p, "offset"), Option::None)), ("length", mbt_compat::MbtJson::Number(settings::number(p, "length"), Option::None))])
       fixture_fetch("station.file.part", mbt_compat::MbtJson::Object(asked), done)
       return true
     }

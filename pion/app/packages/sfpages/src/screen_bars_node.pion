@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "settings"
@@ -119,7 +120,7 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   // (once what it reads as it is first made is answered, the screen as it was meanwhile: how its station is reached,
   // read while the screen is live (screen_net), comes with it, never changing its 连接 line after it came)
-  let asks : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = ({ let __mbt_sp_1 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_1.push(("prefs", mbt_compat::ordered_map_new())); let __mbt_sps_3 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if signals::untracked(fn() { s.phase() == "live" }) {
+  let asks : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = ({ let __mbt_sp_1 : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_1.push(("prefs", mbt_compat::ordered_map_new())); let __mbt_sps_3 : Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] = if signals::untracked(fn() { s.phase() == "live" }) {
     [("stationNet", ({ let __mbt_pairs_111_23 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; mbt_compat::ordered_map_from_array(__mbt_pairs_111_23) }))]
   } else {
     []
@@ -1091,7 +1092,7 @@ fn left_pressed(s : ScreenSess, u : ScreenUi) -> Unit {
 /// pointer is, felt so, a finger on the stage then dragging with it (a window moved, words chosen, one hand on the
 /// button and the other on the screen) till the button or a tap on the stage lets it go; `took` set for its press,
 /// whose let go then clicks nothing (left_pressed_on). Held while it is already held: nothing.
-fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, took : mbt_compat::Ref[Bool]) -> Unit {
+fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, took : signals::Ref[Bool]) -> Unit {
   // (the moment the press under way went down; none while none is)
   let since : signals::Signal[Option[Double]] = signals::signal(Option::None)
   v.reacts(fn() { v.pressed() }, fn(down) {
@@ -1116,7 +1117,7 @@ fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, took : mbt_compa
 
 ///|
 /// 左键's button pressed (let go on it): nothing where its press held 左键 down (`took`), else left_pressed.
-fn left_pressed_on(s : ScreenSess, u : ScreenUi, took : mbt_compat::Ref[Bool]) -> Unit {
+fn left_pressed_on(s : ScreenSess, u : ScreenUi, took : signals::Ref[Bool]) -> Unit {
   if took.v {
     took.v = false
   } else {
@@ -1288,7 +1289,7 @@ fn take_over_capsule_node(at : view::View, pg : ScreenPage, in_bar : Bool, place
   at.box(fn(b) {
     // a capsule round a 32 high button 6 in from its edge: its corner 6 + 16
     sf::style_node(b, fn() { if in_bar { take_over_bar_row } else { take_over_box } }, loc="src/sfpages/screen_bars_node.mbt:1346:5-1346:87@stillfail")
-    let shake : mbt_compat::Ref[Option[motion::ShakeWay]] = mbt_compat::ref_new(Option::None)
+    let shake : signals::Ref[Option[motion::ShakeWay]] = mbt_compat::ref_new(Option::None)
     b.reacts(fn() { u.held_nudge.get() }, at_start=false, fn(_) {
       ui::haptic(.Reject)
       if ui::reduced_motion() {
@@ -1355,7 +1356,7 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
     let sval = ss.value
     let t_confirmed = ts.is_confirmed_known()
     let s_confirmed = ss.is_confirmed_known()
-    let stop_watch : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+    let stop_watch : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
     let released = mbt_compat::ref_new(false)
     let release_once = fn() {
       if !released.v {

@@ -9,9 +9,11 @@
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "codec"
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
+import "signals"
 import "ui"
 
 // A service's page speaking with the app (page.js): page.js
@@ -55,8 +57,8 @@ pub fn page_script_served(fetches : Bool) -> String {
 /// it), the bodies its requests left here (by the id they carry), its fetches under way (how each is stopped, by id).
 pub struct PageLink {
   pub sockets : sf::LiveMap[String, Int]
-  pub bodies : mbt_compat::OrderedMap[String, (Bytes, String)]
-  pub fetches : mbt_compat::OrderedMap[String, () -> Unit]
+  pub bodies : collections::OrderedMap[String, (Bytes, String)]
+  pub fetches : collections::OrderedMap[String, () -> Unit]
 }
 
 ///|
@@ -210,7 +212,7 @@ pub fn link_open(src : Source, p : ServicePage, site : ui::NativeView, sid : Str
   } else {
     []
   }
-  let id : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let id : signals::Ref[Int] = mbt_compat::ref_new(0)
   id.v = (src.stream)(
     "preview.socket",
     mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(p.station)), ("port", mbt_compat::MbtJson::Number(p.port.to_double(), Option::None)), ("path", mbt_compat::MbtJson::String(path)), ("socket", mbt_compat::MbtJson::String(sid)), ("headers", mbt_compat::MbtJson::Array(headers))])),
@@ -248,7 +250,7 @@ pub fn link_open(src : Source, p : ServicePage, site : ui::NativeView, sid : Str
 ///|
 /// What the page sends on a socket, in the order sent (a binary frame's bytes beside it); a close that does not get
 /// there stops the socket's call, so nothing is left open for a page that let it go.
-pub fn link_send(src : Source, l : PageLink, sid : String, message : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], bytes : Option[Bytes]) -> Unit {
+pub fn link_send(src : Source, l : PageLink, sid : String, message : collections::OrderedMap[String, mbt_compat::MbtJson], bytes : Option[Bytes]) -> Unit {
   let closing = mbt_compat::ordered_map_contains_mapkey(message, "close")
   let done = fn(r : Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) {
     match r {
@@ -279,7 +281,7 @@ pub fn link_port(src : Source, p : ServicePage, site : ui::NativeView, m : mbt_c
   if !link_name(id) {
     return
   }
-  let tell = fn(reply : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+  let tell = fn(reply : collections::OrderedMap[String, mbt_compat::MbtJson]) {
     reply.set("id", mbt_compat::MbtJson::String(id))
     site.script(link_js("__mbuiPort", [mbt_compat::MbtJson::String(mbt_compat::MbtJson::Object(reply).stringify())]))
   }
@@ -323,7 +325,7 @@ pub fn link_port(src : Source, p : ServicePage, site : ui::NativeView, m : mbt_c
       let redirect = settings::text(Some(m), "redirect")
       let follow = redirect != "manual" && redirect != "error"
       let cookies = !(settings::field(Some(m), "cookies") is Some(mbt_compat::MbtJson::False))
-      let ended : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+      let ended : signals::Ref[Bool] = mbt_compat::ref_new(false)
       l.fetches.set(id, fn() { })
       let sink : Sink = Sink::{
         head: fn(status, hs, at, redirected) {

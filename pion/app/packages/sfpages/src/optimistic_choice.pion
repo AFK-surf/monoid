@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "signals"
@@ -37,28 +38,28 @@ struct OptimisticChoice[S, T] {
   core : settings::Core
   scope_ : () -> S
   topic_name : String
-  topic_params : (S) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson]
+  topic_params : (S) -> collections::OrderedMap[String, mbt_compat::MbtJson]
   read_val : (Option[mbt_compat::MbtJson]) -> T
   read_seq : (Option[mbt_compat::MbtJson]) -> Option[Int64]
   accepted_auth : signals::Signal[T]
   opt : signals::Optimistic[T]
-  last_accepted_seq : mbt_compat::Ref[Option[Int64]]
-  known_versioned : mbt_compat::Ref[Bool]
-  acked_need_seq : mbt_compat::Ref[Option[Int64]]
-  active_remove : mbt_compat::Ref[Option[() -> Unit]]
-  active_want : mbt_compat::Ref[Option[T]]
-  unversioned_queue : mbt_compat::Ref[Array[T]]
-  restarting_gen : mbt_compat::Ref[Bool]
-  unversioned_acked : mbt_compat::Ref[Bool]
-  current_scope : mbt_compat::Ref[S]
-  scope_gen : mbt_compat::Ref[Int]
-  core_gen : mbt_compat::Ref[Int]
-  active_seq : mbt_compat::Ref[Int]
-  alive : mbt_compat::Ref[Bool]
+  last_accepted_seq : signals::Ref[Option[Int64]]
+  known_versioned : signals::Ref[Bool]
+  acked_need_seq : signals::Ref[Option[Int64]]
+  active_remove : signals::Ref[Option[() -> Unit]]
+  active_want : signals::Ref[Option[T]]
+  unversioned_queue : signals::Ref[Array[T]]
+  restarting_gen : signals::Ref[Bool]
+  unversioned_acked : signals::Ref[Bool]
+  current_scope : signals::Ref[S]
+  scope_gen : signals::Ref[Int]
+  core_gen : signals::Ref[Int]
+  active_seq : signals::Ref[Int]
+  alive : signals::Ref[Bool]
 }
 
 ///|
-fn OptimisticChoice::new[S : Eq, T : Eq](host : view::View, core : settings::Core, scope_ : () -> S, topic_name : String, topic_params : (S) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson], read_val : (Option[mbt_compat::MbtJson]) -> T, read_seq : (Option[mbt_compat::MbtJson]) -> Option[Int64]) -> OptimisticChoice[S, T] {
+fn OptimisticChoice::new[S : Eq, T : Eq](host : view::View, core : settings::Core, scope_ : () -> S, topic_name : String, topic_params : (S) -> collections::OrderedMap[String, mbt_compat::MbtJson], read_val : (Option[mbt_compat::MbtJson]) -> T, read_seq : (Option[mbt_compat::MbtJson]) -> Option[Int64]) -> OptimisticChoice[S, T] {
   let init_scope = signals::untracked(scope_)
   let init_params = topic_params(init_scope)
   let init_read = signals::untracked(fn() { (core.topic)(topic_name, init_params).get() })

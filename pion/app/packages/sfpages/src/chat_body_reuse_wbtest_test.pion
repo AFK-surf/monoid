@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -28,7 +29,7 @@ import "view"
 /// notice, an agent's of one paragraph, an agent's of three (a long one: a piece a paragraph); its words its own.
 fn reuse_message(i : Int) -> mbt_compat::MbtJson {
   let words = "第 \{i} 条：列表的块收起来留着，下一条同样的拿去用"
-  let base : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(i.to_double(), Option::None)), ("thread", mbt_compat::MbtJson::Number(7.0, Option::None)), ("ts", mbt_compat::MbtJson::String("tr" + i.to_string())), ("createdAt", mbt_compat::MbtJson::Number(1.7e12 + i.to_double() * 60000.0, Option::None))])
+  let base : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(i.to_double(), Option::None)), ("thread", mbt_compat::MbtJson::Number(7.0, Option::None)), ("ts", mbt_compat::MbtJson::String("tr" + i.to_string())), ("createdAt", mbt_compat::MbtJson::Number(1.7e12 + i.to_double() * 60000.0, Option::None))])
   match i % 5 {
     0 => {
       base.set("authorKind", mbt_compat::MbtJson::String("person"))
@@ -147,8 +148,8 @@ fn src_of_reuse() -> sfbase::Source {
 ///|
 /// What each block wholly within `t`'s window, clear of `top` and of the room `foot` under it, shows (reuse_shows), by
 /// the key it holds; a long message's pieces by their own keys.
-fn reuse_rows_shown(t : ui::Tester, holds : Array[(view::View, String, Int)], h : Double, top : Double, foot : Double) -> mbt_compat::OrderedMap[String, Array[String]] {
-  let out : mbt_compat::OrderedMap[String, Array[String]] = mbt_compat::ordered_map_new()
+fn reuse_rows_shown(t : ui::Tester, holds : Array[(view::View, String, Int)], h : Double, top : Double, foot : Double) -> collections::OrderedMap[String, Array[String]] {
+  let out : collections::OrderedMap[String, Array[String]] = mbt_compat::ordered_map_new()
   for e in holds {
     guard e.0.alive() && !e.0.shown_nowhere() && e.1 != "top" else { continue }
     let at = e.0.placed_window_now()
@@ -180,7 +181,7 @@ test "a chat's history scrolled through: the blocks of the messages read before 
   t.run_for(ui::move_most_ms)
   // (blocks taken for another row: of each make, by the keys the blocks that show hold now)
   let again = mbt_compat::arr_filter(holds, fn(e) { e.0.alive() && e.2 > 1 })
-  let makes : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let makes : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   for e in again {
     let i = reuse_index(e.1)
     if i >= 0 {
@@ -355,7 +356,7 @@ test "a chat's history scrolled through: a block taken for another message's sho
   (match rx_tap(t, holds, ka + "#1", "复制") { Ok(__mbt_ok_14) => __mbt_ok_14, Err(__mbt_err_15) => panic((__mbt_err_15).to_string()) })
   { let __mbt_aa_17 = mbt_compat::arr_iter(rx_words(t, holds, ka + "#1")).any(fn(s) { s.0 == "已复制" }); let __mbt_aa_18 : String = "a's code copied"; if !(__mbt_aa_17) { panic("assertion failed at chat_body_reuse_wbtest.mbt:366: " + __mbt_aa_18) } }
   // (what scrolls across in each table's block, by the block)
-  let tables_were : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let tables_were : collections::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
   for e in holds {
     if e.0.alive() && !e.1.contains("#") && rx_across(e.0) is Some(s) {
       tables_were.set(e.0.id().at, s.serial())

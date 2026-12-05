@@ -49,7 +49,7 @@ pub fn web_peek_node(row : view::View, src : sfbase::Source, station : String, h
   }
   // (its layer: unified transient hover layer via presented_nodes, falling back to root over_all only in standalone tests)
   let unified = sf::transient_layer_of(row)
-  let fallback : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let fallback : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() {
     { let __mbt_scrut_1 = ((unified.layer)()); match __mbt_scrut_1 {
       Option::Some(_) => { let l = __mbt_scrut_1; l }

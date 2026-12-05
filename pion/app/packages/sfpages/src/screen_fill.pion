@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "hostapi"
 import "mbt_compat"
 import "settings"
@@ -134,7 +135,7 @@ fn ScreenSess::fill_auto_took(self : ScreenSess, got : (String, String, String))
 ///|
 /// The login's account and password sent to the station to fill the page's form, for the site asked for only.
 fn ScreenSess::fill_send(self : ScreenSess, username : String, password : String) -> Unit {
-  let input : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("t", mbt_compat::MbtJson::String("fill")), ("host", mbt_compat::MbtJson::String(self.fill_host))])
+  let input : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("t", mbt_compat::MbtJson::String("fill")), ("host", mbt_compat::MbtJson::String(self.fill_host))])
   if username != "" {
     input.set("username", mbt_compat::MbtJson::String(username))
   }

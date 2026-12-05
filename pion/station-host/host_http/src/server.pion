@@ -24,6 +24,8 @@ struct Client {
   mut json_reply : Bool
   // The request a `Later` handler holds open (its serial), 0 when none.
   mut held : Int64
+  // Set to 1 when the HTTP connection is confirmed dropped while a `Later` request is pending.
+  mut gone : Option[AtomicInt]
 }
 
 let max_hijacks : Int = 64
@@ -129,6 +131,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
 fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
   self.reactor.remove(w, fd)
   if self.clients.get(fd) is Some(c) {
+    if let Some(g) = c.gone { g.store(1) }
     match c.stream_close { Some(f) => f(); None => () }
     if (c.body is Some(body)) && (body.handler is Consume(sink)) { sink.close() }
   }
@@ -208,7 +211,7 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
 
 fn Server::watch_client(self : Server, w : World, fd : Int, until_us : Int64) -> Bool {
   if !self.reactor.add(w, fd, Client(fd), net::EV_READ) { return false }
-  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + until_us, answered: false, json_reply: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L})
+  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + until_us, answered: false, json_reply: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L, gone: None})
   true
 }
 

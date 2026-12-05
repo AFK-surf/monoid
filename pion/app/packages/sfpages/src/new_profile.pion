@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -200,7 +201,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
 
 ///|
 /// The flow of draft `form` on station `station` (`profileFlow`), as the page reads it: its topic and its arguments.
-fn new_profile_flow_ask(station : String, form : String) -> (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+fn new_profile_flow_ask(station : String, form : String) -> (String, collections::OrderedMap[String, mbt_compat::MbtJson]) {
   ("profileFlow", ({ let __mbt_pairs_231_19 : Array[(String, mbt_compat::MbtJson)] = [("station", settings::str(station)), ("form", settings::str(form))]; mbt_compat::ordered_map_from_array(__mbt_pairs_231_19) }))
 }
 
@@ -209,7 +210,7 @@ fn new_profile_flow_ask(station : String, form : String) -> (String, mbt_compat:
 /// opens it to ask ahead of it (sfbase's open_answered): the draft's flow (its title, hint and step) and the station
 /// whole (its machine's own logins offered over the providers, `overview.machineLogins`: settings' station_read). The
 /// stations' list it chooses from is the page's it is pressed in, held already.
-fn new_profile_asks(here : settings::Here, station : String, form : String) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+fn new_profile_asks(here : settings::Here, station : String, form : String) -> Array[(String, collections::OrderedMap[String, mbt_compat::MbtJson])] {
   [new_profile_flow_ask(station, form), settings::station_ask(here, station)]
 }
 
@@ -241,7 +242,7 @@ fn new_profile_stations_node(b : view::View, core : settings::Core, src : sfbase
   let list = fn() { online().unwrap_or([]) }
   // (the station pressed whose page is waited for, "" none; and what waits for it)
   let pressed : signals::Signal[String] = signals::signal("")
-  let waiting : mbt_compat::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
+  let waiting : signals::Ref[Option[sfbase::PressWait]] = mbt_compat::ref_new(Option::None)
   b.box(fn(r) {
     sf::style_node(r, fn() { ap_stations }, loc="src/sfpages/new_profile.mbt:280:5-280:44@stillfail")
     sf::field_node(r, fn() { sf::t("web-pages.addProfile.station") }, fn(f) {

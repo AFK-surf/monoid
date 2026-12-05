@@ -56,7 +56,6 @@ fn ClientCore::call_drive_upload_part(self : ClientCore, id : Int64, params : ba
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
-  let stands = fn() -> Bool { self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) }
   let stale = protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
   let _ = self.station_bytes_k(st, "PUT", asked, body, bulk, "drive-upload-part", fn(got : StationGot) -> Unit {
     match got {
@@ -87,9 +86,10 @@ fn ClientCore::call_drive_upload_part(self : ClientCore, id : Int64, params : ba
                 name: "drive",
                 params: [("station", base_codec::json_str(st)), ("root", base_codec::json_str(root)), ("path", base_codec::json_str(drive_folder_of(path)))],
               }
-              self.drive_read(topic, fn() -> Unit {
-                self.reply_later(if stands() { protocol::CoreEvent::Ok(id, drive_up_answer(have, entry), None) } else { stale })
-              })
+              self.drive_read(topic, reply=Some(DriveReadReply::{
+                id, event: protocol::CoreEvent::Ok(id, drive_up_answer(have, entry), None), station: st,
+                epoch, caller: DriveReadCaller::Upload(ws, gen), remaining: 1,
+              }))
             }
           }
         }

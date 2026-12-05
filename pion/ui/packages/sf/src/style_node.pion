@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -29,7 +30,7 @@ pub fn style_node(v : view::View, look : () -> ui::Style, in_row? : Bool, loc~ :
   // (all of it set together, in one binding, set again where it comes out otherwise as what it reads changes (the
   // theme, mostly): a binding each would be made and let go with every node for what changes with the theme alone.
   // What it has said so far, at any time, decides what it sets: `was`'s `says`)
-  let was : mbt_compat::Ref[Option[StyleSet]] = mbt_compat::ref_new(Option::None)
+  let was : signals::Ref[Option[StyleSet]] = mbt_compat::ref_new(Option::None)
   let at = v.container_corner()
   v
   .sets_together(fn() {
@@ -51,7 +52,7 @@ pub fn style_node(v : view::View, look : () -> ui::Style, in_row? : Bool, loc~ :
 /// a list sets so binds nothing more for it.
 
 pub fn style_node_and[T : Eq](v : view::View, look : () -> ui::Style, also : () -> T, set_also : (T) -> Unit, in_row? : Bool, loc~ : String = "") -> Unit {
-  let was : mbt_compat::Ref[Option[StyleSet]] = mbt_compat::ref_new(Option::None)
+  let was : signals::Ref[Option[StyleSet]] = mbt_compat::ref_new(Option::None)
   let at = v.container_corner()
   v
   .sets_together(fn() {
@@ -74,8 +75,8 @@ pub fn style_node_and[T : Eq](v : view::View, look : () -> ui::Style, also : () 
 /// capsule whose ring follows the keyboard's focus on what it holds (tab_bar_node).
 
 fn style_node_ring(v : view::View, look : () -> ui::Style, ring : () -> (Double, Double, Int64), in_row? : Bool, loc~ : String = "") -> Unit {
-  let was : mbt_compat::Ref[Option[StyleSet]] = mbt_compat::ref_new(Option::None)
-  let rung : mbt_compat::Ref[Option[(Double, Double, Int64)]] = mbt_compat::ref_new(Option::None)
+  let was : signals::Ref[Option[StyleSet]] = mbt_compat::ref_new(Option::None)
+  let rung : signals::Ref[Option[(Double, Double, Int64)]] = mbt_compat::ref_new(Option::None)
   let at = v.container_corner()
   v
   .sets_together(fn() {

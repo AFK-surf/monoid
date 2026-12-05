@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: cf2231c7a784f099f10f4ba2021fe209bf65c9b0f08c306f13b58f5f61965378
 
+import "collections"
 import "mbt_compat"
 import "signals"
 
@@ -46,7 +47,7 @@ fn KeyedField::take_whole(self : KeyedField, value : Option[mbt_compat::MbtJson]
     _ => []
   }
   let keys : Array[String] = []
-  let vals : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let vals : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   for item in items {
     let k = self.item_key(item)
     if !mbt_compat::ordered_map_contains_mapkey(vals, k) {
@@ -92,7 +93,7 @@ fn KeyedField::take_ops(self : KeyedField, ops : Array[mbt_compat::MbtJson], val
 
 ///|
 /// One keyed op `o` of the list, by key.
-fn KeyedField::take_keyed(self : KeyedField, o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
+fn KeyedField::take_keyed(self : KeyedField, o : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit {
   let before = match mbt_compat::ordered_map_get_mapkey(o, "before") {
     Option::None | Some(mbt_compat::MbtJson::Null) => Option::None
     Some(b) => Some(json_key_text(b))

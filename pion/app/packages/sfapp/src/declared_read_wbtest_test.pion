@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -29,8 +30,8 @@ import "ui"
 /// What the client sent the made-up core, `heard` (round_trip_again's), read for a topic let go of and asked again:
 /// each such, by its topic.
 fn asked_again(heard : Array[String]) -> Array[String] {
-  let by_id : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
-  let left : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let by_id : collections::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
+  let left : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   let again : Array[String] = []
   for h in heard {
     guard h.starts_with("out ") else { continue }
@@ -84,7 +85,7 @@ test "what a run declared and no reader took is let go of as the next run begins
     let_go.push(name + " " + mbt_compat::MbtJson::Object(params).stringify())
     (base.release)(name, params)
   }, refresh: __mbt_su_b_2.refresh, read_only: __mbt_su_b_2.read_only, reads_ahead: __mbt_su_b_2.reads_ahead, asks_devices: __mbt_su_b_2.asks_devices, asks_outline: __mbt_su_b_2.asks_outline, switches_ahead: __mbt_su_b_2.switches_ahead, asks_station_updates: __mbt_su_b_2.asks_station_updates, asks_station_move: __mbt_su_b_2.asks_station_move, asks_station_workspaces: __mbt_su_b_2.asks_station_workspaces, asks_terminals: __mbt_su_b_2.asks_terminals, asks_agent_rates: __mbt_su_b_2.asks_agent_rates, swr_views: __mbt_su_b_2.swr_views, gates_opens: __mbt_su_b_2.gates_opens } }
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("ws1"))])
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("scope", mbt_compat::MbtJson::String("ws1"))])
   sfbase::declare_topic(src, "longJobs", params) |> ignore
   { let __mbt_aa_3 = sfbase::declared_unread().length(); let __mbt_aa_4 = 1; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at declared_read_wbtest.mbt:73") } }
   { let __mbt_aa_5 = let_go; if !(__mbt_aa_5 == []) { panic("assert_eq failed at declared_read_wbtest.mbt:74") } }
@@ -103,7 +104,7 @@ test "a chat's page's reads declared as it comes on top: asked at that moment, t
     let base = sffixture::fixture("home")
     // (each topic the app comes to follow, as it is first read of the made-up core; after the chat came on top, those
     // first read then; the chat's view not answered till `answered`)
-    let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+    let seen : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
     let after : Array[String] = []
     let opened = mbt_compat::ref_new(false)
     let answered = signals::signal(true)
@@ -162,7 +163,7 @@ test "every page opened where what opens waits for what it shows: all its gate a
       new_run()
       let base = sffixture::fixture("home")
       // (what the made-up core has no value for answered as the core does before it holds any: null)
-      let src : sfbase::Source = { let __mbt_su_b_13 = base; let __mbt_su_f_14 : () -> Bool = fn() { true }; let __mbt_su_f_15 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(n, ps) {
+      let src : sfbase::Source = { let __mbt_su_b_13 = base; let __mbt_su_f_14 : () -> Bool = fn() { true }; let __mbt_su_f_15 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(n, ps) {
         let s = base.topic(n, ps).get().snapshot()
         if s.value is Option::None && s.error is Option::None {
           { let __mbt_su_b_16 : sfbase::Topic = s; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Null), error: __mbt_su_b_16.error, version: __mbt_su_b_16.version } }
@@ -190,7 +191,7 @@ test "every page opened where what opens waits for what it shows: all its gate a
       }
       if !told {
         let untold : Array[String] = []
-        let ask = fn(n : String, ps : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
+        let ask = fn(n : String, ps : collections::OrderedMap[String, mbt_compat::MbtJson]) {
           let st = sfbase::read_now(src)(n, ps)
           if !sfbase::open_told(st) {
             untold.push(n + " " + mbt_compat::MbtJson::Object(ps).stringify())

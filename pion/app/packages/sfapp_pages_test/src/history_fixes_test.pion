@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: fa6a2a06864247775f809597d16680f796f1b3f6f5a19cb271d296353d191ba7
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -17,6 +18,7 @@ import "sfbase"
 import "sfdesk"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 import "view"
 
@@ -263,7 +265,7 @@ test "a file link in what an agent posted opens that file from its history" {
 /// An agent's history in fixture mode `mode` in screen `s`, answered through the app's client of its core, each
 /// subscription as late as `pace` says when it is asked (opened at once, the test's own setup), as a device's host draws
 /// it (check_looks off), at rest: what the client sent and was told, to `heard`.
-fn details_press_tester(s : sfapptest::Screen, mode : String, pace : mbt_compat::Ref[Double], heard : Array[String]) -> ui::Tester {
+fn details_press_tester(s : sfapptest::Screen, mode : String, pace : signals::Ref[Double], heard : Array[String]) -> ui::Tester {
   sfapp::new_run()
   let src = sffixture::round_trip_again(sfapp::fixture_app(mode), 0.0, heard=fn(h) { heard.push(h) }, late=fn(_, _) { pace.v })
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=s.w, h=s.h, platform=s.platform, loc="src/sfapp_pages_test/history_fixes_test.mbt:382:11-382:105@stillfail")
@@ -300,7 +302,7 @@ fn details_words(t : ui::Tester) -> Array[String] {
 /// after, and at which of `heard` it was sent.
 fn details_subscribed(heard : Array[String], from : Int) -> Array[(String, Bool, Int)] {
   let out : Array[(Int, String, Int)] = []
-  let gone : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let gone : collections::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   for i in from..<heard.length() {
     let h = heard[i]
     guard h.starts_with("out ") else { continue }
@@ -422,7 +424,7 @@ test "an agent's history's 详情 unfolded: the head as it was till all the deta
         }
         // (all they read asked by the press, before they came; once each, held at rest)
         let asked = details_subscribed(heard, asked_from)
-        let said : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+        let said : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
         for a in asked {
           said.set(a.0, mbt_compat::ordered_map_get_mapkey(said, a.0).unwrap_or(0) + 1)
           if a.2 >= heard_then {

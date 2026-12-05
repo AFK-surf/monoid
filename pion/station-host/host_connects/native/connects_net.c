@@ -275,21 +275,30 @@ char *hc_http_multipart_upload(const char *url, const char *auth_header, const c
   snprintf(boundary, sizeof boundary, "------------------------%02x%02x%02x%02x%02x%02x%02x%02x", r[0], r[1], r[2], r[3],
            r[4], r[5], r[6], r[7]);
   hn_buf body = { 0 }, head = { 0 };
-  const char *names[2] = { "file_type", "file_name" };
-  const char *values[2] = { file_type ? file_type : "stream", file_name ? file_name : "file" };
-  for (int i = 0; i < 2; ++i) {
+  int is_image = file_type && strcmp(file_type, "__image__") == 0;
+  if (is_image) {
     hn_puts(&body, "--");
     hn_puts(&body, boundary);
     hn_puts(&body, "\r\n");
-    part_name(&body, names[i], NULL);
-    hn_puts(&body, "\r\n");
-    hn_puts(&body, values[i]);
-    hn_puts(&body, "\r\n");
+    part_name(&body, "image_type", NULL);
+    hn_puts(&body, "\r\nmessage\r\n");
+  } else {
+    const char *names[2] = { "file_type", "file_name" };
+    const char *values[2] = { file_type ? file_type : "stream", file_name ? file_name : "file" };
+    for (int i = 0; i < 2; ++i) {
+      hn_puts(&body, "--");
+      hn_puts(&body, boundary);
+      hn_puts(&body, "\r\n");
+      part_name(&body, names[i], NULL);
+      hn_puts(&body, "\r\n");
+      hn_puts(&body, values[i]);
+      hn_puts(&body, "\r\n");
+    }
   }
   hn_puts(&body, "--");
   hn_puts(&body, boundary);
   hn_puts(&body, "\r\n");
-  part_name(&body, "file", file_name && file_name[0] ? file_name : "file");
+  part_name(&body, is_image ? "image" : "file", file_name && file_name[0] ? file_name : "file");
   hn_puts(&body, "Content-Type: application/octet-stream\r\n\r\n");
   char chunk[65536];
   size_t got;

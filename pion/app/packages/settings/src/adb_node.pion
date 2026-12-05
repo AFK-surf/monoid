@@ -148,7 +148,7 @@ fn adb_block(b : view::View, core : Core, view : () -> Option[mbt_compat::MbtJso
       }
       // (the step, its station and what is said under it, as they are now; as they were last while it goes, its key
       // gone: what it says kept as it closes)
-      let last : mbt_compat::Ref[Option[(AdbStep, String, String)]] = mbt_compat::ref_new(Option::None)
+      let last : signals::Ref[Option[(AdbStep, String, String)]] = mbt_compat::ref_new(Option::None)
       let now = fn() {
         match adb_phone_step(view(), phone(), focus) {
           Some((s, at)) => {

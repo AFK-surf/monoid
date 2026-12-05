@@ -168,7 +168,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         // after its address leaves the list, keep the last known station and piece so the leaving row does not
         // blank, flip height or snap its corners mid-transition)
         let in_group = signals::computed(fn(_) { group_keys().contains(address) }, loc="src/sfpages/stations_list.mbt:199:26-199:85@stillfail")
-        let last_station : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+        let last_station : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
         let station = fn() {
           if !in_group.get() && last_station.v is Some(_) {
             return last_station.v
@@ -188,7 +188,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
       k if k.starts_with("rig/") => {
         let id = mbt_compat::str_exact_view(k, start=4)
         let in_group = signals::computed(fn(_) { rig_ids_now.get().contains(id) }, loc="src/sfpages/stations_list.mbt:230:26-230:85@stillfail")
-        let last_rig : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+        let last_rig : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
         let r = fn() {
           if !in_group.get() && last_rig.v is Some(_) {
             return last_rig.v
@@ -208,7 +208,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
       }
       k if k.starts_with("device/") => {
         let in_group = signals::computed(fn(_) { device_keys_now.get().contains(k) }, loc="src/sfpages/stations_list.mbt:250:26-250:88@stillfail")
-        let last_dev : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
+        let last_dev : signals::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
         let d = fn() {
           if !in_group.get() && last_dev.v is Some(_) {
             return last_dev.v
@@ -237,7 +237,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
 ///|
 /// The `CardPiece` of `target` in `keys()`, keeping its last known piece while a leaving block exits.
 fn sl_piece_of(keys : () -> Array[String], target : String) -> () -> sf::CardPiece {
-  let last : mbt_compat::Ref[sf::CardPiece] = mbt_compat::ref_new(sf::CardPiece::CardWhole)
+  let last : signals::Ref[sf::CardPiece] = mbt_compat::ref_new(sf::CardPiece::CardWhole)
   let c = signals::computed(fn(_) {
     let arr = keys()
     match mbt_compat::arr_search_by(arr, fn(x) { x == target }) {

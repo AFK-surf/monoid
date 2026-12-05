@@ -220,7 +220,7 @@ pub fn open_transfers() -> Unit {
 /// what it says bound to what the core says of it. `go`: where a copy's folder is shown.
 fn transfers_body(v : view::View, src : sfbase::Source, ws : String, go : (sfbase::DriveAt) -> Unit) -> Unit {
   // (none left: the list closes (transfers_list), what it showed last kept as it goes, not closed row by row under it)
-  let last : mbt_compat::Ref[Option[Coming]] = mbt_compat::ref_new(Option::None)
+  let last : signals::Ref[Option[Coming]] = mbt_compat::ref_new(Option::None)
   let all = fn() {
     let now = coming(src, ws)
     match (now.none(), last.v) {

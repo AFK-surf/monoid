@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "paint"
 import "settings"
@@ -101,7 +102,7 @@ fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Uni
       }
     }
     TabAct::Window(window) => {
-      let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("t", mbt_compat::MbtJson::String("window"))])
+      let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("t", mbt_compat::MbtJson::String("window"))])
       match window {
         Some(n) => p.set("id", mbt_compat::MbtJson::Number(n, Option::None))
         Option::None => ()
@@ -306,7 +307,7 @@ fn browser_tools_node(row : view::View, pg : ScreenPage, narrow~ : () -> Bool) -
     if !s.is_active_principal() {
       return
     }
-    let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen)), ("url", mbt_compat::MbtJson::String(go))])
+    let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen)), ("url", mbt_compat::MbtJson::String(go))])
     (s.src.call)("screen.openUrl", mbt_compat::MbtJson::Object(p), screen_act(sf::t("web-pages.screen.goUrlWhat")))
   }, fn() { sf::t("web-pages.screen.addressHint") }, fn() { browser_act(s, "screen.back", sf::t("web-pages.screen.backWhat")) }, fn() { browser_act(s, "screen.forward", sf::t("web-pages.screen.forwardWhat")) }, fn() { browser_act(s, "screen.reload", sf::t("web-pages.screen.reloadWhat")) }, can_back=can_drive, can_forward=can_drive, can_reload=can_drive, editable=can_drive, keys_shown=fn() { !narrow() }, placeholder=fn() { sf::t("web-pages.screen.addressHint") }, tips=pg.tips, framed=true, loc="src/sfpages/screen_browser.mbt:303:13-331:4@stillfail")
   bar.grow(.Is(1.0), loc="src/sfpages/screen_browser.mbt:332:3-332:20@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_browser.mbt:332:3-332:36@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_browser.mbt:332:3-332:61@stillfail") |> ignore
@@ -549,7 +550,7 @@ fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[mbt_compat:
   if !can_close {
     return
   }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(id))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(id))])
   (s.src.call)("screen.close", mbt_compat::MbtJson::Object(p), failed_said(sf::t("web-pages.screen.closeTabWhat")))
   if id != s.screen {
     return
@@ -577,7 +578,7 @@ fn browser_act(s : ScreenSess, call : String, what : String) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
+  let p : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(s.station)), ("screen", mbt_compat::MbtJson::String(s.screen))])
   (s.src.call)(call, mbt_compat::MbtJson::Object(p), failed_said(what))
 }
 

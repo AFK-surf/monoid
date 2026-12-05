@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "ui"
@@ -33,7 +34,7 @@ import "ui"
 ///|
 /// Picture `id` asked of the core with `call` and `params`: its image's key once here, "" while it comes, "!" when
 /// there is none (the core's error, or no bytes).
-fn peek_picture_of(src : Source, station : String, id : String, call : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String {
+fn peek_picture_of(src : Source, station : String, id : String, call : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> String {
   peek_pictures_came.get() |> ignore
   // (an answer given at once, from within the asking, is read below, not told)
   let asking = mbt_compat::ref_new(true)
@@ -77,7 +78,7 @@ fn link_picture_id(station : String, url : String, v : Option[mbt_compat::MbtJso
 
 ///|
 /// What picture `which` of link `url`'s card on `station` is asked of the core with (`link.preview.picture`).
-fn link_picture_params(station : String, url : String, which : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
+fn link_picture_params(station : String, url : String, which : String) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
   ({ let __mbt_pairs_67_3 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("url", mbt_compat::MbtJson::String(url)), ("which", mbt_compat::MbtJson::String(which))]; mbt_compat::ordered_map_from_array(__mbt_pairs_67_3) })
 }
 
@@ -119,8 +120,8 @@ fn file_peek_picture_id(station : String, key : String, path : String, line : Op
 
 ///|
 /// What the picture of file `path`'s peek is asked of the core with (`file.peek.picture`).
-fn file_peek_picture_params(station : String, key : String, path : String, line : Option[Int]) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] {
-  let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("path", mbt_compat::MbtJson::String(path))])
+fn file_peek_picture_params(station : String, key : String, path : String, line : Option[Int]) -> collections::OrderedMap[String, mbt_compat::MbtJson] {
+  let params : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(station)), ("key", mbt_compat::MbtJson::String(key)), ("path", mbt_compat::MbtJson::String(path))])
   match line {
     Some(n) => params.set("line", mbt_compat::MbtJson::Number(n.to_double(), Option::None))
     Option::None => ()

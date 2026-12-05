@@ -8,7 +8,9 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
+import "signals"
 import "ui"
 
 // A machine's CPU, memory and disk in brief as nodes (meter_chips_brief_node): all of them where the line has the room,
@@ -62,7 +64,7 @@ test "meter_chips_brief_node in a line with the room for all and in one short of
 ///|
 /// How narrow each of mb_meters' chips may be (meter_brief_wide), as the tree started as `platform` sets their words.
 fn mb_leasts(platform : Int) -> Array[Double] {
-  let got : mbt_compat::Ref[Array[Double]] = mbt_compat::ref_new([])
+  let got : signals::Ref[Array[Double]] = mbt_compat::ref_new([])
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=400.0, h=200.0, platform=platform, loc="src/controls/meter_chips_brief_node_wbtest.mbt:67:11-67:85@ui")
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
@@ -82,7 +84,7 @@ test "meter_chips_brief_node in a line short even of the low ones: those it has 
       let at = "platform \{platform} \{mbt_compat::double_to_string(w)} wide (least \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = least; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })})"
       let t = mb_tester(w, platform)
       // (each chip's ground and fill: a rect as high as a small chip on the line's top; a chip, the widest at its start)
-      let chips : mbt_compat::OrderedMap[Int, (Double, Double)] = mbt_compat::ordered_map_new()
+      let chips : collections::OrderedMap[Int, (Double, Double)] = mbt_compat::ordered_map_new()
       for r in t.drawn_rects() {
         if r.1.abs() < 0.01 && (r.3 - 16.0).abs() < 0.01 {
           let k = mbt_compat::double_round((r.0 * 100.0)).to_int()

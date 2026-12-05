@@ -15,6 +15,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 
 // A chat's picture that could not be had (sfbase's chat_images.mbt): for want of its station, said so and asked again
@@ -34,7 +35,7 @@ fn no_preview() -> String {
 ///|
 /// A message with picture line.png (800 × 600), its picture asked through `images`, each asking answered by `answer` (by how many
 /// times it was asked: from 1) when `flush()` is called, counted in `asked`.
-fn image_tester(images : sfbase::ChatImages, asked : mbt_compat::Ref[Int], answer : (Int) -> Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> (ui::Tester, () -> Unit) {
+fn image_tester(images : sfbase::ChatImages, asked : signals::Ref[Int], answer : (Int) -> Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> (ui::Tester, () -> Unit) {
   let pending : Array[() -> Unit] = []
   let t = image_tester_asking(images, fn(_, done) {
     asked.v += 1
@@ -186,8 +187,8 @@ test "a chat's pictures that failed for want of its station asked again as the c
 ///|
 test "a chat's picture slow to come: how far it has come at its foot once it has waited 300 ms, gone once it is here" {
   let images = sfbase::ChatImages::new()
-  let heard : mbt_compat::Ref[(mbt_compat::MbtJson) -> Unit] = mbt_compat::ref_new(fn(_) { })
-  let answer : mbt_compat::Ref[(Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ref_new(fn(_) { })
+  let heard : signals::Ref[(mbt_compat::MbtJson) -> Unit] = mbt_compat::ref_new(fn(_) { })
+  let answer : signals::Ref[(Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ref_new(fn(_) { })
   let t = image_tester_asking(images, fn(h, done) {
     heard.v = h
     answer.v = done
@@ -213,7 +214,7 @@ test "a chat's picture slow to come: how far it has come at its foot once it has
 ///|
 test "a chat's picture slow to come whose size is not known: the bytes here so far" {
   let images = sfbase::ChatImages::new()
-  let heard : mbt_compat::Ref[(mbt_compat::MbtJson) -> Unit] = mbt_compat::ref_new(fn(_) { })
+  let heard : signals::Ref[(mbt_compat::MbtJson) -> Unit] = mbt_compat::ref_new(fn(_) { })
   let t = image_tester_asking(images, fn(h, _) { heard.v = h })
   t.draw()
   (heard.v)(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("loaded", mbt_compat::MbtJson::Number(Double::from_bits(0x41124F8000000000UL.reinterpret_as_int64()), Option::None))])))
@@ -225,7 +226,7 @@ test "a chat's picture slow to come whose size is not known: the bytes here so f
 ///|
 test "a chat's picture slow to come: the whole of what stands in for it breathing, no pill until it is heard of, still once it is here" {
   let images = sfbase::ChatImages::new()
-  let answer : mbt_compat::Ref[(Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ref_new(fn(_) { })
+  let answer : signals::Ref[(Result[(mbt_compat::MbtJson, Option[Bytes]), mbt_compat::MbtJson]) -> Unit] = mbt_compat::ref_new(fn(_) { })
   let t = image_tester_asking(images, fn(_, done) { answer.v = done })
   t.draw()
   t.run_for(sfpages::coming_after_ms + sfpages::coming_in_ms)
@@ -293,7 +294,7 @@ test "a chat's picture coming pill: 24pt scrim capsule (no glass), concentric ri
   }
   for scale in [1.0, 1.3, 2.0] {
     let images = sfbase::ChatImages::new()
-    let heard : mbt_compat::Ref[(mbt_compat::MbtJson) -> Unit] = mbt_compat::ref_new(fn(_) { })
+    let heard : signals::Ref[(mbt_compat::MbtJson) -> Unit] = mbt_compat::ref_new(fn(_) { })
     let t = image_tester_asking(images, fn(h, _) { heard.v = h })
     t.set_font_scale(scale)
     t.draw()
@@ -319,7 +320,7 @@ test "a chat's picture coming pill: 24pt scrim capsule (no glass), concentric ri
   }
   for scale in [1.0, 1.3] {
     let images = sfbase::ChatImages::new()
-    let heard : mbt_compat::Ref[(mbt_compat::MbtJson) -> Unit] = mbt_compat::ref_new(fn(_) { })
+    let heard : signals::Ref[(mbt_compat::MbtJson) -> Unit] = mbt_compat::ref_new(fn(_) { })
     let t = image_tester_asking(images, fn(h, _) { heard.v = h })
     t.set_font_scale(scale)
     t.draw()

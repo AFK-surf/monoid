@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "halt"
 import "mbt_compat"
 import "sfbase"
@@ -50,17 +51,17 @@ test "words sent after a card's answer stay under it: from the press to rest no 
       let (deliver, answer_in, end_in) = sffixture::fix_pace.v
       // (till their answer has come and the turn is over, and what that sets off is at rest)
       let rest = sent + deliver + answer_in + end_in + 2.0 * ui::move_most_ms
-      let last : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+      let last : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
       let mut worst = 0.0
       let mut worst_at = ""
       while t.time() < rest {
         t.frame()
         let said = t.words_said()
-        let n : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+        let n : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
         for w in said {
           n.set(w.0, mbt_compat::ordered_map_get_mapkey(n, w.0).unwrap_or(0) + 1)
         }
-        let seen : mbt_compat::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
+        let seen : collections::OrderedMap[String, Double] = mbt_compat::ordered_map_new()
         for w in said {
           if mbt_compat::ordered_map_get_mapkey(n, w.0) == Some(1) && w.5 > 0.0 && w.2 < field && w.2 + w.4 > 0.0 {
             seen.set(w.0, w.2)

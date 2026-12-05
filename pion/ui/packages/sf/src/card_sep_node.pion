@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
+import "collections"
 import "mbt_compat"
 import "motion"
 import "signals"
@@ -25,8 +26,8 @@ import "view"
 /// below its main row inside the same `card_piece_node`.
 pub struct CardRowLit {
   priv made : signals::Signal[Int]
-  priv tops : mbt_compat::OrderedMap[String, Array[view::View]]
-  priv bots : mbt_compat::OrderedMap[String, (view::View, Bool)]
+  priv tops : collections::OrderedMap[String, Array[view::View]]
+  priv bots : collections::OrderedMap[String, (view::View, Bool)]
 }
 
 ///|
@@ -95,7 +96,7 @@ pub fn CardRowLit::bind_top(self : CardRowLit, key : String, v : view::View) -> 
 ///|
 /// Register the main interactive node `v` for a reused row whose key changes reactively (`key()`).
 pub fn CardRowLit::bind_top_now(self : CardRowLit, key : () -> String, v : view::View) -> Unit {
-  let cur : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let cur : signals::Ref[String] = mbt_compat::ref_new("")
   let set_key = fn(next : String) {
     let prev = cur.v
     if prev == next {

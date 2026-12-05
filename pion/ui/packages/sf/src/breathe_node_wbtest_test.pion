@@ -93,7 +93,7 @@ test "breathing as a node: follows breathe_want at each moment of its breath" {
 test "stopped, back to whole over dur_ms from the moment it stopped, then no frame asked of it; waiting again, breathing again; failed, whole" {
   let waits = signals::signal(true)
   let failed = signals::signal(false)
-  let root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let root : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let t = ui::Tester::new(fn(c) { ui::old_views_here(c) }, tree=fn(r) {
     root.v = Some(r)
     breathe_square(r, waits, fn() { failed.get() })

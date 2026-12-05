@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -2086,7 +2087,7 @@ fn long_message_open(calls : Array[(String, mbt_compat::MbtJson)], n : Int) -> (
 /// The fixture's chat s-c1 with its message `seq` changed by `change` (its fields, as the core says them), the others'
 /// files none (no picture of theirs decoded as the list is read up), opened with its page's inside nodes on 小屏, its
 /// calls kept in `calls`.
-fn message_changed_open(calls : Array[(String, mbt_compat::MbtJson)], seq : Int, change : (mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit, finger? : Bool, others? : (Int, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit) -> ui::Tester {
+fn message_changed_open(calls : Array[(String, mbt_compat::MbtJson)], seq : Int, change : (collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit, finger? : Bool, others? : (Int, collections::OrderedMap[String, mbt_compat::MbtJson]) -> Unit) -> ui::Tester {
   let finger = match finger { Some(__mbt_v) => __mbt_v, None => false }
   let others = match others { Some(__mbt_v) => __mbt_v, None => fn(_, _) { } }
 
@@ -2096,7 +2097,7 @@ fn message_changed_open(calls : Array[(String, mbt_compat::MbtJson)], seq : Int,
   let src : sfbase::Source = { let __mbt_su_b_557 = base; let __mbt_su_f_558 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push((name, params))
     (base.call)(name, params, done)
-  }; let __mbt_su_f_559 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_559 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(v)) else { return tp }
     let o = v.copy()
@@ -3236,7 +3237,7 @@ test "a chat opened already away from its end with unread messages, on 小屏 an
       sf::presenters_reset()
       let base = sffixture::fixture("chat-subchats-jobs")
       let latest_called = mbt_compat::ref_new(false)
-      let src : sfbase::Source = { let __mbt_su_b_823 = base; let __mbt_su_f_824 : () -> Bool = fn() { true }; let __mbt_su_f_825 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(topic, params) {
+      let src : sfbase::Source = { let __mbt_su_b_823 = base; let __mbt_su_f_824 : () -> Bool = fn() { true }; let __mbt_su_f_825 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(topic, params) {
         let got = (base.topic_read)(topic, params)
         guard topic == "chat" && got.value is Some(mbt_compat::MbtJson::Object(o)) else { return got }
         let out = o.copy()

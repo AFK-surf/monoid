@@ -50,7 +50,7 @@ pub fn beside_panel_node(parent : view::View, open : () -> Bool, anchor : (view:
       .alpha(.By(fn() { look().alpha }), loc="src/controls/beside_panel_node.mbt:42:9-43:42@ui")
       .scale(.By(fn() { look().sx }), about=.FromBeside, max_shift=pop_max_shift, loc="src/controls/beside_panel_node.mbt:42:9-44:82@ui")
       |> ignore
-      let body_focus : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      let body_focus : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
       // (what it holds, as a small panel's body is: scrolling where the window leaves it short, out to its sides)
       p.box(fn(b) {
         let scroll = view::Scroll::new()

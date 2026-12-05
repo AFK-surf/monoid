@@ -147,7 +147,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.board_staged.clear()
   self.board_pictures.clear()
   self.projects_info.clear()
-  self.drive_folders.clear()
+  let drive_replies = self.drive_folders.clear()
   self.browse_held.clear()
   self.reader_books.clear()
   self.station_origins.clear()
@@ -161,6 +161,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (what is held open for the page is the account's: let go of under the account's new epoch, its `auth_stale`
   // said after what was waiting to go out was dropped)
   self.open_calls_let_go()
+  self.drive_replies_stale(drive_replies)
   self.rows_memo = views::RowsMemo::new()
   self.project_pages.clear()
   self.pending_dirty_rows.clear()

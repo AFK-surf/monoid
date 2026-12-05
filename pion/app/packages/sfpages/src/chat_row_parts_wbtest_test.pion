@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
+import "collections"
 import "mbt_compat"
 import "sf"
 import "sfbase"
@@ -31,7 +32,7 @@ fn rp_view(last : mbt_compat::MbtJson, elsewhere? : Bool) -> sfbase::ChatView {
 
   let messages : Array[mbt_compat::MbtJson] = []
   for i in 0..<12 {
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(i.to_double() + 1.0, Option::None)), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("ts\{i + 1}")), ("authorKind", mbt_compat::MbtJson::String("person")), ("author", mbt_compat::MbtJson::String("林")), ("text", mbt_compat::MbtJson::String("第\{i + 1}条：列表的高度量过一次就记住")), ("by", sffixture::by_person("林")), ("createdAt", mbt_compat::MbtJson::Number(i.to_double() + 1.0, Option::None)), ("time", sffixture::ago("5 分钟前", "2026-11-11 21:02"))])
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(i.to_double() + 1.0, Option::None)), ("thread", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("ts\{i + 1}")), ("authorKind", mbt_compat::MbtJson::String("person")), ("author", mbt_compat::MbtJson::String("林")), ("text", mbt_compat::MbtJson::String("第\{i + 1}条：列表的高度量过一次就记住")), ("by", sffixture::by_person("林")), ("createdAt", mbt_compat::MbtJson::Number(i.to_double() + 1.0, Option::None)), ("time", sffixture::ago("5 分钟前", "2026-11-11 21:02"))])
     if elsewhere && i == 11 {
       m.set("elsewhere", mbt_compat::MbtJson::Array([last]))
     }

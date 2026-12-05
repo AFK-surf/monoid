@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "settings"
 import "sfbase"
@@ -61,11 +62,11 @@ fn sw_drawn_now(w : String) -> Option[(Double, Double, Double)] {
 fn sw_run(screen : (String, Double, Double, Int), said : Bool) -> (Array[SwTold], Double, Double, Array[SwDrawn]) {
   let (_, w, h, platform) = screen
   new_run()
-  let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let clock : signals::Ref[Double] = mbt_compat::ref_new(0.0)
   sffixture::fix_clock.v = Some(fn() { clock.v })
   let base = sffixture::fixture("chat")
   let told : Array[SwTold] = []
-  let now : mbt_compat::Ref[() -> Double] = mbt_compat::ref_new(fn() { -1.0 })
+  let now : signals::Ref[() -> Double] = mbt_compat::ref_new(fn() { -1.0 })
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_1.topic_read, topic_key: __mbt_su_b_1.topic_key, topic_keyed: __mbt_su_b_1.topic_keyed, topic_scope: __mbt_su_b_1.topic_scope, topic_alive: __mbt_su_b_1.topic_alive, topic_lease_own: __mbt_su_b_1.topic_lease_own, waits: __mbt_su_b_1.waits, generation: __mbt_su_b_1.generation, call: fn(name, params, done) {
     if name == "client.focus" {
       match settings::field(Some(params), "chat") {
@@ -90,7 +91,7 @@ fn sw_run(screen : (String, Double, Double, Int), said : Bool) -> (Array[SwTold]
   let frames : Array[SwDrawn] = []
   t.each_frame(Some(fn() { frames.push(SwDrawn::{ at: t.time(), words: sw_drawn_now(sw_words) }) }))
   sffixture::fix_later(fix_said_ms, fn() {
-    let extra : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = if said {
+    let extra : collections::OrderedMap[String, mbt_compat::MbtJson] = if said {
       ({ let __mbt_pairs_80_7 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("ana171")), ("said", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_80_7) })
     } else {
       ({ let __mbt_pairs_82_7 : Array[(String, mbt_compat::MbtJson)] = [("ts", mbt_compat::MbtJson::String("ana171"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_82_7) })

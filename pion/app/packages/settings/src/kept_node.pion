@@ -184,7 +184,7 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
       })
     }
     k if k.starts_with("chat/") => {
-      let last : mbt_compat::Ref[Option[(Int, mbt_compat::MbtJson)]] = mbt_compat::ref_new(Option::None)
+      let last : signals::Ref[Option[(Int, mbt_compat::MbtJson)]] = mbt_compat::ref_new(Option::None)
       let now = fn() {
         let all = chats()
         let mut at = None
@@ -514,7 +514,7 @@ pub fn kept_chat_node(v : view::View, core : Core, station : String, thread : In
         }, danger=true, chevron=false, loc="src/sfapp/settings/kept_node.mbt:564:13-581:14@stillfail")
       }, loc="src/sfapp/settings/kept_node.mbt:563:11-582:13@stillfail")
       k => {
-        let last : mbt_compat::Ref[Option[(Int, mbt_compat::MbtJson)]] = mbt_compat::ref_new(Option::None)
+        let last : signals::Ref[Option[(Int, mbt_compat::MbtJson)]] = mbt_compat::ref_new(Option::None)
         let now = fn() {
           let all = files()
           let mut at = None

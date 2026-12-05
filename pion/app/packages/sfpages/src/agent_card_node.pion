@@ -365,8 +365,8 @@ pub fn agent_waited_words(now : Double, a : Option[mbt_compat::MbtJson]) -> Stri
 /// `since` says another.
 pub fn agent_card_seconds(v : view::View, src : sfbase::Source, since : () -> Option[(Double, Option[Double])]) -> () -> Int {
   let tick : signals::Signal[Int] = signals::signal(0)
-  let stop : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
-  let cur_since : mbt_compat::Ref[Option[(Double, Option[Double])]] = mbt_compat::ref_new(Option::None)
+  let stop : signals::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  let cur_since : signals::Ref[Option[(Double, Option[Double])]] = mbt_compat::ref_new(Option::None)
   let active = mbt_compat::ref_new(false)
   let first_enter = mbt_compat::ref_new(true)
   let restart = fn(k : Option[(Double, Option[Double])]) {

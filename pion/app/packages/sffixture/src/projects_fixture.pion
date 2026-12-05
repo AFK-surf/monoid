@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: b4b539fc9b8ed46bd89b64a954cb38e4024f802804495bc9bf6dd9b28bb5e61c
 
+import "collections"
 import "mbt_compat"
 import "settings"
 
@@ -103,7 +104,7 @@ pub fn fx_projects_reset() -> Unit {
 
 ///|
 fn fx_list_groups_json() -> mbt_compat::MbtJson {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   { let __mbt_mit_105 = mbt_compat::ordered_map_iter_lazy(fx_list_groups); while true { match (__mbt_mit_105.next)() { Some((k, v)) => {
     m.set(k, mbt_compat::MbtJson::String(v))
   }, None => break } } }
@@ -112,7 +113,7 @@ fn fx_list_groups_json() -> mbt_compat::MbtJson {
 
 ///|
 fn fx_group_collapsed_json() -> mbt_compat::MbtJson {
-  let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   { let __mbt_mit_114 = mbt_compat::ordered_map_iter_lazy(fx_group_collapsed); while true { match (__mbt_mit_114.next)() { Some((k, v)) => {
     m.set(k, mbt_compat::MbtJson::String(v))
   }, None => break } } }
@@ -150,7 +151,7 @@ fn fx_apply_prefs_list_groups(params : mbt_compat::MbtJson) -> Unit {
 /// `projects-sticky-quiet` (all quiet), strictly isolated behind `fx_projects_on`.
 fn fx_sticky_days(quiet : Bool) -> Array[mbt_compat::MbtJson] {
   let specs : Array[(String, String, Array[(String, String, String, Bool)])] = [("", "今天", [("整理本周迭代排期", "已同步各方结论", "", false), ("复盘线上告警收敛", "误报率下降 60%", "", false), ("梳理测试机资源清单", "已更新到共享表", "", false)]), ("alpha-api", "今天", [("网关限流策略评审", "按租户令牌桶分档", "", false), ("清理废弃的 v1 接口", "确认无外部调用方", "", false), ("补齐 OpenAPI 校验", "已覆盖全部 POST 路由", "", false), ("优化批量查询 SQL", "P99 降到 12ms", "", false)]), ("board", "今天", [("看板列拖拽排序微调", "跟手阻尼已对齐设计稿", "", false), ("筛选栏支持多标签组合", "单测全部通过", "", false), ("补齐卡片快捷键说明", "已补充到帮助面板", "", false), ("排查长标题截断高度", "1.3x 字号下无溢出", "", false)]), ("design-system", "昨天", [("统一浮层圆角与描边", "全部切到 control_edge", "", false), ("暗色主题对比度核对", "满足 AA 级对比度", "", false), ("液态玻璃胶囊参数校准", "高光折射已调顺", "", false), ("整理图标库缺失矢量", "补齐 4 个方向箭头", "", false)]), ("infra-ops", "昨天", [("升级构建节点缓存策略", "冷启动缩至 20 秒", "", false), ("排查东京站磁盘占用", "已释放 48 GB 旧镜像", "", false), ("证书自动续期演练", "预演脚本零报错", "", false), ("日志归档压缩比验证", "zstd 级别调至 6", "", false)]), ("mobile-shell", "昨天", [("重构小屏底栏回落动画", "正在运行 120fps 轨迹回归", if quiet { "" } else { "run" }, false), ("适配折叠屏半开态高度", "已核对安全区边距", "", false), ("修复软键盘弹起遮挡", "底部胶囊自动退让", "", false), ("手势返回边缘热区微调", "与列表滑动无冲突", "", false)]), ("monoid", "本周", [("分组吸顶交互细节确认", "需要确认底部胶囊文案口径", if quiet { "" } else { "block" }, !quiet), ("虚拟列表增量无障碍校验", "全量与增量结果一致", "", false), ("收起分组原地锚定测试", "4 档帧率全部绿灯", "", false), ("清理平铺模式冗余绑定", "节点数保持零增长", "", false)]), ("release-qa", "本周", [("发布前夜间回归失败排查", "发现一处签名证书过期", if quiet { "" } else { "failed" }, false), ("整理 Beta 1420 更新日志", "已完成中英文双语核对", if quiet { "" } else { "done" }, !quiet), ("核对安卓安装包体积预算", "较上版减少 180 KB", "", false), ("全端离线缓存恢复验收", "冷启恢复耗时 < 80ms", "", false)])]
-  let by_day : mbt_compat::OrderedMap[String, Array[mbt_compat::MbtJson]] = mbt_compat::ordered_map_new()
+  let by_day : collections::OrderedMap[String, Array[mbt_compat::MbtJson]] = mbt_compat::ordered_map_new()
   let day_order : Array[String] = []
   let mut seq = 100
   for spec in specs {
@@ -167,7 +168,7 @@ fn fx_sticky_days(quiet : Bool) -> Array[mbt_compat::MbtJson] {
     for c in chats {
       let (title, summary, st, unread) = c
       seq += 1
-      let extra : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("last", last(summary))])
+      let extra : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("last", last(summary))])
       if proj != "" {
         extra.set("project", mbt_compat::MbtJson::String(proj))
       }
@@ -210,7 +211,7 @@ fn fx_sticky_days(quiet : Bool) -> Array[mbt_compat::MbtJson] {
 
 ///|
 /// Decorate `chats` topic output when `fx_projects_on` is true; returns `v` untouched when false.
-fn fx_decorate_chats(v : mbt_compat::MbtJson, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], mode? : String) -> mbt_compat::MbtJson {
+fn fx_decorate_chats(v : mbt_compat::MbtJson, params : collections::OrderedMap[String, mbt_compat::MbtJson], mode? : String) -> mbt_compat::MbtJson {
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "" }
 
   if !fx_projects_on.v {
@@ -321,7 +322,7 @@ fn fx_decorate_chat_item(raw : mbt_compat::MbtJson, idx : Int) -> mbt_compat::Mb
 }
 
 ///|
-fn fx_item_matches_filters(item : mbt_compat::MbtJson, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+fn fx_item_matches_filters(item : mbt_compat::MbtJson, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
   let s = Some(item)
   if mbt_compat::ordered_map_get_mapkey(params, "unread") is Some(mbt_compat::MbtJson::True) && !settings::flag(s, "unread") {
     return false
@@ -351,7 +352,7 @@ fn fx_item_matches_filters(item : mbt_compat::MbtJson, params : mbt_compat::Orde
 
 ///|
 fn fx_build_groups(new_days : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::MbtJson] {
-  let by_proj : mbt_compat::OrderedMap[String, Array[(String, mbt_compat::MbtJson)]] = mbt_compat::ordered_map_new()
+  let by_proj : collections::OrderedMap[String, Array[(String, mbt_compat::MbtJson)]] = mbt_compat::ordered_map_new()
   let proj_order : Array[String] = []
   let unclass : Array[(String, mbt_compat::MbtJson)] = []
   // Pinned chats stay inside their own project group (or unified unclassified), pinned first,
@@ -410,7 +411,7 @@ fn fx_build_groups(new_days : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::M
       if tone == "wait" || st == "block" || settings::text(rs, "stateLead") == "need" { asking += 1 }
       if settings::flag(rs, "unread") || tone == "done" { unread += 1 }
     }
-    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("kind", mbt_compat::MbtJson::String(kind)), ("label", mbt_compat::MbtJson::String(label)), ("chatCount", mbt_compat::MbtJson::Number(sorted_rows.length().to_double(), Option::None)), ("runningCount", mbt_compat::MbtJson::Number(running.to_double(), Option::None)), ("alertCount", mbt_compat::MbtJson::Number(alert.to_double(), Option::None)), ("askingCount", mbt_compat::MbtJson::Number(asking.to_double(), Option::None)), ("unreadCount", mbt_compat::MbtJson::Number(unread.to_double(), Option::None)), ("items", mbt_compat::MbtJson::Array(sorted_rows))])
+    let m : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String(key)), ("kind", mbt_compat::MbtJson::String(kind)), ("label", mbt_compat::MbtJson::String(label)), ("chatCount", mbt_compat::MbtJson::Number(sorted_rows.length().to_double(), Option::None)), ("runningCount", mbt_compat::MbtJson::Number(running.to_double(), Option::None)), ("alertCount", mbt_compat::MbtJson::Number(alert.to_double(), Option::None)), ("askingCount", mbt_compat::MbtJson::Number(asking.to_double(), Option::None)), ("unreadCount", mbt_compat::MbtJson::Number(unread.to_double(), Option::None)), ("items", mbt_compat::MbtJson::Array(sorted_rows))])
     if !day_breaks.is_empty() {
       m.set("dayBreaks", mbt_compat::MbtJson::Array(day_breaks))
     }
@@ -437,7 +438,7 @@ fn fx_build_groups(new_days : Array[mbt_compat::MbtJson]) -> Array[mbt_compat::M
 
 ///|
 /// Decorate `chat` topic output when `fx_projects_on` is true; returns `v` untouched when false.
-fn fx_decorate_chat(v : mbt_compat::MbtJson, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
+fn fx_decorate_chat(v : mbt_compat::MbtJson, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> mbt_compat::MbtJson {
   if !fx_projects_on.v {
     return v
   }
@@ -471,7 +472,7 @@ fn fx_decorate_chat(v : mbt_compat::MbtJson, params : mbt_compat::OrderedMap[Str
       let seq = settings::number(Some(last), "seq").to_int()
       let pk = station + ":" + seq.to_string()
       let (st, rp) = mbt_compat::ordered_map_get_mapkey(fx_proposal_state, pk).unwrap_or(("pending", Option::None))
-      let prop : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("prop-1")), ("name", mbt_compat::MbtJson::String("chat-projects")), ("note", mbt_compat::MbtJson::String("Agent 与人协作的 Chat 分类系统")), ("refs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("AFK-surf/monoid")])), ("proposer", mbt_compat::MbtJson::String("agent")), ("status", mbt_compat::MbtJson::String(st))])
+      let prop : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("prop-1")), ("name", mbt_compat::MbtJson::String("chat-projects")), ("note", mbt_compat::MbtJson::String("Agent 与人协作的 Chat 分类系统")), ("refs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("AFK-surf/monoid")])), ("proposer", mbt_compat::MbtJson::String("agent")), ("status", mbt_compat::MbtJson::String(st))])
       match rp {
         Some(p) => prop.set("resolvedProject", mbt_compat::MbtJson::String(p))
         None => ()
@@ -487,7 +488,7 @@ fn fx_decorate_chat(v : mbt_compat::MbtJson, params : mbt_compat::OrderedMap[Str
 
 ///|
 /// Handle `projects`, `project`, and `tags` topics when `fx_projects_on` is true.
-fn fx_projects_topic(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+fn fx_projects_topic(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
   if !fx_projects_on.v {
     return Option::None
   }
@@ -504,7 +505,7 @@ fn fx_projects_topic(name : String, params : mbt_compat::OrderedMap[String, mbt_
       } else {
         mbt_compat::arr_filter(rows, fn(r) { mbt_compat::str_to_lower(settings::text(Some(r), "name")).contains(q) })
       }
-      let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(filtered)), ("total", mbt_compat::MbtJson::Number(3.0, Option::None)), ("unclassifiedCount", mbt_compat::MbtJson::Number(3.0, Option::None)), ("crossCount", mbt_compat::MbtJson::Number(0.0, Option::None))])
+      let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(filtered)), ("total", mbt_compat::MbtJson::Number(3.0, Option::None)), ("unclassifiedCount", mbt_compat::MbtJson::Number(3.0, Option::None)), ("crossCount", mbt_compat::MbtJson::Number(0.0, Option::None))])
       if cur == "" && q == "" {
         out.set("nextCursor", mbt_compat::MbtJson::String("p2"))
       }
@@ -519,7 +520,7 @@ fn fx_projects_topic(name : String, params : mbt_compat::OrderedMap[String, mbt_
       } else {
         mbt_compat::arr_filter(rows, fn(r) { mbt_compat::str_to_lower(settings::text(Some(r), "name")).contains(q) })
       }
-      let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(filtered)), ("total", mbt_compat::MbtJson::Number(3.0, Option::None))])
+      let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array(filtered)), ("total", mbt_compat::MbtJson::Number(3.0, Option::None))])
       if cur == "" && q == "" {
         out.set("nextCursor", mbt_compat::MbtJson::String("t2"))
       }
@@ -530,11 +531,11 @@ fn fx_projects_topic(name : String, params : mbt_compat::OrderedMap[String, mbt_
       let (note, refs, rev) = mbt_compat::ordered_map_get_mapkey(fx_project_notes, pname).unwrap_or(("第一页项目说明。第二页补充说明。", ["AFK-surf/monoid", "https://github.com/AFK-surf/monoid"], "rev0000000000001"))
       if cur == "" {
         // Page 1: first part of note + nextCursor "r:0"
-        let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(pname)), ("note", mbt_compat::MbtJson::String(note)), ("refs", mbt_compat::MbtJson::Array([])), ("updatedAt", mbt_compat::MbtJson::Number(1795610000.0, Option::None)), ("infoRevision", mbt_compat::MbtJson::String(rev)), ("chatCount", mbt_compat::MbtJson::Number(14.0, Option::None)), ("runningCount", mbt_compat::MbtJson::Number(2.0, Option::None)), ("askingCount", mbt_compat::MbtJson::Number(1.0, Option::None)), ("unreadCount", mbt_compat::MbtJson::Number(3.0, Option::None)), ("nextCursor", mbt_compat::MbtJson::String("r:0"))])
+        let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(pname)), ("note", mbt_compat::MbtJson::String(note)), ("refs", mbt_compat::MbtJson::Array([])), ("updatedAt", mbt_compat::MbtJson::Number(1795610000.0, Option::None)), ("infoRevision", mbt_compat::MbtJson::String(rev)), ("chatCount", mbt_compat::MbtJson::Number(14.0, Option::None)), ("runningCount", mbt_compat::MbtJson::Number(2.0, Option::None)), ("askingCount", mbt_compat::MbtJson::Number(1.0, Option::None)), ("unreadCount", mbt_compat::MbtJson::Number(3.0, Option::None)), ("nextCursor", mbt_compat::MbtJson::String("r:0"))])
         Some(mbt_compat::MbtJson::Object(out))
       } else {
         // Page 2 (final): refs + consistent infoRevision, no nextCursor
-        let out : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(pname)), ("refs", mbt_compat::MbtJson::Array(mbt_compat::arr_map(refs, mbt_compat::MbtJson::string))), ("updatedAt", mbt_compat::MbtJson::Number(1795610000.0, Option::None)), ("infoRevision", mbt_compat::MbtJson::String(rev)), ("chatCount", mbt_compat::MbtJson::Number(14.0, Option::None)), ("runningCount", mbt_compat::MbtJson::Number(2.0, Option::None)), ("askingCount", mbt_compat::MbtJson::Number(1.0, Option::None)), ("unreadCount", mbt_compat::MbtJson::Number(3.0, Option::None))])
+        let out : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(pname)), ("refs", mbt_compat::MbtJson::Array(mbt_compat::arr_map(refs, mbt_compat::MbtJson::string))), ("updatedAt", mbt_compat::MbtJson::Number(1795610000.0, Option::None)), ("infoRevision", mbt_compat::MbtJson::String(rev)), ("chatCount", mbt_compat::MbtJson::Number(14.0, Option::None)), ("runningCount", mbt_compat::MbtJson::Number(2.0, Option::None)), ("askingCount", mbt_compat::MbtJson::Number(1.0, Option::None)), ("unreadCount", mbt_compat::MbtJson::Number(3.0, Option::None))])
         Some(mbt_compat::MbtJson::Object(out))
       }
     }
@@ -592,12 +593,12 @@ fn fx_projects_call(f : Fixture, name : String, params : mbt_compat::MbtJson, do
       }
       fx_proposal_state.set(pk, (st, rp))
       f.changed()
-      let prop : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("status", mbt_compat::MbtJson::String(st))])
+      let prop : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("status", mbt_compat::MbtJson::String(st))])
       match rp {
         Some(p) => prop.set("resolvedProject", mbt_compat::MbtJson::String(p))
         Option::None => ()
       }
-      let res : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("ok", mbt_compat::MbtJson::True), ("alreadyResolved", mbt_compat::MbtJson::False), ("proposal", mbt_compat::MbtJson::Object(prop))])
+      let res : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("ok", mbt_compat::MbtJson::True), ("alreadyResolved", mbt_compat::MbtJson::False), ("proposal", mbt_compat::MbtJson::Object(prop))])
       done(Ok(mbt_compat::MbtJson::Object(res)))
       true
     }

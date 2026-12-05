@@ -9,6 +9,7 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
@@ -23,7 +24,7 @@ import "view"
 
 ///|
 /// The sample as nodes (what `waiting_node` is given).
-fn bones_sample_node(v : view::View, pressed : mbt_compat::Ref[Int]) -> Unit {
+fn bones_sample_node(v : view::View, pressed : signals::Ref[Int]) -> Unit {
   group_node(v, fn(g) {
     link_row_node(g, fn() { sample_words(6) }, fn() { pressed.v += 1 }, note=fn() { sample_words(bones_note) }, loc="src/controls/waiting_node_wbtest.mbt:14:5-14:114@ui")
     link_row_node(g, fn() { sample_words(4) }, fn() { pressed.v += 1 }, value=fn() { sample_words(3) }, loc="src/controls/waiting_node_wbtest.mbt:15:5-15:106@ui")
@@ -80,7 +81,7 @@ fn bones_sample_node(v : view::View, pressed : mbt_compat::Ref[Int]) -> Unit {
 
 ///|
 /// The sample waiting, 390 by 600 to touch, as nodes; what was pressed counted.
-fn bones_tester(pressed : mbt_compat::Ref[Int]) -> ui::Tester {
+fn bones_tester(pressed : signals::Ref[Int]) -> ui::Tester {
   let images = [(bones_picture, 80, 80)]
   // (the library's theme, the tree's too, as the app's view sets it: begin)
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, images=images, finish=false, w=390.0, h=600.0, platform=2, loc="src/controls/waiting_node_wbtest.mbt:72:11-72:109@ui")

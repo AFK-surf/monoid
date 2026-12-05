@@ -23,8 +23,8 @@ pub struct HeadState {
   priv name : signals::Signal[String]
   priv tools : signals::Signal[Array[String]]
   priv awake : signals::Signal[Bool]
-  priv closed : mbt_compat::Ref[Int]
-  priv at_once : mbt_compat::Ref[Bool]
+  priv closed : signals::Ref[Int]
+  priv at_once : signals::Ref[Bool]
 }
 
 ///|

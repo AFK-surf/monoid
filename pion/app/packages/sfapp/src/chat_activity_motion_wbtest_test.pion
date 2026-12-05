@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "core"
 import "mbt_compat"
 import "settings"
@@ -42,17 +43,17 @@ import "view"
 // moved to 00_init_order_test.pion: cam_ending_msg
 
 ///|
-fn cam_is_chat(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
+fn cam_is_chat(name : String, params : collections::OrderedMap[String, mbt_compat::MbtJson]) -> Bool {
   name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == cam_ref.session
 }
 
 ///|
 fn cam_agent_json(status : String, started : Bool, since : Option[Double], last_turn_id : String) -> mbt_compat::MbtJson {
-  let last_turn : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  let last_turn : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
   if last_turn_id != "" {
     last_turn.set("id", mbt_compat::MbtJson::String(last_turn_id))
   }
-  let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1")), ("name", mbt_compat::MbtJson::String("Claude")), ("provider", mbt_compat::MbtJson::String("anthropic")), ("model", mbt_compat::MbtJson::String("claude")), ("status", mbt_compat::MbtJson::String(status)), ("session", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1")), ("runtime", mbt_compat::MbtJson::String("claude")), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic")), ("name", mbt_compat::MbtJson::String("Anthropic"))]))), ("agentText", mbt_compat::MbtJson::String("Claude")), ("status", mbt_compat::MbtJson::String(status)), ("lastTurn", mbt_compat::MbtJson::Object(last_turn))])))])
+  let o : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1")), ("name", mbt_compat::MbtJson::String("Claude")), ("provider", mbt_compat::MbtJson::String("anthropic")), ("model", mbt_compat::MbtJson::String("claude")), ("status", mbt_compat::MbtJson::String(status)), ("session", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("s-c1")), ("runtime", mbt_compat::MbtJson::String("claude")), ("maker", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("anthropic")), ("name", mbt_compat::MbtJson::String("Anthropic"))]))), ("agentText", mbt_compat::MbtJson::String("Claude")), ("status", mbt_compat::MbtJson::String(status)), ("lastTurn", mbt_compat::MbtJson::Object(last_turn))])))])
   if started {
     o.set("started", mbt_compat::MbtJson::True)
   }
@@ -65,7 +66,7 @@ fn cam_agent_json(status : String, started : Bool, since : Option[Double], last_
 
 ///|
 fn cam_agent_msg_json(seq : Int, body : String, ending : String) -> mbt_compat::MbtJson {
-  let extra : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("ts", mbt_compat::MbtJson::String("17954265\{seq}.000000")), ("said", mbt_compat::MbtJson::True)])
+  let extra : collections::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("ts", mbt_compat::MbtJson::String("17954265\{seq}.000000")), ("said", mbt_compat::MbtJson::True)])
   if ending != "" {
     extra.set("ending", mbt_compat::MbtJson::String(ending))
   }
@@ -95,14 +96,14 @@ fn cam_change(h : CamHeld, ops : Array[mbt_compat::MbtJson]) -> Unit {
 }
 
 ///|
-fn cam_open(init_agent : mbt_compat::MbtJson, clock : mbt_compat::Ref[Double], extra_msgs? : Array[mbt_compat::MbtJson]) -> (ui::Tester, CamHeld) {
+fn cam_open(init_agent : mbt_compat::MbtJson, clock : signals::Ref[Double], extra_msgs? : Array[mbt_compat::MbtJson]) -> (ui::Tester, CamHeld) {
   let extra_msgs = match extra_msgs { Some(__mbt_v) => __mbt_v, None => [] }
 
   new_run()
   sf::presenters_reset()
   let base = sffixture::fixture("chat")
   let held : CamHeld = CamHeld::{ value: Option::None, version: 0, changes: signals::signal(0), ops: Option::None }
-  let inner : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { clock.v }; let __mbt_su_f_3 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let inner : sfbase::Source = { let __mbt_su_b_1 = base; let __mbt_su_f_2 : () -> Double = fn() { clock.v }; let __mbt_su_f_3 : (String, collections::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard cam_is_chat(name, params) else { return t }
     held.changes.get() |> ignore
@@ -208,7 +209,7 @@ fn cam_chat_list() -> Option[view::ListSeen] {
 
 ///|
 test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly and fades clock in" {
-  let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(100000.0)
+  let clock : signals::Ref[Double] = mbt_compat::ref_new(100000.0)
   let (t, held) = cam_open(cam_agent_json("idle", false, Option::None, ""), clock, extra_msgs=[cam_person_msg_json(350, cam_base_msg)])
   let base_y = match p4_word_y(t, cam_base_msg) {
     Some(y) => y
@@ -269,7 +270,7 @@ fn cam_open_card_msg_json(seq : Int) -> mbt_compat::MbtJson {
 
 ///|
 test "Chat Activity Anti-Silent-Snap: CoMoveWithBarrier hides mounted row before shows_at and fades in monotonically afterward" {
-  let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(100000.0)
+  let clock : signals::Ref[Double] = mbt_compat::ref_new(100000.0)
   let (t, held) = cam_open(cam_agent_json("idle", false, Option::None, ""), clock, extra_msgs=[cam_open_card_msg_json(350)])
   let working_words = sfbase::tr("android-chat.chat.working")
   let samples : Array[(Double, Double)] = []
@@ -316,7 +317,7 @@ test "Chat Activity Anti-Silent-Snap: CoMoveWithBarrier hides mounted row before
 
 ///|
 test "Chat Activity Anti-Silent-Snap: progress message agent_out_return keeps ring hidden during flight home and fades in after landing" {
-  let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(100000.0)
+  let clock : signals::Ref[Double] = mbt_compat::ref_new(100000.0)
   let (t, held) = cam_open(cam_agent_json("running", false, Some(clock.v - 5000.0), "t1"), clock, extra_msgs=[cam_person_msg_json(350, cam_base_msg)])
   let working_words = sfbase::tr("android-chat.chat.working")
   let init_wy = match cam_word_y_alpha(t, working_words) {
@@ -366,7 +367,7 @@ test "Chat Activity Anti-Silent-Snap: progress message agent_out_return keeps ri
 
 ///|
 test "Chat Activity Anti-Silent-Snap: ending message replacing linger activity leaves no empty foot_room when status is idle and last_turn is empty" {
-  let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(100000.0)
+  let clock : signals::Ref[Double] = mbt_compat::ref_new(100000.0)
   let (t, held) = cam_open(cam_agent_json("running", false, Some(clock.v - 5000.0), ""), clock, extra_msgs=[cam_person_msg_json(350, cam_base_msg)])
   // Measure normal resting gap between last visible row bottom and list foot_top
   let before_list = mbt_compat::opt_unwrap(cam_chat_list())
@@ -407,7 +408,7 @@ fn cam_avatar_discs(t : ui::Tester) -> Array[(Double, Double, Double, Double, In
 
 ///|
 test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring during Fold, flies avatar without overshoot or landing snap, and reveals neutral disc smoothly" {
-  let clock : mbt_compat::Ref[Double] = mbt_compat::ref_new(100000.0)
+  let clock : signals::Ref[Double] = mbt_compat::ref_new(100000.0)
   let (t, held) = cam_open(cam_agent_json("running", false, Some(clock.v - 5000.0), "t1"), clock, extra_msgs=[cam_person_msg_json(350, cam_base_msg)])
   let working_words = sfbase::tr("android-chat.chat.working")
   let init_wy = match cam_word_y_alpha(t, working_words) {

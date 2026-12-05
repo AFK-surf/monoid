@@ -44,9 +44,9 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
     let w = ws()
     settings::VaultScope::{ account: account(), workspace: w, vault: vault, item: item, vault_gen: settings::vault_gen_of(w, vault), stay_id: stay() }
   }
-  let dialog_revoked : mbt_compat::Ref[Option[signals::Signal[Bool]]] = mbt_compat::ref_new(Option::None)
-  let dialog_clear : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
-  let dialog_serial : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
+  let dialog_revoked : signals::Ref[Option[signals::Signal[Bool]]] = mbt_compat::ref_new(Option::None)
+  let dialog_clear : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let dialog_serial : signals::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
   let close_own_dialog = fn() {
     match dialog_revoked.v {
       Some(r) => {
@@ -93,7 +93,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
     let has = has_v && rv() is Some(_)
     (has_v, settings::flag(vv(), "open"), has_l, settings::flag(list(), "open"), has, plain())
   }
-  let prev_lock : mbt_compat::Ref[(Bool, Bool, Bool, Bool, Bool, Bool)] = mbt_compat::ref_new(signals::untracked(lock_state))
+  let prev_lock : signals::Ref[(Bool, Bool, Bool, Bool, Bool, Bool)] = mbt_compat::ref_new(signals::untracked(lock_state))
   v.reacts(lock_state, fn(now) {
     let was = prev_lock.v
     prev_lock.v = now
@@ -133,8 +133,8 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
       let rev : signals::Signal[Bool] = signals::signal(false)
       let open_stay = signals::untracked(stay)
       let open_scope = signals::untracked(scope_now)
-      let my_serial : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-      let my_clear : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+      let my_serial : signals::Ref[Int] = mbt_compat::ref_new(0)
+      let my_clear : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
       dialog_revoked.v = Some(rev)
       vault_editor_dialog(core, signals::untracked(ws), vault, Some((r, p)), plain=signals::untracked(plain), revoked=rev, on_clear_handle=fn(clear) {
         my_clear.v = Some(clear)
@@ -167,8 +167,8 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
     opened_then(fn(r, p) {
       close_own_dialog()
       let rev : signals::Signal[Bool] = signals::signal(false)
-      let my_serial : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-      let my_clear : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+      let my_serial : signals::Ref[Int] = mbt_compat::ref_new(0)
+      let my_clear : signals::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
       dialog_revoked.v = Some(rev)
       vault_about_dialog(core, signals::untracked(ws), vault, r, p, revoked=rev, on_clear_handle=fn(clear) {
         my_clear.v = Some(clear)

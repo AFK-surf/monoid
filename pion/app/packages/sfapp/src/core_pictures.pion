@@ -8,6 +8,7 @@
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
+import "collections"
 import "mbt_compat"
 import "signals"
 import "ui"
@@ -58,24 +59,24 @@ pub struct CorePictures {
 /// its fetch set off for the asking that follows, which `shown` makes as ever).
 pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kept : (String, (Option[Bytes]) -> Unit) -> Unit) -> CorePictures {
   // an address's image key once here, "" while it is asked
-  let keys : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+  let keys : collections::OrderedMap[String, String] = mbt_compat::ordered_map_new()
   // those that could not be had
-  let failed : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let failed : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   // those asked as the device holds them (`kept`): on their way (true), or not on the device (false)
-  let held : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let held : collections::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   // each address not here (asked, or could not be had) with each page's time on top it was put up in since it was first
   // asked (an address on two pages at once, each its own): let go of as it comes, what is here asked for no more
-  let put_up : mbt_compat::OrderedMap[String, mbt_compat::OrderedSet[Int]] = mbt_compat::ordered_map_new()
+  let put_up : collections::OrderedMap[String, collections::OrderedSet[Int]] = mbt_compat::ordered_map_new()
   // when each one here was last shown (a count of showings), and its bytes: those least lately shown, shown by no node
   // of the window's tree that reads them, let go of beyond core_pictures_most or core_pictures_bytes, asked of the core
   // again as they are shown again (which has them on the device: at once)
-  let used : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
-  let bytes_of : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let used : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let bytes_of : collections::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
   let tick = mbt_compat::ref_new(0)
   let total = mbt_compat::ref_new(0)
   // each address's answers so far, followed by all that read it (a node of the window's tree shown by it, read again as
   // its answer comes, whoever asked: an old view reads it every frame it is built)
-  let answers : mbt_compat::OrderedMap[String, signals::Signal[Int]] = mbt_compat::ordered_map_new()
+  let answers : collections::OrderedMap[String, signals::Signal[Int]] = mbt_compat::ordered_map_new()
   let answered = fn(url : String) -> signals::Signal[Int] {
     match mbt_compat::ordered_map_get_mapkey(answers, url) {
       Some(s) => s
@@ -134,7 +135,7 @@ pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kep
     let pages = match mbt_compat::ordered_map_get_mapkey(put_up, url) {
       Some(p) => p
       Option::None => {
-        let p : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+        let p : collections::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
         put_up.set(url, p)
         p
       }
