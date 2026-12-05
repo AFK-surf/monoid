@@ -86,13 +86,18 @@
     },
     {
       "ts_file": "station/test/log-export.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-settings.test.ts",
+          "test": "blackbox HTTP: log-export diagnostics settings (PUT /diagnostics/settings)"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "log redaction (home/email/key/quoted text), workspace id-only export, manager toggle, batching/retry/drop counters, INFO-before-WARN eviction, and traceId propagation"
+        "log redaction (home/email/key/quoted text), workspace id-only export, batching/retry/drop counters, INFO-before-WARN eviction, and traceId propagation"
       ],
-      "notes": "Telemetry log export pipeline is not yet unit-tested in Pion host_upkeep/station_ops."
+      "notes": "Live PUT /diagnostics/settings manager toggle, validation, and config.json telemetry persistence verified on real stillfail-station-pion binary; OTLP batching/redaction remains."
     },
     {
       "ts_file": "station/test/log-rotate.test.ts",
@@ -254,13 +259,19 @@
         {
           "file": "pion/station-host/host_sessions/src/media_marks_parity_test.pion",
           "test": "parity(marks): read positions are monotonic, personal hidden/muted/kept marks do not archive chat, and pins toggle"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-core.test.ts",
+          "test": "blackbox HTTP: marks (read, title, keep, hidden, muted, dismissed, closed-card, session pin/title/widget-state)"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "HTTP route validation for PUT /threads/:id/{read,title,closed-card}, POST /sessions/:key/title 80-char truncation, widget-state 16KB limit, and optionId-first close-card authorization"
+      "bugs_fixed": [
+        "host_sessions/src/member_marks.pion: PUT /threads/:id/{hidden,muted} HTTP response now returns {hidden}/{muted} matching Node without extra thread key"
       ],
-      "notes": "Core station_store mark mutations and personal_thread_mark read-only gate verified; full HTTP route & card-choice callback assertions remain."
+      "missing_assertions": [
+        "optionId-first close-card authorization callback (StationParts.cardChoice)"
+      ],
+      "notes": "Live HTTP member-door routes for read, hidden, muted, closed-card, session title 80-char truncation, pin, and widget-state 16KB cap verified on real stillfail-station-pion binary."
     },
     {
       "ts_file": "station/test/mcp.test.ts",
