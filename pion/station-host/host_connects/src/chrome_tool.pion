@@ -35,7 +35,7 @@ fn ChromeHost::tool(self : ChromeHost, w : World, s : Scope, session : String, a
     "endpoint" => {
       let at = agents_browser_ws(self.data,session)?
       let p = self.ensure(w,s)?
-      let _ = self.context(w,p,session)?
+      let _ = self.context(w,s,p,session)?
       "This chat's browser runs ("+p.binary+(if p.headless { ", headless" } else { "" })+").\n"+
       "DevTools for this chat: "+at+"\n\n"+
       "Connect with your own client at this address:\n"+

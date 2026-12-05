@@ -1,6 +1,7 @@
 import "base_codec"
 import "sql_db"
 import "station_common"
+import "station_store"
 
 // The accounts module of a move (station/src/move/accounts.ts): an item is one account's login, known across the
 // workspace by the share it is (`share:<id>`), the key it runs with (`key:<hash>`) or, a login of this station's own,
@@ -75,10 +76,10 @@ pub fn move_uses_answer(w : World, data : String, db : sql_db::Db, share : Strin
   let pids : Array[String] = []
   match jget(cfg,"profiles") { Arr(a) => { for p in a { if share != "" && jstr(jget(p,"share"),"id") == share && jstr(p,"id") != "" { pids.push(jstr(p,"id")) } } }; _ => () }
   if pids.length() == 0 { return Ok(0) }
-  // (a live session on each profile at most, as Store.liveWitnessesOnProfiles seeks them on sessions_live_profile)
+  // (a live session on each profile at most, using station_store::LIVE_ON_PROFILE_SQL on sessions_live_profile)
   let mut uses = 0
   for pid in pids {
-    match db.first("SELECT s.key FROM sessions s WHERE s.profile=?1 AND s.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) LIMIT 1",[base_codec::json_str(pid)]) {
+    match db.first(station_store::LIVE_ON_PROFILE_SQL,[base_codec::json_str(pid),base_codec::json_int(1)]) {
       Ok(Some(_)) => uses += 1
       Ok(None) => ()
       Err(e) => return Err(e.message)

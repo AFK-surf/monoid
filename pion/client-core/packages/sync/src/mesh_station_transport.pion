@@ -222,6 +222,7 @@ pub fn MeshStationTransport::wake(
   retry : Bool,
   away_ms : Int64,
   checks : Bool,
+  target : String = "",
 ) -> Bool {
   // (a mesh shared by every station is woken once by its owner, never once a station)
   if self.closed || self.shares_mesh() {
@@ -229,7 +230,7 @@ pub fn MeshStationTransport::wake(
   }
   match self.mesh_inst {
     Some(m) => {
-      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks)
+      m.wake(network=network, retry=retry, away_ms=away_ms, checks=checks, target=target)
       true
     }
     None => false
@@ -288,6 +289,28 @@ pub fn MeshStationTransport::net(self : MeshStationTransport) -> Option[base_cod
     ),
     ("today", today),
   ]))
+}
+
+/// Open a P2P (iroh) link in the background when none is usable yet (e.g. a Hub-routed station opened in detail).
+pub fn MeshStationTransport::warm_p2p_k(self : MeshStationTransport, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  if self.closed {
+    k(effect::Exit::Failed(effect::EffectError::Custom("not_connected")))
+    return
+  }
+  match self.active_link {
+    Some(l) if self.link_still_current(l) => {
+      k(effect::Exit::Succeeded(()))
+      return
+    }
+    _ => ()
+  }
+  self.connect_k(fn(ex : effect::Exit[mesh::Link]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+  })
 }
 
 /// The ways to the station dialled and pinged again as a person asks (`mesh.ts` `remeasure`), the requests moved to
@@ -781,7 +804,7 @@ pub fn MeshStationTransport::connect_k(
                       entries=carry.entries,
                       person=carry.person,
                     )
-                    ck(effect::Exit::Succeeded(mesh::Presented::new(cred, also=[("lock", claim)])))
+                    ck(effect::Exit::Succeeded(mesh::Presented::new(cred, also=[("admitCheck", base_codec::Json::Bool(true)), ("lock", claim)])))
                   }
                 }
               })

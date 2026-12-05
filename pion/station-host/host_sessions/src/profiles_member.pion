@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
@@ -136,6 +137,7 @@ struct ProfileDoor {
   pool : WaitPool
   share : Option[host_upkeep::ShareHandle]
   logins : ProfileLogins
+  machine : Logins
   tokens : TokenQuotas
   // The members whose requests wait on a job, by the token the job names them by.
   asks : Map[Int64,host_mesh::MemberAsk]
@@ -207,14 +209,17 @@ fn ProfileDoor::status_moved(self : ProfileDoor, id : String) -> Unit {
 }
 
 // A member's request of the profiles (None: not one of theirs), answered now (`Some(Some)`) or later (`Some(None)`).
-fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, publish : () -> Unit = fn() -> Unit {}) -> Option[Option[host_http::Reply]] {
+fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, overview : () -> base_codec::Json, publish : () -> Unit = fn() -> Unit {}, pool : Option[WaitPool] = None, machine_logins : Option[host_upkeep::MachineLogins] = None, connects : Option[host_connects::ConnectsHandle] = None) -> Option[Option[host_http::Reply]] {
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
+  let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
   if ask.method == "GET" && path == "/overview" { return Some(Some(reply(200,base_codec::json_stringify(overview())))) }
   if ask.method == "POST" && path.starts_with("/skills/") && path.ends_with("/share") { return self.skill_share(w,ask,path) }
+  if let Some(id) = machine_login_browser_id(ask.method,path) { return Some(self.machine_login_page(w,id,ask)) }
   if path == "/logins" || path.starts_with("/logins/") {
     return self.pending_login_route(w,ask,path,publish)
   }
+  match self.crud_route(w,db,owner,ask,path,query,overview,publish,machine_logins,connects) { Some(r) => return Some(r); None => () }
   if ask.method != "POST" && ask.method != "DELETE" { return None }
   if !path.starts_with("/profiles/") { return None }
   if ask.viewer.read_only() { return Some(Some(said_json(403,"read-only members cannot change this station"))) }
@@ -229,19 +234,30 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   if parts.length() < 4 { return None }
   let id = http::url_decode(parts[2].replace("+","%2B"))
   let action = parts[3]
+  if action == "login-browser" && parts.length() == 4 && ask.method == "POST" {
+    return Some(self.profile_login_page(w,id,ask,true))
+  }
   if action == "login-code" && ask.method == "POST" {
+    match self.logins.pending.get(id) {
+      Some(pl) if !profile_login_same_workspace(pl,ask.viewer.workspace) => {
+        return Some(Some(said_json(403,"cannot submit a code for a login started by another workspace")))
+      }
+      _ => ()
+    }
     let (r,changed) = self.logins.submit_code(id,ask.body,from_profile=true,words=Some(profile_login_words(words,ask)))
     if changed { publish() }
     return Some(Some(r))
   }
   if action == "login" {
     if ask.method == "POST" {
-      let r = self.login_profile(w,id,profile_login_words(words,ask))
+      let r = self.login_profile(w,id,profile_login_words(words,ask),workspace=ask.viewer.workspace)
       if r.status == 200 { publish() }
       return Some(Some(r))
     }
     if config_profile(w,self.data,id).is_none() { return Some(Some(said(404,"unknown profile "+id))) }
-    if self.logins.drop_login(id).status == 200 { publish() }
+    let r = self.logins.drop_login(id,workspace=Some(ask.viewer.workspace))
+    if r.status == 403 { return Some(Some(r)) }
+    if r.status == 200 { publish() }
     return Some(Some(reply(200,"{\"job\":null}")))
   }
   if parts.length() != 4 || ask.method != "POST" { return None }
@@ -405,12 +421,19 @@ fn ProfileDoor::check(self : ProfileDoor, w : World, id : String, home : String,
 fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ProfileDone, overview_for : (Option[host_mesh::Viewer]) -> base_codec::Json) -> Bool {
   let overview = fn(ask : Option[host_mesh::MemberAsk]) -> base_codec::Json { overview_for(match ask { Some(a) => Some(a.viewer); None => None }) }
   match done {
+    LoginPageOpened(token,id,generation,screen,nothing) => {
+      if id.starts_with("machine:") { self.machine_page_opened(id.slice(8,id.length()),generation,token,screen,nothing); false }
+      else { self.page_opened(id,generation,token,screen,nothing) }
+    }
     Refused(token,status,words) => { answer_refused(self.asker(token),status,words); false }
     Made(token,trial,login) => {
       let ask = self.asker(token)
       match self.made(w,trial) {
         Ok(id) => {
-          if login != "" { let _ = self.logins.drop_login(login) }
+          if login != "" {
+            let caller_ws = match ask { Some(a) => Some(a.viewer.workspace); None => None }
+            let _ = self.logins.drop_login(login,workspace=caller_ws)
+          }
           answer_json(ask,base_codec::json_obj([("id",base_codec::json_str(id)),("overview",overview(ask))]))
           self.after_sign_in(w,id)
           true

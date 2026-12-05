@@ -257,12 +257,14 @@ fn Plane::look_ways_said(self : Plane, secs : Int64) -> Unit {
 /// A workspace's ways changed here (a member's or agent's change, a peer's newer record): kept level with its other
 /// stations, told to the cloud and its devices, and taking effect on the relays kept and dialed.
 fn Plane::ways_changed(self : Plane, ws : String, now : Int64, secs : Int64) -> Unit {
+  self.clear_ways_sync_retries(ws)
   self.mark_ways_sync_dirty()
   self.sync_ways_look(now, secs)
   self.tell_ways_cloud(secs)
   self.tell_ways_members(ws)
   self.hub_publish_ways(ws)
   self.sync_bound_relays(secs)
+  self.rescue_trust_changed(now)
 }
 
 /// The control plane's word changed (a frame, `cloud.json` read again): still.fail's relays and the rosters taken

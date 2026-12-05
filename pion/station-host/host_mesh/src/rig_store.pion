@@ -272,10 +272,14 @@ fn build_roster_json(store : station_cloud::CloudStore, wanted : Option[String],
     for peer in m.peers {
       let id = station_common::json_str_field(peer, "id").unwrap_or("")
       if id != "" {
-        stations.push(base_codec::json_obj([
+        let row : Array[(String, base_codec::Json)] = [
           ("id", base_codec::json_str(id)),
           ("name", base_codec::json_str(station_common::json_str_field(peer, "name").unwrap_or(""))),
-        ]))
+        ]
+        // (a task-only station or a rig said as the roster says it: one claims no connect, connects/workspace.ts)
+        match base_codec::json_get(peer, "mode") { Some(Str(m)) if m != "" => row.push(("mode", base_codec::json_str(m))); _ => () }
+        match base_codec::json_get(peer, "rig") { Some(Null) | None => (); Some(r) => row.push(("rig", r)) }
+        stations.push(base_codec::json_obj(row))
       }
     }
   }
@@ -315,6 +319,47 @@ pub fn persist_rig_pending_lock_in_store(store : station_cloud::CloudStore, ws :
     let _ = store.reload_lock_if_changed(0.0)
   }
   Ok(())
+}
+
+/// rigs/module.ts `POST /mode`: this station to run only tasks in `ws` from now on, asked by `rig`'s person
+/// (`rig_pending[ws]`, which presence's rig listing turns into `rig_due`, then `commit_rig_due`). Refused (409) unless
+/// it is a whole station there; `rig_due` of `ws` dropped, as Node's `cloud.update`.
+pub fn persist_rig_pending_in_store(store : station_cloud::CloudStore, ws : String, rig : station_cloud::RigSelf, at_s : Int64, now_secs : Double) -> Result[Unit, (Int, String)] {
+  let _ = store.reload_state_if_changed()
+  if store.membership(ws, now_secs) is None || store.rig_in(ws) is Some(_) { return Err((409, "this station is not a whole station in this workspace")) }
+  let st = match store.state { Some(st) => st; None => return Err((409, "this station is not a whole station in this workspace")) }
+  let prev = st.rig_pending.get(ws)
+  let prev_due = st.rig_due
+  st.rig_pending.set(ws, station_cloud::RigPendingEntry::{ rig: rig, at: at_s })
+  let due : Array[String] = []
+  for d in prev_due { if d != ws { due.push(d) } }
+  st.rig_due = due
+  match store.save_state() {
+    Ok(_) => Ok(())
+    Err(e) => {
+      match prev { Some(old) => st.rig_pending.set(ws, old); None => { let _ = st.rig_pending.remove(ws) } }
+      st.rig_due = prev_due
+      Err((500, e))
+    }
+  }
+}
+
+// The plane's own: `rig_pending` kept, and those who follow the members and rosters told.
+fn Plane::rig_pending_asked(self : Plane, store : station_cloud::CloudStore, ws : String, rig : station_cloud::RigSelf, at_s : Int64, secs : Int64, reply : Channel[Result[Unit, (Int, String)]]) -> Unit {
+  let res = persist_rig_pending_in_store(store, ws, rig, at_s, secs.to_double())
+  if res.is_ok() { self.members_changed(secs); self.rosters_changed() }
+  let _ = reply.send(res)
+}
+
+pub fn PlaneInbox::persist_rig_pending(self : PlaneInbox, ws : String, rig : station_cloud::RigSelf, at_s : Int64) -> Result[Unit, (Int, String)] {
+  let reply : Channel[Result[Unit, (Int, String)]] = Channel::new(1)
+  let msg = PlaneMessage::PersistRigPending(ws, rig.owner, rig.owner_email, rig.owner_name, rig.person, at_s, reply)
+  if !self.input.send(move msg) { return Err((503, "plane actor stopped")) }
+  match reply.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    Ok(None) => Err((503, "plane actor stopped"))
+    Err(_) => Err((504, "persist_rig_pending timed out"))
+  }
 }
 
 /// 1:1 with `rig_persistence.pion::persist_rig_full_pending`:
@@ -431,4 +476,76 @@ pub fn PlaneInbox::reload_cloud(self : PlaneInbox) -> Unit {
   let reply : Channel[Unit] = Channel::new(1)
   let msg = PlaneMessage::ReloadCloud(reply)
   if self.input.send(move msg) { let _ = reply.recv_timeout(10000L) }
+}
+
+// Applies only the rig-mode delta for `due_ws` directly on `store` (after reloading any newer disk state)
+// and persists via `CloudStore::save_state()`, preserving all concurrent revocations/memberships.
+// Refuses to commit a whole-station `rig_only` yield if `!rig_only_cleaned` (concurrent membership removal
+// escalated mixed-mode into rig-only before full-station job cleanup ran).
+// Returns `Ok(rig_only)` when saved.
+pub fn commit_rig_due_in_store(store : station_cloud::CloudStore, due_ws : Array[String], rig_only_cleaned : Bool) -> Result[Bool, String] {
+  let _ = store.reload_state_if_changed()
+  let st = match store.state {
+    Some(s) => s
+    None => return Err("cloud state not loaded")
+  }
+  // Pre-check whether applying `due_ws` escalates to whole-station rig-only BEFORE mutating `st`.
+  let home_becomes_rig = st.rig.is_some() || (due_ws.contains(st.workspace) && st.rig_pending.contains(st.workspace))
+  let home_will_be_full = st.workspace != "" && !home_becomes_rig
+  let mut joined_will_have_full = false
+  for j in st.joined {
+    let j_becomes_rig = j.rig.is_some() || (due_ws.contains(j.workspace) && st.rig_pending.contains(j.workspace))
+    if j.workspace != "" && !j_becomes_rig {
+      joined_will_have_full = true
+      break
+    }
+  }
+  let becoming_rig_only = !home_will_be_full && !joined_will_have_full
+  if becoming_rig_only && !rig_only_cleaned {
+    return Err("rig downgrade escalated to rig_only before full-station cleanup")
+  }
+  let mut applied = false
+  for raw_ws in due_ws {
+    let ws = raw_ws.trim()
+    if ws == "" { continue }
+    match st.rig_pending.get(ws) {
+      Some(entry) => {
+        if ws == st.workspace {
+          st.rigs = []
+          st.rig = Some(entry.rig)
+          applied = true
+        } else {
+          let next_joined : Array[station_cloud::Joined] = []
+          for j in st.joined {
+            if j.workspace == ws {
+              next_joined.push(station_cloud::Joined::{ ..j, rigs: None, rig: Some(entry.rig) })
+              applied = true
+            } else {
+              next_joined.push(j)
+            }
+          }
+          st.joined = next_joined
+        }
+        let _ = st.rig_pending.remove(ws)
+      }
+      None => ()
+    }
+  }
+  let next_due : Array[String] = []
+  for d in st.rig_due {
+    if !due_ws.contains(d) { next_due.push(d) }
+  }
+  st.rig_due = next_due
+  if applied || st.rig_due.length() == 0 {
+    store.save_state()?
+  }
+  let home_is_full = st.workspace != "" && st.rig.is_none()
+  let mut joined_has_full = false
+  for j in st.joined {
+    if j.workspace != "" && j.rig.is_none() {
+      joined_has_full = true
+      break
+    }
+  }
+  Ok(!home_is_full && !joined_has_full)
 }

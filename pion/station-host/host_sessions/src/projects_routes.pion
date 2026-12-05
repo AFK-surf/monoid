@@ -51,7 +51,7 @@ fn projects_answer(projects : base_codec::Json) -> host_http::Reply { reply(200,
 
 // None: not a projects route. `home`: the workspace agent home of the viewer's workspace; `home_ws` this station's own
 // workspace.
-fn projects_route(db : sql_db::Db, events : MemberEvents, home : String, ws : String, method : String, path : String, body : String, now : Int64) -> Option[host_http::Reply] {
+fn projects_route(db : sql_db::Db, events : MemberEvents, home : String, ws : String, method : String, path : String, body : String, now : Int64, viewer : Option[host_mesh::Viewer] = None) -> Option[host_http::Reply] {
   if path == "/projects/info" {
     if method == "GET" {
       return Some(match projects_read_lenient(home) {
@@ -80,6 +80,10 @@ fn projects_route(db : sql_db::Db, events : MemberEvents, home : String, ws : St
   let parts = path.split("/")
   if method == "PUT" && parts.length() == 4 && parts[1] == "threads" && parts[3] == "classification" {
     return Some(classify_thread(db,events,home,ws,parts[2],body,now))
+  }
+  if method == "POST" && parts.length() == 6 && parts[1] == "threads" && parts[3] == "proposals" && parts[5] == "resolve" {
+    let (email,sub) = match viewer { Some(v) => (v.email,v.sub); None => ("","") }
+    return Some(resolve_proposal_route(db,events,home,ws,email,sub,parts[2],parts[4],body,now))
   }
   None
 }

@@ -51,6 +51,11 @@ pub enum CommaRpcKind {
   RouterReadFile(String, String, Int64, String, Int64)
   // (connect_ws, task_ref, text, key, requester, close_card, expected_card_seq, requester_email)
   RouterSay(String, String, String, String, String, Bool, Option[Int64], String)
+  // (connect_ws, server, params_json): a CMFT v2 `cmft.dispatch` (comma/cmft.ts `dispatch`)
+  CmftDispatch(String, String, String)
+  // A Task that runs on another station of the workspace (`start.station`, comma/relayed.ts): what Comma asked of it,
+  // asked there as `comma.task`. (connect_ws, station, op, task, params_json)
+  Relay(String, String, String, String, String)
 }
 
 pub struct CommaInboundRpc {
@@ -73,6 +78,18 @@ pub enum CommaOutboundCmd {
   DownloadFile(String, String, String, Int64, Option[String], Int, Int64, String, Channel[Result[Unit, String]])
   PushMetadata
   Disconnect(String)
+  // (method, params_json): a notification (`cmft.usage`, `cmft.draft`; surface.ts `sendNotification`)
+  Notify(String, String)
+  // A request asked of Comma as it is, answered with its result's JSON (another station's `comma.task_back`).
+  // (workspace, method, params_json, timeout_ms, reply)
+  Ask(String, String, String, Int64, Channel[Result[String, String]])
+}
+
+// What a relayed connect's sessions here ask of Comma (`<connect>@<station>`, comma/relayed.ts): no socket of its own,
+// it goes through the connect's station (host_sessions `comma_relay.pion`).
+pub struct CommaRelayedOut {
+  pub connect_id : String
+  pub cmd : CommaOutboundCmd
 }
 
 pub struct CommaBridge {
@@ -89,6 +106,7 @@ pub struct CommaBridge {
   pub index_usage : AtomicInt
   workers : Mutex[Map[String, Channel[CommaOutboundCmd]]]
   auth_failed : Mutex[Map[String, String]]
+  pub relayed_out : Channel[CommaRelayedOut]
 }
 
 pub fn CommaBridge::new() -> CommaBridge {
@@ -103,6 +121,7 @@ pub fn CommaBridge::new() -> CommaBridge {
     index_usage: AtomicInt::new(0),
     workers: Mutex::new(Map::new()),
     auth_failed: Mutex::new(Map::new()),
+    relayed_out: Channel::new(64),
   }
 }
 
@@ -118,6 +137,7 @@ pub fn CommaBridge::clone(self : CommaBridge) -> CommaBridge {
     index_usage: self.index_usage,
     workers: self.workers,
     auth_failed: self.auth_failed,
+    relayed_out: self.relayed_out,
   }
 }
 
@@ -172,6 +192,7 @@ pub fn CommaBridge::send_outbound(self : CommaBridge, connect_id : String, cmd :
   self.workers.unlock()
   match ch_opt {
     Some(ch) => if ch.send(move cmd) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }
+    None if connect_id.contains("@") => if self.relayed_out.send(CommaRelayedOut::{ connect_id: connect_id, cmd: move cmd }) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }
     None => Err("comma connect " + connect_id + " is not connected")
   }
 }
@@ -329,6 +350,11 @@ fn build_metadata_frame(
     cfields.push(("stats_index", base_codec::json_int(1)))
     cfields.push(("task_index", base_codec::json_int(1)))
   }
+  // (CMFT v2 where the sessions say it is served and the connect is in scope: surface.ts `capabilities`)
+  if base_codec::json_get(caps_info, "cmft_v2") is Some(Num(_, _)) {
+    cfields.push(("cmft_v2", base_codec::json_int(1)))
+    cfields.push(("session_scoped_mcp", base_codec::json_int(1)))
+  }
   cfields.push(("task_say_cas", base_codec::json_int(1)))
   cfields.push(("task_read_file", base_codec::json_int(1)))
   if cfg.owner_email != "" {
@@ -451,6 +477,7 @@ fn handle_comma_request(
     ws_send_error(ws, req_id, "the workspace is handing over; retry")
     return
   }
+  if relay_comma_request(w, data, ws, cfg, eff_ws, conn_gen, bridge, inflight, req_id, method, params) { return }
   let store_path = data + "/comma-tasks.json"
   if method == "task.invite" {
     let task = j_str(params, "task").trim()
@@ -693,6 +720,11 @@ fn handle_comma_request(
     let say_key = j_str(params, "key").trim()
     let close_card = j_bool(params, "close_card", false)
     enqueue_async_rpc(inflight, ws, req_id, conn_gen, eff_ws, bridge, cfg.id, CommaRpcKind::RouterSay(eff_ws, task_ref, said, say_key, who, close_card, expected_card_seq, req_email), "the workspace changed while writing")
+    return
+  }
+
+  if method == "cmft.dispatch" {
+    enqueue_async_rpc(inflight, ws, req_id, conn_gen, eff_ws, bridge, cfg.id, CommaRpcKind::CmftDispatch(eff_ws, cfg.comma_server, base_codec::json_stringify(params)), "the workspace changed while dispatching")
     return
   }
 

@@ -406,6 +406,11 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
     };
     return { t, base, chat, first: new Map<string, J>(), during: async (_f: () => void, _ms: number) => new Map<string, J[]>(), notices: notices!, devices: devices!, presets: presetViews!, screensAre, setLive, names };
   }
+  // Advance 1 ms past `base` before subscribing so early-shaping topics (`station` and opening `chat` topics
+  // prioritized by `Store.#pump`'s OPENINGS_IN_ROW) shape on the same side of `resetExpiries`'s exact-day
+  // boundary (`2 天 23 小时后`, not `3 天后`) as every other topic that shapes after `pass(100)` starts. Keep the
+  // total setup clock unchanged (`1 + 99 = 100`) so recorded timestamps stay identical.
+  await t.host.time.pass(1, 1);
   names.forEach((name, i) => t.store.subscribe(1, i + 1, topicOf(name), true));
   // Set as the topics are watched, and again once the views watch what they found they are made of (a value set of a
   // topic nothing watches is not kept: the core's station topics read what is watched).
@@ -417,7 +422,7 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
     for (const [i, station] of UP.entries()) devices!.heard(station, "devices", devicesSaid(base, i));
     // (others' presets as Maple gave them at the press that showed them)
     presetViews!.heard("ws", station, othersPresetsOf(base));
-    await t.host.time.pass(100);
+    await t.host.time.pass(round === 0 ? 99 : 100);
     // What this round set going (the stations' answers to the search the views asked as they were watched) taken in
     // before the next, with no time passing: `pass` gives each 10 ms step a few turns of the loop, so whether an answer
     // was in by the time `search` was made again depended on how many topics took their turns first. One more topic

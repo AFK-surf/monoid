@@ -35,7 +35,9 @@ enum AdminTask {
   Search(AdminSearchReq, host_http::Pending)
   Drive(host_connects::DriveViewer, String, ImmArray[(String, String)], String, host_http::Pending)
   UiAsk(String, host_http::Pending)
-  CheckUpdates(String, host_http::Pending)
+  Screens(String, String, String, host_http::Pending)
+  ChangeScreenService(String, host_http::Pending)
+  CheckUpdates(String, host_upkeep::UpdatesDoor, host_http::Pending)
   AccountsState(host_http::Pending)
   ShareState(Option[host_upkeep::ShareHandle], host_http::Pending)
   ShareStatus(Option[host_upkeep::ShareHandle], String, String, String, host_http::Pending)
@@ -131,7 +133,9 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     Search(_, d) => d
     Drive(_, _, _, _, d) => d
     UiAsk(_, d) => d
-    CheckUpdates(_, d) => d
+    Screens(_, _, _, d) => d
+    ChangeScreenService(_, d) => d
+    CheckUpdates(_, _, d) => d
     AccountsState(d) => d
     ShareState(_, d) => d
     ShareStatus(_, _, _, _, d) => d
@@ -164,6 +168,16 @@ fn run_admin_task(
   task : AdminTask,
 ) -> Unit {
   match task {
+    ChangeScreenService(raw,done) => {
+      let reply = match ui_ctx.connects.screen_service {
+        Some(service) => service.request(raw,true,host_upkeep::config_lang(w,data))
+        None => parts_err(404,"not found")
+      }
+      let _ = done.send(reply)
+    }
+    Screens(method,path,raw,done) => {
+      let _ = done.send(local_screens(w,stop,data,ui_ctx.connects,method,path,raw))
+    }
     UpkeepPass(now, done) => {
       let _ = host_sessions::ask_job_upkeep(sessions)
       let r = match host_upkeep::run_upkeep_pass(w, stop, data, now, upkeep.state_lock) {
@@ -265,10 +279,11 @@ fn run_admin_task(
       let _ = done.send(execute_ui_ask(w, s, ui_ctx, raw))
     }
     // (on this pool's thread, never the upkeep actor's: its feed and runtimes' versions take seconds)
-    CheckUpdates(app, done) => {
-      let reply = match host_upkeep::check_station_updates(w, data, app, stop) {
-        Ok(body) => host_http::Reply::{ status: 200, body: body }
-        Err(e) => upkeep_err(500, e)
+    // (the updates' reading, asked and waited for: updates.ts `check`, then what it says)
+    CheckUpdates(_, updates, done) => {
+      let reply = match updates.ask(120000L, fn(r : Channel[Result[Unit, (Int, String)]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::CheckNow("", r) }) {
+        Ok(_) => host_http::Reply::{ status: 200, body: base_codec::json_stringify(updates.view(w, data, "")) }
+        Err((status, e)) => upkeep_err(status, e)
       }
       let _ = done.send(reply)
     }

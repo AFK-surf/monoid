@@ -117,7 +117,13 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const h2 = await head(2);
   assert.ok(h2.kind === "RES");
   assert.equal(Object.fromEntries(h2.meta.headers)["stillfail-resumed"], "1");
-  assert.equal(Object.fromEntries(h2.meta.headers)["stillfail-head"], cursor);
+  // The resume head reports the log at join time. Events can arrive after the requested cursor.
+  const resumedHead = Object.fromEntries(h2.meta.headers)["stillfail-head"];
+  assert.match(resumedHead, /^[^.]+[.]\d+$/);
+  const [epoch, requestedSeq] = cursor.split(".");
+  const [resumedEpoch, headSeq] = resumedHead.split(".");
+  assert.equal(resumedEpoch, epoch);
+  assert.ok(BigInt(headSeq) >= BigInt(requestedSeq), `resume head ${resumedHead} precedes ${cursor}`);
   await given("station host sample", () => text(1).includes("event: host"), detail);
   control({ type: "state.event", workspace: "w1", kind: "ways", key: "record", seq: 1, from: peer,
     value: { relays: [], off: [], at: 110, station: peer }, deleted: false });

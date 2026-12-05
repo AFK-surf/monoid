@@ -23,6 +23,8 @@ struct ResumedStation {
   mut fail_threads : Bool
   mut shared_json : String
   mut marks_json : String
+  mut hold_passwords : Bool
+  mut password_reply : Option[(effect::Exit[HttpReply]) -> Unit]
   mut hold_shared : Bool
   mut shared_reply : Option[(effect::Exit[HttpReply]) -> Unit]
 }
@@ -31,6 +33,7 @@ fn ResumedStation::new() -> ResumedStation {
   ResumedStation::{
     seen: [], streams: [], fail_threads: false, shared_json: "[]",
     marks_json: "{\"reads\":{},\"pins\":{}}", hold_shared: false, shared_reply: None,
+    hold_passwords: false, password_reply: None,
   }
 }
 
@@ -69,8 +72,14 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
         self.shared_reply = Some(k)
         return
       }
+      if p == "/passwords/requests" && self.hold_passwords {
+        self.password_reply = Some(k)
+        return
+      }
       let body = if p.starts_with("/chats?marks=1") {
         self.marks_json
+      } else if p == "/passwords/requests" {
+        "{\"requests\":[{\"id\":\"before-cursor\",\"status\":\"pending\",\"at\":1}],\"history\":[]}"
       } else if p == "/chats?shared=1" {
         self.shared_json
       } else if p == "/threads" || p == "/sessions" {
@@ -236,12 +245,62 @@ test "station resumed: stillfail-resumed=1 skips full list refresh and preserves
   (sr.on_headers)([("Stillfail-Resumed", "1")])
   (sr.on_chunk)(": keepalive\n\n".to_bytes())
   let _ = rt.run_ready()
+  rs_must(rs_count(st2, "GET /passwords/requests") == 1, "cold resumed must restore earlier pending password requests")
+  rs_must(base_codec::json_stringify(core2.passwords_view(OPS_WS)).contains("before-cursor"), "pending request visible after restart")
   rs_must(!core2.events.heard_restored(), "restored flag cleared after resumed stream open")
   rs_must(rs_count(st2, "GET /chats?shared=1") == 0, "cold resumed skipped GET /chats")
   rs_must(rs_count(st2, "GET /threads") == 0, "cold resumed skipped GET /threads")
   rs_must(rs_count(st2, "GET /sessions") == 0, "cold resumed skipped GET /sessions")
   rs_must(rs_count_prefix(st2, "GET /chats?marks=1") >= 1, "cold resumed refreshed viewer marks")
   core2.stop()
+}
+
+test "password events arriving during the first snapshot survive its reply and the resumed stream" {
+  let rt = effect::Runtime::new()
+  let st = ResumedStation::new()
+  st.hold_passwords = true
+  let core = rs_core(rt, rs_open_db(rt, "password-snapshot"), st)
+  core.start()
+  let _ = rt.run_ready()
+  let stream = st.streams[0]
+  (stream.on_headers)([])
+  (stream.on_chunk)(": ready\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let reply = match st.password_reply { Some(k) => k; None => panic("expected first password GET in flight") }
+  let event = fn(seq : Int, id : String, status : String) -> Unit {
+    (stream.on_chunk)(("id: abcdef." + seq.to_string() + "\nevent: password-request\ndata: {\"id\":\"" + id + "\",\"status\":\"" + status + "\"}\n\n").to_bytes())
+  }
+  event(1, "still-waiting", "pending")
+  event(2, "withdrawn", "pending")
+  event(3, "withdrawn", "expired")
+  let _ = rt.run_ready()
+  let check = fn(stage : String) -> Unit {
+    let view = core.passwords_view(OPS_WS)
+    let rows = match base_codec::json_get(view, "requests") { Some(base_codec::Json::Arr(a)) => a; _ => panic("expected requests") }
+    rs_must(rows.length() == 1 && pw_text(Some(rows[0]), "id") == Some("still-waiting"), stage + ": only the live pending request remains")
+    let history = match base_codec::json_get(view, "history") { Some(base_codec::Json::Arr(a)) => a; _ => panic("expected history") }
+    let mut expired = false
+    for h in history {
+      if pw_text(Some(h), "id") == Some("withdrawn") { expired = pw_text(Some(h), "status") == Some("expired") }
+    }
+    rs_must(expired, stage + ": history keeps the last event for the withdrawn request")
+  }
+  check("before reply")
+  reply(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"requests\":[],\"history\":[{\"id\":\"withdrawn\",\"status\":\"pending\"}]}".to_bytes() }))
+  let _ = rt.run_ready()
+  check("after stale snapshot")
+  (stream.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(40000)
+  let _ = rt.run_ready()
+  let resumed = st.streams[1]
+  rs_must(resumed.path.contains("since=abcdef.3"), "resume from the last password event")
+  (resumed.on_headers)([("stillfail-resumed", "1")])
+  (resumed.on_chunk)(": resumed\n\n".to_bytes())
+  let _ = rt.run_ready()
+  check("after resume")
+  rs_must(rs_count(st, "GET /passwords/requests") == 1, "warm resume keeps the loaded snapshot")
+  core.stop()
 }
 
 test "station resumed: owed list from failed snapshot forces full refresh even with stillfail-resumed=1" {

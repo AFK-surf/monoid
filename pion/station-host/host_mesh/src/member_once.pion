@@ -115,7 +115,8 @@ fn MemberOnce::kept_write(self : MemberOnce, slot : String, now : Int64) -> Opti
 // A message's answer is written for the next process at once, not only as this one stops: the process after a hand-over
 // takes the file up as soon as it holds the store, which may be before this one has ended.
 fn MemberOnce::keep(self : MemberOnce, slot : String, r : host_http::Reply, now : Int64, kind : String = "application/json") -> Unit {
-  if slot == "" || r.status >= 500 { return }
+  let partial_peers = r.body.contains("\"peers\":[") && (r.body.contains("\"status\":\"offline\"") || r.body.contains("\"status\":\"error\"") || r.body.contains("\"status\":\"unsupported\""))
+  if slot == "" || r.status >= 500 || (r.status == 200 && (r.body.contains("\"infoError\":") || r.body.contains("\"rosterError\":") || partial_peers)) { return }
   self.slots.set(slot, KeptWrite::{ at: now, status: r.status, kind: kind, body: r.body })
   let parts = slot.split("\u{0}")
   if self.data != "" && r.status >= 200 && r.status < 300 && parts.length() == 5 && parts[2] == "POST" && is_send_path(parts[3]) { self.hand_over(self.data, now) }

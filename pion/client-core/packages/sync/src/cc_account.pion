@@ -610,10 +610,13 @@ pub fn ClientCore::absorb_mesh_admission_lock(
     Some(c) => c == "lock_unconfirmed" || c == "lock_station"
     None => false
   }
-  if !is_lock_err {
+  if !is_lock_err && adm.error_reason != Some("left") {
     return false
   }
-  let mut advanced = false
+  let mut advanced = self.note_lock_station_refusal(ws, station, adm.raw)
+  if adm.error_code == Some("lock_station") {
+    return advanced
+  }
   // Real `serve.ts:161` places workspace `entries` at top level while `lock` is `{ seq, hash, genesis }`.
   // Check top-level `entries` FIRST; fall back to `lock.entries` only when top-level `entries` is absent/empty.
   let ws_payload_opt : Option[base_codec::Json] = match base_codec::json_get(adm.raw, "entries") {
@@ -709,6 +712,11 @@ pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : S
   self.moved_by_self_soon(ws)
   self.bind_and_keep_person_soon(ws)
   self.own_lock_soon(ws)
+  if ws.length() > 0 {
+    self.pair_lock_moved(ws)
+  } else {
+    self.pair_personal_moved()
+  }
   match self.on_workspace_lock_changed {
     Some(cb) => cb(ws)
     None => ()

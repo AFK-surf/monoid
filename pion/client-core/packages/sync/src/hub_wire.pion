@@ -2,6 +2,7 @@
 import "base_codec"
 import "crypto"
 import "effect"
+import "mesh"
 import "shell"
 
 let HUB_UNAVAILABLE : String = "hub_unavailable"
@@ -20,6 +21,7 @@ pub struct HubClientPool {
 struct SharedHubLink {
   sh : shell::Shell
   url : String
+  host : String
   workspaces : Array[String]
   ready : effect::Deferred[Unit]
   outgoing : effect::Semaphore
@@ -33,6 +35,12 @@ struct SharedHubLink {
   mut hello_sent : Bool
   mut welcomed : Bool
   mut heard_at : Int64
+  mut hello_sent_at : Int64
+  mut ping_id : String
+  mut ping_sent_at : Int64
+  mut rtt_ms : Option[Double]
+  mut rx_bytes : Int64
+  mut tx_bytes : Int64
   mut heartbeat : Option[effect::Fiber[Unit]]
   mut ping : Option[effect::Fiber[Unit]]
   mut reader : Option[effect::Fiber[Unit]]
@@ -210,8 +218,27 @@ fn SharedHubLink::send_text_k(self : SharedHubLink, frame : base_codec::Json, k 
       done(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       return
     }
-    self.sh.ws_send_text_k(self.handle, base_codec::json_stringify(frame), done)
+    let text = base_codec::json_stringify(frame)
+    self.tx_bytes += text.to_bytes().length().to_int64()
+    self.sh.ws_send_text_k(self.handle, text, done)
   }, k)
+}
+
+fn SharedHubLink::net_fields(self : SharedHubLink, today : base_codec::Json, p2p : Option[base_codec::Json]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = [
+    ("path", base_codec::json_str("hub")),
+    ("relay", if self.host != "" { base_codec::json_str(self.host) } else { base_codec::json_null() }),
+    ("rttMs", match self.rtt_ms { Some(v) => base_codec::json_num(v); None => base_codec::json_null() }),
+    ("rxBytes", base_codec::json_int64(self.rx_bytes)),
+    ("txBytes", base_codec::json_int64(self.tx_bytes)),
+    ("packets", base_codec::json_null()),
+    ("today", today),
+  ]
+  match p2p {
+    Some(v) => out.push(("p2p", v))
+    None => ()
+  }
+  base_codec::json_obj(out)
 }
 
 fn SharedHubLink::roster(self : SharedHubLink, frame : base_codec::Json) -> Unit {
@@ -275,6 +302,7 @@ fn SharedHubLink::control_k(
         return
       }
       self.hello_sent = true
+      self.hello_sent_at = self.sh.rt.now()
       let hello = hub_hello(self.sh, identity, grant, nonce, self.workspaces)
       hub_wipe_seed(identity.seed)
       match hello {
@@ -288,12 +316,22 @@ fn SharedHubLink::control_k(
         return
       }
       self.welcomed = true
+      let dt = self.sh.rt.now() - self.hello_sent_at
+      self.rtt_ms = Some(if dt < 1L { 1.0 } else { dt.to_double() })
       self.query_k(0, k)
     }
     "ping" => self.send_text_k(base_codec::json_obj([
       ("type", base_codec::json_str("pong")),
       ("id", base_codec::json_str(j_str(frame, "id"))),
     ]), k)
+    "pong" => {
+      if self.ping_id != "" && j_str(frame, "id") == self.ping_id {
+        let dt = self.sh.rt.now() - self.ping_sent_at
+        self.rtt_ms = Some(if dt < 1L { 1.0 } else { dt.to_double() })
+        self.ping_id = ""
+      }
+      k(effect::Exit::Succeeded(()))
+    }
     "client.stations.ok" => {
       if self.welcomed { self.roster(frame) }
       k(effect::Exit::Succeeded(()))
@@ -331,12 +369,15 @@ fn SharedHubLink::receive_k(
   self.sh.ws_next_k(self.handle, fn(ex : effect::Exit[shell::WsMessage]) -> Unit {
     self.heard_at = self.sh.rt.now()
     match ex {
-      effect::Exit::Succeeded(shell::WsMessage::Text(text)) =>
-      match base_codec::json_parse(text) {
-        base_codec::JsonParseResult::Ok(j) => self.control_k(identity, grant, j, next)
-        _ => next(effect::Exit::Failed(hub_error("hub_protocol_error")))
+      effect::Exit::Succeeded(shell::WsMessage::Text(text)) => {
+        self.rx_bytes += text.to_bytes().length().to_int64()
+        match base_codec::json_parse(text) {
+          base_codec::JsonParseResult::Ok(j) => self.control_k(identity, grant, j, next)
+          _ => next(effect::Exit::Failed(hub_error("hub_protocol_error")))
+        }
       }
       effect::Exit::Succeeded(shell::WsMessage::Binary(data)) => {
+        self.rx_bytes += data.length().to_int64()
         if !self.welcomed || !self.dispatch_binary(data) {
           next(effect::Exit::Failed(hub_error("hub_protocol_error")))
         } else {
@@ -452,10 +493,13 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
           return
         }
         if self.welcomed && self.ping.is_none() {
+          let pid = self.sh.rt.now().to_string()
+          self.ping_id = pid
+          self.ping_sent_at = self.sh.rt.now()
           self.ping = Some(self.sh.rt.fork_quiet_named("hub-ping", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             self.send_text_k(base_codec::json_obj([
               ("type", base_codec::json_str("ping")),
-              ("id", base_codec::json_str(self.sh.rt.now().to_string())),
+              ("id", base_codec::json_str(pid)),
             ]), fn(sent : effect::Exit[Unit]) -> Unit {
               self.ping = None
               match sent {
@@ -471,6 +515,17 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
       other => k(other)
     }
   })
+}
+
+fn HubClientPool::active_link(self : HubClientPool, workspace : String) -> Option[SharedHubLink] {
+  let url = match self.routes.get(workspace) {
+    Some(value) => value
+    None => return None
+  }
+  match self.links.get(url) {
+    Some(link) => if !link.closed { Some(link) } else { None }
+    None => None
+  }
 }
 
 fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[SharedHubLink] {
@@ -490,6 +545,7 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
   let link = SharedHubLink::{
     sh: self.sh,
     url: url,
+    host: mesh::url_host(url).unwrap_or(""),
     workspaces: workspaces,
     ready: effect::Deferred::new(),
     outgoing: effect::Semaphore::new(1),
@@ -503,6 +559,12 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     hello_sent: false,
     welcomed: false,
     heard_at: 0L,
+    hello_sent_at: 0L,
+    ping_id: "",
+    ping_sent_at: 0L,
+    rtt_ms: None,
+    rx_bytes: 0L,
+    tx_bytes: 0L,
     heartbeat: None,
     ping: None,
     reader: None,

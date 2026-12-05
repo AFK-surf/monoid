@@ -422,6 +422,13 @@ fn AwakeHolder::needs_hold(jobs : station_jobs::JobManager, owner : TurnOwner) -
   false
 }
 
+// The jobs whose process runs now (jobs.ts `runningCount`).
+fn running_jobs(jobs : station_jobs::JobManager) -> Int {
+  let mut n = 0
+  for j in jobs.list() { if station_jobs::job_state_is_up(j.state) { n += 1 } }
+  n
+}
+
 fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : station_jobs::JobManager, owner : TurnOwner) -> Unit {
   let needed = AwakeHolder::needs_hold(jobs, owner)
   if needed && self.pid <= 0 {

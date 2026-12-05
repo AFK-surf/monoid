@@ -173,6 +173,7 @@ pub fn LiveHostPorts::noop() -> LiveHostPorts {
     on_count: fn(_key : String) -> Unit { () },
     on_log: fn(_level : String, _msg : String, _fields : base_codec::Json) -> Unit { () },
     usage_of: fn(_key : String) -> Option[base_codec::Json] { None },
+    identity_of: fn(_key : String) -> Option[base_codec::Json] { None },
   }
 }
 

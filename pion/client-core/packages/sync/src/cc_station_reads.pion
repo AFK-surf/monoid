@@ -5,6 +5,9 @@
 import "base_codec"
 import "effect"
 import "protocol"
+import "sql"
+import "store"
+import "views"
 
 /// What a station said to a read.
 enum StationGot {
@@ -289,13 +292,31 @@ fn ClientCore::station_stream_opened(
     self.board_carry(st)
   }
   // (what it holds of the vault read again: `vault.ts` `install`'s `read`)
-  self.vault_station_opened(st)
-  // (what it holds waiting of the password manager and has decided lately: `passwords.ts` `readStation`)
-  self.passwords_station_opened(st)
+  let (ws, id) = gi_address_parts(st)
+  if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
+    self.vault_backfill_asks(st, [])
+    self.vault_backfill_joins(st, None)
+  } else {
+    self.vault_station_opened(st)
+  }
+  self.passwords_station_opened(st, resumed=resumed)
   self.ws_settings_opened(st)
   self.ways_opened(st)
   // (the person's Git commit identity carried to it: `git-identity.ts` `install`'s `read`)
-  self.gi_station_opened(st)
+  if !resumed {
+    self.gi_station_opened(st)
+  } else {
+    match self.gi_who(ws) {
+      Some(sub) => {
+        let held = self.gi_held(ws, sub)
+        if (!held.outdated.contains(id) || held.owed.contains(id)) &&
+        views::gi_first_show_wants(held, id, true, self.git_identity.errors.get(st).is_some()) {
+          self.gi_enqueue(st)
+        }
+      }
+      None => ()
+    }
+  }
   self.memberships_station_back(st)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
   self.job_logs_opened(st)

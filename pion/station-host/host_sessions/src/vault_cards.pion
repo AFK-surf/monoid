@@ -41,16 +41,22 @@ fn post_request_card(w : World, db : sql_db::Db, session : String, ws : String, 
     Ok((tid, ts, n)) => {
       // (the card shown at once on the devices following its chat: hub.ts's thread change, as a person's message is)
       let card = match base_codec::json_parse(card_json) { Ok(c) => c; Err(_) => base_codec::json_null() }
-      let entry = base_codec::json_obj([
-        ("thread", base_codec::json_int64(tid)), ("n", base_codec::json_int64(n)), ("kind", base_codec::json_str("message")), ("target", base_codec::json_null()),
-        ("ts", base_codec::json_str(ts)), ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str(session)), ("text", base_codec::json_str(text)),
-        ("attachments", base_codec::json_arr([])), ("quotes", base_codec::json_arr([])), ("declared", base_codec::json_null()), ("card", card), ("at", base_codec::json_int64(now)),
-      ])
+      let entry = card_thread_entry(tid,n,ts,session,text,card,now)
       thread_told(box, tid, [entry])
       Ok((tid, ts))
     }
     Err(e) => Err(e.message)
   }
+}
+
+fn card_thread_entry(thread : Int64, n : Int64, ts : String, author : String, text : String, card : base_codec::Json, at : Int64, target : Option[Int64] = None) -> base_codec::Json {
+  base_codec::json_obj([
+    ("thread",base_codec::json_int64(thread)),("n",base_codec::json_int64(n)),
+    ("kind",base_codec::json_str(if target.is_some() { "edit" } else { "message" })),
+    ("target",match target { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }),
+    ("ts",base_codec::json_str(ts)),("authorKind",base_codec::json_str("agent")),("author",base_codec::json_str(author)),("text",base_codec::json_str(text)),
+    ("attachments",base_codec::json_arr([])),("quotes",base_codec::json_arr([])),("declared",base_codec::json_null()),("card",card),("at",base_codec::json_int64(at)),
+  ])
 }
 
 // A thread changed off the sessions actor (a card posted or closed), told to its devices by the actor (`Request::Told`).
@@ -209,6 +215,7 @@ fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String
     }
     None => ()
   }
+  signin_save_decided(w,db,self.box,ws,decided.session,id)
   match decided.text {
     Some(text) => {
       notify_session(w, db, decided.session, text)

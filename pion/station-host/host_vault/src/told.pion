@@ -117,6 +117,7 @@ fn VaultDoor::decided_in(self : VaultDoor, db : sql_db::Db, ws : String, id : St
     if status == "granted" {
       let held = self.grant_of(db, ws, id, field(r, "vault") == "plain")
       let use_said = match held {
+        _ if field(s,"kind") == "browser" => "The sign-in was kept as browser state."
         None => "When you need it, ask with secret_use {item: \"" + field(s, "name") + "\"}, then secret_run."
         Some(g) => "This chat may use it now: secret_run {grant: \"" + id + "\", command: \"…\"" + (if field(s, "env") != "" { "" } else { ", env: \"NAME\"" }) + "} (" + (match g.mode { "proxy" => "through the proxy to " + g.hosts.join(", "); "ssh" => "by ssh-agent"; "file" => "as a file, its path in the variable"; _ => "in the environment" }) + "); other chats ask with secret_use."
       }

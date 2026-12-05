@@ -2,10 +2,19 @@
 
 pub let web_skew_secs : Double = 600.0
 
+let state4_calls : Array[Int] = [0]
+
+/// Number of effective moved states computed by the rules in this process.
+pub fn state4_count() -> Int {
+  state4_calls[0]
+}
+
 pub struct State4 {
   on : String
   lock : LockState
   root_in : Bool
+  /// Genesis of the deciding personal log and hash of its effective signed off entry.
+  off_statement : Option[(String, String)]
 }
 
 struct Carry {
@@ -259,6 +268,7 @@ fn state4_of(
   carried : Option[Carried],
   c : Crypto,
 ) -> State4 {
+  state4_calls[0] += 1
   let (r, logs, offs, bodies_by) = roster_of(ws, root, chains, bodies, [], carried, c)
   let base = LockState::{
     ws: ws,
@@ -283,11 +293,11 @@ fn state4_of(
   let rp = match logs.get(root) {
     Some((p, _)) => {
       if !r.rooted {
-        return State4::{ on: "no root", lock: base, root_in: false }
+        return State4::{ on: "no root", lock: base, root_in: false, off_statement: None }
       }
       p
     }
-    None => return State4::{ on: "no root", lock: base, root_in: false }
+    None => return State4::{ on: "no root", lock: base, root_in: false, off_statement: None }
   }
   let set = r.settings
   let by_chain : Option[LockState] = match (r.settings, carried) {
@@ -533,5 +543,5 @@ fn state4_of(
     }
     rmi = rmi + 1
   }
-  State4::{ on: on, lock: s, root_in: root_in }
+  State4::{ on: on, lock: s, root_in: root_in, off_statement: r.off_statement }
 }

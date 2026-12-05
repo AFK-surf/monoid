@@ -716,3 +716,265 @@ pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base
     sql::SqlResult::Err(_) => false
   }
 }
+
+/// Collect local baseline `{ id -> digest }` from SQLite `shared_sidecar` for `POST /changed/shared`.
+pub fn StationEvents::read_shared_baseline_digests(self : StationEvents) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  match self.db.all(
+    "SELECT id, digest FROM shared_sidecar WHERE station = ? ORDER BY id",
+    params=[base_codec::json_str(self.station)],
+  ) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      for i in 0..<rows.length() {
+        out.push((sql::col_text(rows[i], 0), base_codec::json_str(sql::col_text(rows[i], 1))))
+      }
+      return out
+    }
+    _ => ()
+  }
+  match self.db.all(
+    "SELECT id FROM shared_sidecar WHERE station = ? AND id NOT IN (SELECT value FROM json_each(?))",
+    params=[base_codec::json_str(self.station), base_codec::json_str("[]")],
+  ) {
+    sql::SqlResult::Ok(rows) => {
+      for i in 0..<rows.length() {
+        let id = sql::col_text(rows[i], 0)
+        out.push((id, base_codec::json_str(id)))
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  out
+}
+
+fn StationEvents::drop_one_shared_in_burst(
+  self : StationEvents,
+  b : sql::Burst,
+  id : String,
+  changed : Array[String],
+) -> sql::SqlResult[Unit] {
+  let key = base_codec::json_str(id)
+  let st = base_codec::json_str(self.station)
+  match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[st, key]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match self.tell_rows_gone(b, "id = ?", [key]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match b.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[st, base_codec::json_int(0), key]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      changed.push(id)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Apply `POST /changed/shared` delta rows + `gone` IDs + concurrent `shared_events` inside an
+/// open `sql::Burst` transaction, touching ONLY the changed/gone rows (O(1) per changed row).
+fn StationEvents::apply_shared_delta_in_burst(
+  self : StationEvents,
+  b : sql::Burst,
+  changed_rows : Array[base_codec::Json],
+  gone_ids : Array[String],
+  viewer : SharedViewer,
+  affected : Array[String],
+) -> sql::SqlResult[Int] {
+  let seen : Map[String, Bool] = Map::new()
+  let mut count = 0
+  for i in 0..<gone_ids.length() {
+    let gid = gone_ids[i]
+    match self.shared_events.get(gid) {
+      Some(Some(_)) => continue
+      _ => ()
+    }
+    match self.drop_one_shared_in_burst(b, gid, affected) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        seen.set(gid, true)
+        count += 1
+      }
+    }
+  }
+  for i in 0..<changed_rows.length() {
+    let row = changed_rows[i]
+    let cid = j_str(row, "id")
+    match self.shared_events.get(cid) {
+      Some(None) => {
+        match self.drop_one_shared_in_burst(b, cid, affected) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => {
+            seen.set(cid, true)
+            count += 1
+          }
+        }
+        continue
+      }
+      Some(Some(newer)) => {
+        self.woke.shared_delta_projected += 1
+        match self.upsert_chat_shared_in_burst(b, newer, viewer=Some(viewer)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(put) => {
+            seen.set(cid, true)
+            if put.changed {
+              self.woke.shared_delta_written += 1
+              affected.push(cid)
+              if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
+            }
+            match j_opt_str(newer, "clientKey") {
+              Some(ck) => { let cb = self.on_chat_client_key; cb(b, put.id, ck) }
+              None => ()
+            }
+            count += 1
+          }
+        }
+        continue
+      }
+      None => ()
+    }
+    self.woke.shared_delta_projected += 1
+    match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(put) => {
+        seen.set(cid, true)
+        if put.changed {
+          self.woke.shared_delta_written += 1
+          affected.push(cid)
+          if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
+        }
+        match j_opt_str(row, "clientKey") {
+          Some(ck) => { let cb = self.on_chat_client_key; cb(b, put.id, ck) }
+          None => ()
+        }
+        count += 1
+      }
+    }
+  }
+  for id in self.shared_events.keys() {
+    if seen.get(id).is_some() {
+      continue
+    }
+    match self.shared_events.get(id) {
+      Some(Some(row)) => {
+        self.woke.shared_delta_projected += 1
+        match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(put) => {
+            seen.set(id, true)
+            if put.changed {
+              self.woke.shared_delta_written += 1
+              affected.push(id)
+              if !put.archived { self.tell_row(put.id, put.before, Some(put.after)) }
+            }
+            match j_opt_str(row, "clientKey") {
+              Some(ck) => { let cb = self.on_chat_client_key; cb(b, put.id, ck) }
+              None => ()
+            }
+            count += 1
+          }
+        }
+      }
+      Some(None) => {
+        match self.drop_one_shared_in_burst(b, id, affected) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => {
+            seen.set(id, true)
+            count += 1
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(count)
+}
+
+/// Check whether local `shared_meta` baseline identity matches the current viewer (`sync.ts:3262-3267`).
+pub fn StationEvents::shared_baseline_identity_valid(self : StationEvents) -> Bool {
+  if self.viewer_email.length() == 0 {
+    return false
+  }
+  match self.db.all("SELECT me, selves FROM shared_meta WHERE station = ?", params=[base_codec::json_str(self.station)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      if sql::col_text(rows[0], 0) != self.viewer_email {
+        return false
+      }
+      if !self.marks_pending {
+        match self.shared_viewer {
+          Some(v) => {
+            let previous : Array[String] = []
+            match shared_object_from_sql(rows[0], 1) {
+              base_codec::Json::Arr(items) => {
+                for value in items {
+                  match value {
+                    base_codec::Json::Str(alias) => previous.push(alias)
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+            return str_arrays_equal_cc(previous, v.selves)
+          }
+          None => ()
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Apply or stage a `POST /changed/shared` `{ order, rows }` delta (already validated and diffed against `held`).
+/// Stages until whole viewer marks arrive when `marks_pending || shared_viewer.is_none()`.
+pub fn StationEvents::apply_shared_changed_delta(
+  self : StationEvents,
+  changed_rows : Array[base_codec::Json],
+  gone_ids : Array[String],
+  shared_fence : Option[String] = None,
+) -> sql::SqlResult[Int] {
+  let waiting = self.marks_pending || self.shared_viewer.is_none()
+  if waiting {
+    self.staged_shared = None
+    self.woke.staged_delta_changed = Some(changed_rows)
+    self.woke.staged_delta_gone = gone_ids
+    self.woke.staged_delta_fence = shared_fence.unwrap_or("")
+    self.woke.staged_delta_reading = self.heard_epoch()
+    return sql::SqlResult::Ok(changed_rows.length() + gone_ids.length())
+  }
+  let viewer = self.shared_viewer.unwrap_or(SharedViewer::{
+    me: self.viewer_email, selves: [], hidden_known: false, muted_known: false,
+  })
+  let affected : Array[String] = []
+  self.rows_told_clear()
+  let burst = sql::Burst::new(self.db)
+  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let n = match self.apply_shared_delta_in_burst(b, changed_rows, gone_ids, viewer, affected) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(c) => c
+    }
+    match self.put_shared_meta(b, viewer) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(n)
+    }
+  })
+  match res {
+    sql::SqlResult::Err(e) => {
+      self.rows_told_clear()
+      sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(n) => {
+      self.shared_refetch = false
+      self.staged_shared = None
+      self.shared_events.clear()
+      self.clear_staged_delta()
+      if affected.length() > 0 {
+        self.outbox.tell(CoreEvent::ChatsChanged(self.station, affected))
+      }
+      self.take_rows_told(false)
+      sql::SqlResult::Ok(n)
+    }
+  }
+}

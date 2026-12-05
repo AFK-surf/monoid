@@ -167,6 +167,49 @@ export class ConfigFile {
     return next;
   }
 
+  /// An edit taken only once it is on disk: in line behind the writes before it, made on the config as it is then,
+  /// checked, written, and only then in memory and told (`listen`). A write that fails leaves memory, the listeners and
+  /// what is to be written next as they were: asked again, it goes as the first time would have. An edit taken meanwhile
+  /// by `updateSoon` (in memory before this one's write ended) is kept: this one is made again over it, and the next
+  /// write carries both.
+  async updateDurable(edit: (raw: any) => void): Promise<any> {
+    this.#writing++;
+    const turn = this.#queue.then(async () => {
+      const edits = this.#edits;
+      const next = structuredClone(this.value);
+      if (this.invalid !== null) throw this.invalid;
+      edit(next);
+      this.check(next, this.data);
+      const text = `${JSON.stringify(next, null, 2)}\n`;
+      await writePrivateSoon(this.path, text);
+      let now = next;
+      const asked = ++this.#asked;
+      if (this.#edits === edits) {
+        this.#latest = text;
+        this.#written = asked;
+        this.#lastWrittenText = text;
+      } else {
+        // (an edit in memory since: this one made again over it; the write queued behind this one carries both)
+        now = structuredClone(this.value);
+        edit(now);
+        this.check(now, this.data);
+        this.#latest = `${JSON.stringify(now, null, 2)}\n`;
+        this.#lastWrittenText = this.#latest;
+      }
+      this.value = now;
+      this.#edits++;
+      setStationLang(now?.language);
+      this.tell();
+      return now;
+    });
+    this.#queue = turn.then(() => undefined, () => undefined);
+    try {
+      return await turn;
+    } finally {
+      this.#writing--;
+    }
+  }
+
   /// Once every edit taken is written (or failed).
   async written(): Promise<void> {
     while (this.#writing > 0) await this.#queue;

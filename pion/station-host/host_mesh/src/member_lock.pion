@@ -69,7 +69,7 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
       }
     }
     fields.push(("takes", form::Json::Arr([form::Json::Str("person")])))
-    let serves : Array[form::Json] = [form::Json::Str("person"), form::Json::Str("forks"), form::Json::Str("bodies")]
+    let serves : Array[form::Json] = [form::Json::Str("person"), form::Json::Str("devices"), form::Json::Str("device-keys"), form::Json::Str("forks"), form::Json::Str("bodies"), form::Json::Str("logs"), form::Json::Str("heads")]
     match self.members.builds.of_lock_devices(store, ws, secs.to_double()) {
       Some(bj) => { serves.push(form::Json::Str("builds")); fields.push(("builds", bj)) }
       None => ()
@@ -96,6 +96,7 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
       match take_person_chain(store, viewer.sub, viewer.workspace, person_chain, keep, secs.to_double()) {
         Err((status, msg)) => return lock_person_refused(status, msg)
         Ok((_, chosen, on_chosen, off_arr)) => {
+          self.members.device_keys.clear_sub(store.data, viewer.sub)
           self.ask_new_kept_person_locks(secs)
           self.members_changed(secs)
           let fields : Array[(String, form::Json)] = []

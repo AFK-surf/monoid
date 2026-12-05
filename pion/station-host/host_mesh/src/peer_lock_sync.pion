@@ -37,6 +37,7 @@ struct LockSyncState {
   mut serial : Int64
   mut dirty : Bool
   mut rescan_on_free : Bool
+  busy_keys : Map[String, Bool]
   mut draining : Bool
   level : Map[String, String]
   inflight : Map[String, Bool]
@@ -52,6 +53,7 @@ fn LockSyncState::new() -> LockSyncState {
     serial: 0L,
     dirty: true,
     rescan_on_free: false,
+    busy_keys: Map::new(),
     draining: false,
     level: Map::new(),
     inflight: Map::new(),
@@ -278,6 +280,7 @@ fn Plane::mark_lock_sync_dirty(self : Plane) -> Unit {
 
 fn Plane::has_due_lock_sync_retry(self : Plane, now : Int64) -> Bool {
   for k in self.lock_sync.retries.keys() {
+    if self.lock_sync.busy_keys.contains(k) { continue }
     match self.lock_sync.retries.get(k) {
       Some((_, due_at)) if now >= due_at => return true
       _ => ()
@@ -322,6 +325,11 @@ fn Plane::lock_sync_issue(self : Plane, ws : String, peer : String, kept_fp : St
   let allow_off = lock_sync_phase_is_off(phase)
   match self.ask_start(Some(ws), peer, req, None, None, Reply::{ queue: self.lock_sync.replies, token: token, wake: 0L }, now, secs, allow_lock_off=allow_off) {
     Ok(_) => self.lock_sync.pending.set(token, LockSyncPending::{ ws: ws, peer: peer, kept_fp: kept_fp, phase: phase })
+    Err((why, _)) if why == PEER_TRANSPORT_BUSY => {
+      let k = lock_sync_key(ws, peer)
+      let _ = self.lock_sync.inflight.remove(k)
+      self.lock_sync.busy_keys.set(k, true)
+    }
     Err(_) => self.lock_sync_fail(ws, peer, now)
   }
 }
@@ -329,6 +337,7 @@ fn Plane::lock_sync_issue(self : Plane, ws : String, peer : String, kept_fp : St
 fn Plane::lock_sync_fail(self : Plane, ws : String, peer : String, now : Int64) -> Unit {
   let k = lock_sync_key(ws, peer)
   let _ = self.lock_sync.inflight.remove(k)
+  let _ = self.lock_sync.busy_keys.remove(k)
   let wait = match self.lock_sync.retries.get(k) {
     Some((prev_w, _)) => {
       let doubled = prev_w * 2L
@@ -342,6 +351,7 @@ fn Plane::lock_sync_fail(self : Plane, ws : String, peer : String, now : Int64) 
 fn Plane::lock_sync_done(self : Plane, ws : String, peer : String, kept_fp : String) -> Unit {
   let k = lock_sync_key(ws, peer)
   let _ = self.lock_sync.inflight.remove(k)
+  let _ = self.lock_sync.busy_keys.remove(k)
   let _ = self.lock_sync.retries.remove(k)
   self.lock_sync.level.set(k, kept_fp)
 }
@@ -433,6 +443,7 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
             continue
           }
           if self.lock_sync.level.get(k) == Some(kept_fp) { continue }
+          if self.lock_sync.busy_keys.contains(k) { continue }
           if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT { capped = true; continue }
           match self.lock_sync.retries.get(k) {
             Some((_, due_at)) if now < due_at => continue
@@ -459,6 +470,7 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
             continue
           }
           if self.lock_sync.level.get(k) == Some(word) { continue }
+          if self.lock_sync.busy_keys.contains(k) { continue }
           if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT { capped = true; continue }
           match self.lock_sync.retries.get(k) {
             Some((_, due_at)) if now < due_at => continue
@@ -477,6 +489,11 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
       let _ = self.lock_sync.retries.remove(rk)
     }
   }
+  let drop_busy : Array[String] = []
+  for bk in self.lock_sync.busy_keys.keys() {
+    if !active_keys.contains(bk) { drop_busy.push(bk) }
+  }
+  for bk in drop_busy { let _ = self.lock_sync.busy_keys.remove(bk) }
   self.lock_sync.rescan_on_free = deferred
   self.lock_sync.dirty = capped
 }

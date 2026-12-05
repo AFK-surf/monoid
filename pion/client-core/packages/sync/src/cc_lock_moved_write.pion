@@ -260,6 +260,76 @@ fn ClientCore::say_moved_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   refuse : Option[(lock::LockState) -> Option[protocol::CoreError]] = None,
 ) -> Unit {
+  let on_off = moved_says_settings(meant)
+  if !on_off && self.personal_begins_here(ws) {
+    match refuse {
+      Some(check) => match self.moved_state_with_own(ws, self.personal_pinned()) {
+        Some(state) => match check(state) {
+          Some(e) => {
+            k(Err(e))
+            return
+          }
+          None => ()
+        }
+        None => {
+          k(Err(self.moved_not_trusted_err()))
+          return
+        }
+      }
+      None => ()
+    }
+    if !self.moved_plan_works(ws, meant) {
+      k(Err(self.moved_not_allowed_err()))
+      return
+    }
+    let genesis = self.held_genesis_of(ws).unwrap_or("")
+    let mf = self.moved_read_fence(ws, genesis)
+    self.personal_seed_for_k(self.personal_fence(), reason, fn(r : Result[Int, protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => k(Err(e))
+        Ok(handle) => match self.lock_writes.personal_host {
+          Some(host) => {
+            if !self.moved_read_stands(mf) {
+              (host.release)(handle)
+              k(Err(self.moved_not_trusted_err()))
+              return
+            }
+            self.say_moved_with_key_k(ws, meant, act, name, role, reason, fn(r) -> Unit {
+              (host.release)(handle)
+              k(r)
+            }, refuse, Some(handle))
+          }
+          None => k(Err(self.personal_no_key_err()))
+        }
+      }
+    })
+    return
+  }
+  self.say_moved_with_key_k(ws, meant, act, name, role, reason, k, refuse, None)
+}
+
+fn moved_says_settings(meant : Array[MovedSaid]) -> Bool {
+  for say in meant {
+    match say {
+      MovedSaid::Open(_, _, _, _) | MovedSaid::Off => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn ClientCore::say_moved_with_key_k(
+  self : ClientCore,
+  ws : String,
+  meant : Array[MovedSaid],
+  act : String,
+  name : String,
+  role : String,
+  reason : String,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  refuse : Option[(lock::LockState) -> Option[protocol::CoreError]],
+  key_in_hand : Option[Int],
+) -> Unit {
   let sub = self.membership.effective_sub()
   // (asked of the state as this person's log would stand, first and again as it is signed: `sayMoved`'s `guard`)
   let blocked = fn(after : Array[form::Json]) -> Option[protocol::CoreError] {
@@ -292,7 +362,6 @@ fn ClientCore::say_moved_k(
       return
     }
   }
-  // (one with no log of their own yet, whose act would begin it here (`beginsHere`, `seedFor`): not here yet)
   let (own, key) = match (self.personal_root(), self.personal_key()) {
     (Some(o), Some(kk)) => if self.personal_standing() == "member" { (o, kk) } else {
       k(Err(self.moved_not_trusted_err()))
@@ -303,15 +372,8 @@ fn ClientCore::say_moved_k(
       return
     }
   }
-  let mut on_off = false
-  for i in 0..<meant.length() {
-    match meant[i] {
-      MovedSaid::Open(_, _, _, _) | MovedSaid::Off => on_off = true
-      _ => ()
-    }
-  }
   // (on and off are said in the root's log alone: the rules count them nowhere else)
-  if on_off && !self.moved_says_on_off(ws, own) {
+  if moved_says_settings(meant) && !self.moved_says_on_off(ws, own) {
     k(Err(self.moved_root_only_err(ws)))
     return
   }
@@ -445,7 +507,7 @@ fn ClientCore::say_moved_k(
         k(Ok(base_codec::json_null()))
       }
     }
-  }, stands=Some(fn() -> Bool { self.moved_read_stands(mf) }))
+  }, stands=Some(fn() -> Bool { self.moved_read_stands(mf) }), key_in_hand=key_in_hand)
 }
 
 /// `notInEffect`: a statement taken that did not take effect (someone decided otherwise meanwhile), shown as a failed

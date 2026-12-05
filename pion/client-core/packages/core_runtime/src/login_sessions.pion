@@ -429,13 +429,20 @@ fn me_workspace_ids(me : base_codec::Json) -> Array[String] {
 /// `device.isUnloaded("choice")`), only the one `device/choice` `workspaceOwners` keeps as its owner. A database read
 /// with no `/v1/me` kept yet is verified and names nothing. `complete` where nothing was unverified
 /// (`!hasUnverifiedAccounts()`).
-fn compute_runtime_workspace_owners(sess : RuntimeSession) -> (Map[String, String], Bool) {
+fn compute_runtime_workspace_owners(sess : RuntimeSession, wanted : Option[String] = None) -> (Map[String, String], Bool) {
   try_hydrate_device_choice(sess)
   let mut saw_earlier_unverified = sess.startup_sync_pending || !sess.core.device_choice_read()
   let mut has_unverified = saw_earlier_unverified
   let owners : Map[String, String] = Map::new()
   for a in sess.accounts {
     if a.sub.length() == 0 {
+      continue
+    }
+    // Background reconciliation cannot verify a deferred account before its database opens.
+    // A foreground request verifies accounts in sign-in order until it finds its owner.
+    if sess.pool.first_chats.is_some() && sess.pool.slot(a.sub).is_none() && wanted.is_none() {
+      saw_earlier_unverified = true
+      has_unverified = true
       continue
     }
     match account_me_kept(sess, a.sub) {
@@ -448,6 +455,7 @@ fn compute_runtime_workspace_owners(sess : RuntimeSession) -> (Map[String, Strin
             continue
           }
           owners.set(ws, a.sub)
+          if wanted == Some(ws) { return (owners, false) }
         }
       }
       Ok(None) => ()
@@ -463,7 +471,7 @@ fn compute_runtime_workspace_owners(sess : RuntimeSession) -> (Map[String, Strin
 /// Which account signed in here workspace `ws` is (`compute_runtime_workspace_owners`); the mounted account's only
 /// while it may read it, never handed past it to a later one.
 fn runtime_workspace_owner(sess : RuntimeSession, ws : String) -> Option[String] {
-  let (owners, _) = compute_runtime_workspace_owners(sess)
+  let (owners, _) = compute_runtime_workspace_owners(sess, wanted=Some(ws))
   match owners.get(ws) {
     Some(sub) => if sub == sess.core.membership.effective_sub() && !sess.core.vault_ws_owned(ws) { None } else { Some(sub) }
     None => None

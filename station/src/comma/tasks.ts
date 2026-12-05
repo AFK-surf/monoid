@@ -33,7 +33,12 @@ export function validTaskMemory(raw: unknown): TaskMemory | null {
 /// Validated links to open a Task in Comma (`web`: https page, `app`: `comma*://task?...`).
 export type TaskLinks = { web?: string; app?: string };
 
-export type Task = { task: string; threadTs: string; start: Start; fetched: number; answered: number; left?: true; links?: TaskLinks };
+/// Where a Task runs when it is not the station whose connect Comma asked (`task.invite` `start.station`): on the connect's
+/// station, the station it runs on (`targetStation`); on that station, the connect's (`relayStation`) and the
+/// workspace both are of (`workspace`), its connect kept here as `<connect>@<relayStation>` (relayed.ts).
+export type TaskPlace = { targetStation?: string; relayStation?: string; workspace?: string };
+
+export type Task = { task: string; threadTs: string; start: Start; fetched: number; answered: number; left?: true; links?: TaskLinks } & TaskPlace;
 
 const MAX_LINK_LENGTH = 2048;
 const COMMA_SCHEME = /^comma(?:-[a-z0-9-]+)?:$/;
@@ -83,6 +88,8 @@ export class CommaTasks {
   readonly path: string;
   private readonly file: PrivateFile;
   private kept: Kept = {};
+  /// relayedConnects as it was since the last change (the hub reads it with its connects, often).
+  private relayed: { connect: string; relayStation: string; workspace: string; runtime: string | null }[] | null = null;
 
   constructor(path: string) {
     this.path = path;
@@ -97,6 +104,7 @@ export class CommaTasks {
 
   /// Kept in memory at once, written off the main thread (those asked while a write is on its way: the latest after it).
   private save() {
+    this.relayed = null;
     this.file.write(JSON.stringify(this.kept)).catch((error) => {
       log.warn("comma", "comma tasks not kept", { error: (error as Error).message });
     });
@@ -135,7 +143,7 @@ export class CommaTasks {
 
   /// The station takes part in `task` (again, with an invite made again: what it answered through is kept as the most
   /// said).
-  invited(connect: string, task: string, start: Start, answered: number, links?: TaskLinks | null): Task {
+  invited(connect: string, task: string, start: Start, answered: number, links?: TaskLinks | null, place?: TaskPlace): Task {
     const at = (this.kept[connect] ??= {});
     const had = at[task];
     const keptLinks = links ?? had?.links;
@@ -144,10 +152,25 @@ export class CommaTasks {
     const t: Task = {
       task, threadTs: had?.threadTs ?? threadTsOf(task), start: nextStart, fetched: had?.fetched ?? 0,
       answered: Math.max(had?.answered ?? 0, answered), ...(keptLinks ? { links: keptLinks } : {}),
+      ...(place?.targetStation ? { targetStation: place.targetStation } : {}),
+      ...(place?.relayStation ? { relayStation: place.relayStation } : {}),
+      ...(place?.workspace ? { workspace: place.workspace } : {}),
     };
     at[task] = t;
     this.save();
     return t;
+  }
+
+  /// The connects of other stations whose Tasks run here (relayed.ts), each with its station, workspace and the runtime
+  /// its first Task asked: those of every Task kept with a `relayStation`, left ones too (their chats are still here).
+  relayedConnects(): { connect: string; relayStation: string; workspace: string; runtime: string | null }[] {
+    if (this.relayed !== null) return this.relayed;
+    const out: { connect: string; relayStation: string; workspace: string; runtime: string | null }[] = [];
+    for (const [connect, tasks] of Object.entries(this.kept)) {
+      const t = Object.values(tasks).find((x) => typeof x.relayStation === "string" && x.relayStation !== "" && typeof x.workspace === "string" && x.workspace !== "");
+      if (t !== undefined) out.push({ connect, relayStation: t.relayStation!, workspace: t.workspace!, runtime: t.start.runtime });
+    }
+    return (this.relayed = out);
   }
 
   /// Updates persisted Comma memory for an existing Task; no-op when unchanged.

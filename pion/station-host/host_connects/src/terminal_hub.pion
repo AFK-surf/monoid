@@ -326,6 +326,7 @@ fn run_terminals_hub_pump(
   data_dir : String,
   _connects_box : host_runtime::Mailbox[ConnectsCmd],
   hub_ready : Channel[Unit],
+  open : AtomicInt,
 ) -> Unit {
   let terms : Map[String, ManagedTerminal] = Map::new()
   let reserved : Map[String, Bool] = Map::new()
@@ -377,6 +378,8 @@ fn run_terminals_hub_pump(
     let _ = hub_ready.send(())
 
     while true {
+      // (what keeps a serverless station awake, terminals/module.ts `busy`: read by the sessions actor)
+      open.store(count_live_terminals(terms))
       match hub_cmds.recv() {
         None => {
           for k in terms.keys() {

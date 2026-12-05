@@ -64,6 +64,9 @@ export const REBIND_MS = 5_000;
 /// Away duration at or above which mobile carrier CGNAT / Android Doze TCP mappings have likely expired,
 /// so relay TCP sockets are proactively broken-and-reconnected on wake instead of waiting on a ping check.
 export const LONG_SLEEP_RECONNECT_RELAYS_MS = 10 * 60_000;
+/// On a same-network non-retry wake shorter than LONG_SLEEP_RECONNECT_RELAYS_MS, give the existing link's probe
+/// a short head start before launching parallel replacement dials so healthy links settle with zero dials.
+export const WAKE_PROBE_HEAD_START_MS = 200;
 /// How often each way to a station is pinged (its credential presented again on it, answered by the station itself).
 export const TICK_MS = 5_000;
 /// How often a settled idle station's healthy main link is pinged while no UI views it (`MeshEnv.idle`).
@@ -264,6 +267,8 @@ export type LinkNet = {
   packets: { path: string; sent: number; lost: number } | null;
   /// Where the station said it is on its LAN (`ip:port`); none from a station that said none.
   lan?: string[];
+  /// Live P2P (iroh) link reading when primary traffic goes via a Hub; absent otherwise or before P2P connects.
+  p2p?: LinkNet | null;
 };
 
 /// One dial attempt of the latest round to a peer (`Mesh.diag`).
@@ -5018,14 +5023,23 @@ export class Mesh {
     this.#healthRelayReconnects = 0;
   }
 
-  /// Notifies the main endpoint and all active pinned endpoints of a network/wake change, coalescing pending binds.
-  #notifyNetworkChange(reconnectRelays = false): number {
+  /// Notifies the main endpoint and active pinned endpoints of a network/wake change, coalescing pending binds.
+  /// When `target` is given, only pinned endpoints currently used by that target are notified.
+  #notifyNetworkChange(reconnectRelays = false, target: string | null = null): number {
     this.#healthNetworkChanges++;
     if (reconnectRelays) this.#healthRelayReconnects++;
     this.#env.runner.fork(this.#endpoint.networkChange(reconnectRelays));
+    let targetPinned: Set<string> | null = null;
+    if (target !== null) {
+      targetPinned = new Set<string>();
+      for (const w of this.#live(target)) if (w.link.pinned !== null) targetPinned.add(w.link.pinned);
+      const cur = this.current(target);
+      if (cur?.pinned !== null && cur?.pinned !== undefined) targetPinned.add(cur.pinned);
+    }
     const pinnedEntries = [...this.#pinned.entries()];
     let pinnedTold = 0;
     for (const [relay, d] of pinnedEntries) {
+      if (targetPinned !== null && !targetPinned.has(relay)) continue;
       const existing = this.#pinnedNotifying.get(d);
       if (existing !== undefined) {
         if (reconnectRelays) {
@@ -5082,15 +5096,22 @@ export class Mesh {
             this.#stuck = { endpoint: this.#endpoint, wakeGen: this.#wakeGen };
           }
         }
+        const target = wake.target;
         if (wake.checksConnections()) {
           const wakeGen = this.#wakeGen;
           for (const [addr, link] of this.#prioritizedOpenLinks()) {
-            this.#env.runner.fork(this.#checkWoken(addr, link, wakeGen));
+            if (!wake.forTarget(addr)) continue;
+            this.#env.runner.fork(this.#checkWoken(addr, link, wakeGen, target));
           }
         }
         if (!wake.suspectsConnections()) continue;
-        this.#relaxAllState();
-        for (const addr of [...this.#steerWakes.keys()]) this.#wakeSteer(addr);
+        if (target !== null) {
+          this.#relaxStationState(endpointId(target));
+          this.#wakeSteer(target);
+        } else {
+          this.#relaxAllState();
+          for (const addr of [...this.#steerWakes.keys()]) this.#wakeSteer(addr);
+        }
         this.#notifiedWakeGen = this.#wakeGen;
         // Proactively drop & reconnect relay TCP only on explicit network change/retry, long sleep (>=10 min),
         // or when the endpoint is already marked #stuck with zero open links. Shorter same-network wakes use
@@ -5100,7 +5121,7 @@ export class Mesh {
           wake.retry ||
           wake.away >= LONG_SLEEP_RECONNECT_RELAYS_MS ||
           (this.#stuck !== null && this.#stuck.endpoint === this.#endpoint && !this.#anyOpen());
-        const pinnedTold = this.#notifyNetworkChange(reconnectRelays);
+        const pinnedTold = this.#notifyNetworkChange(reconnectRelays, target);
         const openMainCount = this.#openMainLinks().length;
         const openTotalCount = this.#openLinks().length;
         recordDht(this.#env.host, this.#endpoint);
@@ -5118,25 +5139,35 @@ export class Mesh {
         this.#netGen++;
         this.#deadRelays.clear();
         this.#deadRelayFails.clear();
-        this.#handshakeRescueCooldown.clear();
+        if (target !== null) {
+          this.#handshakeRescueCooldown.delete(target);
+          this.#tried.delete(target);
+          this.#tailnetAnswered.delete(target);
+        } else {
+          this.#handshakeRescueCooldown.clear();
+          // On another network now, perhaps the peer's: its LAN addresses are worth a try again.
+          this.#tried.clear();
+          // (and its tailnet: dialled again on it only once it answered there again)
+          this.#tailnetAnswered.clear();
+        }
         if (wake.network || wake.retry) {
           this.#unansweredAt.clear();
         }
-        // On another network now, perhaps the station's: its LAN addresses are worth a try again.
-        this.#tried.clear();
-        // (and its tailnet: dialled again on it only once it answered there again)
-        this.#tailnetAnswered.clear();
+        const probeHeadStartMs =
+          !wake.network && !wake.retry && wake.away < LONG_SLEEP_RECONNECT_RELAYS_MS ? WAKE_PROBE_HEAD_START_MS : 0;
         let racedCount = 0;
         for (const [addr, link] of this.#prioritizedOpenLinks()) {
+          if (!wake.forTarget(addr)) continue;
           if (this.#racing.has(addr)) continue;
           this.#racing.add(addr);
           racedCount++;
-          this.#env.runner.fork(this.#race(addr, link, false, true));
+          this.#env.runner.fork(this.#race(addr, link, false, true, probeHeadStartMs));
         }
         const wakeSpan = this.#env.tracer.always("mesh.wake", Kind.Internal);
         wakeSpan.own("away_ms", Math.round(wake.away));
         wakeSpan.own("network", wake.network);
         wakeSpan.own("retry", wake.retry);
+        if (target !== null) wakeSpan.own("target", endpointId(target));
         wakeSpan.own("reconnect_relays", reconnectRelays);
         wakeSpan.own("links_open", openTotalCount);
         wakeSpan.own("links_main", openMainCount);
@@ -5147,7 +5178,7 @@ export class Mesh {
         wakeSpan.own("hot_relays", this.#wantedRelays().length);
         wakeSpan.end();
         this.#maybeReportHealth(false);
-        const hedgeEntries = [...this.#hedges.entries()];
+        const hedgeEntries = [...this.#hedges.entries()].filter(([addr]) => wake.forTarget(addr));
         if (hedgeEntries.length > 1 && typeof this.#env.idle === "function") {
           const activeHedges: typeof hedgeEntries = [];
           const idleHedges: typeof hedgeEntries = [];
@@ -5215,7 +5246,7 @@ export class Mesh {
 
   /// The UI is back from a short while away, its keepalives frozen meanwhile: the link is asked now, not at its next
   /// ping, and one that does not answer soon has a new link raced beside it. One that answers costs a round trip.
-  #checkWoken(addr: string, link: Link, wakeGen: number): Effect.Effect<void> {
+  #checkWoken(addr: string, link: Link, wakeGen: number, target: string | null = null): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       if (this.#racing.has(addr) || this.#checking.has(addr)) return;
       this.#checking.add(addr);
@@ -5229,7 +5260,7 @@ export class Mesh {
       this.#relaxStation(endpointId(addr));
       if (this.#wakeGen === wakeGen && this.#notifiedWakeGen !== wakeGen) {
         this.#notifiedWakeGen = wakeGen;
-        const pinnedTold = this.#notifyNetworkChange();
+        const pinnedTold = this.#notifyNetworkChange(false, target);
         recordDht(this.#env.host, this.#endpoint);
         record(this.#env.host, "conn network-change", () => `told the main endpoint (short wake check timed out), ${this.#openMainLinks().length}/${this.#openLinks().length} main/total link(s) open, ${pinnedTold} relay endpoint(s) told`);
       }
@@ -5262,7 +5293,7 @@ export class Mesh {
   /// whatever began the race: its probe's time run out, it answered as the new dial was still waiting (the side run,
   /// seed 2067651005: a relay back between PROBE_MS and CONNECT_TIMEOUT_MS after a network change, a ping waiting on
   /// it answered, and the read then on it was cut as the old link was let go for the dial's failure).
-  #race(addr: string, old: Link, heard = false, wakeTriggered = false): Effect.Effect<void> {
+  #race(addr: string, old: Link, heard = false, wakeTriggered = false, probeHeadStartMs = 0): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       const before = old.controlAnswers();
       const answered = () => old.usable() && old.controlAnswers() > before;
@@ -5285,74 +5316,98 @@ export class Mesh {
           },
         }),
       );
-      // (the core's, not this race's: a link it opens after the race is over is still had, to be let go)
-      const freshFiber = this.#env.runner.fork(fresh);
       const probeFiber = yield* Effect.forkChild(old.answers(this.#env.runner));
-      const first = yield* Effect.raceFirst(
-        Effect.map(Fiber.join(probeFiber), (ok) => ({ probe: ok }) as const),
-        Effect.map(Fiber.join(freshFiber), (opened) => ({ fresh: opened }) as const),
-      );
-      let won: "old" | "neither" | "cancelled" | Link;
-      if ("probe" in first) {
-        if (first.probe) won = "old";
-        else {
-          const opened = yield* Fiber.join(freshFiber);
-          if (opened._tag === "Success" ? recovered() : answered()) {
-            if (opened._tag === "Success") opened.success.close();
-            won = "old";
-          } else won = opened._tag === "Success" ? opened.success : "neither";
-        }
-      } else if (first.fresh._tag === "Success") {
-        const candidate = first.fresh.success;
-        if (!this.#isCurrent(addr, old) || this.#closed) {
-          candidate.close();
-          won = "cancelled";
-        } else if (recovered()) {
-          candidate.close();
-          won = "old";
-        } else if (!heard || !old.usable()) {
-          won = candidate;
-        } else {
-          const settled = yield* Effect.raceFirst(
-            Effect.map(Fiber.join(probeFiber), (ok) => (ok || recovered() ? ("old" as const) : ("switch" as const))),
+      // (the core's, not this race's: a link it opens after the race is over is still had, to be let go)
+      const startFresh = () => this.#env.runner.fork(fresh);
+      let freshFiber: ReturnType<typeof startFresh> | null = null;
+      let won: "old" | "neither" | "cancelled" | Link | null = null;
+      if (probeHeadStartMs > 0 && old.usable()) {
+        const head = yield* Effect.raceFirst(
+          Effect.map(Fiber.join(probeFiber), (ok) => (ok || answered() ? ("old" as const) : ("dial" as const))),
+          Effect.raceFirst(
+            Effect.as(old.nextControlAnswer(before), "old" as const),
             Effect.raceFirst(
-              Effect.as(old.nextControlAnswer(before), "old" as const),
+              Effect.as(old.conn.closed(), "dial" as const),
               Effect.raceFirst(
-                Effect.as(old.conn.closed(), "switch" as const),
+                Effect.as(this.replaced(addr, old), "cancelled" as const),
+                Effect.as(Effect.sleep(probeHeadStartMs), "dial" as const),
+              ),
+            ),
+          ),
+        );
+        if (head === "cancelled" || !this.#isCurrent(addr, old) || this.#closed) {
+          won = "cancelled";
+        } else if (head === "old" && old.usable()) {
+          won = "old";
+        }
+      }
+      if (won === null) {
+        freshFiber = startFresh();
+        const first = yield* Effect.raceFirst(
+          Effect.map(Fiber.join(probeFiber), (ok) => ({ probe: ok }) as const),
+          Effect.map(Fiber.join(freshFiber), (opened) => ({ fresh: opened }) as const),
+        );
+        if ("probe" in first) {
+          if (first.probe) won = "old";
+          else {
+            const opened = yield* Fiber.join(freshFiber);
+            if (opened._tag === "Success" ? recovered() : answered()) {
+              if (opened._tag === "Success") opened.success.close();
+              won = "old";
+            } else won = opened._tag === "Success" ? opened.success : "neither";
+          }
+        } else if (first.fresh._tag === "Success") {
+          const candidate = first.fresh.success;
+          if (!this.#isCurrent(addr, old) || this.#closed) {
+            candidate.close();
+            won = "cancelled";
+          } else if (recovered()) {
+            candidate.close();
+            won = "old";
+          } else if (!heard || !old.usable()) {
+            won = candidate;
+          } else {
+            const settled = yield* Effect.raceFirst(
+              Effect.map(Fiber.join(probeFiber), (ok) => (ok || recovered() ? ("old" as const) : ("switch" as const))),
+              Effect.raceFirst(
+                Effect.as(old.nextControlAnswer(before), "old" as const),
                 Effect.raceFirst(
-                  Effect.as(this.replaced(addr, old), "cancelled" as const),
+                  Effect.as(old.conn.closed(), "switch" as const),
                   Effect.raceFirst(
-                    Effect.as(candidate.conn.closed(), "candidate_closed" as const),
-                    Effect.as(Effect.sleep(RACE_GRACE_MS), "switch" as const),
+                    Effect.as(this.replaced(addr, old), "cancelled" as const),
+                    Effect.raceFirst(
+                      Effect.as(candidate.conn.closed(), "candidate_closed" as const),
+                      Effect.as(Effect.sleep(RACE_GRACE_MS), "switch" as const),
+                    ),
                   ),
                 ),
               ),
-            ),
-          );
-          if (settled === "cancelled" || !this.#isCurrent(addr, old) || this.#closed) {
-            candidate.close();
-            won = "cancelled";
-          } else if (settled === "old" && old.usable()) {
-            candidate.close();
-            won = "old";
-          } else if (settled === "candidate_closed" || !candidate.usable()) {
-            candidate.close();
-            const ok = yield* Fiber.join(probeFiber);
-            won = ok || answered() ? "old" : "neither";
-          } else {
-            won = candidate;
+            );
+            if (settled === "cancelled" || !this.#isCurrent(addr, old) || this.#closed) {
+              candidate.close();
+              won = "cancelled";
+            } else if (settled === "old" && old.usable()) {
+              candidate.close();
+              won = "old";
+            } else if (settled === "candidate_closed" || !candidate.usable()) {
+              candidate.close();
+              const ok = yield* Fiber.join(probeFiber);
+              won = ok || answered() ? "old" : "neither";
+            } else {
+              won = candidate;
+            }
           }
+        } else {
+          const ok = yield* Fiber.join(probeFiber);
+          won = ok || answered() ? "old" : "neither";
         }
-      } else {
-        const ok = yield* Fiber.join(probeFiber);
-        won = ok || answered() ? "old" : "neither";
       }
       // The new one, opened or still opening, is let go (by a fiber of the core's: one of this race's would be ended with
       // it, and a link opened already left open).
       if (won === "old" || won === "cancelled" || won === "neither") {
         cancelDial(raceControl);
       }
-      if (won === "old" || won === "cancelled") {
+      if (freshFiber !== null && (won === "old" || won === "cancelled")) {
         this.#env.runner.fork(Effect.map(Fiber.join(freshFiber), (r) => (r._tag === "Success" ? r.success.close() : undefined)));
       }
       this.#racing.delete(addr);

@@ -4548,6 +4548,41 @@ test("an_agent_only_in_slack_shows_what_was_said_there_on_its_page", async () =>
   ]);
 });
 
+test("an_agent_in_feishu_keeps_historical_model_labels_and_makers_after_switching_models", async () => {
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, agentPage("ws/a", "k"));
+  // Session has already switched from claude / claude-opus-5-5 to agy / gemini-4-neon.
+  t.set(sessions("ws/a"), [fullSession("k", { connect: "feishu-1", runtime: "agy", model: "gemini-4-neon", effort: null })]);
+  t.set(rows("ws/a"), [{ id: "k", session: "k", thread: null, title: "飞书切换模型", agents: [] }]);
+  t.set(overview("ws/a"), overviewOf([], []));
+  const call = (text: string, at: string, callId: string, agentIdentity?: J) => ({
+    at,
+    kind: "tool_call",
+    tool: "mcp__stillfail__chat_post",
+    text: JSON.stringify({ to: "oc_demo1/om_root1", text }),
+    callId,
+    ...(agentIdentity !== undefined ? { agentIdentity } : {}),
+  });
+  t.data.putItems("transcript", "ws/a", "k", [
+    [0, call("切换前回复", "2026-12-03T08:34:44Z", "c1", { model: "claude-opus-5-5", effort: "high", runtime: "claude" })],
+    [1, call("旧进程退出前回复", "2026-12-03T08:39:40Z", "c2", { model: "claude-opus-5-5", effort: "high", runtime: "claude" })],
+    [2, call("切换后新回复", "2026-12-03T08:42:00Z", "c3", { model: "gemini-4-neon", effort: null, runtime: "agy" })],
+    [3, call("无身份旧记录", "2026-12-03T08:43:00Z", "c4")],
+  ]);
+  await t.read(u, 1);
+  const v = u.value;
+  assert.deepEqual(
+    v.elsewhere.map((s: J) => [s.text, s.by.name, s.by.maker?.id, s.by.runtime, s.by.agent]),
+    [
+      ["切换前回复", "Opus 5.5 · high", "anthropic", "claude", "k"],
+      ["旧进程退出前回复", "Opus 5.5 · high", "anthropic", "claude", "k"],
+      ["切换后新回复", "Gemini 4 Neon", "gemini", "agy", "k"],
+      ["无身份旧记录", "Gemini 4 Neon", "gemini", "agy", "k"],
+    ],
+  );
+});
+
 test("another_chats_letter_given_in_a_slack_thread_is_on_the_letters_page_not_said_in_slack_and_bots_go_by_their_names", async () => {
   const t = setup({ all: true });
   const u = ui();
@@ -5363,6 +5398,63 @@ test("lettersByChat_groups_orders_and_preserves_frozen_inputs_and_chatSearch_app
     const byStation = new Map<string, J>(u.value.items.map((x: J) => [x.station, x]));
     assert.equal(byStation.get("ws/a")!.offline, "Alpha 离线");
     assert.equal(byStation.get("ws/b")!.offline, undefined);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("passwordsChanged_and_vaultChanged_with_null_reproject_chat_cards", async () => {
+  let pwAnswer = "locked";
+  let vaultAnswer = "locked";
+  const t = setup({
+    env: () => ({
+      passwordAnswer: () => ({ answer: pwAnswer }),
+      vaultAnswers: (_ws, asks) => asks.map(() => ({ answer: vaultAnswer })),
+    }),
+  });
+  const u = ui();
+  try {
+    const now = t.host.nowMs();
+    t.subscribe(1, chatTopic("ws/a", 7));
+    t.set(threads("ws/a"), [thread(7, ["k"], now)]);
+    t.set(pageOf("ws/a", 7), {
+      first: 1,
+      last: 2,
+      entries: [
+        {
+          ...entry(1, "need password"),
+          authorKind: "agent",
+          author: "k",
+          card: {
+            type: "password",
+            password: { request: "p_1", query: "Prod API", mode: "proxy", hosts: ["api.example.com"], reason: "deploy" },
+          },
+        },
+        {
+          ...entry(2, "need secret"),
+          authorKind: "agent",
+          author: "k",
+          card: {
+            type: "vault",
+            vault: { request: "r_1", name: "Deploy Token", mode: "proxy", hosts: ["api.example.com"], reason: "deploy" },
+          },
+        },
+      ],
+      thread: null,
+    });
+    await t.read(u, 1);
+    assert.equal(u.value.messages[0].card.passwordAsk.answer, "locked");
+    assert.equal(u.value.messages[1].card.vaultAsk.answer, "locked");
+
+    pwAnswer = "approve";
+    t.views.passwordsChanged(null);
+    await t.read(u, 1);
+    assert.equal(u.value.messages[0].card.passwordAsk.answer, "approve");
+
+    vaultAnswer = "approve";
+    t.views.vaultChanged(null);
+    await t.read(u, 1);
+    assert.equal(u.value.messages[1].card.vaultAsk.answer, "approve");
   } finally {
     t.store.runner.shutdown();
   }

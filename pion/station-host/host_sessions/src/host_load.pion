@@ -81,8 +81,53 @@ fn colab_advertisements(w : World, data : String, cfg : base_codec::Json, cloud 
   base_codec::json_obj(all)
 }
 
+fn host_load_sample_ms(said : Option[String]) -> Int {
+  match said {
+    Some(v) => match base_codec::parse_int64_str(v) {
+      Some(n) if n >= 20L && n <= 10000L => n.to_int()
+      _ => 10000
+    }
+    None => 10000
+  }
+}
+
+fn sample_host_load(
+  probe : station_jobs::SysLoadProbe,
+  data : String,
+  os_label : String,
+  gpus : base_codec::Json,
+  relay : base_codec::Json,
+  history : Array[station_jobs::CpuSample],
+  next : Int,
+) -> (station_jobs::Load, Option[station_jobs::CpuSample], base_codec::Json, Int) {
+  let (sample, cpu) = station_jobs::measure(probe, data, prev_cpu=if history.length() > 0 { Some(history[next]) } else { None })
+  let mut next_idx = next
+  match cpu {
+    Some(value) => {
+      if history.length() < 6 {
+        history.push(value)
+      } else {
+        history[next_idx] = value
+        next_idx = (next_idx + 1) % 6
+      }
+    }
+    None => ()
+  }
+  let average = if sample.os == "win32" { None } else { rounded_load_average(sample.load_avg) }
+  let load = station_jobs::Load::{ ..sample, os: os_label, load_avg: average }
+  let info = load.to_json()
+  match info {
+    Obj(fields) => {
+      base_codec::json_obj_set(fields, "gpus", gpus)
+      base_codec::json_obj_set(fields, "relay", relay)
+    }
+    _ => ()
+  }
+  (sample, cpu, info, next_idx)
+}
+
 // This is the only thread that collects the host description. Both actors see complete cached snapshots.
-pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken) -> Unit {
+pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, workload : Option[WorkloadSampler] = None) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let poll = match opened { Ok(p) => p; Err(e) => { io_eprintln(w,"host load: " + e); return } }
   let mut disk_low = false
@@ -92,36 +137,18 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
   let mut db : Option[sql_db::Db] = None
   let memory = host_upkeep::MemoryWatch::new()
   let os_label = host_upkeep::host_os_label(w,stop)
+  let sample_ms = host_load_sample_ms(env_get(w,"STILLFAIL_TEST_LOAD_SAMPLE_MS"))
   let mut gpus = base_codec::json_null()
   while !host_runtime::cancelled(stop) {
     if db.is_none() { db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=100) { Ok(d) => Some(d); Err(_) => None } }
     match db { Some(d) => counts = running_load(d).unwrap_or(counts); None => () }
     let running = counts
     let probe = station_jobs::live_sys_load_probe(fn() -> station_jobs::RunningCounts { running },fn() -> Option[station_jobs::RelayLoad] { None })
-    let (sample, cpu) = station_jobs::measure(probe,data,prev_cpu=if history.length() > 0 { Some(history[next]) } else { None })
-    match cpu {
-      Some(value) => {
-        if history.length() < 6 {
-          history.push(value)
-        } else {
-          history[next] = value
-          next = (next + 1) % 6
-        }
-      }
-      None => ()
-    }
+    let (sample, cpu, info, next_idx) = sample_host_load(probe,data,os_label,gpus,plane.host_relay_load(),history,next)
+    next = next_idx
+    match workload { Some(wl) => { let _ = wl.record_beat(w, db, sample, cpu) }; None => () }
     match (sample.disk.free_bytes,sample.disk.total_bytes) {
       (Some(free),Some(total)) => disk_low = station_ops::next_disk_low_paused(disk_low,station_ops::disk_tier(free,total))
-      _ => ()
-    }
-    let average = if sample.os == "win32" { None } else { rounded_load_average(sample.load_avg) }
-    let load = station_jobs::Load::{..sample,os:os_label,load_avg:average}
-    let info = load.to_json()
-    match info {
-      Obj(fields) => {
-        base_codec::json_obj_set(fields,"gpus",gpus)
-        base_codec::json_obj_set(fields,"relay",plane.host_relay_load())
-      }
       _ => ()
     }
     let cfg = disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null())
@@ -144,7 +171,11 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     match info { Obj(fields) => base_codec::json_obj_set(fields,"gpus",gpus); _ => () }
     plane.set_host_description(info,disk_low,accepts,boxes,pressure)
     // timer: sample changes to the local machine at the same cadence as the Node host.
-    match poll.wait(w,10000) { Ok(_) => (); Err(_) => break }
+    match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
+  }
+  match (workload, db) {
+    (Some(wl), Some(d)) => wl.flush_now(w, data, d)
+    _ => ()
   }
   match db { Some(d) => d.close(); None => () }
   poll.close(w)

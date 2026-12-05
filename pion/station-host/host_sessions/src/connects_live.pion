@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_store"
@@ -340,7 +341,8 @@ fn run_connect_api_job(w : World, job : ConnectApiJob) -> Unit {
         if job.is_slack && host_connects::is_slack_write_method(job.method_arg) && job.slack_channel != "" {
           record_slack_write_outcome(w, job, pjson, resp)
         }
-        text_result(resp, false)
+        let final_resp = if job.is_slack && job.save_files { save_slack_api_files(w, job, resp) } else { resp }
+        text_result(final_resp, false)
       }
       Err(e) => text_result(e, true)
     }
@@ -484,7 +486,8 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
-    let post_res : Result[String, String] = if job.is_group {
+    let remote = remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array())
+    let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_group {
       group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
     } else if job.is_comma {
       let card_opt = match job.card_raw {
@@ -595,10 +598,19 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       }
     }
   }
+  let result = match job.signin {
+    Some((id,success)) => {
+      if prop(body,"isError") is Bool(true) {
+        if job.box.send(Request::SiteSigninPostFailed(id)) { wake() }
+        body
+      } else { text_result(success,false) }
+    }
+    None => body
+  }
   let rpc = RpcResult::{
     jsonrpc: "2.0",
     id: match base_codec::json_parse(job.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
-    result: body,
+    result,
   }
   let _ = job.done.send(reply(200, rpc.to_json()))
 }
@@ -619,18 +631,21 @@ fn try_post_connect_async(
   id : base_codec::Json,
   args : base_codec::Json,
   done : host_http::Pending,
+  plane : Option[host_mesh::PlaneInbox] = None,
+  signin : Option[(String,String)] = None,
+  target : Option[Map[String,base_codec::Json]] = None,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
   let sender = base_codec::json_str(session)
   // First check if `to` matches an existing non-'chat' thread for this session.
-  let existing = match db.first(
+  let existing = if target.is_some() { target } else { match db.first(
     "SELECT t.id, t.surface, t.channel, t.thread_ts, m.connect, s.model, s.effort, s.runtime FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
     [sender, base_codec::json_str(to)],
   ) {
     Ok(r) => r
     Err(_) => None
-  }
+  } }
   let new_feishu = if existing.is_none() { parse_feishu_new_target(to) } else { None }
   if existing.is_none() && new_feishu.is_none() { return None }
   match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(w, db, session, row, field(args, "withdraw")))); _ => () }
@@ -701,6 +716,7 @@ fn try_post_connect_async(
   let edit_ts_opt = optional(field(args, "edit").trim())
   let job = ConnectPostJob::{
     stop: stop,
+    plane: plane,
     data: owner.data,
     box: owner.box,
     comma_bridge: owner.comma_bridge.clone(),
@@ -727,6 +743,7 @@ fn try_post_connect_async(
     identity: identity,
     is_progress: kind == "",
     args_str: base_codec::json_stringify(args),
+    signin,
     rid: rid,
     done: done,
   }

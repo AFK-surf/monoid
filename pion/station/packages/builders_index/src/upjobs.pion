@@ -316,6 +316,17 @@ let JOB_NAME_FIRST_VERSION : Int = 1
 
 let BATCH_BEST : String = "(SELECT rowid FROM thread_sessions WHERE rowid IN (SELECT member FROM job_name_first_batch) ORDER BY joined_at,rowid LIMIT 1)"
 
+pub fn job_name_first_scan_sql(first : Bool) -> String {
+  let after = if first {
+    ""
+  } else {
+    " AND session > (SELECT after_session FROM job_name_first WHERE owner=?2)"
+  }
+  "SELECT rowid FROM thread_sessions WHERE thread=?1 AND session <= (SELECT through_session FROM job_name_first WHERE owner=?2)" +
+  after +
+  " ORDER BY session LIMIT ?3"
+}
+
 /// Saturating Double -> Int64 conversion matching MoonBit `Double::to_int64()`:
 /// NaN -> 0, >= 2^63 -> INT64_MAX, <= -2^63 -> INT64_MIN.
 /// One batch of `thread`'s members for `owner`'s job's name (`jobNameFirstStep`); whether it is prepared then.
@@ -374,19 +385,12 @@ pub fn job_name_first_step(
       } else {
         true
       }
-      let after = if is_first {
-        ""
-      } else {
-        " AND session > (SELECT after_session FROM job_name_first WHERE owner=?2)"
-      }
       match tx_db.exec("CREATE TEMP TABLE IF NOT EXISTS job_name_first_batch(member INTEGER PRIMARY KEY); DELETE FROM job_name_first_batch;") {
         Ok(_) => ()
         Err(e) => return Err(builders_core::StepError::Sql(e))
       }
       let count = match tx_db.run(
-        "INSERT INTO job_name_first_batch SELECT rowid FROM thread_sessions WHERE thread=?1 AND session <= (SELECT through_session FROM job_name_first WHERE owner=?2)" +
-        after +
-        " ORDER BY session LIMIT ?3",
+        "INSERT INTO job_name_first_batch " + job_name_first_scan_sql(is_first),
         [t, o, base_codec::json_int(limit)],
       ) {
         Ok(n) => n

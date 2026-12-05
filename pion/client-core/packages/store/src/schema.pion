@@ -286,10 +286,15 @@ pub fn sql_ensure_pending_station() -> String {
 /// Bring `db` forward to `schema_version()`, each migration in its own transaction.
 /// Returns `Ok(false)` when the database version is newer than this core (read-only protection).
 pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
-  let mut version = match version_of(db) {
+  let found = match version_of(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
+  migrate_from(db, found)
+}
+
+fn migrate_from(db : sql::Sql, found : Int) -> sql::SqlResult[Bool] {
+  let mut version = found
   let target = schema_version()
   if version > target {
     return sql::SqlResult::Ok(false)
@@ -348,61 +353,16 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     }
     sql::SqlResult::Ok(v) => v
   }
-  let writable = match migrate(db) {
+  let writable = match migrate_from(db, found) {
     sql::SqlResult::Err(e) => {
       db.close()
       return sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(w) => w
   }
+  let names : Map[String, Bool] = Map::new()
   if writable {
-    match ensure_kept(db) {
-      sql::SqlResult::Err(e) => {
-        db.close()
-        return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
-    match ensure_said(db) {
-      sql::SqlResult::Err(e) => {
-        db.close()
-        return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
-    match ensure_moved(db) {
-      sql::SqlResult::Err(e) => {
-        db.close()
-        return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
-    // (the letters' own log beside the entries: `chat_held.pion`)
-    match ensure_letters(db) {
-      sql::SqlResult::Err(e) => {
-        db.close()
-        return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
-    // (the logs' numbers apart from their items, `chat_held.pion`: no room to make them, read by their primary keys)
-    let _ = ensure_log_numbers(db)
-    match ensure_shared_sidecar(db) {
-      sql::SqlResult::Err(e) => {
-        db.close()
-        return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
-    match ensure_chat_tag(db) {
-      sql::SqlResult::Err(e) => {
-        db.close()
-        return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
-    // (what the logs take, counted as they change: `transcript_room.pion`)
-    match ensure_log_bytes(db) {
+    match ensure_open_schema(db, names) {
       sql::SqlResult::Err(e) => {
         db.close()
         return sql::SqlResult::Err(e)
@@ -415,7 +375,13 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     db.set_read_only(true)
   }
   // (what agents said in Slack, made where missing and filled where made now: `SlackSaidStore.open`)
-  let slack = if writable { open_slack(db, slack_read) } else { SlackTables::{ said: has_slack_said(db), who: has_slack_who(db) } }
+  let slack = if !writable {
+    SlackTables::{ said: has_slack_said(db), who: has_slack_who(db) }
+  } else if names.contains("slack_said") && names.contains("slack_who") && names.contains("slack_said_user") && ss_slack_said_current(db) {
+    SlackTables::{ said: true, who: true }
+  } else {
+    open_slack(db, slack_read)
+  }
   sql::SqlResult::Ok(AccountDbHandle::{
     db: db,
     name: name,

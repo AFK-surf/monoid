@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_shim"
+import "host_connects"
 import "sql_db"
 import "station_devices"
 import "station_sys"
@@ -23,6 +24,8 @@ struct LoginProc {
   child : station_sys::ChildProcess
   event : Int64
   opened : String
+  page : host_connects::LoginPageLife
+  mut page_by : Option[station_devices::LoginPerson]
   mut exited : Bool
   mut out_eof : Bool
   mut err_eof : Bool
@@ -50,11 +53,13 @@ struct LoginPeer {
 enum LoginTell {
   // A session here (none: only the cards posted for it): the login, whether it ended, the words, its workspace.
   Here(String,String,Bool,String,String)
-  There(LoginPeer,String,Bool,String)
+  // Another station's agent: (peer, login_id, ended, text, from_login_id).
+  There(LoginPeer,String,Bool,String,String)
 }
 
 struct Logins {
   data : String
+  connects : Option[host_connects::ConnectsHandle]
   manager : station_devices::LoginsManager
   procs : Map[String,LoginProc]
   events : Map[Int64,String]
@@ -66,12 +71,16 @@ struct Logins {
   // The logins this station's agents started on other stations (`login.call`), by id: whose they are, the only
   // station that tells of each (`login.told`).
   sent : Map[String,LoginPeer]
+  // Recently ended remote logins kept so `again` replacement notices (`from`) can register the new id in `sent`.
+  ended_sent : Map[String,LoginPeer]
+  // One-shot callback relay gate shared with WaitPool worker (prevents double-relay while keeping 409/503 retryable).
+  relayed_gate : Mutex[Map[String,Bool]]
   mut next_event : Int64
   // What to tell agents, said by the actor once it may (`take_tells`).
   mut tells : Array[LoginTell]
 }
 
-fn open_logins(data : String) -> Logins {
+fn open_logins(data : String, connects : Option[host_connects::ConnectsHandle] = None) -> Logins {
   let history : Array[base_codec::Json] = []
   match station_sys::read_file_strict(data + "/logins/history.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) {
@@ -80,15 +89,15 @@ fn open_logins(data : String) -> Logins {
     }
     Err(_) => ()
   }
-  Logins::{data:data,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),next_event:LOGIN_EVENTS,tells:[]}
+  Logins::{data:data,connects,manager:station_devices::LoginsManager::new(None),procs:Map::new(),events:Map::new(),peers:Map::new(),waits:[],asking:Map::new(),history:history,sent:Map::new(),ended_sent:Map::new(),relayed_gate:Mutex::new(Map::new()),next_event:LOGIN_EVENTS,tells:[]}
 }
 
 fn login_now() -> Int64 { host_shim::wall_ms() }
 
 // A login's command started for `starter` (`peer`: an agent of another station), its process spawned.
-fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[String]], starter : station_devices::LoginStarter, peer : Option[LoginPeer]) -> Result[station_devices::LoginView,String] {
+fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[String]], starter : station_devices::LoginStarter, peer : Option[LoginPeer], paste_on_open : Bool = false) -> Result[station_devices::LoginView,String] {
   let now = login_now()
-  let view = match self.manager.start_words(words,starter,by_code,false,now) { Ok(v) => v; Err(r) => return Err(r.message) }
+  let view = match self.manager.start_words(words,starter,by_code,paste_on_open,now) { Ok(v) => v; Err(r) => return Err(r.message) }
   if self.procs.contains(view.id) || view.ended_at.is_some() { return Ok(view) }
   match peer { Some(p) => self.peers.set(view.id,p); None => () }
   let run_dir = self.data + "/run"
@@ -96,8 +105,7 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
   let logins = run_dir + "/logins"
   for dir in [run_dir,shims,logins] { let _ = station_sys::mkdir_mode(dir,mode=448) }
   // The stand-in browser: the page it is asked to open written down, nothing opened on this machine (index.ts).
-  let shim = "#!/bin/sh\n[ -n \"$STILLFAIL_LOGIN_OPENED\" ] || exit 0\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$STILLFAIL_LOGIN_OPENED\"; done\nexit 0\n".to_bytes()
-  for name in ["browser","open","xdg-open"] { let _ = station_sys::write_file_atomic(shims + "/" + name,shim,mode=493) }
+  write_login_browser_shims(shims)
   let opened = logins + "/" + view.id + ".opened"
   let env : Array[(String,String)] = []
   let mut home = ""
@@ -127,7 +135,7 @@ fn Logins::start(self : Logins, words : Array[String], by_code : Option[Array[St
       Err("the login command did not start: " + e)
     }
     Ok(child) => {
-      self.procs.set(view.id,LoginProc::{child:child,event:event,opened:opened,exited:false,out_eof:false,err_eof:false,code:None,signal:None,quiet_at:now+LOGIN_QUIET_MS})
+      self.procs.set(view.id,LoginProc::{child:child,event:event,opened:opened,page:host_connects::LoginPageLife::new(),page_by:None,exited:false,out_eof:false,err_eof:false,code:None,signal:None,quiet_at:now+LOGIN_QUIET_MS})
       self.events.set(event,view.id)
       Ok(view)
     }
@@ -170,12 +178,12 @@ fn Logins::on_sys(self : Logins, event : Int64, bytes : Bytes) -> Bool {
   if p.exited && p.out_eof && p.err_eof {
     self.read_opened(id)
     if run.active() { let _ = run.on_settled(None) }
-    let _ = self.procs.remove(id)
     let _ = self.events.remove(event)
     let _ = p.child.close()
     let _ = station_sys::unlink(p.opened)
     // (one cancelled or out of time ended already, as it was told so)
     if run.active() { match self.manager.finish_exit(id,p.code,p.signal,login_now()) { Some(v) => self.ended(v); None => () } }
+    let _ = self.procs.remove(id)
   }
   true
 }
@@ -285,7 +293,7 @@ fn Logins::told(self : Logins, view : station_devices::LoginView, id : String) -
 // Tells the agent a login is for (here, or on its station) `text`; `ended`: it ended, its cards are closed.
 fn Logins::tell(self : Logins, id : String, view : station_devices::LoginView, text : String, ended : Bool) -> Unit {
   match self.peers.get(id) {
-    Some(p) => self.tells.push(There(p,id,ended,text))
+    Some(p) => self.tells.push(There(p,id,ended,text,""))
     None => {
       let ws = view.workspace.unwrap_or("")
       match view.chat { Some(chat) => self.tells.push(Here(chat,id,ended,text,ws)); None => if ended { self.tells.push(Here("",id,ended,text,ws)) } }
@@ -296,6 +304,7 @@ fn Logins::tell(self : Logins, id : String, view : station_devices::LoginView, t
 // A login ended: kept in the history, the calls waiting on it answered, the agent it is for told.
 fn Logins::ended(self : Logins, view : station_devices::LoginView) -> Unit {
   let id = view.id
+  let view = self.close_machine_page(view)
   self.record(view)
   let _ = self.wake(id)
   let _ = self.asking.remove(id)
@@ -310,6 +319,7 @@ fn Logins::ended(self : Logins, view : station_devices::LoginView) -> Unit {
 fn Logins::stop(self : Logins) -> Unit {
   for id in self.procs.keys() {
     let p = self.procs[id]
+    if let Some(connects) = self.connects { connects.close_login_page(p.page,"") }
     let _ = p.child.kill(station_sys::SIG_KILL,true)
     let _ = p.child.close()
     let _ = station_sys::unlink(p.opened)
@@ -326,14 +336,154 @@ fn Logins::take_tells(self : Logins) -> Array[LoginTell] {
   out
 }
 
+fn Logins::save_history(self : Logins) -> Unit {
+  let _ = station_sys::mkdir_mode(self.data + "/logins",mode=448)
+  let _ = station_sys::write_file_atomic(self.data + "/logins/history.json",(base_codec::json_stringify(base_codec::json_arr(self.history)) + "\n").to_bytes())
+}
+
 // The record of an ended login, newest first (index.ts `#record`): no page, code or output.
 fn Logins::record(self : Logins, view : station_devices::LoginView) -> Unit {
   let kept = login_json(view,true)
   let next : Array[base_codec::Json] = [kept]
   for h in self.history { if field(h,"id") != view.id && next.length() < LOGIN_HISTORY_MOST { next.push(h) } }
   self.history = next
-  let _ = station_sys::mkdir_mode(self.data + "/logins",mode=448)
-  let _ = station_sys::write_file_atomic(self.data + "/logins/history.json",(base_codec::json_stringify(base_codec::json_arr(next)) + "\n").to_bytes())
+  self.save_history()
+}
+
+// P2-1 R5: Update both live manager state and persisted history `doneBy`/`relayed` if the login exited before `LoginRelayed` arrived.
+fn Logins::mark_relayed(self : Logins, id : String, by : Option[station_devices::LoginPerson]) -> Unit {
+  self.manager.mark_relayed(id, by)
+  let updated : Array[base_codec::Json] = []
+  let mut changed = false
+  for h in self.history {
+    if field(h,"id") == id {
+      let fs : Array[(String,base_codec::Json)] = []
+      match h { Obj(pairs) => { for kv in pairs { if kv.0 != "doneBy" && kv.0 != "relayed" { fs.push(kv) } } }; _ => () }
+      fs.push(("relayed",base_codec::json_bool(true)))
+      match by {
+        Some(p) => fs.push(("doneBy",base_codec::json_obj([("email",base_codec::json_str(p.email)),("name",base_codec::json_str(p.name))])))
+        None => ()
+      }
+      updated.push(base_codec::json_obj(fs))
+      changed = true
+    } else {
+      updated.push(h)
+    }
+  }
+  if changed {
+    self.history = updated
+    self.save_history()
+  }
+}
+
+fn Logins::set_history_again(self : Logins, from_id : String, next_id : String) -> Unit {
+  let updated : Array[base_codec::Json] = []
+  let mut changed = false
+  for h in self.history {
+    if field(h,"id") == from_id {
+      changed = true
+      let fs : Array[(String,base_codec::Json)] = []
+      match h { Obj(pairs) => { for kv in pairs { if kv.0 != "again" { fs.push(kv) } } }; _ => () }
+      fs.push(("again",base_codec::json_str(next_id)))
+      updated.push(base_codec::json_obj(fs))
+    } else {
+      updated.push(h)
+    }
+  }
+  if changed {
+    self.history = updated
+    self.save_history()
+  }
+}
+
+fn Logins::again(self : Logins, id : String, inws : station_devices::InWorkspace, by : station_devices::LoginPerson) -> Result[station_devices::LoginView,(Int,String)] {
+  let _ = by
+  let active_view = self.manager.get_for(id,Some(inws))
+  let mut hist_row : Option[base_codec::Json] = None
+  if active_view.is_none() {
+    for h in self.history {
+      if field(h,"id") == id && station_devices::sees_workspace(inws,optional(field(h,"workspace"))) {
+        hist_row = Some(h)
+        break
+      }
+    }
+  }
+  let (ended, failed, prior_again, cmd_words, starter) = match active_view {
+    Some(v) => {
+      let st = match self.manager.entry_starter(id) {
+        Some(s) => s
+        None => station_devices::LoginStarter::{by:v.by,workspace:v.workspace,chat:v.chat,chat_title:v.chat_title}
+      }
+      (v.ended_at.is_some(), v.state == station_devices::LoginState::Failed, v.again, v.command, st)
+    }
+    None => match hist_row {
+      Some(h) => {
+        let words : Array[String] = []
+        match prop(h,"command") { Arr(items) => { for it in items { match it { Str(s) => words.push(s); _ => () } } }; _ => () }
+        let by_j = prop(h,"by")
+        let st = station_devices::LoginStarter::{
+          by:station_devices::LoginPerson::{email:field(by_j,"email"),name:field(by_j,"name")},
+          workspace:optional(field(h,"workspace")),
+          chat:optional(field(h,"chat")),
+          chat_title:optional(field(h,"chatTitle")),
+        }
+        let has_ended = prop(h,"endedAt") is Num(_,_)
+        (has_ended, field(h,"state") == "failed", optional(field(h,"again")), words, st)
+      }
+      None => return Err((404,"no such login"))
+    }
+  }
+  if !ended || !failed { return Err((409,"only a failed login can be started again")) }
+  match prior_again {
+    Some(next_id) => match self.manager.get_for(next_id,Some(inws)) { Some(v) => return Ok(v); None => () }
+    None => ()
+  }
+  let peer = self.peers.get(id)
+  let started = match self.start(cmd_words,None,starter,peer) { Ok(v) => v; Err(e) => return Err((409,e)) }
+  self.manager.link_again(id,started.id)
+  self.set_history_again(id,started.id)
+  match peer {
+    Some(p) => self.tells.push(There(p,started.id,false,"The login " + self.place(started.id) + " (" + id + ") was started again as " + started.id + ".",id))
+    None => ()
+  }
+  Ok(match self.manager.get(started.id) { Some(v) => v; None => started })
+}
+
+fn Logins::to_code(self : Logins, id : String, inws : station_devices::InWorkspace, by : station_devices::LoginPerson) -> Result[station_devices::LoginView,(Int,String)] {
+  let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,"no such login")) }
+  match view.again {
+    Some(next_id) => match self.manager.get_for(next_id,Some(inws)) { Some(v) => return Ok(v); None => () }
+    None => ()
+  }
+  let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,"no such login")) }
+  if !run.active() { return Err((409,"this login has ended")) }
+  let by_code = match self.manager.entry_by_code(id) {
+    Some(w) if run.state != station_devices::LoginState::Verifying => w
+    _ => return Err((409,"this login has no code-pasting login to switch to"))
+  }
+  let starter = match self.manager.entry_starter(id) {
+    Some(s) => s
+    None => station_devices::LoginStarter::{by:view.by,workspace:view.workspace,chat:view.chat,chat_title:view.chat_title}
+  }
+  let peer = self.peers.get(id)
+  let started = match self.start(by_code,None,starter,peer,paste_on_open=true) { Ok(v) => v; Err(e) => return Err((409,e)) }
+  self.manager.link_again(id,started.id)
+  match peer {
+    Some(p) => self.tells.push(There(p,started.id,false,"The login " + self.place(started.id) + " (" + id + ") switched to code-pasting login " + started.id + ".",id))
+    None => ()
+  }
+  self.cancel(id,Some(by))
+  Ok(match self.manager.get(started.id) { Some(v) => v; None => started })
+}
+
+fn Logins::browser_url(self : Logins, id : String, inws : station_devices::InWorkspace) -> Result[String,(Int,String)] {
+  let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,"no such login")) }
+  let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,"no such login")) }
+  if !run.active() { return Err((409,"this login has ended")) }
+  match view.url {
+    Some(u) if u != "" => Ok(u)
+    _ => Err((409,"no login page to open yet"))
+  }
 }
 
 // A login as a person's client reads it (index.ts `Login`); `kept`: as the history keeps it.
@@ -367,6 +517,7 @@ fn login_json(v : station_devices::LoginView, kept : Bool) -> base_codec::Json {
   text("again",v.again)
   text("from",v.from)
   if !kept && v.by_code { f.push(("byCode",base_codec::json_bool(true))) }
+  if !kept && v.browser { f.push(("browser",base_codec::json_bool(true))); text("screen",v.screen) }
   base_codec::json_obj(f)
 }
 
@@ -409,4 +560,9 @@ fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, 
     Ok(())
   })
   authors
+}
+
+fn write_login_browser_shims(shims : String) -> Unit {
+  let shim = "#!/bin/sh\numask 077\n[ -n \"$STILLFAIL_LOGIN_OPENED\" ] || exit 0\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$STILLFAIL_LOGIN_OPENED\"; done\nexit 0\n".to_bytes()
+  for name in ["browser","open","xdg-open"] { let _ = station_sys::write_file_atomic(shims + "/" + name,shim,mode=493) }
 }

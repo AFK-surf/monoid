@@ -296,6 +296,203 @@ export function parseI64(text: string): number | null {
 
 // ---- a session's timeline and widgets ----
 
+const OWN_CHANNELS = new Set(["CHAT", "EMBER", "STILLFAIL"]);
+
+function stripPostingToolPrefix(tool: string): string {
+  for (const prefix of ["mcp__stillfail__", "stillfail__", "stillfail.", "mcp__ember__", "ember__", "ember."]) {
+    if (tool.startsWith(prefix)) return tool.slice(prefix.length);
+  }
+  return tool;
+}
+
+function postingTarget(entry: Json): { channel: string; threadTs: string; text: string } | null {
+  if (entry === null || typeof entry !== "object" || entry.kind !== "tool_call" || entry.subagent === true) return null;
+  if (entry.agentIdentity !== undefined && entry.agentIdentity !== null && typeof entry.agentIdentity === "object" && !Array.isArray(entry.agentIdentity)) return null;
+  if (typeof entry.tool !== "string" || typeof entry.text !== "string") return null;
+  const tool = stripPostingToolPrefix(entry.tool);
+  if (tool !== "chat_post" && tool !== "slack_api") return null;
+  let args: Json;
+  try {
+    args = JSON.parse(entry.text);
+  } catch {
+    return null;
+  }
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return null;
+  if (tool === "chat_post") {
+    if (typeof args.to !== "string" || args.to === "" || typeof args.text !== "string") return null;
+    const text = args.text.trim();
+    if (text === "") return null;
+    const slash = args.to.indexOf("/");
+    const channel = slash >= 0 ? args.to.slice(0, slash) : args.to;
+    const threadTs = slash >= 0 ? args.to.slice(slash + 1) : "";
+    if (channel === "" || OWN_CHANNELS.has(channel)) return null;
+    return { channel, threadTs, text };
+  }
+  if (args.method !== "chat.postMessage" && args.method !== "chat.scheduleMessage") return null;
+  const p = args.params;
+  if (p === null || typeof p !== "object" || Array.isArray(p)) return null;
+  if (typeof p.channel !== "string" || p.channel === "" || OWN_CHANNELS.has(p.channel) || typeof p.text !== "string") return null;
+  const text = p.text.trim();
+  if (text === "") return null;
+  const threadTs = typeof p.thread_ts === "string" ? p.thread_ts : "";
+  return { channel: p.channel, threadTs, text };
+}
+
+function callFailed(entries: Json[], idx: number): boolean {
+  const cid = entries[idx]?.callId;
+  if (typeof cid === "string" && cid !== "") {
+    for (let j = 0; j < entries.length; j++) {
+      if (entries[j]?.kind === "tool_result" && entries[j]?.callId === cid) return entries[j]?.ok === false;
+    }
+    return false;
+  }
+  return idx + 1 < entries.length && entries[idx + 1]?.kind === "tool_result" && entries[idx + 1]?.ok === false;
+}
+
+function enrichTimelineIdentities(s: Store, key: string, entries: Json[]): Json[] {
+  const calls: { idx: number; channel: string; threadTs: string; text: string; at: number | null }[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const target = postingTarget(entries[i]);
+    if (target === null || callFailed(entries, i)) continue;
+    const parsedAt = typeof entries[i]?.at === "string" ? Date.parse(entries[i].at) : Number.NaN;
+    calls.push({ idx: i, ...target, at: Number.isFinite(parsedAt) ? parsedAt : null });
+  }
+  if (calls.length === 0) return entries;
+  const dests: { channel: string; threadTs: string; allAt: boolean; minAt: number; maxAt: number }[] = [];
+  const destIndex = new Map<string, number>();
+  for (const c of calls) {
+    const dk = `${c.channel}\0${c.threadTs}`;
+    const pos = destIndex.get(dk);
+    if (pos !== undefined) {
+      const d = dests[pos]!;
+      if (c.at === null) d.allAt = false;
+      else if (d.allAt) {
+        if (c.at < d.minAt) d.minAt = c.at;
+        if (c.at > d.maxAt) d.maxAt = c.at;
+      }
+    } else if (dests.length < 50) {
+      destIndex.set(dk, dests.length);
+      dests.push({ channel: c.channel, threadTs: c.threadTs, allAt: c.at !== null, minAt: c.at ?? 0, maxAt: c.at ?? 0 });
+    }
+  }
+  const dbRows: { channel: string; threadTs: string; text: string; at: number; identity: Json }[] = [];
+  const rowSeen = new Set<string>();
+  for (const d of dests) {
+    let rows: { thread: number; n: number; channel: string; thread_ts: string; text: string | null; at: number; agent_identity: string }[];
+    try {
+      if (d.threadTs !== "") {
+        rows = d.allAt
+          ? (s.db.prepare("SELECT e.thread, e.n, t.channel, t.thread_ts, e.text, e.at, e.agent_identity FROM threads t JOIN entries e ON e.thread = t.id WHERE t.channel = ? AND t.thread_ts = ? AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ? AND e.agent_identity IS NOT NULL AND e.at >= ? AND e.at <= ? ORDER BY e.at, e.n LIMIT 2000").all(d.channel, d.threadTs, key, d.minAt - 300_000, d.maxAt + 300_000) as typeof rows)
+          : (s.db.prepare("SELECT e.thread, e.n, t.channel, t.thread_ts, e.text, e.at, e.agent_identity FROM threads t JOIN entries e ON e.thread = t.id WHERE t.channel = ? AND t.thread_ts = ? AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ? AND e.agent_identity IS NOT NULL ORDER BY e.at, e.n LIMIT 2000").all(d.channel, d.threadTs, key) as typeof rows);
+      } else {
+        rows = d.allAt
+          ? (s.db.prepare("SELECT e.thread, e.n, t.channel, t.thread_ts, e.text, e.at, e.agent_identity FROM threads t JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = ? JOIN entries e ON e.thread = t.id WHERE t.channel = ? AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ? AND e.agent_identity IS NOT NULL AND e.at >= ? AND e.at <= ? ORDER BY e.at, e.n LIMIT 2000").all(key, d.channel, key, d.minAt - 300_000, d.maxAt + 300_000) as typeof rows)
+          : (s.db.prepare("SELECT e.thread, e.n, t.channel, t.thread_ts, e.text, e.at, e.agent_identity FROM threads t JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = ? JOIN entries e ON e.thread = t.id WHERE t.channel = ? AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ? AND e.agent_identity IS NOT NULL ORDER BY e.at, e.n LIMIT 2000").all(key, d.channel, key) as typeof rows);
+      }
+    } catch {
+      continue;
+    }
+    for (const row of rows) {
+      const rk = `${row.thread}:${row.n}`;
+      if (rowSeen.has(rk)) continue;
+      let identity: Json;
+      try {
+        identity = JSON.parse(row.agent_identity);
+      } catch {
+        continue;
+      }
+      if (identity === null || typeof identity !== "object" || Array.isArray(identity)) continue;
+      rowSeen.add(rk);
+      dbRows.push({
+        channel: String(row.channel),
+        threadTs: typeof row.thread_ts === "string" ? row.thread_ts : "",
+        text: typeof row.text === "string" ? row.text.trim() : "",
+        at: typeof row.at === "number" ? row.at : 0,
+        identity,
+      });
+    }
+  }
+  if (dbRows.length === 0) return entries;
+  const used = new Array<boolean>(dbRows.length).fill(false);
+  const matched = new Array<Json | null>(calls.length).fill(null);
+  const destMatches = (c: (typeof calls)[number], r: (typeof dbRows)[number]) =>
+    c.threadTs !== "" ? r.channel === c.channel && r.threadTs === c.threadTs : r.channel === c.channel;
+  // Pass 1: exact trimmed text match.
+  for (let c = 0; c < calls.length; c++) {
+    const call = calls[c]!;
+    let best = -1;
+    let bestDiff = 0;
+    for (let r = 0; r < dbRows.length; r++) {
+      if (used[r] || !destMatches(call, dbRows[r]!) || dbRows[r]!.text !== call.text) continue;
+      if (call.at !== null) {
+        const diff = Math.abs(dbRows[r]!.at - call.at);
+        if (best < 0 || diff < bestDiff) {
+          best = r;
+          bestDiff = diff;
+        }
+      } else {
+        best = r;
+        break;
+      }
+    }
+    if (best >= 0) {
+      used[best] = true;
+      matched[c] = dbRows[best]!.identity;
+    }
+  }
+  // Pass 2: prefix / attachment-augmented text match within [-5s, +120s].
+  for (let c = 0; c < calls.length; c++) {
+    if (matched[c] !== null) continue;
+    const call = calls[c]!;
+    if (call.at === null) continue;
+    let best = -1;
+    let bestDiff = 0;
+    for (let r = 0; r < dbRows.length; r++) {
+      const row = dbRows[r]!;
+      if (used[r] || !destMatches(call, row)) continue;
+      if (row.text === "" || row.at < call.at - 5_000 || row.at > call.at + 120_000) continue;
+      if (!row.text.startsWith(call.text) && !call.text.startsWith(row.text)) continue;
+      const diff = Math.abs(row.at - call.at);
+      if (best < 0 || diff < bestDiff) {
+        best = r;
+        bestDiff = diff;
+      }
+    }
+    if (best >= 0) {
+      used[best] = true;
+      matched[c] = dbRows[best]!.identity;
+    }
+  }
+  // Pass 3: timestamp proximity within [-5s, +60s] for the same destination.
+  for (let c = 0; c < calls.length; c++) {
+    if (matched[c] !== null) continue;
+    const call = calls[c]!;
+    if (call.at === null) continue;
+    let best = -1;
+    let bestDiff = 0;
+    for (let r = 0; r < dbRows.length; r++) {
+      const row = dbRows[r]!;
+      if (used[r] || !destMatches(call, row)) continue;
+      if (row.at < call.at - 5_000 || row.at > call.at + 60_000) continue;
+      const diff = Math.abs(row.at - call.at);
+      if (best < 0 || diff < bestDiff) {
+        best = r;
+        bestDiff = diff;
+      }
+    }
+    if (best >= 0) {
+      used[best] = true;
+      matched[c] = dbRows[best]!.identity;
+    }
+  }
+  if (!matched.some((m) => m !== null)) return entries;
+  const out = entries.slice();
+  for (let c = 0; c < calls.length; c++) {
+    if (matched[c] !== null) out[calls[c]!.idx] = { ...out[calls[c]!.idx], agentIdentity: matched[c] };
+  }
+  return out;
+}
+
 /// GET /sessions/:key/timeline: transcript entries before those a page was sent: up to `limit` (200, from 1 to 1000)
 /// before entry `before` (0), and the index of the first; in brief (transcript.ts `brief`) with
 /// `brief=1`. `after` instead: up to `limit` entries just after entry `after` (what a device that holds up to there has yet
@@ -318,7 +515,7 @@ export function timeline(s: Store, key: string, beforeParam: string | undefined,
   // unsaid where.
   const read: Read = { bytes: 0, lines: 0, packed: 0 };
   const between = (a: number, b: number) => {
-    const entries = entriesOf(runtime, chain, a, b, briefParam === "1", read);
+    const entries = enrichTimelineIdentities(s, key, entriesOf(runtime, chain, a, b, briefParam === "1", read));
     const ms = Math.round(performance.now() - started);
     if (ms >= 1_000) log.warn("readers", "a timeline read's stages", { ms, found: Math.round(looked - started), readOn: Math.round(readOnAt - looked), runtime, transcripts: paths.length, end, from: a, to: b, entries: entries.length, ...read });
     return entries;
@@ -339,12 +536,15 @@ export function timeline(s: Store, key: string, beforeParam: string | undefined,
 /// A session's transcripts: those of the runtime sessions it ran in before first (sessions/afresh.ts),
 /// and none now (its context cleared) still reads those it ran in; found whatever profile it is on now, if any. Null:
 /// none found.
-function transcriptsOf(s: Store, key: string): { runtime: RuntimeKind; paths: { path: string; runtime: RuntimeKind }[] } | null {
-  const row = sessionRow(s, key);
+function transcriptsOfRow(s: Store, key: string, row: SessionRow): { runtime: RuntimeKind; paths: { path: string; runtime: RuntimeKind }[] } | null {
   const runtime = runtimeKind(row.runtime) ?? null;
   const sources = store.runtimeSessionSources(s, key);
   if (runtime === null || sources.length === 0) return null;
   return { runtime, paths: transcriptSources(s.dataDir, configOf(s).profiles, sources, sessionPlaces(row)).paths };
+}
+
+function transcriptsOf(s: Store, key: string): { runtime: RuntimeKind; paths: { path: string; runtime: RuntimeKind }[] } | null {
+  return transcriptsOfRow(s, key, sessionRow(s, key));
 }
 
 /// Where the reading of a session's transcripts stands (read/transcripts.ts `stateOf`), for its live view to go on from
@@ -418,6 +618,8 @@ export function sessionPlace(s: Store, key: string, given: string, lang: Lang): 
   const wsOutside = outside === null && relative && row.cwd !== null && row.workspace !== "" ? realOutside(clean(join(row.workspace, asked))) : null;
   if (wsOutside !== null && protectedPlace(wsOutside) !== null && platform.hasFolderPermissions) throw new HttpError(403, "station.files.protected");
   const reposDir = join(s.dataDir, "repos");
+  const agentDir = agentHomeOf(s.dataDir);
+  let loadedTouched: { repos: string[]; fromCache: boolean } | null = null;
   let found: PlaceMatch | null;
   if (!relative) {
     const absTarget = outside ?? cleanFull;
@@ -427,12 +629,31 @@ export function sessionPlace(s: Store, key: string, given: string, lang: Lang): 
   } else if (wsOutside !== null) {
     found = { kind: "disk", path: wsOutside };
   } else {
-    found = inRepositories([row.workspace, row.cwd], asked) ?? inRepositories([reposDir], asked, true);
+    found = inRepositories([row.workspace, row.cwd], asked);
+    if (found === null) {
+      loadedTouched = touchedReposFor(s, key, row, reposDir, agentDir, false);
+      if (loadedTouched.repos.length > 0) found = inRepositories(loadedTouched.repos, asked, false, true);
+      if (found === null && loadedTouched.fromCache) {
+        loadedTouched = touchedReposFor(s, key, row, reposDir, agentDir, true);
+        if (loadedTouched.repos.length > 0) found = inRepositories(loadedTouched.repos, asked, false, true);
+      }
+      if (found === null) found = inRepositories([reposDir], asked, true);
+    }
   }
   if (found === null) throw notFound();
   const path = found.path;
-  const roots = [row.workspace, row.cwd, reposDir, agentHomeOf(s.dataDir)].flatMap((r) => (r ? [realOutside(r)] : [])).filter((r): r is string => r !== null);
-  if (!roots.some((r) => within(path, r))) throw new HttpError(403, "station.files.outside");
+  const roots = [row.workspace, row.cwd, reposDir, agentDir].flatMap((r) => (r ? [realOutside(r)] : [])).filter((r): r is string => r !== null);
+  let allowed = roots.some((r) => within(path, r));
+  if (!allowed) {
+    const cur = loadedTouched ?? touchedReposFor(s, key, row, reposDir, agentDir, false);
+    if (cur.repos.some((r) => within(path, r))) {
+      allowed = true;
+    } else if (cur.fromCache) {
+      const fresh = touchedReposFor(s, key, row, reposDir, agentDir, true);
+      if (fresh.repos.some((r) => within(path, r))) allowed = true;
+    }
+  }
+  if (!allowed) throw new HttpError(403, "station.files.outside");
   if (found.kind === "git") {
     const meta = gitEntryMeta(found.repo, found.ref, found.file);
     if (meta === null) throw notFound();
@@ -459,6 +680,251 @@ export function sessionPlace(s: Store, key: string, given: string, lang: Lang): 
 const listed = new Map<string, { at: number; files: string[] }>();
 /// The files git has at a specific commit OID of each shared repository, refreshed immediately when the ref moves.
 const treeListed = new Map<string, { ref: string; files: string[] }>();
+/// External git repositories recently touched by a session's tool calls or background jobs (15s TTL, refreshed on miss).
+const sessionRepos = new Map<string, { at: number; repos: string[] }>();
+
+function shellTokens(cmd: string): string[] {
+  const win = process.platform === "win32";
+  const out: string[] = [];
+  let i = 0;
+  const isSep = (c: string) => c === ";" || c === "&" || c === "|" || c === "\n" || c === "\r" || c === "(" || c === ")";
+  const isSpace = (c: string) => c === " " || c === "\t";
+  while (i < cmd.length) {
+    const c = cmd[i]!;
+    if (isSpace(c)) { i++; continue; }
+    if (isSep(c)) {
+      if (out.length === 0 || out[out.length - 1] !== ";") out.push(";");
+      i++;
+      continue;
+    }
+    let tok = "";
+    while (i < cmd.length) {
+      const ch = cmd[i]!;
+      if (isSpace(ch) || isSep(ch)) break;
+      if (ch === "'") {
+        i++;
+        while (i < cmd.length && cmd[i] !== "'") tok += cmd[i++];
+        if (i < cmd.length) i++;
+      } else if (ch === "\"") {
+        i++;
+        while (i < cmd.length && cmd[i] !== "\"") {
+          if (!win && cmd[i] === "\\" && i + 1 < cmd.length) {
+            i++;
+            tok += cmd[i++];
+          } else {
+            tok += cmd[i++];
+          }
+        }
+        if (i < cmd.length) i++;
+      } else if (!win && ch === "\\" && i + 1 < cmd.length) {
+        i++;
+        tok += cmd[i++];
+      } else {
+        tok += cmd[i++];
+      }
+    }
+    if (tok !== "") out.push(tok);
+  }
+  return out;
+}
+
+function extractShellDirs(cmd: string, out: string[]): void {
+  const toks = shellTokens(cmd);
+  for (let i = 0; i < toks.length; i++) {
+    const low = toks[i]!.toLowerCase();
+    if (low === "cd" || low === "pushd" || low === "set-location" || low === "push-location" || low === "sl") {
+      let j = i + 1;
+      while (j < toks.length && toks[j] !== ";") {
+        const tj = toks[j]!;
+        if (tj.startsWith("-") || tj.toLowerCase() === "/d") j++;
+        else { out.push(tj); break; }
+      }
+    } else if (low === "git" || low === "git.exe") {
+      const limit = Math.min(i + 8, toks.length);
+      for (let j = i + 1; j < limit && toks[j] !== ";"; j++) {
+        if (toks[j] === "-C" && j + 1 < toks.length && toks[j + 1] !== ";") {
+          out.push(toks[j + 1]!);
+          j++;
+        }
+      }
+    }
+  }
+}
+
+function collectToolPaths(text: string, out: string[]): void {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const o = JSON.parse(trimmed) as Record<string, unknown>;
+      if (o && typeof o === "object" && !Array.isArray(o)) {
+        for (const k of [
+          "Path", "path", "file_path", "target_file", "target_directory",
+          "DirectoryPath", "Directory", "SearchDirectory", "SearchPath",
+          "notebook_path", "cwd", "Cwd", "workdir", "working_directory",
+        ]) {
+          const v = o[k];
+          if (typeof v === "string" && v !== "") out.push(v);
+        }
+        for (const k of ["CommandLine", "command", "cmd"]) {
+          const v = o[k];
+          if (typeof v === "string" && v !== "") extractShellDirs(v, out);
+        }
+      }
+    } catch {}
+  }
+  if (text.includes("*** ")) {
+    const prefixes = ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "];
+    for (const rawLine of text.split("\n")) {
+      const line = rawLine.trim();
+      for (const pref of prefixes) {
+        if (line.startsWith(pref)) {
+          const rest = line.slice(pref.length).trim();
+          if (rest !== "") out.push(rest);
+          break;
+        }
+      }
+    }
+  }
+}
+
+function normalizeExternalCandidate(raw: string): string | null {
+  const t = raw.trim();
+  if (t === "" || t.includes("\0")) return null;
+  const home = process.env.HOME ?? "";
+  const win = process.platform === "win32";
+  let expanded = t;
+  if ((t.startsWith("~/") || (win && t.startsWith("~\\"))) && home !== "") {
+    expanded = join(home, t.slice(2));
+  } else if (win && /^\/[A-Za-z]\//.test(t)) {
+    expanded = `${t[1]}:${t.slice(2)}`;
+  }
+  if (!isAbsolute(expanded)) return null;
+  return clean(expanded);
+}
+
+function isForbiddenExternalRoot(
+  p: string,
+  cleanHome: string,
+  realHome: string | null,
+  cleanHomedir: string,
+  realHomedir: string | null,
+  cleanData: string,
+  realData: string | null,
+): boolean {
+  if (p === "") return true;
+  const parent = dirname(p);
+  if (parent === "" || samePath(parent, p)) return true;
+  if (cleanHome !== "" && samePath(p, cleanHome)) return true;
+  if (realHome && samePath(p, realHome)) return true;
+  if (cleanHomedir !== "" && samePath(p, cleanHomedir)) return true;
+  if (realHomedir && samePath(p, realHomedir)) return true;
+  if (cleanData !== "" && (within(p, cleanData) || within(cleanData, p))) return true;
+  if (realData && (within(p, realData) || within(realData, p))) return true;
+  return false;
+}
+
+function resolveExternalRepo(
+  raw: string,
+  skipRoots: string[],
+  cleanHome: string,
+  realHome: string | null,
+  cleanHomedir: string,
+  realHomedir: string | null,
+  cleanData: string,
+  realData: string | null,
+  visited: Set<string>,
+): string | null {
+  const cleaned = normalizeExternalCandidate(raw);
+  if (cleaned === null) return null;
+  if (skipRoots.some((r) => within(cleaned, r))) return null;
+  const win = process.platform === "win32";
+  let cur = cleaned;
+  for (let step = 0; step < 16; step++) {
+    if (isForbiddenExternalRoot(cur, cleanHome, realHome, cleanHomedir, realHomedir, cleanData, realData)) return null;
+    const vk = win ? cur.toLowerCase() : cur;
+    if (visited.has(vk)) return null;
+    visited.add(vk);
+    if (platform.hasFolderPermissions && protectedPlace(realOutside(cur) ?? cur) !== null) return null;
+    if (existsSync(join(cur, ".git"))) {
+      const rr = realOutside(cur);
+      if (rr === null) return null;
+      if (isForbiddenExternalRoot(rr, cleanHome, realHome, cleanHomedir, realHomedir, cleanData, realData)) return null;
+      if (skipRoots.some((r) => within(rr, r))) return null;
+      if (platform.hasFolderPermissions && protectedPlace(rr) !== null) return null;
+      return rr;
+    }
+    const parent = dirname(cur);
+    if (parent === "" || samePath(parent, cur)) return null;
+    cur = parent;
+  }
+  return null;
+}
+
+function discoverTouchedRepos(s: Store, key: string, row: SessionRow, reposDir: string, agentDir: string): string[] {
+  const cleanData = s.dataDir ? clean(s.dataDir) : "";
+  const realData = cleanData ? realOutside(cleanData) : null;
+  const home = process.env.HOME ?? "";
+  const cleanHome = home ? clean(home) : "";
+  const realHome = cleanHome ? realOutside(cleanHome) : null;
+  const hd = homedir();
+  const cleanHomedir = hd ? clean(hd) : "";
+  const realHomedir = cleanHomedir ? realOutside(cleanHomedir) : null;
+  const skipRoots: string[] = [];
+  for (const r of [row.workspace, row.cwd, reposDir, agentDir, s.dataDir]) {
+    if (!r) continue;
+    const cr = clean(r);
+    skipRoots.push(cr);
+    const rr = realOutside(cr);
+    if (rr !== null) skipRoots.push(rr);
+  }
+  const candidates: string[] = [];
+  const tx = transcriptsOfRow(s, key, row);
+  if (tx !== null && tx.paths.length > 0) {
+    try {
+      const chain = chainOf(tx.runtime, tx.paths, marksDir(s.dataDir));
+      const end = lengthOf(chain);
+      if (end > 0) {
+        const start = Math.max(0, end - 400);
+        const entries = entriesOf(tx.runtime, chain, start, end, false);
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const e = entries[i]!;
+          if (e.kind === "tool_call" && typeof e.text === "string") collectToolPaths(e.text, candidates);
+        }
+      }
+    } catch {}
+  }
+  try {
+    const jobRows = s.db.prepare("SELECT cwd FROM jobs INDEXED BY jobs_by_session WHERE session_key = ? ORDER BY rowid DESC LIMIT 20").all(key) as { cwd: string | null }[];
+    for (const jr of jobRows) if (typeof jr.cwd === "string" && jr.cwd !== "") candidates.push(jr.cwd);
+  } catch {}
+  const found: string[] = [];
+  const visited = new Set<string>();
+  for (const c of candidates) {
+    if (found.length >= 16) break;
+    const repo = resolveExternalRepo(c, skipRoots, cleanHome, realHome, cleanHomedir, realHomedir, cleanData, realData, visited);
+    if (repo !== null && !found.some((r) => samePath(r, repo))) found.push(repo);
+  }
+  return found;
+}
+
+function touchedReposFor(
+  s: Store,
+  key: string,
+  row: SessionRow,
+  reposDir: string,
+  agentDir: string,
+  forceRefresh: boolean,
+): { repos: string[]; fromCache: boolean } {
+  const cacheKey = `${s.dataDir}\0${key}`;
+  const now = store.nowMs();
+  if (!forceRefresh) {
+    const cached = sessionRepos.get(cacheKey);
+    if (cached !== undefined && !(now - cached.at > 15_000)) return { repos: cached.repos, fromCache: true };
+  }
+  const repos = discoverTouchedRepos(s, key, row, reposDir, agentDir);
+  sessionRepos.set(cacheKey, { at: now, repos });
+  return { repos, fromCache: false };
+}
 
 function gitRun(args: string[], timeout = 5000): string | null {
   try {
@@ -638,7 +1104,7 @@ function sameSegment(a: string, b: string): boolean {
 /// whose path ends with it, or a directory of one (git lists only files); the shortest, when several do. Null when none
 /// does. `latest`: of several repositories that have it, the one last fetched or checked out (the station's clones,
 /// <data>/repos: an old copy of a project beside the one worked on has the same files).
-function inRepositories(dirs: (string | null)[], given: string, latest = false): PlaceMatch | null {
+function inRepositories(dirs: (string | null)[], given: string, latest = false, ordered = false): PlaceMatch | null {
   // As git lists them: `/` between the parts, whatever this machine uses.
   const tail = cleanPosix(given).slice(1);
   if (tail === "") return null;
@@ -646,8 +1112,12 @@ function inRepositories(dirs: (string | null)[], given: string, latest = false):
   const repos = new Map<string, boolean>();
   for (const dir of dirs) {
     if (!dir || (platform.hasFolderPermissions && protectedPlace(realOutside(dir) ?? dir) !== null)) continue;
-    lookRepos(repos, dir, 2, latest);
-    if (!latest) lookReposUp(repos, dir);
+    if (ordered) {
+      if (!repos.has(dir)) repos.set(dir, false);
+    } else {
+      lookRepos(repos, dir, 2, latest);
+      if (!latest) lookReposUp(repos, dir);
+    }
   }
   const hasEllipsis = parts.some((p) => p === "..." || p === "…");
   let best: string | null = null;
@@ -691,9 +1161,11 @@ function inRepositories(dirs: (string | null)[], given: string, latest = false):
     }
     return matched;
   };
+  let repoIdx = 0;
   for (const [repo, isBare] of repos) {
     const gitRef = latest ? repoGitRef(repo, isBare) : null;
-    const at = latest ? touched(repo, isBare, gitRef?.mtime ?? 0) : 0;
+    const at = latest ? touched(repo, isBare, gitRef?.mtime ?? 0) : ordered ? repos.size - repoIdx : 0;
+    repoIdx++;
     const variants: { tail: string; names: RegExp }[] = [{ tail, names: naming(tail) }];
     if (parts.length >= 2 && sameSegment(parts[0]!, basename(repo))) {
       const stripped = parts.slice(1).join("/");

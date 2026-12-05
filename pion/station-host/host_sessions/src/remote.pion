@@ -16,7 +16,7 @@ import "station_sys"
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
 // Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer` + comma/peer.ts + rig/module.ts).
-let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed"]
+let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "devices.list", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed", "comma.task", "comma.task_back", "connect.event"]
 fn served_remote_methods() -> Array[String] {
   let methods : Array[String] = []
   for method in SERVED { methods.push(method) }
@@ -85,7 +85,7 @@ struct Remoting {
   // Other stations' reads of usage and chats the index keeper answers (comma_indexes.pion), answered as they come.
   outflow_reads : Array[(host_mesh::PeerRequest, Channel[Result[String,String]])]
   airplay_installs : AirplayInstalls
-  mut airplay_pairs : Option[AirplayPairDesk]
+  mut device_pairs : Option[DevicePairDesk]
   desktop_helper : Option[host_connects::DesktopHelper]
   computer_trees : Mutex[Map[String,TreeAnchor]]
   computer_operating : Mutex[Array[Int]]
@@ -97,14 +97,19 @@ struct Remoting {
   feedback : Bool
   // Chats shared with other workspaces (xshare.pion), told what the store said changed.
   mut xshare : Option[XshareHandle]
+  // Background repository clones for presets (preset_clones.pion).
+  clones : PresetClones
+  // Per-workspace rename mutex (projects_rename.pion) and per-proposal dedup mutex (proposal_propose.pion).
+  rename_locks : KeyedLocks
+  propose_locks : KeyedLocks
 }
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
 
-fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None, feedback : Bool = false) -> Remoting {
+fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None, feedback : Bool = false, connects : Option[host_connects::ConnectsHandle] = None) -> Remoting {
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),airplay_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),devices:devices,spool_check:None,feedback:feedback,xshare:None}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,logins:open_logins(data,connects=connects),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),devices:devices,spool_check:None,feedback:feedback,xshare:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new()}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
@@ -360,14 +365,16 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     return
   }
   if req.method().starts_with("login.") { self.login_request(req,request); return }
-  if req.method() == "move.vault.put" {
+  // (a station moving its vault items here a page at a time, and taking back what it put: move/vault.ts `answer`)
+  let method = req.method()
+  if method == "move.vault.put" {
     req.answer(match host_vault::move_vault_put(w, self.data, req.workspace, request) {
       Ok(raw) => Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }, None))
       Err(e) => Err(e)
     })
     return
   }
-  if req.method() == "move.vault.back" {
+  if method == "move.vault.back" {
     req.answer(match host_vault::move_vault_back(w, self.data, req.workspace, request) {
       Ok(raw) => Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }, None))
       Err(e) => Err(e)
@@ -426,6 +433,9 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     })
     return
   }
+  if req.method() == "connect.event" { self.connect_event(w, s, engine, owner, req, request); return }
+  if req.method() == "comma.task" { self.comma_task(w, s, engine, owner, req, request); return }
+  if req.method() == "comma.task_back" { self.comma_task_back(w, s, owner, req, request); return }
   if req.method() == "comma.read_file" {
     handle_peer_comma_read_file(Some((w, s, owner)), self.db, self.data, req.workspace, request, fn(res : Result[base_codec::Json, String]) -> Unit {
       req.answer(match res {
@@ -526,7 +536,7 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
 }
 
 fn Remoting::close(self : Remoting) -> Unit {
-  match self.airplay_pairs { Some(airplay) => airplay.close(); None => () }
+  match self.device_pairs { Some(airplay) => airplay.close(); None => () }
   self.jobs.on_notice_committed = fn(_ : String) -> Unit {}
   match self.hosts {
     Some(h) => { h.remote.close(); h.jobs.close(); h.actors.close() }

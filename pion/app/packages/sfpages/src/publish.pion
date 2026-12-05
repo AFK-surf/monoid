@@ -1080,7 +1080,7 @@ fn publish_viz_node(parent : view::View, r : sfbase::ChatRef, ts : String, a : s
           i
           .width(view::Live::Is(Some(w)), loc="src/sfpages/publish.mbt:1164:13-1165:32@stillfail")
           .height(view::Live::Is(Some(h)), loc="src/sfpages/publish.mbt:1164:13-1166:33@stillfail")
-          .image(view::Live::Is(Some((image, "", (sf::dmax(w, h) * i.pixel_scale()).to_int()))), loc="src/sfpages/publish.mbt:1164:13-1167:83@stillfail")
+          .image(view::Live::By(fn() { Some((image, "", (sf::dmax(w, h) * i.pixel_scale()).to_int())) }), loc="src/sfpages/publish.mbt:1164:13-1167:83@stillfail")
           .image_covers(view::Live::Is(true), loc="src/sfpages/publish.mbt:1164:13-1168:36@stillfail")
           .image_fades(view::Live::Is(false), loc="src/sfpages/publish.mbt:1164:13-1169:36@stillfail")
           |> ignore
