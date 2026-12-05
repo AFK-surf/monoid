@@ -65,26 +65,33 @@ fn strs_json(xs : Array[String]) -> base_codec::Json {
 /// workspace's relays and the global mesh relays its ways leave on, and how this station is dialed there.
 fn Plane::mesh_rosters(self : Plane, secs : Int64) -> base_codec::Json {
   let store = self.client.store
+  let removed = store.removed()
   let (origin, globals) = match store.state { Some(st) => (st.origin, st.mesh_relays.unwrap_or(base_codec::json_arr([]))); None => ("", base_codec::json_arr([])) }
   let ways = self.effective_ways(secs)
   let scopes : Array[base_codec::Json] = []
-  for m in store.full_memberships(secs.to_double()) {
-    let nodes = [self.client.key.id]
-    for p in m.peers {
-      let id = station_common::json_str_field(p, "id").unwrap_or("")
-      if id != "" && !nodes.contains(id) { nodes.push(id) }
+  if !removed {
+    for m in store.full_memberships(secs.to_double()) {
+      let nodes = [self.client.key.id]
+      for p in m.peers {
+        let id = station_common::json_str_field(p, "id").unwrap_or("")
+        if id != "" && !nodes.contains(id) { nodes.push(id) }
+      }
+      let addr = self.dial_addr(m.workspace, self.client.key.id, secs)
+      scopes.push(base_codec::json_obj([
+        ("workspace", base_codec::json_str(m.workspace)), ("scope", base_codec::json_str(workspace_scope(origin, m.workspace))),
+        ("nodes", strs_json(nodes)), ("relayUrls", strs_json(ways.workspace_relays(m.workspace))),
+        ("off", strs_json(ways.view(m.workspace).off)), ("globals", globals),
+        ("viaHub", base_codec::json_bool(self.hub_carries(m.workspace, secs))),
+        ("endpoint", base_codec::json_obj([("id", base_codec::json_str(addr.id)), ("relays", strs_json(addr.relays)), ("disabledRelays", strs_json(addr.disabled_relays))])),
+      ]))
     }
-    let addr = self.dial_addr(m.workspace, self.client.key.id, secs)
-    scopes.push(base_codec::json_obj([
-      ("workspace", base_codec::json_str(m.workspace)), ("scope", base_codec::json_str(workspace_scope(origin, m.workspace))),
-      ("nodes", strs_json(nodes)), ("relayUrls", strs_json(ways.workspace_relays(m.workspace))),
-      ("off", strs_json(ways.view(m.workspace).off)), ("globals", globals),
-      ("viaHub", base_codec::json_bool(self.hub_carries(m.workspace, secs))),
-      ("endpoint", base_codec::json_obj([("id", base_codec::json_str(addr.id)), ("relays", strs_json(addr.relays)), ("disabledRelays", strs_json(addr.disabled_relays))])),
-    ]))
   }
+  // Confirmed removal (`removed_at` set) must apply an empty scope list so `MeshDir` evicts stale scopes and closes
+  // active relay watches; ordinary temporary offline (`peers_current=false && !removed`) keeps current=false.
   base_codec::json_obj([
-    ("station", base_codec::json_str(self.client.key.id)), ("current", base_codec::json_bool(store.peers_current && store.state.is_some())),
+    ("station", base_codec::json_str(self.client.key.id)),
+    ("current", base_codec::json_bool((store.peers_current && store.state.is_some()) || removed)),
+    ("removed", base_codec::json_bool(removed)),
     ("scopes", base_codec::json_arr(scopes)),
   ])
 }

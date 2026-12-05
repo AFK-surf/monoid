@@ -63,13 +63,19 @@ fn hub_dir_version(signed : base_codec::Json, field : String) -> Option[(String,
   }
 }
 
+struct HubPendingPut {
+  key : String
+  deadline : Int64
+  ex_id : Int64
+  rollback : Option[(String, Option[base_codec::Json], base_codec::Json)]
+}
+
 struct HubDirExchangeWait {
   ws : String
   kind : String
   field : String
   want : Array[String]
   answer : Reply
-  deadline : Int64
   mut pending : Int
 }
 
@@ -101,7 +107,7 @@ fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request :
     return true
   }
   let prefix = ws + "\n" + kind + "\n"
-  let sent_puts : Array[String] = []
+  let to_put : Array[(String, String, base_codec::Json)] = []
   match base_codec::json_get(request, "give") {
     Some(Arr(xs)) => {
       let limit = if xs.length() > 16 { 16 } else { xs.length() }
@@ -114,17 +120,7 @@ fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request :
               Some(old) => match hub_dir_version(old, field) { Some((_, ov)) => ov; None => 0L }
               None => 0L
             }
-            if kept_v < v {
-              let prev = h.dir_state.get(map_key)
-              if h.dir_state.length() < 4096 || h.dir_state.contains(map_key) { h.dir_state.set(map_key, signed) }
-              match self.hub_state_put_id(ws, kind, node, signed) {
-                Some(put_id) => {
-                  h.dir_put_rollback.set(put_id, (map_key, prev, signed))
-                  sent_puts.push(put_id)
-                }
-                None => match prev { Some(old) => h.dir_state.set(map_key, old); None => { let _ = h.dir_state.remove(map_key) } }
-              }
-            }
+            if kept_v < v { to_put.push((node, map_key, signed)) }
           }
           None => ()
         }
@@ -137,14 +133,32 @@ fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request :
     Some(Arr(xs)) => { for x in xs { match x { Str(s) => want.push(s); _ => () } } }
     _ => ()
   }
-  if sent_puts.length() == 0 {
+  if to_put.length() == 0 {
     answer.tell(Ok(PeerAnswer::of(self.hub_dir_reply_json(ws, kind, field, want), None)))
+    return true
+  }
+  if h.puts.length() + to_put.length() > 4096 {
+    answer.tell(Err("the Hub state put queue is full"))
     return true
   }
   self.serial -= 1L
   let ex_id = self.serial
-  h.dir_exchanges.set(ex_id, HubDirExchangeWait::{ ws, kind, field, want, answer, deadline: now + HUB_REQUEST_MS, pending: sent_puts.length() })
-  for pid in sent_puts { h.dir_put_to_ex.set(pid, ex_id) }
+  let mut sent = 0
+  let deadline = now + HUB_REQUEST_MS
+  for item in to_put {
+    let (node, map_key, signed) = item
+    let prev = h.dir_state.get(map_key)
+    if h.dir_state.length() < 4096 || h.dir_state.contains(map_key) { h.dir_state.set(map_key, signed) }
+    match self.hub_state_put_tracked(ws, kind, node, signed, deadline, ex_id, Some((map_key, prev, signed))) {
+      Some(_) => sent += 1
+      None => match prev { Some(old) => h.dir_state.set(map_key, old); None => { let _ = h.dir_state.remove(map_key) } }
+    }
+  }
+  if sent == 0 {
+    answer.tell(Err("the Hub state put queue is full"))
+    return true
+  }
+  h.dir_exchanges.set(ex_id, HubDirExchangeWait::{ ws, kind, field, want, answer, pending: sent })
   true
 }
 
@@ -264,18 +278,27 @@ fn Plane::hub_notify_dir(self : Plane, ws : String) -> Unit {
   match dir { Some(ch) => { let _ = ch.send(MeshDirMsg::HubChanged(ws)) }; None => () }
 }
 
-fn Plane::hub_state_put_id(self : Plane, ws : String, kind : String, key : String, value : base_codec::Json) -> Option[String] {
-  if !self.hub.machine.welcomed || !self.hub.announced.contains(ws) { return None }
+fn Plane::hub_state_put_tracked(
+  self : Plane,
+  ws : String,
+  kind : String,
+  key : String,
+  value : base_codec::Json,
+  deadline : Int64,
+  ex_id : Int64,
+  rollback : Option[(String, Option[base_codec::Json], base_codec::Json)],
+) -> Option[String] {
+  if !self.hub.machine.welcomed || !self.hub.announced.contains(ws) || self.hub.puts.length() >= 4096 { return None }
   self.serial -= 1L
   let id = "s" + self.serial.to_string()
-  // (what the hub answers it, by its id: hub_fanout.pion `hub_state_put_answered`)
-  if self.hub.puts.length() < 4096 { self.hub.puts.set(id, ws + "\n" + kind + "\n" + key) }
+  // (what the hub answers it, by its id: hub_fanout.pion `hub_finish_put`)
+  self.hub.puts.set(id, HubPendingPut::{ key: ws + "\n" + kind + "\n" + key, deadline, ex_id, rollback })
   self.hub_send_text(station_mesh::hub_state_put(id, ws, kind, key, value, None))
   Some(id)
 }
 
 fn Plane::hub_state_put(self : Plane, ws : String, kind : String, key : String, value : base_codec::Json) -> Unit {
-  let _ = self.hub_state_put_id(ws, kind, key, value)
+  let _ = self.hub_state_put_tracked(ws, kind, key, value, clock_monotonic_us() / 1000L + HUB_REQUEST_MS, 0L, None)
 }
 
 fn Plane::hub_publish_ways(self : Plane, ws : String) -> Unit {

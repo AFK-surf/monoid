@@ -585,3 +585,147 @@ test "P2-1: hub_changed arriving during in-flight exchange triggers immediate fo
   }
   a.dir.db.close()
 }
+
+test "R5 P1-1 & P2-1: multi-put partial failure preserves sibling rollback/timeout, cleans h.puts, and fails fast at 4096 cap" {
+  let p = wr_plane(wr_cloud(""))
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example", mode: "resident", token: None, fallback: true })
+  p.hub.workspaces = [MD_WS]
+  p.hub.announced = [MD_WS]
+  p.hub.machine.welcomed = true
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let relay_a = md_id(md_seed(70))
+  let relay_b = md_id(md_seed(71))
+  let seed = md_seed(72)
+  let signed_a = match sign_relay_record(RelayRegistration::{ sid, node: relay_a, issuer: md_id(seed), generation: 1L, name: "ra", made_by: "t", revoked: 0 }, seed) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let signed_b = match sign_relay_record(RelayRegistration::{ sid, node: relay_b, issuer: md_id(seed), generation: 1L, name: "rb", made_by: "t", revoked: 0 }, seed) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let req_ab = base_codec::json_obj([
+    ("method", base_codec::json_str("meshRelays.exchange")),
+    ("give", base_codec::json_arr([signed_a.to_json(), signed_b.to_json()])),
+  ])
+  let q1 = ReplyQueue::new()
+  debug_assert(p.hub_dir_exchange(MD_WS, "meshRelays.exchange", req_ab, Reply::{ queue: q1, token: 1L, wake: 0L }, 100L, 0L), "ab accepted")
+  debug_assert(p.hub.puts.length() == 2, "two puts in flight")
+  let mut pid_a = ""
+  let mut pid_b = ""
+  for pid in p.hub.puts.keys() {
+    if p.hub.puts[pid].key.ends_with(relay_a) { pid_a = pid } else { pid_b = pid }
+  }
+  debug_assert(pid_a != "" && pid_b != "", "found both put ids")
+  // A is rejected; B receives NO reply.
+  p.hub_state_put_answered(base_codec::json_obj([("id", base_codec::json_str(pid_a)), ("code", base_codec::json_str("busy")), ("error", base_codec::json_str("A rejected"))]), "state.put.err")
+  match q1.try_recv() {
+    Ok(Some(rep)) => debug_assert(rep.result.is_err(), "exchange failed on A rejection")
+    _ => debug_assert(false, "expected error reply")
+  }
+  debug_assert(!p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_a), "A rolled back immediately")
+  debug_assert(p.hub.puts.length() == 1 && p.hub.puts.contains(pid_b), "B still tracked in h.puts after sibling failure")
+  // Timeout sweep MUST clean h.puts[pid_b] and roll back B's optimistic dir_state.
+  p.hub_answers_tick(100L + HUB_REQUEST_MS, 0L)
+  debug_assert(p.hub.puts.length() == 0, "timed out B cleaned from h.puts")
+  debug_assert(!p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_b), "B rolled back on timeout")
+  // Retry for B now sends a real state.put and succeeds on state.put.ok.
+  let req_b = base_codec::json_obj([("method", base_codec::json_str("meshRelays.exchange")), ("give", base_codec::json_arr([signed_b.to_json()]))])
+  let q2 = ReplyQueue::new()
+  debug_assert(p.hub_dir_exchange(MD_WS, "meshRelays.exchange", req_b, Reply::{ queue: q2, token: 2L, wake: 0L }, 50000L, 0L), "retry B accepted")
+  debug_assert(p.hub.puts.length() == 1, "retry B issued fresh state.put")
+  let pid_b2 = p.hub.puts.keys()[0]
+  p.hub_state_put_answered(base_codec::json_obj([("id", base_codec::json_str(pid_b2)), ("seq", base_codec::json_int64(9L))]), "state.put.ok")
+  match q2.try_recv() {
+    Ok(Some(rep)) => debug_assert(rep.result.is_ok(), "retry B succeeded on ack")
+    _ => debug_assert(false, "expected ok reply")
+  }
+  debug_assert(p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_b), "B persisted in dir_state")
+  // Capacity guard (P2-1): at 4096 puts, new exchange fails fast before mutating dir_state or sending.
+  for i in 0..<4096 { p.hub.puts.set("fill-" + i.to_string(), HubPendingPut::{ key: "k", deadline: 99999999L, ex_id: 0L, rollback: None }) }
+  let q3 = ReplyQueue::new()
+  let req_a = base_codec::json_obj([("method", base_codec::json_str("meshRelays.exchange")), ("give", base_codec::json_arr([signed_a.to_json()]))])
+  let outbox_before = p.hub.outbox.length()
+  debug_assert(p.hub_dir_exchange(MD_WS, "meshRelays.exchange", req_a, Reply::{ queue: q3, token: 3L, wake: 0L }, 60000L, 0L), "cap check handled")
+  match q3.try_recv() {
+    Ok(Some(rep)) => debug_assert(rep.result.is_err(), "full put queue fails fast")
+    _ => debug_assert(false, "expected immediate cap error")
+  }
+  debug_assert(p.hub.outbox.length() == outbox_before && !p.hub.dir_state.contains(MD_WS + "\nrelays\n" + relay_a), "no frame sent or dir_state mutated at cap")
+}
+
+test "R5 P1-2: confirmed station removal (removed_at) evicts scopes, closes active relay watch, and rejects reopen" {
+  let a = md_station(75, "removed_issuer")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let relay_seed = md_seed(76)
+  let relay = md_id(relay_seed)
+  let signed_reg = md_registration(a.dir.db, a.seed, sid, relay, 1L, 0)
+  debug_assert(relay_take(a.dir.db, signed_reg, sid, [a.dir.id]) == Ok(true), "relay reg kept")
+  a.dir.last_rosters = md_rosters([a.dir.id])
+  debug_assert(a.dir.apply_rosters().is_ok(), "initial roster applied")
+  while true { match a.plane.input.try_recv() { Ok(Some(_)) => (); _ => break } }
+  // Open a watch for the registered relay.
+  let ann = match sign_announcement(sid, relay, 1L, md_descriptor(relay_seed, sid, 1L), relay_seed) { Ok(s) => s; Err(e) => panic(e) }
+  let watch_req = base_codec::json_obj([("op", base_codec::json_str("watch")), ("scope", base_codec::json_str(sid)), ("announcement", ann.to_json())])
+  a.dir.watch_open(101L, relay, watch_req)
+  debug_assert(a.dir.watchers.contains(101L), "watch registered")
+  while true { match a.plane.input.try_recv() { Ok(Some(_)) => (); _ => break } }
+  // Ordinary temporary offline (current: false, removed: false): keeps scope and active watch intact.
+  a.dir.last_rosters = base_codec::json_obj([("station", base_codec::json_str(a.dir.id)), ("current", base_codec::json_bool(false)), ("removed", base_codec::json_bool(false)), ("scopes", base_codec::json_arr([]))])
+  debug_assert(a.dir.apply_rosters().is_ok(), "offline roster ignored")
+  debug_assert(a.dir.scopes.contains(sid) && a.dir.watchers.contains(101L), "temporary offline preserves scope and watch")
+  // Confirmed removal via Plane::mesh_rosters when store.removed() is true (removed_at set, peers_current=false).
+  let p = wr_plane(wr_cloud(""))
+  match p.client.store.state {
+    Some(st) => { st.removed_at = Some(1700000000L); p.client.store.peers_current = false }
+    None => debug_assert(false, "expected cloud state")
+  }
+  let removed_rosters = p.mesh_rosters(1700000000L)
+  debug_assert(station_common::json_bool_field(removed_rosters, "current") == Some(true) && station_common::json_bool_field(removed_rosters, "removed") == Some(true), "mesh_rosters marks confirmed removal current=true with empty scopes")
+  a.dir.last_rosters = removed_rosters
+  debug_assert(a.dir.apply_rosters().is_ok(), "removed roster applied")
+  debug_assert(a.dir.scopes.length() == 0 && !a.dir.watchers.contains(101L), "scope evicted and watcher removed")
+  let mut closed_watch = false
+  while true {
+    match a.plane.input.try_recv() {
+      Ok(Some(EnrollWatchClose(eid, code, _))) if eid == 101L && code == 1 => closed_watch = true
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(closed_watch, "active watch connection closed immediately on removal")
+  // Reopening watch after removal must be rejected with relay_scope_unavailable.
+  a.dir.watch_open(102L, relay, watch_req)
+  debug_assert(!a.dir.watchers.contains(102L), "reopen refused")
+  let mut rejected = false
+  while true {
+    match a.plane.input.try_recv() {
+      Ok(Some(EnrollReply(eid, ok, line))) if eid == 102L && !ok && line.contains("relay_scope_unavailable") => rejected = true
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(rejected, "reopen answered with relay_scope_unavailable")
+  a.dir.db.close()
+}
+
+test "R5 P2-2: enroll_take_line scans multi-chunk lines incrementally and preserves pipelined remainder" {
+  let ec = EnrollConn::{
+    id: 1L, conn: 1L, remote: "", stream: 1L, stage: ReadLine, deadline: 0L,
+    call_id: 0L, write_call_id: 0L, write_deadline: 0L, chunks: [], bytes_len: 0, scan_ci: 0, scan_before: 0,
+  }
+  for part in ["{\"op\":", "\"watch\",", "\"x\":1}"] {
+    let b = part.to_bytes()
+    ec.chunks.push(b)
+    ec.bytes_len += b.length()
+    debug_assert(enroll_take_line(ec) == Ok(None), "incomplete line waits")
+  }
+  debug_assert(ec.scan_ci == 3 && ec.scan_before == ec.bytes_len, "scan cursor advanced past all 3 partial chunks")
+  let tail = "\n{\"a\":2}\npart".to_bytes()
+  ec.chunks.push(tail)
+  ec.bytes_len += tail.length()
+  debug_assert(enroll_take_line(ec) == Ok(Some("{\"op\":\"watch\",\"x\":1}")), "first line extracted across 4 chunks")
+  debug_assert(ec.scan_ci == 0 && ec.scan_before == 0, "scan cursor reset for remainder")
+  debug_assert(enroll_take_line(ec) == Ok(Some("{\"a\":2}")), "pipelined second line extracted")
+  debug_assert(enroll_take_line(ec) == Ok(None) && ec.bytes_len == 4 && ec.scan_ci == 1, "trailing partial preserved and scanned once")
+}
