@@ -392,6 +392,7 @@ pub fn weixin_process_poll_batch_checked(
       bind_runtime: cfg.bind_runtime,
       bind_profile: cfg.bind_profile,
       ack: None,
+      files_json: "",
     }
     if !is_current() {
       return Err("weixin binding was replaced")
@@ -501,6 +502,7 @@ pub fn run_weixin_worker(
             bind_runtime: ev.bind_runtime,
             bind_profile: ev.bind_profile,
             ack: Some(ack_ch),
+            files_json: ev.files_json,
           }
           if !inbound.send(move stamped) { return false }
           match ack_ch.recv() {

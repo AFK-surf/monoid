@@ -238,6 +238,28 @@ fn is_error_word(c : String) -> Bool {
   true
 }
 
+fn ClientCore::station_op_readable(self : ClientCore, st : String, ws : String, gen : Int, epoch : Int64, is_write : Bool) -> Bool {
+  self.account_epoch == epoch &&
+  self.can_read_station(st) &&
+  (!is_write || self.write_refused(st).is_none()) &&
+  self.auth.workspace_auth_gen(ws) == gen &&
+  !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
+}
+
+fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String, is_write : Bool) -> protocol::CoreError {
+  if is_write {
+    match self.write_refused(st) {
+      Some(e) => return e
+      None => ()
+    }
+  }
+  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {
+    ClientCore::pending_confirm_err()
+  } else {
+    self.gate_err()
+  }
+}
+
 /// Answer a station read (`GET`) with one request over the station's mounted transport (`sync.ts` `perform`:
 /// its fallback on `404`), never through the outbox. Refused while the workspace's permissions are being
 /// confirmed again (`PendingAuthConfirm`), and an answer that comes after the workspace's access changed
@@ -270,26 +292,8 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   let lang = self.lang
-  let still_readable = fn() -> Bool {
-    self.account_epoch == epoch &&
-    self.can_read_station(st) &&
-    (!is_write || self.write_refused(st).is_none()) &&
-    self.auth.workspace_auth_gen(ws) == gen &&
-    !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
-  }
-  let fence_err = fn() -> protocol::CoreError {
-    if is_write {
-      match self.write_refused(st) {
-        Some(e) => return e
-        None => ()
-      }
-    }
-    if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {
-      ClientCore::pending_confirm_err()
-    } else {
-      self.gate_err()
-    }
-  }
+  let still_readable = fn() -> Bool { self.station_op_readable(st, ws, gen, epoch, is_write) }
+  let fence_err = fn() -> protocol::CoreError { self.station_op_fence_err(st, ws, is_write) }
   // (waited on until it is answered: what is brought after everything else yields to it)
   let waiting = self.status_begin(st, req.method, req.path)
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -308,6 +312,8 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
         let text = effect_error_text(e)
         if text == "offline" {
           protocol::CoreEvent::Err(id, offline)
+        } else if text == IDLE_TIMEOUT {
+          protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "timeout", message: i18n::tr(lang, "core-logic.mesh.timed_out") })
         } else if text == "bad_station_response" {
           protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
         } else {
@@ -328,6 +334,16 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
       } else {
         protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body))
       }
+    }
+    match (req.effect, ev) {
+      (OpEffect::Drive(root, paths), protocol::CoreEvent::Ok(_, _, _)) => {
+        self.drive_read_changed(canon, root, paths, DriveReadReply::{
+          id, event: ev, station: st, epoch, caller: DriveReadCaller::Op(ws, gen), remaining: 1,
+        })
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      _ => ()
     }
     self.reply_later(ev)
     // (a file of the memory written, or refused for a version that moved on: the memory read again, `afterWrite`)
@@ -355,6 +371,11 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
       self.status_end(waiting, 0L)
       self.reply_later(protocol::CoreEvent::Err(id, fence_err()))
       fk(effect::Exit::Succeeded(()))
+      return
+    }
+    if req.effect is OpEffect::Drive(_, _) {
+      read_json_reply_k(self.station_streams_of(st).unwrap_or(streams_over(tr)), req.method, req.path, headers, body,
+        fn(ex : effect::Exit[HttpReply]) -> Unit { finish(ex, fk) }, still_readable)
       return
     }
     (tr.request_k)(req.method, req.path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -27,7 +28,13 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
     slack: { appToken: "xapp-fixture", botToken: "xoxb-" + id },
     hubTransfer: { token: "transfer-token-" + id, enabled: true, described: {} },
   }));
-  const station = stationDir({ language: "en", connects: pending });
+  const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-test" }, models: ["claude-opus-5-5"] }];
+  const station = stationDir({ language: "en", maxNudges: 0, profiles, connects: pending });
+  const fakeBin = mkdtempSync(join(tmpdir(), "stillfail-hub-claude-"));
+  const finishFlag = join(fakeBin, "finish");
+  writeFileSync(join(fakeBin, "claude"), `#!/bin/sh\nwhile [ ! -f "${finishFlag}" ]; do sleep 0.1; done\nexit 0\n`);
+  chmodSync(join(fakeBin, "claude"), 0o755);
+  closers.push(() => rmSync(fakeBin, { recursive: true, force: true }));
   const hubConnects = pending.map((c) => ({
     connectId: c.id, fingerprint: createHash("sha256").update("slack\n" + c.slack.botToken).digest("hex"),
     enabled: false, leaseHeld: false,
@@ -83,6 +90,8 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
         } else if (f.type === "connect.list") {
           assert.equal(f.workspace, "w1");
           ws.send(JSON.stringify({ type: "connect.list.ok", id: f.id, connects: hubConnects }));
+        } else if (f.type === "connect.call") {
+          ws.send(JSON.stringify({ type: "connect.call.ok", id: f.id, result: f.method === "post" ? "100.99" : null }));
         } else if (f.type === "ping") ws.send(JSON.stringify({ type: "pong", id: f.id }));
       });
       ws.send(JSON.stringify({ type: "challenge", nonce }));
@@ -97,7 +106,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   mkdirSync(join(station.data, "mesh"), { recursive: true });
   writeFileSync(join(station.data, "mesh", "cloud.json"), JSON.stringify({ origin: `http://${authority}`, station: station.id, ...state }));
   const running = await launch(station.data, station.app, {
-    PATH: process.env.PATH!, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: `http://${authority}/slack`,
+    PATH: `${fakeBin}:${process.env.PATH!}`, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: `http://${authority}/slack`,
   });
   const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => f.kind)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
   const hello = await given("Hub hello", () => controls.find((f) => f.type === "hello"), detail);
@@ -129,11 +138,30 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const duplicate = await given("connector fingerprint answer", () => controls.find((f) => f.type === "reply" && f.id === "connector-list"), detail);
   assert.deepEqual(duplicate.result, { has: false });
   const connector = { kind: "slack", workspace: "w1", team: "T-fixture", mode: "multi-session",
-    requireMention: true, bind: { runtime: "claude" }, has: ["post"], mention: ["<@", ">"] };
+    requireMention: true, bind: { runtime: "claude", profile: "cc" }, has: ["post", "edit", "working"], mention: ["<@", ">"] };
   control({ type: "inbox.msg", workspace: "w1", seq: 2, msgId: "connect:support:fixture", from: "hub",
     request: { type: "connect.event", connect: "support@hub", described: connector,
       event: { type: "message", message: { channel: "C-fixture", threadTs: "100.2", ts: "100.2", addressed: true, user: "U-fixture", text: "Hub fixture" } } } });
   await given("connector mailbox acknowledgement", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 2), detail);
+  // R18 P1 + R20 P2: Hub connector advertising `working` receives `working` -> `post` -> `working("")` with non-empty `page_url` (`params[3]`).
+  await given("Hub received working start with page_url", () => controls.some((f) => f.type === "connect.call" && f.method === "working" && f.params?.[2] === "working" && typeof f.params?.[3] === "string" && f.params[3].includes(`/o/w1/${station.id}/`)), detail);
+  const hubSess = (() => {
+    const d = new DatabaseSync(join(station.data, "stillfail.db"), { readOnly: true });
+    try { return d.prepare("SELECT s.token FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel='C-fixture'").get() as { token: string }; }
+    finally { d.close(); }
+  })();
+  await fetch(`http://127.0.0.1:${running.door}/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${hubSess.token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "chat_post", arguments: { to: "C-fixture/100.2", text: "Hub reply", kind: "all_done", done: "replied" } } }),
+  });
+  writeFileSync(finishFlag, "1");
+  await given("Hub received working -> post -> working('') with page_url", () => {
+    const seq = controls.filter((f) => f.type === "connect.call" && f.connectId === "support").map((f) => [f.method, f.method === "working" ? f.params?.[2] : null, f.method === "working" ? f.params?.[3] : null]);
+    return seq.some(([m, s, p]) => m === "working" && s === "working" && typeof p === "string" && p.includes(`/o/w1/${station.id}/`)) &&
+      seq.some(([m]) => m === "post") &&
+      seq.some(([m, s, p]) => m === "working" && s === "" && typeof p === "string" && p.includes(`/o/w1/${station.id}/`));
+  }, detail);
   control({ type: "inbox.msg", workspace: "w1", seq: 3, msgId: "connect:malformed", from: "hub",
     request: { type: "connect.event", described: connector, event: { type: "message" } } });
   control({ type: "inbox.msg", workspace: "w1", seq: 4, msgId: "mailbox-after-malformed", from: peer, request: { method: "describe" } });

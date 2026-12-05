@@ -614,6 +614,9 @@ test "what keeps the stations level by itself never takes a station's ordinary s
   }
   debug_assert(net.active.length() == MAX_BACKGROUND_PER_PEER,"the syncs take their own slots alone")
   debug_assert(background_peer_method("lock.person.kept") && background_peer_method("memory.get") && background_peer_method("ways.get") && background_peer_method("meshScopes.exchange") && background_peer_method("meshRelays.exchange") && !background_peer_method("meshRelays.revoke") && !background_peer_method("move.open") && !background_peer_method("login.call"),"which are syncs")
+  for m in ["connect.bots", "connect.call", "connect.route", "session.create.preset", "session.create.preset.speed", "session.list", "skill.read"] {
+    debug_assert(!background_peer_method(m), "foreground RPC must not use background peer slots: " + m)
+  }
   for i in 0..<MAX_NORMAL_PER_PEER {
     debug_assert(net.below_capacity("peer",Some(false)),"a move, a login, a task still goes")
     let q = exchange_for("peer","team",Bytes::new(0),None,None,None,-1L,Connect,30000L)

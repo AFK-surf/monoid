@@ -141,9 +141,14 @@ pub fn read_within_k(
   k : (effect::Exit[Unit]) -> Unit,
   json : Bool = false,
   bounded : Bool = true,
+  may : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   // (one handed on as it comes, a preview's stream, waits as long as it is open: `requests.ts` `previewStream`)
   if !bounded {
+    if !may() {
+      k(effect::Exit::Interrupted)
+      return
+    }
     (streams.read_k)(method_name, path, headers, body, on_head, on_piece, k)
     return
   }
@@ -154,6 +159,10 @@ pub fn read_within_k(
   let headed : Array[Bool] = [false]
   effect::race_first_k(
     fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if !may() {
+        done(effect::Exit::Interrupted)
+        return
+      }
       (streams.read_k)(
         method_name,
         path,
@@ -173,5 +182,30 @@ pub fn read_within_k(
     },
     fn(done : (effect::Exit[Unit]) -> Unit) -> Unit { idle_watch_k(last, headed, head_ms, body_ms, done) },
     k,
+  )
+}
+
+/// Collect a JSON response with the same idle deadline for its head and each piece of its body.
+fn read_json_reply_k(
+  streams : StationStreams, method_name : String, path : String, headers : Array[(String, String)], body : Bytes,
+  k : (effect::Exit[HttpReply]) -> Unit, may : () -> Bool,
+) -> Unit {
+  let head : Array[(Int, Array[(String, String)])] = [(0, [])]
+  let pieces : Array[Bytes] = []
+  read_within_k(
+    streams, method_name, path, headers, body,
+    fn(status : Int, hs : Array[(String, String)]) -> Unit { head[0] = (status, hs) },
+    fn(piece : Bytes) -> Unit { pieces.push(piece) },
+    fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          let (status, hs) = head[0]
+          k(effect::Exit::Succeeded(HttpReply::{ status, headers: hs, body: join_pieces(pieces) }))
+        }
+        effect::Exit::Failed(error) => k(effect::Exit::Failed(error))
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      }
+    },
+    json=true, may=may,
   )
 }

@@ -66,10 +66,10 @@
 - A release's deltas (`scripts/release-deltas.ts`: the `deltas-<part>` jobs, each waiting for its own part's build
   alone, `put_feed` in `scripts/release.sh`) never fail or hold back a release: what goes wrong is a warning and that
   delta is left out, the feed whole without it. Their time is bounded by `--deadline` inside the job's own 5 minutes;
-  a part that needs more is made faster, split (the station's, a job a platform: `--platform`, put's `--merge`) or gets
+  a part that needs more is made faster, split (the station's, three balanced platform shards: `--platform`, put's `--merge`) or gets
   fewer bases, not longer (10 bases: the owner, 2026-11-11). All `deltas-*` jobs (`deltas-android`, its `javac`
-  `ubuntu-24.04`'s JDK, `deltas-desktop`, `deltas-desktop-win`, `deltas-desktop-win-arm64`, and the station's five platforms) run on `ubuntu-24.04`:
-  fast R2 transfers keep them around 53–77 s, whereas running `deltas-station` on `ci-1` stalled 200–304 s downloading
+  `ubuntu-24.04`'s JDK, `deltas-desktop`, `deltas-desktop-win`, `deltas-desktop-win-arm64`, and the station's three platform shards) run on `ubuntu-24.04`:
+  fast R2 transfers keep them around 53–116 s, whereas running `deltas-station` on `ci-1` stalled 200–304 s downloading
   staged archives over Shanghai international egress.
 - Stable (`workflows/stable.yml`) runs from main's head against the release's older checkout: a step that needs newer
   scripts takes them from `$GITHUB_SHA` (`git show`, a sparse checkout). Its station is built into a directory and

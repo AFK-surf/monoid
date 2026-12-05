@@ -69,7 +69,13 @@ fn Remoting::peer_session(self : Remoting, w : World, owner : TurnOwner, waits :
     "session.configure" => peer_configure(w,self,owner,cloud,ws,req.peer,request)
     "session.notice" => peer_notice(self,cloud,ws,req.peer,request)
     "thread.classify" => classify_peer(w,self,cloud,ws,request)
-    _ => peer_create(w,self,cloud,ws,req.peer,request)
+    "session.open"
+    | "session.create"
+    | "session.create.preset"
+    | "session.create.speed"
+    | "session.create.preset.speed"
+    | "session.create.preset.tui" => peer_create(w,self,cloud,ws,req.peer,request)
+    other => Err(reject("unknown peer write method " + other))
   }
   reply_peer(req,match result { Ok(v) => Ok(v); Err(e) => Err(e.message) })
   true
@@ -87,33 +93,41 @@ fn PeerRead::run(self : PeerRead, w : World) -> Unit {
   let request = match base_codec::json_parse(self.ask.request) { Ok(v) => v; Err(e) => { self.ask.answer(Err(e)); return } }
   let home = home_workspace(w,self.data)
   let ws = self.ask.workspace
-  if field(request,"method") == "skill.read" {
-    let answer = local_skill(w,self.data,self.assets,home,Some(ws),request)
-    reply_peer(self.ask,match answer { Ok(v) => Ok(peer_text(v)); Err(e) => Err(e) })
-    return
+  let method = field(request,"method")
+  match method {
+    "skill.read" => {
+      let answer = local_skill(w,self.data,self.assets,home,Some(ws),request)
+      reply_peer(self.ask,match answer { Ok(v) => Ok(peer_text(v)); Err(e) => Err(e) })
+      return
+    }
+    _ => ()
   }
   let db = match sql_db::Db::attach(self.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => { self.ask.answer(Err(e.message)); return } }
-  let result = if field(request,"method") == "search.query" {
-    let viewer = host_upkeep::UpkeepViewer::{workspace:ws,home:home==Some(ws),scopes:["write"],email:"",lang:"",manage:false}
-    let args = peer_search_args(request)
-    match host_upkeep::run_local_search(w,db,self.data,self.stop,viewer,base_codec::json_stringify(args)) {
-      Ok(raw) => match base_codec::json_parse(raw) { Ok(v) => Ok(v); Err(e) => Err(e) }
-      Err(e) => Err(e)
-    }
-  } else {
-    let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
-    let op = match field(request,"method") {
-      "session.read" => {
-        let args = prop(request,"args")
-        let name = field(args,"chat").trim()
-        if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args) }
+  let result = match method {
+    "search.query" => {
+      let viewer = host_upkeep::UpkeepViewer::{workspace:ws,home:home==Some(ws),scopes:["write"],email:"",lang:"",manage:false}
+      let args = peer_search_args(request)
+      match host_upkeep::run_local_search(w,db,self.data,self.stop,viewer,base_codec::json_stringify(args)) {
+        Ok(raw) => match base_codec::json_parse(raw) { Ok(v) => Ok(v); Err(e) => Err(e) }
+        Err(e) => Err(e)
       }
-      "session.file" => peer_file(db,self.data,cloud,ws,request)
-      "session.put" => peer_put(db,self.data,field(cloud,"workspace"),self.ask,request)
-      "projects.names" => peer_project_names(w,db,self.data,field(cloud,"workspace"),ws,request)
-      _ => return finish_peer_list(db,self.ask,cloud,ws,request)
     }
-    match op { Ok(v) => Ok(v); Err(e) => Err(e.message) }
+    _ => {
+      let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
+      let op = match method {
+        "session.read" => {
+          let args = prop(request,"args")
+          let name = field(args,"chat").trim()
+          if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args) }
+        }
+        "session.file" => peer_file(db,self.data,cloud,ws,request)
+        "session.put" => peer_put(db,self.data,field(cloud,"workspace"),self.ask,request)
+        "projects.names" => peer_project_names(w,db,self.data,field(cloud,"workspace"),ws,request)
+        "session.list" => return finish_peer_list(db,self.ask,cloud,ws,request)
+        other => Err(reject("unknown peer read method " + other))
+      }
+      match op { Ok(v) => Ok(v); Err(e) => Err(e.message) }
+    }
   }
   db.close()
   reply_peer(self.ask,result)

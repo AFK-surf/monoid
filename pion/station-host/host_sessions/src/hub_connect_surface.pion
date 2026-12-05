@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
-import "nodepath"
 import "station_sys"
 
 fn hub_surface_call(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, ws : String, connect : String, method : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -9,15 +8,19 @@ fn hub_surface_call(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
   plane.connector_ask(stop, ws, "connect.call", request)
 }
 
-fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, files : Array[String]) -> Result[String, String] {
+fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)]) -> Result[String, String] {
   let connect = remote_hub_wire_id(data, local)
   let refs : Array[base_codec::Json] = []
-  for path in files {
-    let file = match station_sys::file_open_ro(path) {
+  for item in files {
+    let (rel, name) = item
+    let file = match station_sys::file_open_ro_under_nofollow(root_dir, rel) {
       Ok(file) => file
-      Err(_) => return Err("The Hub connector attachment could not be opened")
+      Err(_) => return Err("file refused (must be a regular non-symlink file): " + rel)
     }
-    let name = nodepath::basename("/", path.replace("\\", "/"))
+    if file.size < 0L || file.size > 1073741824L {
+      let _ = file.close()
+      return Err("file exceeds size limit: " + rel)
+    }
     let meta = base_codec::json_obj([("name",base_codec::json_str(name)),("channel",base_codec::json_str(channel)),("size",base_codec::json_int64(file.size))])
     let uploaded = plane.connector_stream(stop,ws,connect,"upload",base_codec::json_arr([meta]),Some(file))
     refs.push(uploaded?.json())
