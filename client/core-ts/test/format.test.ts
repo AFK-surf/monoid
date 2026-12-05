@@ -414,8 +414,14 @@ test("weixin_thread_addresses_parse_consistently", () => {
   assert.equal(f.isWeixinChat("wx_legacy_bad"), false);
   assert.equal(f.isWeixinChat("bad user@im.wechat"), false);
   assert.deepEqual(f.splitThread("o9cq80_abc@im.wechat/o9cq80_abc@im.wechat"), ["o9cq80_abc@im.wechat", "o9cq80_abc@im.wechat"]);
+  assert.deepEqual(f.splitThread("o9cq80_abc@im.wechat/o9cq80_abc@im.wechat.wxreg_abc"), ["o9cq80_abc@im.wechat", "o9cq80_abc@im.wechat.wxreg_abc"]);
+  assert.deepEqual(f.splitThread("alice@im.wechat/alice@im.wechat.reg-1"), ["alice@im.wechat", "alice@im.wechat.reg-1"]);
   assert.deepEqual(f.splitThread("o9cq80_abc@im.wechat/msg.123"), ["o9cq80_abc@im.wechat", "msg.123"]);
   assert.deepEqual(f.splitThread("wxid_abc123/wxid_abc123"), ["wxid_abc123", "wxid_abc123"]);
+  assert.deepEqual(f.splitThread("wxid_abc123/wxid_abc123.reg-1"), ["wxid_abc123", "wxid_abc123.reg-1"]);
   assert.equal(f.splitThread("o9cq80_abc@im.wechat/other@im.wechat"), null);
+  assert.equal(f.splitThread("alice@im.wechat/bob@im.wechat.reg-1"), null);
+  assert.equal(f.splitThread("alice@im.wechat/alice@im.wechat."), null);
+  assert.equal(f.splitThread("wxid_abc123/wxid_other999"), null);
   assert.equal(f.splitThread("wx_legacy_bad/wx_legacy_bad"), null);
 });

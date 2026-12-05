@@ -117,10 +117,12 @@ test("WeChat iLink full E2E on compiled Pion host_main (unjoined gate, QR+PIN bi
   mkdirSync(fakeBin, { recursive: true });
   mkdirSync(claudeHome, { recursive: true });
 
-  // Fake Claude Code runtime: reads prompt, writes a reply PNG into its cwd (session workspace),
-  // calls `chat_post` with both text and the PNG file + `kind: "all_done"`, then exits cleanly.
+  // Fake Claude Code runtime: reads prompt, writes a reply PNG into `sub/reply.png` inside its cwd (relative path!),
+  // records MCP endpoint + auth + thread so the test can also exercise `chat_history(fetch)` & rebind checks,
+  // calls `chat_post` with both text and the relative PNG file + `kind: "all_done"`, then exits cleanly.
   const fakeClaude = join(fakeBin, "claude");
   const promptLog = join(dir, "prompts.jsonl");
+  const mcpInfoLog = join(dir, "mcp-info.jsonl");
   writeFileSync(
     fakeClaude,
     `#!/usr/bin/env node
@@ -150,9 +152,11 @@ async function handleLine(line) {
   const mcp = loadMcp();
   const m = line.match(/thread=\\\\"([^\\\\]+)\\\\"/);
   const to = m ? m[1] : "";
-  const outFile = path.join(process.cwd(), "reply.png");
+  fs.mkdirSync(path.join(process.cwd(), "sub"), { recursive: true });
+  const outFile = path.join(process.cwd(), "sub", "reply.png");
   fs.writeFileSync(outFile, replyBytes);
   if (mcp && to) {
+    fs.appendFileSync(${JSON.stringify(mcpInfoLog)}, JSON.stringify({ url: mcp.url, authHdr: mcp.authHdr, to, cwd: process.cwd() }) + "\\n");
     const res = await fetch(mcp.url, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(mcp.authHdr ? { Authorization: mcp.authHdr } : {}) },
@@ -162,7 +166,7 @@ async function handleLine(line) {
         method: "tools/call",
         params: {
           name: "chat_post",
-          arguments: { to, title: "WeChat E2E", text: "reply-from-pion", files: [outFile], kind: "all_done", done: "replied" },
+          arguments: { to, title: "WeChat E2E", text: "reply-from-pion", files: ["sub/reply.png"], kind: "all_done", done: "replied" },
         },
       }),
     });
@@ -180,13 +184,18 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
   );
   chmodSync(fakeClaude, 0o755);
 
-  // Stand-in CDN server: serves encrypted inbound media & accepts encrypted outbound uploads.
+  // Stand-in CDN server: serves encrypted inbound media, injects 503 for `broken-503`, & accepts encrypted outbound uploads.
   const cdnUploads: Array<{ url: string; body: Buffer }> = [];
   const cdnDownloads: string[] = [];
   const cdnServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? "/";
     if (req.method === "GET" && url.startsWith("/download")) {
       cdnDownloads.push(url);
+      if (url.includes("broken-503")) {
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        res.end("cdn temporarily unavailable");
+        return;
+      }
       res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": String(inboundCipher.length) });
       res.end(inboundCipher);
       return;
@@ -475,7 +484,7 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
           context_token: "ctx-stranger",
           item_list: [{ type: 1, text_item: { text: "intruder message" } }],
         },
-        // Bound owner message with text + AES-128-ECB encrypted image.
+        // Bound owner message with text + valid encrypted image + broken-503 attachment.
         {
           message_id: 101,
           from_user_id: "owner@im.wechat",
@@ -493,12 +502,37 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
                 },
               },
             },
+            {
+              type: 4,
+              file_item: {
+                file_name: "broken.pdf",
+                len: "128",
+                media: {
+                  encrypt_query_param: "broken-503",
+                  aes_key: Buffer.from(inboundAesKey.toString("hex"), "ascii").toString("base64"),
+                },
+              },
+            },
           ],
+        },
+        // Subsequent plain text in the same batch: must NEVER be blocked by broken-503!
+        {
+          message_id: 102,
+          from_user_id: "owner@im.wechat",
+          to_user_id: "bot-1@im.bot",
+          message_type: 1,
+          context_token: "ctx-owner-1",
+          item_list: [{ type: 1, text_item: { text: "plain text after broken media" } }],
         },
       ],
     });
 
-    // Wait for fake Claude to reply via chat_post -> fake iLink sendmessage (text + uploaded image).
+    // Wait for cursor to advance past the batch (proving broken-503 did NOT block cursor!)
+    await waitFor("cursor advances past batch with broken-503", () =>
+      getUpdatesCalls.some((c) => c.auth === "Bearer tok-bot-1" && c.buf === "cursor-1"),
+    );
+
+    // Wait for fake Claude to reply via chat_post (relative path `sub/reply.png`) -> fake iLink sendmessage (text + uploaded image).
     await waitFor("outbound text + image sendmessage calls", () => {
       const textSent = sendMessageCalls.some(
         (c) => c.auth === "Bearer tok-bot-1" && c.body?.msg?.item_list?.some((it: Json) => it.type === 1 && String(it.text_item?.text ?? "").includes("reply-from-pion")),
@@ -524,27 +558,84 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
     assert.deepEqual(decryptedOutbound, replyPngBytes, "decrypted outbound CDN upload must match reply.png bytes");
     assert.equal(uploadUrlCalls[0]!.body.rawfilemd5, createHash("md5").update(replyPngBytes).digest("hex"));
 
-    // Assert SQLite DB has exact surface = "weixin:<connectId>", NO stranger thread, and decrypted inbound attachment!
+    const mcpEntries = readFileSync(mcpInfoLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { url: string; authHdr?: string; to: string; cwd: string });
+    const bot1Mcp = mcpEntries[0]!;
+    assert.ok(bot1Mcp, "bot1 MCP info recorded");
+
+    const callMcp = async (mcp: { url: string; authHdr?: string }, name: string, args: Json) => {
+      const r = await fetch(mcp.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(mcp.authHdr ? { Authorization: mcp.authHdr } : {}) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name, arguments: args } }),
+      });
+      return (await r.json()) as Json;
+    };
+
+    // Assert SQLite DB has exact surface = "weixin:<connectId>", NO stranger thread, both inbound messages,
+    // non-null outbound agent attachments, and deferred_files rows with binding-isolated upload_names!
+    let goodFileId = "";
+    let brokenFileId = "";
     const db = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
     try {
       const threads = db.prepare("SELECT id, surface, channel, thread_ts FROM threads WHERE surface LIKE 'weixin:%'").all() as Array<Json>;
       assert.equal(threads.length, 1, `expected exactly 1 weixin thread (stranger rejected), got ${JSON.stringify(threads)}`);
-      assert.equal(threads[0]!.surface, `weixin:${connectId}`, "Blocking #2: thread surface must be weixin:<connectId>");
+      assert.equal(threads[0]!.surface, `weixin:${connectId}`, "thread surface must be weixin:<connectId>");
       assert.equal(threads[0]!.channel, "owner@im.wechat");
       assert.equal(threads[0]!.thread_ts, `owner@im.wechat.${regId}`, "thread ts must include bindingId suffix");
 
-      const entries = db.prepare("SELECT text, attachments FROM entries WHERE thread = ? ORDER BY n ASC").all(threads[0]!.id) as Array<Json>;
-      const inboundEntry = entries.find((e) => String(e.text ?? "").includes("hello with image"));
-      assert.ok(inboundEntry, `inbound entry not found in ${JSON.stringify(entries)}`);
-      assert.ok(inboundEntry.attachments, "Blocking #4: inbound entry must store attachments JSON");
-      const atts = JSON.parse(String(inboundEntry.attachments));
-      assert.equal(atts.length, 1);
-      assert.ok(existsSync(atts[0].path), `decrypted inbound file must exist at ${atts[0].path}`);
-      assert.deepEqual(readFileSync(atts[0].path), inboundPngBytes, "decrypted inbound file bytes must match plaintext PNG");
+      const entries = db.prepare("SELECT author_kind, text, attachments FROM entries WHERE thread = ? ORDER BY n ASC").all(threads[0]!.id) as Array<Json>;
+      assert.ok(entries.some((e) => String(e.text ?? "").includes("hello with image")), "inbound media message persisted");
+      assert.ok(entries.some((e) => String(e.text ?? "").includes("plain text after broken media")), "subsequent plain text persisted despite broken-503");
+
+      const agentEntry = entries.find((e) => e.author_kind === "agent" && String(e.text ?? "").includes("reply-from-pion"));
+      assert.ok(agentEntry?.attachments, "Should fix #7: outbound agent entry must record non-null attachments JSON");
+      const outAtts = JSON.parse(String(agentEntry.attachments));
+      assert.equal(outAtts.length, 1);
+      assert.equal(outAtts[0].name, "reply.png");
+      assert.ok(String(outAtts[0].path).endsWith("sub/reply.png"), `outbound attachment path should resolve relative workspace path: ${outAtts[0].path}`);
+
+      const defs = db.prepare("SELECT file_id, name, upload_name, resolved_at FROM deferred_files WHERE thread = ? ORDER BY ord ASC").all(threads[0]!.id) as Array<Json>;
+      assert.equal(defs.length, 2, `expected 2 deferred_files rows, got ${JSON.stringify(defs)}`);
+      assert.ok(String(defs[0]!.upload_name).startsWith("wx-"), "binding-isolated upload_name prefix");
+      assert.notEqual(defs[0]!.upload_name, defs[1]!.upload_name, "distinct upload_names");
+      assert.equal(defs[0]!.resolved_at, null, "deferred before fetch");
+      goodFileId = String(defs[0]!.file_id);
+      brokenFileId = String(defs[1]!.file_id);
     } finally {
       db.close();
     }
-    assert.ok(cdnDownloads.length >= 1, "CDN download must have been called");
+
+    // On-demand fetch of valid encrypted image via `chat_history(fetch=[goodFileId])` succeeds & decrypts!
+    const fetchGood = await callMcp(bot1Mcp, "chat_history", { to: bot1Mcp.to, fetch: [goodFileId] });
+    assert.ok(!fetchGood.result?.isError, `chat_history fetch good failed: ${JSON.stringify(fetchGood)}`);
+    const fetchedText = String(fetchGood.result?.content?.[0]?.text ?? "");
+    const fetchedPath = fetchedText.split("\n").slice(1).join("\n").trim();
+    assert.ok(existsSync(fetchedPath), `decrypted file must exist at ${fetchedPath}`);
+    assert.deepEqual(readFileSync(fetchedPath), inboundPngBytes, "decrypted on-demand inbound file matches plaintext PNG");
+    assert.ok(cdnDownloads.some((u) => u.includes("enc-inbound-1")), "CDN download performed on demand");
+
+    // Verify deferred_files.resolved_at is now set for goodFileId and still NULL for brokenFileId.
+    const dbAfterFetch = new DatabaseSync(join(data, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
+    try {
+      const defGood = dbAfterFetch.prepare("SELECT resolved_at FROM deferred_files WHERE file_id = ?").get(goodFileId) as Json;
+      assert.ok(defGood?.resolved_at, "goodFileId must be marked resolved_at after on-demand fetch");
+    } finally {
+      dbAfterFetch.close();
+    }
+
+    // On-demand fetch of broken-503 returns error cleanly without affecting prior messages/files.
+    const fetchBroken = await callMcp(bot1Mcp, "chat_history", { to: bot1Mcp.to, fetch: [brokenFileId] });
+    assert.equal(fetchBroken.result?.isError, true, "broken-503 on-demand fetch should report error");
+
+    // Pre-flight outbound check (#7): missing file fails BEFORE sending any text message to iLink!
+    const sendCountBeforeMissing = sendMessageCalls.length;
+    const postMissing = await callMcp(bot1Mcp, "chat_post", { to: bot1Mcp.to, text: "must-not-deliver", files: ["sub/does-not-exist.bin"] });
+    assert.equal(postMissing.result?.isError, true, "missing outbound file must fail pre-flight");
+    assert.equal(sendMessageCalls.length, sendCountBeforeMissing, "failed pre-flight must send 0 text/media messages to iLink");
 
     // --- Step 5: Rebind to new bot (`bot-2@im.bot`, `tok-bot-2`) ---
     qrMode = "bot2";
@@ -571,7 +662,14 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
     assert.equal(reboundConn.weixin.botId, "bot-2@im.bot");
     assert.equal(reboundConn.weixin.bindingId, reg2Id);
 
-    // Blocking #3: live worker MUST switch from tok-bot-1 to tok-bot-2 without restarting host_main!
+    // Blocking #4 (rebind outbound guard): posting to the OLD bot-1 thread MUST be rejected with "binding was replaced"!
+    const sendCountBeforeOldPost = sendMessageCalls.length;
+    const postOldThread = await callMcp(bot1Mcp, "chat_post", { to: bot1Mcp.to, text: "stale-thread-reply" });
+    assert.equal(postOldThread.result?.isError, true, `posting to old thread after rebind must fail: ${JSON.stringify(postOldThread)}`);
+    assert.match(String(postOldThread.result?.content?.[0]?.text ?? ""), /binding was replaced/i);
+    assert.equal(sendMessageCalls.length, sendCountBeforeOldPost, "rebound connect must NOT send old thread message with new bot credentials");
+
+    // Live worker MUST switch from tok-bot-1 to tok-bot-2 without restarting host_main!
     await waitFor("worker switches to tok-bot-2 after rebind", () => getUpdatesCalls.some((c) => c.auth === "Bearer tok-bot-2"));
     const bot1CountAtSwitch = getUpdatesCalls.filter((c) => c.auth === "Bearer tok-bot-1").length;
     await new Promise((r) => setTimeout(r, 400));

@@ -1,8 +1,11 @@
 import "base_codec"
+import "crypto"
 import "host_connects"
 import "host_runtime"
 import "host_upkeep"
+import "sql_db"
 import "station_connects"
+import "station_sys"
 
 // WeChat (ClawBot / iLink) routes and background registrar (`station/src/api/routes/weixin.ts` & `register.ts`).
 
@@ -386,4 +389,221 @@ fn run_weixin_registrar(w : World, job : MemberConnects) -> Unit {
     // timer: iLink says a QR scan was confirmed only as it is polled (an external system without push)
     sleep_watch_ms(w, job.stop, 1000)
   }
+}
+
+// Binding-isolated, collision-resistant filename inside `<session_workspace>/uploads/`.
+fn weixin_binding_upload_name(
+  connect_id : String,
+  binding_id : String,
+  file_id : String,
+  fname : String,
+) -> String {
+  let key_json = base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(connect_id),
+    base_codec::json_str(binding_id),
+    base_codec::json_str(file_id),
+  ]))
+  let tag = crypto::sha256_hex(key_json.to_bytes()).slice(0, 16)
+  let base = safe_upload_name(if fname != "" { fname } else { "file.bin" })
+  "wx-" + tag + "-" + base
+}
+
+fn insert_weixin_deferred_files_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  msg_n : Int64,
+  connect_id : String,
+  binding_id : String,
+  items : Array[base_codec::Json],
+) -> Result[Unit, sql_db::SqlError] {
+  for idx in 0..<items.length() {
+    let item = items[idx]
+    let fid = field(item, "id").trim()
+    let url = field(item, "url").trim()
+    if fid == "" || url == "" { continue }
+    let fname = {
+      let s = field(item, "name").trim()
+      if s != "" { s } else { fid }
+    }
+    let size_n = match prop(item, "size") {
+      Num(d, _) if d >= 0.0 => d.to_int64()
+      _ => 0L
+    }
+    let upload_name = weixin_binding_upload_name(connect_id, binding_id, fid, fname)
+    let _ = t.run(
+      "INSERT OR REPLACE INTO deferred_files(thread,n,file_id,name,size,url,ord,upload_name) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+      [
+        sql_db::int64_to_json(tid),
+        sql_db::int64_to_json(msg_n),
+        base_codec::json_str(fid),
+        base_codec::json_str(fname),
+        sql_db::int64_to_json(size_n),
+        base_codec::json_str(url),
+        base_codec::json_int(idx),
+        base_codec::json_str(upload_name),
+      ],
+    )?
+  }
+  Ok(())
+}
+
+// On-demand fetch for deferred WeChat inbound attachments (called by `chat_history(fetch=[...])`).
+// Each file is downloaded/decrypted independently and created exclusively (`O_CREAT|O_EXCL|O_NOFOLLOW`)
+// under the session's `uploads/` directory with a binding-isolated name.
+fn weixin_download_inbound_files(
+  w : World,
+  data : String,
+  session : String,
+  to_thread : String,
+  file_ids : Array[String],
+) -> Result[Array[String], String] {
+  let wdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let info = wdb.first(
+    "SELECT t.id, t.channel, t.thread_ts, m.connect, s.workspace FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.channel||'/'||t.thread_ts=?2 AND t.surface LIKE 'weixin:%' LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(to_thread)],
+  )
+  let row = match info {
+    Ok(Some(r)) => r
+    _ => { wdb.close(); return Err("weixin thread not found") }
+  }
+  let tid = match sql_db::row_val(row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
+  let ch = text_column(row, "channel")
+  let tts = text_column(row, "thread_ts")
+  let connect_id = text_column(row, "connect")
+  let sess_ws_dir = text_column(row, "workspace")
+  if sess_ws_dir == "" {
+    wdb.close()
+    return Err("weixin session workspace not found")
+  }
+  let binding_id = station_connects::weixin_thread_binding_id(ch, tts).unwrap_or("legacy")
+  let mut cfg_opt : Option[host_connects::LiveConnectConfig] = None
+  for lc in host_connects::read_connects_config_path(data) {
+    if lc.id == connect_id && lc.kind == "weixin" {
+      cfg_opt = Some(lc)
+      break
+    }
+  }
+  let cfg = match cfg_opt {
+    Some(c) => c
+    None => { wdb.close(); return Err("unknown weixin connect " + connect_id) }
+  }
+  let specs : Array[(String, String, String, String)] = []
+  for fid in file_ids {
+    let df = wdb.first(
+      "SELECT name, url, upload_name FROM deferred_files WHERE thread=?1 AND file_id=?2 ORDER BY n DESC LIMIT 1",
+      [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
+    )
+    match df {
+      Ok(Some(dr)) => {
+        let nm = { let s = text_column(dr, "name"); if s != "" { s } else { fid } }
+        let url = text_column(dr, "url").trim()
+        let up = text_column(dr, "upload_name").trim()
+        let upload_name = if up != "" { up } else { weixin_binding_upload_name(connect_id, binding_id, fid, nm) }
+        if url == "" {
+          wdb.close()
+          return Err("missing download descriptor for file " + fid)
+        }
+        specs.push((fid, nm, url, upload_name))
+      }
+      _ => {
+        wdb.close()
+        return Err("no unfetched file " + fid + " in " + to_thread)
+      }
+    }
+  }
+  let uploads_dir = sess_ws_dir + "/uploads"
+  if !station_sys::mkdir_p(uploads_dir) {
+    wdb.close()
+    return Err("could not create uploads directory")
+  }
+  let paths : Array[String] = []
+  let now = clock_now_ms(w)
+  for spec in specs {
+    let (fid, fname, url, upload_name) = spec
+    let rel_upload = "uploads/" + upload_name
+    let (saved, fsize) = match station_sys::file_open_ro_under_nofollow(sess_ws_dir, rel_upload) {
+      Ok(rf) => {
+        let sz = rf.size
+        let _ = rf.close()
+        (sess_ws_dir + "/" + rel_upload, sz)
+      }
+      Err(_) => {
+        let plain = match host_connects::weixin_download_media(cfg, url) {
+          Ok(b) => b
+          Err(e) => { wdb.close(); return Err(e) }
+        }
+        let saved_path = match write_unique_upload_excl(uploads_dir, upload_name, plain) {
+          Ok(p) => p
+          Err(e) => { wdb.close(); return Err(e) }
+        }
+        (saved_path, plain.length().to_int64())
+      }
+    }
+    let att_obj = base_codec::json_obj([
+      ("name", base_codec::json_str(fname)),
+      ("path", base_codec::json_str(saved)),
+      ("size", sql_db::int64_to_json(fsize)),
+    ])
+    let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let ns = t.all(
+        "SELECT DISTINCT n FROM deferred_files WHERE thread=?1 AND file_id=?2 AND resolved_at IS NULL ORDER BY n LIMIT 500",
+        [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
+      )?
+      for nr in ns {
+        let orig_n = row_id(nr, "n")?
+        let orig = match t.first(
+          "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' LIMIT 1",
+          [sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)],
+        )? {
+          Some(r) => r
+          None => continue
+        }
+        let latest = t.first(
+          "SELECT text, attachments FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1",
+          [sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)],
+        )?
+        let cur_text = match latest { Some(lr) => text_column(lr, "text"); None => text_column(orig, "text") }
+        let cur_att_raw = match latest { Some(lr) => text_column(lr, "attachments"); None => text_column(orig, "attachments") }
+        let cur_atts : Array[base_codec::Json] = match base_codec::json_parse(cur_att_raw) { Ok(Arr(xs)) => xs; _ => [] }
+        let mut already = false
+        for a in cur_atts { if field(a, "path") == saved { already = true; break } }
+        if !already {
+          cur_atts.push(att_obj)
+          let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS next_n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)])? {
+            Some(r) => match sql_db::row_val(r, "next_n") { Num(d, _) => d.to_int64(); _ => orig_n + 1L }
+            None => orig_n + 1L
+          }
+          let quotes_v = sql_db::row_val(orig, "quotes")
+          let _ = t.run(
+            "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9)",
+            [
+              sql_db::int64_to_json(tid),
+              sql_db::int64_to_json(next_n),
+              base_codec::json_str(text_column(orig, "author_kind")),
+              base_codec::json_str(text_column(orig, "author")),
+              base_codec::json_str(cur_text),
+              base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(cur_atts))),
+              quotes_v,
+              sql_db::int64_to_json(now),
+              sql_db::int64_to_json(orig_n),
+            ],
+          )?
+        }
+      }
+      let _ = t.run(
+        "UPDATE deferred_files SET resolved_at=?1 WHERE thread=?2 AND file_id=?3 AND resolved_at IS NULL",
+        [sql_db::int64_to_json(now), sql_db::int64_to_json(tid), base_codec::json_str(fid)],
+      )?
+      Ok(())
+    })
+    match tx_res {
+      Ok(_) => paths.push(saved)
+      Err(e) => { wdb.close(); return Err("failed to record resolved attachment: " + e.message) }
+    }
+  }
+  wdb.close()
+  Ok(paths)
 }

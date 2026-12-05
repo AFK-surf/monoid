@@ -1964,9 +1964,17 @@ test "weixin: thread parsing, origin pinning, markdown/card/cdn parity, bound-us
   debug_assert(!is_weixin_user_id("alice@example.com"), "non-im domain rejected")
   debug_assert(!is_weixin_user_id("wxid_"), "bare wxid_ rejected")
   debug_assert(parse_weixin_thread("alice@im.wechat/alice@im.wechat") is Some(_), "valid direct @im.wechat thread")
+  debug_assert(parse_weixin_thread("alice@im.wechat/alice@im.wechat.reg-1") is Some(_), "valid binding-scoped @im.wechat thread")
+  debug_assert(parse_weixin_thread("alice@im.wechat/alice@im.wechat.wxreg_abc") is Some(_), "valid binding-scoped wxreg thread")
+  debug_assert(weixin_thread_binding_id("alice@im.wechat", "alice@im.wechat.reg-1") == Some("reg-1"), "extracted bindingId from @im.wechat thread")
+  debug_assert(weixin_thread_binding_id("alice@im.wechat", "alice@im.wechat") is None, "unscoped thread has no bindingId")
   debug_assert(parse_weixin_thread("wxid_abc123/wxid_abc123") is Some(_), "valid wxid_ direct thread")
+  debug_assert(parse_weixin_thread("wxid_abc123/wxid_abc123.reg-1") is Some(_), "valid binding-scoped wxid_ thread")
   debug_assert(parse_weixin_thread("alice@im.wechat/t-123.4") is Some(_), "valid safe thread ts suffix")
   debug_assert(parse_weixin_thread("alice@im.wechat/bob@im.wechat") is None, "mismatched other @im user rejected")
+  debug_assert(parse_weixin_thread("alice@im.wechat/bob@im.wechat.reg-1") is None, "mismatched user with binding suffix rejected")
+  debug_assert(parse_weixin_thread("alice@im.wechat/alice@im.wechat.") is None, "empty binding suffix rejected")
+  debug_assert(parse_weixin_thread("wxid_abc123/wxid_other999") is None, "mismatched wxid user rejected")
 
   // Origin pinning (Blocking #3)
   debug_assert(validate_trusted_ilink_url("https://ilinkai.weixin.qq.com/") == Ok("https://ilinkai.weixin.qq.com"), "trusted iLink default")
@@ -2145,4 +2153,30 @@ test "weixin crypto: AES-128-ECB PKCS#7, key parsing, and MD5 vectors" {
     Ok(dec) => assert_eq_str(dec.length().to_string(), "0", "empty roundtrip")
     Err(e) => panic("empty decrypt failed: " + e)
   }
+
+  // 50 MiB PKCS#7 boundary checks: 52,428,800 plaintext -> 52,428,816 ciphertext
+  debug_assert(WEIXIN_MAX_MEDIA_BYTES == 52428800L, "max plaintext is 50 MiB")
+  debug_assert(WEIXIN_MAX_ENCRYPTED_MEDIA_BYTES == 52428816L, "max ciphertext is 50 MiB + 16")
+  debug_assert(weixin_aes_ecb_padded_size(52428800L) == 52428816L, "50 MiB padded size")
+  debug_assert(weixin_validate_plaintext_size(52428800L) is Ok(()), "50 MiB plaintext allowed")
+  debug_assert(weixin_validate_plaintext_size(52428801L) is Err(_), "50 MiB + 1 plaintext rejected")
+  debug_assert(weixin_validate_ciphertext_size(52428816L) is Ok(()), "52,428,816 ciphertext allowed")
+  debug_assert(weixin_validate_ciphertext_size(52428832L) is Err(_), "52,428,832 ciphertext rejected")
+
+  // Small-scale exact PKCS#7 boundary with max_plain=32 (padded ciphertext max = 48)
+  let plain_32 = Bytes::new(32)
+  let enc_32 = match weixin_aes_ecb_encrypt(key, plain_32) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(enc_32.length() == 48, "32B plaintext pads to 48B ciphertext")
+  match weixin_aes_ecb_decrypt_bounded(key, enc_32, max_plain=32L) {
+    Ok(d) => debug_assert(d.length() == 32, "32B plaintext accepted at max_plain=32")
+    Err(e) => panic("32B bounded decrypt should succeed: " + e)
+  }
+  let plain_33 = Bytes::new(33)
+  let enc_33 = match weixin_aes_ecb_encrypt(key, plain_33) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(enc_33.length() == 48, "33B plaintext also fits in 48B ciphertext")
+  debug_assert(weixin_aes_ecb_decrypt_bounded(key, enc_33, max_plain=32L) is Err(_), "33B decrypted plaintext rejected at max_plain=32")
+  let plain_48 = Bytes::new(48)
+  let enc_48 = match weixin_aes_ecb_encrypt(key, plain_48) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(enc_48.length() == 64, "48B plaintext pads to 64B ciphertext")
+  debug_assert(weixin_aes_ecb_decrypt_bounded(key, enc_48, max_plain=32L) is Err(_), "64B ciphertext rejected at max_plain=32 before decrypt")
 }

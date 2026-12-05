@@ -199,7 +199,15 @@ pub fn split_thread(address : String) -> Option[(String, String)] {
     return if g_hp_feishu_ts.is_match(ts) { Some((channel, ts)) } else { None }
   }
   if is_weixin_chat(channel) {
-    return if ts == channel || g_hp_weixin_ts.is_match(ts) { Some((channel, ts)) } else { None }
+    if ts == channel {
+      return Some((channel, ts))
+    }
+    let prefix = channel + "."
+    if ts.starts_with(prefix) {
+      let rest = ts.slice(prefix.length(), ts.length())
+      return if g_hp_weixin_ts.is_match(rest) { Some((channel, ts)) } else { None }
+    }
+    return if !is_weixin_chat(ts) && g_hp_weixin_ts.is_match(ts) { Some((channel, ts)) } else { None }
   }
   let dot = ts.index_of(".")
   let valid = g_hp_channel.is_match(channel) && dot > 0 && dot < ts.length() - 1 && g_hp_digits.is_match(ts.slice(0, dot)) &&

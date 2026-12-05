@@ -269,7 +269,7 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
   }, "binded_redirect fails registration")
   let _ = cancel_weixin_registration_disk(regs, dup_id, "alice@test", "ws1")
 
-  // 8c. Repeated poll errors past local expiresAt fail the registration instead of looping forever
+  // 8c. Repeated poll errors past local expiresAt fail/expire instead of looping forever
   let err_reg = match begin_weixin_registration_with(regs, "alice@test", "", "", wx_jp("{\"botName\":\"Err\"}"), "ws1", "", 7950L, fetch_qr) {
     Ok(r) => r
     Err(e) => panic(e)
@@ -278,15 +278,64 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
   let poll_net_err = fn(_base : String, _qr : String, _pin : Option[String], _rt : String) -> Result[base_codec::Json, String] {
     Err("network unreachable")
   }
-  let ch_err_early = poll_weixin_registration_with(regs, err_reg, 7960L, poll_net_err, fetch_qr)
+  let fetch_qr_err = fn(_base : String, _rt : String) -> Result[(String, String), String] {
+    Err("network unreachable")
+  }
+  let ch_err_early = poll_weixin_registration_with(regs, err_reg, 7960L, poll_net_err, fetch_qr_err)
   debug_assert(!ch_err_early, "transient poll error before expiresAt stays waiting")
-  let ch_err_late = poll_weixin_registration_with(regs, err_reg, 7950L + 310000L, poll_net_err, fetch_qr)
-  debug_assert(ch_err_late, "poll error past expiresAt expires registration")
+  let ch_err_late = poll_weixin_registration_with(regs, err_reg, 7950L + 310000L, poll_net_err, fetch_qr_err)
+  debug_assert(ch_err_late, "poll error past expiresAt fails registration when refresh fails")
   debug_assert(match wx_reg_find(regs, err_id) {
-    Some(r) => field(r, "state") == "expired" && field(r, "qrcode") == ""
+    Some(r) => field(r, "state") == "failed" && field(r, "qrcode") == ""
     None => false
-  }, "expired poll error marks expired")
+  }, "expired poll error with failing refresh marks failed")
   let _ = cancel_weixin_registration_disk(regs, err_id, "alice@test", "ws1")
+
+  // 8d. Normal "wait" polls still enforce local expiresAt deadline (refresh up to limit, then expire)
+  let wait_reg = match begin_weixin_registration_with(regs, "alice@test", "", "", wx_jp("{\"botName\":\"WaitExpire\"}"), "ws1", "", 7980L, fetch_qr) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  let wait_id = field(wait_reg, "id")
+  let mut wait_polls = 0
+  let poll_wait = fn(_base : String, _qr : String, _pin : Option[String], _rt : String) -> Result[base_codec::Json, String] {
+    wait_polls = wait_polls + 1
+    Ok(wx_jp("{\"status\":\"wait\"}"))
+  }
+  let mut cur_wait = wait_reg
+  let mut now_wait = 7980L + 310000L
+  for step in 0..<(WEIXIN_MAX_QR_REFRESHES + 1) {
+    let ch = poll_weixin_registration_with(regs, cur_wait, now_wait, poll_wait, fetch_qr)
+    debug_assert(ch, "wait past deadline transitions state at step " + step.to_string())
+    cur_wait = match wx_reg_find(regs, wait_id) { Some(r) => r; None => panic("missing wait_reg") }
+    now_wait = now_wait + 310000L
+  }
+  debug_assert(wait_polls == 0, "deadline checked before calling poll_qr when already expired")
+  debug_assert(field(cur_wait, "state") == "expired" && field(cur_wait, "qrcode") == "" && field(cur_wait, "url") == "", "exhausted refreshes expire cleanly")
+  // Also test deadline expiring during a "wait" poll via advancing clock
+  let wait2_reg = match begin_weixin_registration_with(regs, "alice@test", "", "", wx_jp("{\"botName\":\"WaitClock\"}"), "ws1", "", 7990L, fetch_qr) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  let wait2_id = field(wait2_reg, "id")
+  let mut ticks = 0
+  let ch_during = poll_weixin_registration_with_clock(
+    regs,
+    wait2_reg,
+    fn() -> Int64 {
+      ticks = ticks + 1
+      if ticks == 1 { 7995L } else { 7990L + 310000L }
+    },
+    poll_wait,
+    fetch_qr,
+  )
+  debug_assert(ch_during, "wait response whose clock crossed expiresAt triggers refresh")
+  debug_assert(match wx_reg_find(regs, wait2_id) {
+    Some(r) => match prop(r, "refreshes") { Num(n, _) => n.to_int() == 1; _ => false }
+    None => false
+  }, "crossing deadline during wait increments refreshes")
+  let _ = cancel_weixin_registration_disk(regs, wait_id, "alice@test", "ws1")
+  let _ = cancel_weixin_registration_disk(regs, wait2_id, "alice@test", "ws1")
 
   // 9. Untrusted redirect_host fails the registration
   let bad_reg = match begin_weixin_registration_with(regs, "alice@test", "", "", wx_jp("{\"botName\":\"Evil\"}"), "ws1", "", 8000L, fetch_qr) {
@@ -314,12 +363,14 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(station_sys::mkdir_p(dir), "mkdir ack test dir")
 
-  let staged_file = dir + "/staged-photo.png"
-  debug_assert(station_sys::write_file_atomic(staged_file, "PNGDATA".to_bytes(), mode=420), "write staged attachment")
+  let cfg_json = "{\"connects\":[{\"id\":\"wx-1\",\"name\":\"Bot\",\"kind\":\"weixin\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"multi-session\",\"weixin\":{\"token\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"u1@im.wechat\",\"bindingId\":\"bind-xyz\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
   let att_json = base_codec::json_stringify(base_codec::json_arr([
     base_codec::json_obj([
+      ("deferred", base_codec::json_bool(true)),
+      ("id", base_codec::json_str("wx-msg-101-0")),
       ("name", base_codec::json_str("photo.png")),
-      ("path", base_codec::json_str(staged_file)),
+      ("url", base_codec::json_str("weixin-cdn://?eqp=abc&key=MDAxMTIyMzM0NDU1NjY3Nzg4OTlhYWJiY2NkZGVlZmY%3D")),
       ("contentType", base_codec::json_str("image/png")),
       ("size", base_codec::json_int(7)),
     ]),
@@ -343,8 +394,8 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
   }
   let accepted = handle_connect_inbound_in_db(db, dir, Some("ws1"), 1700001000000L, ev)
   debug_assert(accepted == Ok(true), "weixin inbound persisted in DB")
-  // Verify thread surface uses connect_id (`weixin:wx-1`) and attachment was saved in entries.attachments
-  let row = match db.first("SELECT surface, channel, thread_ts FROM threads LIMIT 1", []) {
+  // Verify thread surface uses connect_id (`weixin:wx-1`) and deferred file recorded with binding-isolated upload_name
+  let row = match db.first("SELECT id, surface, channel, thread_ts FROM threads LIMIT 1", []) {
     Ok(Some(r)) => r
     _ => panic("expected thread row")
   }
@@ -354,12 +405,38 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     text_column(row, "thread_ts") == "u1@im.wechat.bind-xyz",
     "weixin thread address persisted with connect_id surface",
   )
-  let entry_row = match db.first("SELECT attachments FROM entries WHERE ts = 'msg-101' LIMIT 1", []) {
+  let df_row = match db.first("SELECT file_id, name, size, url, upload_name, resolved_at FROM deferred_files WHERE file_id = 'wx-msg-101-0' LIMIT 1", []) {
     Ok(Some(r)) => r
-    _ => panic("expected entry row")
+    _ => panic("expected deferred_files row")
   }
-  let saved_att = text_column(entry_row, "attachments")
-  debug_assert(saved_att.contains("photo.png") && saved_att.contains("uploads/"), "attachment moved into session uploads and recorded: " + saved_att)
+  let up_name = text_column(df_row, "upload_name")
+  debug_assert(
+    text_column(df_row, "name") == "photo.png" &&
+    up_name.starts_with("wx-") &&
+    up_name.ends_with("-photo.png") &&
+    matches_null(sql_db::row_val(df_row, "resolved_at")),
+    "deferred weixin file persisted with binding-isolated upload_name: " + up_name,
+  )
+  debug_assert(
+    weixin_binding_upload_name("wx-1", "bind-xyz", "f1", "photo.png") !=
+    weixin_binding_upload_name("wx-1", "bind-other", "f1", "photo.png"),
+    "distinct bindings get distinct upload_names for identical file names",
+  )
+  // Stale in-flight inbound from an old binding must be rejected
+  let stale_ev = host_connects::ConnectInboundEvent::{
+    ..ev,
+    thread_ts: "u1@im.wechat.bind-old",
+    message_ts: "msg-stale",
+  }
+  debug_assert(
+    handle_connect_inbound_in_db(db, dir, Some("ws1"), 1700001001000L, stale_ev) == Ok(false),
+    "in-flight inbound from replaced binding rejected at DB layer",
+  )
+  let stale_row = match db.first("SELECT 1 FROM entries WHERE ts = 'msg-stale' LIMIT 1", []) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(stale_row.is_none(), "stale inbound did not insert any entry")
 
   // Verify cleanup_weixin_state removes binding state on delete
   let cfg = host_connects::LiveConnectConfig::{

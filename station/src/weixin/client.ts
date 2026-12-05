@@ -16,6 +16,8 @@ export const DEFAULT_LONG_POLL_TIMEOUT_MS = 35_000;
 export const DEFAULT_API_TIMEOUT_MS = 15_000;
 export const DEFAULT_CDN_TIMEOUT_MS = 60_000;
 export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+/// AES-128-ECB with PKCS#7 padding adds up to one 16-byte block (52,428,800 -> 52,428,816).
+export const MAX_ENCRYPTED_MEDIA_BYTES = MAX_MEDIA_BYTES + 16;
 const MAX_MEDIA_REDIRECTS = 5;
 
 const TRUSTED_ILINK_RE = /^[a-z0-9-]*ilink[a-z0-9-]*\.weixin\.qq\.com$/;
@@ -654,6 +656,9 @@ export class WeixinClient {
     const mediaType = mediaTypeForFile(name);
     const plaintext = await readFile(filePath);
     const rawSize = plaintext.length;
+    if (rawSize > MAX_MEDIA_BYTES) {
+      throw new WeixinApiError("WeChat media file exceeds 50 MiB size limit", 413);
+    }
     const rawMd5 = createHash("md5").update(plaintext).digest("hex");
     const cipherSize = aesEcbPaddedSize(rawSize);
     const filekey = randomBytes(16).toString("hex");
@@ -734,7 +739,9 @@ export class WeixinClient {
           ? cdnDownloadUrl(this.cdnBaseUrl, desc.encryptQueryParam)
           : "";
     if (rawUrl === "") throw new Error("WeChat media has no download URL");
-    const maxBytes = opts.maxBytes ?? MAX_MEDIA_BYTES;
+    const key = parseAesKey(desc.aesKeyBase64, desc.aesKeyHex);
+    const maxPlainBytes = opts.maxBytes ?? MAX_MEDIA_BYTES;
+    const maxWireBytes = key !== null ? aesEcbPaddedSize(maxPlainBytes) : maxPlainBytes;
     const signal = combinedSignal(DEFAULT_CDN_TIMEOUT_MS, opts.signal);
 
     let currentUrl = assertTrustedWeixinCdnUrl(rawUrl, this.cdnBaseUrl, "media");
@@ -760,7 +767,7 @@ export class WeixinClient {
       throw new WeixinApiError(`WeChat CDN download HTTP ${res.status}`, res.status);
     }
     const contentLength = Number(res.headers.get("content-length") ?? "");
-    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    if (Number.isFinite(contentLength) && contentLength > maxWireBytes) {
       await res.body?.cancel().catch(() => {});
       throw new WeixinApiError("WeChat CDN download exceeds size limit", 413);
     }
@@ -775,7 +782,7 @@ export class WeixinClient {
           if (done) break;
           if (!value || value.byteLength === 0) continue;
           total += value.byteLength;
-          if (total > maxBytes) {
+          if (total > maxWireBytes) {
             await reader.cancel().catch(() => {});
             throw new WeixinApiError("WeChat CDN download exceeds size limit", 413);
           }
@@ -787,13 +794,16 @@ export class WeixinClient {
       raw = Buffer.concat(chunks, total);
     } else {
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength > maxBytes) {
+      if (buf.byteLength > maxWireBytes) {
         throw new WeixinApiError("WeChat CDN download exceeds size limit", 413);
       }
       raw = buf;
     }
-    const key = parseAesKey(desc.aesKeyBase64, desc.aesKeyHex);
     if (key === null) return new Uint8Array(raw);
-    return new Uint8Array(decryptAesEcb(raw, key));
+    const plain = decryptAesEcb(raw, key);
+    if (plain.byteLength > maxPlainBytes) {
+      throw new WeixinApiError("WeChat CDN media exceeds size limit after decryption", 413);
+    }
+    return new Uint8Array(plain);
   }
 }

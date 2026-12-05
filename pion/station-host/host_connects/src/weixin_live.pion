@@ -1,4 +1,5 @@
-// WeChat (iLink) live connect worker, persistent binding state, outbound send, and bounded media download.
+// WeChat (iLink) live connect worker and persistent binding state.
+// Media download/upload and outbound sending live in weixin_media.pion.
 
 import "base_codec"
 import "connects_proto"
@@ -232,7 +233,7 @@ fn wx_int64_field(j : base_codec::Json, key : String, def : Int64) -> Int64 {
   }
 }
 
-fn wx_safe_filename(name : String) -> String {
+pub fn wx_safe_filename(name : String) -> String {
   let sb = StringBuilder()
   let bytes = name.to_bytes()
   let mut i = 0
@@ -247,61 +248,6 @@ fn wx_safe_filename(name : String) -> String {
   }
   let s = sb.to_string()
   if s == "" || s == "." || s == ".." { "file.bin" } else { s }
-}
-
-fn wx_basename(path : String) -> String {
-  let mut last = -1
-  let bytes = path.to_bytes()
-  let mut i = 0
-  while i < bytes.length() {
-    let b = bytes[i].to_int() & 0xFF
-    if b == 47 || b == 92 { last = i }
-    i = i + 1
-  }
-  let name = if last >= 0 && last + 1 < path.length() { path.slice(last + 1, path.length()) } else { path }
-  if name == "" { "file.bin" } else { name }
-}
-
-fn wx_ascii_lower(s : String) -> String {
-  let bytes = s.to_bytes()
-  let sb = StringBuilder()
-  let mut i = 0
-  while i < bytes.length() {
-    let b = bytes[i].to_int() & 0xFF
-    if b >= 65 && b <= 90 {
-      sb.write_byte((b + 32).to_byte())
-    } else {
-      sb.write_byte(bytes[i])
-    }
-    i = i + 1
-  }
-  sb.to_string()
-}
-
-fn wx_media_type_for_name(name : String) -> Int {
-  let lower = wx_ascii_lower(name)
-  if lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png") || lower.ends_with(".gif") || lower.ends_with(".webp") || lower.ends_with(".bmp") {
-    1
-  } else if lower.ends_with(".mp4") || lower.ends_with(".mov") || lower.ends_with(".avi") || lower.ends_with(".mkv") || lower.ends_with(".webm") {
-    2
-  } else {
-    3
-  }
-}
-
-fn wx_content_type_for_name(name : String) -> String {
-  let lower = wx_ascii_lower(name)
-  if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" }
-  else if lower.ends_with(".png") { "image/png" }
-  else if lower.ends_with(".gif") { "image/gif" }
-  else if lower.ends_with(".webp") { "image/webp" }
-  else if lower.ends_with(".mp4") { "video/mp4" }
-  else if lower.ends_with(".mov") { "video/quicktime" }
-  else if lower.ends_with(".silk") || lower.ends_with(".amr") { "audio/silk" }
-  else if lower.ends_with(".mp3") { "audio/mpeg" }
-  else if lower.ends_with(".pdf") { "application/pdf" }
-  else if lower.ends_with(".txt") { "text/plain" }
-  else { "application/octet-stream" }
 }
 
 pub fn weixin_auth_headers(bot_token : String, route_tag : String) -> Array[(String, String)] {
@@ -345,14 +291,34 @@ fn wx_url_encode_component(s : String) -> String {
   sb.to_string()
 }
 
+// Checks whether the on-disk config for `cfg.id` still matches this worker's binding fingerprint.
+pub fn weixin_binding_still_current(
+  w : World,
+  data : String,
+  cfg : LiveConnectConfig,
+  expected_fp : String,
+) -> Bool {
+  if data.trim() == "" { return true }
+  for cur in read_connects_config(w, data) {
+    if cur.id == cfg.id {
+      return connect_worker_fingerprint(data, cur) == expected_fp
+    }
+  }
+  false
+}
+
 // Processes one iLink getupdates JSON response body.
 // Fail-closed: only admits messages from `cfg.weixin_user_id` (and the bound bot).
+// Non-blocking media: emits deferred attachment descriptors so a broken CDN object never blocks
+// subsequent messages or cursor advancement.
+// Rebind-safe: re-checks `is_current()` right before delivering each event and before persisting state.
 // Durable ack: only marks seen / advances cursor when `deliver` returns true.
-pub fn weixin_process_poll_batch(
+pub fn weixin_process_poll_batch_checked(
   data : String,
   cfg : LiveConnectConfig,
   st : WeixinBindingState,
   body : String,
+  is_current : () -> Bool,
   deliver : (ConnectInboundEvent) -> Bool,
 ) -> Result[(WeixinBindingState, Int, Int), String] {
   let j = match base_codec::json_parse(body) {
@@ -375,64 +341,39 @@ pub fn weixin_process_poll_batch(
     _ => []
   }
   for msg in msgs {
+    if !is_current() {
+      return Err("weixin binding was replaced")
+    }
     let parsed = match station_connects::parse_weixin_inbound(msg, cfg.weixin_bot_id, allowed_user) {
       Some(p) => p
       None => continue
     }
     if weixin_state_has_seen(cur_st, parsed.ts) { continue }
-    let staged_json : Array[base_codec::Json] = []
-    let staged_paths : Array[String] = []
-    if parsed.files.length() > 0 {
-      let incoming_dir = data + "/connects/weixin/incoming"
-      if !station_sys::mkdir_p(incoming_dir) {
-        if delivered > 0 { let _ = save_weixin_state(data, cfg, cur_st) }
-        return Err("weixin media staging dir failed")
+    let deferred_json : Array[base_codec::Json] = []
+    for att in parsed.files {
+      let desc_url = match att.url {
+        Some(u) if u.trim() != "" => u.trim()
+        _ => continue
       }
-      let mut fidx = 0
-      for att in parsed.files {
-        let desc_url = match att.url {
-          Some(u) if u.trim() != "" => u
-          _ => {
-            for p in staged_paths { let _ = station_sys::unlink(p) }
-            if delivered > 0 { let _ = save_weixin_state(data, cfg, cur_st) }
-            return Err("weixin media attachment missing descriptor url")
-          }
-        }
-        let plain = match weixin_download_media(cfg, desc_url) {
-          Ok(b) => b
-          Err(e) => {
-            for p in staged_paths { let _ = station_sys::unlink(p) }
-            if delivered > 0 { let _ = save_weixin_state(data, cfg, cur_st) }
-            return Err("weixin media download failed: " + e)
-          }
-        }
-        let fname = sanitize_state_segment(parsed.ts) + "-" + fidx.to_string() + "-" + wx_safe_filename(att.name)
-        let staged_path = incoming_dir + "/" + fname
-        if !station_sys::write_file_atomic(staged_path, plain, mode=384) {
-          for p in staged_paths { let _ = station_sys::unlink(p) }
-          if delivered > 0 { let _ = save_weixin_state(data, cfg, cur_st) }
-          return Err("weixin media staging write failed")
-        }
-        staged_paths.push(staged_path)
-        staged_json.push(base_codec::json_obj([
-          ("name", base_codec::json_str(att.name)),
-          ("path", base_codec::json_str(staged_path)),
-          ("contentType", base_codec::json_str(wx_content_type_for_name(att.name))),
-          ("size", base_codec::json_num(plain.length().to_double())),
-        ]))
-        fidx = fidx + 1
-      }
+      deferred_json.push(base_codec::json_obj([
+        ("deferred", base_codec::json_bool(true)),
+        ("id", base_codec::json_str(att.id)),
+        ("name", base_codec::json_str(att.name)),
+        ("size", base_codec::json_num(att.size.to_double())),
+        ("url", base_codec::json_str(desc_url)),
+        ("contentType", base_codec::json_str(wx_content_type_for_name(att.name))),
+      ]))
     }
     let ev_text = parsed.text.trim()
-    if ev_text == "" && staged_json.length() == 0 { continue }
+    if ev_text == "" && deferred_json.length() == 0 { continue }
     let ctx_token = j_str(msg, "context_token").trim()
     let scoped_thread_ts = if cfg.weixin_binding_id.trim() != "" {
       parsed.thread_ts + "." + cfg.weixin_binding_id.trim()
     } else {
       parsed.thread_ts
     }
-    let att_opt : Option[String] = if staged_json.length() > 0 {
-      Some(base_codec::json_stringify(base_codec::json_arr(staged_json)))
+    let att_opt : Option[String] = if deferred_json.length() > 0 {
+      Some(base_codec::json_stringify(base_codec::json_arr(deferred_json)))
     } else {
       None
     }
@@ -452,8 +393,13 @@ pub fn weixin_process_poll_batch(
       bind_profile: cfg.bind_profile,
       ack: None,
     }
+    if !is_current() {
+      return Err("weixin binding was replaced")
+    }
     if !deliver(ev) {
-      for p in staged_paths { let _ = station_sys::unlink(p) }
+      if !is_current() {
+        return Err("weixin binding was replaced")
+      }
       // Do NOT advance cursor or mark this message seen; persist any earlier succeeded messages.
       if delivered > 0 && !save_weixin_state(data, cfg, cur_st) {
         return Err("weixin inbound delivery not durably accepted; state save also failed")
@@ -465,6 +411,9 @@ pub fn weixin_process_poll_batch(
       cur_st = weixin_state_with_context(cur_st, parsed.user, ctx_token)
     }
     delivered = delivered + 1
+  }
+  if !is_current() {
+    return Err("weixin binding was replaced")
   }
   if next_cursor != "" && next_cursor != cur_st.cursor {
     cur_st = WeixinBindingState::{
@@ -481,6 +430,16 @@ pub fn weixin_process_poll_batch(
     }
   }
   Ok((cur_st, delivered, if next_timeout > 0 { next_timeout } else { WEIXIN_DEFAULT_POLL_TIMEOUT_MS }))
+}
+
+pub fn weixin_process_poll_batch(
+  data : String,
+  cfg : LiveConnectConfig,
+  st : WeixinBindingState,
+  body : String,
+  deliver : (ConnectInboundEvent) -> Bool,
+) -> Result[(WeixinBindingState, Int, Int), String] {
+  weixin_process_poll_batch_checked(data, cfg, st, body, fn() -> Bool { true }, deliver)
 }
 
 pub fn run_weixin_worker(
@@ -500,11 +459,15 @@ pub fn run_weixin_worker(
       return
     }
   }
+  let expected_fp = connect_worker_fingerprint(data, cfg)
+  let is_current = fn() -> Bool {
+    !host_runtime::cancelled(stop) && weixin_binding_still_current(w, data, cfg, expected_fp)
+  }
   let mut st = load_weixin_state(data, cfg)
   let mut attempts = 0
   let mut poll_timeout_ms = WEIXIN_DEFAULT_POLL_TIMEOUT_MS
   let mut marked_connected = false
-  while !host_runtime::cancelled(stop) {
+  while is_current() {
     let req_body = build_weixin_getupdates_body(st.cursor)
     let hdrs = weixin_auth_headers(cfg.weixin_bot_token, cfg.weixin_route_tag)
     let cancel_fd = host_runtime::subscribe(stop)
@@ -517,10 +480,11 @@ pub fn run_weixin_worker(
       cancel_fd,
     )
     if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
-    if host_runtime::cancelled(stop) { break }
+    if !is_current() { break }
     match resp {
       Ok((status, body, _)) if status >= 200 && status < 300 => {
         let deliver_fn = fn(ev : ConnectInboundEvent) -> Bool {
+          if !is_current() { return false }
           let ack_ch : Channel[Bool] = Channel::new(1)
           let stamped = ConnectInboundEvent::{
             kind: ev.kind,
@@ -544,18 +508,19 @@ pub fn run_weixin_worker(
             None => false
           }
         }
-        match weixin_process_poll_batch(data, cfg, st, body, deliver_fn) {
+        match weixin_process_poll_batch_checked(data, cfg, st, body, is_current, deliver_fn) {
           Ok((next_st, _, next_timeout)) => {
             st = next_st
             poll_timeout_ms = next_timeout
             attempts = 0
-            if !marked_connected {
+            if !marked_connected && is_current() {
               marked_connected = true
               let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(cfg.weixin_bot_id))
               let _ = on_change.send(true)
             }
           }
           Err(err) => {
+            if err.contains("binding was replaced") || !is_current() { break }
             attempts = attempts + 1
             let expired = err.contains("code " + WEIXIN_SESSION_EXPIRED_CODE.to_string())
             if expired {
@@ -574,6 +539,7 @@ pub fn run_weixin_worker(
         }
       }
       Ok((status, _, _)) => {
+        if !is_current() { break }
         attempts = attempts + 1
         let err = station_connects::format_weixin_api_error("getupdates", status, 0L)
         marked_connected = false
@@ -582,298 +548,16 @@ pub fn run_weixin_worker(
         sleep_cancellable(w, stop, next_backoff(attempts))
       }
       Err(_) => {
-        if host_runtime::cancelled(stop) { break }
+        if !is_current() { break }
         attempts = attempts + 1
         sleep_cancellable(w, stop, next_backoff(attempts))
       }
     }
   }
-  let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-  let _ = on_change.send(true)
-}
-
-fn weixin_send_item(
-  base_url : String,
-  cfg : LiveConnectConfig,
-  hdrs : Array[(String, String)],
-  to_user_id : String,
-  ctx_opt : Option[String],
-  item_json : base_codec::Json,
-  client_id : String,
-) -> Result[String, String] {
-  let msg_fields : Array[(String, base_codec::Json)] = [
-    ("from_user_id", base_codec::json_str("")),
-    ("to_user_id", base_codec::json_str(to_user_id)),
-    ("client_id", base_codec::json_str(client_id)),
-    ("message_type", base_codec::json_num(2.0)),
-    ("message_state", base_codec::json_num(2.0)),
-    ("item_list", base_codec::json_arr([item_json])),
-  ]
-  match ctx_opt {
-    Some(tok) if tok != "" => msg_fields.push(("context_token", base_codec::json_str(tok)))
-    _ => ()
+  if weixin_binding_still_current(w, data, cfg, expected_fp) {
+    let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
+    let _ = on_change.send(true)
   }
-  let body = base_codec::json_stringify(base_codec::json_obj([
-    ("msg", base_codec::json_obj(msg_fields)),
-    ("base_info", station_connects::weixin_base_info()),
-  ]))
-  match http_request("POST", weixin_api_url(base_url, "/ilink/bot/sendmessage", cfg.weixin_route_tag), hdrs, body, 15000) {
-    Ok((status, resp_body, _)) if status >= 200 && status < 300 => {
-      match base_codec::json_parse(resp_body) {
-        Ok(j) => {
-          let ret = wx_int64_field(j, "ret", 0L)
-          let errcode = wx_int64_field(j, "errcode", 0L)
-          if ret != 0L || errcode != 0L {
-            let code = if errcode != 0L { errcode } else { ret }
-            return Err(station_connects::format_weixin_api_error("sendmessage", status, code))
-          }
-        }
-        Err(_) => ()
-      }
-      Ok(client_id)
-    }
-    Ok((status, _, _)) => Err(station_connects::format_weixin_api_error("sendmessage", status, 0L))
-    Err(e) => Err("weixin sendmessage transport error: " + e)
-  }
-}
-
-fn weixin_resolve_upload_url(
-  cfg : LiveConnectConfig,
-  upload_full_url : String,
-  upload_param : String,
-  filekey : String,
-) -> Result[String, String] {
-  let standin = match station_sys::env_get("STILLFAIL_WEIXIN_CDN_BASE_URL") {
-    Some(v) if v.trim() != "" => Some(v.trim())
-    _ => None
-  }
-  if upload_full_url.trim() != "" {
-    match standin {
-      Some(base) => {
-        match (wx_url_origin_with_port(base), wx_url_origin_with_port(upload_full_url)) {
-          (Some(expected), Some(actual)) if expected == actual => Ok(upload_full_url.trim())
-          _ => Err("untrusted WeChat upload_full_url: origin does not match stand-in CDN")
-        }
-      }
-      None => station_connects::validate_trusted_weixin_cdn_url(upload_full_url)
-    }
-  } else if upload_param.trim() != "" {
-    let cdn = match standin {
-      Some(v) => {
-        let mut end = v.length()
-        while end > 0 && v.slice(end - 1, end) == "/" { end = end - 1 }
-        v.slice(0, end)
-      }
-      None => match weixin_resolve_cdn_url(cfg.weixin_cdn_base_url) {
-        Ok(u) => u
-        Err(e) => return Err(e)
-      }
-    }
-    Ok(cdn + "/upload?encrypted_query_param=" + wx_url_encode_component(upload_param.trim()) + "&filekey=" + wx_url_encode_component(filekey))
-  } else {
-    Err("weixin getuploadurl returned neither upload_full_url nor upload_param")
-  }
-}
-
-fn weixin_upload_media(
-  base_url : String,
-  cfg : LiveConnectConfig,
-  hdrs : Array[(String, String)],
-  to_user_id : String,
-  file_path : String,
-) -> Result[(Int, String, String, String, Int, Int, String), String] {
-  let plain = match read_file_bytes(file_path) {
-    Ok(b) => b
-    Err(_) => return Err("weixin outbound file unreadable: " + file_path)
-  }
-  if plain.length().to_int64() > station_connects::WEIXIN_MAX_MEDIA_BYTES {
-    return Err("weixin outbound file exceeds max size")
-  }
-  let name = wx_basename(file_path)
-  let media_type = wx_media_type_for_name(name)
-  let raw_size = plain.length()
-  let raw_md5 = station_connects::weixin_md5_hex(plain)
-  let filekey = match random_hex_result(16) {
-    Ok(h) => h
-    Err(e) => return Err("weixin filekey entropy error: " + e)
-  }
-  let aes_key_hex = match random_hex_result(16) {
-    Ok(h) => h
-    Err(e) => return Err("weixin aeskey entropy error: " + e)
-  }
-  let aes_key = match base_codec::hex_decode(aes_key_hex) {
-    Some(k) if k.length() == 16 => k
-    _ => return Err("weixin aeskey decode failed")
-  }
-  // iLink expects base64 of the 32-char ASCII hex key string (matches Node Buffer.from(aesKeyHex, "ascii").toString("base64")).
-  let aes_key_b64 = base_codec::base64_encode(aes_key_hex.to_bytes())
-  let cipher = match station_connects::weixin_aes_ecb_encrypt(aes_key, plain) {
-    Ok(c) => c
-    Err(e) => return Err("weixin aes encrypt failed: " + e)
-  }
-  let cipher_size = cipher.length()
-  let req_body = base_codec::json_stringify(base_codec::json_obj([
-    ("filekey", base_codec::json_str(filekey)),
-    ("media_type", base_codec::json_num(media_type.to_double())),
-    ("to_user_id", base_codec::json_str(to_user_id)),
-    ("rawsize", base_codec::json_num(raw_size.to_double())),
-    ("rawfilemd5", base_codec::json_str(raw_md5)),
-    ("filesize", base_codec::json_num(cipher_size.to_double())),
-    ("no_need_thumb", base_codec::json_bool(true)),
-    ("aeskey", base_codec::json_str(aes_key_hex)),
-    ("base_info", station_connects::weixin_base_info()),
-  ]))
-  let (upload_full_url, upload_param) = match http_request(
-    "POST",
-    weixin_api_url(base_url, "/ilink/bot/getuploadurl", cfg.weixin_route_tag),
-    hdrs,
-    req_body,
-    15000,
-  ) {
-    Ok((status, resp_body, _)) if status >= 200 && status < 300 => {
-      let j = match base_codec::json_parse(resp_body) {
-        Ok(v) => v
-        Err(_) => return Err(station_connects::format_weixin_api_error("getuploadurl", status, 0L))
-      }
-      let ret = wx_int64_field(j, "ret", 0L)
-      let errcode = wx_int64_field(j, "errcode", 0L)
-      if ret != 0L || errcode != 0L {
-        let code = if errcode != 0L { errcode } else { ret }
-        return Err(station_connects::format_weixin_api_error("getuploadurl", status, code))
-      }
-      (j_str(j, "upload_full_url"), j_str(j, "upload_param"))
-    }
-    Ok((status, _, _)) => return Err(station_connects::format_weixin_api_error("getuploadurl", status, 0L))
-    Err(e) => return Err("weixin getuploadurl transport error: " + e)
-  }
-  let target_url = match weixin_resolve_upload_url(cfg, upload_full_url, upload_param, filekey) {
-    Ok(u) => u
-    Err(e) => return Err(e)
-  }
-  let mut attempt = 0
-  let mut last_err = "weixin cdn_upload failed"
-  while attempt < 3 {
-    attempt = attempt + 1
-    match http_request_bytes_hdr(
-      "POST",
-      target_url,
-      [("Content-Type", "application/octet-stream")],
-      cipher,
-      30000,
-      1024 * 1024,
-      "x-encrypted-param",
-    ) {
-      Ok((status, _, enc_param)) if status >= 200 && status < 300 => {
-        if enc_param.trim() == "" {
-          return Err("weixin cdn_upload missing x-encrypted-param header")
-        }
-        return Ok((media_type, name, enc_param.trim(), aes_key_b64, raw_size, cipher_size, raw_md5))
-      }
-      Ok((status, _, _)) if status >= 400 && status < 500 => {
-        return Err(station_connects::format_weixin_api_error("cdn_upload", status, 0L))
-      }
-      Ok((status, _, _)) => {
-        last_err = station_connects::format_weixin_api_error("cdn_upload", status, 0L)
-      }
-      Err(e) => {
-        last_err = "weixin cdn_upload transport error: " + e
-      }
-    }
-  }
-  Err(last_err)
-}
-
-// Sends text (split at WEIXIN_CHUNK_LIMIT with Markdown stripped) and optional media attachments to a WeChat peer.
-pub fn weixin_post_message_with_files(
-  data : String,
-  cfg : LiveConnectConfig,
-  to_user_id : String,
-  text : String,
-  files : Array[String],
-) -> Result[String, String] {
-  if cfg.weixin_bot_token.trim() == "" {
-    return Err("weixin connect has no botToken")
-  }
-  let base_url = match weixin_resolve_base_url(cfg.weixin_base_url) {
-    Ok(u) => u
-    Err(e) => return Err(e)
-  }
-  let ctx_tok = weixin_context_token_for(data, cfg, to_user_id)
-  let ctx_opt : Option[String] = if ctx_tok != "" { Some(ctx_tok) } else { None }
-  let hdrs = weixin_auth_headers(cfg.weixin_bot_token, cfg.weixin_route_tag)
-  let mut last_id = ""
-  let mut idx = 0
-  let now_ms = clock_monotonic_us() / 1000L
-  if text.trim() != "" || files.length() == 0 {
-    let chunks = station_connects::weixin_split_text(text)
-    for chunk in chunks {
-      let cid = "sf-" + now_ms.to_string() + "-" + idx.to_string()
-      let item = base_codec::json_obj([
-        ("type", base_codec::json_num(1.0)),
-        ("text_item", base_codec::json_obj([("text", base_codec::json_str(chunk))])),
-      ])
-      match weixin_send_item(base_url, cfg, hdrs, to_user_id, ctx_opt, item, cid) {
-        Ok(id) => last_id = id
-        Err(e) => return Err(e)
-      }
-      idx = idx + 1
-    }
-  }
-  for file_path in files {
-    let (media_type, name, enc_param, aes_key_b64, raw_size, cipher_size, raw_md5) = match weixin_upload_media(base_url, cfg, hdrs, to_user_id, file_path) {
-      Ok(u) => u
-      Err(e) => return Err(e)
-    }
-    let media_obj = base_codec::json_obj([
-      ("encrypt_query_param", base_codec::json_str(enc_param)),
-      ("aes_key", base_codec::json_str(aes_key_b64)),
-      ("encrypt_type", base_codec::json_num(1.0)),
-    ])
-    let item = if media_type == 1 {
-      base_codec::json_obj([
-        ("type", base_codec::json_num(2.0)),
-        ("image_item", base_codec::json_obj([
-          ("media", media_obj),
-          ("mid_size", base_codec::json_num(cipher_size.to_double())),
-        ])),
-      ])
-    } else if media_type == 2 {
-      base_codec::json_obj([
-        ("type", base_codec::json_num(5.0)),
-        ("video_item", base_codec::json_obj([
-          ("media", media_obj),
-          ("video_size", base_codec::json_num(cipher_size.to_double())),
-        ])),
-      ])
-    } else {
-      base_codec::json_obj([
-        ("type", base_codec::json_num(4.0)),
-        ("file_item", base_codec::json_obj([
-          ("media", media_obj),
-          ("file_name", base_codec::json_str(name)),
-          ("md5", base_codec::json_str(raw_md5)),
-          ("len", base_codec::json_str(raw_size.to_string())),
-        ])),
-      ])
-    }
-    let cid = "sf-" + now_ms.to_string() + "-" + idx.to_string()
-    match weixin_send_item(base_url, cfg, hdrs, to_user_id, ctx_opt, item, cid) {
-      Ok(id) => last_id = id
-      Err(e) => return Err(e)
-    }
-    idx = idx + 1
-  }
-  Ok(last_id)
-}
-
-// Sends a message (split at WEIXIN_CHUNK_LIMIT with Markdown stripped) to a WeChat peer.
-pub fn weixin_post_message(
-  data : String,
-  cfg : LiveConnectConfig,
-  to_user_id : String,
-  text : String,
-) -> Result[String, String] {
-  weixin_post_message_with_files(data, cfg, to_user_id, text, [])
 }
 
 fn weixin_api_url(base_url : String, path : String, route_tag : String) -> String {
@@ -950,77 +634,4 @@ fn wx_url_origin_with_port(raw : String) -> Option[String] {
     auth = auth.slice(0, auth.length() - 4)
   }
   Some(scheme + "://" + auth)
-}
-
-pub fn weixin_resolve_media_download_url(
-  cfg : LiveConnectConfig,
-  desc : station_connects::WeixinCdnDescriptor,
-  standin_cdn_override : Option[String],
-) -> Result[String, String] {
-  let standin = match standin_cdn_override {
-    Some(v) if v.trim() != "" => Some(v.trim())
-    _ => None
-  }
-  if desc.full_url != "" {
-    match standin {
-      Some(base) => {
-        match (wx_url_origin_with_port(base), wx_url_origin_with_port(desc.full_url)) {
-          (Some(expected), Some(actual)) if expected == actual => Ok(desc.full_url.trim())
-          _ => Err("untrusted WeChat media URL: origin does not match stand-in CDN")
-        }
-      }
-      None => station_connects::validate_trusted_weixin_cdn_url(desc.full_url)
-    }
-  } else {
-    let cdn = match standin {
-      Some(v) => {
-        let mut end = v.length()
-        while end > 0 && v.slice(end - 1, end) == "/" { end = end - 1 }
-        v.slice(0, end)
-      }
-      None => match weixin_resolve_cdn_url(cfg.weixin_cdn_base_url) {
-        Ok(u) => u
-        Err(e) => return Err(e)
-      }
-    }
-    Ok(cdn + "/download?encrypted_query_param=" + wx_url_encode_component(desc.encrypt_query_param))
-  }
-}
-
-// Downloads and AES-128-ECB decrypts a media attachment referenced by a `weixin-cdn://...` descriptor.
-// Enforces trusted HTTPS CDN origin pinning (or exact stand-in origin match) and streaming byte limits.
-pub fn weixin_download_media(
-  cfg : LiveConnectConfig,
-  descriptor_url : String,
-) -> Result[Bytes, String] {
-  let desc = match station_connects::decode_weixin_cdn_descriptor(descriptor_url) {
-    Some(d) => d
-    None => return Err("invalid weixin-cdn descriptor")
-  }
-  let target_url = match weixin_resolve_media_download_url(cfg, desc, station_sys::env_get("STILLFAIL_WEIXIN_CDN_BASE_URL")) {
-    Ok(u) => u
-    Err(e) => return Err(e)
-  }
-  match http_request_bytes_most("GET", target_url, [], "", 30000, station_connects::WEIXIN_MAX_MEDIA_BYTES.to_int()) {
-    Ok((status, bytes)) if status >= 200 && status < 300 => {
-      if bytes.length().to_int64() > station_connects::WEIXIN_MAX_MEDIA_BYTES {
-        return Err("weixin media exceeds max size")
-      }
-      if desc.aes_key_hex != "" || desc.aes_key_base64 != "" {
-        let raw_key = if desc.aes_key_hex != "" { desc.aes_key_hex } else { desc.aes_key_base64 }
-        let key = match station_connects::weixin_parse_aes_key(raw_key) {
-          Ok(k) => k
-          Err(e) => return Err("weixin media aes key invalid: " + e)
-        }
-        match station_connects::weixin_aes_ecb_decrypt(key, bytes) {
-          Ok(plain) => Ok(plain)
-          Err(e) => Err("weixin media decrypt failed: " + e)
-        }
-      } else {
-        Ok(bytes)
-      }
-    }
-    Ok((status, _)) => Err(station_connects::format_weixin_api_error("cdn_download", status, 0L))
-    Err(e) => Err("weixin cdn_download transport error: " + e)
-  }
 }

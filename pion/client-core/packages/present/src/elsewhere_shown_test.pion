@@ -129,9 +129,15 @@ test "weixin_thread_addresses: split_thread and is_weixin_chat match Node and TS
   esh_must(!is_weixin_chat("wx_legacy_bad"), "reject wx_ prefix")
   esh_must(!is_weixin_chat("bad user@im.wechat"), "reject spaces")
   esh_must(split_thread("o9cq80_abc@im.wechat/o9cq80_abc@im.wechat") == Some(("o9cq80_abc@im.wechat", "o9cq80_abc@im.wechat")), "self-addressed @im.wechat thread")
+  esh_must(split_thread("o9cq80_abc@im.wechat/o9cq80_abc@im.wechat.wxreg_abc") == Some(("o9cq80_abc@im.wechat", "o9cq80_abc@im.wechat.wxreg_abc")), "binding-scoped @im.wechat thread")
+  esh_must(split_thread("alice@im.wechat/alice@im.wechat.reg-1") == Some(("alice@im.wechat", "alice@im.wechat.reg-1")), "binding-scoped alice thread")
   esh_must(split_thread("o9cq80_abc@im.wechat/msg.123") == Some(("o9cq80_abc@im.wechat", "msg.123")), "msg ts on @im.wechat")
   esh_must(split_thread("wxid_abc123/wxid_abc123") == Some(("wxid_abc123", "wxid_abc123")), "wxid thread")
+  esh_must(split_thread("wxid_abc123/wxid_abc123.reg-1") == Some(("wxid_abc123", "wxid_abc123.reg-1")), "binding-scoped wxid thread")
   esh_must(split_thread("o9cq80_abc@im.wechat/other@im.wechat") == None, "reject mismatched @im.wechat ts")
+  esh_must(split_thread("alice@im.wechat/bob@im.wechat.reg-1") == None, "reject mismatched user with binding suffix")
+  esh_must(split_thread("alice@im.wechat/alice@im.wechat.") == None, "reject empty binding suffix")
+  esh_must(split_thread("wxid_abc123/wxid_other999") == None, "reject mismatched wxid peer")
   esh_must(split_thread("wx_legacy_bad/wx_legacy_bad") == None, "reject invalid channel")
 }
 

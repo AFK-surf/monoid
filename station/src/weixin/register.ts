@@ -225,6 +225,7 @@ export class WeixinRegistrations {
           Effect.sync(() => {
             if (this.all.get(r.id) !== r) return;
             if (r.state === "waiting" || r.state === "scanned" || r.state === "verify") return;
+            if (r.state === "done" && r.confirmed !== null && r.connectId === null) return;
             this.all.delete(r.id);
             this.verifyCodes.delete(r.id);
             this.persistSoon(r.id);
@@ -258,7 +259,8 @@ export class WeixinRegistrations {
     const cutoff = this.now() - RETAIN_MS;
     let dropped = false;
     for (const [id, r] of this.all) {
-      if (r.state !== "waiting" && r.state !== "scanned" && r.state !== "verify" && r.expiresAt < cutoff) {
+      const unsavedConfirmed = r.state === "done" && r.confirmed !== null && r.connectId === null;
+      if (r.state !== "waiting" && r.state !== "scanned" && r.state !== "verify" && !unsavedConfirmed && r.expiresAt < cutoff) {
         this.all.delete(id);
         dropped = true;
       }

@@ -8,6 +8,8 @@ import {
   DEFAULT_CDN_BASE_URL,
   type FetchLike,
   ITEM_TYPE,
+  MAX_ENCRYPTED_MEDIA_BYTES,
+  MAX_MEDIA_BYTES,
   MESSAGE_TYPE,
   SESSION_EXPIRED_ERRCODE,
   WeixinApiError,
@@ -1089,6 +1091,34 @@ describe("weixin QR registration, push updates, privacy, autoSave retry & state 
         assert.equal(first2.type, "message");
         assert.equal(first2.message.threadTs, "owner@im.wechat.reg-2");
         assert.notEqual(first2.message.threadTs, "owner@im.wechat.reg-1");
+
+        // Blocking #4: outbound reply to old binding thread is rejected with "binding was replaced"
+        await assert.rejects(
+          () =>
+            surface2.post(
+              { channel: "owner@im.wechat", threadTs: "owner@im.wechat.reg-1" },
+              "stale reply",
+              [],
+            ),
+          /binding was replaced/i,
+        );
+        // Legacy unscoped thread is also rejected when connect has a new bindingId
+        await assert.rejects(
+          () =>
+            surface2.post(
+              { channel: "owner@im.wechat", threadTs: "owner@im.wechat" },
+              "legacy reply",
+              [],
+            ),
+          /binding was replaced/i,
+        );
+        // Replying on the current binding thread succeeds
+        await surface2.post(
+          { channel: "owner@im.wechat", threadTs: "owner@im.wechat.reg-2" },
+          "current reply",
+          [],
+        );
+        assert.equal(fake.state.sentMessages.length, 1);
       } finally {
         await surface2.stop();
       }
@@ -1097,5 +1127,130 @@ describe("weixin QR registration, push updates, privacy, autoSave retry & state 
       await hub.shutdown();
       store.close();
     }
+  });
+
+  it("parseThreadAddress parses binding-scoped WeChat threads and rejects mismatched users", () => {
+    assert.deepEqual(parseThreadAddress("alice@im.wechat/alice@im.wechat.reg-1"), ["alice@im.wechat", "alice@im.wechat.reg-1"]);
+    assert.deepEqual(parseThreadAddress("wxid_abc/wxid_abc.wxreg_1"), ["wxid_abc", "wxid_abc.wxreg_1"]);
+    assert.equal(parseThreadAddress("alice@im.wechat/bob@im.wechat.reg-1"), null);
+    assert.equal(parseThreadAddress("alice@im.wechat/alice@im.wechat."), null);
+    assert.equal(parseThreadAddress("wxid_abc/wxid_other"), null);
+  });
+
+  it("24h registration prune exempts confirmed unsaved registrations for retry", async () => {
+    const dir = makeTemp();
+    const regFile = join(dir, "regs.json");
+    const clock = testClock();
+    const oldTs = clock.clock.currentTimeMillisUnsafe() - 25 * 60 * 60 * 1000;
+    writeFileSync(
+      regFile,
+      JSON.stringify([
+        {
+          id: "wxreg_unsaved",
+          by: "alice@example.com",
+          workspace: null,
+          rebindConnectId: null,
+          baseUrl: DEFAULT_BASE_URL,
+          pollBaseUrl: DEFAULT_BASE_URL,
+          routeTag: null,
+          qrcode: "",
+          url: "",
+          state: "done",
+          error: "transient save failure",
+          connectId: null,
+          botName: "Unsaved Bot",
+          refreshes: 0,
+          createdAt: oldTs,
+          expiresAt: oldTs + 60_000,
+          confirmed: {
+            token: "tok-keep",
+            botId: "bot-keep@im.bot",
+            baseUrl: DEFAULT_BASE_URL,
+            userId: "alice@im.wechat",
+          },
+          context: null,
+        },
+        {
+          id: "wxreg_saved_old",
+          by: "alice@example.com",
+          workspace: null,
+          rebindConnectId: null,
+          baseUrl: DEFAULT_BASE_URL,
+          pollBaseUrl: DEFAULT_BASE_URL,
+          routeTag: null,
+          qrcode: "",
+          url: "",
+          state: "done",
+          error: null,
+          connectId: "wx-saved",
+          botName: "Saved Bot",
+          refreshes: 0,
+          createdAt: oldTs,
+          expiresAt: oldTs + 60_000,
+          confirmed: null,
+          context: null,
+        },
+      ]),
+    );
+    const regs = new WeixinRegistrations({ file: regFile, clock: clock.clock });
+    try {
+      await regs.ready();
+      const visible = regs.of("alice@example.com");
+      assert.equal(visible.length, 1);
+      assert.equal(visible[0]!.id, "wxreg_unsaved");
+      assert.equal(visible[0]!.state, "done");
+      assert.equal(visible[0]!.connectId, null);
+      await settle();
+    } finally {
+      await regs.close();
+    }
+  });
+
+  it("50 MiB media boundary distinguishes plaintext (52,428,800) vs PKCS#7 ciphertext (52,428,816) vs decrypted size", async () => {
+    assert.equal(MAX_MEDIA_BYTES, 52_428_800);
+    assert.equal(MAX_ENCRYPTED_MEDIA_BYTES, 52_428_816);
+    assert.equal(aesEcbPaddedSize(52_428_800), 52_428_816);
+
+    const key = Buffer.from("00112233445566778899aabbccddeeff", "hex");
+    const plain32 = Buffer.alloc(32, 0x41);
+    const enc32 = encryptAesEcb(plain32, key); // 48 bytes ciphertext for 32 bytes plaintext
+    assert.equal(enc32.length, 48);
+
+    const plain33 = Buffer.alloc(33, 0x42);
+    const enc33 = encryptAesEcb(plain33, key); // also 48 bytes ciphertext, decrypts to 33 > 32
+    assert.equal(enc33.length, 48);
+
+    const plain48 = Buffer.alloc(48, 0x43);
+    const enc48 = encryptAesEcb(plain48, key); // 64 bytes ciphertext > padded(32)=48
+    assert.equal(enc48.length, 64);
+
+    let payload: Buffer = enc32;
+    const mockFetch: FetchLike = async () =>
+      new Response(new Uint8Array(payload), {
+        status: 200,
+        headers: { "content-length": String(payload.length) },
+      });
+    const client = new WeixinClient({ token: "tok", fetch: mockFetch });
+
+    // Exact boundary plaintext (32B) with 48B PKCS#7 ciphertext MUST succeed at maxBytes=32
+    const ok = await client.downloadMedia(
+      { encryptQueryParam: "exact", aesKeyHex: key.toString("hex") },
+      { maxBytes: 32 },
+    );
+    assert.equal(ok.byteLength, 32);
+
+    // 33B plaintext inside 48B ciphertext MUST fail after decryption at maxBytes=32
+    payload = enc33;
+    await assert.rejects(
+      () => client.downloadMedia({ encryptQueryParam: "over-plain", aesKeyHex: key.toString("hex") }, { maxBytes: 32 }),
+      /after decryption/i,
+    );
+
+    // 64B ciphertext MUST fail before decrypting at maxBytes=32 (wire cap = 48)
+    payload = enc48;
+    await assert.rejects(
+      () => client.downloadMedia({ encryptQueryParam: "over-cipher", aesKeyHex: key.toString("hex") }, { maxBytes: 32 }),
+      /exceeds size limit/i,
+    );
   });
 });

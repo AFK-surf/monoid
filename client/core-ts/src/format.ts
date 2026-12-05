@@ -469,7 +469,14 @@ export function splitThread(address: string): [string, string] | null {
   const channel = address.slice(0, slash);
   const ts = address.slice(slash + 1);
   if (isFeishuChat(channel)) return /^[A-Za-z0-9_-]+$/.test(ts) ? [channel, ts] : null;
-  if (isWeixinChat(channel)) return ts === channel || /^[A-Za-z0-9._-]+$/.test(ts) ? [channel, ts] : null;
+  if (isWeixinChat(channel)) {
+    if (ts === channel) return [channel, ts];
+    if (ts.startsWith(`${channel}.`)) {
+      const rest = ts.slice(channel.length + 1);
+      return /^[A-Za-z0-9._-]+$/.test(rest) ? [channel, ts] : null;
+    }
+    return !isWeixinChat(ts) && /^[A-Za-z0-9._-]+$/.test(ts) ? [channel, ts] : null;
+  }
   const dot = ts.indexOf(".");
   const valid = /^[A-Z0-9]+$/.test(channel) && dot > 0 && dot < ts.length - 1 && /^[0-9]+$/.test(ts.slice(0, dot)) && /^[0-9]+$/.test(ts.slice(dot + 1));
   return valid ? [channel, ts] : null;

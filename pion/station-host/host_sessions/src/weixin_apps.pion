@@ -451,11 +451,48 @@ fn update_weixin_registration_disk(
   })
 }
 
+fn refresh_or_expire_weixin_qr(
+  regs : WeixinRegistrations,
+  id : String,
+  base_url : String,
+  route_tag : String,
+  refreshes : Int,
+  now_ms : Int64,
+  fetch_qr : (String, String) -> Result[(String, String), String],
+) -> Bool {
+  regs.clear_verify_pin(id)
+  if refreshes < WEIXIN_MAX_QR_REFRESHES {
+    match fetch_qr(base_url, route_tag) {
+      Ok((new_qr, new_url)) => {
+        let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
+          let c1 = with_key(cur, "qrcode", base_codec::json_str(new_qr))
+          let c2 = with_key(c1, "url", base_codec::json_str(new_url))
+          let c3 = with_key(c2, "pollBaseUrl", base_codec::json_str(base_url))
+          let c4 = with_key(c3, "expiresAt", base_codec::json_num(now_ms.to_double() + WEIXIN_QR_TTL_MS))
+          let c5 = with_key(c4, "refreshes", base_codec::json_int(refreshes + 1))
+          with_key(with_key(c5, "state", base_codec::json_str("waiting")), "error", base_codec::json_null())
+        })
+        return true
+      }
+      Err(e) => {
+        let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
+          with_key(with_key(with_key(with_key(cur, "state", base_codec::json_str("failed")), "error", base_codec::json_str(e)), "url", base_codec::json_str("")), "qrcode", base_codec::json_str(""))
+        })
+        return true
+      }
+    }
+  }
+  let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
+    with_key(with_key(with_key(cur, "state", base_codec::json_str("expired")), "url", base_codec::json_str("")), "qrcode", base_codec::json_str(""))
+  })
+  true
+}
+
 // Single poll iteration for an active registration; returns true when visible state/url changed.
-fn poll_weixin_registration_with(
+fn poll_weixin_registration_with_clock(
   regs : WeixinRegistrations,
   r : base_codec::Json,
-  now_ms : Int64,
+  now_fn : () -> Int64,
   poll_qr : (String, String, Option[String], String) -> Result[base_codec::Json, String],
   fetch_qr : (String, String) -> Result[(String, String), String],
 ) -> Bool {
@@ -468,23 +505,28 @@ fn poll_weixin_registration_with(
   let poll_base = if poll_base_raw != "" { poll_base_raw } else { base_url }
   let route_tag = field(r, "routeTag").trim()
   let refreshes = match prop(r, "refreshes") { Num(n, _) => n.to_int(); _ => 0 }
+  let expires_at = match prop(r, "expiresAt") { Num(n, _) => n; _ => 0.0 }
+  let now_before = now_fn()
+  if expires_at > 0.0 && now_before.to_double() >= expires_at {
+    return refresh_or_expire_weixin_qr(regs, id, base_url, route_tag, refreshes, now_before, fetch_qr)
+  }
   let pin_opt = regs.take_verify_pin(id)
   let resp = match poll_qr(poll_base, qrcode, pin_opt, route_tag) {
     Ok(v) => v
     Err(_) => {
-      let expires_at = match prop(r, "expiresAt") { Num(n, _) => n; _ => 0.0 }
-      if expires_at > 0.0 && now_ms.to_double() >= expires_at {
-        regs.clear_verify_pin(id)
-        let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
-          with_key(with_key(with_key(cur, "state", base_codec::json_str("expired")), "url", base_codec::json_str("")), "qrcode", base_codec::json_str(""))
-        })
-        return true
+      let now_after = now_fn()
+      if expires_at > 0.0 && now_after.to_double() >= expires_at {
+        return refresh_or_expire_weixin_qr(regs, id, base_url, route_tag, refreshes, now_after, fetch_qr)
       }
       return false
     }
   }
   let status = field(resp, "status").trim()
   if status == "wait" || status == "" {
+    let now_after = now_fn()
+    if expires_at > 0.0 && now_after.to_double() >= expires_at {
+      return refresh_or_expire_weixin_qr(regs, id, base_url, route_tag, refreshes, now_after, fetch_qr)
+    }
     return false
   }
   if status == "binded_redirect" {
@@ -530,32 +572,7 @@ fn poll_weixin_registration_with(
     return changed
   }
   if status == "expired" || status == "verify_code_blocked" {
-    regs.clear_verify_pin(id)
-    if refreshes < WEIXIN_MAX_QR_REFRESHES {
-      match fetch_qr(base_url, route_tag) {
-        Ok((new_qr, new_url)) => {
-          let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
-            let c1 = with_key(cur, "qrcode", base_codec::json_str(new_qr))
-            let c2 = with_key(c1, "url", base_codec::json_str(new_url))
-            let c3 = with_key(c2, "pollBaseUrl", base_codec::json_str(base_url))
-            let c4 = with_key(c3, "expiresAt", base_codec::json_num(now_ms.to_double() + WEIXIN_QR_TTL_MS))
-            let c5 = with_key(c4, "refreshes", base_codec::json_int(refreshes + 1))
-            with_key(with_key(c5, "state", base_codec::json_str("waiting")), "error", base_codec::json_null())
-          })
-          return true
-        }
-        Err(e) => {
-          let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
-            with_key(with_key(with_key(with_key(cur, "state", base_codec::json_str("failed")), "error", base_codec::json_str(e)), "url", base_codec::json_str("")), "qrcode", base_codec::json_str(""))
-          })
-          return true
-        }
-      }
-    }
-    let _ = update_weixin_registration_disk(regs, id, fn(cur : base_codec::Json) -> base_codec::Json {
-      with_key(with_key(with_key(cur, "state", base_codec::json_str("expired")), "url", base_codec::json_str("")), "qrcode", base_codec::json_str(""))
-    })
-    return true
+    return refresh_or_expire_weixin_qr(regs, id, base_url, route_tag, refreshes, now_fn(), fetch_qr)
   }
   if status == "confirmed" {
     regs.clear_verify_pin(id)
@@ -602,15 +619,25 @@ fn poll_weixin_registration_with(
   false
 }
 
+fn poll_weixin_registration_with(
+  regs : WeixinRegistrations,
+  r : base_codec::Json,
+  now_ms : Int64,
+  poll_qr : (String, String, Option[String], String) -> Result[base_codec::Json, String],
+  fetch_qr : (String, String) -> Result[(String, String), String],
+) -> Bool {
+  poll_weixin_registration_with_clock(regs, r, fn() -> Int64 { now_ms }, poll_qr, fetch_qr)
+}
+
 fn poll_weixin_registration(w : World, regs : WeixinRegistrations, r : base_codec::Json, stop : host_runtime::CancelToken) -> Bool {
   if host_runtime::cancelled(stop) { return false }
   let id = field(r, "id")
   let tok = host_runtime::CancelToken::new()
   regs.set_poll_cancel(id, tok)
-  let changed = poll_weixin_registration_with(
+  let changed = poll_weixin_registration_with_clock(
     regs,
     r,
-    clock_now_ms(w),
+    fn() -> Int64 { clock_now_ms(w) },
     fn(base : String, qr : String, pin : Option[String], rt : String) -> Result[base_codec::Json, String] {
       weixin_poll_qr_http_cancellable(w, base, qr, pin, rt, tok)
     },

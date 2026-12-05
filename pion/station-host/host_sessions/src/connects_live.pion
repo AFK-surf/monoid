@@ -100,6 +100,18 @@ fn handle_connect_inbound_in_db(
   ev : host_connects::ConnectInboundEvent,
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
+  if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
+    let mut binding_ok = false
+    for lc in host_connects::read_connects_config_path(data) {
+      if lc.id == ev.connect_id && lc.kind == "weixin" {
+        binding_ok = host_connects::weixin_assert_thread_binding(lc, ev.channel, ev.thread_ts) is Ok(_)
+        break
+      }
+    }
+    if !binding_ok {
+      return Ok(false)
+    }
+  }
   let key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
   let home_ws_str = home_ws.unwrap_or("")
@@ -214,48 +226,26 @@ fn handle_connect_inbound_in_db(
         )?
       }
     }
-    let final_attachments : Option[String] = match ev.attachments {
-      None => None
+    let deferred_items : Array[base_codec::Json] = []
+    let immediate_items : Array[base_codec::Json] = []
+    match ev.attachments {
+      None => ()
       Some(raw_att) => match base_codec::json_parse(raw_att) {
-        Ok(Arr(items)) if items.length() > 0 => {
-          let sess_wd = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(target_key)])? {
-            Some(r) => text_column(r, "workspace")
-            None => ""
-          }
-          let out_items : Array[base_codec::Json] = []
-          let uploads_dir = if sess_wd != "" { sess_wd + "/uploads" } else { "" }
-          if uploads_dir != "" { let _ = station_sys::mkdir_p(uploads_dir) }
+        Ok(Arr(items)) => {
           for item in items {
-            let name = field(item, "name")
-            let src_path = field(item, "path")
-            let ct = field(item, "contentType")
-            let size_j = prop(item, "size")
-            let mut dest_path = src_path
-            if uploads_dir != "" && src_path != "" {
-              match station_sys::read_file_strict(src_path) {
-                Ok(raw_bytes) => {
-                  let uniq = station_sys::random_hex(4).unwrap_or(now.to_string())
-                  let safe_name = sanitize_path_segment(if name != "" { name } else { "file.bin" })
-                  let candidate = uploads_dir + "/" + uniq + "-" + safe_name
-                  if station_sys::write_file_atomic(candidate, raw_bytes, mode=420) {
-                    dest_path = candidate
-                    let _ = station_sys::unlink(src_path)
-                  }
-                }
-                Err(_) => ()
-              }
+            match prop(item, "deferred") {
+              Bool(true) => deferred_items.push(item)
+              _ => immediate_items.push(item)
             }
-            out_items.push(base_codec::json_obj([
-              ("name", base_codec::json_str(name)),
-              ("path", base_codec::json_str(dest_path)),
-              ("contentType", base_codec::json_str(ct)),
-              ("size", size_j),
-            ]))
           }
-          Some(base_codec::json_stringify(base_codec::json_arr(out_items)))
         }
-        _ => None
+        _ => ()
       }
+    }
+    let final_attachments : Option[String] = if immediate_items.length() > 0 {
+      Some(base_codec::json_stringify(base_codec::json_arr(immediate_items)))
+    } else {
+      None
     }
     let msg = station_store::NewMessage::{
       thread: tid,
@@ -273,7 +263,11 @@ fn handle_connect_inbound_in_db(
       proposal: None,
       at: now,
     }
-    let _ = station_store::insert_message_in_tx(t, msg, deliver_to=[target_key])?
+    let (inserted_n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=[target_key])?
+    if deferred_items.length() > 0 {
+      let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
+      insert_weixin_deferred_files_in_tx(t, tid, inserted_n, ev.connect_id, binding_id, deferred_items)?
+    }
     Ok(true)
   })
   match res {
@@ -538,10 +532,12 @@ fn weixin_post_job_message(
   data : String,
   connect_id : String,
   to_user_id : String,
+  thread_ts : String,
   text : String,
   card_raw : Option[String],
   files : Array[String],
-) -> Result[String, String] {
+  session_workspace : String,
+) -> Result[(String, Option[String]), String] {
   let body = match card_raw {
     Some(cr) => match base_codec::json_parse(cr) {
       Ok(card_j) => station_connects::format_weixin_card(text, card_j)
@@ -558,7 +554,7 @@ fn weixin_post_job_message(
     }
   }
   match found {
-    Some(cfg) => host_connects::weixin_post_message_with_files(data, cfg, to_user_id, body, files)
+    Some(cfg) => host_connects::weixin_post_message_for_thread(data, cfg, to_user_id, thread_ts, body, files, session_workspace)
     None => Err("unknown weixin connect " + connect_id)
   }
 }
@@ -567,6 +563,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
+    let mut posted_attachments : Option[String] = None
     let remote = remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array())
     let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_group {
       group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
@@ -577,7 +574,13 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       }
       comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
     } else if job.is_weixin {
-      weixin_post_job_message(job.data, job.connect_id, job.channel, job.text, job.card_raw, job.files.to_array())
+      match weixin_post_job_message(job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), job.session_workspace) {
+        Ok((ts, att_opt)) => {
+          posted_attachments = att_opt
+          Ok(ts)
+        }
+        Err(e) => Err(e)
+      }
     } else if job.is_slack {
       slack_post_with_card(w, job)
     } else {
@@ -632,7 +635,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                   author: job.session,
                   agent_identity: Some(job.identity),
                   text: Some(job.text),
-                  attachments: None,
+                  attachments: posted_attachments,
                   quotes: None,
                   declared: optional(job.state),
                   client: None,
@@ -756,11 +759,12 @@ fn try_post_connect_async(
   if kind != "" && turn_id == "" {
     return Some(Some(text_result("no active turn", true)))
   }
-  let sess_row = match db.first("SELECT connect, model, effort, runtime FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1", [sender]) {
+  let sess_row = match db.first("SELECT connect, model, effort, runtime, workspace FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1", [sender]) {
     Ok(Some(r)) => r
     _ => return Some(Some(text_result("unknown chat", true)))
   }
   let session_connect = text_column(sess_row, "connect")
+  let session_workspace = text_column(sess_row, "workspace")
   let identity = base_codec::json_stringify(base_codec::json_obj([
     ("model", sql_db::row_val(sess_row, "model")),
     ("effort", sql_db::row_val(sess_row, "effort")),
@@ -801,6 +805,7 @@ fn try_post_connect_async(
     is_comma: is_comma,
     is_group: is_group,
     is_weixin: is_weixin,
+    session_workspace: session_workspace,
     channel: channel,
     reply_ts_opt: reply_ts_opt,
     edit_ts_opt: edit_ts_opt,
@@ -831,6 +836,8 @@ fn run_connect_fetch_job(w : World, job : ConnectFetchJob) -> Unit {
   } else {
     let dl = if job.is_group {
       group_download_inbound_files(w, job.group_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
+    } else if job.is_weixin {
+      weixin_download_inbound_files(w, job.data, job.session, job.to_thread, job.file_ids.to_array())
     } else {
       comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
     }

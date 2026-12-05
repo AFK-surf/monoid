@@ -11,6 +11,7 @@ pub let WEIXIN_ILINK_CLIENT_VERSION : String = "196608"
 pub let WEIXIN_BOT_TYPE : String = "3"
 pub let WEIXIN_CHUNK_LIMIT : Int = 3800
 pub let WEIXIN_MAX_MEDIA_BYTES : Int64 = 52428800L
+pub let WEIXIN_MAX_ENCRYPTED_MEDIA_BYTES : Int64 = 52428816L
 pub let WEIXIN_ERR_SESSION_EXPIRED : Int64 = -14L
 pub let WEIXIN_CHANNEL_VERSION : String = "3.0.0/stillfail"
 pub let WEIXIN_BOT_AGENT : String = "still.fail"
@@ -104,7 +105,21 @@ pub fn is_weixin_thread_id(s : String) -> Bool {
   true
 }
 
-/// Parses a WeChat direct-chat thread address (`<user>/<user>` or `<user>/<safe_thread_ts>`).
+/// Extracts the binding suffix from a binding-scoped WeChat thread_ts (`<channel>.<bindingId>`).
+/// Returns `None` for legacy/unscoped thread_ts without a `<channel>.` prefix.
+pub fn weixin_thread_binding_id(channel : String, thread_ts : String) -> Option[String] {
+  let prefix = channel + "."
+  if station_common::str_has_prefix(thread_ts, prefix) {
+    let tb = thread_ts.to_bytes()
+    let rest = station_common::slice_bytes_str(tb, prefix.to_bytes().length(), tb.length())
+    if is_weixin_thread_id(rest) {
+      return Some(rest)
+    }
+  }
+  None
+}
+
+/// Parses a WeChat direct-chat thread address (`<user>/<user>`, `<user>/<user>.<bindingId>`, or `<user>/<safe_thread_ts>`).
 pub fn parse_weixin_thread(raw : String) -> Option[ThreadRef] {
   let trimmed = station_common::trim_ascii(raw)
   let slash = str_index_of(trimmed, "/", 0)
@@ -114,7 +129,16 @@ pub fn parse_weixin_thread(raw : String) -> Option[ThreadRef] {
   let bytes = trimmed.to_bytes()
   let channel = station_common::slice_bytes_str(bytes, 0, slash)
   let thread_ts = station_common::slice_bytes_str(bytes, slash + 1, bytes.length())
-  if is_weixin_user_id(channel) && (thread_ts == channel || is_weixin_thread_id(thread_ts)) {
+  if !is_weixin_user_id(channel) {
+    return None
+  }
+  if thread_ts == channel {
+    return Some(ThreadRef::new(channel, thread_ts))
+  }
+  if weixin_thread_binding_id(channel, thread_ts) is Some(_) {
+    return Some(ThreadRef::new(channel, thread_ts))
+  }
+  if !is_weixin_user_id(thread_ts) && is_weixin_thread_id(thread_ts) {
     Some(ThreadRef::new(channel, thread_ts))
   } else {
     None

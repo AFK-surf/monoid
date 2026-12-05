@@ -511,11 +511,34 @@ pub fn weixin_parse_aes_key(raw : String) -> Result[Bytes, String] {
   Err("unexpected AES key length: " + decoded.length().to_string())
 }
 
+/// Computes the PKCS#7 padded AES-128-ECB ciphertext size for `raw_size` plaintext bytes.
+pub fn weixin_aes_ecb_padded_size(raw_size : Int64) -> Int64 {
+  ((raw_size / 16L) + 1L) * 16L
+}
+
+/// Validates a WeChat media plaintext length against `max_plain` (default 50 MiB = 52,428,800 bytes).
+pub fn weixin_validate_plaintext_size(raw_size : Int64, max_plain~ : Int64 = WEIXIN_MAX_MEDIA_BYTES) -> Result[Unit, String] {
+  if raw_size < 0L || raw_size > max_plain {
+    return Err("WeChat media plaintext exceeds size limit")
+  }
+  Ok(())
+}
+
+/// Validates a WeChat AES-128-ECB ciphertext length against `weixin_aes_ecb_padded_size(max_plain)` (default 52,428,816 bytes).
+pub fn weixin_validate_ciphertext_size(cipher_size : Int64, max_plain~ : Int64 = WEIXIN_MAX_MEDIA_BYTES) -> Result[Unit, String] {
+  let max_cipher = weixin_aes_ecb_padded_size(max_plain)
+  if cipher_size <= 0L || (cipher_size % 16L) != 0L || cipher_size > max_cipher {
+    return Err("WeChat media ciphertext exceeds size limit")
+  }
+  Ok(())
+}
+
 /// Encrypts `plain` using AES-128-ECB with PKCS#7 padding.
 pub fn weixin_aes_ecb_encrypt(key : Bytes, plain : Bytes) -> Result[Bytes, String] {
   if key.length() != 16 {
     return Err("AES-128 key must be 16 bytes")
   }
+  weixin_validate_plaintext_size(plain.length().to_int64())?
   let pad = 16 - (plain.length() % 16)
   let total = plain.length() + pad
   let out = Bytes::new(total)
@@ -543,14 +566,18 @@ pub fn weixin_aes_ecb_encrypt(key : Bytes, plain : Bytes) -> Result[Bytes, Strin
   Ok(out)
 }
 
-/// Decrypts `cipher` using AES-128-ECB and strips validated PKCS#7 padding.
-pub fn weixin_aes_ecb_decrypt(key : Bytes, cipher : Bytes) -> Result[Bytes, String] {
+/// Decrypts `cipher` using AES-128-ECB, enforcing ciphertext (`<= padded(max_plain)`) and decrypted plaintext (`<= max_plain`) limits.
+pub fn weixin_aes_ecb_decrypt_bounded(key : Bytes, cipher : Bytes, max_plain~ : Int64 = WEIXIN_MAX_MEDIA_BYTES) -> Result[Bytes, String] {
   if key.length() != 16 {
     return Err("AES-128 key must be 16 bytes")
   }
   let total = cipher.length()
   if total == 0 || (total % 16) != 0 {
     return Err("invalid AES-128-ECB ciphertext length")
+  }
+  let max_cipher = weixin_aes_ecb_padded_size(max_plain)
+  if total.to_int64() > max_cipher {
+    return Err("WeChat media ciphertext exceeds size limit")
   }
   let raw = Bytes::new(total)
   let ks = wx_aes_key_expand(key)
@@ -583,11 +610,19 @@ pub fn weixin_aes_ecb_decrypt(key : Bytes, cipher : Bytes) -> Result[Bytes, Stri
     return Err("invalid PKCS#7 padding")
   }
   let out_len = total - pad
+  if out_len.to_int64() > max_plain {
+    return Err("WeChat media exceeds size limit after decryption")
+  }
   let out = Bytes::new(out_len)
   for i in 0..<out_len {
     out[i] = raw[i]
   }
   Ok(out)
+}
+
+/// Decrypts `cipher` using AES-128-ECB and strips validated PKCS#7 padding (50 MiB plaintext / 52,428,816-byte ciphertext limit).
+pub fn weixin_aes_ecb_decrypt(key : Bytes, cipher : Bytes) -> Result[Bytes, String] {
+  weixin_aes_ecb_decrypt_bounded(key, cipher, max_plain=WEIXIN_MAX_MEDIA_BYTES)
 }
 
 // ── RFC 1321 MD5 ──

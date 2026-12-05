@@ -487,7 +487,19 @@ export class WeixinSurface implements Connection {
     return task;
   }
 
+  private assertThreadBinding(thread: ThreadRef): void {
+    const prefix = `${thread.channel}.`;
+    const threadBinding = thread.threadTs.startsWith(prefix) ? thread.threadTs.slice(prefix.length) : null;
+    if (this.bindingIdValue !== null && threadBinding !== this.bindingIdValue) {
+      throw new Error("WeChat connect binding was replaced; cannot send to old thread");
+    }
+    if (this.bindingIdValue === null && threadBinding !== null) {
+      throw new Error("WeChat connect binding was replaced; cannot send to old thread");
+    }
+  }
+
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
+    this.assertThreadBinding(thread);
     const toUserId = thread.channel;
     const contextToken = this.state.contextToken(this.stateKey, toUserId);
     const rendered = filterWeixinMarkdown(formatWeixinCard(message, card));
@@ -540,6 +552,11 @@ export class WeixinSurface implements Connection {
   }
 
   working(thread: ThreadRef, _messageTs: string | null, status: string): void {
+    try {
+      this.assertThreadBinding(thread);
+    } catch {
+      return;
+    }
     const userId = thread.channel;
     if (userId === "") return;
     const typingStatus = status.trim() !== "" ? TYPING_STATUS.TYPING : TYPING_STATUS.CANCEL;
