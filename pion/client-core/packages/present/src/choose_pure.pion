@@ -453,13 +453,25 @@ pub fn bound_choice(pm : base_codec::Json, base : base_codec::Json) -> base_code
   base_codec::json_obj(fields)
 }
 
-/// `wholeWindow`: a model's whole window as a model control offers it (完整 · 1M; 完整 where not known).
-pub fn whole_window(option : Option[base_codec::Json], lang : String) -> String {
+/// `wholeWindow`: what a chat that chose no most context runs with on `runtime`, as a model control offers it: its
+/// profiles' default where they keep one (默认 · 400K; 默认 where they differ), else the model's whole window (完整 · 1M;
+/// 完整 where not known).
+pub fn whole_window(option : Option[base_codec::Json], runtime : String, lang : String) -> String {
   match option {
-    Some(o) =>
-    match cj_num(o, "contextWindow") {
-      Some(w) => return i18n::tr(lang, "core-logic.choose.context.whole_of", args=[("window", compact_number(w))])
-      None => ()
+    Some(o) => {
+      match cj_num(cj_at(o, "contextDefaults"), runtime) {
+        Some(d) =>
+        return if d > 0.0 {
+          i18n::tr(lang, "core-logic.choose.context.default_of", args=[("window", compact_number(d))])
+        } else {
+          i18n::tr(lang, "core-logic.choose.context.default")
+        }
+        None => ()
+      }
+      match cj_num(o, "contextWindow") {
+        Some(w) => return i18n::tr(lang, "core-logic.choose.context.whole_of", args=[("window", compact_number(w))])
+        None => ()
+      }
     }
     None => ()
   }

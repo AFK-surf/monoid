@@ -629,6 +629,11 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       expand_route(profile_env(opts.profile, RuntimeKind::Agy, opts.sep), opts.route),
     ),
   )
+  // The most context it runs with (sessions/context-cap.ts), where it compacts, over the profile's (agy.ts `agyEnv`).
+  match opts.context {
+    Some(c) => env = env_set(env, "AGY_CLI_AUTO_COMPACT_OVERRIDE", c.to_string())
+    None => ()
+  }
   env = env_set(env, "ANTIGRAVITY_GEMINI_DIR", gdir)
   env = env_set(env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
   env = env_set(env, "SSH_CLIENT", "127.0.0.1 0 0")

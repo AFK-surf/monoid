@@ -19,6 +19,7 @@
 // every actor into <data>/run/handover.json; the runners keep the processes. A starting hub takes them up from that
 // file (`takeUp`), and from the runners a crashed station left (no snapshot), then `recover` resumes the turns marked
 // running that nothing took up.
+import { CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -2365,6 +2366,14 @@ export class Hub {
       if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
         for (const row of this.store.listSessions()) {
           if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
+          void this.actors.get(row.key)?.changed(true).catch(() => {});
+        }
+      }
+      // Its default most context is what a process of a chat that chose none starts with (context-cap.ts): a new one
+      // takes it, an idle one at once, a busy one once its turn ends.
+      if (prev && (prev.contextDefault ?? null) !== (p.contextDefault ?? null)) {
+        for (const row of this.store.listSessions()) {
+          if (row.profile !== p.id || typeof row.context === "number" || !CONTEXT_RUNTIMES.includes(row.runtime) || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
