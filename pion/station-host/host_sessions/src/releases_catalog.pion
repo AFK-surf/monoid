@@ -418,16 +418,6 @@ fn catalog_price_for(w : World, data : String, model : String) -> Option[(Double
   None
 }
 
-fn strip_agy_tier(bare : String) -> Option[String] {
-  let tiers = ["-minimal", "-low", "-medium", "-high", "-xhigh", "-max"]
-  for t in tiers {
-    if bare.ends_with(t) && bare.length() > t.length() {
-      return Some(bare.slice(0, bare.length() - t.length()))
-    }
-  }
-  None
-}
-
 fn catalog_entry_sees_images(entry : base_codec::Json) -> Bool {
   match base_codec::json_get(entry, "input") {
     Some(Arr(items)) => {
@@ -458,12 +448,12 @@ fn catalog_sees_images_for(data : String, model : String) -> Option[Bool] {
             Some(entry) => return Some(catalog_entry_sees_images(entry))
             None => ()
           }
-          match strip_agy_tier(bare) {
-            Some(base_tier) => match base_codec::json_get(models, base_tier) {
+          let (agy_base, agy_tier) = station_sessions::agy_base_model(bare)
+          if agy_tier.is_some() {
+            match base_codec::json_get(models, agy_base) {
               Some(entry) => return Some(catalog_entry_sees_images(entry))
               None => ()
             }
-            None => ()
           }
           None
         }

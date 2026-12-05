@@ -593,11 +593,107 @@ test "move-scheduler parity: failed chat resumes newly stopped job before return
   debug_assert(out3.done.length() == 0, "done empty after rollback")
   debug_assert(out3.returned.length() == 1 && out3.returned[0].id == "acc-1", "acc-1 returned")
   debug_assert(out3.stopped.length() == 0, "stopped must be 0 after job and chat resumed")
-  debug_assert(out3.resumed.length() == 2 && out3.resumed[0].id == "j-dep" && out3.resumed[1].id == "c-fail", "resumed order: j-dep then c-fail")
+  debug_assert(out3.resumed.length() == 1 && out3.resumed[0].id == "c-fail", "Node scheduler.ts:697,759: out.resumed holds only rolled-back waiter c-fail, not failed-attempt undo j-dep")
   debug_assert(
     events.join(",") == "stop:c-fail,move:acc-1,stop:j-dep,move:c-fail,resume:j-dep,back:acc-1,resume:c-fail",
     "exact Node callback order: " + events.join(","),
   )
   debug_assert(match sched3.state_of(mk_item("jobs", "j-dep", "JD")) { MoveItemStateKind::Here => true; _ => false }, "j-dep no longer stopped")
   debug_assert(match sched3.state_of(mk_item("chats", "c-fail", "CF")) { MoveItemStateKind::Here => true; _ => false }, "c-fail no longer stopped")
+}
+
+test "move-scheduler parity: already-stopped job is not re-stopped or resumed on later failure, and stop_item error aborts move" {
+  // Case 1: job j-ab depends on both chat c-a and chat c-b.
+  // Moving c-a stops j-ab; then moving c-b fails -> j-ab must NOT be stopped again or resumed.
+  let where4 : Map[String, String] = Map::new()
+  where4.set("chats c-a", "here")
+  where4.set("chats c-b", "here")
+  where4.set("jobs j-ab", "here")
+  let ev4 : Array[String] = []
+  let state4 = fn(it : MoveItem) -> MoveItemStateKind {
+    match where4.get(it.module_id + " " + it.id) { Some("there") => MoveItemStateKind::There; _ => MoveItemStateKind::Here }
+  }
+  let sched4 = match MoveScheduler::new([
+    MoveModule::{
+      id: "chats", needs: [],
+      plan: fn(_w, _t) { Ok([mk_item("chats", "c-a", "CA"), mk_item("chats", "c-b", "CB")]) },
+      move_item: fn(it, _t, _w) {
+        ev4.push("move:" + it.id)
+        if it.id == "c-a" { where4.set("chats c-a", "there"); Ok(()) } else { Err("c-b boom") }
+      },
+      back_item: fn(_, _, _) { Ok(()) },
+      state: state4, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: false, stop_item: fn(_, _) { Ok(()) }, resume_item: fn(_) { Ok(()) }, abandon: fn() { () },
+    },
+    MoveModule::{
+      id: "jobs", needs: ["chats"],
+      plan: fn(_w, _t) {
+        Ok([mk_item("jobs", "j-ab", "JAB", needs=[MoveNeed::{ module_id: "chats", id: "c-a" }, MoveNeed::{ module_id: "chats", id: "c-b" }])])
+      },
+      move_item: fn(_, _, _) { Ok(()) }, back_item: fn(_, _, _) { Ok(()) },
+      state: state4, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: true,
+      stop_item: fn(it, _) { ev4.push("stop:" + it.id); Ok(()) },
+      resume_item: fn(it) { ev4.push("resume:" + it.id); Ok(()) },
+      abandon: fn() { () },
+    },
+  ]) { Ok(s) => s; Err(e) => panic(e) }
+  let out4 = match sched4.move_forward("ws1", "B", mk_sel(module_id=Some("chats"))) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(ev4.join(",") == "stop:j-ab,move:c-a,move:c-b", "no duplicate stop or spurious resume: " + ev4.join(","))
+  debug_assert(out4.done.length() == 1 && out4.done[0].id == "c-a", "c-a moved")
+  debug_assert(out4.failures.length() == 1 && out4.failures[0].item.id == "c-b", "c-b failed")
+  debug_assert(out4.stopped.length() == 1 && out4.stopped[0].item.id == "j-ab" && out4.stopped[0].waits_for.id == "c-a", "j-ab still stopped waiting for c-a")
+  debug_assert(out4.resumed.length() == 0, "j-ab not resumed")
+  debug_assert(match sched4.state_of(mk_item("jobs", "j-ab", "JAB")) { MoveItemStateKind::Stopped(_) => true; _ => false }, "j-ab remains Stopped in scheduler")
+
+  // Case 2: stop_item returns Err -> move_item is NOT called, failed job is NOT resumed,
+  // and any earlier job stopped in the same attempt IS resumed.
+  let where5 : Map[String, String] = Map::new()
+  where5.set("chats c-x", "here")
+  where5.set("jobs j-ok", "here")
+  where5.set("jobs j-bad", "here")
+  let ev5 : Array[String] = []
+  let state5 = fn(it : MoveItem) -> MoveItemStateKind {
+    match where5.get(it.module_id + " " + it.id) { Some("there") => MoveItemStateKind::There; _ => MoveItemStateKind::Here }
+  }
+  let sched5 = match MoveScheduler::new([
+    MoveModule::{
+      id: "chats", needs: [],
+      plan: fn(_w, _t) { Ok([mk_item("chats", "c-x", "CX")]) },
+      move_item: fn(it, _t, _w) { ev5.push("move:" + it.id); Ok(()) },
+      back_item: fn(_, _, _) { Ok(()) },
+      state: state5, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: false, stop_item: fn(_, _) { Ok(()) }, resume_item: fn(_) { Ok(()) }, abandon: fn() { () },
+    },
+    MoveModule::{
+      id: "jobs", needs: ["chats"],
+      plan: fn(_w, _t) {
+        Ok([
+          mk_item("jobs", "j-ok", "JOK", needs=[MoveNeed::{ module_id: "chats", id: "c-x" }]),
+          mk_item("jobs", "j-bad", "JBAD", needs=[MoveNeed::{ module_id: "chats", id: "c-x" }]),
+        ])
+      },
+      move_item: fn(_, _, _) { Ok(()) }, back_item: fn(_, _, _) { Ok(()) },
+      state: state5, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
+      lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: true,
+      stop_item: fn(it, _) {
+        ev5.push("stop:" + it.id)
+        if it.id == "j-bad" { Err("cannot stop j-bad") } else { Ok(()) }
+      },
+      resume_item: fn(it) { ev5.push("resume:" + it.id); Ok(()) },
+      abandon: fn() { () },
+    },
+  ]) { Ok(s) => s; Err(e) => panic(e) }
+  let out5 = match sched5.move_forward("ws1", "B", mk_sel(module_id=Some("chats"), item=Some("c-x"))) {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(ev5.join(",") == "stop:j-ok,stop:j-bad,resume:j-ok", "stop_item error aborts before move_item and only undoes j-ok: " + ev5.join(","))
+  debug_assert(out5.done.length() == 0 && out5.stopped.length() == 0 && out5.resumed.length() == 0, "no done/stopped/resumed on stop_item error")
+  debug_assert(out5.failures.length() == 1 && out5.failures[0].item.id == "c-x" && out5.failures[0].error == "cannot stop j-bad", "c-x failed with stop error")
+  debug_assert(match sched5.state_of(mk_item("jobs", "j-ok", "JOK")) { MoveItemStateKind::Here => true; _ => false }, "j-ok cleared from stopped")
+  debug_assert(match sched5.state_of(mk_item("jobs", "j-bad", "JBAD")) { MoveItemStateKind::Here => true; _ => false }, "j-bad never added to stopped")
 }
