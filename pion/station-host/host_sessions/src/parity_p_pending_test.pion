@@ -126,29 +126,35 @@ test "parity(pasted-messages): role=page quote maps its own screenshot among mul
   db.close()
 }
 
-test "parity(pending-legacy-bounded): legacy DB without entries_edits/entries_target resolves pending edits via bounded_edit_key without full scan" {
+test "parity(pending-legacy-bounded): legacy DB without entries_edits/entries_target defers Unprepared sessions, resolves Key(Some/None), and uses bounded PENDING_SAID_SQL" {
   let db = si_open_store()
   debug_assert(db.exec(
     "DROP INDEX IF EXISTS entries_edits;" +
     "DROP INDEX IF EXISTS entries_target;" +
     "DROP VIEW IF EXISTS merged;" +
-    "CREATE TABLE legacy_edit_meta(id INTEGER PRIMARY KEY, scanned INTEGER NOT NULL, old_index INTEGER NOT NULL);" +
-    "CREATE TABLE legacy_edit_dirty(thread INTEGER NOT NULL, target INTEGER NOT NULL, PRIMARY KEY(thread, target));" +
-    "INSERT INTO legacy_edit_meta(id, scanned, old_index) VALUES(1, 0, 0);" +
+    "CREATE TABLE legacy_edit_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,scanned INTEGER NOT NULL,old_index INTEGER NOT NULL,cursor_thread INTEGER,cursor_n INTEGER,end_thread INTEGER,end_n INTEGER) WITHOUT ROWID;" +
+    "CREATE TABLE legacy_edit_dirty(thread INTEGER NOT NULL,n INTEGER NOT NULL,old_target INTEGER,PRIMARY KEY(thread,n)) WITHOUT ROWID;" +
+    "INSERT INTO legacy_edit_meta VALUES(1,1,0,0,NULL,NULL,1,1000);" +
     "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, m.text, m.attachments, m.quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, NULL AS edited_at, m.letter FROM entries m CROSS JOIN legacy_edit_meta lm WHERE lm.id=1 AND m.kind='message';",
   ).is_ok(), "install unscanned legacy schema")
   debug_assert(!(match builders_legacy::merged_read_ready(db) { Ok(b) => b; Err(_) => true }), "legacy DB must report merged_read_ready = false")
 
+  // Directly inspect the production PENDING_SAID_SQL query plan: entries is only sought by PK (thread, n), never scanned via x/ed.
+  let plan = p_plan_text(db, PENDING_SAID_SQL, [])
+  debug_assert(plan.contains("SEARCH m USING INDEX sqlite_autoindex_entries_1 (thread=? AND n=?)"), "production PENDING_SAID_SQL must seek entries PK: " + plan)
+  debug_assert(!plan.contains("SCAN m") && !plan.contains("SCAN x") && !plan.contains("SEARCH x") && !plan.contains(" ed "), "production PENDING_SAID_SQL must not scan entries or join correlated edit subquery: " + plan)
+
   debug_assert(db.run(
-    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','claude','cc','/w/s1','t1',1,1,'ws1')",
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','claude','cc','/w/s1','t1',1,1,'ws1'),('s2','ember','s','claude','cc','/w/s2','t2',1,1,'ws1'),('s3','ember','s','claude','cc','/w/s3','t3',1,1,'ws1')",
     [],
-  ).is_ok(), "insert session")
-  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)", [])
-  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", [])
+  ).is_ok(), "insert sessions")
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1),(2,'chat','CHAT','t2',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1),(2,'s2','ember',1),(1,'s3','ember',1)", [])
   let normal_att = "[{\"name\":\"notes.txt\",\"path\":\"/uploads/notes.txt\",\"size\":90}]"
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','u1','orig-1',1)", [])?
-    for i in 2..<990 {
+    let _ = t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,at) VALUES(1,2,'edit',1,NULL,'person','u1','corrected-old',?1,2)", [base_codec::json_str(normal_att)])?
+    for i in 3..<990 {
       let _ = t.run(
         "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','u1','noise',?1)",
         [base_codec::json_int(i), base_codec::json_str(i.to_string() + ".1")],
@@ -162,31 +168,122 @@ test "parity(pending-legacy-bounded): legacy DB without entries_edits/entries_ta
         [base_codec::json_int(i), base_codec::json_str(i.to_string() + ".1")],
       )?
     }
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1,'message','2.1','person','u1','short-ok',10)", [])?
     Ok(())
   })
-  let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL),(1,990,'s1',NULL)", [])
+  // s1 has old edited n=1 (Unprepared) + tail n=990; s2 has short thread n=1 (Key(None)); s3 has tail edited n=990 (Key(Some)).
+  let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL),(1,990,'s1',NULL),(2,1,'s2',NULL),(1,990,'s3',NULL)", [])
 
-  // Verify base said query has no correlated subquery / no SCAN on entries.
-  let plan = p_plan_text(
-    db,
-    "SELECT s.*,0 AS letter,d.thread,d.n,m.text AS incoming FROM deliveries d JOIN sessions s ON s.key=d.session JOIN threads t ON t.id=d.thread JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",
-    [],
-  )
-  debug_assert(!plan.contains("SCAN m") && !plan.contains("CORRELATED"), "no full scan or correlated subquery: " + plan)
-
-  let batches = match pending_batches(db, InboxNotices::new()) {
+  let before = match pending_batches(db, InboxNotices::new()) {
     Ok(bs) => bs
     Err(e) => panic("pending_batches on legacy DB failed: " + e.message)
   }
-  debug_assert(batches.length() == 1 && batches[0].messages.length() == 2, "expected 2 delivered messages on legacy DB")
-  let m0 = batches[0].messages[0]
-  let m1 = batches[0].messages[1]
-  debug_assert(m0.contains("orig-1"), "old message delivered without full scan: " + m0)
-  debug_assert(
-    m1.contains("corrected-tail") && m1.contains("/uploads/notes.txt (notes.txt, 90 bytes)"),
-    "tail message resolved via bounded_edit_key: " + m1,
-  )
+  let mut saw_s1 = false
+  let mut saw_s2 = false
+  let mut saw_s3 = false
+  for b in before {
+    let k = text_column(b.session, "key")
+    if k == "s1" { saw_s1 = true }
+    if k == "s2" {
+      saw_s2 = true
+      debug_assert(b.messages.length() == 1 && b.messages[0].contains("short-ok"), "s2 Key(None) delivered: " + b.messages[0])
+    }
+    if k == "s3" {
+      saw_s3 = true
+      debug_assert(
+        b.messages.length() == 1 && b.messages[0].contains("corrected-tail") && b.messages[0].contains("/uploads/notes.txt (notes.txt, 90 bytes)"),
+        "s3 Key(Some) delivered: " + b.messages[0],
+      )
+    }
+  }
+  debug_assert(!saw_s1, "Unprepared session s1 must NOT deliver stale orig-1 while legacy edit lookup is pending")
+  debug_assert(saw_s2 && saw_s3, "unaffected sessions s2 and s3 must still be delivered")
+
+  // Once entries_edits + native merged view are ready, s1 delivers n=1 with corrected-old + notes.txt and n=990 in order.
+  debug_assert(db.exec(
+    "CREATE INDEX entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL;" +
+    "DROP VIEW merged;" +
+    station_store::MERGED_VIEW_SQL,
+  ).is_ok(), "restore native entries_edits + merged view")
+  debug_assert(match builders_legacy::merged_read_ready(db) { Ok(b) => b; Err(_) => false }, "merged_read_ready now true")
+
+  let after = match pending_batches(db, InboxNotices::new()) {
+    Ok(bs) => bs
+    Err(e) => panic("pending_batches after ready failed: " + e.message)
+  }
+  let mut s1_after : Option[InputBatch] = None
+  for b in after {
+    if text_column(b.session, "key") == "s1" { s1_after = Some(b) }
+  }
+  match s1_after {
+    Some(b) => {
+      debug_assert(b.messages.length() == 2, "s1 delivers both pending messages in order")
+      debug_assert(
+        b.messages[0].contains("corrected-old") && !b.messages[0].contains("orig-1") && b.messages[0].contains("/uploads/notes.txt (notes.txt, 90 bytes)"),
+        "s1 n=1 delivers latest edited text and attachment: " + b.messages[0],
+      )
+      debug_assert(
+        b.messages[1].contains("corrected-tail") && b.messages[1].contains("/uploads/notes.txt (notes.txt, 90 bytes)"),
+        "s1 n=990 follows in order: " + b.messages[1],
+      )
+    }
+    None => panic("expected s1 batch once edit index is ready")
+  }
   db.close()
+}
+
+test "parity(pending-snapshot): pending_batches reads deliveries, edits, and letters under one WAL read snapshot" {
+  let base = "/tmp/host-sessions-pending-snap-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(base), "mkdir")
+  let path = base + "/station.db"
+  let db_reader = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db_reader, 1).is_ok(), "init_schema")
+  debug_assert(db_reader.exec("PRAGMA journal_mode=WAL").is_ok(), "enable WAL")
+  debug_assert(db_reader.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','claude','cc','/w/s1','t1',1,1,'ws1')",
+    [],
+  ).is_ok(), "insert session")
+  let _ = db_reader.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)", [])
+  let _ = db_reader.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", [])
+  let _ = db_reader.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','u1','v1',10),(1,2,'message','2.1','person','u1','v2',20)", [])
+  let _ = db_reader.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL),(1,2,'s1',NULL)", [])
+  let _ = db_reader.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,attachments,at,letter) VALUES(1,1,'l.1','agent','peer','letter-1','',15,'{}')", [])
+  let _ = db_reader.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL)", [])
+
+  let db_writer = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  // Hold a WAL read snapshot on db_reader while db_writer atomically edits n=1 and appends n=3 + letter-2.
+  let snap_ok = db_reader.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, fn() -> Result[Bool, String] {
+    let b1 = match pending_batches(db_reader, InboxNotices::new()) { Ok(v) => v; Err(e) => return Err(e.message) }
+    let w_res = db_writer.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,4,'edit',1,NULL,'person','u1','v1-edited',25)", [])?
+      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,3,'message','3.1','person','u1','v3',30)", [])?
+      let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,3,'s1',NULL)", [])?
+      let _ = t.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,attachments,at,letter) VALUES(1,2,'l.2','agent','peer','letter-2','',35,'{}')", [])?
+      let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,2,'s1',NULL)", [])?
+      Ok(())
+    })
+    match w_res { Ok(_) => (); Err(e) => return Err(e.message) }
+    // Still inside the same WAL snapshot: must see the consistent 3-item pre-commit view, never torn v1-edited without v3.
+    let b2 = match pending_batches(db_reader, InboxNotices::new()) { Ok(v) => v; Err(e) => return Err(e.message) }
+    let ok1 = b1.length() == 1 && b1[0].messages.length() == 3 && b1[0].messages[0].contains("v1") && !b1[0].messages[0].contains("v1-edited")
+    let ok2 = b2.length() == 1 && b2[0].messages.length() == 3 && b2[0].messages[0].contains("v1") && !b2[0].messages[0].contains("v1-edited") && b2[0].messages[1].contains("letter-1") && b2[0].messages[2].contains("v2")
+    Ok(ok1 && ok2)
+  })
+  debug_assert(snap_ok == Ok(true), "nested WAL read snapshot must stay consistent across concurrent writer commit")
+
+  // Standalone pending_batches sees the complete post-commit view and releases its savepoint cleanly.
+  let after = match pending_batches(db_reader, InboxNotices::new()) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(after.length() == 1 && after[0].messages.length() == 5, "post-commit sees all 5 items")
+  debug_assert(after[0].messages[0].contains("v1-edited") && after[0].messages[3].contains("v3") && after[0].messages[4].contains("letter-2"), "post-commit sees edit + new delivery + new letter")
+  debug_assert(db_reader.autocommit(), "pending_batches releases its savepoint cleanly")
+
+  db_writer.close()
+  db_reader.close()
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+  let _ = station_sys::rmdir(base)
 }
 
 test "parity(member_infer): InferProfile::can_run applies model-scoped and Antigravity group quota" {
