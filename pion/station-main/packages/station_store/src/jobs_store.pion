@@ -9,15 +9,6 @@ import "station_common"
 pub let PROCESS_JOBS_VERSION : Int = 1
 pub let JOB_NOTICES_KEEP : Int = 50
 
-pub let REMOTE_QUEUE_JOBS_SQL : String =
-"SELECT * FROM (" +
-" SELECT j.id, j.session_key, j.started_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_watch_jobs w" +
-"  CROSS JOIN jobs j ON j.id = w.job WHERE w.job >= 'remote_' AND w.job < 'remote`'" +
-" UNION ALL" +
-" SELECT j.id, j.session_key, j.started_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_other_jobs a INDEXED BY active_other_remote_jobs" +
-"  CROSS JOIN jobs j ON j.id = a.job WHERE a.job >= 'remote_' AND a.job < 'remote`'" +
-") ORDER BY started_at DESC, queue_rowid"
-
 pub struct JobRecord {
   pub id : String
   pub session_key : String
@@ -59,6 +50,7 @@ pub struct RemoteQueueJob {
   pub id : String
   pub session_key : String
   pub started_at : Int64
+  pub ran_at : Option[Int64]
   pub queued : Option[Int64]
   pub screen : Option[Int64]
   pub small : Option[Int64]
@@ -543,10 +535,30 @@ pub fn list_adoptable_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::
   Ok(out)
 }
 
+pub let REMOTE_QUEUE_JOBS_SQL : String = "SELECT * FROM (SELECT j.id, j.session_key, j.started_at, j.ran_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_watch_jobs w CROSS JOIN jobs j ON j.id = w.job WHERE w.job >= 'remote_' AND w.job < 'remote`' UNION ALL SELECT j.id, j.session_key, j.started_at, j.ran_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_other_jobs a INDEXED BY active_other_remote_jobs CROSS JOIN jobs j ON j.id = a.job WHERE a.job >= 'remote_' AND a.job < 'remote`') ORDER BY started_at DESC, queue_rowid"
+
+pub let REMOTE_QUEUE_PREPARED_SQL : String = "SELECT * FROM (SELECT j.id, j.session_key, j.started_at, j.ran_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_watch_jobs w CROSS JOIN jobs j ON j.id = w.job WHERE w.job >= 'remote_' AND w.job < 'remote`' UNION ALL SELECT j.id, j.session_key, j.started_at, j.ran_at, j.queued, j.screen, j.small, j.rowid AS queue_rowid FROM active_remote_job_rows a CROSS JOIN jobs j ON j.id = a.job WHERE a.job >= 'remote_' AND a.job < 'remote`') ORDER BY started_at DESC, queue_rowid"
+
+pub let HAS_SESSION_ACTIVE_WATCH_SQL : String =
+"SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = ?1 LIMIT 1"
+
+pub fn active_remote_jobs_available(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let has_meta = db.has_schema("table", "active_remote_job_meta")?
+  let has_rows = db.has_schema("table", "active_remote_job_rows")?
+  if !has_meta || !has_rows {
+    return Ok(false)
+  }
+  match db.first("SELECT version, complete FROM active_remote_job_meta WHERE id = 1", []) {
+    Ok(Some(r)) => Ok(row_i64(r, "version", -1L) == 1L && row_i64(r, "complete", 0L) == 1L)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
 pub fn has_session_active_watch(db : sql_db::Db, session_key : String) -> Result[Bool, sql_db::SqlError] {
   let has_idx = match db.has_schema("table", "active_watch_jobs") { Ok(v) => v, Err(e) => return Err(e) }
   let sql = if has_idx {
-    "SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = ?1 LIMIT 1"
+    HAS_SESSION_ACTIVE_WATCH_SQL
   } else {
     "SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND state = 'running' AND watch <> 0 LIMIT 1"
   }
@@ -560,10 +572,13 @@ pub fn has_session_active_watch(db : sql_db::Db, session_key : String) -> Result
 pub fn list_remote_queue_jobs(db : sql_db::Db) -> Result[Array[RemoteQueueJob], sql_db::SqlError] {
   let has_watch = match db.has_schema("table", "active_watch_jobs") { Ok(v) => v, Err(e) => return Err(e) }
   let has_other_idx = match db.has_schema("index", "active_other_remote_jobs") { Ok(v) => v, Err(e) => return Err(e) }
+  let has_prepared = if has_watch && !has_other_idx { active_remote_jobs_available(db)? } else { false }
   let sql = if has_watch && has_other_idx {
     REMOTE_QUEUE_JOBS_SQL
+  } else if has_watch && has_prepared {
+    REMOTE_QUEUE_PREPARED_SQL
   } else {
-    "SELECT id, session_key, started_at, queued, screen, small FROM jobs WHERE id >= 'remote_' AND id < 'remote`' AND state = 'running' ORDER BY started_at DESC, rowid"
+    "SELECT id, session_key, started_at, ran_at, queued, screen, small FROM jobs WHERE id >= 'remote_' AND id < 'remote`' AND state = 'running' ORDER BY started_at DESC, rowid"
   }
   let rows = db.all(sql, [])?
   let out : Array[RemoteQueueJob] = []
@@ -574,6 +589,7 @@ pub fn list_remote_queue_jobs(db : sql_db::Db) -> Result[Array[RemoteQueueJob], 
         id: row_str(r, "id", ""),
         session_key: row_str(r, "session_key", ""),
         started_at: row_i64(r, "started_at", 0.to_int64()),
+        ran_at: row_i64_opt(r, "ran_at"),
         queued: row_i64_opt(r, "queued"),
         screen: row_i64_opt(r, "screen"),
         small: row_i64_opt(r, "small"),

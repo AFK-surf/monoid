@@ -1002,3 +1002,31 @@ int host_hard_link(const char *from, const char *to) {
 int host_reap_nohang(int pid) { return waitpid(pid, NULL, WNOHANG); }
 int host_hard_link(const char *from, const char *to) { return link(from, to); }
 #endif
+
+
+typedef struct sqlite3 sqlite3;
+typedef struct sqlite3_api_routines sqlite3_api_routines;
+extern int sqlite3_open(const char *filename, sqlite3 **ppDb);
+extern int sqlite3_close(sqlite3 *db);
+extern int sqlite3_exec(sqlite3 *db, const char *sql, int (*callback)(void *, int, char **, char **), void *arg, char **errmsg);
+extern int sqlite3_busy_handler(sqlite3 *db, int (*handler)(void *, int), void *arg);
+extern int sqlite3_auto_extension(void (*xEntryPoint)(void));
+extern int sqlite3_cancel_auto_extension(void (*xEntryPoint)(void));
+static sqlite3 *r3reader, *r3writer;
+static int r3committed;
+static int r3capture(sqlite3 *db, char **err, const sqlite3_api_routines *api) { (void)err; (void)api; r3reader = db; return 0; }
+int r3capture_next(void) { return sqlite3_auto_extension((void (*)(void))r3capture); }
+static int r3release(void *arg, int retry) {
+  (void)arg;
+  if (retry || r3committed) return 0;
+  r3committed = (sqlite3_exec(r3writer, "COMMIT", 0, 0, 0) == 0);
+  return r3committed;
+}
+int r3arm(const char *path) {
+  sqlite3_cancel_auto_extension((void (*)(void))r3capture);
+  r3committed = 0;
+  if (!r3reader || sqlite3_open(path, &r3writer) != 0) return 7;
+  if (sqlite3_exec(r3writer, "BEGIN IMMEDIATE;INSERT INTO pins VALUES('person','eligible',1)", 0, 0, 0) != 0) return 8;
+  return sqlite3_busy_handler(r3reader, r3release, 0);
+}
+int r3finish(void) { sqlite3_close(r3writer); r3writer = 0; r3reader = 0; return r3committed; }
