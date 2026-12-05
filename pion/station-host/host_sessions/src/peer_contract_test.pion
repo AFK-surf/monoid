@@ -47,3 +47,15 @@ test "load average is rounded to the same two places as station jobs on Node" {
   let load = rounded_load_average(Some([8.080078,0.1234,16.9999])).unwrap_or([])
   debug_assert(load.length() == 3 && load[0] == 8.08 && load[1] == 0.12 && load[2] == 17.0,"two-place averages")
 }
+
+test "peer execution history has stable entry numbers and Node's step text" {
+  let row : Map[String,base_codec::Json] = Map::new()
+  row.set("runtime",base_codec::json_str("agy"))
+  row.set("model",base_codec::json_str("fixture"))
+  let page = match base_codec::json_parse("{\"start\":6,\"end\":9,\"entries\":[{\"kind\":\"thinking\",\"text\":\"你好🎉尾\"},{\"kind\":\"tool_call\",\"tool\":\"read\",\"subagent\":true,\"text\":\"file\"},{\"kind\":\"tool_result\",\"ok\":false,\"text\":\"no\"}]}") {
+    Ok(v) => v
+    Err(e) => { debug_assert(false,e); return }
+  }
+  let text = history_page_text("chat:sample",row,page,9L,3)
+  debug_assert(text == "Session chat:sample (agy, fixture): entries #6–#8 of 9. Older ones: before=6.\n\n#6 thinking:\n你好🎉… (1 more characters)\n\n#7 tool_call read subagent:\nfil… (1 more characters)\n\n#8 tool_result (error):\nno",text)
+}

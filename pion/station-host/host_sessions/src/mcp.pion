@@ -18,6 +18,10 @@ fn failure(id : base_codec::Json, code : Int, message : String) -> host_http::Re
   reply(200,RpcFailure::{jsonrpc:"2.0",id:id,error:RpcError::{code:code,message:message}}.to_json())
 }
 
+fn mcp_error(status : Int, message : String) -> host_http::Reply {
+  reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(message))])))
+}
+
 fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
@@ -49,14 +53,18 @@ fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
 
 fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
-  let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
+  let unauthorized = mcp_error(401,"unknown session token")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
   let (session,workspace,runtime) = match db.first("SELECT key,ws,runtime FROM sessions WHERE token=?1 AND archived_at IS NULL LIMIT 1",[base_codec::json_str(token)]) {
     Ok(Some(row)) => match sql_db::row_val(row,"key") { Str(s) => (s,optional(text_column(row,"ws")),text_column(row,"runtime")); _ => return Some(unauthorized) }
     Ok(None) => return Some(unauthorized)
-    Err(e) => return Some(reply(500,e.message))
+    Err(e) => return Some(mcp_error(500,e.message))
   }
-  let req = match RpcRequest::from_json(raw) {
+  let message = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(_) => return Some(reply(400,RpcFailure::{jsonrpc:"2.0",id:base_codec::json_null(),error:RpcError::{code:-32700,message:"parse error"}}.to_json()))
+  }
+  let req = match RpcRequest::from_json_value(message) {
     Ok(req) if req.jsonrpc == "2.0" => req
     _ => return Some(failure(base_codec::json_null(),-32600,"invalid request"))
   }

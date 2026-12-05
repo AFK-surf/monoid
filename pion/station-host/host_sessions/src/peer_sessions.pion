@@ -28,7 +28,7 @@ fn peer_workspace(req : host_mesh::PeerRequest, request : base_codec::Json) -> R
   }
 }
 
-let PEER_CHAT_READS : Array[String] = ["session.list","session.file","session.put","search.query","skill.read","projects.names"]
+let PEER_CHAT_READS : Array[String] = ["session.list","session.read","session.file","session.put","search.query","skill.read","projects.names"]
 let PEER_CHAT_WRITES : Array[String] = [
   "session.open","session.create","session.create.preset","session.create.speed","session.create.preset.speed","session.create.preset.tui",
   "session.archive","session.notice","session.configure","thread.classify",
@@ -92,6 +92,11 @@ fn PeerRead::run(self : PeerRead, w : World) -> Unit {
   } else {
     let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     let op = match field(request,"method") {
+      "session.read" => {
+        let args = prop(request,"args")
+        let name = field(args,"chat").trim()
+        if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args) }
+      }
       "session.file" => peer_file(db,self.data,cloud,ws,request)
       "session.put" => peer_put(db,self.data,field(cloud,"workspace"),self.ask,request)
       "projects.names" => peer_project_names(w,db,self.data,field(cloud,"workspace"),ws,request)
@@ -244,20 +249,22 @@ fn format_peer_list_row(row : base_codec::Json, sessions : Map[String,base_codec
   line
 }
 
-fn peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, given : String) -> Result[Map[String,base_codec::Json],sql_db::SqlError] {
-  let ref = given.split("?")[0]
+fn peer_link_key(cloud : base_codec::Json, ws : String, ref : String) -> Result[Option[String],sql_db::SqlError] {
   let path = ref.split("/o/")
-  let mut key = ref
-  let mut address = ref.contains("/")
   if path.length() == 2 {
     let parts = path[1].split("/")
     if parts.length() != 3 || readops_core::percent_decode_lossy(parts[0]) != ws || readops_core::percent_decode_lossy(parts[1]) != field(cloud,"station") { return Err(reject("unknown chat in this workspace")) }
-    key = readops_core::percent_decode_lossy(parts[2])
-    address = false
-  } else {
-    let legacy = ref.split("/chats/")
-    if legacy.length() == 2 { key = readops_core::percent_decode_lossy(legacy[1]); address = false }
+    return Ok(Some(readops_core::percent_decode_lossy(parts[2])))
   }
+  let legacy = ref.split("/chats/")
+  if legacy.length() == 2 { Ok(Some(readops_core::percent_decode_lossy(legacy[1]))) } else { Ok(None) }
+}
+
+fn peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, given : String) -> Result[Map[String,base_codec::Json],sql_db::SqlError] {
+  let ref = given.split("?")[0]
+  let linked = peer_link_key(cloud,ws,ref)?
+  let key = linked.unwrap_or(ref)
+  let address = linked.is_none() && ref.contains("/")
   let args = [base_codec::json_str(key),base_codec::json_str(field(cloud,"workspace")),base_codec::json_str(ws)]
   let sql = if address {
     "SELECT t.* FROM threads t WHERE t.channel=substr(?1,1,instr(?1,'/')-1) AND t.thread_ts=substr(?1,instr(?1,'/')+1) AND CASE WHEN t.home IS NOT NULL THEN EXISTS (SELECT 1 FROM sessions s WHERE s.key=t.home AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)) WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread=t.id) THEN ?2=?3 ELSE EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND COALESCE(s.ws,?2)=?3) END ORDER BY t.id DESC LIMIT 1"

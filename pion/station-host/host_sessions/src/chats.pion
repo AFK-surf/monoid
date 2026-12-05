@@ -1,4 +1,3 @@
-import "host_mesh"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -103,21 +102,6 @@ fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, count :
   let rows = db.all("SELECT ts,author,text FROM (SELECT n,ts,author,text FROM entries WHERE thread=?1 AND kind='message' AND (?2='' OR ts<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,base_codec::json_str(before),count])?
   for r in rows { lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+text_column(r,"text")+"\n") }
   Ok(lines.to_string())
-}
-
-// What another station's session reads of a chat here (sessions/others.ts `forPeer`), in the workspace its request was
-// admitted in.
-fn read_for_peer(w : World, data : String, req : host_mesh::PeerRequest) -> Result[base_codec::Json,String] {
-  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Err("not a read") }
-  let _ = peer_workspace(req,request)?
-  let args = prop(request,"args")
-  let name = field(args,"chat").trim()
-  if name == "" { return Err("chat is required") }
-  let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
-  let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let result = read_peer_thread(db,cloud,req.workspace,name,field(request,"tool"),args)
-  db.close()
-  match result { Ok(v) => Ok(v); Err(e) => Err(e.message) }
 }
 
 fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String) -> Result[String,sql_db::SqlError] {

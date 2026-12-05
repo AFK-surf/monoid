@@ -100,10 +100,22 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     }
     await request("/admin-api/sessions", { title: "Peer test", runtime: "claude", profile: "local" });
     await request("/admin-api/sessions", { title: "Remote contract chat", runtime: "claude", profile: "local" }, null, beta);
+    await request("/admin-api/sessions", { title: "Empty transcript", runtime: "claude", profile: "local" }, null, beta);
+    const transcript = join(beta.dir, "transcripts", "agy");
+    await mkdir(transcript, { recursive: true });
+    await writeFile(join(transcript, "peer-history.jsonl"), [
+      { type: "user", text: "Read the fixture" },
+      { type: "thinking", text: "思".repeat(110) },
+      { type: "tool", id: "read-1", name: "read_file", args: { path: "fixture.md" }, result: "Found fixture" },
+      { type: "assistant", text: "Done" },
+    ].map((line) => JSON.stringify(line)).join("\n") + "\n");
     const betaDb = new DatabaseSync(join(beta.dir, "stillfail.db"), { timeout: 5000 });
     let betaChat;
+    let emptyChat;
     try {
       betaChat = betaDb.prepare("SELECT key,token FROM sessions WHERE title=?").get("Remote contract chat");
+      emptyChat = betaDb.prepare("SELECT key FROM sessions WHERE title=?").get("Empty transcript").key;
+      betaDb.prepare("UPDATE sessions SET runtime='agy',runtime_session_id='peer-history',model='fixture-model' WHERE key=?").run(betaChat.key);
       const thread = betaDb.prepare("SELECT id FROM threads WHERE home=?").get(betaChat.key).id;
       betaDb.prepare("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?,1,'1.000000','message','person','lin@example.com','Peer message marker',1)").run(thread);
       betaDb.prepare("INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:other','ember','chat:other','Private other workspace','claude','local',?,'isolated-token',1,1,'other')").run(beta.dir);
@@ -112,6 +124,34 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const db = new DatabaseSync(join(alpha.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     let token;
     try { ({ token } = db.prepare("SELECT token FROM sessions LIMIT 1").get()); } finally { db.close(); }
+    const mcpUrl = `http://127.0.0.1:${alpha.port}/mcp`;
+    const mcpHttp = (body, auth = token) => fetch(mcpUrl, {
+      method: "POST", signal: AbortSignal.timeout(8000),
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(auth ? { authorization: "Bearer " + auth } : {}) },
+      body,
+    });
+    for (const method of ["initialize", "tools/list"]) {
+      const response = await mcpHttp(JSON.stringify({ jsonrpc: "2.0", id: 1, method }));
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-type"), "application/json");
+      const { result } = await response.json();
+      if (method === "initialize") assert.equal(result.serverInfo.name, "still.fail");
+      else assert.ok(result.tools.some((tool) => tool.name === "chat_list"));
+    }
+    for (const [auth, status] of [[null, 401], [token, 400]]) {
+      const response = await mcpHttp("{", auth);
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get("content-type"), "application/json");
+      assert.ok((await response.json()).error);
+    }
+    const notification = await mcpHttp(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+    assert.equal(notification.status, 202);
+    assert.equal(notification.headers.get("content-type"), null);
+    assert.equal(await notification.text(), "");
+    for (const method of ["GET", "DELETE"]) {
+      const response = await fetch(mcpUrl, { method, signal: AbortSignal.timeout(8000) });
+      assert.equal(response.status, 405);
+    }
     const mcp = async (name, args) => {
       const response = await request("/mcp", { jsonrpc: "2.0", method: "tools/call", id: 1,
         params: { name, arguments: args } }, token);
@@ -152,8 +192,17 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.match(await call("skill_read", { station: "beta", name: "peer-contract", file: "REFERENCE" }), /Sample reference file/);
     const betaLink = `${origin}/o/team/${beta.id}/${encodeURIComponent(betaChat.key)}`;
     assert.match(await call("chat_read", { chat: betaLink }), /Peer message marker/);
+    const history = await call("session_history", { chat: betaLink, limit: 4, max_chars: 100 });
+    assert.ok(history.startsWith(`Session ${betaChat.key} (agy, fixture-model): entries #1–#4 of 5. Older ones: before=1.`), history);
+    assert.match(history, /#1 thinking:\n思{100}… \(10 more characters\)/u);
+    assert.match(history, /#2 tool_call read_file:[\s\S]*fixture\.md/);
+    assert.match(history, /#3 tool_result:\nFound fixture/);
+    assert.match(await call("session_history", { chat: betaLink, before: 1 }), /entries #0–#0 of 5\.[\s\S]*#0 user:\nRead the fixture/);
+    assert.match(await call("session_history", { chat: `${betaLink}?history=${encodeURIComponent(betaChat.key)}&entry=1`, limit: 2 }), /entries #1–#2 of 5\./);
+    assert.equal(await call("session_history", { chat: `${origin}/o/team/${beta.id}/${encodeURIComponent(emptyChat)}` }), `Session ${emptyChat} has no execution history yet.`);
     const otherLink = `${origin}/o/team/${beta.id}/chat%3Aother`;
     assert.equal((await mcp("chat_read", { chat: otherLink })).isError, true);
+    assert.equal((await mcp("session_history", { chat: otherLink })).isError, true);
     assert.equal((await mcp("chat_archive", { chat: otherLink })).isError, true);
     assert.match(await call("chat_archive", { chat: betaLink }), /^Archived /);
     assert.match(await call("chat_archive", { chat: betaLink }), /^Already archived/);
