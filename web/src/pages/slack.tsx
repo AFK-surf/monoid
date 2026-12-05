@@ -1,5 +1,4 @@
-// Where Slack sends someone who installed an app a station made (its OAuth redirect): the state names the station, and
-// the code goes to it (`slack.installed`), which takes the bot token and keeps it with the app until a connect takes it.
+// Slack's OAuth state names the Station or Hub that keeps the installed app's bot token.
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { addWords, I18nRoot, t, type Words } from "@stillfail/ui/i18n.ts";
@@ -28,7 +27,8 @@ function SlackInstalled() {
     void takeSignedIn().then(async () => {
       if ((await accounts()).length === 0) return setResult("signedOut");
       const station = state.split("~")[0] ?? "";
-      core().call("slack.installed", { code, state, station }).then((r) => setResult(r as { team: string | null }), (e: Error) => setResult({ error: e.message }));
+      const target = station.endsWith("/hub") ? { workspace: station.slice(0, -4) } : { station };
+      core().call("slack.installed", { code, state, ...target }).then((r) => setResult(r as { team: string | null }), (e: Error) => setResult({ error: e.message }));
     });
   }, []);
   const page = (title: string, lead: string, action?: [string, string]) => (

@@ -1,5 +1,6 @@
 import "base_codec"
 import "form"
+import "js_json"
 import "sql_db"
 import "station_cloud"
 import "station_common"
@@ -9,18 +10,19 @@ import "station_rules_bridge"
 // (`station/src/mesh/device-builds.ts`), backed by Node-compatible SQLite `device_builds` /
 // `device_builds_since` in `<data>/stillfail.db` (with in-memory fallback when no DB exists).
 
-let MOVED_FROM_BUILD : Int = 9144
-let ROOT_OUT_FROM_BUILD : Int = 9244
-let LOGS_ANY_FROM_BUILD : Int = 9275
+let MOVED_FROM_BUILD : Int64 = 9144L
+let ROOT_OUT_FROM_BUILD : Int64 = 9244L
+let LOGS_ANY_FROM_BUILD : Int64 = 9275L
 let LOGS_BEFORE : Int = 256
-let BUILD_COUNTED_FROM : Int = 1000
+pub let OLDEST_CORE : Int64 = 7917L
+let BUILD_COUNTED_FROM : Int64 = 1000L
 let DEVICE_BUILDS_DAY_SECS : Int64 = 86400L
 
 struct DeviceBuilds {
   mut loaded : Bool
   mut since : Int64
-  rows : Map[String, (Int, Int64)]
-  floor_cache : Map[String, (String, Int)]
+  rows : Map[String, (Int64, Int64)]
+  floor_cache : Map[String, (String, Int64)]
 }
 
 fn DeviceBuilds::new() -> DeviceBuilds {
@@ -70,7 +72,7 @@ fn DeviceBuilds::ensure_loaded(self : DeviceBuilds, store : station_cloud::Cloud
       for r in rows {
         let id = match r.get("id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
         if id.length() > 0 {
-          let b = match r.get("build") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }
+          let b = match r.get("build") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
           let at = match r.get("at") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
           self.rows.set(id, (b, at))
         }
@@ -81,14 +83,14 @@ fn DeviceBuilds::ensure_loaded(self : DeviceBuilds, store : station_cloud::Cloud
   db.close()
 }
 
-fn DeviceBuilds::save_row(self : DeviceBuilds, store : station_cloud::CloudStore, dev_id : String, b : Int, at : Int64) -> Unit {
+fn DeviceBuilds::save_row(self : DeviceBuilds, store : station_cloud::CloudStore, dev_id : String, b : Int64, at : Int64) -> Unit {
   let _ = self
   match open_builds_db(store) {
     Some(db) => {
       let _ = db.tx(fn(tx) {
         tx.run(
           "INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET build = excluded.build, at = excluded.at",
-          [base_codec::json_str(dev_id), base_codec::json_int(b), base_codec::json_int64(at)],
+          [base_codec::json_str(dev_id), base_codec::json_int64(b), base_codec::json_int64(at)],
         )
       })
       db.close()
@@ -97,9 +99,9 @@ fn DeviceBuilds::save_row(self : DeviceBuilds, store : station_cloud::CloudStore
   }
 }
 
-fn DeviceBuilds::saw(self : DeviceBuilds, store : station_cloud::CloudStore, dev_id : String, build_opt : Option[Int], now_s : Int64) -> Unit {
+fn DeviceBuilds::saw(self : DeviceBuilds, store : station_cloud::CloudStore, dev_id : String, build_opt : Option[Int64], now_s : Int64) -> Unit {
   self.ensure_loaded(store, now_s)
-  let b = build_opt.unwrap_or(-1)
+  let b = build_opt.unwrap_or(-1L)
   let (next_b, next_at) = match self.rows.get(dev_id) {
     Some((wb, wat)) => {
       if b <= wb && (now_s / DEVICE_BUILDS_DAY_SECS) == (wat / DEVICE_BUILDS_DAY_SECS) { return }
@@ -124,18 +126,91 @@ fn authenticated_device_id(viewer : Viewer, lock_id : Option[String] = None) -> 
   }
 }
 
-fn parse_build_number(raw : String) -> Option[Int] {
-  let s = raw.trim()
+fn is_ascii_digits(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+/// Strictly matches `station/src/api/oldest.ts` `buildOf`: `/^(?:0\.\d+\.)?(\d+)$/` with JS whitespace trimming and Int64 range.
+fn parse_nonneg_int64_saturating(s : String) -> Option[Int64] {
+  let b = s.to_bytes()
+  if b.length() == 0 { return None }
+  let max_i64 = 9223372036854775807L
+  let mut acc = 0L
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xff
+    if c < 48 || c > 57 { return None }
+    let d = (c - 48).to_int64()
+    if acc > (max_i64 - d) / 10L {
+      acc = max_i64
+    } else {
+      acc = acc * 10L + d
+    }
+  }
+  Some(acc)
+}
+
+pub fn parse_build_number(raw : String) -> Option[Int64] {
+  let s = js_json::trim_js(raw)
   if s.length() == 0 { return None }
   let parts = s.split(".")
-  let last = parts[parts.length() - 1]
-  match base_codec::parse_int64_str(last) {
-    Some(n) if n >= 0L => Some(n.to_int())
-    _ => None
+  let num_str = if parts.length() == 1 {
+    if !is_ascii_digits(parts[0]) { return None }
+    parts[0]
+  } else if parts.length() == 3 && parts[0] == "0" && is_ascii_digits(parts[1]) && is_ascii_digits(parts[2]) {
+    parts[2]
+  } else {
+    return None
+  }
+  parse_nonneg_int64_saturating(num_str)
+}
+
+fn header_lang_of(head : base_codec::Json) -> String {
+  match base_codec::json_get(head, "headers") {
+    Some(Obj(entries)) => {
+      for kv in entries {
+        if station_common::ascii_lower(kv.0) == "stillfail-lang" {
+          match kv.1 {
+            Str(v) => return station_common::ascii_lower(js_json::trim_js(v)).replace("_", "-")
+            _ => ()
+          }
+        }
+      }
+      ""
+    }
+    _ => ""
   }
 }
 
-fn header_build_of(head : base_codec::Json) -> Option[Int] {
+/// 1:1 with `station_ops::lang_of` + `station.admin.updateApp` (`serve.ts` `langOfCore`).
+fn update_app_message(head : base_codec::Json) -> String {
+  let l = header_lang_of(head)
+  if l == "" || l.starts_with("zh-hans") {
+    "这个 app 版本太旧，这台 station 已不再支持。请更新 app。"
+  } else if l.starts_with("zh-hant") ||
+  l == "zh-tw" ||
+  l == "zh-hk" ||
+  l == "zh-mo" ||
+  l.starts_with("zh-tw-") ||
+  l.starts_with("zh-hk-") ||
+  l.starts_with("zh-mo-") {
+    "這個 app 版本太舊，這台 station 已不再支援。請更新 app。"
+  } else if l.starts_with("zh") {
+    "这个 app 版本太旧，这台 station 已不再支持。请更新 app。"
+  } else if l == "ja" || l.starts_with("ja-") {
+    "このアプリのバージョンは古いため、この station ではサポートされていません。アプリをアップデートしてください。"
+  } else if l == "ko" || l.starts_with("ko-") {
+    "앱 버전이 너무 오래되어 이 station에서 더 이상 지원하지 않습니다. 앱을 업데이트하세요."
+  } else {
+    "This app is too old for this station. Update the app."
+  }
+}
+
+pub fn header_build_of(head : base_codec::Json) -> Option[Int64] {
   match base_codec::json_get(head, "headers") {
     Some(Obj(entries)) => {
       for kv in entries {
@@ -149,6 +224,15 @@ fn header_build_of(head : base_codec::Json) -> Option[Int] {
       None
     }
     _ => None
+  }
+}
+
+/// 1:1 with `station/src/api/oldest.ts` `coreTooOld`.
+pub fn core_too_old(head : base_codec::Json, oldest : Int64 = OLDEST_CORE) -> Bool {
+  if oldest <= 0L { return false }
+  match header_build_of(head) {
+    Some(build) => build >= BUILD_COUNTED_FROM && build < oldest
+    None => false
   }
 }
 
@@ -170,10 +254,10 @@ fn moved_floor_cache_key(store : station_cloud::CloudStore, ws_opt : Option[Stri
   sb.to_string()
 }
 
-fn moved_workspace_floor(store : station_cloud::CloudStore, ws : String, ws_opt : Option[String], now_d : Double, builds : DeviceBuilds) -> Int {
-  let ch = match store.chain(ws=ws_opt) { Some(c) => c; None => return 0 }
-  let st = match ch.state { Some(s) => s; None => return 0 }
-  if st.disabled || st.moved is None { return 0 }
+fn moved_workspace_floor(store : station_cloud::CloudStore, ws : String, ws_opt : Option[String], now_d : Double, builds : DeviceBuilds) -> Int64 {
+  let ch = match store.chain(ws=ws_opt) { Some(c) => c; None => return 0L }
+  let st = match ch.state { Some(s) => s; None => return 0L }
+  if st.disabled || st.moved is None { return 0L }
   let ck = moved_floor_cache_key(store, ws_opt, st.head)
   match builds.floor_cache.get(ws) {
     Some((prev_ck, cached)) if prev_ck == ck => return cached
@@ -201,6 +285,13 @@ fn DeviceBuilds::check_floor_and_record(
   secs : Int64,
   lock_id : Option[String] = None,
 ) -> Option[(Int, String)] {
+  if core_too_old(head) {
+    let payload = base_codec::json_obj([
+      ("error", base_codec::json_str(update_app_message(head))),
+      ("update", base_codec::json_bool(true)),
+    ])
+    return Some((426, base_codec::json_stringify(payload)))
+  }
   let build_opt = header_build_of(head)
   let dev_id = authenticated_device_id(viewer, lock_id=lock_id)
   if dev_id.length() > 0 { self.saw(store, dev_id, build_opt, secs) }
@@ -208,9 +299,9 @@ fn DeviceBuilds::check_floor_and_record(
     Some(build_num) if build_num >= BUILD_COUNTED_FROM => {
       let ws_opt = if viewer.home { None } else { Some(viewer.workspace) }
       let floor = moved_workspace_floor(store, viewer.workspace, ws_opt, secs.to_double(), self)
-      if floor > 0 && build_num < floor {
+      if floor > 0L && build_num < floor {
         let payload = base_codec::json_obj([
-          ("error", base_codec::json_str("Update the app to connect to this workspace.")),
+          ("error", base_codec::json_str(update_app_message(head))),
           ("update", base_codec::json_bool(true)),
         ])
         return Some((426, base_codec::json_stringify(payload)))

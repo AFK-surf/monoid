@@ -39,7 +39,7 @@ fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[pre
   }
   let out : Array[present::StationInfo] = []
   let systems = self.kept_os(ws)
-  let listed = present::cj_arr(view, "stations")
+  let listed = present::cj_arr(self.station_marks_view(ws, view), "stations")
   for i in 0..<listed.length() {
     let s = listed[i]
     let id = match cj_string(s, "id") {
@@ -67,7 +67,7 @@ fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[pre
       icon: match own { Some(i) => Some(i); None => os },
       os_icon: os.is_some(),
       online: !present::link_down(state, last, cause),
-      last_seen: present::pt_u64(present::cj_get(s, "last_seen")),
+      last_seen: self.station_last_seen_with_cloud(address, present::cj_get(s, "last_seen")),
       version: match present::cj_get(s, "version") { Some(v) => v; None => base_codec::Json::Null },
       joined: present::cj_true(s, "joined"),
     })
@@ -221,7 +221,8 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
     StationGate::Said(ev) => Some(ev)
     StationGate::Listed(_, s) => {
       let part = topic_text(topic, "part")
-      Some(protocol::CoreEvent::Value(id, present::station_part(self.station_overview_read(s.address), s.address, part, self.station_clock()), None))
+      let overview = if part == "archiving" || part == "automaticDecisions" { self.overview_part(s.address, "settings") } else { self.station_overview_read(s.address) }
+      Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, self.station_clock()), None))
     }
   }
 }

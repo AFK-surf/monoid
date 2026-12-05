@@ -138,6 +138,10 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.jobs_kept.clear()
   self.agy_texts.clear()
   self.memory_docs.clear()
+  self.software_batches_stop()
+  self.chat_move_reads.clear()
+  self.profile_pace.clear()
+  self.profile_pace_reads.clear()
   self.link_cards.clear()
   self.station_resources.clear()
   self.board_staged.clear()
@@ -329,6 +333,7 @@ pub fn ClientCore::switch_account_db(
     None => ()
   }
   // Stop all active station streams and clear extra stations BEFORE swapping DB handles.
+  self.close_station_contacts()
   self.events.stop()
   self.events.reset_state()
   let off = core_offline_transport()
@@ -413,6 +418,7 @@ pub fn ClientCore::switch_account_db(
 /// `("st-local", "ws-default")`, discards all outbound frames and account-scoped registries,
 /// and leaves the runtime ready for a fresh same-process sign-in!
 pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : sql::Sql) -> Unit {
+  self.close_station_contacts()
   self.events.stop()
   self.events.reset_state()
   let off = core_offline_transport()

@@ -13,7 +13,7 @@ import "sync"
 import "views"
 
 /// Start the Pion `ClientCore` + real Rust `stillfail-shell` on `dir`; `1` when started, `0` after a fatal frame.
-fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
+fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Option[CommaOptions] = None) -> Int {
   if dir.length() == 0 {
     emit_fatal("missing data_dir")
     return 0
@@ -48,7 +48,9 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   // If `<dir>` cannot be fsynced transiently, stay fail-closed in `:memory:` and arm an in-instance
   // exponential-backoff retry fiber until `sync_accounts_dir` succeeds.
   // (`<dir>/accounts` there and not read is no account: nothing decided of the accounts until it is read again)
-  let (accounts, accounts_unread) = startup_accounts(sync_accounts_dir(dir) == 0, fn() -> AccountsRead { read_accounts_file_sync(dir) })
+  let (accounts, accounts_unread) = if comma.is_some() { ([], false) } else {
+    startup_accounts(sync_accounts_dir(dir) == 0, fn() -> AccountsRead { read_accounts_file_sync(dir) })
+  }
   let tables = DeviceWrites::new(sh)
   // Account-owned DB lifecycle (Invariant 1):
   // - Single persisted source of truth is `<dir>/accounts` under exclusive `<dir>/.core.lock`.
@@ -76,7 +78,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   // Only loopback test HTTP station URLs (`http://127.0.0.1:...`) use `shell_http_transport`.
   // Production `cloud_origin` (e.g. `https://app.still.fail`) is NEVER used as a station HTTP URL;
   // production stations connect over `MeshStationTransport` (`shell_mesh_transport` + `attach_station_transport`).
-  let transport = if is_loopback_http_url(origin) {
+  let transport = if comma.is_none() && is_loopback_http_url(origin) {
     sync::shell_http_transport(sh, origin)
   } else {
     offline_transport()
@@ -85,7 +87,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   let active_sub = if accounts.length() > 0 { accounts[0].sub } else { "" }
   let active_session = if accounts.length() > 0 { accounts[0].session } else { "" }
   let cred_disk_delete_failed : Map[String, Bool] = Map::new()
-  let cloud_opt : Option[sync::CloudSync] = if origin.length() > 0 {
+  let cloud_opt : Option[sync::CloudSync] = if comma.is_none() && origin.length() > 0 {
     Some(sync::CloudSync::new(
       sh,
       db,
@@ -155,6 +157,10 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   )
   match history { Some(job) => sess.pool.histories.set(accounts[0].sub,job); None => () }
   wire_core_session_hooks(sess)
+  sess.comma = match comma {
+    Some(options) => Some(CommaProvider::new(options))
+    None => None
+  }
   pool_defer_startup(sess)
   recover_account_credentials(sess)
   // Wire production CloudSync commit hooks, monotonic seq provider, cred_epoch guard, and
@@ -190,6 +196,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   // (the accounts' pictures followed from here, `asks.follow`; what changed in still.fail read now, `changelog.read`)
   sess.core.asks_accounts_said(runtime_account_pictures(sess))
   sess.core.changelog_start()
+  match sess.comma { Some(provider) => start_comma_session(sess, provider); None => () }
   1
 }
 

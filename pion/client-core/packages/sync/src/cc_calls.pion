@@ -73,6 +73,11 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if !call_name.starts_with("client.") {
     self.use_count_call(call_name)
   }
+  let params = if call_name == "chat.send" || moved_operation(call_name) {
+    self.aim_chat_write(params)
+  } else {
+    params
+  }
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
       Some(ev) => return Some(ev)
@@ -155,6 +160,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "fill.start" => return self.call_fill(id, call_name, params)
     "fill.stop" => return self.call_fill(id, call_name, params)
     "fill.stopAll" => return self.call_fill(id, call_name, params)
+    "software.updateAll" => return self.call_software_update_all(id, params)
+    "widget.state" | "widget.setState" => return self.call_widget_state(id, call_name, params)
+    "workspace.renameStation" => return self.rename_station_mark(id, params)
     "workspace.setRelays" | "workspace.setWay" => return self.call_ways_set(id, call_name, params)
     "app.update" | "picture" | "buddies" => return self.call_ask(id, call_name, params)
     "changelog.seen" => return self.call_changelog_seen(id)
@@ -231,6 +239,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
   if is_lock_call_here(call_name) {
     return self.call_lock(req, id, call_name, params)
+  }
+  if is_hub_connect_call(call_name) || hub_slack_workspace(call_name, params) != "" {
+    return self.call_hub_connect(id, call_name, params)
   }
   match self.call_station_op(id, call_name, params) {
     Some(answer) => return answer

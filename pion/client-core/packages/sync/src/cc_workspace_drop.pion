@@ -44,6 +44,20 @@ fn ClientCore::collect_stations_to_purge(self : ClientCore, ws : String) -> Arra
 /// Pure in-memory purge of all caches, transports, outbox, composers, locks, marks, and notices
 /// belonging to `ws` / `stations` (zero SQLite or host I/O).
 fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
+  // Invalidate before stopping streams. Their final callbacks may still hold the contact or batch.
+  let of_ws = fn(st : String) -> Bool { stations.contains(st) || choose_scope_of(st) == ws }
+  for st in self.station_contacts.keys() {
+    if of_ws(st) { self.drop_station_contact(st) }
+  }
+  for st in self.software_batches.keys() {
+    if of_ws(st) {
+      match self.software_batches.get(st) {
+        Some(batch) => self.software_batch_stale(batch)
+        None => ()
+      }
+    }
+  }
+  self.forget_chat_pages(ws + "/")
   self.drop_md_stores_for(stations)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)
@@ -60,12 +74,16 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)
   self.memory_docs.drop_stations(stations)
+  for st in stations {
+    self.chat_move_reads.remove(st)
+    self.profile_pace.remove(st)
+    self.profile_pace_reads.remove(st)
+  }
   self.link_cards.drop_stations(stations)
   self.station_resources.drop_stations(stations)
   self.board_drop_stations(stations)
   self.projects_info.remove(ws)
   // (its stations as the drop names them, and any other of it by its address, as the watches below are)
-  let of_ws = fn(st : String) -> Bool { stations.contains(st) || adb_ws_of(st) == Some(ws) }
   self.browse_held.forget_stations(of_ws)
   self.profile_models.drop_stations(of_ws)
   self.drive_folders.forget_stations(of_ws)
@@ -75,8 +93,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   })
   // (what was said of its stations' screens and terminals, held or kept, let go of with it; and the words of the
   // messages sent to them as files, and which of them carried its settings this run)
-  self.station_memory_forget_kept(Some(ws))
-  self.agy_texts_drop_stations(ws, stations)
+  // The drop transaction removes the station documents.
+  self.station_memory_forget_kept(Some(ws), clear_disk=false)
   self.ways_drop_stations(stations)
   self.gi_drop_stations(stations)
   self.composer_uploads.drop_stations(stations)
@@ -158,7 +176,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     for k in 0..<qks.length() { if qks[k].starts_with(spref) { self.viewer_marks.quoted_threads.remove(qks[k]) } }
     let w_t = st + ":t:"
     let w_s = st + ":s:"
-    self.forget_chat_pages(w_t)
+    self.forget_chat_pages(st + "\u{01}")
     let cwks = self.chat_windows.keys()
     for k in 0..<cwks.length() {
       if cwks[k].starts_with(w_t) || cwks[k].starts_with(w_s) {
@@ -276,6 +294,7 @@ fn ClientCore::drop_workspace_locked(
 
   // Always purge in-memory caches (including immediate outbox eviction) & advance cred/auth gens.
   self.purge_workspace_memory(ws, stations)
+  self.agy_texts_drop_stations(ws, stations)
   let _ = self.membership.bump_cred_epoch(ws)
   self.membership.clear_role(ws)
   self.membership.clear_pending_auth_confirm(ws)

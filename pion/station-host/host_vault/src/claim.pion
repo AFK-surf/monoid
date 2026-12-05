@@ -68,7 +68,7 @@ fn grant_row(tx : sql_db::Db, ws : String, id : String, session : String) -> Res
 }
 
 // Claim exactly one invocation across processes, including after a handover.
-pub fn claim_plain(db : sql_db::Db, caller : Caller, home : String, id : String, mode : String, now : Int64, plain_allowed : () -> Bool) -> Result[RunGrant, GrantError] {
+pub fn claim_plain(db : sql_db::Db, caller : Caller, home : String, id : String, mode : String, now : Int64, plain_allowed : () -> Bool, browser_resume : Bool = false) -> Result[RunGrant, GrantError] {
   db.tx_err(fn(tx : sql_db::Db) -> Result[RunGrant, GrantError] {
     let session = authenticate(tx, caller, home)?
     if !plain_allowed() { return Err(Refused(403, "plain library unavailable")) }
@@ -89,7 +89,9 @@ pub fn claim_plain(db : sql_db::Db, caller : Caller, home : String, id : String,
     if exp <= 0L || until <= now || uses < 0L || uses >= 9007199254740991L || scope_rank(scope_name) == 0 {
       return Err(Refused(403, "grant expired or spent"))
     }
-    if scope_name == "once" && uses != 0L { return Err(Refused(403,"this grant was for one use and is used: ask again")) }
+    if browser_resume {
+      if mode != "browser" || uses == 0L { return Err(Refused(403,"the browser grant has no use to resume")) }
+    } else if scope_name == "once" && uses != 0L { return Err(Refused(403,"this grant was for one use and is used: ask again")) }
     let item = load_item(tx, caller.workspace, item_id)?
     let hosts = arr(grant, "hosts")
     if item.owner != field(request, "owner") || (item.lasts != "" && scope_rank(item.lasts) < scope_rank(scope_name)) {
@@ -108,17 +110,19 @@ pub fn claim_plain(db : sql_db::Db, caller : Caller, home : String, id : String,
     }
     let variable = field(item.listing,"env")
     if variable != "" && !station_vault::is_valid_env_name(variable) { return Err(Refused(400,"invalid item environment variable")) }
-    let next = if idle && now + seconds > until { now + seconds } else { until }
-    let sql = if idle {
-      "UPDATE vault_grants SET body=json_set(body,'$.uses',?4,'$.until',?5) WHERE ws=?1 AND id=?2 AND session=?3"
-    } else {
-      "UPDATE vault_grants SET body=json_set(body,'$.uses',?4) WHERE ws=?1 AND id=?2 AND session=?3"
-    }
-    let params = [text(caller.workspace), text(id), text(session), base_codec::json_int64(uses + 1L)]
-    if idle { params.push(base_codec::json_int64(next)) }
-    match tx.run(sql, params) {
-      Ok(1) => ()
-      _ => return Err(Storage)
+    let next = if !browser_resume && idle && now + seconds > until { now + seconds } else { until }
+    if !browser_resume {
+      let sql = if idle {
+        "UPDATE vault_grants SET body=json_set(body,'$.uses',?4,'$.until',?5) WHERE ws=?1 AND id=?2 AND session=?3"
+      } else {
+        "UPDATE vault_grants SET body=json_set(body,'$.uses',?4) WHERE ws=?1 AND id=?2 AND session=?3"
+      }
+      let params = [text(caller.workspace), text(id), text(session), base_codec::json_int64(uses + 1L)]
+      if idle { params.push(base_codec::json_int64(next)) }
+      match tx.run(sql, params) {
+        Ok(1) => ()
+        _ => return Err(Storage)
+      }
     }
     Ok(RunGrant::{
       id: id, mode: mode, hosts: hosts.to_imm(), locked:false, signer:"",device:"",sign_key:"", secret: item.value, variable:variable, filename:item.filename, username:item.username, version: base_codec::json_stringify(grant), until: next,

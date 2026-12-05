@@ -223,7 +223,13 @@ fn ClientCore::composer_told(self : ClientCore, keys : Array[String]) -> Unit {
   if keys.length() == 0 {
     return
   }
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "composer" && keys.contains(topic_text(t, "key")) })
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    if t.name != "composer" {
+      return false
+    }
+    let raw = topic_text(t, "key")
+    keys.contains(raw) || keys.contains(self.composers.canonical_key(raw))
+  })
 }
 
 /// Whether files added to `key` for `st` wait here (`#waitsFor`): a new chat's until its message goes (its station may

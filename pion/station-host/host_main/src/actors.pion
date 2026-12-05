@@ -13,7 +13,7 @@ struct Actors {
   connects : host_connects::ConnectsHandle
 }
 
-fn with_actors(w : World, data : String, app : String, id : String, stop : host_runtime::CancelToken, use : (Actors) -> Unit) -> Result[Unit,String] {
+fn with_actors(w : World, data : String, app : String, id : String, stop : host_runtime::CancelToken, handover : AtomicInt, use : (Actors) -> Unit) -> Result[Unit,String] {
   let path = data + "/stillfail.db"
   let home_ws = home_workspace_id(w, data)
   let farview = env_get(w, "STILLFAIL_FARVIEW_BIN").unwrap_or("")
@@ -40,22 +40,16 @@ fn with_actors(w : World, data : String, app : String, id : String, stop : host_
             Ok(devices) => {
               devices.set_station_id(id)
               dev_handle = Some(devices)
-              let mut vault_err : Option[String] = None
-              let served = host_connects::with_connects(w, data, farview, fn(connects : host_connects::ConnectsHandle) -> Unit {
-                match host_vault::with_vault(w,path,fn(v : host_vault::VaultActor) -> Unit {
+              let mut served : Result[Unit,String] = Ok(())
+              let kept = host_vault::with_vault(w,path,fn(v : host_vault::VaultActor) -> Unit {
+                let vault = host_vault::VaultDoor::{data,actor:v,stop,station:id}
+                served = host_connects::with_connects(w,data,farview,fn(connects : host_connects::ConnectsHandle) -> Unit {
                   use(Actors::{mesh:mesh,vault:v,upkeep:h,devices:devices,connects:connects})
-                }) {
-                  Ok(_) => ()
-                  Err(e) => { vault_err = Some(e) }
-                }
-              },stop=stop,app=app)
+                },stop=stop,app=app,vault=Some(vault),handover=handover)
+              })
               devices.stop()
               h.stop()
-              match (served, vault_err) {
-                (Err(e), _) => Err(e)
-                (Ok(_), Some(e)) => Err(e)
-                (Ok(_), None) => Ok(())
-              }
+              match kept { Ok(_) => served; Err(e) => Err(e) }
             }
           }
         }

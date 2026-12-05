@@ -346,7 +346,7 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
     if !self.can_read_station(s.address) {
       continue
     }
-    let overview = self.choose_overview(s.address)
+    let overview = self.overview_part(s.address, "connects")
     // (why its overview could not be read, where none is: told in the person's words)
     let refused = match (overview, self.station_events(s.address)) {
       (None, Some(ev)) => match ev.overview_refused { Some((status, body)) => Some(station_http_error(self.lang, status, body).message); None => None }
@@ -360,7 +360,8 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
     None => []
   }
   let mine = match topic.param("mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-  Some(protocol::CoreEvent::Value(id, present::connects_view(stations, me, members, mine, self.station_clock()), None))
+  let held = present::connects_view(stations, me, members, mine, self.station_clock())
+  Some(protocol::CoreEvent::Value(id, self.with_hub_connects(ws, held, mine), None))
 }
 
 /// A file of the draft `key` by its id, among those taken to be sent too (`#state(key)`'s `files` and `taken.files`).

@@ -23,21 +23,31 @@ impl Unzstd {
     }
 
     /// `input` taken apart: all it makes, nothing held back.
-    pub(crate) fn take(&mut self, input: &[u8]) -> Result<Vec<u8>, String> {
+    pub(crate) fn take(&mut self, input: &[u8], most: usize) -> Result<Vec<u8>, String> {
         use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
         let mut out = Vec::new();
         let mut src = InBuffer::around(input);
-        let mut buf = vec![0u8; 128 * 1024];
+        let mut buf = vec![0u8; (128 * 1024).min(most.saturating_add(1))];
         loop {
-            let mut dst = OutBuffer::around(&mut buf[..]);
+            let remaining = most - out.len();
+            let capacity = buf.len().min(remaining.saturating_add(1));
+            let mut dst = OutBuffer::around(&mut buf[..capacity]);
             let hint = self.decoder.run(&mut src, &mut dst).map_err(err)?;
             let made = dst.pos();
+            if made > remaining {
+                return Err(format!("more than {most} bytes unpacked"));
+            }
+            let needed = out.len() + made;
+            if needed > out.capacity() {
+                let reserve = out.capacity().saturating_mul(2).max(needed).min(most);
+                out.try_reserve_exact(reserve - out.len()).map_err(err)?;
+            }
             out.extend_from_slice(&buf[..made]);
             // (0: a frame ended and all of it is out; said only of what took something, an empty piece says nothing)
             if made > 0 || src.pos() > 0 {
                 self.whole = hint == 0;
             }
-            if src.pos() >= input.len() && made < buf.len() {
+            if src.pos() >= input.len() && made < capacity {
                 return Ok(out);
             }
         }
@@ -364,7 +374,11 @@ impl Inner {
                 let Handle::Unzstd(z) = self.handle(id_of(a)?)? else { return Err("not a zstd stream".into()) };
                 let input = bytes.unwrap_or_default();
                 let mut z = z.lock().unwrap();
-                let out = z.take(&input)?;
+                let most = match a.get("most") {
+                    Some(value) => value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("invalid zstd output limit")?,
+                    None => usize::MAX,
+                };
+                let out = z.take(&input, most)?;
                 Ok(Answer::bytes(json!({ "whole": z.whole }), out))
             }
             "pack.open" => Ok(Answer::json(json!({ "id": self.keep(Handle::Pack(Arc::new(Mutex::new(HashMap::new())))) }))),

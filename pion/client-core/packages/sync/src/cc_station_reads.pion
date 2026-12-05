@@ -97,30 +97,20 @@ fn ClientCore::station_get_k(
       if stands {
         match ex {
           effect::Exit::Succeeded(reply) => {
-            if require_json && reply.status >= 200 && reply.status < 300 {
-              if reply.body.length() == 0 {
-                k(StationGot::NotAnswered("invalid_json"))
+            let raw = bytes_to_str(reply.body)
+            match base_codec::json_parse(raw) {
+              base_codec::JsonParseResult::Ok(body) => k(StationGot::Answered(reply.status, body))
+              base_codec::JsonParseResult::Err(_) =>
+              if reply.status >= 200 && reply.status < 300 && require_json {
+                k(StationGot::NotAnswered("bad_response"))
               } else {
-                match base_codec::json_parse(bytes_to_str(reply.body)) {
-                  base_codec::JsonParseResult::Ok(j) => k(StationGot::Answered(reply.status, j))
-                  base_codec::JsonParseResult::Err(_) => k(StationGot::NotAnswered("invalid_json"))
+                let body = if raw.length() == 0 || (reply.status >= 200 && reply.status < 300) {
+                  base_codec::json_obj([])
+                } else {
+                  base_codec::json_obj([("error", base_codec::json_str(raw))])
                 }
+                k(StationGot::Answered(reply.status, body))
               }
-            } else {
-              let body = if reply.body.length() == 0 {
-                base_codec::json_obj([])
-              } else {
-                match base_codec::json_parse(bytes_to_str(reply.body)) {
-                  base_codec::JsonParseResult::Ok(j) => j
-                  base_codec::JsonParseResult::Err(_) =>
-                  if reply.status >= 200 && reply.status < 300 {
-                    base_codec::json_obj([])
-                  } else {
-                    base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])
-                  }
-                }
-              }
-              k(StationGot::Answered(reply.status, body))
             }
           }
           effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
@@ -180,6 +170,13 @@ fn is_station_read_topic(name : String) -> Bool {
 /// and of what was confirmed: a station's own topic as that station's chats are (`chats:<station>`), the workspace's
 /// transfers as the workspace or any of its stations is.
 fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic, ws : String, resource_key : String) -> Bool {
+  if topic.name == "profilesOverview" {
+    let scope_ws = topic_scope(self, topic)
+    return scope_ws.length() == 0 || scope_ws == ws
+  }
+  if topic.name == "profilePace" {
+    return resource_key == "chats:" + topic_text(topic, "station")
+  }
   if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" {
     return topic_text(topic, "workspace") == ws
   }
@@ -196,6 +193,9 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.station_topic_shown(topic)
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
+  if topic.name == "profilePace" || topic.name == "profilesOverview" {
+    self.profile_pace_shown(topic)
+  }
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
   } else if topic.name == "chatSubchats" {
@@ -279,8 +279,14 @@ fn ClientCore::station_stream_opened(
   resumed : Bool = false,
   restored : Bool = false,
 ) -> Unit {
+  self.station_contact(st).heard(self.choose_now())
   self.downloads_station_back(st)
   self.fill_station_back(st)
+  self.read_profile_pace_if_shown(st)
+  if !resumed {
+    self.read_chat_moves(st)
+    self.read_station_marks(st)
+  }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
   // (its transfers only while its workspace's list is shown, which reads every station of it as it starts: the stream
@@ -391,7 +397,16 @@ fn ClientCore::station_stream_opened(
 
 /// What a station told of what it holds in memory alone (`station/sync.ts` `#event`), as its stream's drain hands it.
 pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : base_codec::Json) -> Unit {
-  if name == "billed-fallback" {
+  if name == "stationMarks" && j_str(data, "workspace") == choose_scope_of(st) {
+    self.read_station_marks(st)
+  } else if name == "usage" {
+    self.read_profile_pace_if_shown(st)
+    self.usage_event_told(st, data)
+  } else if name == "chat-moved" {
+    self.chat_move_told(st, data)
+  } else if name == "session-came" {
+    self.chat_move_summary(st, data)
+  } else if name == "billed-fallback" {
     // (a session falling back to a pay-as-you-go account: `attention.ts` `install`'s `also`)
     self.notice_billed(st, data)
   } else if is_vault_event(name) {
@@ -475,9 +490,6 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.carry_preset_projects(st)
     }
-  } else if name == "usage" {
-    // (its usage changed from `from` on: read incrementally where shown, `sync.ts` `#event` `"usage"`)
-    self.usage_event_told(st, data)
   }
 }
 

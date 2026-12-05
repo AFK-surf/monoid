@@ -148,6 +148,9 @@ fn insert_request(tx : sql_db::Db, ws : String, session : String, vault_id : Str
     ("at", base_codec::json_int64(now)), ("status", text("pending")),
   ]
   if vault_id == "plain" { fields.push(("owner", text(item.owner))) }
+  if vault_id != "plain" && q.mode == "browser" {
+    if let Some(renewal) = browser_renewal_for(tx,ws,q.item)? { fields.push(("renewal",renewal)) }
+  }
   let sql = "INSERT INTO vault_requests(ws,id,session,status,body) SELECT ?1,?2,?3,'pending',?4 " +
   "WHERE NOT EXISTS (SELECT 1 FROM vault_grants WHERE ws=?1 AND id=?2) ON CONFLICT(ws,id) DO NOTHING"
   let body = base_codec::json_stringify(base_codec::json_obj(fields))
@@ -171,6 +174,7 @@ pub fn request_plain(db : sql_db::Db, caller : Caller, home : String, q : UseReq
 pub enum Decision {
   Deny
   Once
+  UntilScope(String)
   Fixed(String, Int)
   Idle(String, Int)
 }
@@ -220,12 +224,16 @@ pub fn decide_plain(db : sql_db::Db, ws : String, home : String, member_email : 
     check_listing(item, field(r, "mode"), hosts)?
     let seconds = match d {
       Once => 3600
+      UntilScope("hour") => 3600
+      UntilScope("chat") => 2592000
+      UntilScope(_) => 0
       Fixed(_, n) | Idle(_, n) => n
       Deny => 0
     }
     if seconds < 1 || seconds > 2592000 { return Err(Refused(400, "invalid grant timeout")) }
     let scope_name = match d {
       Once => "once"
+      UntilScope(s) => s
       Fixed(s, _) | Idle(s, _) => s
       Deny => ""
     }

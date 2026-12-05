@@ -121,7 +121,7 @@ test "bar: back from a chat, the notch opening frame by frame: drawn where it is
   { let __mbt_aa_13 = first != second && second != third; let __mbt_aa_14 : String = "\{mbt_compat::double_to_string(first)} \{mbt_compat::double_to_string(second)} \{mbt_compat::double_to_string(third)}"; if !(__mbt_aa_13) { panic("assertion failed at bar_spring_wbtest.mbt:106: " + __mbt_aa_14) } }
   { let __mbt_aa_15 = (second - notch_of(bar.k_at(at))).abs() < 0.01; let __mbt_aa_16 : String = "\{mbt_compat::double_to_string(second)} \{mbt_compat::double_to_string(notch_of(bar.k_at(at)))}"; if !(__mbt_aa_15) { panic("assertion failed at bar_spring_wbtest.mbt:107: " + __mbt_aa_16) } }
   // and nothing of the bar is built or laid out for it
-  { let __mbt_aa_17 = (p1.nodes, p1.laid, p2.nodes, p2.laid); let __mbt_aa_18 = (0, 0, 0, 0); let __mbt_aa_19 : String = "before: \{warm1} / \{warm2}; counted: \{mbt_compat::mbt_debug_render(((p1).__mbt_debug_repr()))} \{why1} / \{mbt_compat::mbt_debug_render(((p2).__mbt_debug_repr()))} \{t.built_why()}"; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at bar_spring_wbtest.mbt:109" + ": " + __mbt_aa_19) } }
+  { let __mbt_aa_17 = (p1.nodes, p1.laid, p2.nodes, p2.laid); let __mbt_aa_18 = (0, 0, 0, 0); let __mbt_aa_19 : String = "before: \{warm1} / \{warm2}; counted: \{mbt_compat::mbt_debug_render(invar_dbg_frame_perf(p1))} \{why1} / \{mbt_compat::mbt_debug_render(invar_dbg_frame_perf(p2))} \{t.built_why()}"; if !(__mbt_aa_17 == __mbt_aa_18) { panic("assert_eq failed at bar_spring_wbtest.mbt:109" + ": " + __mbt_aa_19) } }
 }
 
 ///|

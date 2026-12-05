@@ -86,16 +86,17 @@ test "a profile's sharing as the overview says it: of the stations it names only
 test "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all" {
   let dir = scratch("overview-scope")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, connect TEXT, archived_at INTEGER)", [])
-  let _ = db.run("INSERT INTO sessions(key,ws,connect,archived_at) VALUES('old',NULL,'s1',NULL),('home','w1','',NULL),('there','w2','f2',NULL),('gone','w2','f2',5)", [])
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_counts(db).is_ok(), "install_session_counts")
+  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at) VALUES('old','s1','thread','claude','cc','/w','t1',1,1,NULL,NULL),('home','','thread','claude','cc','/w','t2',1,1,'w1',NULL),('there','f2','thread','claude','cc','/w','t3',1,1,'w2',NULL),('gone','f2','thread','claude','cc','/w','t4',1,1,'w2',5)", [])
   let home = scope_of(Some(viewer_of("w1", true, "member")))
   let joined = scope_of(Some(viewer_of("w2", false, "member")))
-  let (all, by_all) = scoped_session_counts(db, None)
-  let (mine, by_mine) = scoped_session_counts(db, home)
-  let (theirs, by_theirs) = scoped_session_counts(db, joined)
-  debug_assert(all == 3 && by_all.get("f2") == Some(1), "the station's own door: every chat not archived")
-  debug_assert(mine == 2 && by_mine.get("s1") == Some(1) && by_mine.get("f2").is_none(), "the home's: those of none and its own")
-  debug_assert(theirs == 1 && by_theirs.get("f2") == Some(1) && by_theirs.get("s1").is_none(), "the joined one's alone")
+  let (all, by_all) = match scoped_session_counts(db, None, ["", "s1", "f2"]) { Ok(v) => v; Err(e) => panic(e) }
+  let (mine, by_mine) = match scoped_session_counts(db, home, ["", "s1", "f2"]) { Ok(v) => v; Err(e) => panic(e) }
+  let (theirs, by_theirs) = match scoped_session_counts(db, joined, ["", "s1", "f2"]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(all == 4 && by_all.get("f2") == Some(2) && by_all.get("") == Some(1), "the station's own door: every chat including archived and empty connect")
+  debug_assert(mine == 2 && by_mine.get("s1") == Some(1) && by_mine.get("") == Some(1) && by_mine.get("f2").is_none(), "the home's: those of none and its own")
+  debug_assert(theirs == 2 && by_theirs.get("f2") == Some(2) && by_theirs.get("s1").is_none(), "the joined one's alone including archived")
   debug_assert(scoped_sessions(db, joined, ["old", "there", "missing"]) == 1 && scoped_sessions(db, home, ["old", "there"]) == 1 && scoped_sessions(db, None, ["old", "there"]) == 2, "at work, of what each sees")
   let cfg = jparse("{\"connects\":[{\"id\":\"s1\"},{\"id\":\"f2\",\"workspace\":\"w2\"},{\"id\":\"h1\",\"workspace\":\"w1\"}]}")
   debug_assert(scoped_connect_ids(cfg, home).contains("s1") && scoped_connect_ids(cfg, home).contains("h1") && !scoped_connect_ids(cfg, home).contains("f2"), "the home's connects")

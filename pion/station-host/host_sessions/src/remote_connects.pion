@@ -107,6 +107,15 @@ fn remote_hub_forget(data : String, id : String) -> Result[Unit, String] {
   if saved { Ok(()) } else { Err("The Hub connector alias could not be removed") }
 }
 
+fn remote_hub_connect_id(data : String, ws : String, local : String) -> Option[String] {
+  let rec = prop(remote_connects_kept(data), local)
+  if field(rec, "station") == station_mesh::HUB_PEER && field(prop(rec, "described"), "workspace") == ws {
+    let cid = field(rec, "connectId")
+    if is_hub_connect_id(cid) { return Some(cid) }
+  }
+  None
+}
+
 fn remote_hub_wire_id(data : String, local : String) -> String {
   optional(field(prop(remote_connects_kept(data), local), "connectId")).unwrap_or(connect_known_of(local, "").0)
 }
@@ -252,7 +261,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     }
     let connect = wire.slice(0,wire.length()-4)
     let desc = prop(request, "described")
-    if connect.contains("@") || (from_hub && (field(desc, "workspace") != req.workspace || !["slack", "feishu"].contains(field(desc,"kind")))) {
+    if !is_hub_connect_id(connect) || (from_hub && (field(desc, "workspace") != req.workspace || !["slack", "feishu"].contains(field(desc,"kind")))) {
       req.answer(Err("Invalid Hub connector binding for this workspace"))
       return
     }

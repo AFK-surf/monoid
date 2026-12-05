@@ -1,0 +1,36 @@
+// Test-only debug formatters for Invar types after AFK-surf/invar#544 (Wave M3a MbtDebugRepr retirement).
+
+///|
+fn invar_dbg_field_menu_now(v : ui::FieldMenuNow) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_leaf("FieldMenuNow{field=\{v.field}, x=\{v.x}, y=\{v.y}, w=\{v.w}, h=\{v.h}, can=\{v.can}, selected=\{v.selected}}")
+}
+
+///|
+fn invar_dbg_sem_node(v : ui::SemNode) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_leaf("SemNode{role=\{v.role.to_string()}, label=\{v.label}, rect=\{ui::rect_text(v.rect)}, hidden=\{v.hidden}}")
+}
+
+///|
+fn invar_dbg_text_run(v : ui::TextRun) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_leaf("TextRun{text=\{v.text}, x0=\{v.x0}, x1=\{v.x1}, top=\{v.top}, bottom=\{v.bottom}}")
+}
+
+///|
+fn invar_dbg_words_over_at(v : ui::WordsOverAt) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_leaf("WordsOverAt{at=\{v.at}, under=\{v.under}, over=\{v.over}, leaving=\{v.leaving}}")
+}
+
+///|
+fn invar_dbg_check(v : view::Check) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_leaf(v.to_string())
+}
+
+///|
+fn invar_dbg_node_id(v : view::NodeId) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_leaf("NodeId(\{v.at}, \{v.gen})")
+}
+
+///|
+fn invar_dbg_role(v : view::Role) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_leaf(v.to_string())
+}

@@ -249,6 +249,22 @@ fn runtime_attach_mesh_station(
       }
     }
     let captured_epoch = core_ref.membership.cred_epoch_of(target_ws)
+    match sess.comma {
+      Some(comma) => {
+        runtime_comma_credential_k(sess, comma, target_ws, dev_id, fresh, fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(c) => {
+              give_relay_token(sess, dev_id, c)
+              ck(effect::Exit::Succeeded(c.credential))
+            }
+            effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+          }
+        })
+        return
+      }
+      None => ()
+    }
     match sess.cloud {
       Some(cs) => cs.fetch_member_credential_k(
         target_ws,

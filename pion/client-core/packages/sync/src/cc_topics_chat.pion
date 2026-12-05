@@ -238,7 +238,20 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
     _ => false
   }
   let online = self.chat_online(host, final_st)
-  let (rows_lim, at) = self.chat_page_window(final_st, eff_th, self.chat_sub_window_rows_for(id, final_st, eff_th, final_sess))
+  let window = self.chat_sub_window(id, final_st, eff_th, final_sess)
+  let page = match eff_th {
+    Some(th) => self.open_chat_page(final_st, th, window.weighted)
+    None => ChatPage::new(window.weighted)
+  }
+  let entries = match eff_th {
+    Some(th) => match self.page_entries(page, final_st, th, window.rows, host.now_ms) {
+      sql::SqlResult::Ok(raw) => Some(raw)
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+    None => None
+  }
+  let part = self.chat_overview(final_st)
+  let profile = self.chat_profile_reader(final_st, part)
   match views::project_chat_by_params(
     self.db,
     final_st,
@@ -247,15 +260,17 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
     compact,
     host.viewer_email,
     host.now_ms,
-    rows=rows_lim,
-    at=at,
-    at_offset=None,
+    rows=window.rows,
+    page_entries=entries,
+    newer=page.last.is_some() || page.has_gap,
+    at=page.at,
+    at_offset=page.at_offset,
     utc_offset_min=host.utc_offset_min,
     lang=host.lang,
     online=online,
-    station_name=if online { "" } else { self.station_name_of(final_st, host) },
-    notices=Some(self.notice_context(final_st)),
-    reads=with_elsewhere(self.chat_reads(final_st, host), self.elsewhere_reads(final_st, chat_ident(topic), host.lang)),
+    station_name=if online { "" } else { self.chat_station_name(final_st) },
+    notices=Some(self.notice_context(final_st, part, profile)),
+    reads=with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, chat_ident(topic), host.lang, part)),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
@@ -273,7 +288,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
       let asked_by = if th_opt.is_none() { sess_opt } else { None }
       let kept = self.chat_outbox_kept(final_st, eff_th)
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
-      return Some(protocol::CoreEvent::Value(id, self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host), None))
+      return Some(protocol::CoreEvent::Value(id, self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -281,10 +296,9 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
 
 /// What a chat's notices are said with (`views.ts` `#shown`): the station's overview as kept, whether the viewer is an
 /// owner or an admin of its workspace, and the product's name and cloud as this core's says them.
-fn ClientCore::notice_context(self : ClientCore, station : String) -> views::NoticeContext {
-  let overview = self.choose_overview_or_null(station)
+fn ClientCore::notice_context(self : ClientCore, station : String, overview : base_codec::Json, profile : (String) -> base_codec::Json) -> views::NoticeContext {
   let role = self.choose_role(choose_scope_of(station))
-  views::NoticeContext::new(overview, role == "owner" || role == "admin", i18n::product_of(self.cloud_origin).name, origin=self.cloud_origin)
+  views::NoticeContext::new(overview, role == "owner" || role == "admin", i18n::product_of(self.cloud_origin).name, origin=self.cloud_origin, profile_name=Some(fn(id : String) -> Option[String] { present::cj_string(profile(id), "name") }))
 }
 
 /// What a chat's agents are said with beyond their records (`views::ChatReads`): their models' short names as the
@@ -306,12 +320,44 @@ pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) 
 
 /// What a chat's page of `station` is said with beyond its own records: its agents' (`chat_agent_reads`, of the
 /// station's overview as kept) and the words of messages sent as files (`cc_agy_texts.pion`).
-fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost) -> views::ChatReads {
+fn ClientCore::chat_overview(self : ClientCore, station : String) -> base_codec::Json {
+  self.overview_part(station, "chat").unwrap_or(base_codec::Json::Null)
+}
+
+fn ClientCore::overview_part(self : ClientCore, station : String, column : String) -> Option[base_codec::Json] {
+  if !self.can_read_station_key(station, "chats:" + station) { return None }
+  match store::station_view_part(self.db, station, column) {
+    base_codec::Json::Null => None
+    v => Some(v)
+  }
+}
+
+fn ClientCore::chat_profile_reader(self : ClientCore, station : String, part : base_codec::Json) -> (String) -> base_codec::Json {
+  let profiles : Map[String, base_codec::Json] = Map::new()
+  fn(id : String) -> base_codec::Json {
+    if !present::cj_is_obj(part) { return base_codec::Json::Null }
+    match profiles.get(id) {
+      Some(profile) => profile
+      None => {
+        let profile = self.profile_shown(station, store::station_view_part(self.db, station, "profiles", profile=Some(id)))
+        profiles.set(id, profile)
+        profile
+      }
+    }
+  }
+}
+
+fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost, part : base_codec::Json, profile : (String) -> base_codec::Json) -> views::ChatReads {
   let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
-  let agents = chat_agent_reads(self.choose_overview_or_null(station), c)
   views::ChatReads::{
-    model_short: agents.model_short,
-    overview_parts: agents.overview_parts,
+    model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, host.lang) },
+    overview_parts: fn(raw : base_codec::Json, connect : Option[String]) -> Array[(String, base_codec::Json)] {
+      let overview = match present::cj_string(raw, "profile") {
+        Some(id) if present::cj_is_obj(part) => present::cj_with(part, "profiles", base_codec::json_arr([profile(id)]))
+        _ => part
+      }
+      present::chat_agent_overview_parts(overview, raw, connect, c)
+    },
     agy_text: fn(path : String) -> Option[String] { self.agy_text_of(station, path) },
     agy_wanted: fn(path : String, key : Option[String]) -> Unit { self.agy_text_wanted(station, path, key) },
     elsewhere: views::no_elsewhere,
@@ -414,7 +460,7 @@ fn ClientCore::answer_pending_chat_topic(
         lang=host.lang,
         online=self.chat_online(host, st),
       )
-      Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(key), outbox_kept_of(op.queue), [], host), None))
+      Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(key), outbox_kept_of(op.queue), [], host, self.chat_overview(st)), None))
     }
   }
 }

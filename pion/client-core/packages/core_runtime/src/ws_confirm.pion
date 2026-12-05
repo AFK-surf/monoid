@@ -252,6 +252,10 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String, done :
     now_done()
     return
   }
+  match sess.comma {
+    Some(comma) => { comma_workspace_read_k(sess, comma, ws_id, now_done); return }
+    None => ()
+  }
   match sess.cloud {
     None => now_done()
     Some(cs) => {

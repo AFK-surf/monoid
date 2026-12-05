@@ -163,7 +163,7 @@ test "value_slider_node: lazy clear liquid glass lens on press, zero relayout du
     t.move_to(x1, y)
     t.run_for(part_whole_ms / 2.0)
     for f in t.tree_frames() {
-      { let __mbt_aa_21 = f.laid; let __mbt_aa_22 = 0; let __mbt_aa_23 : String = "mode=\{mode}: slider drag must not trigger relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at slider_node_wbtest.mbt:152" + ": " + __mbt_aa_23) } }
+      { let __mbt_aa_21 = f.laid; let __mbt_aa_22 = 0; let __mbt_aa_23 : String = "mode=\{mode}: slider drag must not trigger relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_21 == __mbt_aa_22) { panic("assert_eq failed at slider_node_wbtest.mbt:152" + ": " + __mbt_aa_23) } }
     }
     t.release(x1, y)
     t.run_for(slider_past_ms)
@@ -231,7 +231,7 @@ test "value_slider_node: unified iOS 27 crisp 6pt track and ~60x36pt clear pill 
   t.move_to(x1, y)
   t.run_for(part_whole_ms / 2.0)
   for f in t.tree_frames() {
-    { let __mbt_aa_48 = f.laid; let __mbt_aa_49 = 0; let __mbt_aa_50 : String = "value_slider_node drag must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at slider_node_wbtest.mbt:226" + ": " + __mbt_aa_50) } }
+    { let __mbt_aa_48 = f.laid; let __mbt_aa_49 = 0; let __mbt_aa_50 : String = "value_slider_node drag must not relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_48 == __mbt_aa_49) { panic("assert_eq failed at slider_node_wbtest.mbt:226" + ": " + __mbt_aa_50) } }
   }
 
   // Release and settle: track & fill return to 6pt.

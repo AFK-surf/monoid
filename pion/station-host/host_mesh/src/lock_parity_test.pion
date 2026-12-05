@@ -357,7 +357,7 @@ test "P2-1 & P2-2: authenticated device id binding, floor cache hash key, and pe
   let p_gen = lp_person_genesis("alice", owner_seed, "alice-app")
   let _ = take_person_chain(store, "alice", ws, [p_gen], false, 1700000040.0)
   let builds = DeviceBuilds::new()
-  builds.saw(store, owner_pk, Some(9250), 1700000040L)
+  builds.saw(store, owner_pk, Some(9250L), 1700000040L)
   let pb = builds.of_person_devices(store, "alice", 1700000040.0)
   debug_assert(form::json_stringify(pb).contains("9250"), "P2-2: person builds includes device build")
   // P2-1: moved_floor_cache_key changes when tail entry hash changes at the same chain length.

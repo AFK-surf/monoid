@@ -24,16 +24,15 @@ let MOVE_FAILED_DISMISSED_META : String = "moveFailedDismissed"
 let MOVE_FAILED_DISMISSED_LIMIT : Int = 200
 
 /// The name a station goes by in its workspace (`views.ts` `stationName`): its listed name, else its id.
-fn ClientCore::chat_station_name(self : ClientCore, station : String, host : TopicHost) -> String {
+fn ClientCore::chat_station_name(self : ClientCore, station : String) -> String {
   let at = station.index_of("/")
   if at < 0 {
     return ""
   }
-  let briefs = self.confirmed_station_briefs(station.slice(0, at), is_online=host.is_online, lang=Some(host.lang))
-  for b in briefs {
-    if b.address == station {
-      return b.name
-    }
+  let id = station.slice(at + 1, station.length())
+  if !self.can_read_station_key(station, "chats:" + station) { return id }
+  for s in self.choose_ws_stations(station.slice(0, at)) {
+    if cj_string(s, "id") == Some(id) { return cj_string(s, "name").unwrap_or(id) }
   }
   station.slice(at + 1, station.length())
 }
@@ -177,9 +176,10 @@ fn ClientCore::with_chat_station(
   kept : views::OutboxKept,
   row_agents : Array[base_codec::Json],
   host : TopicHost,
+  overview : base_codec::Json,
 ) -> base_codec::Json {
   let lang = host.lang
-  let name = self.chat_station_name(station, host)
+  let name = self.chat_station_name(station)
   let ws = choose_scope_of(station)
   // (its link as its stream said it last, `views.ts` `link`: its state, why in words, coming back or tried again, why
   // it is down; as the chat says it where no link of it is kept)
@@ -203,7 +203,6 @@ fn ClientCore::with_chat_station(
     Some(c) => out = present::cj_with(out, "connection", c)
     None => ()
   }
-  let overview = self.choose_overview_or_null(station)
   let role = self.ws_view_role(ws, false)
   let manager = role == "owner" || role == "admin"
   let dismissed = match store::get_device_prefs(self.db) {
@@ -270,7 +269,7 @@ fn ClientCore::with_chat_station(
     move_keys.push(match cj_string(present::cj_get(a, "session").unwrap_or(base_codec::Json::Null), "key") { Some(k) => k; None => "" })
   }
   let mv = present::cj_get(overview, "move").unwrap_or(base_codec::Json::Null)
-  let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id, host) }
+  let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
   match views::moving_of(present::cj_get(mv, "chats").unwrap_or(base_codec::Json::Null), move_keys, named, lang) {
     Some(m) => out = present::cj_with(out, "moving", m)
     None => {
@@ -615,7 +614,7 @@ fn ClientCore::with_chats_moves(self : ClientCore, v : base_codec::Json, ws : St
   if moves.keys().length() == 0 {
     return v
   }
-  let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id, host) }
+  let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
   let gone : Map[String, Map[String, Double]] = Map::new()
   let moved = fn(row : base_codec::Json) -> base_codec::Json {
     let st = cj_string(row, "station").unwrap_or("")

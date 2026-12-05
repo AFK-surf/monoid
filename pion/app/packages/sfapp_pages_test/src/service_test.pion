@@ -211,7 +211,7 @@ test "a service's page as the width moves its bar under it and back (a finger's,
   let reload_y = fn() { mbt_compat::opt_unwrap(t.query(.Button, label="刷新")).rect.1 }
   let views_at_first = t.views().length()
   let native = t.native_nodes()
-  { let __mbt_aa_61 = native.length(); let __mbt_aa_62 = 1; let __mbt_aa_63 : String = "the page's view: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = native; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_61 == __mbt_aa_62) { panic("assert_eq failed at service_test.mbt:194" + ": " + __mbt_aa_63) } }
+  { let __mbt_aa_61 = native.length(); let __mbt_aa_62 = 1; let __mbt_aa_63 : String = "the page's view: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = native; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_node_id(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_61 == __mbt_aa_62) { panic("assert_eq failed at service_test.mbt:194" + ": " + __mbt_aa_63) } }
   { let __mbt_aa_64 = reload_y() < 100.0; let __mbt_aa_65 : String = "wide: its bar over the page"; if !(__mbt_aa_64) { panic("assertion failed at service_test.mbt:195: " + __mbt_aa_65) } }
   t.resize(480.0, 800.0)
   t.run_for(ui::move_most_ms)

@@ -128,7 +128,7 @@ test "a video closed, the frame it shows grabbed and its answer late (past a who
         let (x, y, w, h) = b.rect
         t.tap(x + w / 2.0, y + h / 2.0)
       }, _ => panic("unreachable") }
-      other => { let __mbt_aa_17 = "the tree's button: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = other; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at viewer_media_wbtest.mbt:112: " + __mbt_aa_17) }
+      other => { let __mbt_aa_17 = "the tree's button: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = other; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(invar_dbg_sem_node(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at viewer_media_wbtest.mbt:112: " + __mbt_aa_17) }
     }
     t.run_for(ui::frame_period_default)
     { let __mbt_aa_18 = (pressed, media_closed(t)); let __mbt_aa_19 = ([1], 0); let __mbt_aa_20 : String = "the button under it pressed, its player not closed"; if !(__mbt_aa_18 == __mbt_aa_19) { panic("assert_eq failed at viewer_media_wbtest.mbt:115" + ": " + __mbt_aa_20) } }

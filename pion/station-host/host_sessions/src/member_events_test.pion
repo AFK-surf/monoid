@@ -121,7 +121,7 @@ test "a member's stream coming back is told its viewer's overview as it is now; 
   let ev = open_member_events(dir, db, None)
   let home = viewer_of("w1", true, "member")
   let joined = viewer_of("w2", false, "member")
-  let of = fn(v : host_mesh::Viewer) -> String { "{\"of\":\"" + v.workspace + "\"}" }
+  let of = fn(v : host_mesh::Viewer) -> Option[String] { Some("{\"of\":\"" + v.workspace + "\"}") }
   let (fresh, resumed) = ev.first_told(home, "zh", None, of)
   debug_assert(!resumed && !fresh.contains("event: overview"), "a fresh stream reads its overview as it links")
   let at = ev.log.at()
@@ -132,4 +132,10 @@ test "a member's stream coming back is told its viewer's overview as it is now; 
   let (lost, gone_on) = ev.first_told(home, "zh", Some("nope.1"), of)
   debug_assert(!gone_on && lost.contains("event: missed"), "from where the log no longer goes: told it missed something")
   db.close()
+}
+
+test "an overview follows the connection's admitted role when the same device reconnects" {
+  let member = viewer_of("w1",true,"member")
+  let watcher = host_mesh::Viewer::{..member,role:"viewer"}
+  debug_assert(overview_key(member,"en") != overview_key(watcher,"en"),"overview request privileges follow the connection")
 }

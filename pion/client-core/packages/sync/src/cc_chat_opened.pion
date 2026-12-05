@@ -66,6 +66,7 @@ pub fn ClientCore::chat_opened_entries(
   }
   // (each one's station where it is now (`#openedAt`) and session)
   let asked : Array[(base_codec::Json, String, String)] = []
+  let origins : Array[(String, String)] = []
   for o in raw {
     let session = match present::hw_str(o, "session") {
       Some(s) => s
@@ -75,17 +76,20 @@ pub fn ClientCore::chat_opened_entries(
       Some(there) if there.length() > 0 => choose_scope_of(station) + "/" + there
       _ => station
     }
-    let at = match store::resolve_chat_now(self.db, named, session) {
-      sql::SqlResult::Ok(Some(loc)) => loc.station
-      _ => named
-    }
-    asked.push((o, at, session))
+    asked.push((o, named, session))
+    origins.push((named, session))
   }
-  // (found together, of the stations this account may read alone)
+  let moved = match store::moved_stations_for(self.db, origins) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => Map::new()
+  }
   let targets : Array[(String, String)] = []
-  for a in asked {
-    if self.can_read_station(a.1) {
-      targets.push((a.1, a.2))
+  for i in 0..<asked.length() {
+    let (o, named, session) = asked[i]
+    let at = moved.get(named + "\u{1}" + session).unwrap_or(named)
+    asked[i] = (o, at, session)
+    if self.can_read_station(at) {
+      targets.push((at, session))
     }
   }
   let found = match store::chat_named_many(self.db, targets, archived_records) {
@@ -93,20 +97,21 @@ pub fn ClientCore::chat_opened_entries(
     sql::SqlResult::Err(_) => Map::new()
   }
   // (the stations each workspace has, asked once, of a workspace this account may read)
-  let stations_in : Map[String, Array[views::StationBrief]] = Map::new()
+  let stations_in : Map[String, Array[base_codec::Json]] = Map::new()
   let place_of = fn(at : String) -> Option[present::OpenedPlace] {
+    if !self.can_read_station_key(at, "chats:" + at) { return None }
     let ws = choose_scope_of(at)
     let list = match stations_in.get(ws) {
       Some(l) => l
       None => {
-        let l = if self.can_read_workspace(ws) { self.station_briefs_for_scope(ws, lang=Some(lang)) } else { [] }
+        let l = self.choose_ws_stations(ws)
         stations_in.set(ws, l)
         l
       }
     }
     for b in list {
-      if b.address == at {
-        return Some(present::OpenedPlace::{ name: b.name, emoji: b.emoji, icon: b.icon, several: list.length() > 1 })
+      if ws + "/" + cj_string(b, "id").unwrap_or("") == at {
+        return Some(present::OpenedPlace::{ name: cj_string(b, "name").unwrap_or(cj_string(b, "id").unwrap_or("")), emoji: cj_string(b, "emoji"), icon: cj_string(b, "icon"), several: list.length() > 1 })
       }
     }
     None

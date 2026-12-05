@@ -580,7 +580,7 @@ fn apply_review_outcome(w : World, db : sql_db::Db, data : String, o : ReviewOut
   dec_apply_review_outcome_with_policy(db, o, cur_policy_at, now_enabled, now_model, now)
 }
 
-fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : DecisionsDone, overview_for : (Option[host_mesh::Viewer]) -> base_codec::Json) -> Bool {
+fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : DecisionsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, pending : PendingOverviews) -> Bool {
   match done {
     Refreshed(ask, results) => {
       for item in results {
@@ -590,15 +590,12 @@ fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : Decisi
           Err(_) => ()
         }
       }
-      ask.answer(200, "application/json", base_codec::json_stringify(overview_for(Some(ask.viewer))))
+      pending.answer_or_park(ask, Direct, overview_for(Some(ask.viewer)))
       true
     }
     ReviewQueued(ask, res) => {
       match res {
-        Ok(queued) => ask.answer(200, "application/json", base_codec::json_stringify(base_codec::json_obj([
-          ("queued", base_codec::json_int(queued)),
-          ("overview", overview_for(Some(ask.viewer))),
-        ])))
+        Ok(queued) => pending.answer_or_park(ask, WithIntField("queued", queued), overview_for(Some(ask.viewer)))
         Err(why) => ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))])))
       }
       false
@@ -657,8 +654,9 @@ fn decisions_route(
   sweep : ReviewSweep,
   ask : host_mesh::MemberAsk,
   path : String,
-  overview : () -> base_codec::Json,
+  overview : () -> OverviewBuild,
   changed : () -> Unit,
+  pending : PendingOverviews,
 ) -> Option[Option[host_http::Reply]] {
   let words = member_words(w, owner.data, ask.headers)
   if ask.method == "PUT" && (path == "/automatic-decisions" || loose_path(path, ["automatic-decisions"])) {
@@ -693,11 +691,11 @@ fn decisions_route(
         ("model", match model { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
       ])),
     ])
-    let ans = saved_view(w, owner, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "automaticDecisions", cfg_val) }, overview, changed)
-    if ans.status == 200 && enabled && (!was_enabled || prev_model != model.unwrap_or("")) {
+    let ans = saved_view(w, db, owner, ask, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "automaticDecisions", cfg_val) }, overview, changed, pending)
+    if ans is None && enabled && (!was_enabled || prev_model != model.unwrap_or("")) {
       maybe_trigger_decisions_sweep(w, db, owner, pool, sweep)
     }
-    return Some(Some(ans))
+    return Some(ans)
   }
   if ask.method == "PUT" && (path == "/automatic-decisions/policy" || loose_path(path, ["automatic-decisions", "policy"])) {
     if !ask.viewer.manages() { return Some(Some(said(403, words.tr("station.decisions.managersOnlyPolicy", [])))) }
@@ -706,6 +704,7 @@ fn decisions_route(
       Ok(p) => p
       Err(e) => return Some(Some(said(400, e)))
     }
+    match pending.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
     let ws = if ask.viewer.home { None } else { Some(ask.viewer.workspace) }
     let author = base_codec::json_obj([
       ("kind", base_codec::json_str("person")),
@@ -717,7 +716,8 @@ fn decisions_route(
       return Some(Some(said(500, "cannot save policy")))
     }
     changed()
-    return Some(Some(reply(200, base_codec::json_stringify(overview()))))
+    pending.answer_or_park(ask, Direct, overview())
+    return Some(None)
   }
   if ask.method == "POST" && (path == "/automatic-decisions/review" || loose_path(path, ["automatic-decisions", "review"])) {
     if !ask.viewer.manages() { return Some(Some(said(403, words.tr("station.decisions.managersOnlyReview", [])))) }

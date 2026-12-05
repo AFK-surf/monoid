@@ -131,6 +131,7 @@ pub enum Request {
   Profiled(ProfileDone)
   SiteSigninFound(SiteSigninReady)
   SiteSigninPostFailed(String)
+  ReplaySiteSignins
   SiteSigninFilled(SiteSigninFilled)
   // A chat's title a model made, to keep and answer with (member_infer.pion).
   Titled(TitleDone)
@@ -139,7 +140,7 @@ pub enum Request {
   // Automatic-decision refresh or review completed off-thread (decisions_member.pion).
   Decisions(DecisionsDone)
   // A profile created on the wait pool (POST /profiles or /profiles/machine): answer with scrubbed viewer overview & publish (P0).
-  ProfileCreated(String, host_mesh::MemberAsk)
+  ProfileCreated(String, host_mesh::MemberAsk, Bool)
   // A handoff's chat to open (member_handoff.pion `handoff_open`), its answer as JSON.
   HandoffOpen(String,Channel[String])
   // A machine session going on in a chat, as far as the wait pool took it (machine_sessions.pion).

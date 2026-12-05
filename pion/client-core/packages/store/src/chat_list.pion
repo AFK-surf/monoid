@@ -954,6 +954,7 @@ fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::
     base_codec::Json::Obj(fs) => fs
     _ => []
   }
+  let cloud_seen = base_codec::json_get(ws_st, "last_seen")
   let ov_fields : Array[(String, base_codec::Json)] = match ov_opt {
     Some(base_codec::Json::Obj(fs)) => fs
     _ => []
@@ -985,6 +986,19 @@ fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::
   }
   if seen.get("id").is_none() && sid.length() > 0 {
     out.push(("id", base_codec::json_str(sid)))
+  }
+  match cloud_seen {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n.floor() == n => {
+      let mut wrote = false
+      for i in 0..<out.length() {
+        if out[i].0 == "lastSeen" {
+          out[i] = ("lastSeen", base_codec::json_num(n))
+          wrote = true
+        }
+      }
+      if !wrote { out.push(("lastSeen", base_codec::json_num(n))) }
+    }
+    _ => ()
   }
   base_codec::json_stringify(base_codec::json_obj(out))
 }

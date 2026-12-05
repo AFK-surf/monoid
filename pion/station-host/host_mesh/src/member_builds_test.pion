@@ -44,23 +44,23 @@ test "parity(device-builds): saw deduplicates same-day, keeps highest build, wri
   let t0 = 1800000000L
   let day = 86400L
 
-  b.saw(store, "dev-bob", Some(9007), t0)
+  b.saw(store, "dev-bob", Some(9007L), t0)
   debug_assert(match b.rows.get("dev-bob") { Some((9007, at)) => at == t0; _ => false }, "initial 9007")
 
   // Same build, same day: timestamp unchanged (no write).
-  b.saw(store, "dev-bob", Some(9007), t0 + 600L)
+  b.saw(store, "dev-bob", Some(9007L), t0 + 600L)
   debug_assert(match b.rows.get("dev-bob") { Some((9007, at)) => at == t0; _ => false }, "same build same day not updated")
 
   // Rising build, same day: updated.
-  b.saw(store, "dev-bob", Some(9008), t0 + 600L)
+  b.saw(store, "dev-bob", Some(9008L), t0 + 600L)
   debug_assert(match b.rows.get("dev-bob") { Some((9008, at)) => at == t0 + 600L; _ => false }, "rising build updated")
 
   // Lower build, same day: ignored, keeps highest.
-  b.saw(store, "dev-bob", Some(9007), t0 + 700L)
+  b.saw(store, "dev-bob", Some(9007L), t0 + 700L)
   debug_assert(match b.rows.get("dev-bob") { Some((9008, at)) => at == t0 + 600L; _ => false }, "lower build same day ignored")
 
   // Next day, same build: timestamp refreshed.
-  b.saw(store, "dev-bob", Some(9008), t0 + 600L + day)
+  b.saw(store, "dev-bob", Some(9008L), t0 + 600L + day)
   debug_assert(match b.rows.get("dev-bob") { Some((9008, at)) => at == t0 + 600L + day; _ => false }, "next day refreshed")
 
   // Device that sent no build header: recorded as -1.
@@ -103,7 +103,7 @@ test "parity(device-builds): saw deduplicates same-day, keeps highest build, wri
     "reloaded dev-alice at exact",
   )
   // Unlisted device is excluded from of_ids.
-  b2.saw(store, "dev-dave", Some(9100), t0 + 2L * day)
+  b2.saw(store, "dev-dave", Some(9100L), t0 + 2L * day)
   let view2 = b2.of_ids(store, allowed, t0 + 2L * day)
   let devs_v2 = form::json_field(Some(view2), "devices")
   match devs_v2 {

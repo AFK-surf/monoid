@@ -23,6 +23,12 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   }
   if op == "budget.viewWork" { return budget_view_work(args, sess) }
   if op == "budget.replay" { return budget_replay(args, sess) }
+  if op == "budget.entries" {
+    return match sess.core.events.apply_thread_entries(j_i(args, "thread"), args, quiet=true) {
+      sql::SqlResult::Ok(n) => ok_resp(base_codec::json_int(n))
+      sql::SqlResult::Err(e) => err_resp(e.message)
+    }
+  }
   if op == "budget.live" {
     sess.core.transcript_live_told(j_s(args, "station"), get_json(args, "event"))
     return ok_resp(base_codec::json_bool(true))
@@ -51,10 +57,15 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
   if op != "budget.open" { return err_resp("unknown budget operation") }
   sess.core.stop()
   let sh = make_real_sqlite_shell(sess.rt, world)
-  sess.db = match sql::Sql::open(sh, "budget") {
+  sess.db = if j_b(args, "openAccount") {
+    match store::open_account_db(sh, "budget", slack_read=Some(sync::slack_read_item)) {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  } else { match sql::Sql::open(sh, "budget") {
     sql::SqlResult::Ok(db) => db
     sql::SqlResult::Err(e) => return err_resp(e.to_string())
-  }
+  } }
   sess.core = sync::ClientCore::new(j_s(args, "workspace"), j_s(args, "station"), sess.rt, sess.db, make_noop_transport(), fn() -> Unit {})
   sess.core.set_viewer(j_s(args, "email"), sub=j_s(args, "sub"), role="owner")
   sess.core.note_station_link(sess.core.station, sync::ConnectionState::Connected)

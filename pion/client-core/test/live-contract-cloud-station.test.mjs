@@ -22,6 +22,8 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { gzipSync, zstdCompressSync } from "node:zlib";
+import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -77,11 +79,22 @@ const STATION = {
   countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
   buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
 };
+const hubRoutes = read("station/src/api/routes/hub.ts");
+const sessionRoutes = read("station/src/api/routes/sessions.ts");
+const openSession = regexAfter(sessionRoutes, "station/src/api/routes/sessions.ts", "([^/]+))?(?:");
+const movedRoute = regexAfter(hubRoutes, "station/src/api/routes/hub.ts", "pattern: /^\\/moved");
+const markRoutes = read("station/src/mesh/serve.ts");
+const paceRoutes = read("station/src/api/routes/accounts.ts");
 const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "client/core-ts/src/station/oldest.ts", "OLDEST_STATION");
 
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
+  ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
+  ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
+  ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
+  ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
+
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
   ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
   ["cloud/src/index.ts", indexTs, ['if (typeof body.all !== "boolean") return reply({ error: "invalid_request" }, 400);', 'if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request);']],
@@ -606,6 +619,31 @@ class Loopback {
       res.on("close", () => this.sse.delete(res));
       return;
     }
+    if (method === "GET" && movedRoute.test(p)) {
+      const after = url.searchParams.get("after");
+      const limit = Number(url.searchParams.get("limit"));
+      if (after === null || !Number.isInteger(limit) || limit < 1 || limit > 500) {
+        return this.#refuse(res, `GET ${p}: invalid page ${url.search}`, 400, "bad_request");
+      }
+      return this.#json(res, 200, { moved: [], complete: true }, headers);
+    }
+    if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
+    if (method === "GET" && this.fileFixture) {
+      const match = openSession.exec(p);
+      if (match?.[1] === "s-1" && match[2] === "peek") {
+        const file = url.searchParams.get("path");
+        if (file !== this.fileFixture.path) {
+          return this.#refuse(res, `GET ${p}: wrong Windows path ${file}`, 400, "bad_request");
+        }
+        const json = JSON.stringify({ kind: "text", path: file, text: "report" });
+        const encoding = this.fileFixture.encoding;
+        if (!encoding) return this.#json(res, 200, JSON.parse(json), headers);
+        const bytes = encoding === "gzip" ? gzipSync(json) : zstdCompressSync(json);
+        res.writeHead(200, { ...headers, "content-type": "application/json", "content-encoding": encoding });
+        res.end(this.fileFixture.cut ? bytes.subarray(0, -1) : bytes);
+        return;
+      }
+    }
     if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
     if (method === "GET" && p === "/chats") {
       const kind = url.searchParams.get("shared") === "1" ? "shared"
@@ -621,6 +659,9 @@ class Loopback {
       }
     }
     if (method === "GET" && p === "/lock") return this.#json(res, 200, { serves: ["told"], head: null, entries: [] }, headers);
+    if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
+      return this.#json(res, 200, this.threadPage, headers);
+    }
     if (method === "POST" && p === "/threads/1/messages") {
       let body;
       try {
@@ -874,6 +915,24 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     assert.equal(station.posted.length, 1);
     assert.equal(station.posted[0].text, "contract hello");
     // every station request said this core's build (`stillfail-build`), and none was under OLDEST_CORE
+    await station.heard((e) => e.path === "/moved");
+    await station.heard((e) => e.path === "/station-marks");
+    const file = String.raw`C:\work\报告.md`;
+    station.fileFixture = { path: file };
+    const params = { station: STATION_ID, key: "s-1", path: file };
+    const preview = await core.call(18, "file.peek", params);
+    assert.equal(preview.ok?.kind, "text", JSON.stringify(preview));
+    for (const [i, encoding] of ["gzip", "zstd"].entries()) {
+      station.fileFixture = { path: file, encoding, cut: true };
+      const cut = await core.call(20 + 2 * i, "file.peek", params);
+      assert.ok(cut.error, `a cut ${encoding} reply fails: ${JSON.stringify(cut)}`);
+      station.fileFixture.cut = false;
+      const whole = await core.call(21 + 2 * i, "file.peek", params);
+      assert.equal(whole.ok?.kind, "text", JSON.stringify(whole));
+    }
+    const fileAsks = station.seen.filter((e) => e.path === "/sessions/s-1/peek");
+    assert.equal(fileAsks.length, 5);
+    for (const ask of fileAsks) assert.equal(ask.headers["accept-encoding"], "zstd", "regular reads opt into station compression");
     const stationAsks = station.seen.filter((e) => !e.path.startsWith("/v1/"));
     assert.ok(stationAsks.length >= 4);
     for (const e of stationAsks) assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
@@ -1165,12 +1224,16 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     await settle(core, cloud);
 
     state.step = "said nowhere";
+    // Finish pending atomic writes before looking through the files the core kept.
+    core.proc.stdin.end();
+    await core.exited;
+    const keptFiles = filesUnder(dataDir);
     // no password in anything the core said, logged or kept; no token in anything it said
     const said = JSON.stringify(core.messages);
     for (const secret of [REVIEW.password, SECOND.password, WRONG, "too-short"]) {
       assert.ok(!said.includes(secret), `the core said a password: ${secret}`);
       assert.ok(!core.stderr.includes(secret), `the core logged a password: ${secret}`);
-      for (const [file, bytes] of filesUnder(dataDir)) assert.ok(!bytes.includes(Buffer.from(secret)), `${file} keeps a password`);
+      for (const [file, bytes] of keptFiles) assert.ok(!bytes.includes(Buffer.from(secret)), `${file} keeps a password`);
     }
     // (every token given a password sign-in, of a session ended since too)
     for (const [token, a] of cloud.issued) {
@@ -1274,6 +1337,8 @@ test("a new directory owner signs the same account in again after a refused seco
   await next.exited;
   const restarted = start();
   assert.ok((await restarted.waitFor(m => m.auth || m.fatal)).auth);
+  // (its own start reads /v1/me too: one answered after this call's makes this one's stale, so wait it out first)
+  await settle(restarted, cloud);
   const result = await restarted.call(3, "cloud.sync");
   assert.equal(result.ok?.email, account.email, JSON.stringify(result));
   assert.equal(saved().session, later.session);
@@ -1472,3 +1537,105 @@ test("confirmed 401 eviction deletes the former credentials in the running proce
 });
 
 formerAccountCases(Core, Loopback, signedIn, untilFile, WS);
+
+test("live contract: a subscribed tail follows entries after a temporary gap closes", { timeout: 60_000 }, async t => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-tail-"));
+  signedIn(dataDir, station);
+  const core = new Core(dataDir, station.origin);
+  const state = { step: "connect" };
+  onAbort(t, core, station, state);
+  try {
+    await core.waitFor(m => m.id === 0 && m.auth);
+    await core.call(9, "client.device", { app: "desktop", build: BUILD });
+    assert.equal((await core.call(1, "station.connect", { station: STATION_ID })).ok?.connecting, true);
+    await station.heard(e => e.path === "/events");
+    const seqs = last => Array.from({ length: last }, (_, i) => i + 1);
+    core.send({ id: 10, subscribe: { topic: "chat", station: STATION_ID, thread: 1 } });
+    const initial = await core.waitFor(m => m.id === 10 && m.value, "open chat");
+    let value = initial.value;
+    let cursor = core.messages.indexOf(initial) + 1;
+    for (const [ns, last, newer] of [[seqs(50), 50, false], [[52], 50, true], [[51, 53], 53, false]]) {
+      const newest = ns.at(-1);
+      state.step = "commit through " + newest;
+      station.threadPage = { last: newest, entries: ns.map(n => ({ thread: 1, n, kind: "message", text: "Line " + n })) };
+      station.pushSse("chat-changed", { thread: 1 }, "abc." + newest);
+      while (value.lastEntry !== last || value.newer !== newer) {
+        const frame = await core.waitFor(m => m.id === 10 && core.messages.indexOf(m) >= cursor, state.step);
+        cursor = core.messages.indexOf(frame) + 1;
+        value = frame.value ?? applyKeyed(value, frame.delta);
+      }
+      assert.deepEqual(value.messages.map(m => m.seq), seqs(last));
+    }
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: a bounded chat keeps its saved anchor and fills the window after a gap closes", { timeout: 60_000 }, async t => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-anchor-"));
+  signedIn(dir, station);
+  let core = new Core(dir, "");
+  const state = { step: "seed the thread summary" };
+  try {
+    await core.waitFor(m => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+      db.prepare("INSERT INTO thread(station,id,listed,last,json) VALUES (?,1,1,400,?)")
+        .run(WS + "/" + STATION_ID, JSON.stringify({ id: 1, last: 400 }));
+    } finally { db.close(); }
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor(m => m.id === 0 && m.auth);
+    await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    const target = { station: ok.station, thread: 1 };
+    assert.equal(target.station, WS + "/" + STATION_ID);
+    await station.heard(e => e.path === "/events");
+    const seqs = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+    const commit = async (ns, held) => {
+      state.step = "commit " + ns[0] + " through " + ns.at(-1);
+      station.threadPage = { last: 400, entries: ns.map(n => ({ thread: 1, n, kind: "message", text: "Line " + n })) };
+      station.pushSse("chat-changed", { thread: 1 }, "abc." + held);
+      // Wait until the core itself sees this batch in SQLite before replacing the station reply.
+      for (;;) {
+        const reply = await core.call(settleIds++, "chat.find", { ...target, query: "" });
+        assert.ok(reply.ok, JSON.stringify(reply));
+        if (reply.ok.held === held) break;
+      }
+    };
+    await commit(seqs(50, 110), 61);
+    assert.equal((await core.call(3, "chat.place", { ...target, seq: 100, offset: 2 })).ok, null);
+    const subscribe = id => core.send({ id, subscribe: { topic: "chat", ...target } });
+    subscribe(10);
+    const opening = await core.waitFor(m => m.id === 10 && m.value);
+    const check = (value, last) => {
+      assert.equal(value.at, 100);
+      assert.deepEqual(value.messages.map(m => m.seq), seqs(50, last));
+    };
+    check(opening.value, 110);
+    await commit(seqs(112, 149), 99);
+    await commit([111], 100);
+    // A round trip lets the runtime drain the commit before we inspect the active subscription.
+    await core.call(settleIds++, "prefs.get");
+    const active = core.messages.slice(core.messages.indexOf(opening) + 1).filter(m => m.id === 10)
+      .reduce((value, frame) => frame.value ?? applyKeyed(value, frame.delta), opening.value);
+    check(active, 149);
+    subscribe(11);
+    check((await core.waitFor(m => m.id === 11 && m.value)).value, 149);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

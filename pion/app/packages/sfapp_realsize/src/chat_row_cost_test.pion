@@ -109,8 +109,8 @@ test "the frame a workspace is switched in on 小屏 at real size makes, lets go
       // (the tree's counts of the frames drawn, one a frame sd_frames saw: the switch's own)
       let f = t.tree_frames()
       { let __mbt_aa_5 = f.length(); let __mbt_aa_6 = frames.length(); if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at chat_row_cost_test.mbt:89") } }
-      mbt_compat::mbt_println(("SWITCHCOST \{mbt_compat::mbt_debug_render(((f[i]).__mbt_debug_repr()))}").to_string())
-      { let __mbt_aa_7 = f[i].made <= switch_frame_most.0 && f[i].let_go <= switch_frame_most.1 && f[i].laid <= switch_frame_most.2; let __mbt_aa_8 : String = "\{mbt_compat::mbt_debug_render(((f[i]).__mbt_debug_repr()))}"; if !(__mbt_aa_7) { panic("assertion failed at chat_row_cost_test.mbt:91: " + __mbt_aa_8) } }
+      mbt_compat::mbt_println(("SWITCHCOST \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f[i]))}").to_string())
+      { let __mbt_aa_7 = f[i].made <= switch_frame_most.0 && f[i].let_go <= switch_frame_most.1 && f[i].laid <= switch_frame_most.2; let __mbt_aa_8 : String = "\{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f[i]))}"; if !(__mbt_aa_7) { panic("assertion failed at chat_row_cost_test.mbt:91: " + __mbt_aa_8) } }
     }
     _ => { { let __mbt_aa_4 = "not switched"; panic("abort: fail at chat_row_cost_test.mbt:86: " + __mbt_aa_4) } }
   }

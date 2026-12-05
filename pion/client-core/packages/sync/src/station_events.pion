@@ -289,7 +289,7 @@ pub fn sql_chat_upsert() -> String {
   names.join(", ") +
   ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, " +
   exprs.join(", ") +
-  " FROM (SELECT ? AS json) AS r WHERE true"
+  " FROM (SELECT ? AS json) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6)"
 }
 
 pub fn sql_thread_upsert() -> String {
@@ -859,6 +859,7 @@ pub struct StationEvents {
   mut on_entry_client_key : (sql::Burst, Int, Int, String) -> sql::SqlResult[Unit]
   mut on_chat_client_key : (sql::Burst, String, String) -> sql::SqlResult[Unit]
   mut on_connected : () -> Unit
+  mut on_contact : () -> Unit
   mut on_lock_payload : (base_codec::Json) -> Unit
   mut on_lock_apply : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_missed : () -> Unit
@@ -870,8 +871,9 @@ pub struct StationEvents {
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
   // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
+  mut on_entry_written : (Int, Int) -> Unit
   mut log_indices : Option[LogIndices]
-  mut on_overview_written : (String, Bool) -> Unit
+  mut on_overview_written : (String, Bool, Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
   rows_told : Array[RowTold]
@@ -936,6 +938,7 @@ pub fn StationEvents::new(
   transport : StationTransport,
 ) -> StationEvents {
   StationEvents::{
+    on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
     log_indices: None,
     workspace: workspace,
     station: station,
@@ -979,6 +982,7 @@ pub fn StationEvents::new(
     on_entry_client_key: fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
     on_chat_client_key: fn(_b : sql::Burst, _cid : String, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
     on_connected: fn() -> Unit {},
+    on_contact: fn() -> Unit {},
     on_lock_payload: fn(_j : base_codec::Json) -> Unit {},
     on_lock_apply: None,
     on_missed: fn() -> Unit {},
@@ -988,7 +992,7 @@ pub fn StationEvents::new(
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
-    on_overview_written: fn(_st : String, _origin : Bool) -> Unit {},
+    on_overview_written: fn(_st : String, _origin : Bool, _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     rows_told: [],
     rows_told_at: Map::new(),
@@ -1032,7 +1036,7 @@ pub fn StationEvents::set_on_memory_event(self : StationEvents, cb : (String, ba
 }
 
 /// What is told as the station's overview is written (by its stream, a patch or a read whole), once committed.
-pub fn StationEvents::set_on_overview_written(self : StationEvents, cb : (String, Bool) -> Unit) -> Unit {
+pub fn StationEvents::set_on_overview_written(self : StationEvents, cb : (String, Bool, Array[base_codec::Json]) -> Unit) -> Unit {
   self.on_overview_written = cb
 }
 
@@ -1058,6 +1062,7 @@ fn is_memory_event(name : String) -> Bool {
   name == "login-screen" ||
   name == "letters" ||
   name == "job-log" ||
+  name == "stationMarks" ||
   name == "billed-fallback" ||
   is_vault_event(name)
 }
@@ -1258,6 +1263,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_entry_client_key = fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
   self.on_chat_client_key = fn(_b : sql::Burst, _cid : String, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
   self.on_connected = fn() -> Unit { }
+  self.on_contact = fn() -> Unit { }
   self.on_lock_payload = fn(_j : base_codec::Json) -> Unit { }
   self.on_lock_apply = None
   self.on_missed = fn() -> Unit { }
@@ -1268,7 +1274,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
   self.clear_woke_callbacks()
-  self.on_overview_written = fn(_st : String, _origin : Bool) -> Unit { }
+  self.on_overview_written = fn(_st : String, _origin : Bool, _updates : Array[base_codec::Json]) -> Unit { }
+  self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
   self.admitted_gate = None

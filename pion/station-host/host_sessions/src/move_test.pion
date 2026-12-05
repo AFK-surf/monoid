@@ -47,6 +47,26 @@ test "GET /moved pages every chat shown there and none gone but not shown" {
   db.close()
 }
 
+test "GET /moved finds the first visible chat after 500 rows of another workspace" {
+  let db = move_db()
+  let _ = db.exec("WITH RECURSIVE keys(n) AS (VALUES (0) UNION ALL SELECT n+1 FROM keys WHERE n<500) INSERT INTO sessions SELECT printf('k%04d',n),CASE WHEN n<500 THEN 'handed:w2' ELSE 'handed:w3' END,NULL FROM keys")
+  let _ = db.exec("INSERT INTO handed_over SELECT key,'B',substr(ws,8),7,42,1 FROM sessions WHERE key LIKE 'k%'")
+  let page = match moved_rows(db, "w3", "w1", "", 500) {
+    Ok(rows) => rows
+    Err(e) => panic(e)
+  }
+  if page.length() != 1 || !(base_codec::json_get(page[0], "session") is Some(Str("k0500"))) {
+    panic("the first page must contain the one visible move")
+  }
+  if !(base_codec::json_get(moved_page_json(page, 500), "complete") is Some(Bool(true))) {
+    panic("short GET /moved page must report complete: true")
+  }
+  if !(base_codec::json_get(moved_page_json(page, 1), "complete") is Some(Bool(false))) {
+    panic("full GET /moved page must report complete: false")
+  }
+  db.close()
+}
+
 test "a chat said gone takes no letter here, from this station or another" {
   let db = move_db()
   debug_assert(can_accept_letter(db,"me").is_ok(),"one here takes it")

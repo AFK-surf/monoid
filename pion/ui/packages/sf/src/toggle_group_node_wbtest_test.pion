@@ -200,7 +200,7 @@ test "toggle_group_node: smooth NodeWay highlight transition with laid == 0 and 
     // Mid-transition (~70ms of 140ms): zero relayout, both old & new items strictly intermediate
     k.t.run_for(dur_ms / 2.0)
     for f in k.t.tree_frames() {
-      { let __mbt_aa_64 = f.laid; let __mbt_aa_65 = 0; let __mbt_aa_66 : String = "toggle_group_node selection fade must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_64 == __mbt_aa_65) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:201" + ": " + __mbt_aa_66) } }
+      { let __mbt_aa_64 = f.laid; let __mbt_aa_65 = 0; let __mbt_aa_66 : String = "toggle_group_node selection fade must not relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_64 == __mbt_aa_65) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:201" + ": " + __mbt_aa_66) } }
     }
     let mid_old = lifted_alpha_in("列表")
     let mid_new = lifted_alpha_in("分栏")
@@ -221,7 +221,7 @@ test "toggle_group_node: smooth NodeWay highlight transition with laid == 0 and 
     { let __mbt_aa_80 = mid_off > 0 && mid_off < full_a; let __mbt_aa_81 : String = "mid-transition deselect 分栏 alpha must be strictly intermediate: \{mid_off}"; if !(__mbt_aa_80) { panic("assertion failed at toggle_group_node_wbtest.mbt:219: " + __mbt_aa_81) } }
     k.t.run_for(ui::move_most_ms)
     for f in k.t.tree_frames() {
-      { let __mbt_aa_82 = f.laid; let __mbt_aa_83 = 0; let __mbt_aa_84 : String = "toggle_group_node empty fade-out must not relayout: \{mbt_compat::mbt_debug_render(((f).__mbt_debug_repr()))}"; if !(__mbt_aa_82 == __mbt_aa_83) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:222" + ": " + __mbt_aa_84) } }
+      { let __mbt_aa_82 = f.laid; let __mbt_aa_83 = 0; let __mbt_aa_84 : String = "toggle_group_node empty fade-out must not relayout: \{mbt_compat::mbt_debug_render(invar_dbg_tree_frame(f))}"; if !(__mbt_aa_82 == __mbt_aa_83) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:222" + ": " + __mbt_aa_84) } }
     }
     { let __mbt_aa_85 = tog2_on(k.t); if !(__mbt_aa_85 == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:224") } }
     { let __mbt_aa_86 = lifted_alpha_in("分栏"); let __mbt_aa_87 = 0; let __mbt_aa_88 : String = "settled empty 分栏 must fade to 0"; if !(__mbt_aa_86 == __mbt_aa_87) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:225" + ": " + __mbt_aa_88) } }

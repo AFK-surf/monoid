@@ -1,0 +1,84 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+  if station_sys::os_name() == "darwin" {
+    if let Some(helper) = DesktopHelper::new(w,data,assets) {
+      let mut encoded = false
+      let native = browser_helper_encoder(w,stop,helper,options,start_rate,capture,fn(wrapped : ScreenCapture) -> Result[Unit,String] {
+        let first = wrapped.first_picture()?
+        encoded = true
+        let next = fn(first_frame : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
+          if first_frame { Ok(Some(first)) } else { (wrapped.next)(false,force) }
+        }
+        use(ScreenCapture::{..wrapped,next})
+      })
+      if encoded { return native }
+    }
+  }
+  let ffmpeg = BrowserFfmpeg::new(options,start_rate)
+  let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
+    match (capture.next)(first,force)? {
+      Some(jpeg) => Ok(Some(ffmpeg.encode(w,stop,jpeg,force)?))
+      None => Ok(None)
+    }
+  }
+  let rate = fn(bps : Int) -> Unit { ffmpeg.target_rate = browser_target_rate(bps) }
+  let result = use(ScreenCapture::{..capture,next,rate:Some(rate)})
+  ffmpeg.close(w)
+  result
+}
+
+fn browser_helper_encoder(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+  helper.ensure(w,stop)?
+  let fields = [input_word("op","frames.encode"),input_word("token",helper_token(helper.data)?),input_word("codec","h264"),
+    input_int("bitrate",start_rate),input_int("fps",browser_encoder_fps(options))]
+  with_mac_helper_frames(w,stop,helper,options,"h264",fields,Helper,fn(encoder : DesktopFrames) -> Result[Unit,String] {
+    let info = encoder.record(clock_monotonic_us()+3000000L)?
+    match info {
+      Some((1,raw)) => if station_common::json_bool_field(desktop_meta(raw)?,"ok") != Some(true) { return Err("still.fail Helper did not open an H.264 encoder") }
+      _ => return Err("still.fail Helper did not open an H.264 encoder")
+    }
+    let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
+      if force && !first {
+        encoder.write(screen_packet(2,"{\"keyframe\":true}"))?
+        return Ok(Some(read_helper_picture(encoder,0L)?))
+      }
+      match (capture.next)(first,force)? {
+        Some(jpeg) => {
+          let payload = jpeg.payload.to_bytes()
+          let ts = (screen_u32(payload,1) << 32) | screen_u32(payload,5)
+          encoder.write(screen_packet(1,payload.slice(1,payload.length()).to_string()))?
+          Ok(Some(read_helper_picture(encoder,ts)?))
+        }
+        None => Ok(None)
+      }
+    }
+    let rate = fn(bps : Int) -> Unit { let _ = encoder.write(screen_packet(2,"{\"bitrate\":"+bps.to_string()+"}")) }
+    use(ScreenCapture::{..capture,next,rate:Some(rate)})
+  })
+}
+
+fn read_helper_picture(encoder : DesktopFrames, ts : Int64) -> Result[ScreenVideo,String] {
+  let until = clock_monotonic_us()+3000000L
+  while !host_runtime::cancelled(encoder.stop) {
+    match encoder.record(until)? {
+      Some((2,raw)) => {
+        let doc = desktop_meta(raw)?
+        let avcc = base_codec::base64_decode(tab_string(doc,"avcc")).unwrap_or(Bytes::new(0))
+        if avcc.length() < 7 || avcc.length() > 65536 { return Err("still.fail Helper sent invalid H.264 parameters") }
+        encoder.dimensions(station_common::json_int_field(doc,"width").unwrap_or(0),station_common::json_int_field(doc,"height").unwrap_or(0),avcc)?
+      }
+      Some((3,raw)) if raw.length() > 9 => {
+        if encoder.config == "" { return Err("still.fail Helper sent browser video before its H.264 parameters") }
+        if ((screen_u32(raw,1) << 32) | screen_u32(raw,5)) >= ts { return Ok(ScreenVideo::{config:encoder.config,payload:raw.to_string()}) }
+      }
+      Some((4,raw)) => return Err(tab_string(desktop_meta(raw)?,"error"))
+      Some(_) => ()
+      None => break
+    }
+  }
+  Err("still.fail Helper did not encode the browser picture in time")
+}

@@ -663,7 +663,7 @@ fn attach_loopback_transport(sess : RuntimeSession) -> Bool {
     return false
   }
   // (its requests and stream say this core's build, and a station too old is refused, as over the mesh)
-  let http_tr = sess.core.with_own_build(sync::shell_http_transport(sess.sh, sess.origin))
+  let http_tr = sess.core.with_station_contact(sess.core.station, sess.core.with_own_build(sync::shell_http_transport(sess.sh, sess.origin)))
   sess.core.events.set_transport(http_tr)
   sess.core.events.set_event_stream(Some(sess.core.with_own_build_event_stream(sync::shell_http_event_stream(sess.sh, sess.origin))))
   sess.core.sync.set_transport(http_tr)

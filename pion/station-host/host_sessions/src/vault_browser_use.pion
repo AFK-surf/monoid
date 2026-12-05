@@ -1,0 +1,13 @@
+import "host_connects"
+
+fn VaultRuns::install_browser_use(self : VaultRuns, w : World, ws : String, request : String, session : String, browser : Option[host_connects::BrowserVault]) -> Result[Unit,String] {
+  let door = self.door
+  match door.approved_browser_use(w,ws,request,session)? {
+    None => Ok(())
+    Some(use) => {
+      let browser = match browser { Some(browser) => browser; None => return Err("the station's browser is unavailable") }
+      browser.install(host_connects::BrowserGrant::{request,session,workspace:ws,
+        sites:use.sites(),state:use.state(),until:use.until(),door,claim:use})
+    }
+  }
+}
