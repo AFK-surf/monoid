@@ -739,7 +739,7 @@ rl.on("line", async (line) => {
     // -> mock `claude` -> `/mcp` `chat_post` -> assistant reply persisted in `entries` + `turns` row recorded!
     step = "realRunnerTurnClosedLoop";
     await until("real runner turn posted assistant reply into entries", () => {
-      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const row = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%hello from real runner turn%' LIMIT 1").get(threadId1) as { text: string } | undefined;
         return !!row;
@@ -748,7 +748,7 @@ rl.on("line", async (line) => {
       }
     }, 6_000);
     const turn1Row = await until("real runner turn ended with ended_at IS NOT NULL and outcome=completed", () => {
-      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const trow = dbTurn.prepare("SELECT id, ended_at, outcome, declared FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(sessionKey1) as { id: string; ended_at: number | null; outcome: string | null; declared: string | null } | undefined;
         return trow && trow.id && trow.ended_at !== null && trow.outcome === "completed" ? trow : null;
@@ -764,7 +764,7 @@ rl.on("line", async (line) => {
     const noStateResp = await adminCall(adminConn1, "POST", `/threads/${threadId1}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "NO_STATE_TURN" })));
     assert.ok(noStateResp.status === 200 || noStateResp.status === 201, noStateResp.body);
     await until("no-state turn replied and ended_at recorded via node.cardAsks (+ nudge settled)", () => {
-      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const msg = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%no-state-reply%' LIMIT 1").get(threadId1);
         const rows = dbTurn.prepare("SELECT id, kind, ended_at, outcome FROM turns WHERE session_key = ? AND id != ? ORDER BY started_at ASC").all(sessionKey1, turn1Row.id) as Array<{ id: string; kind: string; ended_at: number | null; outcome: string | null }>;
@@ -786,7 +786,7 @@ rl.on("line", async (line) => {
     const steerMsgResp = await adminCall(adminConn1, "POST", `/threads/${threadId1}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "steer-followup-payload" })));
     assert.ok(steerMsgResp.status === 200 || steerMsgResp.status === 201, steerMsgResp.body);
     await until("in-flight steer delivered exact payload via node.timed and replied", () => {
-      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const dbTurn = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const msg = dbTurn.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE '%steered-ok:%steer-followup-payload%' LIMIT 1").get(threadId1);
         return !!msg;
@@ -813,7 +813,7 @@ rl.on("line", async (line) => {
     // 3. `/mcp` real wiring: `chat_list`, `chat_state` (refuses when no active turn!), `#jobs` start/log/list/stop,
     //    and cross-workspace `job_log`/`job_stop` authorization denial!
     step = "mcpTools";
-    const db1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const db1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const tokRow = db1.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey1) as { token: string } | undefined;
     const tokRow2 = db1.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey2) as { token: string } | undefined;
     db1.close();
@@ -860,7 +860,7 @@ rl.on("line", async (line) => {
     assert.equal(jobStart2.status, 200, jobStart2.body);
     assert.ok(!jobStart2.body.includes('"isError":true'), `jobStart2 error: ${jobStart2.body}`);
 
-    const dbJobs = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dbJobs = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const survivorRow = dbJobs.prepare("SELECT id, pgid FROM jobs WHERE name = ? ORDER BY started_at DESC LIMIT 1").get("e2e-survivor") as { id: string; pgid: number } | undefined;
     const stopRow = dbJobs.prepare("SELECT id, pgid FROM jobs WHERE name = ? ORDER BY started_at DESC LIMIT 1").get("e2e-stop-me") as { id: string; pgid: number } | undefined;
     dbJobs.close();
@@ -871,7 +871,7 @@ rl.on("line", async (line) => {
 
     // Cross-workspace authorization: move session 2 to `ws-other`, verify session 2 CANNOT `job_log` or `job_stop` session 1's job!
     step = "crossWorkspaceJobAuth";
-    const dbWs = new DatabaseSync(join(data, "stillfail.db"));
+    const dbWs = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
     dbWs.prepare("UPDATE sessions SET ws = 'ws-other' WHERE key = ?").run(sessionKey2);
     dbWs.close();
     const xwsLog = await mcpCallWithToken(mcpPort1, tokRow2!.token, "job_log", { id: survivorRow!.id, lines: 10 });
@@ -961,7 +961,7 @@ rl.on("line", async (line) => {
     assert.ok(survivorView && survivorView.state === "running", `S2 job_list missing survivor: ${s2JobList.body}`);
     // Regression guard (#9427 + W3-A2): S2 MUST adopt the surviving job PGID via `node.recordedGroups`
     // + `node.follow` with restarts === 0, NEVER re-spawning the user command a second time!
-    const dbAfterTakeover = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dbAfterTakeover = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const adoptedSurvivor = dbAfterTakeover.prepare("SELECT pgid, restarts FROM jobs WHERE id = ?").get(survivorRow!.id) as { pgid: number; restarts: number } | undefined;
     dbAfterTakeover.close();
     assert.equal(adoptedSurvivor?.pgid, survivorRow!.pgid, "S2 must follow surviving job pgid without double-spawning");
@@ -974,7 +974,7 @@ rl.on("line", async (line) => {
     step = "followedSurvivorEnds";
     writeFileSync(survivorStop, "");
     const survivorEnded = await until("S2 ends the followed survivor job", () => {
-      const dbEnd = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const dbEnd = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const row = dbEnd.prepare("SELECT state, exit_code FROM jobs WHERE id = ?").get(survivorRow!.id) as { state: string; exit_code: number | null } | undefined;
         return row && row.state !== "running" ? row : null;
@@ -1007,7 +1007,7 @@ rl.on("line", async (line) => {
     const mockLog = existsSync(mockLogPath) ? readFileSync(mockLogPath, "utf8") : "(no mock-claude.log)";
     let turnsDump = "(no db)";
     try {
-      const dbDbg = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const dbDbg = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       turnsDump = JSON.stringify(dbDbg.prepare("SELECT id, session_key, kind, started_at, ended_at, outcome, declared FROM turns").all());
       dbDbg.close();
     } catch {}
@@ -1593,7 +1593,7 @@ rl.on("line", async (line) => {
       const skey: string = obj.key;
       const tid: number = obj.thread.id;
       if (opts?.overrideLegacyWs || opts?.staleResumeSid || opts?.effort) {
-        const dbPatch = new DatabaseSync(join(data, "stillfail.db"));
+        const dbPatch = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
         if (opts.overrideLegacyWs) {
           dbPatch.prepare("UPDATE sessions SET workspace = ?, cwd = NULL WHERE key = ?").run(opts.overrideLegacyWs, skey);
         }
@@ -1610,7 +1610,7 @@ rl.on("line", async (line) => {
       assert.ok(mr.status === 200 || mr.status === 201, `${runtime} msg failed: ${mr.body}`);
       step = `wait_${runtime}`;
       await until(`${runtime} assistant reply`, () => {
-        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
         try {
           const r = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' ORDER BY rowid DESC LIMIT 1").get(tid) as { text: string } | undefined;
           return r && r.text.includes(expectedText) ? r : null;
@@ -1619,7 +1619,7 @@ rl.on("line", async (line) => {
         }
       }, 10_000);
       await until(`${runtime} turn completed`, () => {
-        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
         try {
           const t = db.prepare("SELECT ended_at, outcome, declared FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(skey) as { ended_at: number | null; outcome: string | null; declared: string | null } | undefined;
           return t && t.ended_at !== null && t.outcome === "completed" && t.declared === "all_done" ? t : null;
@@ -1642,7 +1642,7 @@ rl.on("line", async (line) => {
     const agyKeptText = readFileSync(keptTranscript, "utf8");
     assert.ok(agyKeptText.includes('"type":"usage"') && agyKeptText.includes('"inputTokens":111'), `expected agy usage in KeptTranscript: ${agyKeptText}`);
     const agyReplyRow = (() => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         return db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' ORDER BY rowid DESC LIMIT 1").get(agyRes.tid) as { text: string };
       } finally { db.close(); }
@@ -1660,7 +1660,7 @@ rl.on("line", async (line) => {
     const agyFallbackRes = await runOne("agy", "agy-ok perm=opt-allow", { staleResumeSid: "stale-agy-sid" });
     const agyLogAfterFallback = readFileSync(agyLog, "utf8");
     assert.ok(agyLogAfterFallback.includes("session_load_rejected=stale-agy-sid"), `expected session/load attempt before fallback:\n${agyLogAfterFallback}`);
-    const dbFb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dbFb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const fbRow = dbFb.prepare("SELECT runtime_session_id FROM sessions WHERE key = ?").get(agyFallbackRes.skey) as { runtime_session_id: string };
     dbFb.close();
     assert.ok(fbRow.runtime_session_id && fbRow.runtime_session_id !== "stale-agy-sid", `expected fresh runtime_session_id after session/load fallback, got: ${fbRow.runtime_session_id}`);
@@ -1677,13 +1677,13 @@ rl.on("line", async (line) => {
       if (errOut.includes("could not load its model catalog") && errOut.includes("session task failed") && errOut.includes(noCatObj.key)) {
         return true;
       }
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(noCatTid) as Array<{ text: string }>;
         return r.some((x) => x.text.includes("could not load its model catalog") || x.text.includes("connection failed"));
       } finally { db.close(); }
     }, 8_000);
-    const dbNoCat = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dbNoCat = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const noCatRow = dbNoCat.prepare("SELECT runtime_session_id FROM sessions WHERE key = ?").get(noCatObj.key) as { runtime_session_id: string | null };
     dbNoCat.close();
     assert.equal(noCatRow.runtime_session_id, null, `expected AgyNoCatalog rejection not to persist runtime_session_id, got: ${noCatRow.runtime_session_id}`);
@@ -1704,7 +1704,7 @@ rl.on("line", async (line) => {
     const oldHTid: number = oldHObj.thread.id;
     await adminCall(admin1, "POST", `/threads/${oldHTid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello old hermes" })));
     await until("Hermes < 0.21.7 rejected", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(oldHTid) as Array<{ text: string }>;
         return r.some((x) => x.text.includes("0.21.7"));
@@ -1756,7 +1756,7 @@ rl.on("line", async (line) => {
     const mr2 = await adminCall(admin2, "POST", `/threads/${agyRes.tid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello agy after handover" })));
     assert.ok(mr2.status === 200 || mr2.status === 201, mr2.body);
     await until("agy turn 2 completed after handover", () => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const cnt = db.prepare("SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL AND outcome = 'completed'").get(agyRes.skey) as { n: number };
         return cnt && cnt.n >= 2;
@@ -1773,7 +1773,7 @@ rl.on("line", async (line) => {
     // (pion/station-main) does not yet.
     const movesTools = process.env.STILLFAIL_STATION_HOST === "1";
     const lastTurns = (key: string, tid: number) => {
-      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         return {
           posts: (db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' ORDER BY rowid").all(tid) as { text: string }[]).map((r) => r.text),
@@ -1821,7 +1821,7 @@ rl.on("line", async (line) => {
     for (const [res, before] of [[agyRes, postsBefore[0]!], [dshRes, postsBefore[1]!]] as const) {
       await until(`${res.skey}: answered on the next station`, () => {
         const now = lastTurns(res.skey, res.tid);
-        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
         try {
           const last = db.prepare("SELECT kind, declared, ended_at FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(res.skey) as { kind: string; declared: string | null; ended_at: number | null };
           const resumed = (db.prepare("SELECT count(*) AS n FROM turns WHERE session_key = ? AND kind = 'resume'").get(res.skey) as { n: number }).n;
