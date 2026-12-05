@@ -124,7 +124,7 @@ pub fn AuthGenTracker::set_default_workspace_resolver(
 }
 
 fn is_default_workspace_scoped_topic(name : String) -> Bool {
-  name == "chats" || name == "chat" || name == "chatRow" || name == "chatJobs" ||
+  name == "chats" || name == "chat" || name == "chatRow" || name == "chatWatch" || name == "chatJobs" ||
   name == "stations" || name == "profiles" || name == "profilesOverview" ||
   name == "settings" || name == "stationUpdates" ||
   name == "archive" || name == "fleet" || name == "usage" || name == "usageWorkload" || name == "agentRates" ||

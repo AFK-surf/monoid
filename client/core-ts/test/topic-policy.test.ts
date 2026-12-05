@@ -92,10 +92,10 @@ const EXPECTED_B2B_POLICY_GATED = [
 ];
 
 describe("topic-policy SSOT", () => {
-  it("matches TOPICS bidirectionally across all 129 protocol topics", () => {
+  it("matches TOPICS bidirectionally across all 130 protocol topics", () => {
     const protocolKeys = Object.keys(TOPICS).sort();
     const policyKeys = Object.keys(TOPIC_POLICY).sort();
-    assert.equal(protocolKeys.length, 129);
+    assert.equal(protocolKeys.length, 130);
     assert.deepEqual(policyKeys, protocolKeys);
     assert.deepEqual([...TOPIC_NAMES].sort(), protocolKeys);
     for (const name of protocolKeys) {
@@ -126,7 +126,7 @@ describe("topic-policy SSOT", () => {
     assert.deepEqual([...topicsWhere((p) => p.lazyWhenIdle === true)].sort(), ["profilesOverview"]);
     assert.deepEqual(
       [...topicsWhere((p) => p.unseen === true)].sort(),
-      ["downloads", "driveTransfers", "notify", "workspaceMarks"],
+      ["chatWatch", "downloads", "driveTransfers", "notify", "workspaceMarks"],
     );
   });
 

@@ -263,6 +263,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     }
     if refresh_pending_made {
       emit_topic_refresh(sess, "chatRow")
+      emit_topic_refresh(sess, "chatWatch")
       emit_topic_refresh(sess, "chatPeek")
       emit_topic_refresh(sess, "imageNear")
     } else if refresh_chat_rows_meta {
@@ -283,6 +284,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       }
       if refresh_pending_made || refresh_chat_rows_meta {
         covered.push("chatRow")
+        covered.push("chatWatch")
         covered.push("chatPeek")
         covered.push("chatJobs")
         covered.push("imageNear")
