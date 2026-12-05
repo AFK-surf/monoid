@@ -232,7 +232,8 @@ pub fn directory_refresh(w : World, data : String, here : String, home : String,
     let added = match before { Some(b) => !b.contains(id); None => false }
     let claim = fn(epoch : Int64) -> Unit {
       claims.push(claim_of_entry(e,cid,origin,ws,here,epoch))
-      if epoch != term { epochs.set(id,epoch) }
+      // (none said is the first term: one first claimed in it keeps its entry as it was)
+      if epoch != (if term > 0L { term } else { 1L }) { epochs.set(id,epoch) }
     }
     match directory_get(w,data,ws,cid,origin) {
       None => claim(if added { next_claim_epoch(0L,term) } else if term > 0L { term } else { 1L })
@@ -506,4 +507,9 @@ pub fn directory_workspaces(w : World, data : String, home : String) -> Array[St
   match connect_entries(w,data) { Ok(es) => { for e in es { let ws = connect_ws(e,home); if ws != "" && !out.contains(ws) { out.push(ws) } } }; Err(_) => () }
   for c in claims_kept(w,data) { let ws = jstr(c,"workspace"); if ws != "" && !out.contains(ws) { out.push(ws) } }
   out
+}
+
+// Whether config.json names any connect here (none: nothing to fence before the connects start).
+pub fn has_connects(w : World, data : String) -> Bool {
+  match connect_entries(w,data) { Ok(es) => { for e in es { if jstr(e,"id") != "" { return true } }; false }; Err(_) => true }
 }

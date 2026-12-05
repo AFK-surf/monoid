@@ -356,7 +356,8 @@ connects again as config.json says (one gone let go from the registry too). The 
 `connects-directory.json`, host_upkeep `connect_directory.pion`: claims ordered by `epoch` then `claimHash`, Node's
 vectors, each add, edit, delete, move, take and takeover one term past every one seen) is kept by the mover
 (`connect_claims.pion`): brought in line with config.json as stations are settled with, exchanged as `connect.directory`
-before the actor starts its connects (`fence`, 2.5 s at most, none answering lets it start) and with a station heard
+before the actor starts its connects (`fence`, 2.5 s at most, none answering lets it start; on a thread of its own,
+the actor serving meanwhile and starting them on `ConnectsFenced`, at once where config.json names no connect) and with a station heard
 from that was not told its latest, `connect.claim` told on every change; a claim that takes a connect of this
 station's yields it (config.json, its threads and move let go, `remote-connects.json` pointing its chats at the holder),
 never while a move of it to that very holder settles it; nothing is taken because a station went quiet. Only full

@@ -213,7 +213,8 @@ export class WorkspaceConnects {
       // (once a version: one that failed (a let-go here that cannot be done yet) is asked again as the directory
       // changes or a move is settled, never at each request, which would have the two ask each other on and on)
       const v = this.directory.version;
-      if (this.#told.get(peer) !== v && this.#tried.get(peer) !== v && !this.#exchanging.has(peer) && this.#fullAnywhere(peer)) {
+      // (and only once this station's own directory was brought in line with config.json, as it starts: `fence`)
+      if (this.#localIds !== null && this.#told.get(peer) !== v && this.#tried.get(peer) !== v && !this.#exchanging.has(peer) && this.#fullAnywhere(peer)) {
         this.#tried.set(peer, v);
         void this.#exchange(peer).catch(() => false);
       }
@@ -1303,7 +1304,8 @@ export class WorkspaceConnects {
       const added = before !== null && !before.has(e.id);
       const claim = (epoch: number) => {
         claims.push(claimOfEntry(e, known, ws, here, epoch, print));
-        if (epoch !== term) epochs.set(e.id, epoch);
+        // (none said is the first term: one first claimed in it keeps its entry as it was)
+        if (epoch !== (term ?? 1)) epochs.set(e.id, epoch);
       };
       if (had === undefined) claim(added ? nextClaimEpoch(null, term) : (term ?? 1));
       else if (had.holder === here && !had.removed) {

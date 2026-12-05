@@ -215,10 +215,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       // (the connect directory exchanged with the workspace's other stations first, bounded: a connect another station
       // took over while this one was down is let go before it connects here, never connected twice; connect_claims.pion)
-      match (moves, plane) { (Some(m), Some(p)) => m.fence(w, s, data, p, box); _ => () }
-      match connects {
-        Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()))
-        None => ()
+      // It runs on a thread of its own, the actor serving meanwhile (`/overview` never refused for it); the connects start
+      // as it says it is done (`ConnectsFenced`), at once where this station has no connect to start.
+      let start_connects = fn() -> Unit {
+        match connects {
+          Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()))
+          None => ()
+        }
+      }
+      match (moves, plane) {
+        (Some(m), Some(p)) if host_upkeep::has_connects(w, data) => spawn(s, fn() -> Unit { m.fence(w, s, data, p, box); if box.send(Request::ConnectsFenced) { wake() } })
+        _ => start_connects()
       }
       let mut stall_ms = test_stall_ms(w)
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
@@ -397,6 +404,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             Some(RelayRelease(key,token)) => release_relay_slot(connects_door.relay_claims,key,token)
             Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
             Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
+            Some(ConnectsFenced) => start_connects()
             Some(ConnectsResumeOne(id)) => { let _ = connects_reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
             Some(LocalEventsOpen(query, last_id, out, ch)) => {
               let token = remoting.events.open_local(query, last_id, out)
