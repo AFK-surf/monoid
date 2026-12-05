@@ -622,6 +622,7 @@ pub fn feishu_post_message(
   text : String,
   files : Array[String],
   card : Option[base_codec::Json],
+  reply_in_thread : Bool = false,
 ) -> Result[String, String] {
   let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
@@ -666,6 +667,8 @@ pub fn feishu_post_message(
   ]
   if reply_to_ts.is_none() {
     body_fields.push(("receive_id", base_codec::json_str(target_chat)))
+  } else if reply_in_thread {
+    body_fields.push(("reply_in_thread", base_codec::json_bool(true)))
   }
   let (st, resp, _) = match http_request("POST", post_url, hdrs, base_codec::json_stringify(base_codec::json_obj(body_fields)), 15000) {
     Ok(r) => r
@@ -704,6 +707,7 @@ pub fn feishu_post_message(
       ("content", base_codec::json_str(fcontent)),
     ]
     let furl = if reply_to_ts.is_some() {
+      if reply_in_thread { ffields.push(("reply_in_thread", base_codec::json_bool(true))) }
       post_url
     } else {
       ffields.push(("receive_id", base_codec::json_str(target_chat)))

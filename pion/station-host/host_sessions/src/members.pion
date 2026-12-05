@@ -126,13 +126,23 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && (parts[3] == "regenerate-title" || parts[3] == "selection-intent") {
     return member_infer(w,db,owner,pool,ask,parts[2],parts[3] == "regenerate-title")
   }
-  if path == "/projects/info" || path == "/preset-projects" || (path.starts_with("/threads/") && path.ends_with("/classification")) {
+  if ask.method == "POST" && (path == "/projects/rename" || path == "/projects/merge") {
+    match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
+      Ok(at) => {
+        let action = if path == "/projects/merge" { "merge" } else { "rename" }
+        let job = ProjectRenameAsked(MemberProjectRename::{data:owner.data,home_dir:at.home,home_ws:home_workspace(w,owner.data),self_id:at.me,events:remoting.events,plane:remoting.plane,rename_locks:remoting.rename_locks,ask:ask,action:action})
+        return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+      }
+      Err(e) => return Some(said(503,e))
+    }
+  }
+  if path == "/projects/info" || path == "/preset-projects" || (path.starts_with("/threads/") && path.ends_with("/classification")) || (path.starts_with("/threads/") && path.ends_with("/resolve")) {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {
         let ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { at.address.split("/")[0] }
         let answered = if path == "/preset-projects" {
           preset_projects_route(db,remoting.events,at.home,home_workspace(w,owner.data),ask.viewer,ask.method,ask.body)
-        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w)) }
+        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w),viewer=Some(ask.viewer)) }
         match answered { Some(r) => return Some(r); None => () }
       }
       Err(e) => return Some(said(503,e))
@@ -140,7 +150,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   }
   if path == "/presets" || path.starts_with("/presets/") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
-      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or("")) {
+      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or(""),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events)) {
         Some((r,changed)) => { if changed { tell_presets(remoting.events) }; return Some(r) }
         None => ()
       }

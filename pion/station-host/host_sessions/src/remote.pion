@@ -97,6 +97,11 @@ struct Remoting {
   feedback : Bool
   // Chats shared with other workspaces (xshare.pion), told what the store said changed.
   mut xshare : Option[XshareHandle]
+  // Background repository clones for presets (preset_clones.pion).
+  clones : PresetClones
+  // Per-workspace rename mutex (projects_rename.pion) and per-proposal dedup mutex (proposal_propose.pion).
+  rename_locks : KeyedLocks
+  propose_locks : KeyedLocks
 }
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
@@ -104,7 +109,7 @@ fn remote_now() -> Int64 { host_shim::wall_ms() }
 fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None, feedback : Bool = false) -> Remoting {
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),airplay_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),devices:devices,spool_check:None,feedback:feedback,xshare:None}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),airplay_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),devices:devices,spool_check:None,feedback:feedback,xshare:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new()}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
