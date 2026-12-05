@@ -53,8 +53,7 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
       match events {
         Some(ev) => {
           let ts = station_store::format_message_ts(at, n)
-          let payload = base_codec::json_obj([
-            ("thread", sql_db::int64_to_json(thread)),
+          let entry = base_codec::json_obj([
             ("n", sql_db::int64_to_json(n)),
             ("ts", base_codec::json_str(ts)),
             ("kind", base_codec::json_str("message")),
@@ -63,7 +62,12 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
             ("text", base_codec::json_str(text)),
             ("at", sql_db::int64_to_json(at)),
           ])
-          ev.tell("entry", payload, base_codec::json_obj([("sees", base_codec::json_obj([("thread", sql_db::int64_to_json(thread))]))]), None)
+          let payload = base_codec::json_obj([
+            ("thread", sql_db::int64_to_json(thread)),
+            ("entries", base_codec::json_arr([entry])),
+          ])
+          ev.tell("said", payload, base_codec::json_obj([("sees", base_codec::json_obj([("thread", sql_db::int64_to_json(thread))]))]), None)
+          ev.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(thread))])])
         }
         None => ()
       }

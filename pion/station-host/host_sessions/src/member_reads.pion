@@ -72,13 +72,60 @@ fn viewer_json(v : host_mesh::Viewer) -> base_codec::Json {
 // `GET /status` for a member: this station, the member's workspace as the overview shows it (overview_scope.pion: its
 // name, connects and chats alone), and what each part of this host is doing there (`edge`): only parts this host has,
 // each counted as it is now.
-fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, connects : Option[host_connects::ConnectsHandle], sessions_ready : Bool) -> host_http::Reply {
+fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], sessions_ready : Bool) -> host_http::Reply {
   let cloud = cloud_of(data)
   let sight = scope_of(Some(viewer))
   let (ws_id, ws_name) = scoped_mesh(cloud, sight)
   let home = if viewer.home { 1 } else { 0 }
   let mine = "(ws=?1 OR (?2=1 AND ws IS NULL))"
-  let busy = count_of(db, "SELECT COUNT(*) AS n FROM sessions WHERE running=1 AND archived_at IS NULL AND " + mine, [base_codec::json_str(viewer.workspace), base_codec::json_int(home)])
+  let tasks : Array[base_codec::Json] = []
+  let busy_keys : Map[String, Bool] = Map::new()
+  let mut busy = 0
+  match db.all("SELECT key, title, last_active_at, count(*) OVER () AS total FROM sessions WHERE running=1 AND archived_at IS NULL AND " + mine + " ORDER BY last_active_at DESC LIMIT 50", [base_codec::json_str(viewer.workspace), base_codec::json_int(home)]) {
+    Ok(rows) => {
+      for r in rows {
+        let skey = text_column(r, "key")
+        busy_keys.set(skey, true)
+        busy = match sql_db::row_val(r, "total") { Num(n, _) => n.to_int(); _ => busy + 1 }
+        tasks.push(base_codec::json_obj([
+          ("session", base_codec::json_str(skey)),
+          ("title", sql_db::row_val(r, "title")),
+          ("since", sql_db::row_val(r, "last_active_at")),
+          ("state", base_codec::json_str("working")),
+          ("need", base_codec::json_null()),
+        ]))
+      }
+    }
+    Err(_) => ()
+  }
+  let mut waiting = 0
+  match db.all("SELECT s.key, s.title, t.ended_at, t.need FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_key=s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE s.running=0 AND s.archived_at IS NULL AND (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) AND t.declared IN ('need_human','block','need_help','need_decision') ORDER BY t.ended_at DESC LIMIT 50", [base_codec::json_str(viewer.workspace), base_codec::json_int(home)]) {
+    Ok(rows) => {
+      for r in rows {
+        let skey = text_column(r, "key")
+        if busy_keys.contains(skey) { continue }
+        waiting += 1
+        if tasks.length() < 50 {
+          tasks.push(base_codec::json_obj([
+            ("session", base_codec::json_str(skey)),
+            ("title", sql_db::row_val(r, "title")),
+            ("since", sql_db::row_val(r, "ended_at")),
+            ("state", base_codec::json_str("waiting")),
+            ("need", sql_db::row_val(r, "need")),
+          ]))
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  let mut warm = 0
+  for k in owner.warm.keys() {
+    if !busy_keys.contains(k) && in_workspace(db, viewer, k) { warm += 1 }
+  }
+  let reached = match disk_json(w, data + "/run/presence.json") {
+    Ok(j) => prop(j, "connected") is Bool(true)
+    Err(_) => false
+  }
   let kicked : Array[(String, base_codec::Json)] = []
   match db.all("SELECT t.session_key AS k, COUNT(*) AS n FROM turns t JOIN sessions s ON s.key=t.session_key WHERE (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) GROUP BY t.session_key", [base_codec::json_str(viewer.workspace), base_codec::json_int(home)]) {
     Ok(rows) => { for r in rows { kicked.push((text_column(r, "k"), sql_db::row_val(r, "n"))) } }
@@ -119,10 +166,10 @@ fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::
     ("origin", prop(cloud, "origin")),
     ("workspace", base_codec::json_str(ws_id)), ("workspaceName", base_codec::json_str(ws_name)),
     ("enrolled", base_codec::json_bool(field(cloud, "station") != "")),
-    ("reached", base_codec::json_bool(false)),
-    ("agents", base_codec::json_obj([("busy", base_codec::json_int(busy)), ("warm", base_codec::json_int(0)), ("total", base_codec::json_int(busy))])),
-    ("waiting", base_codec::json_int(0)),
-    ("tasks", base_codec::json_arr([])),
+    ("reached", base_codec::json_bool(reached)),
+    ("agents", base_codec::json_obj([("busy", base_codec::json_int(busy)), ("warm", base_codec::json_int(warm)), ("total", base_codec::json_int(busy + warm + waiting))])),
+    ("waiting", base_codec::json_int(waiting)),
+    ("tasks", base_codec::json_arr(tasks)),
     ("edge", edge),
   ])))
 }

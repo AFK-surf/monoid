@@ -4180,7 +4180,7 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   assert.equal(noticeEntry.author_kind, "station");
   assert.ok(typeof noticeEntry.ts === "string" && noticeEntry.ts.includes("."), `notice ts must be real station ts, got ${noticeEntry.ts}`);
 
-  // 5. R4 Item 1: `other: session_cap` returns honest 501 (never replays unsettled `deliveries`)!
+  // 5. cap_paused (`other: session_cap`) manual retry resumes queued pending delivery (200)
   const capKey = "chat:w17e3a-cap-1";
   const capThread = 702;
   db.prepare(`INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, cwd, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'claude', 'default', ?, 'tok-cap', ?, ?, ?, 0, ?)`)
@@ -4196,9 +4196,12 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
     .run(capKey, now - 2100, now - 2000, capThread, capThread);
 
   const capMsgRetry = await adminCall(conn, "POST", `/sessions/${encodeURIComponent(capKey)}/retry`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ thread: capThread, seq: 1 })));
-  assert.equal(capMsgRetry.status, 501, `other: session_cap must return honest 501, got ${capMsgRetry.status}: ${capMsgRetry.body.toString()}`);
-  const delivRow = db.prepare(`SELECT delivered_at FROM deliveries WHERE thread = ? AND n = 2 AND session = ?`).get(capThread, capKey) as any;
-  assert.equal(delivRow.delivered_at, null, "session_cap 501 must never touch SQLite deliveries.delivered_at");
+  assert.equal(capMsgRetry.status, 200, `other: session_cap manual retry must succeed (200), got ${capMsgRetry.status}: ${capMsgRetry.body.toString()}`);
+  const capNotice = await until("cap_paused retry attempted pending delivery and wrote station failure notice", () => {
+    const r = db.prepare(`SELECT n, author_kind FROM entries WHERE thread = ? AND n > 2 AND author_kind = 'station' ORDER BY n DESC LIMIT 1`).get(capThread) as any;
+    return r ?? null;
+  }, 8_000);
+  assert.equal(capNotice.author_kind, "station");
 
   // 6. Compact gates: Claude empty runtime_session_id -> 409 `station.context.empty` (localized default zh "暂无上下文"); cold Codex -> 409
   const compactEmpty = await adminCall(conn, "POST", `/sessions/${encodeURIComponent(sessKey)}/compact`, { "content-type": "application/json" }, Buffer.from("{}"));

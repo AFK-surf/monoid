@@ -104,33 +104,45 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
 }
 
-fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
-  let at = clock_now_ms(w)
+fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let notice_text = "the station started again and could not take up the agent's process; its turn was ended"
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let row = match t.first("SELECT thread, declared FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)])? {
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let row = match t.first("SELECT thread, declared, about_n FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)])? {
       Some(r) => r
       None => return Ok(())
     }
     let tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-    let mut about_t = base_codec::json_null()
-    let mut about_n = base_codec::json_null()
-    let mut about_ts = base_codec::json_null()
-    if tid > 0L {
+    let prev_declared = text_column(row, "declared")
+    let has_about = !(sql_db::row_val(row, "about_n") is Null)
+    // 1:1 with `station/src/store/store.ts:5434-5448` `endCutOff`:
+    // clear `waiting`, preserve card `declared` & `about_*`, and promote already-closed cards to `final`.
+    let _ = t.run(
+      "UPDATE turns SET ended_at=?1, outcome='aborted', detail='other: cut off by restart', declared=CASE WHEN declared='waiting' THEN NULL ELSE declared END, wait_seconds=CASE WHEN declared='waiting' THEN NULL ELSE wait_seconds END WHERE id=?2 AND session_key=?3 AND ended_at IS NULL",
+      [sql_db::int64_to_json(at), base_codec::json_str(turn), base_codec::json_str(key)],
+    )?
+    let _ = t.run(
+      "UPDATE turns SET declared='final', wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at=?3 AND detail='other: cut off by restart' AND declared IN ('block','need_help','need_human','need_decision') AND about_n IS NOT NULL AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=turns.about_thread AND c.n=turns.about_n)",
+      [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(at)],
+    )?
+    // Only bind a new cut-off retry notice when the turn has no preserved state/card (retryable cut-off).
+    let retryable_cut_off = (prev_declared == "" || prev_declared == "waiting") && !has_about
+    if retryable_cut_off && tid > 0L {
       let msg = station_store::NewMessage::{thread:tid,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(notice_text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
       let (n, _) = station_store::insert_message_in_tx(t, msg)?
       let ts = station_store::format_message_ts(at, n)
-      about_t = sql_db::int64_to_json(tid)
-      about_n = sql_db::int64_to_json(n)
-      about_ts = base_codec::json_str(ts)
+      let _ = t.run(
+        "UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4 AND session_key=?5",
+        [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(turn), base_codec::json_str(key)],
+      )?
     }
-    let _ = t.run(
-      "UPDATE turns SET ended_at=?1, outcome='aborted', detail='other: cut off by restart', declared=CASE WHEN declared='waiting' THEN NULL ELSE declared END, wait_seconds=CASE WHEN declared='waiting' THEN NULL ELSE wait_seconds END, about_thread=COALESCE(?2, about_thread), about_n=COALESCE(?3, about_n), about_ts=COALESCE(?4, about_ts) WHERE id=?5 AND session_key=?6 AND ended_at IS NULL",
-      [sql_db::int64_to_json(at), about_t, about_n, about_ts, base_codec::json_str(turn), base_codec::json_str(key)],
-    )?
     let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])?
     Ok(())
   })
+}
+
+fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+  let at = clock_now_ms(w)
+  let res = end_cut_off_in_db(db, key, turn, at)
   match res {
     Ok(_) => {
       let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])

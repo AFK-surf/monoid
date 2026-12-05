@@ -100,7 +100,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       let access = match field(prop(cfg,"tools"),"access") { "read" => "read"; "full" => "full"; _ => "off" }
       reply(200,base_codec::json_stringify(base_codec::json_obj([("access",base_codec::json_str(access)),("levels",base_codec::json_arr([base_codec::json_str("off"),base_codec::json_str("read"),base_codec::json_str("full")]))])))
     }
-    ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
+    ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     _ => match member_read(w,db,owner.data,owner.names,ask,path,query) {
       Some(r) => r
       None => said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
