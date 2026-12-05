@@ -430,18 +430,20 @@ fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : 
       // Last turn must have ended all_done with no undelivered messages.
       let turn = match db.first("SELECT ended_at, declared FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
         Ok(Some(t)) => t
-        _ => continue
+        Ok(None) => continue
+        Err(e) => return Err("failed to read turns: " + e.message)
       }
       if text_column(turn, "declared") != "all_done" || sql_db::row_val(turn, "ended_at") is Null { continue }
       let undel = match db.first("SELECT 1 AS x FROM deliveries WHERE session = ?1 AND delivered_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
         Ok(Some(_)) => true
-        _ => false
+        Ok(None) => false
+        Err(e) => return Err("failed to read deliveries: " + e.message)
       }
       if undel { continue }
       let (policy_at, pol, _) = dec_read_policy_row(w, db, data, ws)
       let threads = match db.all("SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY thread DESC LIMIT 16", [base_codec::json_str(key)]) {
         Ok(ts) => ts
-        Err(_) => continue
+        Err(e) => return Err("failed to read thread_sessions: " + e.message)
       }
       if threads.length() == 0 { continue }
       let versions : Array[(Int64, Int64)] = []
@@ -449,7 +451,7 @@ fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : 
       for tr in threads {
         let tid = match sql_db::row_val(tr, "thread") { Num(v, _) => v.to_int64(); _ => 0L }
         if tid <= 0L { continue }
-        let (last_id, conv) = dec_build_thread_evidence(db, tid)
+        let (last_id, conv) = dec_build_thread_evidence(db, tid)?
         versions.push((tid, last_id))
         convs.push(conv)
       }
@@ -465,7 +467,8 @@ fn dec_gather_undecided(w : World, db : sql_db::Db, data : String, rule_model : 
           }
           Err(_) => false
         }
-        _ => false
+        Ok(None) => false
+        Err(e) => return Err("failed to read decision_checks: " + e.message)
       }
       if skip { continue }
       let state = base_codec::json_obj([
@@ -672,17 +675,23 @@ fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : Decisi
   }
 }
 
+/// Reads the current enabled state, model, and verified candidate profiles from `config.json` and `db`.
+fn dec_current_rule_and_candidates(w : World, db : sql_db::Db, data : String) -> Option[(String, ImmArray[(String, DecisionConfig)])] {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let comp = prop(prop(cfg, "automaticDecisions"), "completion")
+  if !(prop(comp, "enabled") is Bool(true)) { return None }
+  let model = field(comp, "model")
+  let cands = dec_candidates(w, db, data, model)
+  if cands.length() == 0 { return None }
+  Some((model, cands.to_imm()))
+}
+
 /// Starts a single-flight background review sweep if automatic decisions are enabled and a verified model is available
 /// (matching Node `reviewUndecided` on startup and `PUT /automatic-decisions` enable/model change).
 fn maybe_trigger_decisions_sweep(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, sweep : ReviewSweep) -> Unit {
-  let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
-  let comp = prop(prop(cfg, "automaticDecisions"), "completion")
-  if !(prop(comp, "enabled") is Bool(true)) { return }
-  let model = field(comp, "model")
-  let cands = dec_candidates(w, db, owner.data, model)
-  if cands.length() == 0 { return }
+  if dec_current_rule_and_candidates(w, db, owner.data) is None { return }
   if !sweep.try_begin() { return }
-  if !pool.submit(OpsSweep(OpsSweepJob::{ data: owner.data, stop: owner.stop, model: model, candidates: cands.to_imm(), sweep: sweep, box: owner.box })) {
+  if !pool.submit(OpsSweep(OpsSweepJob::{ data: owner.data, stop: owner.stop, sweep: sweep, box: owner.box })) {
     let _ = sweep.finish()
   }
 }

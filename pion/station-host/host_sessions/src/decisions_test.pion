@@ -185,7 +185,13 @@ test "dec_build_thread_evidence includes open pendingCard, attachments, and byte
         "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, card, at) VALUES(20, 2, 'message', '20.2', 'agent', 'bot', 'Ship now?', '{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}', 110)",
         [],
       )
-      let (last_id, conv) = dec_build_thread_evidence(db, 20L)
+      let (last_id, conv) = match dec_build_thread_evidence(db, 20L) {
+        Ok(v) => v
+        Err(e) => {
+          debug_assert(false, e)
+          (0L, base_codec::json_obj([]))
+        }
+      }
       debug_assert(last_id == 2L, "last_id == 2")
       debug_assert(field(prop(conv, "pendingCard"), "ts") == "20.2", "open pendingCard ts")
       debug_assert(field(prop(conv, "pendingCard"), "text") == "Ship now?", "open pendingCard text")
@@ -199,7 +205,13 @@ test "dec_build_thread_evidence includes open pendingCard, attachments, and byte
       }
       // Person replies -> conversational card closes.
       let _ = db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(20, 3, 'message', '20.3', 'person', 'u@e.com', 'Yes', 120)", [])
-      let (_, conv2) = dec_build_thread_evidence(db, 20L)
+      let (_, conv2) = match dec_build_thread_evidence(db, 20L) {
+        Ok(v) => v
+        Err(e) => {
+          debug_assert(false, e)
+          (0L, base_codec::json_obj([]))
+        }
+      }
       debug_assert(prop(conv2, "pendingCard") is Null, "conversational card closed by person reply")
       // System card stays open even after person reply, until closed_cards records it.
       let _ = db.run(
@@ -207,10 +219,22 @@ test "dec_build_thread_evidence includes open pendingCard, attachments, and byte
         [],
       )
       let _ = db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(20, 5, 'message', '20.5', 'person', 'u@e.com', 'one sec', 140)", [])
-      let (_, conv3) = dec_build_thread_evidence(db, 20L)
+      let (_, conv3) = match dec_build_thread_evidence(db, 20L) {
+        Ok(v) => v
+        Err(e) => {
+          debug_assert(false, e)
+          (0L, base_codec::json_obj([]))
+        }
+      }
       debug_assert(field(prop(conv3, "pendingCard"), "ts") == "20.4", "system card stays pending across person message")
       let _ = db.run("INSERT INTO closed_cards(thread, n, viewer, at) VALUES(20, 4, 'u@e.com', 150)", [])
-      let (_, conv4) = dec_build_thread_evidence(db, 20L)
+      let (_, conv4) = match dec_build_thread_evidence(db, 20L) {
+        Ok(v) => v
+        Err(e) => {
+          debug_assert(false, e)
+          (0L, base_codec::json_obj([]))
+        }
+      }
       debug_assert(prop(conv4, "pendingCard") is Null, "system card cleared when closed")
       // Byte budget > 80_000 marks olderMessagesLeftOut = true.
       let mut big = "x"
@@ -221,7 +245,13 @@ test "dec_build_thread_evidence includes open pendingCard, attachments, and byte
           [sql_db::int64_to_json(k.to_int64()), base_codec::json_str("20." + k.to_string()), base_codec::json_str(big)],
         )
       }
-      let (_, conv5) = dec_build_thread_evidence(db, 20L)
+      let (_, conv5) = match dec_build_thread_evidence(db, 20L) {
+        Ok(v) => v
+        Err(e) => {
+          debug_assert(false, e)
+          (0L, base_codec::json_obj([]))
+        }
+      }
       debug_assert(prop(conv5, "olderMessagesLeftOut") is Bool(true), "byte budget sets olderMessagesLeftOut")
       db.close()
     }
@@ -302,7 +332,13 @@ test "dec_build_thread_evidence reads merged view so edited text and attachments
         "INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, attachments, at) VALUES(30, 2, 'edit', 1, '30.2', 'agent', 'bot', 'corrected', '[{\"name\":\"v2.png\"}]', 110)",
         [],
       )
-      let (last_id, conv) = dec_build_thread_evidence(db, 30L)
+      let (last_id, conv) = match dec_build_thread_evidence(db, 30L) {
+        Ok(v) => v
+        Err(e) => {
+          debug_assert(false, e)
+          (0L, base_codec::json_obj([]))
+        }
+      }
       debug_assert(last_id == 2L, "last_id reflects edit entry n=2")
       match prop(conv, "messages") {
         Arr(ms) if ms.length() == 1 => {
@@ -333,8 +369,9 @@ test "dec_gather_undecided_page paginates past 200 sessions and propagates SQL e
   let path = "/tmp/stillfail-dec-page-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
   match sql_db::Db::create(path) {
     Ok(db) => {
-      // Uninitialized DB (no sessions table) must return Err, never silent Ok([]).
+      // Uninitialized DB (no sessions/entries/merged tables) must return Err, never silent Ok.
       debug_assert(dec_gather_undecided_page(db, false, 0L, "").is_err(), "query error propagated")
+      debug_assert(dec_build_thread_evidence(db, 1L).is_err(), "evidence query error propagated")
       let _ = station_store::init_schema(db)
       for i in 0..<205 {
         let key = "sess-" + (1000 + i).to_string()

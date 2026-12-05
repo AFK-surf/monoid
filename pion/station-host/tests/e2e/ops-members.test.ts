@@ -390,13 +390,18 @@ test("automatic decisions refresh, settings, policy, review and host_15m workloa
     const models = refreshed.json?.automaticDecisions?.models ?? [];
     assert.ok(models.some((m: any) => m.id === "decider-mini" && m.profiles.includes("p-dec")), JSON.stringify(models));
 
-    // 2. PUT /automatic-decisions refuses unverified model, accepts verified model.
+    // 2. PUT /automatic-decisions refuses unverified model, accepts verified model and auto-sweeps finished chats.
     assert.equal((await ask(owner, "PUT", "/automatic-decisions", { completion: { enabled: true, model: "not-verified" } })).status, 400);
     const enabled = await ask(owner, "PUT", "/automatic-decisions", { completion: { enabled: true, model: "decider-mini" } });
     assert.equal(enabled.status, 200, enabled.text);
     assert.deepEqual(enabled.json?.automaticDecisions?.settings?.completion, { enabled: true, model: "decider-mini" });
+    await given("auto sweep recorded initial decision", async () => {
+      const ov = await ask(owner, "GET", "/overview");
+      const rec = ov.json?.automaticDecisions?.recent ?? [];
+      return rec.some((r: any) => r.session === "s-done") ? ov.json : null;
+    }, station.err);
 
-    // 3. PUT /automatic-decisions/policy validates and saves custom archive policy.
+    // 3. PUT /automatic-decisions/policy validates and saves custom archive policy (bumps policyAt so s-done is re-reviewable).
     const pol = await ask(owner, "PUT", "/automatic-decisions/policy", {
       policy: "Archive completed chats.",
       options: [
@@ -408,14 +413,14 @@ test("automatic decisions refresh, settings, policy, review and host_15m workloa
     assert.equal(pol.json?.automaticDecisions?.policy?.text, "Archive completed chats.");
     assert.equal(pol.json?.automaticDecisions?.policy?.edited, true);
 
-    // 4. POST /automatic-decisions/review queues the finished session and writes decision_checks + archive_verdicts + archive_suggestions.
+    // 4. POST /automatic-decisions/review queues the finished session under the new policy and writes decision_checks + archive_verdicts + archive_suggestions.
     const rev = await ask(owner, "POST", "/automatic-decisions/review");
     assert.equal(rev.status, 200, rev.text);
     assert.equal(rev.json?.queued, 1);
-    const recorded = await given("decision recorded", async () => {
+    const recorded = await given("decision recorded under custom policy", async () => {
       const ov = await ask(owner, "GET", "/overview");
       const rec = ov.json?.automaticDecisions?.recent ?? [];
-      return rec.some((r: any) => r.session === "s-done" && r.accepted === true) ? ov.json : null;
+      return rec.some((r: any) => r.session === "s-done" && r.accepted === true && r.label === "Done") ? ov.json : null;
     }, station.err);
     assert.ok(chatCalls >= 2, `expected discovery + review calls, got ${chatCalls}`);
     assert.equal(recorded.automaticDecisions.policy.checked, 1);

@@ -617,42 +617,40 @@ fn dec_has_attachments(raw : String) -> Bool {
 }
 
 /// Builds one thread's archive-review conversation object with real `hasAttachments`, `olderMessagesLeftOut`,
-/// `80_000`-byte newest-first budget, and `pendingCard`.
-fn dec_build_thread_evidence(db : sql_db::Db, tid : Int64) -> (Int64, base_codec::Json) {
+/// `80_000`-byte newest-first budget, and `pendingCard`. Propagates SQL errors instead of returning empty evidence.
+fn dec_build_thread_evidence(db : sql_db::Db, tid : Int64) -> Result[(Int64, base_codec::Json), String] {
   let tid_j = sql_db::int64_to_json(tid)
   let last_id = match db.first("SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread = ?1", [tid_j]) {
     Ok(Some(mr)) => match sql_db::row_val(mr, "m") { Num(v, _) => v.to_int64(); _ => 0L }
-    _ => 0L
+    Ok(None) => 0L
+    Err(e) => return Err("failed to read entries max: " + e.message)
   }
-  let kept_rev : Array[base_codec::Json] = []
-  let mut omitted = false
-  let mut older = 0
-  match db.all(
+  let ms = match db.all(
     "SELECT author_kind, author, text, ts, attachments FROM merged WHERE thread = ?1 ORDER BY n DESC LIMIT " +
     (DEC_ARCHIVE_REVIEW_MESSAGES + 1).to_string(),
     [tid_j],
   ) {
-    Ok(ms) => {
-      omitted = ms.length() > DEC_ARCHIVE_REVIEW_MESSAGES
-      let count = if omitted { DEC_ARCHIVE_REVIEW_MESSAGES } else { ms.length() }
-      let mut size = 0
-      for i in 0..<count {
-        let m = ms[i]
-        let view = base_codec::json_obj([
-          ("authorKind", base_codec::json_str(text_column(m, "author_kind"))),
-          ("author", base_codec::json_str(text_column(m, "author"))),
-          ("text", base_codec::json_str(text_column(m, "text"))),
-          ("ts", base_codec::json_str(text_column(m, "ts"))),
-          ("hasAttachments", base_codec::json_bool(dec_has_attachments(text_column(m, "attachments")))),
-        ])
-        size += base_codec::json_stringify(view).to_bytes().length()
-        if size > DEC_ARCHIVE_REVIEW_BYTES && kept_rev.length() > 0 { break }
-        kept_rev.push(view)
-      }
-      older = count - kept_rev.length()
-    }
-    Err(_) => ()
+    Ok(rows) => rows
+    Err(e) => return Err("failed to read merged messages: " + e.message)
   }
+  let kept_rev : Array[base_codec::Json] = []
+  let omitted = ms.length() > DEC_ARCHIVE_REVIEW_MESSAGES
+  let count = if omitted { DEC_ARCHIVE_REVIEW_MESSAGES } else { ms.length() }
+  let mut size = 0
+  for i in 0..<count {
+    let m = ms[i]
+    let view = base_codec::json_obj([
+      ("authorKind", base_codec::json_str(text_column(m, "author_kind"))),
+      ("author", base_codec::json_str(text_column(m, "author"))),
+      ("text", base_codec::json_str(text_column(m, "text"))),
+      ("ts", base_codec::json_str(text_column(m, "ts"))),
+      ("hasAttachments", base_codec::json_bool(dec_has_attachments(text_column(m, "attachments")))),
+    ])
+    size += base_codec::json_stringify(view).to_bytes().length()
+    if size > DEC_ARCHIVE_REVIEW_BYTES && kept_rev.length() > 0 { break }
+    kept_rev.push(view)
+  }
+  let older = count - kept_rev.length()
   let msgs : Array[base_codec::Json] = []
   let mut j = kept_rev.length() - 1
   while j >= 0 { msgs.push(kept_rev[j]); j -= 1 }
@@ -666,7 +664,7 @@ fn dec_build_thread_evidence(db : sql_db::Db, tid : Int64) -> (Int64, base_codec
     ("olderMessagesLeftOut", base_codec::json_bool(older > 0 || omitted)),
     ("pendingCard", pending_json),
   ])
-  (last_id, conv)
+  Ok((last_id, conv))
 }
 
 /// Single-flight + dirty (`again`) coordinator for background automatic-decisions review sweeps (`review.ts:206-237`).

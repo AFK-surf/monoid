@@ -415,18 +415,7 @@ fn OpsJob::run(self : OpsJob, w : World) -> Unit {
         Ok(tasks) => {
           if box.send(Request::Decisions(DecisionsDone::ReviewQueued(self.ask, Ok(tasks.length())))) { wake() }
           if tasks.length() > 0 && !host_runtime::cancelled(self.stop) && sweep.try_begin() {
-            let mut cur_tasks = tasks
-            while !host_runtime::cancelled(self.stop) {
-              if cur_tasks.length() > 0 {
-                let outcomes = run_review_tasks(w, self.stop, cur_tasks.to_imm())
-                if box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes))) { wake() }
-              }
-              if !sweep.finish() || host_runtime::cancelled(self.stop) { break }
-              cur_tasks = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
-                Ok(rdb) => { let r = dec_gather_undecided(w, rdb, self.data, model, cands).unwrap_or([]); rdb.close(); r }
-                Err(_) => []
-              }
-            }
+            run_decisions_sweep_loop(w, self.stop, self.data, sweep, box, Some(tasks))
           }
           return
         }
@@ -442,25 +431,39 @@ fn OpsJob::run(self : OpsJob, w : World) -> Unit {
   self.ask.answer(r.status, "application/json", r.body)
 }
 
+/// Runs review passes under `sweep`, reloading live enabled/model/candidates from `config.json` + DB on every fresh pass.
+fn run_decisions_sweep_loop(w : World, stop : host_runtime::CancelToken, data : String, sweep : ReviewSweep, box : host_runtime::Mailbox[Request], first : Option[Array[ReviewTask]]) -> Unit {
+  let mut pending = first
+  while !host_runtime::cancelled(stop) {
+    let tasks = match pending {
+      Some(ts) => { pending = None; ts }
+      None => match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
+        Ok(rdb) => {
+          let ts = match dec_current_rule_and_candidates(w, rdb, data) {
+            Some((model, cands)) => dec_gather_undecided(w, rdb, data, model, cands).unwrap_or([])
+            None => []
+          }
+          rdb.close()
+          ts
+        }
+        Err(_) => []
+      }
+    }
+    if tasks.length() > 0 && !host_runtime::cancelled(stop) {
+      let outcomes = run_review_tasks(w, stop, tasks.to_imm())
+      if box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes))) { wake() }
+    }
+    if !sweep.finish() { break }
+  }
+}
+
 struct OpsSweepJob {
   data : String
   stop : host_runtime::CancelToken
-  model : String
-  candidates : ImmArray[(String, DecisionConfig)]
   sweep : ReviewSweep
   box : host_runtime::Mailbox[Request]
 }
 
 fn OpsSweepJob::run(self : OpsSweepJob, w : World) -> Unit {
-  while !host_runtime::cancelled(self.stop) {
-    let tasks = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
-      Ok(rdb) => { let r = dec_gather_undecided(w, rdb, self.data, self.model, self.candidates).unwrap_or([]); rdb.close(); r }
-      Err(_) => []
-    }
-    if tasks.length() > 0 && !host_runtime::cancelled(self.stop) {
-      let outcomes = run_review_tasks(w, self.stop, tasks.to_imm())
-      if self.box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes))) { wake() }
-    }
-    if !self.sweep.finish() { break }
-  }
+  run_decisions_sweep_loop(w, self.stop, self.data, self.sweep, self.box, None)
 }
