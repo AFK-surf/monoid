@@ -50,8 +50,12 @@ fn member_read_view(w : World, db : sql_db::Db, data : String, names : Map[Strin
 fn answer_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], lang : String, op : String, fields : Array[(String, base_codec::Json)]) -> host_http::Reply {
   // (a store another writer held as it opened has its read indexes made by the first read after, once it can be)
   if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
+  answer_read_at(db, data, names, lang, op, fields, clock_now_ms(w))
+}
+
+fn answer_read_at(db : sql_db::Db, data : String, names : Map[String, String], lang : String, op : String, fields : Array[(String, base_codec::Json)], now_ms : Int64) -> host_http::Reply {
   // (every read but a timeline's is asked as of now: read/pool.ts)
-  if op != "timeline" { base_codec::json_obj_set(fields, "now", base_codec::json_int64(clock_now_ms(w))) }
+  if op != "timeline" { base_codec::json_obj_set(fields, "now", base_codec::json_int64(now_ms)) }
   // (people's names as their credentials say them, `[email, name]` pairs: read/pool.ts `names`)
   let named : Array[base_codec::Json] = []
   for email in names.keys() { match names.get(email) { Some(n) => named.push(base_codec::json_arr([base_codec::json_str(email), base_codec::json_str(n)])); None => () } }

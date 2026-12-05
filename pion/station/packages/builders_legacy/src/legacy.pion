@@ -590,17 +590,23 @@ fn checked_state(
   unsupported : String,
   two : Bool = false,
 ) -> Result[Int, builders_core::StepError] {
-  let m = match db.first("SELECT version,complete FROM " + table + " WHERE id=1", []) {
+  let c_list = if two { "0,1,2" } else { "0,1" }
+  let m = match db.first(
+    "SELECT (typeof(version)='integer' AND version=1) AS v_ok,(typeof(complete)='integer' AND complete IN (" +
+    c_list +
+    ")) AS c_ok,complete FROM " +
+    table +
+    " WHERE id=1",
+    [],
+  ) {
     Ok(Some(r)) => r
     Ok(None) => return Err(builders_core::StepError::App(unsupported))
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
-  let ver = sql_db::row_int(m, "version")
-  let comp = sql_db::row_int(m, "complete")
-  if ver != LEGACY_VERSION || (comp != 0 && comp != 1 && !(two && comp == 2)) {
+  if sql_db::row_int(m, "v_ok") != 1 || sql_db::row_int(m, "c_ok") != 1 {
     return Err(builders_core::StepError::App(unsupported))
   }
-  Ok(comp)
+  Ok(sql_db::row_int(m, "complete"))
 }
 
 fn has_policy(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
@@ -704,7 +710,7 @@ fn copy_ids(
         Err(e) => return Err(e)
       }
       let m = match tx_db.first(
-        "SELECT version,complete,CAST(cursor AS TEXT) cursor,CAST(end_id AS TEXT) end_id FROM " +
+        "SELECT (typeof(version)='integer' AND version=1) AS v_ok,(typeof(complete)='integer' AND complete IN (0,1)) AS c_ok,complete,CAST(cursor AS TEXT) cursor,CAST(end_id AS TEXT) end_id FROM " +
         meta_table +
         " WHERE id=1",
         [],
@@ -713,7 +719,7 @@ fn copy_ids(
         Ok(None) => return Err(builders_core::StepError::App(incompatible))
         Err(e) => return Err(builders_core::StepError::Sql(e))
       }
-      if sql_db::row_int(m, "version") != LEGACY_VERSION {
+      if sql_db::row_int(m, "v_ok") != 1 || sql_db::row_int(m, "c_ok") != 1 {
         return Err(builders_core::StepError::App(incompatible))
       }
       if sql_db::row_int(m, "complete") == 1 {
