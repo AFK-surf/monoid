@@ -454,3 +454,28 @@ test "runtime: fonts.file retries a gzipped read as verified when keep changes i
   let _ = drain_and_emit(session)
   rdp_must(emitted("{\"id\":160,\"ok\":{\"zipped\":false,\"verified\":true}}" + rat_tab() + "b=" + base_codec::hex_encode(bytes)) == 1, "the reader returns verified bytes in their current format")
 }
+
+test "runtime: fonts.keep cancelled while queued neither writes bytes nor changes the index" {
+  let h = Harness::new()
+  let session = signed_in_session(h)
+  wire_asks_host(session.core, h.sh, false)
+  let hash = "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+  let file = "fonts/file/" + hash
+  pion_rt_test_emitted_clear()
+  rdp_send_font(h, session, 170, "keep", hash, bytes="first-ttf".to_bytes())
+  let index = match h.take_storage_get("fonts/kept") { Some(c) => c; None => panic("no index read") }
+  h.sh.answer(index.id, base_codec::json_obj([]), bytes=Some(("{\"" + hash + "\":\"gz\"}").to_bytes()))
+  let _ = h.rt.run_ready()
+  let write = match rdp_take_storage(h, "storage.set", file) { Some(c) => c; None => panic("no first write") }
+  rdp_send_font(h, session, 171, "keep", hash, bytes="cancelled-ttf".to_bytes())
+  send(h, session, "{\"id\":171,\"cancel\":true}")
+  rdp_must(emitted_text().contains("\"id\":171,\"error\":{\"code\":\"cancelled\""), "queued keep cancelled")
+  h.sh.answer(write.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let index_write = match rdp_take_storage(h, "storage.set", "fonts/kept") { Some(c) => c; None => panic("no commit") }
+  h.sh.answer(index_write.id, base_codec::json_obj([]))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(session)
+  rdp_must(rdp_take_storage(h, "storage.set", file).is_none(), "a cancelled queued keep sends no host write")
+  rdp_must(emitted_text().contains("\"id\":170,\"ok\":null") && !emitted_text().contains("\"id\":171,\"ok\""), "only the accepted writer commits")
+}

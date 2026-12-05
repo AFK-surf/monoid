@@ -243,9 +243,10 @@ fn ClientCore::merge_search(
     local_chats.set(key, true)
   }
   let messages = present::cj_arr(local, "messages").copy()
-  let seen_messages : Map[String, Bool] = Map::new()
-  for msg in messages {
-    seen_messages.set(search_message_key(search_text(msg, "station"), search_n(msg, "thread"), search_n(msg, "seq")), true)
+  let seen_messages : Map[String, Int] = Map::new()
+  for i in 0..<messages.length() {
+    let msg = messages[i]
+    seen_messages.set(search_message_key(search_text(msg, "station"), search_n(msg, "thread"), search_n(msg, "seq")), i)
   }
   let groups : Map[String, Array[base_codec::Json]] = Map::new()
   let more : Map[String, Bool] = Map::new()
@@ -329,21 +330,39 @@ fn ClientCore::merge_search(
         } else if name == "message" {
           let seq = search_n(hit, "seq")
           let key = search_message_key(brief.address, thread, seq)
-          if thread <= 0.0 || seq <= 0.0 || seen_messages.get(key).is_some() {
+          if thread <= 0.0 || seq <= 0.0 {
             continue
           }
-          seen_messages.set(key, true)
+          match seen_messages.get(key) {
+            Some(i) => {
+              let msg = messages[i]
+              if search_text(msg, "by").length() == 0 {
+                messages[i] = present::cj_with(msg, "by", base_codec::json_str(
+                  self.search_message_author(hit, present::cj_at(msg, "chat"), brief.address, false),
+                ))
+              }
+              continue
+            }
+            None => seen_messages.set(key, messages.length())
+          }
           let chat_key = brief.address + "\u{1}" + search_text(hit, "chat")
           let chat = match seen_chats.get(chat_key) {
             Some(i) => items[i]
-            None => search_hit_chat(hit, brief, search_text(hit, "chatTitle"), lang)
+            None => match store::get_chat_by_thread(self.db, brief.address, thread.to_int()) {
+              sql::SqlResult::Ok(Some(row)) => {
+                let record = search_decode(row.json)
+                let active = search_n(record, "lastActiveAt").to_int64()
+                views::search_chat_item(brief.address, brief.name, row.id, Some(thread.to_int()), active, record)
+              }
+              _ => search_hit_chat(hit, brief, search_text(hit, "chatTitle"), lang)
+            }
           }
           let fields = search_marked(search_text(hit, "text"), words)
           fields.push(("station", base_codec::json_str(brief.address)))
           fields.push(("thread", present::cj_at(hit, "thread")))
           fields.push(("seq", present::cj_at(hit, "seq")))
           fields.push(("chat", chat))
-          fields.push(("by", base_codec::json_str(search_text(hit, "author"))))
+          fields.push(("by", base_codec::json_str(self.search_message_author(hit, chat, brief.address, false))))
           match present::cj_get(hit, "at") {
             Some(base_codec::Json::Num(n, r)) => fields.push(("createdAt", base_codec::Json::Num(n, r)))
             _ => ()
@@ -457,43 +476,15 @@ pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[St
   if stations.length() == 0 {
     return
   }
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    if t.name != "search" && t.name != "chatSearch" {
-      return false
-    }
-    for st in stations {
-      if self.search_matches_station(t, st) {
-        return true
+  for topic in self.all_active_topics() {
+    if self.search_touches_stations(topic, stations) {
+      match self.station_searches.local.get(protocol::topic_key(topic)) {
+        Some(local) => local.hits = None
+        None => ()
       }
     }
-    false
-  })
-}
-
-/// Let the first chat matches go out before the indexed message scan, while the view is still subscribed.
-fn ClientCore::search_messages_ready(self : ClientCore, topic : protocol::Topic, ws : String) -> Bool {
-  let key = protocol::topic_key(topic)
-  let local = self.station_searches.local
-  match local.get(key) {
-    Some((_, _, ready)) => return ready
-    None => ()
   }
-  self.station_searches.next += 1L
-  let turn = self.station_searches.next
-  let epoch = self.account_epoch
-  local.set(key, (ws, turn, false))
-  let _ = self.rt.fork_quiet_named("search-local", fn(done : (effect::Exit[Unit]) -> Unit) {
-    if self.account_epoch == epoch && local.get(key) == Some((ws, turn, false)) {
-      if self.topic_held_now(key) {
-        local.set(key, (ws, turn, true))
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
-      } else {
-        local.remove(key)
-      }
-    }
-    done(effect::Exit::Succeeded(()))
-  })
-  false
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { self.search_touches_stations(t, stations) })
 }
 
 /// The search topic combines local SQLite results and station replies as they arrive.
@@ -510,8 +501,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   (ws.length() == 0 || self.can_read_confirmed_key(ws, "workspace:" + ws))
   let briefs = self.confirmed_station_briefs(ws, is_online=Some(fn(st : String) -> Bool { self.link_up(st) }))
   let local_limit = if words.length() == 0 { 30 } else if kind.is_none() && limit < 8 { 8 } else { limit }
-  let include_messages = words.length() > 0 && search_wants(kind, "message") && self.search_messages_ready(topic, ws)
-  match views::project_search(self.db, ws, briefs, q, kind=kind, limit=local_limit, include_workspace_doc=scope_ok, include_messages=include_messages, lang=self.lang) {
+  match views::project_search(self.db, ws, briefs, q, kind=kind, limit=local_limit, include_workspace_doc=scope_ok, include_messages=false, lang=self.lang, terms=Some(words)) {
     sql::SqlResult::Ok(j) => {
       let out = if words.length() == 0 {
         base_codec::json_obj([
@@ -521,7 +511,12 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
           ])),
         ])
       } else {
-        self.merge_search(j, briefs, topic, words, limit)
+        let local = if search_wants(kind, "message") {
+          self.with_local_search_messages(j, topic, ws, briefs, words, local_limit)
+        } else {
+          j
+        }
+        self.merge_search(local, briefs, topic, words, limit)
       }
       Some(protocol::CoreEvent::Value(id, out, None))
     }

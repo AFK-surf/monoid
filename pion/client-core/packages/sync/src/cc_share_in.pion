@@ -36,33 +36,56 @@ fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, query : Strin
   }
   let out : Array[base_codec::Json] = []
   for h in hits {
-    let doc = match base_codec::json_parse(h.json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-    }
-    let fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(h.id)),
-      ("session", base_codec::json_str(match present::cj_string(doc, "session") { Some(s) => s; None => h.id })),
-      ("title", base_codec::json_str(match present::cj_string(doc, "title") { Some(t) => t; None => h.id })),
-      ("agents", base_codec::json_arr(present::cj_arr(doc, "agents"))),
-      ("unread", base_codec::json_bool(present::cj_true(doc, "unread"))),
-      ("station", base_codec::json_str(h.station)),
-      ("stationName", base_codec::json_str(match names.get(h.station) { Some(n) => n; None => h.station })),
-    ]
-    match h.thread {
-      Some(t) => fields.push(("thread", base_codec::json_int(t)))
-      None => ()
-    }
-    // (what `open` and `keptRow` read of the row: where it came from, whether it is still being made, its key)
-    for k in ["origin", "pending", "outside", "clientKey"] {
-      match present::cj_get(doc, k) {
-        Some(v) => fields.push((k, v))
-        None => ()
-      }
-    }
-    out.push(base_codec::json_obj(fields))
+    out.push(share_in_row(h.station, names.get(h.station).unwrap_or(h.station), h.id, h.thread, h.json))
   }
   Some(out)
+}
+
+fn share_in_row(station : String, name : String, chat_id : String, thread : Option[Int], raw : String) -> base_codec::Json {
+  let doc = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(chat_id)),
+    ("session", base_codec::json_str(match present::cj_string(doc, "session") { Some(s) => s; None => chat_id })),
+    ("title", base_codec::json_str(match present::cj_string(doc, "title") { Some(t) => t; None => chat_id })),
+    ("agents", base_codec::json_arr(present::cj_arr(doc, "agents"))),
+    ("unread", base_codec::json_bool(present::cj_true(doc, "unread"))),
+    ("station", base_codec::json_str(station)),
+    ("stationName", base_codec::json_str(name)),
+  ]
+  match thread {
+    Some(t) => fields.push(("thread", base_codec::json_int(t)))
+    None => ()
+  }
+  // (what `open` and `keptRow` read of the row: where it came from, whether it is still being made, its key)
+  for k in ["origin", "pending", "outside", "clientKey"] {
+    match present::cj_get(doc, k) {
+      Some(v) => fields.push((k, v))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+fn ClientCore::share_in_target(self : ClientCore, ws : String, station : String, id : String) -> Option[base_codec::Json] {
+  if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return None
+  }
+  for brief in self.confirmed_station_briefs(ws) {
+    if brief.address != station {
+      continue
+    }
+    match store::search_chat_target(self.db, station, id) {
+      Some(record) => {
+        let row = share_in_row(station, brief.name, record.id, record.thread, record.json)
+        return if present::share_row_open(row) { Some(row) } else { None }
+      }
+      _ => return None
+    }
+  }
+  None
 }
 
 /// A row as the `shareIn` view lists it: what `open` and `keptRow` read of it left out.
@@ -171,15 +194,7 @@ fn ClientCore::call_share_in_open(self : ClientCore, id : Int64, params : base_c
       }
     }
     Some(tid) => {
-      let rows = match self.share_in_rows(scope_ws, "") {
-        Some(r) => r
-        None => []
-      }
-      for r in rows {
-        if row.is_none() && present::share_row_open(r) && present::cj_string(r, "station") == Some(station) && present::cj_string(r, "id") == Some(tid) {
-          row = Some(r)
-        }
-      }
+      row = self.share_in_target(scope_ws, station, tid)
       match row {
         Some(r) => station + ":" + (match present::cj_string(r, "session") { Some(s) => s; None => "" })
         None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(lang, "core-views.error.no_chat"))))

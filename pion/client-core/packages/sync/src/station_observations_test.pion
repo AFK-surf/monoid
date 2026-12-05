@@ -91,9 +91,16 @@ test "memory kept: evicting old link previews leaves a pending update to reach t
   }
   dp_must(core.link_cards.held.length() == LINK_PREVIEWS_KEPT && core.link_cards.held.get(st + "\n" + first_key).is_some(),
     "a pending update is spared while the oldest other preview is evicted")
+  let before_due = db.ran.length()
   rt.advance(60000)
   let _ = core.drain_frame()
   dp_must(present::cj_text(core.read_kept_station_memory(st, first_key), "title") == Some("updated"), "the pending update reaches the disk")
+  dp_must(core.link_cards.held.length() == LINK_PREVIEWS_KEPT && core.station_observations.length() == LINK_PREVIEWS_KEPT, "the deadline retains only thirty previews in memory")
+  let mut pruned = false
+  for i in before_due..<db.ran.length() {
+    pruned = pruned || db.ran[i] == store::sql_station_link_previews_prune()
+  }
+  dp_must(pruned, "the delayed write prunes the station's SQLite records again")
   core.stop()
   let cold = ops_core(rt, db, HeldStation::new())
   let read = dp_value(dp_sub(cold, 1, "linkPreview", ",\"station\":\"" + st + "\",\"url\":\"https://example.org/pending\""))

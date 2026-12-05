@@ -33,7 +33,7 @@ struct SearchHeld {
 /// The searches of every station held while shown (`link.memory`, `link.errors`, `#searches`, `#searchTimers`).
 struct StationSearches {
   held : Map[String, SearchHeld]
-  local : Map[String, (String, Int64, Bool)]
+  local : Map[String, LocalSearch]
   ready : outbox::FrameOutbox[SearchReply]
   mut next : Int64
 }
@@ -71,12 +71,40 @@ fn StationSearches::drop(self : StationSearches, key : String) -> Unit {
   }
 }
 
+fn StationSearches::drop_station(self : StationSearches, station : String) -> Unit {
+  for key in self.held.keys() {
+    match self.held.get(key) {
+      Some(h) if h.station == station => self.drop(key)
+      _ => ()
+    }
+  }
+}
+
 fn StationSearches::clear(self : StationSearches) -> Unit {
   for key in self.held.keys() {
     self.drop(key)
   }
   self.local.clear()
   self.ready.clear()
+}
+
+fn ClientCore::search_station_attached(self : ClientCore, station : String) -> Unit {
+  for topic in self.all_active_topics() {
+    if topic.name == "stationSearch" && topic_text(topic, "station") == station {
+      if self.station_searches.held.get(protocol::topic_key(topic)).is_none() {
+        self.search_shown(topic, false)
+      }
+    } else if topic.name == "chatSubchats" && self.link_up(station) {
+      for child in self.subchats_searches(topic) {
+        if topic_text(child, "station") == station && self.station_searches.held.get(protocol::topic_key(child)).is_none() {
+          self.search_shown(child, false)
+        }
+      }
+    }
+  }
+  self.push_subs_where(fn(topic : protocol::Topic) -> Bool {
+    topic.name == "search" && self.search_matches_station(topic, station)
+  })
 }
 
 /// What a station is asked for a search (`#search`): `GET /search?q=&kinds=&limit=&archived=1&again=1`.
@@ -105,6 +133,10 @@ fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
 fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : Bool) -> Unit {
   let st = topic_text(topic, "station")
   let key = protocol::topic_key(topic)
+  if !self.station_read_open(st) || self.station_transport_of(st).is_none() {
+    self.station_searches.drop(key)
+    return
+  }
   let keys = self.station_searches.held.keys()
   for i in 0..<keys.length() {
     match self.station_searches.held.get(keys[i]) {
@@ -171,13 +203,13 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
   }
   let st = h.station
   if h.gen != self.station_gen(st) || !self.station_read_open(st) {
-    h.asking = 0L
+    self.station_searches.drop(key)
     return
   }
   let transport = match self.station_transport_of(st) {
     Some(t) => t
     None => {
-      h.asking = 0L
+      self.station_searches.drop(key)
       return
     }
   }
@@ -292,7 +324,7 @@ fn ClientCore::search_matches_station(self : ClientCore, t : protocol::Topic, st
 pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -> Unit {
   for key in self.station_searches.held.keys() {
     match self.station_searches.held.get(key) {
-      Some(h) if h.station == station && h.found.is_some() && !h.stale && self.topic_held_now(key) => {
+      Some(h) if h.station == station && !h.stale && self.topic_held_now(key) => {
         h.stale = true
         let _ = self.rt.fork_quiet_named("search-stale:" + station, fn(done : (effect::Exit[Unit]) -> Unit) {
           // timer: coalesce station changes to a shown search.
@@ -320,7 +352,7 @@ pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -
 fn ClientCore::search_drop_workspace(self : ClientCore, ws : String) -> Unit {
   for key in self.station_searches.local.keys() {
     match self.station_searches.local.get(key) {
-      Some((scope_ws, _, _)) if scope_ws == ws => self.station_searches.local.remove(key)
+      Some(local) if local.workspace == ws || local.workspace.length() == 0 => self.station_searches.local.remove(key)
       _ => ()
     }
   }

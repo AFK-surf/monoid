@@ -102,6 +102,7 @@ pub struct ClientCore {
   // the stations' machines and how each is reached (cc_station_host.pion): the account's
   station_host : StationHostState
   station_observations : Map[String, StationObservation]
+  station_observation_fences : Map[String, Bool]
   station_observation_due : Array[(StationObservation, Int64)]
   station_contact_due : Array[ContactDue]
   // what a chat's pages that show all of it asked for (cc_chat_pages.pion): the account's
@@ -434,6 +435,7 @@ pub fn ClientCore::new(
     ways: WaysRun::new(),
     station_host: StationHostState::new(),
     station_observations: Map::new(),
+    station_observation_fences: Map::new(),
     station_observation_due: [],
     station_contact_due: [],
     chat_page_reads: ChatPagesState::new(),

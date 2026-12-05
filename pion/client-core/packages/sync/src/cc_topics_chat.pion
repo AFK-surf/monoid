@@ -508,10 +508,27 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
     Some(base_codec::Json::Num(n, _)) if n > 0.0 => n.to_int()
     _ => 0
   }
-  let include_messages = messages > 0 && q.trim().length() > 0 && self.search_messages_ready(topic, ws_scope)
-  let briefs = self.confirmed_station_briefs(ws_scope)
-  match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok, include_messages=include_messages, message_limit=Some(messages), lang=self.lang) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+  let words = present::search_terms(q)
+  let station = topic_text(topic, "station")
+  let briefs : Array[views::StationBrief] = []
+  for brief in self.confirmed_station_briefs(ws_scope) {
+    if station.length() == 0 || station == brief.address {
+      briefs.push(brief)
+    }
+  }
+  match views::project_chat_search(self.db, ws_scope, briefs, q, limit=lim, include_workspace_doc=scope_ok, include_messages=false, lang=self.lang, terms=Some(words), exclude=topic_text(topic, "exclude")) {
+    sql::SqlResult::Ok(j) => {
+      let value = if messages > 0 {
+        let local = self.with_local_search_messages(j, topic, ws_scope, briefs, words, messages)
+        base_codec::json_obj([
+          ("items", present::cj_at(local, "items")), ("words", present::cj_at(local, "words")),
+          ("messages", present::cj_at(local, "messages")),
+        ])
+      } else {
+        j
+      }
+      return Some(protocol::CoreEvent::Value(id, value, None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

@@ -28,23 +28,13 @@ fn StationObservation::discard(self : StationObservation, allow_disk : Bool) -> 
   self.pending = false
 }
 
-// Keep the latest confirmed link previews in the station's document key range.
-fn StationObservation::bound_previews(self : StationObservation, db : sql::Sql) -> Unit {
-  let prefix = "memory\n" + LINK_PREVIEW_PREFIX
-  let upper = prefix.slice(0, prefix.length() - 1) + "\u{b}"
-  let _ = db.run(
-    "WITH older AS (SELECT kind FROM station WHERE address = ?1 AND kind >= ?2 AND kind < ?3 ORDER BY confirmed DESC, kind LIMIT -1 OFFSET ?4) DELETE FROM station WHERE address = ?1 AND kind IN older",
-    params=[base_codec::json_str(self.station), base_codec::json_str(prefix), base_codec::json_str(upper), base_codec::json_int(LINK_PREVIEWS_KEPT)],
-  )
-}
-
 fn StationObservation::write(self : StationObservation, db : sql::Sql, now : Int64) -> Unit {
   self.turn += 1L
   self.pending = false
   match store::upsert_station_doc(db, self.station, "memory\n" + self.name, base_codec::json_stringify(self.value), confirmed=Some(now)) {
     sql::SqlResult::Ok(_) => {
-      if self.written.is_none() && self.name.starts_with(LINK_PREVIEW_PREFIX) {
-        self.bound_previews(db)
+      if self.name.starts_with(LINK_PREVIEW_PREFIX) {
+        let _ = store::prune_station_link_previews(db, self.station, LINK_PREVIEWS_KEPT)
       }
       self.written = Some(now)
     }
@@ -95,6 +85,9 @@ fn ClientCore::kept_observation(self : ClientCore, st : String, name : String) -
   let rec = self.observation(st, name)
   if !rec.looked {
     rec.looked = true
+    if self.station_observation_fences.get("").is_some() || self.station_observation_fences.get(rec.ws).is_some() {
+      return base_codec::json_null()
+    }
     rec.value = self.read_kept_station_memory(st, name)
   }
   rec.value
@@ -120,6 +113,12 @@ fn ClientCore::discard_observations(self : ClientCore, discard : (StationObserva
   }
 }
 
+/// A workspace's disk observations are no longer from this authorization, including keys never read this run.
+fn ClientCore::fence_station_observations(self : ClientCore, ws : Option[String]) -> Unit {
+  self.station_observation_fences.set(ws.unwrap_or(""), true)
+  self.discard_observations(fn(rec : StationObservation) -> Bool { ws.is_none() || ws == Some(rec.ws) }, false)
+}
+
 /// Takes due writes on the core turn. Timers own neither the database nor a reference to the core.
 pub fn ClientCore::drain_station_observations(self : ClientCore) -> Unit {
   if self.station_observation_due.length() == 0 && self.station_contact_due.length() == 0 {
@@ -138,6 +137,9 @@ pub fn ClientCore::drain_station_observations(self : ClientCore) -> Unit {
     if rec.pending && rec.turn == turn {
       if self.station_read_open(rec.station) {
         rec.write(self.db, now)
+        if rec.name.starts_with(LINK_PREVIEW_PREFIX) {
+          self.trim_link_previews(rec.station)
+        }
       } else {
         rec.discard(false)
       }

@@ -1,0 +1,128 @@
+// The deterministic shell's rows for the scoped search statements. The SQL itself is exercised on SQLite by the Node gate.
+
+import "base_codec"
+import "present"
+import "vault_core"
+
+fn sim_search_chat_row(c : SimChatRow) -> base_codec::Json {
+  let th = match c.thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() }
+  base_codec::json_arr([
+    base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id),
+    th, base_codec::json_int64(c.last_active), base_codec::json_str(c.json),
+  ])
+}
+
+fn search_sim_words(text : String, words : base_codec::Json) -> Bool {
+  let low = vault_core::js_lower(text)
+  let terms = match words { base_codec::Json::Arr(items) => items; _ => [] }
+  for item in terms {
+    match item {
+      base_codec::Json::Str(word) if !low.contains(word) => return false
+      _ => ()
+    }
+  }
+  true
+}
+
+fn search_sim_eligible(c : SimChatRow, doc : base_codec::Json, exclude : String) -> Bool {
+  if c.archived != 0 || present::cj_true(doc, "pending") {
+    return false
+  }
+  if exclude.length() > 0 {
+    if c.id == exclude || present::cj_text(doc, "session") == Some(exclude) {
+      return false
+    }
+    for agent in present::cj_arr(doc, "agents") {
+      if present::cj_text(agent, "key") == Some(exclude) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+fn SimAccountDb::sim_search_listed_chats(self : SimAccountDb, p : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let readable = search_decode(p_str(p, 0))
+  let words = search_decode(p_str(p, 1))
+  let exclude = p_str(p, 2)
+  let limit = p_int(p, 3)
+  let title_rows : Array[base_codec::Json] = []
+  let rest_rows : Array[base_codec::Json] = []
+  for key in self.chat_order {
+    let c = match self.chats.get(key) { Some(c) => c; None => continue }
+    let name = match present::cj_text(readable, c.station) { Some(n) => n; None => continue }
+    let doc = search_decode(c.json)
+    if !search_sim_eligible(c, doc, exclude) {
+      continue
+    }
+    let title = present::cj_text(doc, "title").unwrap_or(c.id)
+    if search_sim_words(title, words) {
+      if title_rows.length() < limit {
+        title_rows.push(sim_search_chat_row(c))
+      }
+      continue
+    }
+    let parts = [title, name, search_text(doc, "originText"), search_text(present::cj_at(doc, "last"), "preview")]
+    for agent in present::cj_arr(doc, "agents") {
+      parts.push(search_text(agent, "agentText"))
+    }
+    if rest_rows.length() < limit && search_sim_words(parts.join("\n"), words) {
+      rest_rows.push(sim_search_chat_row(c))
+    }
+  }
+  for r in rest_rows {
+    if title_rows.length() >= limit {
+      break
+    }
+    title_rows.push(r)
+  }
+  title_rows
+}
+
+fn search_sim_station(stations : Array[base_codec::Json], station : String) -> Bool {
+  for value in stations {
+    match value {
+      base_codec::Json::Str(s) if s == station => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn SimAccountDb::sim_search_listed_messages(self : SimAccountDb, p : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let readable = match search_decode(p_str(p, 0)) { base_codec::Json::Arr(ts) => ts; _ => [] }
+  let words = search_decode(p_str(p, 1))
+  let exclude = p_str(p, 2)
+  let limit = p_int(p, 3)
+  let rows : Array[base_codec::Json] = []
+  for hit in self.said {
+    if rows.length() >= limit {
+      break
+    }
+    let (station, thread, seq, _, at, text) = hit
+    if !search_sim_station(readable, station) || !search_sim_words(text, words) {
+      continue
+    }
+    for key in self.chat_order {
+      let c = match self.chats.get(key) { Some(c) => c; None => continue }
+      if c.station != station || c.thread != Some(thread) || !search_sim_eligible(c, search_decode(c.json), exclude) {
+        continue
+      }
+      let mut entry = ""
+      for item in self.entries.get(station + " " + thread.to_string()).unwrap_or([]) {
+        let (n, json) = item
+        if n == seq {
+          entry = json
+          break
+        }
+      }
+      rows.push(base_codec::json_arr([
+        base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(seq), base_codec::json_int64(at),
+        base_codec::json_str(text), base_codec::json_str(c.id), base_codec::json_int64(c.last_active),
+        base_codec::json_str(c.json), base_codec::json_str(entry),
+      ]))
+      break
+    }
+  }
+  rows
+}

@@ -1,0 +1,18 @@
+import "base_codec"
+import "sql"
+
+pub fn sql_station_link_previews_prune() -> String {
+  "WITH older AS (SELECT kind FROM station WHERE address = ?1 AND kind >= ?2 AND kind < ?3 ORDER BY confirmed DESC, kind LIMIT -1 OFFSET ?4) " +
+  "DELETE FROM station WHERE address = ?1 AND kind IN older"
+}
+
+/// Retain the latest confirmations of one station's link-preview documents.
+pub fn prune_station_link_previews(db : sql::Sql, station : String, most : Int) -> sql::SqlResult[Unit] {
+  match db.run(sql_station_link_previews_prune(), params=[
+    base_codec::json_str(station), base_codec::json_str("memory\nlinkPreview\n"),
+    base_codec::json_str("memory\nlinkPreview\u{b}"), base_codec::json_int(most),
+  ]) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}

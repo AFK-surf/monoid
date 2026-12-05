@@ -261,7 +261,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
   match ev {
     AuthBoundaryEvent::Global(_, _) => {
       self.station_searches.clear()
-      self.discard_observations(fn(_ : StationObservation) -> Bool { true }, false)
+      self.fence_station_observations(None)
       self.drop_lock_drafts(None)
       self.station_presets_forget(None)
       self.station_memory_forget_kept(None)
@@ -272,7 +272,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
         self.notices_drop_workspace(ws)
       }
       self.search_drop_workspace(ws)
-      self.discard_observations(fn(rec : StationObservation) -> Bool { rec.ws == ws }, false)
+      self.fence_station_observations(Some(ws))
       self.drop_lock_drafts(Some(ws))
       self.station_presets_forget(Some(ws))
       // (the screens and terminals kept of its stations: off the disk, as `clearProtectedMemory` takes them)

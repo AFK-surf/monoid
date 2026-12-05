@@ -561,6 +561,9 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     return Some(ok_resp(base_codec::json_obj([("ended", base_codec::json_bool(core.end_confirmed_lock(ws, genesis, head, reset_kept=true) == Ok(true))), ("genesis", base_codec::json_str(genesis)), ("head", base_codec::json_str(head))])))
   }
 
+  if op == "l5real.listedSearch" || op == "l5real.pruneLinkPreviews" {
+    return Some(real_search_and_previews(op, args, world))
+  }
   if op == "l5real.kept" { return Some(read_kept_topics(world, args)) }
   if op == "l5real.initPionDb" {
     let rt = effect::Runtime::new()

@@ -125,6 +125,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           }
         }
         sync::CoreEvent::ChatsChanged(st, ids) => {
+          search_entry_stations.set(st, true)
           chat_commit = true
           sess.core.forget_drawn_chats(st, ids)
           // (what was classified from here and is done: shown as the station says it from now on)

@@ -34,6 +34,23 @@ pub fn ClientCore::set_font_storage(self : ClientCore, storage : FontStorage) ->
 /// A call's page is independent of the device's cache write.
 struct FontCall {
   mut active : Bool
+  mut keep_bytes : Option[Bytes]
+}
+
+struct FontWaiter {
+  call : Option[FontCall]
+  resume : (ClientCore) -> Unit
+}
+
+fn font_remove_waiter(waiting : Array[FontWaiter], call : FontCall) -> Unit {
+  let previous = waiting.copy()
+  waiting.clear()
+  for waiter in previous {
+    match waiter.call {
+      Some(queued) if physical_equal(queued, call) => ()
+      _ => waiting.push(waiter)
+    }
+  }
 }
 
 /// What the faces' files are as the core holds them (`FontFiles`' fields).
@@ -44,14 +61,14 @@ struct FontsState {
   mut kept : Option[Array[(String, String)]]
   mut index_reading : Bool
   // The draining core is a parameter so a queued continuation need not retain the core or this state.
-  index_waiters : Array[(ClientCore) -> Unit]
+  index_waiters : Array[FontWaiter]
   /// A face being fetched: how far, 0 to 1; one whose fetch failed: why; those waiting on a fetch under way.
   fetching : Array[(String, Double)]
   failed : Array[(String, String)]
   fetch_waiters : Map[String, Array[(Result[Unit, protocol::CoreError]) -> Unit]]
   /// Each file's writes counted, and the writes waiting on one under way, by hash (`#gen`, `#writing`).
   gen : Map[String, Int]
-  writing : Map[String, Array[(ClientCore) -> Unit]]
+  writing : Map[String, Array[FontWaiter]]
   /// A share file being fetched: its bytes here; one whose fetch failed: why.
   sharing : Array[(String, Int64)]
   share_failed : Array[(String, String)]
@@ -226,13 +243,13 @@ fn ClientCore::evaluate_fonts_topic(self : ClientCore, id : Int64, topic : proto
 
 /// `#index`: what is kept, read once of the host's storage (a read that fails, or none: nothing kept), those asking
 /// meanwhile waiting on the one read.
-fn ClientCore::fonts_index(self : ClientCore, k : (ClientCore) -> Unit) -> Unit {
+fn ClientCore::fonts_index(self : ClientCore, k : (ClientCore) -> Unit, call : Option[FontCall] = None) -> Unit {
   let st = self.device_pages.fonts
   if st.kept.is_some() {
     k(self)
     return
   }
-  st.index_waiters.push(k)
+  st.index_waiters.push(FontWaiter::{ call, resume: k })
   if st.index_reading {
     return
   }
@@ -269,7 +286,7 @@ fn ClientCore::fonts_index(self : ClientCore, k : (ClientCore) -> Unit) -> Unit 
     let ws = st.index_waiters.copy()
     st.index_waiters.clear()
     for w in ws {
-      w(self)
+      (w.resume)(self)
     }
   })
 }
@@ -311,11 +328,11 @@ fn ClientCore::fonts_bump(self : ClientCore, sha256 : String) -> Int {
 }
 
 /// `#withShaWrite`: `body` run once no other write of the same file is under way, the next let go as it says it is done.
-fn ClientCore::fonts_sha_write(self : ClientCore, sha256 : String, body : (ClientCore, () -> Unit) -> Unit) -> Unit {
+fn ClientCore::fonts_sha_write(self : ClientCore, sha256 : String, body : (ClientCore, () -> Unit) -> Unit, call : Option[FontCall] = None) -> Unit {
   let st = self.device_pages.fonts
   match st.writing.get(sha256) {
     Some(waiting) => {
-      waiting.push(fn(core : ClientCore) { core.fonts_sha_write(sha256, body) })
+      waiting.push(FontWaiter::{ call, resume: fn(core : ClientCore) { core.fonts_sha_write(sha256, body, call=call) } })
       return
     }
     None => ()
@@ -328,7 +345,7 @@ fn ClientCore::fonts_sha_write(self : ClientCore, sha256 : String, body : (Clien
     }
     st.writing.remove(sha256)
     for w in waiting {
-      w(self)
+      (w.resume)(self)
     }
   })
 }
@@ -336,7 +353,7 @@ fn ClientCore::fonts_sha_write(self : ClientCore, sha256 : String, body : (Clien
 /// Runs `k` once no write of `sha256` is under way.
 fn ClientCore::fonts_after_writes(self : ClientCore, sha256 : String, k : (ClientCore) -> Unit) -> Unit {
   match self.device_pages.fonts.writing.get(sha256) {
-    Some(waiting) => waiting.push(fn(core : ClientCore) { core.fonts_after_writes(sha256, k) })
+    Some(waiting) => waiting.push(FontWaiter::{ call: None, resume: fn(core : ClientCore) { core.fonts_after_writes(sha256, k) } })
     None => k(self)
   }
 }
@@ -391,10 +408,25 @@ fn ClientCore::fonts_clear_entry(self : ClientCore, sha256 : String, how : Strin
   })
 }
 
+fn FontsState::cancel_waiter(self : FontsState, call : FontCall) -> Unit {
+  call.active = false
+  if call.keep_bytes.is_none() {
+    return
+  }
+  call.keep_bytes = None
+  font_remove_waiter(self.index_waiters, call)
+  for hash in self.writing.keys() {
+    match self.writing.get(hash) {
+      Some(waiting) => font_remove_waiter(waiting, call)
+      None => ()
+    }
+  }
+}
+
 fn ClientCore::font_call_cancel(self : ClientCore, id : Int64, code : String, message : String) -> Unit {
   match self.device_pages.fonts.calls.get(id) {
     Some(call) => {
-      call.active = false
+      self.device_pages.fonts.cancel_waiter(call)
       self.device_pages.fonts.calls.remove(id)
       self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code, message }))
     }
@@ -431,10 +463,10 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
   }
   let calls = self.device_pages.fonts.calls
   match calls.get(id) {
-    Some(old) => old.active = false
+    Some(old) => self.device_pages.fonts.cancel_waiter(old)
     None => ()
   }
-  let call = FontCall::{ active: true }
+  let call = FontCall::{ active: true, keep_bytes: if call_name == "fonts.keep" { bytes } else { None } }
   calls.set(id, call)
   let sink = self.wire_sink
   let pending = self.pending_wire_events
@@ -462,11 +494,7 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
     "fonts.share" => self.fonts_share(value, answer)
     "fonts.file" => self.fonts_file(value, 0, answer)
     _ => {
-      let given = match bytes {
-        Some(b) => b
-        None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "bytes")]))))
-      }
-      self.fonts_keep(value, given, fn(r : Result[Unit, protocol::CoreError]) {
+      self.fonts_keep(value, call, fn(r : Result[Unit, protocol::CoreError]) {
         answer(match r { Ok(_) => Ok((base_codec::json_null(), None)); Err(e) => Err(e) })
       })
     }
@@ -696,10 +724,21 @@ fn ClientCore::fonts_file(self : ClientCore, sha256 : String, attempt : Int, k :
 }
 
 /// `keep`: a file as the app unzipped and checked it, kept instead of what was fetched.
-fn ClientCore::fonts_keep(self : ClientCore, sha256 : String, given : Bytes, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::fonts_keep(self : ClientCore, sha256 : String, call : FontCall, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
   let lang = self.lang
   self.fonts_index(fn(core : ClientCore) {
+    if !call.active {
+      return
+    }
     core.fonts_sha_write(sha256, fn(core : ClientCore, done : () -> Unit) {
+      let given = match call.keep_bytes {
+        Some(bytes) => bytes
+        None => {
+          done()
+          return
+        }
+      }
+      call.keep_bytes = None
       let kept = match core.device_pages.fonts.kept {
         Some(x) => x
         None => []
@@ -734,8 +773,8 @@ fn ClientCore::fonts_keep(self : ClientCore, sha256 : String, given : Bytes, k :
           }
         }
       })
-    })
-  })
+    }, call=Some(call))
+  }, call=Some(call))
 }
 
 /// `#keptOrFetched`: what is kept under `key`, else fetched of `url` and kept.

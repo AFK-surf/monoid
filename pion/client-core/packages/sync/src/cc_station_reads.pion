@@ -511,7 +511,7 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
   self.transcripts_hidden(topic)
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
-  } else if topic.name == "search" || topic.name == "chatSubchats" {
+  } else if topic.name == "search" || topic.name == "chatSearch" || topic.name == "chatSubchats" {
     self.search_prune()
   } else if topic.name == "driveBrowse" {
     self.browse_held.stopped(topic_text(topic, "place"))

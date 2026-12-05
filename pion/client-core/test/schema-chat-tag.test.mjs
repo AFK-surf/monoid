@@ -1341,3 +1341,60 @@ test("copies settings bypass the real SQLite changing table while the call waits
     db.close();
   }
 });
+
+test("local search limits only listed messages in scope and ranks title matches above preview matches on SQLite", async () => {
+  const sql = nodeSql(path.join(dir, "listed-search.db"));
+  try {
+    await pion.call(sql, "l5real.initPionDb", {});
+    const put = (station, id, archived, thread, active, doc) =>
+      sql.run("INSERT INTO chat (station,id,archived,ord,thread,last_active,json) VALUES (?,?,?,0,?,?,?)", [station, id, archived, thread, active, JSON.stringify(doc)]);
+    const message = (station, thread, at, text) =>
+      sql.run("INSERT INTO said (station,thread,seq,n,at,text) VALUES (?,?,1,1,?,?)", [station, thread, at, text]);
+    put("ws/maple", "title", 0, 10, 10, { title: "Admin local CLI" });
+    put("ws/maple", "preview", 0, 11, 1000, { title: "Admin notes", last: { preview: "Try the CLI" } });
+    put("ws/maple", "archived", 1, 12, 2000, { title: "Archived chat" });
+    put("ws/maple", "excluded", 0, 13, 3000, { title: "Admin CLI newest", session: "excluded-session" });
+    message("ws/maple", 10, 100, "admin uses the cli");
+    message("ws/maple", 12, 200, "admin archived cli");
+    message("ws/maple", 13, 300, "admin excluded cli");
+    for (let i = 20; i < 32; i++) {
+      put("other/elm", `other-${i}`, 0, i, i, { title: "Admin CLI other workspace" });
+      message("other/elm", i, 400 + i, "admin elsewhere cli");
+    }
+    const found = await pion.call(sql, "l5real.listedSearch", {
+      station: "ws/maple", query: "admin cli", exclude: "excluded-session",
+    });
+    assert.deepEqual(found.items.map((item) => item.id), ["title", "preview"]);
+    assert.deepEqual(found.messages.map((hit) => [hit.thread, hit.chat.title, hit.text]), [[10, "Admin local CLI", "admin uses the cli"]]);
+    assert.equal(found.messagesMore, false);
+  } finally {
+    sql.close();
+  }
+});
+
+test("pruning after a delayed link preview reinsert keeps its latest value and thirty station rows on SQLite", async () => {
+  const sql = nodeSql(path.join(dir, "link-preview-room.db"));
+  try {
+    await pion.call(sql, "l5real.initPionDb", {});
+    const prefix = "memory\nlinkPreview\n";
+    const put = (station, key, confirmed, title) => sql.run(
+      "INSERT INTO station (address,kind,json,confirmed) VALUES (?,?,?,?) ON CONFLICT(address,kind) DO UPDATE SET json=excluded.json,confirmed=excluded.confirmed",
+      [station, key, JSON.stringify({ title }), confirmed],
+    );
+    for (let i = 0; i <= 30; i++) put("ws/maple", prefix + i, i, `preview ${i}`);
+    put("ws/maple", "memory\nhost", 0, "host");
+    put("other/elm", prefix + "0", 0, "unrelated");
+    await pion.call(sql, "l5real.pruneLinkPreviews", { station: "ws/maple" });
+    assert.deepEqual(sql.all("SELECT json FROM station WHERE address=? AND kind=?", ["ws/maple", prefix + "0"]), []);
+    put("ws/maple", prefix + "0", 60000, "updated");
+    await pion.call(sql, "l5real.pruneLinkPreviews", { station: "ws/maple" });
+    assert.deepEqual(sql.all("SELECT count(*) FROM station WHERE address=? AND kind LIKE ?", ["ws/maple", prefix + "%"]).map((row) => row.map(num)), [[30]]);
+    assert.deepEqual(sql.all("SELECT address,kind,json FROM station WHERE kind IN (?,?,?) ORDER BY address,kind", [prefix + "0", prefix + "1", "memory\nhost"]), [
+      ["other/elm", prefix + "0", '{"title":"unrelated"}'],
+      ["ws/maple", "memory\nhost", '{"title":"host"}'],
+      ["ws/maple", prefix + "0", '{"title":"updated"}'],
+    ]);
+  } finally {
+    sql.close();
+  }
+});

@@ -132,6 +132,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.gi_let_go()
   self.station_host.clear()
   self.discard_observations(fn(_ : StationObservation) -> Bool { true }, true)
+  self.station_observation_fences.clear()
   self.station_observation_due.clear()
   self.station_contact_due.clear()
   self.chat_page_reads.clear()

@@ -148,10 +148,18 @@ fn LinkCards::put(
     }
   }
   now.push(at)
-  let mut over = now.length() - most
+  self.trim(st + "\n" + kind, now, most, fn(key : String) -> Bool { key == at || pending(key) }, evicted)
+}
+
+fn LinkCards::trim(self : LinkCards, order_key : String, order : Array[String], most : Int, spare : (String) -> Bool, evicted : (String) -> Unit) -> Unit {
+  let mut over = order.length() - most
+  if over <= 0 {
+    self.order.set(order_key, order)
+    return
+  }
   let kept_order : Array[String] = []
-  for key in now {
-    if over > 0 && key != at && !pending(key) {
+  for key in order {
+    if over > 0 && !spare(key) {
       self.held.remove(key)
       evicted(key)
       over -= 1
@@ -159,7 +167,16 @@ fn LinkCards::put(
       kept_order.push(key)
     }
   }
-  self.order.set(st + "\n" + kind, kept_order)
+  self.order.set(order_key, kept_order)
+}
+
+fn ClientCore::trim_link_previews(self : ClientCore, station : String) -> Unit {
+  let order_key = station + "\nlinkPreview"
+  let observations = self.station_observations
+  let order = self.link_cards.order.get(order_key).unwrap_or([])
+  self.link_cards.trim(order_key, order, LINK_PREVIEWS_KEPT, fn(key : String) -> Bool {
+    match observations.get(key) { Some(rec) => rec.pending; None => false }
+  }, fn(key : String) -> Unit { observations.remove(key) })
 }
 
 /// Station `st`'s card `kept` let go of (`memory.delete`), its place in its kind's order with it.
