@@ -11,6 +11,8 @@ import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
+let PROFILES_PACE_QUOTA_SQL : String = "SELECT hour, at, windows_json FROM profile_quota_hours WHERE profile=?1 AND hour>=?2 ORDER BY hour ASC"
+
 // Async WaitPool jobs for Slice 2 member routes:
 // - P1-5: GET /profiles/pace (v1 + v2/sinceRev, real hourly & 15-min speed buckets, withheld + share.workspaces filter)
 // - P2-1: GET /host (cross-platform station_sys::machine_stats_json off the sessions actor)
@@ -125,7 +127,7 @@ fn build_profile_pace_v1(w : World, db : sql_db::Db, data : String, viewer : hos
     // 1. Hourly quota snapshots from profile_quota_hours.
     let quotas : Array[base_codec::Json] = []
     match db.all(
-      "SELECT hour, at, windows_json FROM profile_quota_hours WHERE profile=?1 AND hour>=?2 ORDER BY hour ASC",
+      PROFILES_PACE_QUOTA_SQL,
       [base_codec::json_str(id), sql_db::int64_to_json(from_hour)],
     ) {
       Ok(rows) => {

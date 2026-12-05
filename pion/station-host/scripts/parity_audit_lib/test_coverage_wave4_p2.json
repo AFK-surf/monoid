@@ -30,13 +30,17 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/pool_model_week_parity_test.pion",
           "test": "parity(pool-model-week): model-scoped weekly quota steers Fable off spent account without affecting sonnet"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
+          "test": "parity(member_infer): InferProfile::can_run applies model-scoped and Antigravity group quota"
         }
       ],
       "bugs_fixed": [
-        "pion/station-main/packages/station_drivers/src/accounts.pion + accounts_scoped.pion + host_sessions/src/failover.pion: parse_stored_profile_quota now parses scoped windows and pick_profile/select_profile fold model-matching scoped windows (e.g. Fable weekly quota) into effective quota evaluation"
+        "pion/station-main/packages/station_drivers/src/accounts.pion + accounts_scoped.pion + host_sessions/src/failover.pion + member_infer.pion: parse_stored_profile_quota parses scoped windows, quota_for_model filters Antigravity gemini/3p window groups and normalizes model IDs via station_sessions::model_key before matching scoped windows, wired into pick_profile, select_profile, and InferProfile::can_run"
       ],
       "missing_assertions": [],
-      "notes": "Fixed real production bug where parse_stored_profile_quota hardcoded scoped: [] and pick_profile/select_profile ignored model-scoped weekly windows."
+      "notes": "Fixed real production bugs in scoped quota parsing, Antigravity model-group filtering, provider-prefix model normalization, and helper inference eligibility."
     },
     {
       "ts_file": "station/test/pool-repick.test.ts",
@@ -55,18 +59,13 @@
     },
     {
       "ts_file": "station/test/pool-shared-account.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
-          "test": "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "shared-account cooldown propagation across two profiles backed by the same underlying account key"
+        "two profiles backed by the same underlying account key sharing spent cooldown and quota state"
       ],
-      "notes": "AccountCooldowns, cross-station cap, and failover verified in station_drivers_test.pion."
+      "notes": "No Pion test yet exercises two distinct profiles sharing one underlying account key."
     },
     {
       "ts_file": "station/test/post-after-batch.test.ts",
@@ -90,33 +89,23 @@
     },
     {
       "ts_file": "station/test/post-block-builder.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station/packages/builders_core/src/builders_core_test.pion",
-          "test": "post_block_expr and positions_query SQL alignment"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "end-to-end post_blocks builder loop stepping and concurrent writer interruption"
+        "end-to-end post_blocks builder loop stepping, cancellation, and concurrent writer interruption"
       ],
-      "notes": "SQL expression alignment verified in builders_core_test.pion; live stepping loop remains partial."
+      "notes": "Existing builders_core_test.pion checks SQL string alignment only; builder execution and cancellation are not yet tested."
     },
     {
       "ts_file": "station/test/post-blocks.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station/packages/builders_core/src/builders_core_test.pion",
-          "test": "post_block_expr and positions_query SQL alignment"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
         "authorizer install check, suffix-only bounded batching, recursive-trigger replacement parity, and BEGIN IMMEDIATE interleaving"
       ],
-      "notes": "post_block_expr bucket math verified in builders_core_test.pion; full SQLite trigger and interleaving matrix remains partial."
+      "notes": "Full SQLite post_blocks trigger, batching, and concurrent-writer interleaving matrix is not yet ported."
     },
     {
       "ts_file": "station/test/posters-waits.test.ts",
@@ -193,22 +182,17 @@
     },
     {
       "ts_file": "station/test/pressure.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_upkeep/src/upkeep_test.pion",
-          "test": "memory pressure respects available memory and PSI boundaries"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Linux /proc/pressure/* and /proc/vmstat text parsing and pressureSince window delta calculation"
+        "Linux /proc/pressure/* stallTotal and /proc/vmstat vmStalls text parsing and pressureSince window delta calculation"
       ],
-      "notes": "Memory/PSI threshold classification verified in upkeep_test.pion; raw Linux file parser and window delta math remain partial."
+      "notes": "Linux PSI/vmstat text parsing and two-sample window delta math are not yet tested in Pion."
     },
     {
       "ts_file": "station/test/preview-redirect.test.ts",
-      "status": "ported_new",
+      "status": "partial",
       "pion_tests": [
         {
           "file": "pion/station-host/host_main/src/preview_redirect_parity_test.pion",
@@ -220,8 +204,10 @@
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "All 7 other-authority redirect cases and all 24 same-service origin x suffix combinations verified on host_main::rewrite_preview_location."
+      "missing_assertions": [
+        "end-to-end HTTP 302 proxy response header rewriting through both preview and peer doors"
+      ],
+      "notes": "All 7 other-authority and 24 same-service cases verified on host_main::rewrite_preview_location; live proxy 302 header dispatch remains partial."
     },
     {
       "ts_file": "station/test/preview-route.test.ts",
@@ -282,12 +268,12 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
-          "test": "parity(process-job-ties & process-jobs-index): list_process_jobs preserves tie order before/after index and rejects bad version"
+          "test": "parity(process-job-ties & process-jobs-index): list_process_jobs preserves full records and tie order before/after index and port update"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [],
-      "notes": "Verified station_store::list_process_jobs tie-break ordering (NULL port first then ascending port) both before and after process_job_meta/process_job_rows readiness."
+      "notes": "Verified station_store::list_process_jobs full-record equality (id/session_key/name/port/pgid) and tie-break ordering before/after process_job_meta/process_job_rows readiness and after UPDATE jobs SET port = 1000."
     },
     {
       "ts_file": "station/test/process-jobs-index.test.ts",
@@ -295,29 +281,24 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
-          "test": "parity(process-job-ties & process-jobs-index): list_process_jobs preserves tie order before/after index and rejects bad version"
+          "test": "parity(process-job-ties & process-jobs-index): list_process_jobs preserves full records and tie order before/after index and port update"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
         "recursive-trigger backfill, >2^53 rowids, VACUUM during preparation, and failed batch rollback of rows+cursor"
       ],
-      "notes": "Verified prepared-index read path and incompatible version rejection on station_store::list_process_jobs."
+      "notes": "Verified prepared-index read path, full-record parity, and incompatible version rejection on station_store::list_process_jobs."
     },
     {
       "ts_file": "station/test/process-lines.test.ts",
-      "status": "partial",
-      "pion_tests": [
-        {
-          "file": "pion/station/packages/builders_core/src/builders_core_test.pion",
-          "test": "RawLines splits on LF only without stripping CR and decodes lossy UTF-8"
-        }
-      ],
+      "status": "deferred_gap",
+      "pion_tests": [],
       "bugs_fixed": [],
       "missing_assertions": [
-        "linesBefore/linesWithin zero-hole skip and O(n) 8 MiB line-copy bound"
+        "linesBefore/linesWithin CR stripping, byte-range offsets, zero-hole skip, and O(n) 8 MiB line-copy bound"
       ],
-      "notes": "Line splitting verified in builders_core_test.pion; zero-hole skipping and 8 MiB copy-bound instrumentation remain partial."
+      "notes": "RawLines in builders_core intentionally preserves CR and does not cover linesBefore/linesWithin byte offsets or zero-hole skipping."
     },
     {
       "ts_file": "station/test/profile-hours-bounded.test.ts",
@@ -325,14 +306,14 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
-          "test": "parity(profile-hours-bounded): profile_quota_hours query seeks PRIMARY KEY without SCAN or TEMP B-TREE"
+          "test": "parity(profile-hours-bounded): production PROFILES_PACE_QUOTA_SQL and readops_core::QUOTA_HOURS_READ_SQL seek PK without SCAN or TEMP B-TREE"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "multi-profile QUOTA_HOURS_READ, SPEND_HOURS_READ, SPEED_QUARTERS_READ UDF visit-count invariance and post-ANALYZE plan verification"
+        "SPEND_HOURS_READ and SPEED_QUARTERS_READ UDF visit-count invariance and post-ANALYZE plan verification"
       ],
-      "notes": "Verified profile_quota_hours per-profile query EXPLAIN QUERY PLAN seeks PRIMARY KEY without SCAN or TEMP B-TREE."
+      "notes": "Verified production PROFILES_PACE_QUOTA_SQL and readops_core::QUOTA_HOURS_READ_SQL EXPLAIN QUERY PLAN directly without SCAN or TEMP B-TREE."
     },
     {
       "ts_file": "station/test/profile-quota-hours.test.ts",
@@ -389,14 +370,14 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
-          "test": "parity(projects-bounded): partial index plans and starvation resistance across 1050 noise rows"
+          "test": "parity(projects-bounded): production rename_project_batch_sql plan and 1050-noise + >500-page rename"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "500 lex-earlier noise projects + 1001 exact count assertion on workspaceProjectNames"
+        "500 lex-earlier noise projects + 1001 exact count assertion on workspaceProjectNames and threads_tags EXPLAIN QUERY PLAN"
       ],
-      "notes": "Verified threads_project/threads_tags EXPLAIN QUERY PLAN and workspace-isolated rename updating project_locked=1 rows across noise rows."
+      "notes": "Verified production rename_project_batch_sql EXPLAIN QUERY PLAN (including workspace EXISTS) and multi-batch >500-row rename across 1,050 noise rows (other-ws/archived/hidden/left)."
     },
     {
       "ts_file": "station/test/projects-classification.test.ts",

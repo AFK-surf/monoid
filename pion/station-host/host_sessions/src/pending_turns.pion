@@ -1,4 +1,5 @@
 import "base_codec"
+import "readops_core"
 import "sql_db"
 import "host_connects"
 
@@ -38,27 +39,72 @@ fn is_pasted_text_name(name : String) -> Bool {
   true
 }
 
-fn format_incoming_message(text : String, attachments_json : String) -> String {
-  if attachments_json == "" || attachments_json == "[]" { return text }
-  let items = match base_codec::json_parse(attachments_json) {
-    Ok(Arr(xs)) if xs.length() > 0 => xs
-    _ => return text
+fn format_incoming_message(text : String, attachments_json : String, quotes_json : String) -> String {
+  let attachments : Array[base_codec::Json] = if attachments_json == "" || attachments_json == "[]" {
+    []
+  } else {
+    match readops_core::json_list(base_codec::json_str(attachments_json), readops_core::parse_attachment) {
+      Arr(xs) => xs
+      _ => []
+    }
   }
+  let quotes : Array[base_codec::Json] = if quotes_json == "" || quotes_json == "[]" {
+    []
+  } else {
+    match readops_core::json_list(base_codec::json_str(quotes_json), readops_core::parse_quote) {
+      Arr(xs) => xs
+      _ => []
+    }
+  }
+  if attachments.length() == 0 && quotes.length() == 0 { return text }
+  let parts : Array[String] = []
+  let again : Map[String, Bool] = Map::new()
+  for q in quotes {
+    let role = field(q, "role")
+    let author = field(q, "author")
+    let whose = if role == "page" {
+      "a page open in the app (" + author + ")"
+    } else if role == "image" {
+      "an image shown in the chat (" + author + ")"
+    } else if role == "file" {
+      "a file shown in the chat's preview (" + author + "), its lines and heading in the file's own text"
+    } else {
+      "a message from " + author
+    }
+    let ts = field(q, "ts")
+    let mut which = if ts != "" { whose + " " + ts + " in this conversation" } else { whose }
+    let qfile = field(q, "file")
+    if qfile != "" && role != "page" && role != "image" {
+      for a in attachments {
+        if field(a, "name") == qfile {
+          let ap = field(a, "path")
+          which = which + ", its file " + ap + " (sent with that message, not again)"
+          again.set(ap, true)
+          break
+        }
+      }
+    }
+    let qlines : Array[String] = []
+    for line in field(q, "text").split("\n") { qlines.push("> " + line) }
+    let comment = field(q, "comment")
+    let tail = if comment == "" { "" } else { "\nTheir comment on it: " + comment }
+    parts.push("[Quote] From " + which + ":\n" + qlines.join("\n") + tail)
+  }
+  if text != "" { parts.push(text) }
   let pasted : Array[String] = []
   let attached : Array[String] = []
-  for item in items {
+  for item in attachments {
     let name = field(item, "name")
     let path = field(item, "path")
-    if path == "" { continue }
     if is_pasted_text_name(name) { pasted.push("- " + path) }
-    let sz = match prop(item, "size") {
-      Num(n, _) => n.to_int64().to_string()
-      _ => "0"
+    if !again.contains(path) {
+      let sz = match prop(item, "size") {
+        Num(n, _) => n.to_int64().to_string()
+        _ => "0"
+      }
+      attached.push("- " + path + " (" + name + ", " + sz + " bytes)")
     }
-    attached.push("- " + path + " (" + name + ", " + sz + " bytes)")
   }
-  let parts : Array[String] = []
-  if text != "" { parts.push(text) }
   if pasted.length() > 0 {
     parts.push("The user pasted text into the composer; its full contents are in these text attachments. Read them as part of the user's message:\n" + pasted.join("\n"))
   }
@@ -90,7 +136,7 @@ fn InputBatch::add_delivery(self : InputBatch, row : Map[String,base_codec::Json
     }
   }
   let address = text_column(row,"channel")+"/"+text_column(row,"thread_ts")
-  let body = format_incoming_message(text_column(row,"incoming"), text_column(row,"incoming_attachments"))
+  let body = format_incoming_message(text_column(row,"incoming"), text_column(row,"incoming_attachments"), text_column(row,"incoming_quotes"))
   self.messages.push("<message thread=\""+address+"\">\n"+body+"\n</message>")
 }
 
@@ -141,8 +187,14 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
 }
 
 fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let said = db.all("SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
-  let letters = db.all("SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,'' AS incoming_attachments,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
+  let said = db.all("SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,CASE WHEN ed.n IS NULL THEN m.text ELSE ed.text END AS incoming,COALESCE(CASE WHEN ed.n IS NULL THEN m.attachments ELSE ed.attachments END,'') AS incoming_attachments,COALESCE(CASE WHEN ed.n IS NULL THEN m.quotes ELSE ed.quotes END,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n LEFT JOIN entries ed ON ed.thread=m.thread AND ed.n=(SELECT MAX(x.n) FROM entries x WHERE x.thread=m.thread AND x.target=m.n) WHERE d.delivered_at IS NULL ORDER BY d.rowid",[])?
+  let letters_head = "SELECT s.*,1 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,'' AS trigger_ts,'' AS incoming_kind,'' AS incoming_author,l.text AS incoming,"
+  let letters_tail = ",'' AS incoming_quotes,COALESCE(l.at,0) AS incoming_at FROM letter_deliveries d JOIN sessions s ON s.key=d.session AND "+INBOX_SESSION_LIVE+" JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid"
+  let letters = match db.all(letters_head + "COALESCE(l.attachments,'') AS incoming_attachments" + letters_tail, []) {
+    Ok(rows) => rows
+    Err(e) if e.message.contains("no such column: l.attachments") => db.all(letters_head + "'' AS incoming_attachments" + letters_tail, [])?
+    Err(e) => return Err(e)
+  }
   let keys : Array[String] = []
   let said_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()
   let letters_by_key : Map[String,Array[Map[String,base_codec::Json]]] = Map::new()

@@ -74,14 +74,14 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
-          "test": "parity(pasted-messages): attachment-only pasted text is explicitly presented to agent as user input"
+          "test": "parity(pasted-messages): pasted text, edits, letters, quoted files, and malformed attachment lists"
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/pending_turns.pion: pending_batches now selects m.attachments and InputBatch::add_delivery formats pasted-text-<uuid>.txt notices and Attached files blocks matching Node messageForAgent"
+        "pion/station-host/host_sessions/src/pending_turns.pion: pending_batches resolves latest edit text/attachments/quotes (matching merged view) and reads letters.attachments; InputBatch::add_delivery validates via readops_core::json_list/parse_attachment/parse_quote, suppresses duplicate Attached files for quoted files, and formats pasted-text-<uuid>.txt notices matching Node messageForAgent"
       ],
       "missing_assertions": [],
-      "notes": "Fixed real production bug where host_sessions dropped attachments from delivered prompts; verified both pasted-text and normal attachment cases end-to-end on real SQLite."
+      "notes": "Fixed real production bug where host_sessions dropped attachments/edits/letter attachments/quotes from delivered prompts; verified all paths end-to-end on real SQLite."
     },
     {
       "ts_file": "station/test/pending-card-header.test.ts",
@@ -383,13 +383,22 @@
     },
     {
       "ts_file": "station/test/platform.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station/packages/footprint/src/footprint_test.pion",
+          "test": "join_path matches POSIX and Windows separator semantics"
+        },
+        {
+          "file": "pion/station/packages/readops_core/src/readops_core_test.pion",
+          "test": "readops_core: join_path Windows drive check uses UTF-16 code unit positions"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "OS platform helpers: process tree, mounts, paths, env, and shell quoting parity"
+        "OS platform helpers beyond POSIX/Windows path join: process tree, mounts, env, and shell quoting parity"
       ],
-      "notes": "Platform helper matrix in station/src/platform/ not yet ported to a dedicated Pion parity test."
+      "notes": "POSIX join, trailing slash, and Windows drive-letter join_path semantics verified in footprint_test.pion and readops_core_test.pion; remaining OS helpers deferred."
     },
     {
       "ts_file": "station/test/policy-checks-bounded.test.ts",

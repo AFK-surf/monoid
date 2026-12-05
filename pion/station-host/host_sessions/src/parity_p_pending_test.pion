@@ -5,6 +5,7 @@
 import "base_codec"
 import "readops_core"
 import "sql_db"
+import "station_drivers"
 import "station_store"
 import "station_sys"
 
@@ -36,58 +37,89 @@ fn p_count_int(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) ->
   }
 }
 
-test "parity(pasted-messages): attachment-only pasted text is explicitly presented to agent as user input" {
+test "parity(pasted-messages): pasted text, edits, letters, quoted files, and malformed attachment lists" {
   let db = si_open_store()
   debug_assert(db.run(
     "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s','claude','cc','/w/s1','t1',1,1,'ws1')",
     [],
   ).is_ok(), "insert session")
-  let _ = db.run(
-    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)",
-    [],
-  )
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)", [])
   let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", [])
   let pasted_name = "pasted-text-12345678-1234-4234-8234-123456789012.txt"
   let pasted_att = "[{\"name\":\"" + pasted_name + "\",\"path\":\"/uploads/" + pasted_name + "\",\"size\":90000}]"
   let normal_att = "[{\"name\":\"notes.txt\",\"path\":\"/uploads/notes.txt\",\"size\":90}]"
-  let _ = db.run(
-    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,at) VALUES(1,1,'message','1.1','person','u1','',?1,10)",
-    [base_codec::json_str(pasted_att)],
-  )
-  let _ = db.run(
-    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,at) VALUES(1,2,'message','2.1','person','u1','',?1,20)",
-    [base_codec::json_str(normal_att)],
-  )
-  let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL)", [])
-  let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,2,'s1',NULL)", [])
+  let quoted_json = "[{\"author\":\"Alice\",\"text\":\"prior\",\"comment\":\"\",\"ts\":\"1.0\",\"role\":\"message\",\"file\":\"notes.txt\"}]"
+  let malformed_att = "[{\"name\":\"bad.txt\",\"path\":\"/uploads/bad.txt\"}]"
+
+  // n=1: attachment-only pasted text
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,at) VALUES(1,1,'message','1.1','person','u1','',?1,10)", [base_codec::json_str(pasted_att)])
+  // n=2: normal attachment
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,at) VALUES(1,2,'message','2.1','person','u1','',?1,20)", [base_codec::json_str(normal_att)])
+  // n=3 + edit n=4: pasted text replaced by edit with corrected text + notes.txt
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,at) VALUES(1,3,'message','3.1','person','u1','',?1,30)", [base_codec::json_str(pasted_att)])
+  let _ = db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,at) VALUES(1,4,'edit',3,NULL,'person','u1','corrected',?1,31)", [base_codec::json_str(normal_att)])
+  // n=5: quoted file must not be re-listed under Attached files:
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at) VALUES(1,5,'message','5.1','person','u1','look',?1,?2,40)", [base_codec::json_str(normal_att), base_codec::json_str(quoted_json)])
+  // n=6: malformed attachment list (missing size) rejected whole
+  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,at) VALUES(1,6,'message','6.1','person','u1','hi',?1,50)", [base_codec::json_str(malformed_att)])
+  let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL),(1,2,'s1',NULL),(1,3,'s1',NULL),(1,5,'s1',NULL),(1,6,'s1',NULL)", [])
+  // Letter with attachment
+  let _ = db.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,attachments,at,letter) VALUES(1,1,'l.1','agent','peer','from peer',?1,60,'{}')", [base_codec::json_str(normal_att)])
+  let _ = db.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL)", [])
 
   let batches = match pending_batches(db, InboxNotices::new()) {
     Ok(bs) => bs
     Err(e) => panic("pending_batches failed: " + e.message)
   }
-  debug_assert(batches.length() == 1 && batches[0].messages.length() == 2, "expected 2 delivered messages")
+  debug_assert(batches.length() == 1 && batches[0].messages.length() == 6, "expected 6 delivered messages")
   let m0 = batches[0].messages[0]
   let m1 = batches[0].messages[1]
-  debug_assert(m0.contains("Read them as part of the user's message"), "pasted-text notice missing: " + m0)
-  debug_assert(m0.contains("/uploads/" + pasted_name), "pasted-text path missing: " + m0)
-  debug_assert(m0.contains("Attached files:"), "attached files section missing: " + m0)
-  debug_assert(!m1.contains("The user pasted text"), "normal attachment must not trigger pasted-text notice: " + m1)
-  debug_assert(m1.contains("/uploads/notes.txt (notes.txt, 90 bytes)"), "normal attachment formatted: " + m1)
+  let m2 = batches[0].messages[2]
+  let m3 = batches[0].messages[3]
+  let m4 = batches[0].messages[4]
+  let m5 = batches[0].messages[5]
+  debug_assert(m0.contains("Read them as part of the user's message") && m0.contains("/uploads/" + pasted_name), "pasted notice: " + m0)
+  debug_assert(!m1.contains("The user pasted text") && m1.contains("/uploads/notes.txt (notes.txt, 90 bytes)"), "normal att: " + m1)
+  debug_assert(m2.contains("corrected") && m2.contains("/uploads/notes.txt (notes.txt, 90 bytes)") && !m2.contains(pasted_name), "edited msg uses latest edit: " + m2)
+  debug_assert(m3.contains("(sent with that message, not again)") && !m3.contains("Attached files:"), "quoted file not re-listed: " + m3)
+  debug_assert(!m4.contains("Attached files:") && m4.contains("hi"), "malformed attachment list rejected whole: " + m4)
+  debug_assert(m5.contains("from peer") && m5.contains("Attached files:") && m5.contains("/uploads/notes.txt (notes.txt, 90 bytes)"), "letter includes attachment: " + m5)
   db.close()
+}
+
+test "parity(member_infer): InferProfile::can_run applies model-scoped and Antigravity group quota" {
+  let now = 1_700_000_000_000L
+  let reset = now + 302_400_000L
+  let q_agy = station_drivers::parse_stored_profile_quota(
+    "{\"state\":\"ok\",\"windows\":[{\"label\":\"3p\",\"usedPercent\":100,\"resetsAt\":" + reset.to_string() + ",\"minutes\":10080,\"scope\":\"3p\"},{\"label\":\"gemini\",\"usedPercent\":10,\"resetsAt\":" + reset.to_string() + ",\"minutes\":10080,\"scope\":\"gemini\"}],\"scoped\":[{\"label\":\"Argon\",\"usedPercent\":20,\"resetsAt\":" + reset.to_string() + ",\"minutes\":10080,\"scope\":\"Argon\"}],\"checkedAt\":" + now.to_string() + "}",
+  )
+  let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"agy1\",\"runtime\":\"agy\",\"home\":\"homes/agy1\",\"model\":\"gemini-4-argon\",\"access\":{\"kind\":\"subscription\"}}]}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let p = match parse_profile_config(cfg, "/tmp", "agy1", "agy") {
+    Ok(pr) => pr
+    Err(e) => panic(e)
+  }
+  let ip = InferProfile::{
+    p: p,
+    runtimes: ["agy"],
+    billed: false,
+    health: station_drivers::ProfileHealth::{ check: None, quota: q_agy, spent: false, host_unreachable: false },
+  }
+  debug_assert(ip.can_run(now, Some("gemini-4-argon")), "gemini-4-argon usable despite 3p=100%")
+  debug_assert(!ip.can_run(now, Some("claude-sonnet-4")), "claude-sonnet-4 blocked by 3p=100%")
 }
 
 test "parity(pending-handed-bounded): production SQL uses partial pending indexes without SCAN or TEMP B-TREE and obeys ordering" {
   let db = si_open_store()
   let msg_plan = p_plan_text(db, station_store::PENDING_HANDED_MESSAGES_SQL, [base_codec::json_str("s1"), base_codec::json_int(10)])
   let let_plan = p_plan_text(db, station_store::PENDING_HANDED_LETTERS_SQL, [base_codec::json_str("s1"), base_codec::json_int(10)])
-  debug_assert(msg_plan.contains("SEARCH d USING INDEX deliveries_pending"), "msg plan must seek deliveries_pending: " + msg_plan)
-  debug_assert(let_plan.contains("SEARCH d USING INDEX letter_deliveries_pending"), "letter plan must seek letter_deliveries_pending: " + let_plan)
-  debug_assert(!msg_plan.contains("SCAN "), "msg plan must not SCAN: " + msg_plan)
-  debug_assert(!let_plan.contains("SCAN "), "letter plan must not SCAN: " + let_plan)
-  debug_assert(!msg_plan.contains("TEMP B-TREE"), "msg plan must not TEMP B-TREE: " + msg_plan)
-  debug_assert(!let_plan.contains("TEMP B-TREE"), "letter plan must not TEMP B-TREE: " + let_plan)
+  debug_assert(msg_plan.contains("SEARCH d USING INDEX deliveries_pending"), "msg plan: " + msg_plan)
+  debug_assert(let_plan.contains("SEARCH d USING INDEX letter_deliveries_pending"), "letter plan: " + let_plan)
+  debug_assert(!msg_plan.contains("SCAN ") && !msg_plan.contains("TEMP B-TREE"), "msg plan clean: " + msg_plan)
+  debug_assert(!let_plan.contains("SCAN ") && !let_plan.contains("TEMP B-TREE"), "letter plan clean: " + let_plan)
 
-  // Verify delivered and unjoined orphan rows are excluded while pending rows preserve rowid order and limit.
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','ember','s','claude','cc','/w','t',1,1)", []).is_ok(), "insert session")
   let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c1',1),(2,'chat','CHAT','unjoined',1)", [])
   let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", [])
@@ -97,8 +129,7 @@ test "parity(pending-handed-bounded): production SQL uses partial pending indexe
     Ok(rs) => rs
     Err(e) => panic(e.message)
   }
-  debug_assert(rows.length() == 2, "must exclude delivered and orphan rows")
-  debug_assert(p_row_i64(rows[0], "n") == 1L && p_row_i64(rows[1], "n") == 2L, "ordered by rowid")
+  debug_assert(rows.length() == 2 && p_row_i64(rows[0], "n") == 1L && p_row_i64(rows[1], "n") == 2L, "ordered & filtered")
   let limited = match db.all(station_store::PENDING_HANDED_MESSAGES_SQL, [base_codec::json_str("s1"), base_codec::json_int(1)]) {
     Ok(rs) => rs
     Err(e) => panic(e.message)
@@ -111,21 +142,18 @@ test "parity(pending-existence): HAS_PENDING SQL seeks partial indexes and match
   let db = si_open_store()
   let mp = p_plan_text(db, station_store::HAS_PENDING_MESSAGE_SQL, [base_codec::json_str("s1")])
   let lp = p_plan_text(db, station_store::HAS_PENDING_LETTER_SQL, [base_codec::json_str("s1")])
-  debug_assert(mp.contains("SEARCH d USING INDEX deliveries_pending") && !mp.contains("SCAN "), "has_pending message plan: " + mp)
-  debug_assert(lp.contains("SEARCH d USING INDEX letter_deliveries_pending") && !lp.contains("SCAN "), "has_pending letter plan: " + lp)
+  debug_assert(mp.contains("SEARCH d USING INDEX deliveries_pending") && !mp.contains("SCAN "), "has_pending msg: " + mp)
+  debug_assert(lp.contains("SEARCH d USING INDEX letter_deliveries_pending") && !lp.contains("SCAN "), "has_pending letter: " + lp)
 
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','ember','s','claude','cc','/w','t',1,1)", []).is_ok(), "insert session")
   let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c1',1),(2,'chat','CHAT','unjoined',1)", [])
   let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)", [])
-  // Unjoined message + edit entry must NOT count as pending.
   let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1,'message','u.1','person','p','x',1),(1,1,'edit',NULL,'person','p','e',2)", [])
   let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,1,'s1',NULL),(1,1,'s1',NULL)", [])
-  debug_assert(db.first(station_store::HAS_PENDING_MESSAGE_SQL, [base_codec::json_str("s1")]).unwrap_or(None).is_none(), "orphan and edit excluded")
-
-  // Pending letter on joined thread counts.
+  debug_assert(db.first(station_store::HAS_PENDING_MESSAGE_SQL, [base_codec::json_str("s1")]).unwrap_or(None).is_none(), "orphan/edit excluded")
   let _ = db.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,1,'l.1','agent','a','hi',3,'{}')", [])
   let _ = db.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL)", [])
-  debug_assert(db.first(station_store::HAS_PENDING_LETTER_SQL, [base_codec::json_str("s1")]).unwrap_or(None).is_some(), "joined pending letter found")
+  debug_assert(db.first(station_store::HAS_PENDING_LETTER_SQL, [base_codec::json_str("s1")]).unwrap_or(None).is_some(), "letter found")
   db.close()
 }
 
@@ -152,7 +180,19 @@ test "parity(people-at-unused): fresh store omits unused station-wide indexes wh
   let _ = station_sys::rmdir(base)
 }
 
-test "parity(process-job-ties & process-jobs-index): list_process_jobs preserves tie order before/after index and rejects bad version" {
+fn assert_process_jobs_eq(a : Array[station_store::ProcessJob], b : Array[station_store::ProcessJob], label : String) -> Unit {
+  debug_assert(a.length() == b.length(), label + ": length mismatch")
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    debug_assert(
+      x.id == y.id && x.session_key == y.session_key && x.name == y.name && x.port == y.port && x.pgid == y.pgid,
+      label + ": mismatch at index " + i.to_string(),
+    )
+  }
+}
+
+test "parity(process-job-ties & process-jobs-index): list_process_jobs preserves full records and tie order before/after index and port update" {
   let db = si_open_store()
   let _ = db.run(
     "INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,port,started_at,log) VALUES" +
@@ -164,23 +204,38 @@ test "parity(process-job-ties & process-jobs-index): list_process_jobs preserves
   )
   let before = match station_store::list_process_jobs(db) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(before.length() == 4, "4 running process jobs")
-  debug_assert(before[0].id == "none" && before[1].id == "low" && before[2].id == "middle" && before[3].id == "high", "NULL port first then ascending port")
+  debug_assert(before[0].id == "none" && before[0].port.is_none() && before[0].pgid == 2L, "none full record")
+  debug_assert(before[1].id == "low" && before[1].port == Some(2000L) && before[1].pgid == 3L, "low full record")
+  debug_assert(before[2].id == "middle" && before[2].port == Some(5000L) && before[2].pgid == 4L, "middle full record")
+  debug_assert(before[3].id == "high" && before[3].port == Some(8000L) && before[3].pgid == 1L, "high full record")
 
-  // Install ready process_job_meta/process_job_rows and verify identical order.
+  // Install ready process_job_meta/process_job_rows and compare full records.
   let _ = db.exec("CREATE TABLE process_job_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL)")
   let _ = db.exec("CREATE TABLE process_job_rows(job TEXT PRIMARY KEY)")
   let _ = db.exec("INSERT INTO process_job_meta(id,version,complete) VALUES(1,1,1)")
   let _ = db.exec("INSERT INTO process_job_rows(job) VALUES('high'),('none'),('low'),('middle')")
   let after = match station_store::list_process_jobs(db) { Ok(v) => v; Err(e) => panic(e.message) }
-  debug_assert(after.length() == 4 && after[0].id == "none" && after[1].id == "low" && after[2].id == "middle" && after[3].id == "high", "prepared index keeps exact tie order")
+  assert_process_jobs_eq(after, before, "prepared index full record parity")
+
+  // Update high's port from 8000 to 1000 and verify updated full records and new order.
+  debug_assert(db.run("UPDATE jobs SET port = 1000 WHERE id = 'high'", []).is_ok(), "update port")
+  let updated = match station_store::list_process_jobs(db) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(
+    updated.length() == 4 &&
+    updated[0].id == "none" && updated[0].port.is_none() &&
+    updated[1].id == "high" && updated[1].port == Some(1000L) &&
+    updated[2].id == "low" && updated[2].port == Some(2000L) &&
+    updated[3].id == "middle" && updated[3].port == Some(5000L),
+    "updated port order and values",
+  )
 
   // Incompatible version must fail explicitly.
   let _ = db.exec("UPDATE process_job_meta SET version = 99 WHERE id = 1")
-  debug_assert(station_store::list_process_jobs(db).is_err(), "incompatible process_job_meta version rejected")
+  debug_assert(station_store::list_process_jobs(db).is_err(), "incompatible version rejected")
   db.close()
 }
 
-test "parity(profile-hours-bounded): profile_quota_hours query seeks PRIMARY KEY without SCAN or TEMP B-TREE" {
+test "parity(profile-hours-bounded): production PROFILES_PACE_QUOTA_SQL and readops_core::QUOTA_HOURS_READ_SQL seek PK without SCAN or TEMP B-TREE" {
   let db = si_open_store()
   let from_hour = 900_000L - 168L // independent 7-day literal
   for i in 0..<10 {
@@ -190,45 +245,64 @@ test "parity(profile-hours-bounded): profile_quota_hours query seeks PRIMARY KEY
       [sql_db::int64_to_json(h), sql_db::int64_to_json(h * 3_600_000L)],
     )
   }
-  let sql = "SELECT hour, at, windows_json FROM profile_quota_hours WHERE profile=?1 AND hour>=?2 ORDER BY hour ASC"
-  let plan = p_plan_text(db, sql, [base_codec::json_str("p1"), sql_db::int64_to_json(from_hour)])
-  debug_assert(plan.contains("SEARCH profile_quota_hours USING PRIMARY KEY (profile=? AND hour>?)"), "must seek PK: " + plan)
-  debug_assert(!plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"), "no SCAN or TEMP B-TREE: " + plan)
+  let plan_one = p_plan_text(db, PROFILES_PACE_QUOTA_SQL, [base_codec::json_str("p1"), sql_db::int64_to_json(from_hour)])
+  debug_assert(plan_one.contains("SEARCH profile_quota_hours USING PRIMARY KEY (profile=? AND hour>?)"), "PROFILES_PACE_QUOTA_SQL must seek PK: " + plan_one)
+  debug_assert(!plan_one.contains("SCAN ") && !plan_one.contains("TEMP B-TREE"), "no SCAN or TEMP B-TREE: " + plan_one)
+
+  let plan_all = p_plan_text(db, readops_core::QUOTA_HOURS_READ_SQL, [sql_db::int64_to_json(from_hour)])
+  debug_assert(plan_all.contains("SEARCH profile_quota_hours USING PRIMARY KEY (profile>?)"), "QUOTA_HOURS_READ_SQL skip-scan: " + plan_all)
+  debug_assert(plan_all.contains("SEARCH q USING PRIMARY KEY (profile=? AND hour>?)"), "QUOTA_HOURS_READ_SQL range seek: " + plan_all)
+  debug_assert(!plan_all.contains("SCAN profile_quota_hours") && !plan_all.contains("TEMP B-TREE"), "no full scan or temp sort: " + plan_all)
   db.close()
 }
 
-test "parity(projects-bounded): partial index plans and starvation resistance across 1050 noise rows" {
+test "parity(projects-bounded): production rename_project_batch_sql plan and 1050-noise + >500-page rename" {
   let db = si_open_store()
-  let plan_proj = p_plan_text(
-    db,
-    "SELECT t.id FROM threads t INDEXED BY threads_project WHERE t.project = ?1 AND t.project IS NOT NULL AND t.project != '' AND t.id > ?2 ORDER BY t.id LIMIT 500",
-    [base_codec::json_str("still.fail"), base_codec::json_int(0)],
-  )
-  let plan_tags = p_plan_text(
-    db,
-    "SELECT t.tags FROM threads t INDEXED BY threads_tags WHERE t.tags IS NOT NULL AND t.hidden_at IS NULL ORDER BY t.id DESC LIMIT 400",
-    [],
-  )
-  debug_assert(plan_proj.contains("SEARCH t USING COVERING INDEX threads_project") || plan_proj.contains("SEARCH t USING INDEX threads_project"), "threads_project plan: " + plan_proj)
-  debug_assert(!plan_proj.contains("SCAN t"), "no SCAN t on threads_project: " + plan_proj)
-  debug_assert(plan_tags.contains("threads_tags") && !plan_tags.contains("TEMP B-TREE"), "threads_tags plan: " + plan_tags)
+  let prod_sql = rename_project_batch_sql("s.ws = ?3")
+  let plan_proj = p_plan_text(db, prod_sql, [base_codec::json_str("still.fail"), base_codec::json_int(0), base_codec::json_str("ws-a")])
+  debug_assert(plan_proj.contains("SEARCH t USING COVERING INDEX threads_project") || plan_proj.contains("SEARCH t USING INDEX threads_project"), "prod rename plan: " + plan_proj)
+  debug_assert(!plan_proj.contains("SCAN t") && !plan_proj.contains("TEMP B-TREE"), "no SCAN t or TEMP B-TREE: " + plan_proj)
 
-  // Seed 200 noise rows in ws-other and 3 active rows (1 locked) in ws-a, verify workspace isolation + rename updates locked row.
-  for i in 0..<200 {
-    let k = "other-" + i.to_string()
-    let tid = 100 + i
-    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat','s','claude','p1','/w',?1,1,1,'ws-other')", [base_codec::json_str(k)]).is_ok(), "insert ws-other session")
-    let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,project,project_locked) VALUES(?1,'chat','CHAT',?2,1,'still.fail',0)", [base_codec::json_int(tid), base_codec::json_str(k)])
-    let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [base_codec::json_int(tid), base_codec::json_str(k)])
-  }
-  for i in 0..<3 {
-    let k = "mine-" + i.to_string()
-    let tid = 1000 + i
-    let locked = if i == 0 { 1 } else { 0 }
-    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat','s','claude','p1','/w',?1,1,1,'ws-a')", [base_codec::json_str(k)]).is_ok(), "insert ws-a session")
-    let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,project,project_locked) VALUES(?1,'chat','CHAT',?2,1,'still.fail',?3)", [base_codec::json_int(tid), base_codec::json_str(k), base_codec::json_int(locked)])
-    let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [base_codec::json_int(tid), base_codec::json_str(k)])
-  }
+  // Seed 1,050 noise rows (600 other-ws, 300 archived, 100 hidden, 50 left) + 505 active ws-a rows (crossing 500-row batch boundary).
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<600 {
+      let k = "other-" + i.to_string()
+      let tid = 100 + i
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat','s','claude','p1','/w',?1,1,1,'ws-other')", [base_codec::json_str(k)])?
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,project,project_locked) VALUES(?1,'chat','CHAT',?2,1,'still.fail',0)", [base_codec::json_int(tid), base_codec::json_str(k)])?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [base_codec::json_int(tid), base_codec::json_str(k)])?
+    }
+    for i in 0..<300 {
+      let k = "arch-" + i.to_string()
+      let tid = 1000 + i
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at) VALUES(?1,'chat','s','claude','p1','/w',?1,1,1,'ws-a',2000)", [base_codec::json_str(k)])?
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,project,project_locked) VALUES(?1,'chat','CHAT',?2,1,'bbb-archived',0)", [base_codec::json_int(tid), base_codec::json_str(k)])?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [base_codec::json_int(tid), base_codec::json_str(k)])?
+    }
+    for i in 0..<100 {
+      let k = "hid-" + i.to_string()
+      let tid = 2000 + i
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat','s','claude','p1','/w',?1,1,1,'ws-a')", [base_codec::json_str(k)])?
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,project,project_locked,hidden_at) VALUES(?1,'chat','CHAT',?2,1,'ccc-hidden',0,2000)", [base_codec::json_int(tid), base_codec::json_str(k)])?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [base_codec::json_int(tid), base_codec::json_str(k)])?
+    }
+    for i in 0..<50 {
+      let k = "left-" + i.to_string()
+      let tid = 3000 + i
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat','s','claude','p1','/w',?1,1,1,'ws-a')", [base_codec::json_str(k)])?
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,project,project_locked) VALUES(?1,'chat','CHAT',?2,1,'ddd-left',0)", [base_codec::json_int(tid), base_codec::json_str(k)])?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',1,2000)", [base_codec::json_int(tid), base_codec::json_str(k)])?
+    }
+    for i in 0..<505 {
+      let k = "mine-" + i.to_string()
+      let tid = 4000 + i
+      let locked = if i == 0 { 1 } else { 0 }
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat','s','claude','p1','/w',?1,1,1,'ws-a')", [base_codec::json_str(k)])?
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,project,project_locked) VALUES(?1,'chat','CHAT',?2,1,'still.fail',?3)", [base_codec::json_int(tid), base_codec::json_str(k), base_codec::json_int(locked)])?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [base_codec::json_int(tid), base_codec::json_str(k)])?
+    }
+    Ok(())
+  })
   let res = match commit_local_project_rename_atomic(
     db, "ws-a", Some("ws-a"), "rename", "still.fail", "monoid-station", "monoid-station",
     None, 2000L, 2000L, None, None, None, [], false, false,
@@ -236,9 +310,9 @@ test "parity(projects-bounded): partial index plans and starvation resistance ac
     Ok(r) => r
     Err(e) => panic("commit_local_project_rename_atomic failed: " + e.message)
   }
-  debug_assert(res.updated == 3, "all 3 ws-a threads renamed including locked")
-  debug_assert(p_count_int(db, "SELECT COUNT(*) AS c FROM threads WHERE id = 1000 AND project = 'monoid-station' AND project_locked = 1", []) == 1, "locked thread updated and stayed locked")
-  debug_assert(p_count_int(db, "SELECT COUNT(*) AS c FROM threads WHERE id >= 100 AND id < 300 AND project = 'still.fail'", []) == 200, "ws-other untouched")
+  debug_assert(res.updated == 505, "all 505 ws-a threads renamed across 500-row pagination boundary")
+  debug_assert(p_count_int(db, "SELECT COUNT(*) AS c FROM threads WHERE id = 4000 AND project = 'monoid-station' AND project_locked = 1", []) == 1, "locked thread updated and stayed locked")
+  debug_assert(p_count_int(db, "SELECT COUNT(*) AS c FROM threads WHERE id >= 100 AND id < 700 AND project = 'still.fail'", []) == 600, "ws-other 600 rows untouched")
   db.close()
 }
 
@@ -251,7 +325,6 @@ test "parity(policy-decisions-scope & policy-checks-bounded): LATEST_DECISIONS_S
   debug_assert(plan.contains("decision_checks_lately"), "plan must use decision_checks_lately: " + plan)
   debug_assert(plan.contains("SEARCH d USING INTEGER PRIMARY KEY"), "detail lookup by PK: " + plan)
 
-  // Verify dec_query_recent_and_summary isolates workspaces and counts latest check per session.
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('m0','ember','s','claude','cc','/w','t0',1,1,'mine'),('o0','ember','s','claude','cc','/w','t1',1,1,'elsewhere')", []).is_ok(), "insert policy sessions")
   let _ = db.run("INSERT INTO decision_checks(session,created_at,result) VALUES('m0',100,'{\"result\":{\"selected\":\"complete\"}}'),('m0',90,'{\"result\":{\"selected\":\"dropped\"}}'),('o0',100,'{\"result\":{\"selected\":\"complete\"}}')", [])
   let sight = Some(OverviewScope::{ ws: "mine", home: false })

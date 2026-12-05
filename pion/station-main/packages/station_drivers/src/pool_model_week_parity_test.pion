@@ -66,6 +66,28 @@ test "parity(pool-model-week): model-scoped weekly quota steers Fable off spent 
     Err(e) => panic("pick sonnet failed: " + e)
   }
   expect(picked_sonnet.id == "cc", "sonnet is unaffected by Fable week; must pick cc (10% vs 60%)")
+
+  // P1-2: Antigravity model-group filtering (3p=100%, gemini=10%, scoped Argon=20%) for gemini-4-argon
+  // must filter out 3p=100% so effective windows are [10, 20] (max 20), keeping account usable.
+  let q_agy_json =
+  "{\"state\":\"ok\",\"windows\":[" +
+  "{\"label\":\"3p\",\"usedPercent\":100,\"resetsAt\":" + reset.to_string() + ",\"minutes\":10080,\"scope\":\"3p\"}," +
+  "{\"label\":\"gemini\",\"usedPercent\":10,\"resetsAt\":" + reset.to_string() + ",\"minutes\":10080,\"scope\":\"gemini\"}" +
+  "],\"scoped\":[{\"label\":\"Argon\",\"usedPercent\":20,\"resetsAt\":" + reset.to_string() + ",\"minutes\":10080,\"scope\":\"Argon\"}],\"checkedAt\":" +
+  now.to_string() + "}"
+  let q_agy = match parse_stored_profile_quota(q_agy_json) {
+    Some(q) => q
+    None => panic("expected agy quota to parse")
+  }
+  let eff_argon = quota_for_model(Some(q_agy), Some("gemini-4-argon"))
+  expect(quota_used_max(eff_argon, now) == 20, "gemini-4-argon must filter 3p=100% and keep gemini=10% + Argon=20%")
+  let eff_claude_3p = quota_for_model(Some(q_agy), Some("claude-sonnet-4"))
+  expect(quota_used_max(eff_claude_3p, now) == 100, "claude-sonnet-4 uses 3p group (100%)")
+
+  // P2-1: Provider-prefixed model IDs (e.g. `fable/claude-sonnet-4`) must normalize via model_key
+  // before scoped matching so provider prefix `fable/` does not falsely match Fable scoped window.
+  let eff_prefixed = quota_for_model(Some(q1), Some("fable/claude-sonnet-4"))
+  expect(quota_used_max(eff_prefixed, now) == 10, "fable/claude-sonnet-4 must not match Fable scoped window")
 }
 
 test "parity(pool-repick): spent/expired-window recovery and paid-over-api preference" {
