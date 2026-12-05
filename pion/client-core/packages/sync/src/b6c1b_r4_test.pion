@@ -357,3 +357,63 @@ test "r4 moved complete true clears offline returned route while legacy omitted 
   ch_must(b6b_moved_to(core2, st2, "returned-offline").is_none(), "complete empty page clears returned route")
   core2.stop()
 }
+
+test "edgeAuditR4 one SSE burst before HTTP acknowledgment" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let _ = ch_call(core, 1, "software.updateAll", b6b_params(ch_st("st1")))
+  let _ = rt.run_ready()
+  let updates = "[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true},{\"id\":\"claude\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}]"
+  station.answer("GET", "/overview", 200, "{\"updates\":" + updates + "}")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 1, "runtime update underway")
+  match core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview", data: "{\"updates\":[{\"id\":\"claude\",\"state\":\"updating\"}]}" },
+    wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":{\"updates\":[{\"id\":\"claude\",\"state\":\"idle\",\"version\":\"2\",\"newer\":false}]}}" },
+  ]) { sql::SqlResult::Err(e) => panic(e.to_string()); _ => () }
+  let _ = rt.run_ready()
+  station.answer("POST", "/updates", 200, "[{\"id\":\"claude\",\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+  ch_must(station.count("POST", "/updates") == 2, "runtime completion seen before the HTTP response was lost")
+  core.stop()
+}
+
+test "edgeAuditR4 failed send can restore taken draft after handover" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  core.attach_station_transport(b, ChStation::new().transport())
+  let _ = ch_ok(core, 20, "draft.put", b6b_params(a, fields=",\"chat\":\"chat\",\"value\":{\"text\":\"unsent\",\"quotes\":[{\"id\":\"q\",\"text\":\"quoted\"}]}"))
+  let params = "{\"key\":\"" + draft_key_for(a, "chat") + "\"}"
+  let taken = ch_ok(core, 21, "composer.take", params)
+  ch_must(j_str(taken, "text") == "unsent", "take must succeed before move")
+  ch_must(store::get_draft(core.db, a, "chat") is sql::SqlResult::Ok(None), "taken held only in memory")
+  b6b_event(core, "chat-moved", b6b_moved_row("chat", "st2", 7, 42))
+  ch_must(b6b_moved_to(core, a, "chat").is_some(), "handover recorded")
+  let restored = ch_ok(core, 22, "composer.restore", params)
+  ch_must(base_codec::json_get(restored, "back") is Some(base_codec::Json::Bool(true)), "taken draft cannot be restored after the move")
+  core.stop()
+}
+
+test "edgeAuditR4 editing by old chat link and opening destination share one draft" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  core.attach_station_transport(b, ChStation::new().transport())
+  let _ = ch_ok(core, 20, "draft.put", b6b_params(a, fields=",\"chat\":\"chat\",\"value\":{\"text\":\"first\"}"))
+  b6b_event(core, "chat-moved", b6b_moved_row("chat", "st2", 7, 42))
+  let pa = b6b_params(a, fields=",\"chat\":\"chat\"")
+  ch_must(j_str(ch_ok(core, 21, "draft.get", pa), "text") == "first", "old address follows route")
+  let _ = ch_ok(core, 22, "composer.text", "{\"key\":\"" + draft_key_for(a, "chat") + "\",\"text\":\"edited\"}")
+  match store::get_draft(core.db, b, "chat") {
+    sql::SqlResult::Ok(Some(row)) => ch_must(row.json.contains("edited"), "edit reached destination disk")
+    _ => panic("missing destination row")
+  }
+  let taken = ch_ok(core, 23, "composer.take", "{\"key\":\"" + draft_key_for(b, "chat") + "\"}")
+  ch_must(store::get_draft(core.db, b, "chat") is sql::SqlResult::Ok(None), "take cleared the persisted draft")
+  ch_must(j_str(taken, "text") == "edited", "take returned " + j_str(taken, "text") + " after the edit was persisted")
+  core.stop()
+}

@@ -393,6 +393,13 @@ fn ComposerManager::resolve_at(self : ComposerManager, key : String) -> Option[(
   }
 }
 
+fn ComposerManager::canonical_key(self : ComposerManager, key : String) -> String {
+  match self.resolve_at(key) {
+    Some((st, ch)) => draft_key_for(st, ch)
+    None => key
+  }
+}
+
 fn ComposerManager::parse_quote_json(q : base_codec::Json, qid : String) -> ComposerQuote {
   let author = match cm_opt_str(q, "author") { Some(s) => s; None => "" }
   let text = match cm_opt_str(q, "text") { Some(s) => s; None => "" }
@@ -672,14 +679,15 @@ fn ComposerManager::ensure_id(self : ComposerManager, s : ComposerState) -> Stri
   s.id
 }
 
-fn ComposerManager::state_for(self : ComposerManager, key : String) -> ComposerState {
+fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> ComposerState {
+  let key = self.canonical_key(raw_key)
   match self.states.get(key) {
     Some(existing) => {
       self.touch_state_lru(key)
       existing
     }
     None => {
-      let kept_j = match self.resolve_at(key) {
+      let kept_j = match self.resolve_at(raw_key) {
         Some((st, ch)) => match store::get_draft(self.db, st, ch) {
           sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
             base_codec::JsonParseResult::Ok(j) => j
@@ -806,7 +814,7 @@ pub fn ComposerManager::put_draft(
   chat : String,
   value : base_codec::Json,
 ) -> base_codec::Json {
-  let key = draft_key_for(station, chat)
+  let key = self.canonical_key(draft_key_for(station, chat))
   let was = self.state_for(key)
   let s = self.state_from_draft(value)
   let blank = trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0
@@ -1414,69 +1422,4 @@ pub fn ComposerManager::take(
     ("uploads", base_codec::json_arr(uploads_j)),
     ("version", base_codec::json_int(version)),
   ])
-}
-
-/// Atomically move `(origin, session)`'s saved draft and cached composer state to `(dest, session)`
-/// unless `(dest, session)` already keeps a draft.
-pub fn ComposerManager::move_draft(self : ComposerManager, origin : String, dest : String, session : String) -> Bool {
-  if origin.length() == 0 || dest.length() == 0 || origin == dest || session.length() == 0 || session == "new" {
-    return false
-  }
-  let origin_key = draft_key_for(origin, session)
-  let dest_key = draft_key_for(dest, session)
-  let draft = match store::get_draft(self.db, origin, session) {
-    sql::SqlResult::Ok(Some(row)) => row
-    _ => {
-      let _ = self.drop_state_key(origin_key)
-      return false
-    }
-  }
-  if !(store::get_draft(self.db, dest, session) is sql::SqlResult::Ok(None)) {
-    let _ = self.drop_state_key(origin_key)
-    return false
-  }
-  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    let key = base_codec::json_str(session)
-    match b.run(store::sql_draft_put(), params=[base_codec::json_str(dest), key, base_codec::json_str(draft.json)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match b.run(store::sql_draft_delete(), params=[base_codec::json_str(origin), key]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      _ => sql::SqlResult::Ok(())
-    }
-  })
-  if !(result is sql::SqlResult::Ok(())) {
-    return false
-  }
-  let from_opt = self.drop_state_key(origin_key)
-  match (from_opt, self.states.get(dest_key)) {
-    (Some(from_s), Some(was_dest)) => {
-      from_s.rev = (if from_s.rev > was_dest.rev { from_s.rev } else { was_dest.rev }) + 1
-      from_s.version = (if from_s.version > was_dest.version { from_s.version } else { was_dest.version }) + 1
-      if from_s.taken.is_none() {
-        from_s.taken = was_dest.taken
-      }
-      self.states.set(dest_key, from_s)
-      self.touch_state_lru(dest_key)
-    }
-    (Some(from_s), None) => {
-      self.states.set(dest_key, from_s)
-      self.touch_state_lru(dest_key)
-    }
-    (None, Some(was_dest)) => {
-      let parsed = match base_codec::json_parse(draft.json) {
-        base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-      }
-      let next_s = self.state_from_draft(parsed)
-      next_s.rev = (if next_s.rev > was_dest.rev { next_s.rev } else { was_dest.rev }) + 1
-      next_s.version = was_dest.version + 1
-      next_s.taken = was_dest.taken
-      self.states.set(dest_key, next_s)
-      self.touch_state_lru(dest_key)
-    }
-    (None, None) => ()
-  }
-  true
 }
