@@ -449,18 +449,55 @@ test "wave_b5a: MdAhead yields across host Shell::turn after one 8-item batch" {
   b5a_must(core.md_ahead.remaining() == 0 && core.md_ahead.queue.length() == 0, "all 24 items drained and queue reset")
 }
 
-test "wave_b5a: before= history page skips md_ahead when entry range does not overlap opens_at window" {
+test "wave_b5a: stop interrupts parked MdAhead fiber timer immediately without advancing clock" {
   let rt = effect::Runtime::new()
-  let sim_db = SimAccountDb::new(rt)
-  let db = b5a_open_db(sim_db)
-  let core = ClientCore::new("ws", "ws/st", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
-  // Save scroll place at seq 250 -> opens_at window is [200, 299].
+  let sim = SimAccountDb::new(rt)
+  let core = ClientCore::new("ws", "ws/st", rt, b5a_open_db(sim), SimStation::new(rt).transport(), fn() -> Unit {})
+  for i in 0..<24 {
+    let text = "pending " + i.to_string()
+    core.md_ahead.queue.push(MdAheadItem::{ station: "ws/st", of_: "t:7", text, key: store::md_key(text) })
+  }
+  let gen = core.md_ahead.gen
+  let _ = rt.fork_quiet_named("md-ahead", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { core.md_ahead_step_k(gen, k) })
+  let due = sim.sh.turn()
+  b5a_must(due == Some(1L) && core.md_ahead.remaining() == 16, "first batch parked on 1ms timer")
+  core.stop()
+  let after_stop = sim.sh.turn()
+  b5a_must(after_stop.is_none(), "stop() must interrupt parked MdAhead fiber and cancel its timer")
+}
+
+test "wave_b5a: ranged history page from=/before= outside both windows skips log_span SQL" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let core = ClientCore::new("ws", "ws/st", rt, b5a_open_db(sim), SimStation::new(rt).transport(), fn() -> Unit {})
+  let held : Array[Int] = []
+  for n in 951..<1001 {
+    held.push(n)
+    sim.put_entry_row("ws/st", 7, n, "{}")
+  }
+  // Save scroll place at seq 250 -> opens_at window is [200, 299], latest window is [951, 1000].
   core.set_chat_place_mem("ws/st", 7, Some(250), None)
-  b5a_must(!core.md_ahead_before_overlaps("ws/st", 7, 1, 50), "range [1,50] does not overlap [200,299]")
-  b5a_must(!core.md_ahead_before_overlaps("ws/st", 7, 150, 199), "range [150,199] just below [200,299]")
-  b5a_must(core.md_ahead_before_overlaps("ws/st", 7, 180, 200), "range [180,200] touches lower edge")
-  b5a_must(core.md_ahead_before_overlaps("ws/st", 7, 220, 270), "range [220,270] inside [200,299]")
-  b5a_must(!core.md_ahead_before_overlaps("ws/st", 7, 300, 350), "range [300,350] above [200,299]")
+  b5a_must(!core.md_ahead_range_overlaps("ws/st", 7, 1, 50, 1000), "range [1,50] outside both windows")
+  b5a_must(!core.md_ahead_range_overlaps("ws/st", 7, 901, 950, 1000), "range [901,950] outside both windows")
+  b5a_must(core.md_ahead_range_overlaps("ws/st", 7, 180, 200, 1000), "range [180,200] overlaps opens_at")
+  b5a_must(core.md_ahead_range_overlaps("ws/st", 7, 940, 955, 1000), "range [940,955] overlaps latest page")
+  let read = match fill_next(held, 1000, ENTRIES_PAGE) {
+    Some(r) => r
+    None => panic("missing read")
+  }
+  let path = entries_path(7, read)
+  b5a_must(path == "/threads/7/entries?from=901&to=950", "planner produced ranged path: " + path)
+  let entries : Array[base_codec::Json] = []
+  for n in 901..<951 {
+    entries.push(base_codec::json_obj([("n", base_codec::json_int(n)), ("thread", base_codec::json_int(7))]))
+  }
+  let body = base_codec::json_obj([("last", base_codec::json_int(1000)), ("entries", base_codec::json_arr(entries))])
+  let start = sim.ran.length()
+  let _ = core.history_apply("ws/st", HistoryRead::Entries(7, path), 200, body)
+  b5a_must(sim.entry_count("ws/st", 7) == 100, "page was stored")
+  for i in start..<sim.ran.length() {
+    b5a_must(!sim.ran[i].contains("SELECT count(*), coalesce(max(n), 0) FROM entry"), "ranged page outside windows must not run log_span SQL")
+  }
 }
 
 test "wave_b5a: MdAhead merges edits and normalizes station notices while skipping person messages" {

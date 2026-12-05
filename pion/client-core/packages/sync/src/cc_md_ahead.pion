@@ -34,6 +34,7 @@ struct MdAheadState {
   queued : Map[String, Bool]
   mut running : Bool
   mut gen : Int
+  mut fiber : Option[effect::Fiber[Unit]]
 }
 
 fn MdAheadState::new() -> MdAheadState {
@@ -43,6 +44,7 @@ fn MdAheadState::new() -> MdAheadState {
     queued: Map::new(),
     running: false,
     gen: 0,
+    fiber: None,
   }
 }
 
@@ -61,13 +63,19 @@ pub fn ClientCore::flush_all_md_stores(self : ClientCore) -> Unit {
   self.md_stores.flush_all()
 }
 
-/// Cancel any pending `MdAhead` background work and clear its queue.
+/// Cancel any pending `MdAhead` background work, interrupt its parked fiber/timer, and clear its queue.
 fn ClientCore::md_ahead_reset(self : ClientCore) -> Unit {
   self.md_ahead.gen += 1
   self.md_ahead.queue.clear()
   self.md_ahead.queue_head = 0
   self.md_ahead.queued.clear()
   self.md_ahead.running = false
+  let fib = self.md_ahead.fiber
+  self.md_ahead.fiber = None
+  match fib {
+    Some(f) => f.interrupt()
+    None => ()
+  }
 }
 
 /// Remove queued `MdAhead` items for `(station, thread)` when `cache.clear` forgets that chat,
@@ -94,6 +102,12 @@ fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread 
     if kept.length() == 0 {
       self.md_ahead.gen += 1
       self.md_ahead.running = false
+      let fib = self.md_ahead.fiber
+      self.md_ahead.fiber = None
+      match fib {
+        Some(f) => f.interrupt()
+        None => ()
+      }
     }
   }
 }
@@ -170,11 +184,25 @@ fn ClientCore::md_ahead_opens_at(self : ClientCore, station : String, thread : I
   at_opt
 }
 
-/// Whether a `before=` history page covering `[min_n, max_n]` overlaps the thread's opening
-/// window `[opens_at - MD_AHEAD_PAGE, opens_at + MD_AHEAD_PAGE - 1]`.
-fn ClientCore::md_ahead_before_overlaps(self : ClientCore, station : String, thread : Int, min_n : Int, max_n : Int) -> Bool {
+/// Whether a ranged history page (`from=` / `before=`) covering `[min_n, max_n]` overlaps
+/// either the thread's latest page `[last - MD_AHEAD_PAGE + 1, last]` or its opening window
+/// `[opens_at - MD_AHEAD_PAGE, opens_at + MD_AHEAD_PAGE - 1]`.
+fn ClientCore::md_ahead_range_overlaps(
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  min_n : Int,
+  max_n : Int,
+  last : Int,
+) -> Bool {
   if min_n <= 0 || max_n < min_n {
     return false
+  }
+  if last > 0 {
+    let latest_from = if last > MD_AHEAD_PAGE { last - MD_AHEAD_PAGE + 1 } else { 1 }
+    if max_n >= latest_from && min_n <= last {
+      return true
+    }
   }
   match self.md_ahead_opens_at(station, thread) {
     Some(at) => {
@@ -188,13 +216,20 @@ fn ClientCore::md_ahead_before_overlaps(self : ClientCore, station : String, thr
 
 /// Enqueue unparsed agent/notice replies from the latest page (and opening window, if any) of
 /// `(station, thread)` for cooperative background Markdown pre-parsing (`md-ahead.ts` `thread`).
-pub fn ClientCore::md_ahead_thread(self : ClientCore, station : String, thread : Int) -> Unit {
-  let (count, max_n) = match store::log_span(self.db, "entry", station, thread) {
-    sql::SqlResult::Ok(span) => span
-    sql::SqlResult::Err(_) => return
-  }
-  if count <= 0 || max_n <= 0 {
-    return
+/// When `max_n_hint` is provided (e.g. from `history_apply`'s `body.last`), skips the full-log
+/// `SELECT count(*), coalesce(max(n), 0)` span scan.
+pub fn ClientCore::md_ahead_thread(
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  max_n_hint : Option[Int] = None,
+) -> Unit {
+  let max_n = match max_n_hint {
+    Some(m) if m > 0 => m
+    _ => match store::log_span(self.db, "entry", station, thread) {
+      sql::SqlResult::Ok((count, m)) => if count > 0 && m > 0 { m } else { return }
+      sql::SqlResult::Err(_) => return
+    }
   }
   let latest_from = if max_n > MD_AHEAD_PAGE { max_n - MD_AHEAD_PAGE + 1 } else { 1 }
   let ranges : Array[(Int, Int)] = [(latest_from, max_n)]
@@ -264,9 +299,10 @@ pub fn ClientCore::md_ahead_thread(self : ClientCore, station : String, thread :
   if added && !self.md_ahead.running {
     self.md_ahead.running = true
     let gen = self.md_ahead.gen
-    let _ = self.rt.fork_quiet_named("md-ahead", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let fib = self.rt.fork_quiet_named("md-ahead", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.md_ahead_step_k(gen, fk)
     })
+    self.md_ahead.fiber = Some(fib)
   }
 }
 
@@ -277,6 +313,7 @@ fn ClientCore::md_ahead_step_k(self : ClientCore, gen : Int, k : (effect::Exit[U
       self.md_ahead.queue.clear()
       self.md_ahead.queue_head = 0
       self.md_ahead.running = false
+      self.md_ahead.fiber = None
     }
     k(effect::Exit::Succeeded(()))
     return
@@ -308,31 +345,38 @@ fn ClientCore::md_ahead_step_k(self : ClientCore, gen : Int, k : (effect::Exit[U
   if self.md_ahead.gen != gen || self.md_ahead.remaining() == 0 {
     if self.md_ahead.gen == gen {
       self.md_ahead.running = false
+      self.md_ahead.fiber = None
     }
     k(effect::Exit::Succeeded(()))
     return
   }
-  // Yield across the host `Shell::turn` boundary via a 1 ms timer (mirroring TS `md-ahead.ts`
-  // `laterSleep(0)`) so `rt.idle()` becomes true, pending `FrameOutbox` chat updates flush, and
-  // incoming UI calls (`chat.open`) run before the next 8-item pre-parse batch.
-  effect::sleep_k(1, fn(ex : effect::Exit[Unit]) -> Unit {
-    match ex {
-      effect::Exit::Interrupted => {
+  // Yield across the host `Shell::turn` boundary via a 1 ms timer on a tracked fiber so
+  // `rt.idle()` becomes true, `FrameOutbox` chat updates flush, UI calls run first, and
+  // `md_ahead_reset()` / `stop()` can interrupt the parked timer immediately.
+  let fib = self.rt.fork_quiet_named("md-ahead", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(1, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => {
+          if self.md_ahead.gen == gen {
+            self.md_ahead.running = false
+            self.md_ahead.fiber = None
+          }
+          fk(effect::Exit::Interrupted)
+          return
+        }
+        _ => ()
+      }
+      if self.md_ahead.gen != gen || self.md_ahead.remaining() == 0 {
         if self.md_ahead.gen == gen {
           self.md_ahead.running = false
+          self.md_ahead.fiber = None
         }
-        k(effect::Exit::Interrupted)
+        fk(effect::Exit::Succeeded(()))
         return
       }
-      _ => ()
-    }
-    if self.md_ahead.gen != gen || self.md_ahead.remaining() == 0 {
-      if self.md_ahead.gen == gen {
-        self.md_ahead.running = false
-      }
-      k(effect::Exit::Succeeded(()))
-      return
-    }
-    self.md_ahead_step_k(gen, k)
+      self.md_ahead_step_k(gen, fk)
+    })
   })
+  self.md_ahead.fiber = Some(fib)
+  k(effect::Exit::Succeeded(()))
 }

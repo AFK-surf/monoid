@@ -597,9 +597,13 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       }
       let entries = present::hw_arr(body, "entries")
       let came = entries.length()
-      match base_codec::json_get(body, "last") {
-        Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, id, n.to_int())
-        _ => ()
+      let body_last = match base_codec::json_get(body, "last") {
+        Some(base_codec::Json::Num(n, _)) => {
+          let lv = n.to_int()
+          store::history_raise_last(self.db, st, id, lv)
+          lv
+        }
+        _ => 0
       }
       self.history_caught_up(st, id, false)
       if came > 0 {
@@ -608,9 +612,11 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
           self.outbox.tell(CoreEvent::OverlayApplied(st, id.to_string(), "chat_window"))
         }
         // Only pre-parse Markdown when this page can affect the latest page (`Latest`/`After`)
-        // or when a `Before` page's actual `[min_n, max_n]` range overlaps the thread's
-        // `opens_at` window — avoiding redundant `log_span` + tail re-scans on older pages.
-        let should_warm = if !path.contains("before=") {
+        // or when a ranged (`from=` / `before=`) page's actual `[min_n, max_n]` overlaps the
+        // latest window `[last - 49, last]` or `opens_at` window `[opens_at - 50, opens_at + 49]`.
+        let eff_last = if body_last > 0 { body_last } else { store::history_thread_last(self.db, st, id) }
+        let is_ranged = path.contains("from=") || path.contains("before=")
+        let should_warm = if !is_ranged {
           true
         } else {
           let mut min_n = 0
@@ -635,10 +641,11 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
               _ => ()
             }
           }
-          self.md_ahead_before_overlaps(st, id, min_n, max_n)
+          self.md_ahead_range_overlaps(st, id, min_n, max_n, eff_last)
         }
         if should_warm {
-          self.md_ahead_thread(st, id)
+          let hint = if eff_last > 0 { Some(eff_last) } else { None }
+          self.md_ahead_thread(st, id, max_n_hint=hint)
         }
         self.history_entries_read(st, id)
       } else {
