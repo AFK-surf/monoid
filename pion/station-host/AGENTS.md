@@ -290,7 +290,7 @@ newest copy read first among the keepers, the chat opened on the sessions actor 
 its key made of the client's so a retry finds it). A lost station's copy is brought from a station that keeps it into
 `<data>/restore/` (`POST /copies/restore`, `copies_restore.pion`, only into a station with no chat of its own), and the
 station asks the launcher to start it again (`CopiesHandle.restarts`) for `take_back.pion` to put it in; from an S3
-target it is not brought yet. Copies are not handed over between keepers here yet.
+target (`s3:<id>`) each object is read and opened as the S3 worker sealed it. Copies are not handed over between keepers here yet.
 
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back` and `/move/stop` (station_move

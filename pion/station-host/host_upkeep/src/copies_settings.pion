@@ -121,3 +121,11 @@ pub fn CopiesHandle::history_json(self : CopiesHandle, w : World, data : String,
     id
   })
 }
+
+// What the settings call S3 target `id`: its name, else its bucket, else its id (copies.ts `#s3TargetName`).
+pub fn s3_target_name(w : World, data : String, id : String) -> String {
+  for t in station_replica::read_backup_config(read_json(w,data + "/config.json").unwrap_or(base_codec::json_null())).s3 {
+    if t.id == id { return if t.name != "" { t.name } else { t.bucket } }
+  }
+  id
+}

@@ -108,8 +108,8 @@ fn MemberCopies::restore(self : MemberCopies, w : World) -> Unit {
   if station.is_none() || gen.is_none() || (from_station == "" && from_s3 == "") { answer(said(400,"station, gen and from: {station} or {s3} are needed")); return }
   let (origin,g) = (station.unwrap_or(""),gen.unwrap_or(""))
   let ws = self.ask.viewer.workspace
-  // (an S3 target's copy is not brought by this station yet: said before anything is begun)
-  if from_station == "" { answer(said(409,"restoring from an S3 target is not done by this station yet: restore from a station that keeps the copy")); return }
+  // (from a station, else an S3 target: copies.ts `RestoreFrom`)
+  let from = if from_station != "" { from_station } else { "s3:" + from_s3 }
   let plane = match self.plane { Some(p) => p; None => { answer(said(409,"this station is not connected to the other stations of the workspace")); return } }
   match self.copies.restore_begins(self.data,ws,origin,g) {
     Err(e) => { answer(said(409,e)); return }
@@ -117,5 +117,6 @@ fn MemberCopies::restore(self : MemberCopies, w : World) -> Unit {
   }
   answer(reply(202,"{\"restoring\":true}"))
   let (here,_) = here_of(plane)
-  self.copies.restore_bring(w,self.data,plane,here,ws,origin,g,from_station,host_upkeep::peer_name_in(w,self.data,ws,from_station),fn() -> Bool { self.copies.restarts.send(true) })
+  let from_name = if from_station != "" { host_upkeep::peer_name_in(w,self.data,ws,from_station) } else { host_upkeep::s3_target_name(w,self.data,from_s3) }
+  self.copies.restore_bring(w,self.data,plane,here,ws,origin,g,from,from_name,fn() -> Bool { self.copies.restarts.send(true) })
 }

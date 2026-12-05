@@ -2,16 +2,19 @@
 // replica/handoff.ts, replica/AGENTS.md "One chat from a copy"), over the member door of two real hosts: refused while
 // alpha answers, and for a chat of beta's own; once alpha is gone, beta reads the chat from the copy it keeps and opens a
 // chat of the member's, its first message the handoff prompt; asked again with the same key, the same chat; a chat the
-// copy does not hold, and a station whose copy no one keeps, refused in words. On the retire harness, with the member
+// copy does not hold, and a station whose copy no one keeps, refused in words. A lost station's copy is restored (POST
+// /copies/restore) from a station that keeps it and from an S3 target (an S3 of the test's, in memory). On the retire harness, with the member
 // door's client (member-door.ts).
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
+import { createServer } from "node:http";
+import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
-import { setupRetireHarness, skip, given, readJson, pair, chat, texts } from "./fault-replica-retire-harness.ts";
+import { setupRetireHarness, skip, given, readJson, pair, chat, texts, closers } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -139,6 +142,78 @@ test("a lost station's copy brought to a station with no chat of its own and tak
     assert.equal(existsSync(join(b.data, "restore", "ready.json")), false, "the copy let go once taken back");
   } finally {
     for (const ep of eps) await ep.close?.();
+    await again?.stop();
+  }
+});
+
+/// An S3 of the test's, path-style, in memory: objects PUT, GET, and listed (ListObjectsV2, one page).
+async function memoryS3(): Promise<{ endpoint: string; objects: Map<string, Buffer> }> {
+  const objects = new Map<string, Buffer>();
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, "http://x");
+    const parts: Buffer[] = [];
+    req.on("data", (d) => parts.push(d));
+    req.on("end", () => {
+      const key = decodeURIComponent(url.pathname).replace(/^\/[^/]+\/?/, "");
+      if (req.method === "PUT") { objects.set(key, Buffer.concat(parts)); res.writeHead(200).end(); return; }
+      if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
+        const prefix = url.searchParams.get("prefix") ?? "";
+        const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+        res.writeHead(200, { "content-type": "application/xml" }).end(`<ListBucketResult><IsTruncated>false</IsTruncated>${keys.map((k) => `<Contents><Key>${k}</Key><Size>${objects.get(k)!.length}</Size></Contents>`).join("")}</ListBucketResult>`);
+        return;
+      }
+      if (req.method === "GET" && objects.has(key)) { res.writeHead(200).end(objects.get(key)); return; }
+      if (req.method === "POST") { res.writeHead(200, { "content-type": "application/xml" }).end("<DeleteResult></DeleteResult>"); return; }
+      res.writeHead(404, { "content-type": "application/xml" }).end("<Error><Code>NoSuchKey</Code></Error>");
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  closers.push(() => server.close());
+  return { endpoint: `http://127.0.0.1:${(server.address() as any).port}`, objects };
+}
+
+test("a lost station's copy brought from an S3 target, opened as its worker sealed it, and taken back as the station starts again", { skip, timeout: 150_000 }, async () => {
+  const s3 = await memoryS3();
+  const encryptionKey = randomBytes(32).toString("hex");
+  const backup = { stations: [], acceptOthers: true, uploadMbps: 0, s3: [{ id: "r2", name: "Bucket", endpoint: s3.endpoint, bucket: "bkt", prefix: "pfx", accessKeyId: "AK", secretAccessKey: "SK", encryptionKey, includeTranscripts: true }] };
+  const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-s3-restore-test" }, models: ["claude-opus-5-5"] }];
+  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0, backup };
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const { a, b, stations, start, store } = await pair(["alpha", "beta"], [config, config], [{}, {}], [false, false], grantKeys);
+  const [alpha, beta] = stations;
+  const both = () => `alpha: ${alpha.err()}\nbeta: ${beta.err()}`;
+  const one = await chat(alpha.door, store(a.data), "cc", "the chat kept in S3", both);
+  const tag = (s: string) => createHmac("sha256", Buffer.from(encryptionKey, "hex")).update(s).digest("hex").slice(0, 32);
+  const base = `pfx/${tag("ws:w1")}/${tag(`origin:${a.id}`)}/`;
+  const gen = await given("alpha's copy whole in S3", () => {
+    const heads = [...s3.objects.keys()].filter((k) => k.startsWith(base + "head/"));
+    const own = join(a.data, "replica", "own", "w1");
+    if (heads.length === 0 || !existsSync(own)) return null;
+    for (const g of readdirSync(own)) {
+      const h = readJson(join(own, g, "head.json"));
+      if (h?.chats >= 1 && heads.includes(`${base}head/${g}.enc`) && h.batches.every((x: string) => s3.objects.has(`${base}log/${g}/${x}.enc`))) return g;
+    }
+    return null;
+  }, both, 90_000);
+  await alpha.kill();
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  let again: Awaited<ReturnType<typeof start>> | null = null;
+  try {
+    const owner = await openAdminConn(ep, b.id, `127.0.0.1:${beta.meshPort()}`, signMemberJwt("w1", ep.id()));
+    const begun = await adminRaw(owner.conn, "POST", "/copies/restore", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ station: a.id, gen, from: { s3: "r2" } })));
+    assert.equal(begun.status, 202, begun.body.toString());
+    const ready = await given("the copy brought from S3", () => readJson(join(b.data, "restore", "ready.json")), both, 60_000);
+    assert.deepEqual(ready, { origin: a.id, workspace: "w1", gen, name: "alpha", from: "s3:r2" });
+    await beta.stop();
+    again = await start(1);
+    const back = await given("alpha's chat taken back on beta from S3", async () => {
+      const said = await texts(again!.door, one.thread).catch(() => null);
+      return said !== null && said.includes("the chat kept in S3") ? said : null;
+    }, () => again!.err(), 60_000);
+    assert.ok(back.includes("the chat kept in S3"));
+  } finally {
+    await ep.close?.();
     await again?.stop();
   }
 });

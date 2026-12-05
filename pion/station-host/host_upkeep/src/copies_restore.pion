@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_mesh"
+import "host_runtime"
 import "station_replica"
 import "sql_db"
 import "station_sys"
@@ -11,7 +12,7 @@ import "station_sys"
 // missing or changed left out as Node leaves it; the transcript manifest's objects first where its head names one), then
 // `ready.json`, and the station started again for the copy's restore builder to put it in before its store opens
 // (host_main `take_back.pion`). Only into a station with no chat of its own. Its failure is in the copies' history.
-// From an S3 target it is not brought here yet.
+// From an S3 target (`s3:<id>`) each object is read and opened as the S3 worker sealed it (copies_s3_level.pion).
 
 // Whether a restore is under way here (copies.ts `#restoring` without an error).
 let RESTORING : Mutex[Array[String]] = Mutex::new([])
@@ -44,6 +45,38 @@ fn copy_object(data : String, plane : host_mesh::PlaneInbox, stop : AtomicInt, h
   }
 }
 
+// The S3 target `id` of config.json's `backup`, its client and its key.
+fn s3_source(w : World, data : String, id : String) -> Option[(station_replica::S3Client, Bytes, station_replica::NormalizedS3Target)] {
+  for t in station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).s3 {
+    if t.id != id { continue }
+    let stop = host_runtime::CancelToken::new()
+    let client = station_replica::S3Client::new(t, fn() -> Int64 { clock_now_ms(w) }, fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) })
+    return Some((client, base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0)), t))
+  }
+  None
+}
+
+// One object of `origin`'s copy in the S3 target, opened (s3.ts `S3Place.read`): a batch of `gen`, its head, or a file
+// (`gen` empty) by its hash. None where the target keeps none.
+fn s3_object(client : station_replica::S3Client, key : Bytes, prefix : String, ws : String, origin : String, gen : String, name : String) -> Result[Option[Bytes], String] {
+  let base = station_replica::s3_known_base(prefix, key, ws, origin)
+  let (logical, remote, ctx_origin) = if gen == "" { ("files/" + name, "files/" + station_replica::s3_file_tag(key, name), origin) }
+  else if name == "head.json" { ("head/" + gen, "head/" + gen, station_replica::s3_origin_tag(key, origin)) }
+  else { ("log/" + gen + "/" + name, "log/" + gen + "/" + name, origin) }
+  let sealed = match client.object_request("GET", base + remote + ".enc", Map::new(), Bytes::new(0)) {
+    Ok(b) => b
+    Err(NotFound) => return Ok(None)
+    Err(Offline) => return Err("S3 request failed or timed out")
+    Err(Auth) => return Err("S3 refused the credentials. Check the access keys and bucket permissions.")
+    Err(HttpError(status, _)) => return Err("S3 HTTP " + status.to_string())
+    Err(ProtocolError(_)) => return Err("Invalid S3 response")
+  }
+  match station_replica::sfb1_open(key, station_replica::Sfb1Context::{ws:ws,origin:ctx_origin,logical_path:logical}, sealed) {
+    Ok(b) => Ok(Some(b))
+    Err(e) => Err("cannot open " + logical + " of the S3 copy: " + e)
+  }
+}
+
 fn write_part(path : String, bytes : Bytes) -> Result[Unit, String] {
   if station_sys::write_file_atomic(path, bytes) { Ok(()) } else { Err("cannot write " + path) }
 }
@@ -63,12 +96,13 @@ pub fn CopiesHandle::restore_begins(self : CopiesHandle, data : String, ws : Str
 // The copy brought (copies.ts `#bring`), after `restore_begins` said it may; `restart` asks for the start that puts it
 // in. Its failure kept in the history, named as the settings name `from` (`name`).
 pub fn CopiesHandle::restore_bring(self : CopiesHandle, w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, from_name : String, restart : () -> Bool) -> Unit {
-  let r = self.bring(data, plane, here, ws, origin, gen, from, restart)
+  let r = self.bring(w, data, plane, here, ws, origin, gen, from, restart)
   match r {
     Ok(_) => ()
     Err((reason, why)) => {
       io_eprintln(w, "copies: a copy not brought (" + origin + " from " + from + "): " + why)
-      let _ = self.history.record(ws, clock_now_ms(w), "restore", "station", from, from_name, false, (0, 0, 0, 0L), reason, Some(why))
+      let is_s3 = from.starts_with("s3:")
+      let _ = self.history.record(ws, clock_now_ms(w), "restore", if is_s3 { "s3" } else { "station" }, if is_s3 { from.slice(3, from.length()) } else { from }, from_name, false, (0, 0, 0, 0L), reason, Some(why))
     }
   }
   let m = RESTORING.lock()
@@ -76,21 +110,36 @@ pub fn CopiesHandle::restore_bring(self : CopiesHandle, w : World, data : String
   RESTORING.unlock()
 }
 
-fn CopiesHandle::bring(self : CopiesHandle, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, restart : () -> Bool) -> Result[Unit, (String, String)] {
+fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, restart : () -> Bool) -> Result[Unit, (String, String)] {
   let gone = fn(why : String) -> (String, String) { ("gone", why) }
   let failed = fn(why : String) -> (String, String) { ("error", why) }
-  let held = if from == here { kept_held(kept_root(real_data(data)), ws, origin) } else {
-    match place_held(plane, self.stop, ws, from, origin) { Ok(h) => h; Err(f) => return Err((if f.unreached { "offline" } else { "error" }, f.why)) }
+  // (where it is read from: an S3 target's, this station's own copies, another station's)
+  let s3 = if from.starts_with("s3:") { match s3_source(w, data, from.slice(3, from.length())) { Some(x) => Some(x); None => return Err(gone("S3 target " + from.slice(3, from.length()) + " is not configured")) } } else { None }
+  let get = fn(g : String, name : String) -> Result[Option[Bytes], String] {
+    match s3 { Some((client, key, t)) => s3_object(client, key, t.prefix, ws, origin, g, name); None => copy_object(data, plane, self.stop, here, ws, from, origin, g, name) }
   }
   let mut head : Option[station_replica::Head] = None
-  for g in held.gens { if g.gen == gen { match g.head { Some(h) if h.workspace == ws && h.origin == origin && h.gen == gen => head = Some(h); _ => () } } }
-  let head = match head { Some(h) => h; None => return Err(gone("that copy is not kept there")) }
+  // (every file an S3 target keeps is asked of it: what it lacks is left out as a missing one)
+  let all_files = s3.is_some()
   let held_files : Map[String, Bool] = Map::new()
-  for f in held.files { if station_replica::is_hash(f) { held_files.set(f, true) } }
+  match s3 {
+    Some(_) => match get(gen, "head.json") {
+      Ok(Some(b)) => match base_codec::json_parse(b.to_string()) { Ok(j) => match station_replica::as_head(j) { Some(h) if h.workspace == ws && h.origin == origin && h.gen == gen => head = Some(h); _ => () }; Err(_) => () }
+      Ok(None) => ()
+      Err(e) => return Err(("offline", e))
+    }
+    None => {
+      let held = if from == here { kept_held(kept_root(real_data(data)), ws, origin) } else {
+        match place_held(plane, self.stop, ws, from, origin) { Ok(h) => h; Err(f) => return Err((if f.unreached { "offline" } else { "error" }, f.why)) }
+      }
+      for g in held.gens { if g.gen == gen { match g.head { Some(h) if h.workspace == ws && h.origin == origin && h.gen == gen => head = Some(h); _ => () } } }
+      for f in held.files { if station_replica::is_hash(f) { held_files.set(f, true) } }
+    }
+  }
+  let head = match head { Some(h) => h; None => return Err(gone("that copy is not kept there")) }
   let dir = copy_dir(data)
   let _ = remove_tree_under_root(data, restore_dir(data) + "/copy")
   if !station_sys::mkdir_p(dir + "/" + gen + "/log") || !station_sys::mkdir_p(dir + "/files") { return Err(failed("cannot make " + dir)) }
-  let get = fn(g : String, name : String) -> Result[Option[Bytes], String] { copy_object(data, plane, self.stop, here, ws, from, origin, g, name) }
   // (a head naming a manifest: its root and leaves first, strictly checked; what it names the transcripts it brings)
   let transcripts : Map[String, Int64] = Map::new()
   match head.transcript_manifest {
@@ -124,7 +173,7 @@ fn CopiesHandle::bring(self : CopiesHandle, data : String, plane : host_mesh::Pl
     }
   }
   for hash in head.files.keys() { bring_file(hash)? }
-  for hash in transcripts.keys() { if !head.files.contains(hash) && held_files.contains(hash) { bring_file(hash)? } }
+  for hash in transcripts.keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { bring_file(hash)? } }
   match write_part(dir + "/" + gen + "/head.json", station_replica::head_to_bytes(head)) { Ok(_) => (); Err(e) => return Err(failed(e)) }
   // (still no chat of its own as it is about to be put in)
   if has_chats(data) { return Err(("notEmpty", "this station has chats of its own: a copy is taken back only into a new one")) }
