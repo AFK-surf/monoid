@@ -427,8 +427,24 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
     }
     None => ()
   }
+  let save_plain = save &&
+  (match r {
+    Some(q) =>
+    vj_field(q, "vault") == Some(VAULT_PLAIN) &&
+    base_codec::json_get(q, "describe").is_none() &&
+    base_codec::json_get(q, "remove").is_none() &&
+    !(match base_codec::json_get(q, "save") {
+      Some(s) => vj_true(s, "typed")
+      None => false
+    })
+    None => false
+  })
   if unread {
-    return if save { ans("approve", []) } else { ans("approve", [("lasts", lasts_of(ws, r))]) }
+    return if save {
+      ans("approve", if save_plain { [("savePlain", base_codec::json_bool(true))] } else { [] })
+    } else {
+      ans("approve", [("lasts", lasts_of(ws, r))])
+    }
   }
   let l = match lock {
     Ok(x) => x
@@ -448,13 +464,17 @@ fn ClientCore::vault_ask_answer(self : ClientCore, ws : String, request : String
     }
     let device = match here.me { Some((d, _)) => Some(d); None => None }
     let a = if !here.set_up { "setUp" } else if vault_not_here(r, device, here.box_key) { "notHere" } else if vault_no_key(here, h, r, true) { "noKey" } else { "approve" }
+    let extra : Array[(String, base_codec::Json)] = []
     if a == "approve" {
       match vault_save_targets(here) {
-        Some(t) => return ans(a, [("saveTargets", t)])
+        Some(t) => extra.push(("saveTargets", t))
         None => ()
       }
     }
-    return ans(a, [])
+    if save_plain {
+      extra.push(("savePlain", base_codec::json_bool(true)))
+    }
+    return ans(a, extra)
   }
   ans(if vault_no_key(here, h, r, false) { "noKey" } else { "approve" }, [("lasts", lasts_of(ws, r))])
 }

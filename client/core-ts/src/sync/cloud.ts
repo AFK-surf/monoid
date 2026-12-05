@@ -9,6 +9,7 @@ import { Deferred, Effect, Exit, Fiber, Scope, Semaphore } from "effect";
 import type { AccountView } from "../accounts.ts";
 import { NOT_BETA, cloudError, notBetaText, readCredential, type Credential } from "../cloud.ts";
 import { CREDENTIAL_429_COOLDOWN_MS, CREDENTIAL_ASK_CONCURRENCY, CREDENTIAL_FOR_S, CREDENTIAL_KEY, CREDENTIAL_OTHERS, CREDENTIAL_OTHERS_KEPT, entriesOf, entryTargetsOf, PUSH_KEY, relaysOf, type Inner } from "../core.ts";
+import { hooks } from "../core/execute.ts";
 import type { AccountDb } from "../db/account.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { HostError, type Pull } from "../host.ts";
@@ -2379,11 +2380,15 @@ export class CloudSync {
       this.#invalidateReplacedSession(sub, newSid);
     }
     if (JSON.stringify(core.shownAccounts) === JSON.stringify(list)) {
-      if (replaced.length > 0) this.recomputeOwners();
+      if (replaced.length > 0) {
+        hooks.accountsChangedPasswords?.(core);
+        this.recomputeOwners();
+      }
       return;
     }
     const before = new Set(core.shownAccounts.map((a) => a.sub));
     core.shownAccounts = list;
+    hooks.accountsChangedPasswords?.(core);
     this.recomputeOwners();
     this.forgetUnreachable();
     this.syncSockets();

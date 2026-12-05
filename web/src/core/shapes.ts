@@ -2110,6 +2110,11 @@ export interface PrefsView {
 	/** The station each station's things were last chosen to move to on this device (its page of 迁移), by its address: that one's id. */
 	moveTo?: Record<string, string>;
 	/**
+	 * Where a secret an agent asks to keep was last chosen to go on this device (its card's Save to choice), by workspace:
+	 * a vault's id, or `bitwarden:` for the person's Bitwarden.
+	 */
+	saveTo?: Record<string, string>;
+	/**
 	 * The chat last open, by workspace, as the core keeps it from `client.focus` (a settings page leaves it as it
 	 * was; a new chat shown, none): what the workspace's page goes back to.
 	 */
@@ -2686,6 +2691,8 @@ export interface VaultAsk {
 	lasts?: string;
 	/** With answer approve, a save when more than one keyed vault exists: personal vaults first, workspace vaults after. */
 	saveTargets?: VaultTarget[];
+	/** With a secret_save card: true when the request is against a legacy plaintext vault without typed user input (client cannot unseal it for an external password manager). */
+	savePlain?: boolean;
 }
 
 /** A matched personal item in the connected password manager. */

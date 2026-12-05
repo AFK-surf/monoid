@@ -134,6 +134,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "password.approve" => return self.call_passwords(id, call_name, params)
     "password.deny" => return self.call_passwords(id, call_name, params)
     "password.signinFill" => return self.call_passwords(id, call_name, params)
+    "password.saveFromVault" => return self.call_passwords(id, call_name, params)
     "preset.setProject" => return self.call_preset_set_project(id, params)
     "history.tool" => return self.call_steps(id, call_name, params)
     "chat.publishPreview" => return self.call_steps(id, call_name, params)

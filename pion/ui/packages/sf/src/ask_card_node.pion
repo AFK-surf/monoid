@@ -102,9 +102,10 @@ pub fn ask_buttons_node(parent : view::View, body : (view::View) -> Unit, loc~ :
 ///|
 /// A choice at a card's foot (chooser's there, as nodes) in `parent`: chooser_node's, round as a capsule, its words as
 /// far in as the card's foot corner leaves them, in a line as high as a button where its capsule meets that corner as
-/// the buttons' do. `press`, `disabled`: chooser_node's. The choice's node.
+/// the buttons' do. `press`, `disabled`: chooser_node's. `icon_of`: each choice's icon by its id (none: ""), before its
+/// words in its menu and in the choice (its check then at its row's end). The choice's node.
 
-pub fn foot_chooser_node(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, press? : () -> Unit, disabled? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn foot_chooser_node(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, press? : () -> Unit, disabled? : () -> Bool, icon_of? : (String) -> String, loc~ : String = "") -> view::View {
   let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
   let made : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
@@ -115,7 +116,7 @@ pub fn foot_chooser_node(parent : view::View, words : () -> String, choices : ()
     .padding(.By(fn() { (card_foot_in(chooser_h) - card_foot_in(button_height()), 0.0, 0.0, 0.0) }), loc="src/controls/ask_card_node.mbt:121:5-124:100@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/ask_card_node.mbt:121:5-125:32@ui")
     |> ignore
-    made.v = Some(chooser_by(loc=loc, h, words, choices, chosen, choose, true, press, disabled))
+    made.v = Some(chooser_by(loc=loc, h, words, choices, chosen, choose, true, press, disabled, icon_of?=icon_of))
   }, loc="src/controls/ask_card_node.mbt:120:3-128:5@ui")
   |> ignore
   mbt_compat::opt_unwrap(made.v)

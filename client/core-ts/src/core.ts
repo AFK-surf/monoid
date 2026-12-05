@@ -833,6 +833,9 @@ export class Core {
       });
       // An account signed in has its database opened; one signed out, removed (before what it reached is let go).
       inner.accounts.onChange((removed) => {
+        if (removed && removed.length > 0) {
+          hooks.accountsChangedPasswords?.(inner);
+        }
         const subs = inner.accounts.list().map((a) => a.sub);
         inner.store.authGen.syncAccounts(subs);
         inner.adb.accountsKnown();
