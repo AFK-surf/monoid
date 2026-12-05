@@ -2,6 +2,7 @@
 // given to the bind and Hub TCP dial as a number (1..63), anything invalid refused rather than left unmarked.
 import assert from "node:assert/strict";
 import https from "node:https";
+import net from "node:net";
 import { test } from "node:test";
 import { WebSocketServer } from "ws";
 import type { Bind, Endpoint } from "../src/mesh/endpoint.ts";
@@ -180,6 +181,34 @@ test("dscpDial upgrades wss:// over a marked TCP fd with TLS verification", asyn
     assert.equal(rejected, true, "untrusted certificate must fail TLS handshake");
   } finally {
     await new Promise<void>((resolve) => wss.close(() => resolve()));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("dscpDial times out when TCP connects but TLS handshake stalls", async () => {
+  const mesh = loadMesh();
+  assert.equal(typeof mesh.dialTcpDscp, "function");
+  const held: net.Socket[] = [];
+  const server = net.createServer((s) => { held.push(s); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  try {
+    const dial = dscpDial(
+      43,
+      async (_host, port, dscp, timeoutMs) => mesh.dialTcpDscp!("127.0.0.1", port, dscp, timeoutMs),
+      { timeoutMs: 150 },
+    );
+    const closed = await new Promise<boolean>((resolve) => {
+      dial(`wss://hub.example.test:${addr.port}/v1/hub/ws`, {
+        open: () => resolve(false),
+        message: () => {},
+        close: () => resolve(true),
+      });
+    });
+    assert.equal(closed, true, "stalled TLS handshake must close so HubClient can reconnect");
+  } finally {
+    for (const s of held) s.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

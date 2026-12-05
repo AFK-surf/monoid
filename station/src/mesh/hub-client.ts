@@ -123,11 +123,12 @@ function wsBytes(data: WsWebSocket.RawData): Uint8Array {
 export function dscpDial(
   dscp: number,
   dialTcp: TcpDscpDial,
-  tlsOptions?: { ca?: string | Buffer; rejectUnauthorized?: boolean },
+  tlsOptions?: { ca?: string | Buffer; rejectUnauthorized?: boolean; timeoutMs?: number },
 ): HubDial {
   if (!Number.isInteger(dscp) || dscp < 1 || dscp > 63) {
     throw new Error(`the DSCP to mark the mesh's packets with must be 1 to 63, not ${dscp}`);
   }
+  const timeoutMs = tlsOptions?.timeoutMs ?? HUB_DIAL_TIMEOUT_MS;
   return (url, on) => {
     const parsed = new URL(url);
     const secure = parsed.protocol === "wss:";
@@ -136,23 +137,28 @@ export function dscpDial(
     let closed = false;
     let rawSocket: NetSocket | null = null;
     let tlsSocket: TLSSocket | null = null;
+    let cancelTlsTimer: (() => void) | null = null;
     const finishClose = (code: number, reason: string) => {
       if (closed) return;
       closed = true;
+      cancelTlsTimer?.();
+      cancelTlsTimer = null;
       on.close(code, reason);
     };
     const ws = new WsWebSocket(url, {
       perMessageDeflate: false,
       maxPayload: HUB_MAX_PAYLOAD_BYTES,
-      handshakeTimeout: HUB_DIAL_TIMEOUT_MS,
+      handshakeTimeout: timeoutMs,
       createConnection: ((_opts: unknown, callback: (err: Error | null, socket?: Duplex) => void) => {
         let settled = false;
         const done = (err: Error | null, socket?: Duplex) => {
           if (settled) return;
           settled = true;
+          cancelTlsTimer?.();
+          cancelTlsTimer = null;
           callback(err, socket);
         };
-        void dialTcp(host, port, dscp, HUB_DIAL_TIMEOUT_MS).then(
+        void dialTcp(host, port, dscp, timeoutMs).then(
           (fd) => {
             if (closed) {
               if (fd >= 0) closeFd(fd, () => {});
@@ -175,6 +181,7 @@ export function dscpDial(
             const servername = isIP(host) === 0 ? host : undefined;
             const tlsSock = tlsConnect({
               socket: sock,
+              host,
               ...(servername !== undefined ? { servername } : {}),
               rejectUnauthorized: tlsOptions?.rejectUnauthorized ?? true,
               ...(tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}),
@@ -189,6 +196,13 @@ export function dscpDial(
               tlsSock.removeListener("error", onTlsError);
               done(new Error("TLS socket closed before handshake completed"));
             };
+            // timer: deadline for TLS handshake before ws's handshakeTimeout starts on the socket
+            cancelTlsTimer = wall.after(timeoutMs, () => {
+              tlsSock.removeListener("error", onTlsError);
+              tlsSock.removeListener("close", onTlsClose);
+              tlsSock.destroy();
+              done(new Error(`hub TLS handshake timed out within ${timeoutMs} ms`));
+            });
             tlsSock.once("error", onTlsError);
             tlsSock.once("close", onTlsClose);
             tlsSock.once("secureConnect", () => {

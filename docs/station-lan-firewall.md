@@ -52,4 +52,5 @@ ignored. It is read when the station starts, so a change needs the station's ser
 
 Set it only for a router that expects it. Any network that honours DSCP (a provider's, an office's QoS) may queue,
 reprioritise, re-mark or drop marked packets differently from the rest. The station's other traffic (still.fail cloud,
-DNS, the relays' HTTPS latency probes) is not marked.
+including Hub JWT requests to `POST /v1/stations/hub/token`, DNS lookups including Hub hostnames, and the relays' HTTPS
+latency probes) is not marked.
