@@ -99,6 +99,10 @@ struct StreamWoke {
   mut told_head : Option[String]
   // whether the event handed on now was told again (`Told.event`'s `again`)
   mut again_now : Bool
+  // committed chat ids (including archived rows) notified per burst so `fleet` & `chatRow` converge immediately
+  mut on_chats_changed : Option[(String, Array[String]) -> Unit]
+  mut on_burst_committed : Option[() -> Unit]
+  mut on_burst_rolled_back : Option[() -> Unit]
 }
 
 /// The streams opened of every station's, each numbered by it (`link.ts` `streamsOpened`): a station's stream made
@@ -106,7 +110,7 @@ struct StreamWoke {
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -178,7 +182,24 @@ fn StationEvents::clear_woke_callbacks(self : StationEvents) -> Unit {
   self.woke.mesh_health_k = None
   self.woke.is_page_waiting = None
   self.woke.on_burst_yield = None
+  self.woke.on_chats_changed = None
+  self.woke.on_burst_committed = None
+  self.woke.on_burst_rolled_back = None
   self.woke.span_collector.sink = None
+}
+
+fn StationEvents::burst_committed(self : StationEvents) -> Unit {
+  match self.woke.on_burst_committed {
+    Some(cb) => cb()
+    None => ()
+  }
+}
+
+fn StationEvents::burst_rolled_back(self : StationEvents) -> Unit {
+  match self.woke.on_burst_rolled_back {
+    Some(cb) => cb()
+    None => ()
+  }
 }
 
 /// Configure burst slicing + yield callback on `StationEvents`.

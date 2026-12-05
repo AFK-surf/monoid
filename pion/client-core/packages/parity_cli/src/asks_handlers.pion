@@ -194,7 +194,31 @@ fn handle_asks_op(op : String, args : base_codec::Json) -> Option[String] {
     "ask.buddies" => ok_resp(present::ask_buddies())
     "ask.devCloud" => ok_resp(base_codec::json_bool(present::ask_dev_cloud(get_str(args, "origin"))))
     "ask.pictureName" => ok_resp(base_codec::json_str(present::ask_picture_name(get_str(args, "url"))))
+    "ask.relayedPicture" => ok_resp(base_codec::json_bool(present::relayed_picture(get_str(args, "url"))))
+    "ask.pictureRelay" => ok_resp(base_codec::json_str(present::picture_relay(get_str(args, "origin"), get_str(args, "url"))))
     "ask.readKept" => ok_resp(present::ask_kept_json(present::ask_read_kept(pa_opt(args, "raw"))))
+    "usagePart.dayOf" => {
+      let at = match pa_num(args, "at") { Some(d) => d.floor().to_int64(); None => 0L }
+      let offset = match pa_num(args, "offset") { Some(d) => d.to_int(); None => 0 }
+      let (day, from) = sync::usage_day_of(at, offset)
+      ok_resp(base_codec::json_obj([("day", base_codec::json_str(day)), ("from", base_codec::json_int64(from))]))
+    }
+    "usagePart.historyRange" => {
+      let now = match pa_num(args, "now") { Some(d) => d.floor().to_int64(); None => 0L }
+      let offset = match pa_num(args, "offset") { Some(d) => d.to_int(); None => 0 }
+      let (from, to) = sync::usage_history_range(now, offset)
+      ok_resp(base_codec::json_obj([("from", base_codec::json_int64(from)), ("to", base_codec::json_int64(to))]))
+    }
+    "usagePart.holdsWhole" => {
+      let from = match pa_num(args, "from") { Some(d) => d.floor().to_int64(); None => 0L }
+      ok_resp(base_codec::json_bool(sync::usage_holds_whole(get_json(args, "held"), from)))
+    }
+    "usagePart.sameDetailCoverage" =>
+    ok_resp(base_codec::json_bool(sync::usage_same_detail_coverage(get_json(args, "held"), get_json(args, "part"))))
+    "usagePart.withPart" => {
+      let since = match pa_num(args, "since") { Some(d) => d.floor().to_int64(); None => 0L }
+      ok_resp(sync::usage_with_part(get_json(args, "held"), get_json(args, "part"), get_str(args, "day"), since))
+    }
     _ => return None
   }
   Some(out)

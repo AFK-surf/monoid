@@ -735,6 +735,8 @@ fn ClientCore::choose_lent_now_run(self : ClientCore, station : String) -> Unit 
 /// one of its controls saved as its copy comes, and each of its profiles enabled and never checked since it started
 /// asked to be checked, once a run (a sync task, whatever is shown); and its pages read again.
 pub fn ClientCore::choose_overview_came(self : ClientCore, station : String) -> Unit {
+  self.logins_moved(station)
+  self.arm_station_updates_stale_wake()
   self.choose_lent_now_run(station)
   let overview = match self.choose_overview(station) {
     Some(o) => o

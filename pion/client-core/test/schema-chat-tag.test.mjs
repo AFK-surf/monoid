@@ -132,7 +132,7 @@ class Pion {
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_archived_at", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
 const madeOf = (sql) =>
@@ -181,6 +181,16 @@ test("chat_tag, its indexes and triggers, and chat_project are the same whicheve
   assert.deepEqual(madeOf(ts), tsMade);
   ensureChatColumns(pn, derive);
   assert.deepEqual(madeOf(pn), tsMade);
+  const archPlan = pn.all(
+    "EXPLAIN QUERY PLAN SELECT CAST((c.archived_at + ?2) / ?3 AS INTEGER) AS day, count(*) FROM chat AS c WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1 AND c.archived_at >= ?4 GROUP BY day",
+    ["ws/st", 0, 86_400_000, 1],
+  ).map((r) => String(r[3])).join(" | ");
+  assert.match(archPlan, /USING COVERING INDEX chat_archived_at/, `fleet archived days uses covering index chat_archived_at: ${archPlan}`);
+  const ckSqlSrc = fs.readFileSync(path.join(repoRoot, "pion/client-core/packages/store/src/chat_list.pion"), "utf8");
+  const ckSql = /pub fn sql_chat_by_client_key\(\) -> String \{\s*"([^"]+)"/.exec(ckSqlSrc)?.[1];
+  assert.ok(ckSql, "sql_chat_by_client_key found");
+  const ckPlan = pn.all(`EXPLAIN QUERY PLAN ${ckSql}`, ["ws/st", "new:mk-1"]).map((r) => String(r[3])).join(" | ");
+  assert.match(ckPlan, /SEARCH chat USING INDEX chat_client/, `get_chat_by_client_key uses partial index chat_client: ${ckPlan}`);
   ts.close();
   pn.close();
 });

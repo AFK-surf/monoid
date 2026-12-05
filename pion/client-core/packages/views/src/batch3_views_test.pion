@@ -305,7 +305,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   let old_built = now_ms - (10 * 86400 * 1000).to_int64()
   fake.workspaces.push((
     "ws-1",
-    "{\"name\":\"Team\",\"members\":[{\"sub\":\"u1\",\"email\":\"alice@still.fail\",\"name\":\"Alice\"}]}",
+    "{\"name\":\"Team\",\"role\":\"owner\",\"members\":[{\"sub\":\"u1\",\"email\":\"alice@still.fail\",\"name\":\"Alice\"}]}",
   ))
   fake.stations.push((
     "ws-1/st-on",
