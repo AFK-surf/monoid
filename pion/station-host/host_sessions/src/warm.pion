@@ -17,7 +17,7 @@ struct WarmRunner {
   // Its runner's id (`<runtime>-<key hash>`), whose files are in the runners' directory.
   id : String
   stamp : String
-  signature : String
+  mut signature : String
   box : host_runtime::Mailbox[WarmTurn]
   stop : host_runtime::CancelToken
   // Cancelled as the station stops (before `stop`): its runner left running for the next process to take up.

@@ -491,6 +491,7 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     VerifyRigAdd(_,_,reply) => { let _ = reply.send(Some(false)) }
     TakeRigAdd(_,_,_,_,_,reply) => { let _ = reply.send(Err((503, "plane actor stopped"))) }
     ReloadCloud(reply) => { let _ = reply.send(()) }
+    SwitchOrigin(_,reply) => { let _ = reply.send(Err((503, "station mesh stopped"))) }
     _ => ()
   }
 }

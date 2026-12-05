@@ -163,7 +163,7 @@ fn build_overview_json(
     // POST /profiles/claude-token, POST /profiles/:id/login-token).
     ("claudeTokenSignIn", base_codec::json_bool(true)),
     ("sharing", base_codec::json_bool(true)),
-    ("agentEnv", base_codec::json_arr([])),
+    ("agentEnv", agent_env_view(cfg)),
     ("modelMakers", base_codec::json_obj([])),
     ("contextCaps", base_codec::json_obj([])),
     // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion

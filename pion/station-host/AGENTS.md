@@ -100,6 +100,16 @@ however late on whatever thread, a retry meanwhile waiting for it, ten minutes b
 next process in Node's kept-sends file in `<data>/run` both ways. A lost station's chats staged in `<data>/restore/` are taken back by the copy's
 restore builder before any actor opens the store (host_main `take_back.pion`, main.ts `beforeStore`).
 
+Members' settings (`member_settings.pion`: api/routes/workspace-settings.ts, progress.ts, network.ts, agent-env.ts,
+context.ts, diagnostics.ts, search.ts, tools.ts) are kept where Node keeps them: the store's `workspace_settings` and
+`progress_prefs`, config.json through `update_config`, each change told as events.ts tells it. A congestion controller
+saved is set on the bound endpoint (`PlaneInbox::network_changed`, `iroh.setCongestion`, the front's `setCongestion`);
+the cloud origin is switched by the plane, which owns cloud.json (`PlaneInbox::switch_origin`, on the wait pool). The
+agents' variables (`agent_env.pion`, config.json `agentEnv`) go to every runtime the host launches; a change ends each
+idle warm runner and makes a busy one start again before its next turn (`every_changed`, hub.ts `everyChanged`). Marks
+on chats and sessions (`member_chat_marks.pion`, marks.ts: kept, dismissed, named by hand, widget states) are written
+straight to the store; a read-only member may still mark their own (`own_mark`, admin.ts `OWN_MARKS`).
+
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
 `profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
 (`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the
