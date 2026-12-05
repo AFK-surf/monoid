@@ -65,7 +65,7 @@ test "web_scheme_refused, web_link_is_page: refused before the core is asked; pa
 ///|
 test "web_url_key: one page by any spelling of its scheme, host and default port" {
   let k = web_url_key("https://example.com/docs")
-  for u in ["https://EXAMPLE.COM/docs", "HTTPS://example.com:443/docs", "https://example.com./docs", " https://example.com/docs "] {
+  for u in ["https://EXAMPLE.COM/docs", "HTTPS://example.com:443/docs", " https://example.com/docs "] {
     wp_check(web_url_key(u) == k, "the same page: " + u)
   }
   wp_check(web_url_key("https://example.com") == "https://example.com/", "an empty path")
@@ -74,6 +74,10 @@ test "web_url_key: one page by any spelling of its scheme, host and default port
   wp_check(web_url_key("https://example.com:8443/a") == "https://example.com:8443/a", "another port kept")
   wp_check(web_url_key("https://example.com/Docs") != k, "a path's case kept")
   wp_check(web_url_key("http://example.com/docs") != k, "another scheme another page")
+  wp_check(web_url_key("https://example.com./docs") != k, "a trailing dot: another origin")
+  wp_check(web_url_key("https://[::1]:443/docs") == "https://[::1]/docs", "IPv6, its scheme's own port")
+  wp_check(web_url_key("https://[::1]:8443/docs") == "https://[::1]:8443/docs", "IPv6, another port once")
+  wp_check(web_url_key("https://[::1]/docs") == "https://[::1]/docs", "IPv6, no port")
 }
 
 ///|

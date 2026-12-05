@@ -397,29 +397,116 @@ test "web page: what its page leaves by is never opened unasked: the app's own s
 }
 
 ///|
-test "web page: its account signed out or switched, its window closes and its view is let go of; the next account's same link opens its own (60/120 fps)" {
+test "web page: two accounts signed in, one signs out: its page's window closes and its view is let go of, the other's kept; its link again opens the signed-in one's own (60/120 fps)" {
   for fps in [60.0, 120.0] {
     let t = wpt_desk(fps)
     let at = "\{fps}fps"
-    let first = sfbase::account_principal_now()
+    sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+    // B's page, from B's workspace, to a window of its own
+    sfbase::workspace_owner_set("ws1", "acct-b")
+    wpt_settle(t)
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    wpt_check(wpt_at().owner == "acct-b", at + ": B's page: " + wpt_at().owner)
+    let id_b = wpt_view_id()
+    t.click(.Button, label=sf::t("web-pages.webPage.openWindow"))
+    wpt_settle(t)
+    wpt_check(t.windows_beside().length() == 1, at + ": a window of its own")
+    // A's page, from the same workspace now A's
+    sfbase::workspace_owner_set("ws1", "acct-a")
+    wpt_settle(t)
+    sfbase::open_link("https://example.org/a")
+    wpt_settle(t)
+    let a_page = match sfbase::app.nav.top() {
+      .WebPage(p) => p
+      _ => panic("web page: A's page not on top")
+    }
+    wpt_check(a_page.owner == "acct-a", at + ": A's page")
+    // B signs out, A still first: B's let go of, its window closed; A's as it was
+    sfbase::accounts_subs_sync(["acct-a"])
+    wpt_settle(t)
+    wpt_check(t.views().contains("close \{id_b}"), at + ": B's view let go of")
+    wpt_check(t.windows_beside().length() == 0, at + ": B's window closed")
+    wpt_check(sfbase::web_session_of(a_page) is Some(_) && sfbase::web_sessions_held() == 1, at + ": A's kept")
+    // B's link again, A in view: A's own page, no window of B's fronted
+    let fronted = t.window_ids_fronted().length()
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_check(t.window_ids_fronted().length() == fronted, at + ": no old window fronted")
+    wpt_check(sfbase::app.nav.top() is .WebPage(p) && p.owner == "acct-a" && p.id != wpt_at().id, at + ": A's own page")
+  }
+}
+
+///|
+test "web page: come back to by the app's history once its account signed out: closed, said so, nothing loaded and its address offered nowhere (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
+    sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+    sfbase::workspace_owner_set("ws1", "acct-b")
+    wpt_settle(t)
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    sfbase::go_back() |> ignore
+    wpt_settle(t)
+    sfbase::accounts_subs_sync(["acct-a"])
+    wpt_settle(t)
+    let opened = wpt_opened(t)
+    let src = match wpt_src.v {
+      Some(s) => s
+      Option::None => panic("web page: no source")
+    }
+    wpt_check(sfbase::go_forward(src), at + ": forward")
+    wpt_settle(t)
+    wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": its page come back to")
+    wpt_check(wpt_opened(t) == opened && sfbase::web_sessions_held() == 0, at + ": nothing loaded")
+    wpt_check(t.find(sf::t("web-pages.webPage.closed")) is Some(_), at + ": said closed")
+    wpt_check(t.query(.Button, label=sf::t("web-pages.webPage.openInSystem")) is Option::None, at + ": its address offered nowhere")
+  }
+}
+
+///|
+test "web page: its window's page asks to leave in that window; not taken, it asks no more till the page goes on; taken after its account left, nothing opens (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_desk(fps)
+    let at = "\{fps}fps"
     sfbase::open_link(wpt_url)
     wpt_settle(t)
     wpt_took()
     let id = wpt_view_id()
     t.click(.Button, label=sf::t("web-pages.webPage.openWindow"))
     wpt_settle(t)
-    wpt_check(t.windows_beside().length() == 1, at + ": a window of its own")
-    sfbase::account_principal_set(first + "-other")
+    let wid = t.windows_beside()[0].0
+    t.browser_follows(id, "mailto:a@example.com")
     wpt_settle(t)
-    wpt_check(t.views().contains("close \{id}") && sfbase::web_sessions_held() == 0, at + ": its view let go of")
-    wpt_check(t.windows_beside().length() == 0, at + ": its window closed")
-    // the next account's same link: its own view, no old window found
-    let fronted = t.window_ids_fronted().length()
-    sfbase::open_link(wpt_url)
+    let there = mbt_compat::ref_new(false)
+    t.in_window(wid, fn() { there.v = t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_) })
+    wpt_check(there.v, at + ": asked in its window")
+    wpt_check(t.find(sf::t("web-pages.webPage.leaveTitle")) is Option::None, at + ": not in the app's window")
+    // not taken (Escape): asked no more, however often the page says it
+    t.in_window(wid, fn() { t.key(ui::key_escape) })
     wpt_settle(t)
-    wpt_check(t.window_ids_fronted().length() == fronted && t.windows_beside().length() == 0, at + ": no old window fronted")
-    wpt_check(sfbase::app.nav.top() is .WebPage(a) && a != wpt_at(), at + ": a page of its own")
-    wpt_check(wpt_opened(t) == 2, at + ": a view of its own")
+    for n in 0..<5 {
+      t.browser_follows(id, "mailto:x\{n}@example.com")
+      wpt_settle(t)
+      let asked = mbt_compat::ref_new(false)
+      t.in_window(wid, fn() { asked.v = t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_) })
+      wpt_check(!asked.v, at + ": asked no more (\{n})")
+    }
+    wpt_check(t.opened().is_empty(), at + ": nothing opened")
+    // the page gone on: asked again; its account gone before it is taken: nothing opens
+    t.browser_follows(id, "https://example.com/next")
+    wpt_settle(t)
+    t.browser_follows(id, "mailto:b@example.com")
+    wpt_settle(t)
+    let again = mbt_compat::ref_new(false)
+    t.in_window(wid, fn() { again.v = t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_) })
+    wpt_check(again.v, at + ": asked again on its next page")
+    sfbase::web_sessions_owner_left(wpt_at().owner)
+    wpt_settle(t)
+    wpt_check(t.opened().is_empty(), at + ": its page let go of, nothing opened")
   }
 }
 

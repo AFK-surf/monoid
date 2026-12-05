@@ -47,7 +47,7 @@ pub fn web_page_node(v : view::View, at : sfbase::WebPageAt, way : WebPageIn, ba
   }
   // (a window of its own whose page was let go of, its account signed out or switched: closed, nothing of it shown)
   if way == WebPageIn::Lone && wid > 0 {
-    v.reacts(fn() { sfbase::web_page_dropped(at) || sfbase::web_session_of(at) is Option::None }, fn(gone) {
+    v.reacts(fn() { sfbase::web_page_closed(at) || sfbase::web_session_of(at) is Option::None }, fn(gone) {
       if gone {
         on_back()
       }
@@ -176,7 +176,8 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
       row.fits(.Is(true)) |> ignore
       web_lead_key(row, s, way, back, on_back, tips)
       back_forward_node(row, view, tips)
-      reload_key_node(row, view, tips)
+      // (⟳: what the page asks to leave by asked again: sfbase's web_page_reloaded)
+      sf::bar_key_node(row, fn() { "refresh" }, fn() { sf::t("web-main.preview.reload") }, fn() { sfbase::web_page_reloaded(at) }, tips=tips) |> ignore
       web_address_node(row, s, part)
       // 在系统浏览器中打开: where it is now, the first to leave the bar short of room (its ⋯ then)
       let system_slot : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
@@ -212,7 +213,7 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
     |> ignore
     col.box(fn(st) {
       st.grow(.Is(1.0)).min_height(.Is(Some(0.0))).clips(.Is(true)) |> ignore
-      web_stage_node(st, view)
+      web_stage_node(st, at, view)
     })
     |> ignore
   })
@@ -271,13 +272,13 @@ let web_title_most : Double = 220.0
 ///|
 /// All of the room for the page in `parent`: the browser's view, on the card's ground till it has drawn; why its last
 /// page did not load over it, with ⟳ and 在系统浏览器中打开 (sfbase's view, its `page_error`).
-fn web_stage_node(parent : view::View, view : ui::NativeView) -> Unit {
+fn web_stage_node(parent : view::View, at : sfbase::WebPageAt, view : ui::NativeView) -> Unit {
   parent.ground(.By(fn() { if view.shown() { sf::no_ground } else { sf::theme().p.card } })) |> ignore
   ui::native(parent, view, kept=true).grow(.Is(1.0)).min_height(.Is(Some(0.0))).over(.Is(true)) |> ignore
   parent.show(at_once=true, fn() { view.page_error() != "" }, fn(e) {
     e.over(.Is(true)).ground(.By(fn() { sf::theme().p.bg })).lies_along(.Is(.Middle)) |> ignore
     sf::empty_state_node(e, "web", fn() { sf::t("web-pages.webPage.failed") }, note=fn() { view.page_error() }, action=fn(a) {
-      sf::button_node(a, fn() { sf::t("web-main.preview.reload") }, fn() { view.reload() }, tone=.Primary) |> ignore
+      sf::button_node(a, fn() { sf::t("web-main.preview.reload") }, fn() { sfbase::web_page_reloaded(at) }, tone=.Primary) |> ignore
       // (where it does not load here at all, a way on still: the system's browser)
       sf::button_node(a, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() { web_open_in_system(view) }) |> ignore
     })
@@ -335,13 +336,22 @@ fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPage
   }
   parent.box(fn(m) {
     m.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
-    sf::empty_state_node(m, "web", fn() { sf::t("web-pages.webPage.unavailable") }, note=fn() { sf::t("web-pages.webPage.unavailableNote") }, action=fn(a) {
-      sf::button_node(a, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() {
-        sfbase::open_in_system(at.url)
-      }, tone=.Primary)
-      |> ignore
+    // (closed as its account left: said so, and no way to its address from here; else no browser's view on this host:
+    // the system's)
+    m.pick(at_once=true, fn() { sfbase::web_page_closed(at) }, fn(k, closed) {
+      k.grow(.Is(1.0)).lies_along(.Is(.Middle)) |> ignore
+      if closed {
+        sf::empty_state_node(k, "web", fn() { sf::t("web-pages.webPage.closed") }, note=fn() { sf::t("web-pages.webPage.closedNote") }) |> ignore
+      } else {
+        sf::empty_state_node(k, "web", fn() { sf::t("web-pages.webPage.unavailable") }, note=fn() { sf::t("web-pages.webPage.unavailableNote") }, action=fn(a) {
+          sf::button_node(a, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() {
+            sfbase::open_in_system(at.url)
+          }, tone=.Primary)
+          |> ignore
+        })
+        |> ignore
+      }
     })
-    |> ignore
   })
   |> ignore
 }

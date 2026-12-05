@@ -1139,8 +1139,6 @@ pub fn accounts_subs_sync(subs : Array[String]) -> Unit {
   let next_fallback = mbt_compat::arr_get(subs, 0).unwrap_or("")
   if prev_fallback != next_fallback {
     account_principal_sig.set(next_fallback)
-    // (the pages of the open web another account opened let go of, their windows closing: web_page.pion)
-    web_sessions_owner_left(next_fallback)
   }
   workspace_owners_version.set(workspace_owners_version.untracked() + 1)
   if orphan_empty {
@@ -1177,7 +1175,6 @@ pub fn account_principal_set(who : String) -> Unit {
     return
   }
   account_principal_sig.set(who)
-  web_sessions_owner_left(who)
   { let __mbt_r = active_account_subs; __mbt_r.v = (if who == "" { [] } else { [who] }) }
   if prev != "" {
     for ws in mbt_compat::ordered_map_keys_iter(workspace_owners).collect() {
