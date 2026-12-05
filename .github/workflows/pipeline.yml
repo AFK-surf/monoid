@@ -3676,10 +3676,11 @@ jobs:
   # taken back from staged/), puts the deltas (and the station's archives under their own names: nothing points at them
   # until put writes the feed) and hands put the amended feeds (deltas-<part>-<sha>). Never a reason to hold a release
   # back: put goes on without what this did not make. The four run the same steps (deltas-steps), their part in PART.
-  # The station's five platforms are packed into three balanced shards (`PLATFORMS`, each calling `release-deltas.ts
-  # --platform` under a fair-share 210 s budget): 1-2 platforms per VM finish in ~65-116 s while cutting 2 hosted Linux
-  # VMs per main station release. Each platform still writes `station-beta.json.deltas.<platform>.json`, which put merges
-  # (`--merge`) before writing the feeds.
+  # The station's five platforms are packed into three balanced shards (`PLATFORMS`, each platform independently
+  # unstaged, diffed with `release-deltas.ts --platform` under a fair-share 210 s budget, and uploaded before copying its
+  # `station-beta.deltas.<platform>.json` fragment for `put --merge`): 1-2 platforms per VM finish in ~65-116 s while
+  # cutting 2 hosted Linux VMs per main station release, and one platform's unstage/delta/upload failure never drops its
+  # shard sibling's deltas.
   deltas-station:
     needs: [plan, station]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.station.result == 'success' }}
@@ -3703,6 +3704,66 @@ jobs:
       PART: station-${{ matrix.name }}
       PLATFORMS: ${{ matrix.platforms }}
       HANDED: ${{ needs.station.outputs.hand }}
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            /scripts/
+            /shared/delta.ts
+            /.node-version
+            /.github/actions/node/
+            /pion/app/android/delta/
+            /pion/app/android/jzlib/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/node
+      - name: Unhand station feed, then unstage, diff, and put each platform independently
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          # shellcheck disable=SC2086 # names, one word each
+          sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" $HANDED
+          mkdir -p "$RUNNER_TEMP/deltas"
+          deadline_end=$(( $(date +%s) + 210 ))
+          # shellcheck disable=SC2086 # platform names, one word each
+          set -- $PLATFORMS
+          while [ "$#" -gt 0 ]; do
+            p=$1; shift
+            rem=$(( deadline_end - $(date +%s) ))
+            if [ "$rem" -le 15 ]; then
+              echo "::warning::deltas-station: skipping $p (${rem}s left of 210s budget)"
+              break
+            fi
+            share=$(( rem / ($# + 1) ))
+            [ "$share" -ge 15 ] || share=$rem
+            if ! STILLFAIL_UNSTAGE_MATCH="$p" sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"; then
+              echo "::warning::deltas-station: unstage failed for $p; continuing remaining platforms"
+              continue
+            fi
+            pdir="$RUNNER_TEMP/deltas-$p"
+            rm -rf "$pdir" && mkdir -p "$pdir"
+            if ! (unset CLOUDFLARE_API_TOKEN; node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$pdir" --deadline "$share" --platform "$p"); then
+              echo "::warning::deltas-station: delta generation failed for $p; continuing remaining platforms"
+              continue
+            fi
+            if ! sh scripts/release-put.sh --files "$pdir"; then
+              echo "::warning::deltas-station: delta upload failed for $p; skipping its fragment"
+              continue
+            fi
+            cp -a "$pdir"/. "$RUNNER_TEMP/deltas/"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", if-no-files-found: ignore, retention-days: 1 }
+  deltas-android:
+    needs: [plan, android]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.android.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    continue-on-error: true
+    env:
+      PART: android
+      HANDED: ${{ needs.android.outputs.hand }}
     # (what it runs alone: scripts/release-deltas.ts and its delta.ts, release-put.sh through Cloudflare's API, javac
     # on Delta.java and JZlib for Android's; no packages, no pnpm)
     steps: &deltas-steps
@@ -3728,52 +3789,16 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # names, one word each
           sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" $HANDED
-          # (a station shard takes back only its own platforms' packages)
-          if [ -n "${PLATFORMS:-}" ]; then
-            for p in $PLATFORMS; do
-              STILLFAIL_UNSTAGE_MATCH="$p" sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"
-            done
-          else
-            sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"
-          fi
+          sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"
       # (a deadline of its own, inside the job's: what is not made by then is left out, the job green)
       - name: Its deltas
-        run: |
-          if [ -n "${PLATFORMS:-}" ]; then
-            deadline_end=$(( $(date +%s) + 210 ))
-            # shellcheck disable=SC2086 # platform names, one word each
-            set -- $PLATFORMS
-            while [ "$#" -gt 0 ]; do
-              p=$1; shift
-              rem=$(( deadline_end - $(date +%s) ))
-              if [ "$rem" -le 15 ]; then
-                echo "::warning::deltas-station: skipping $p (${rem}s left of 210s budget)"
-                break
-              fi
-              share=$(( rem / ($# + 1) ))
-              [ "$share" -ge 15 ] || share=$rem
-              node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --deadline "$share" --platform "$p"
-            done
-          else
-            node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --deadline 200
-          fi
+        run: node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --deadline 200
       - name: Put them (nothing points at them until put writes the feeds)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: sh scripts/release-put.sh --files "$RUNNER_TEMP/deltas"
       - uses: actions/upload-artifact@v4
         with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", if-no-files-found: ignore, retention-days: 1 }
-  deltas-android:
-    needs: [plan, android]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.android.result == 'success' }}
-    runs-on: ubuntu-24.04
-    environment: production
-    timeout-minutes: 5
-    continue-on-error: true
-    env:
-      PART: android
-      HANDED: ${{ needs.android.outputs.hand }}
-    steps: *deltas-steps
   deltas-desktop:
     needs: [plan, desktop]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.desktop.result == 'success' }}

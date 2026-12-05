@@ -29,10 +29,11 @@ root=${STILLFAIL_RELEASE_TOOLS_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 direct_ips=""
 # (every curl to Cloudflare's API given up when its connection is not made or stalls under 1 KB/s for 20 s,
 # the put tried again or wrangler's after: a TLS handshake to a blackholed direct IP waited 15 s on every upload and
-# pushed monoid-hand past its 50 s cap in 47549217562/47547733189; fail over direct IPs in 6 s and promote the first
-# answering route in the parent shell so later uploads do not re-hit a dead IP)
+# pushed monoid-hand past its 50 s cap in 47549217562/47547733189; fail over direct IPs in 6 s and prefer the last
+# answering route in the parent shell while keeping all candidates as fallbacks)
 direct_limits="--connect-timeout 6 --speed-limit 1024 --speed-time 20"
 limits="--connect-timeout 15 --speed-limit 1024 --speed-time 20"
+prefer_dns=""
 if [ -n "${STILLFAIL_DIRECT_DNS:-}" ]; then
   # (two addresses, the second tried when the first's connection is not made: one alone timed out, main a1159d02f)
   direct_ips=$(dig +short +time=3 +tries=2 @"$STILLFAIL_DIRECT_DNS" api.cloudflare.com A 2>/dev/null | grep -E '^[0-9.]+$' | head -2 | tr '\n' ' ') || direct_ips=""
@@ -44,8 +45,24 @@ cf_promote_direct() {
   for cand in $direct_ips; do [ "$cand" = "$1" ] || other="$other $cand"; done
   direct_ips="$1$other"
 }
-# curl to Cloudflare's API: at each direct address in turn, then through the machine's own DNS when none answered.
+# curl to Cloudflare's API: tries the preferred route first (direct IPs in order, or machine DNS if DNS last won),
+# falling back to the remaining routes so neither direct IPs nor machine DNS are ever permanently dropped.
 cf_curl() {
+  if [ -n "$prefer_dns" ]; then
+    # shellcheck disable=SC2086 # limits is words
+    if curl $limits "$@"; then
+      return 0
+    fi
+    for ip in $direct_ips; do
+      # shellcheck disable=SC2086 # direct_limits is words
+      if curl --resolve "api.cloudflare.com:443:$ip" $direct_limits "$@"; then
+        prefer_dns=""
+        cf_promote_direct "$ip"
+        return 0
+      fi
+    done
+    return 1
+  fi
   for ip in $direct_ips; do
     # shellcheck disable=SC2086 # direct_limits is words
     if curl --resolve "api.cloudflare.com:443:$ip" $direct_limits "$@"; then
@@ -55,7 +72,7 @@ cf_curl() {
   done
   # shellcheck disable=SC2086 # limits is words
   if curl $limits "$@"; then
-    direct_ips=""
+    prefer_dns=1
     return 0
   fi
   return 1
