@@ -1768,3 +1768,60 @@ test "a login picked to confirm in the dialog, its message then no longer waitin
     }
   }
 }
+
+///|
+test "a 1Password login confirmed by hand whose read ends once its message no longer waits for a login (a code asked, the person's step, left): nothing of it sent; one ending while it still waits, sent once" {
+  let items = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]}]"
+  let more = fn(status : String) {
+    let p : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://github.com")), ("farview", mbt_compat::MbtJson::False)]
+    if status != "" {
+      p.push(("status", mbt_compat::MbtJson::String(status)))
+    }
+    if status == "person" {
+      p.push(("why", mbt_compat::MbtJson::String("blocked")))
+    }
+    signin_post_with(more=mbt_compat::ordered_map_from_array(p))
+  }
+  for w in [760.0, 390.0] {
+    for then in ["", "code", "person", "left"] {
+      let at = "\{then} at \{mbt_compat::double_to_string(w)}"
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let post = signals::signal(more(""))
+      let t = card_new(w, signin_src(calls=calls), fn() { post.get() }, begun=fn() {
+        signin_reset()
+        sf::presenters_reset()
+        ui::fake_op_runs.clear()
+        ui::fake_op_pending.v = false
+        ui::fake_op.v = Some(fn(args) {
+          if args.contains("list") {
+            (0, items, "")
+          } else {
+            (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"kevin\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"}]}", "")
+          }
+        })
+      })
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用 1Password 登录")
+      signin_press(t, "手动选择条目")
+      t.run_for(motion::dialog_ms)
+      signin_press(t, "NPM Registry")
+      t.run_for(motion::dialog_ms)
+      // (confirmed while it waits; 1Password slow to read it)
+      ui::fake_op_pending.v = true
+      t.tap_text("确认填入")
+      t.run_for(ui::move_most_ms)
+      let sent = fn() { mbt_compat::arr_filter(calls, fn(c) { c.0 == "signin.fill" }).length() }
+      if sent() != 0 { panic("nothing sent while 1Password reads \{at}") }
+      if then != "" {
+        post.set(more(then))
+        t.run_for(ui::move_most_ms)
+      }
+      ui::fake_op_pending.v = false
+      t.run_for(ui::move_most_ms)
+      t.run_for(ui::move_most_ms)
+      let want = if then == "" { 1 } else { 0 }
+      if sent() != want { panic("sent \{sent()}, not \{want}, \{at}") }
+      ui::fake_op_pending.v = false
+    }
+  }
+}

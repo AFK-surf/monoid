@@ -875,6 +875,20 @@ fn signin_bitwarden(core : settings::Core, station : String, session : String, a
 }
 
 ///|
+/// The run under way of card `id` ended where its message no longer waits for a login: ended, what it read (an account,
+/// a password) let go of, nothing sent.
+fn signin_run_drop(id : String) -> Unit {
+  guard signin_runs.get(id) is Some(r) else { return }
+  match r.run.untracked() {
+    Some(run) => run.end()
+    None => ()
+  }
+  r.run.set(Option::None)
+  r.username = ""
+  r.password = ""
+}
+
+///|
 /// The run under way ended: what it said taken (once).
 fn signin_took(core : settings::Core, station : String, ask : sfbase::SignInAsk) -> Unit {
   let r = signin_run(ask.id)

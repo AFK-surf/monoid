@@ -203,7 +203,13 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   // vault or folder, a lock and unlock), the card lets go of it; nothing decided while the topic is not read yet)
   v.reacts(fn() { signin_bitwarden_held(core, station, id()) == SignInHeld::Stale }, fn(stale) { if stale { signals::untracked(fn() { signin_bitwarden_let_go(id()) }) } }, at_start=true)
   // (a run of op under way ended, as the host's word says: what it said taken, once)
-  v.reacts(fn() { mbt_compat::opt_bind(mbt_compat::opt_bind(signin_runs.get(id()), fn(r) { r.run.get() }), fn(run) { run.done() }) is Some(_) }, fn(ended) { if ended { signals::untracked(fn() { signin_took(core, station, now()) }) } })
+  // (one ended once its message no longer waits for a login (a code asked, the person's step, left, over): what it read
+  // let go of, nothing of it sent)
+  v.reacts(fn() { mbt_compat::opt_bind(mbt_compat::opt_bind(signin_runs.get(id()), fn(r) { r.run.get() }), fn(run) { run.done() }) is Some(_) }, fn(ended) {
+    if ended {
+      signals::untracked(fn() { if still() { signin_took(core, station, now()) } else { signin_run_drop(id()) } })
+    }
+  })
   // (the login the system's autofill gave for the card's site, as the host's word says it came: sent, the ask let go)
   v.reacts(fn() {
     if step() == "auto" {
