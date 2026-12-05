@@ -418,7 +418,9 @@ pub fn connect_takeover(w : World, data : String, here : String, home : String, 
     base_codec::json_obj_set(cfg,"connects",base_codec::json_arr(list))
     Ok(true)
   }) { Ok(_) => (); Err(e) => return Err((409,e)) }
-  match directory_merge(w,data,[claim]) { Ok(_) => (); Err(e) => return Err((500,e)) }
+  // (it runs here now, whatever comes of the directory's write: one that fails is claimed again from its entry as the
+  // directory is next brought in line with config.json, its claim told and its threads routed all the same)
+  match directory_merge(w,data,[claim]) { Ok(_) => (); Err(e) => io_eprintln(w,"connects: a connect taken over: the directory not written yet: " + e) }
   io_eprintln(w,"connects: connect " + local + " taken over by hand from " + short_id(jstr(had,"holder")) + ", term " + epoch.to_string())
   Ok((claim,local))
 }

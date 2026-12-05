@@ -124,6 +124,7 @@ const quiet = async () => {
   for (let round = 0; round < 6; round++) {
     for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
     await Promise.all(live.map((st) => st.connects.filesWritten().catch(() => {})));
+    await Promise.all(live.map((st) => st.connects.exchangesDone()));
   }
 };
 
@@ -682,6 +683,7 @@ test("a directory not written is not merged: the move stays under way; the same 
   await quiet();
   assert.ok(holds(h, "cl") && h.connects.isMoving("cl"), "kept stopped, its move under way");
   rmSync(file, { recursive: true, force: true });
+  await quiet();
   await h.connects.settleMoving();
   await quiet();
   assert.ok(!holds(h, "cl") && !h.connects.isMoving("cl"), "let go");
@@ -711,9 +713,41 @@ test("a let-go whose config.json write fails leaves the entry in memory and the 
   }
   assert.ok(file.raw().connects.some((c: Json) => c?.id === "cl") && h.connects.isMoving("cl"), "kept in memory, its move under way");
   assert.ok(new ConfigFile(dir).raw().connects.some((c: Json) => c?.id === "cl"), "on disk as it was");
+  await quiet();
   await h.connects.settleMoving();
   await quiet();
   assert.ok(!file.raw().connects.some((c: Json) => c?.id === "cl") && !h.connects.isMoving("cl"), "let go");
   assert.ok(!new ConfigFile(dir).raw().connects.some((c: Json) => c?.id === "cl"), "gone from disk");
+  await close();
+});
+
+// ── review R5 ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("a takeover whose config.json is written but whose directory is not still takes the connect over whole: its claim told, its threads routed, the directory written with the next change", async () => {
+  const { h, s, t, close } = workspace();
+  await fenced(h, s, t);
+  await quiet();
+  // (a chat of `cl` on T, its thread to be routed there)
+  const session = t.rig.store.db.prepare(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES (?,'cl@${H}','thread','claude','cc','.',?,0,0,?)`);
+  session.run("k1", "tok1", "ws");
+  const th = t.rig.store.openThread("slack:T1", "C1", "1.0", null, null);
+  t.rig.store.joinThread(th.id, "k1", `cl@${H}`);
+  h.up = false;
+  // (S's connects-directory.json cannot be replaced: a directory with something in it stands there)
+  const file = join(s.rig.dir, "connects-directory.json");
+  await s.connects.filesWritten();
+  rmSync(file, { force: true });
+  mkdirSync(join(file, "blocked"), { recursive: true });
+  const done = await s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null);
+  assert.deepEqual([done.id, done.epoch, done.routed], [`cl@${H}`, 2, 1], "taken over, its thread routed");
+  assert.equal(s.rig.store.connectThreadStation(`cl@${H}`, "C1", "1.0"), T);
+  await quiet();
+  assert.deepEqual([claimOf(t)?.holder, claimOf(t)?.epoch], [S, 2], "its claim told");
+  await assert.rejects(s.connects.takeover("ws", { id: "cl", origin: H, kind: "slack", credentials }, null), (e: Json) => e.status === 409, "asked again: it runs here");
+  rmSync(file, { recursive: true, force: true });
+  s.rig.raw.connects.find((c: Json) => c.id === `cl@${H}`).name = "renamed";
+  await s.connects.refreshDirectory();
+  await s.connects.filesWritten();
+  assert.equal(new ConnectDirectory(s.rig.dir).get("ws", { id: "cl", origin: H })?.holder, S, "on disk with the next change");
   await close();
 });

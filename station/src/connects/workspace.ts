@@ -1420,6 +1420,11 @@ export class WorkspaceConnects {
     }
   }
 
+  /// Once every directory exchange under way now has ended (tests wait on it, as on `filesWritten`).
+  async exchangesDone(): Promise<void> {
+    while (this.#exchanging.size > 0) await Promise.allSettled([...this.#exchanging.values()]);
+  }
+
   /// Whether every page went both ways with every workspace shared with `peer` (false: one failed, or too many).
   async #exchangeNow(peer: string): Promise<boolean> {
     let whole = true;
@@ -1622,8 +1627,15 @@ export class WorkspaceConnects {
       // (on disk before anything hears of it: a write that fails starts no connection and claims nothing)
       await (this.d.config.updateDurable !== undefined ? this.d.config.updateDurable(put) : this.d.config.updateSoon(put));
       this.#localIds?.add(local);
-      await this.directory.mergeDurable([claim]);
       this.remote.moved(local, here);
+      // (it runs here now, whatever comes of the directory's write: one that fails is kept in memory and written with the
+      // next change, its claim told and its threads routed all the same, never left half taken over)
+      try {
+        await this.directory.mergeDurable([claim]);
+      } catch (e) {
+        log.warn("connects", "a connect taken over: the directory not written yet, kept in memory to be written with the next change", { connect: local, error: (e as Error).message });
+        this.directory.merge([claim]);
+      }
       this.#tell([claim]);
       for (const p of this.d.stations(ws)) {
         if (typeof p?.id !== "string" || p.id === here) continue;
