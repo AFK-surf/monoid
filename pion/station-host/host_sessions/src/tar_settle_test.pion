@@ -9,7 +9,7 @@ fn tar_owner(d : String) -> TurnOwner {
   let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
-  TurnOwner::{
+  TurnOwner::{memory:None,mcp:None,
     opener: None,
     site_instructions: "",
     rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",

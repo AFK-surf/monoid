@@ -106,6 +106,10 @@ pub enum Request {
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
   LiveEvent(String, String)
+  // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
+  Told(String, String, String, String)
+  // A session told something by the station from another thread (its inbox read again).
+  Notified(String)
   MachineProfileFinish(String, String, host_http::Pending)
   // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
   Profiled(ProfileDone)

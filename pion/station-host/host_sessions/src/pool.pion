@@ -119,6 +119,9 @@ enum Job {
   BoardCarried(BoardCarry)
   // A title or a selection's intent asked of a model (member_infer.pion).
   Infer(InferJob)
+  McpList(McpListJob)
+  McpCall(McpCallJob)
+  MemoryEdit(MemoryEditJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -295,6 +298,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(BoardAsked(job)) => job.run()
           Some(BoardCarried(job)) => job.run()
           Some(Infer(job)) => job.run(w)
+          Some(McpList(job)) => job.run(w)
+          Some(McpCall(job)) => job.run(w)
+          Some(MemoryEdit(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -340,6 +346,9 @@ fn refuse_wait_job(job : Job) -> Unit {
     BoardAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    McpList(j) => answer(j.rid, Err("station stopping"), j.done)
+    McpCall(j) => answer(j.rid, Err("station stopping"), j.done)
+    MemoryEdit(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
   }
 }
 

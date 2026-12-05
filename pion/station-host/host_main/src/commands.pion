@@ -1,4 +1,5 @@
 import "json"
+import "memory"
 import "net"
 import "form"
 import "lock"
@@ -48,6 +49,11 @@ fn run_replica_builder(w : World, args : Array[String]) -> Option[Int] {
 }
 
 fn run_builder(w : World, args : Array[String]) -> Int {
+  // (the agents' memory's worker, this program's own: memory_sync.pion asks it as share/memory-mb.ts asks the reader's)
+  if args.length() >= 3 && args[2] == "memory" {
+    memory::run(opt(args, "--shell-dir").unwrap_or(""), opt(args, "--sep").unwrap_or("/"))
+    return 0
+  }
   match run_replica_builder(w, args) { Some(code) => return code; None => () }
   let mut reader = reader_of(w, opt(args, "--app").unwrap_or("."))
   if reader == args[0] || !fs_exists(w, reader) {

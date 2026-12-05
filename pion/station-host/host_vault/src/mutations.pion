@@ -68,6 +68,8 @@ fn build_staged_fields(kind : String, args : base_codec::Json) -> base_codec::Js
     "ssh_key" => {
       let pk = if field(args, "private_key") != "" { field(args, "private_key") } else { chosen }
       if pk != "" { out.push(("private_key", text(pk))) }
+      // (its public half, when given: secrets.ts `fieldsOf`)
+      if pk != "" && field(args, "public_key") != "" { out.push(("public_key", text(field(args, "public_key")))) }
     }
     "file" => {
       let fnm = field(args, "filename")
@@ -392,7 +394,12 @@ pub fn request_save_in_db(
   let raw_modes = arr(args, "modes")
   let modes : Array[String] = []
   if raw_modes.length() == 0 {
-    for m in default_modes_for_kind(kind) { modes.push(m) }
+    // (secrets.ts `save`: an SSH key by ssh, a file as a file, a sign-in into the browser, else the proxy to the hosts
+    // given, else the environment)
+    let given_hosts = arr(args, "hosts").length() > 0 || field(args, "oauth") != ""
+    if (kind == "token" || kind == "login") && given_hosts { modes.push("proxy") }
+    else if kind == "token" || kind == "login" { modes.push("env") }
+    else { for m in default_modes_for_kind(kind) { modes.push(m) } }
   } else {
     for m in raw_modes {
       let lm = jscase::lower(m.trim())
@@ -402,8 +409,19 @@ pub fn request_save_in_db(
       if !modes.contains(lm) { modes.push(lm) }
     }
   }
+  // `oauth`: a token the person signs in for on the card (secrets.ts `OAUTH`), given through the proxy to its hosts alone.
+  let oauth = field(args, "oauth")
+  let oauth_hosts : Option[Array[String]] = match oauth { "" => None; "slack" => Some(["slack.com"]); _ => return Err(Refused(400, "oauth is one of slack")) }
+  if oauth != "" {
+    let given = field(args, "value") != "" || field(args, "command") != "" || field(args, "path") != "" || field(args, "station") != ""
+    if kind != "token" || given { return Err(Refused(400, "oauth is a token the person signs in for on the card: kind token, and no value, command, path or station")) }
+    for m in raw_modes { if m != "proxy" { return Err(Refused(400, "oauth's token is given through the proxy to slack.com alone")) } }
+    modes.clear()
+    modes.push("proxy")
+  }
   let hosts : Array[String] = []
-  for h in arr(args, "hosts") {
+  let given_hosts : Array[String] = match oauth_hosts { Some(hs) => { for h in hs { hosts.push(h) }; [] }; None => arr(args, "hosts") }
+  for h in given_hosts {
     let lh = jscase::lower(h.trim())
     if lh == "" { continue }
     if !station_vault::is_valid_vault_host_pattern(lh) {
@@ -458,8 +476,10 @@ pub fn request_save_in_db(
     ]
     if env_name != "" { save_pairs.push(("env", text(env_name))) }
     if username != "" { save_pairs.push(("username", text(username))) }
+    if field(args, "public_key") != "" { save_pairs.push(("public_key", text(field(args, "public_key")))) }
     if filename != "" { save_pairs.push(("filename", text(filename))) }
     if is_typed { save_pairs.push(("typed", base_codec::json_bool(true))) }
+    if oauth != "" { save_pairs.push(("oauth", text(oauth))) }
     let save_obj = base_codec::json_obj(save_pairs)
     let body_pairs : Array[(String, base_codec::Json)] = [
       ("id", text(req_id)),
@@ -504,6 +524,7 @@ pub fn request_save_in_db(
   if username != "" { card_save_pairs.push(("username", text(username))) }
   if filename != "" { card_save_pairs.push(("filename", text(filename))) }
   if is_typed { card_save_pairs.push(("typed", base_codec::json_bool(true))) }
+  if oauth != "" { card_save_pairs.push(("oauth", text(oauth))) }
   let card_vault_pairs : Array[(String, base_codec::Json)] = [
     ("request", text(req_id)),
     ("name", text(name)),
@@ -527,7 +548,11 @@ pub fn request_save_in_db(
     owner: owner,
     text: "Save secret 「" + name + "」: " + reason,
     card_json: base_codec::json_stringify(card),
-    reply_text: "Asked " + owner + " to save 「" + name + "」 (request " + req_id + "); the card is in your chat for approval in the still.fail app.",
+    reply_text: if oauth != "" {
+      "Asked " + owner + " to sign in to Slack for 「" + name + "」 (request " + req_id + "): its card has them sign in on Slack's own page in the still.fail app, and their own token goes into their vault as they do, never to you."
+    } else {
+      "Asked " + owner + " to save 「" + name + "」 (request " + req_id + "); the card is in your chat for approval in the still.fail app."
+    },
   })
 }
 

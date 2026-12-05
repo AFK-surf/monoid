@@ -165,6 +165,26 @@ A Claude login an allowance's reset or read uses is renewed as oauth.ts renews i
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
 
+The vault's member routes (host_vault `member_routes.pion`): its plain items (`plain_routes.pion`: `GET /vault/plain`,
+`/vault/plain/item`, `PUT /vault/plain`, `/vault/plain/lasts`, a locked vault taking deletions alone), `POST /vault/browses`
+(an owner device's signed answer kept in `vault_cross_listings`, `browse.pion`), `GET /vault/cross-uses`, `GET /vault/uses`
+and `PUT /vault/joins/dismiss`. A use asked by an agent (`secret_use`, `secret_save`, `secret_reask`) posts its card in the
+asking chat as it is asked (host_sessions `vault_cards.pion`), and a person's decision is told to that session before the
+answer goes (`told.pion` `VaultDoor::decided`, `Request::Notified`): never an answer that says a card was posted when none was.
+
+Managed MCP servers (station/src/tools/managed-mcp*.ts) are host_upkeep's `ManagedMcp` actor (`managed_mcp*.pion`,
+`mcp_client.pion`: stdio and streamable HTTP; a legacy `type: "sse"` server is refused by name), restarted with a backoff
+and given up after five short crashes, served to the workspace's stations as `mcp.list`/`mcp.call` and listed and called
+from theirs (`<6 hex of the station>_<server>`); members' `GET/PUT /mcp-servers`, `POST /mcp-servers/reload` and
+`/mcp-servers/:name/reload` and the `mcp_servers` tool are host_sessions' `managed_mcp_door.pion`, a call or list that
+waits on a server run on the wait pool (`McpListJob`, `McpCallJob`).
+
+The agents' memory (share/memory.ts) is host_upkeep's memory thread (`memory_*.pion`): `memory.get`, `memory.blobs` and
+`memory.put` served and asked one exchange at a time, the reader's `--builder memory` doing the reads, hashes and merges,
+a narrow inotify/kqueue watch on what `memoryFollowed` names (`memory_watch.pion`, `host_upkeep/native/memory_watch.c`, none on
+Windows), a person's edit from a page (`PUT /memory`, host_sessions `member_memory.pion` on the wait pool) and the parts'
+door's `memory.level`, `memory.kept` and the peer `memory.get` (host_main `admin_memory_skills.pion`) answered on that thread.
+
 What of this machine the station uses (station/src/resources/watch.ts) is host_upkeep's process watch
 (`process_watch*.pion`, its own thread): looked at only while a page asks, each process put to a chat, the agents or
 the station; `GET /parts/route/resources` waits on it through `Handler::Later`.

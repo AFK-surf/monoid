@@ -1,0 +1,142 @@
+import "base_codec"
+import "form"
+import "station_cloud"
+import "station_mesh"
+
+// Each person's own lock brought level between two stations of a workspace (person-sync.ts `personSyncWith`,
+// `answerPerson`): what one keeps that the other lacks offered, what the other keeps more asked for, a station from
+// before (no `lock.person.kept`) brought level by heads and whole chains, and nothing of a workspace not heard told.
+
+// Carry every request `from` has open to `to`, `to` answering its persons' and bodies' methods (`legacy`: as a station
+// from before, which knows no `lock.person.kept`, `get` by hashes nor `offer`).
+fn pp_carry(from : Plane, to : Plane, legacy : Bool, now : Int64, secs : Int64) -> Int {
+  let ids : Array[Int64] = []
+  for id in from.net.active.keys() { ids.push(id) }
+  let mut carried = 0
+  for id in ids {
+    let q = match from.net.active.get(id) { Some(q) => q; None => continue }
+    let _ = from.net.active.remove(id)
+    let line = q.head.to_string()
+    let env = match base_codec::json_parse(line.slice(0, line.length() - 1)) {
+      Ok(j) => match station_mesh::decode_peer_request(j) { Ok(e) => e; Err(_) => continue }
+      Err(_) => continue
+    }
+    let method = match base_codec::json_get(env.request, "method") { Some(Str(m)) => m; _ => "" }
+    let old = method == "lock.person.kept" || method == "lock.person.offer" || method.starts_with("lock.bodies.") || (method == "lock.person.get" && base_codec::json_get(env.request, "hashes") is Some(_))
+    let result = if legacy && old { Err("unknown lock method") } else {
+      match to.handle_peer_person_rpc(env.workspace, from.client.key.id, env.request, now, secs) {
+        Some(Ok(res)) => Ok(PeerAnswer::of(res, None))
+        Some(Err(why)) => Err(why)
+        None => Err("unknown lock method")
+      }
+    }
+    match q.answer { Some(r) => { q.answer = None; deliver(r, result) }; None => () }
+    carried = carried + 1
+  }
+  carried
+}
+
+fn pp_settle(a : Plane, b : Plane, legacy : Bool, now : Int64, secs : Int64) -> Unit {
+  for _ in 0..<64 {
+    let n = pp_carry(a, b, legacy, now, secs) + pp_carry(b, a, legacy, now, secs)
+    a.drain_persons_replies(now, secs)
+    b.drain_persons_replies(now, secs)
+    if n == 0 && a.net.active.length() == 0 && b.net.active.length() == 0 { return }
+  }
+  debug_assert(false, "the two stations kept exchanging")
+}
+
+fn pp_store(dir : String, me : String, other : String, ws : String) -> station_cloud::CloudStore {
+  let fs = FaultFs::new()
+  fs.files.set(dir + "/mesh/cloud.json", "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + me + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"T\",\"name\":\"x\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + me + "\",\"name\":\"me\",\"ips\":[]},{\"id\":\"" + other + "\",\"name\":\"other\",\"ips\":[]}],\"revocations\":[]}")
+  let store = station_cloud::CloudStore::open(dir, fs.as_fs())
+  store.peers_current = true
+  store
+}
+
+fn pp_chain(store : station_cloud::CloudStore) -> Array[String] {
+  let out : Array[String] = []
+  for kv in store.person_chains { for e in kv.1 { out.push(station_cloud::hash_of_entry(e)) } }
+  out
+}
+
+fn pp_kept(p : Plane, ws : String, secs : Int64) -> base_codec::Json {
+  match p.handle_peer_person_rpc(ws, "st-x", base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]), 0L, secs) {
+    Some(Ok(v)) => v
+    _ => base_codec::json_null()
+  }
+}
+
+test "a person's own lock brought level both ways, and told only in the workspace it was heard in" {
+  let (st_a, st_b) = (lp_pub_hex(lp_seed(240)), lp_pub_hex(lp_seed(241)))
+  let ws = "ws-pp"
+  let store_a = pp_store("/a", st_a, st_b, ws)
+  let store_b = pp_store("/b", st_b, st_a, ws)
+  let a = lo_plane(store_a, 240, st_a, true)
+  let b = lo_plane(store_b, 241, st_b, true)
+  let secs = 1800000000L
+  let (s1, s2) = (lp_seed(242), lp_seed(243))
+  let (k1, d1) = device_of(s1)
+  let (k2, d2) = device_of(s2)
+  let (h0, e0) = person_entry(0L, None, "genesis", "{\"sub\":\"alice\",\"device\":{\"key\":\"" + k1 + "\",\"id\":\"" + d1 + "\",\"label\":\"Phone\"}}", s1)
+  let (h1, e1) = person_entry(1L, Some(h0), "device", "{\"key\":\"" + k2 + "\",\"id\":\"" + d2 + "\",\"label\":\"Laptop\"}", s1)
+  let (h2, e2) = person_entry(2L, Some(h1), "device.remove", "{\"key\":\"" + k1 + "\"}", s2)
+  let form_of = fn(j : base_codec::Json) -> form::Json { match form::parse_json(base_codec::json_stringify(j)) { Ok(f) => f; Err(_) => form::Json::Null } }
+  match take_person_chain(store_a, "alice", ws, [form_of(e0), form_of(e1)], true, secs.to_double()) { Ok(_) => (); Err((_, why)) => panic(why) }
+  // (a workspace it was not heard in is told none of it)
+  debug_assert(base_codec::json_stringify(pp_kept(a, "ws-other", secs)) == "{\"logs\":{}}", "nothing of another workspace")
+  debug_assert(base_codec::json_stringify(pp_kept(a, ws, secs)).contains(h1), "its entries' hashes in the workspace it was heard in")
+  a.sync_persons_look(1000L, secs)
+  pp_settle(a, b, false, 1000L, secs)
+  debug_assert(pp_chain(store_b) == [h0, h1], "B keeps what A offered")
+  debug_assert(a.lock_sync.persons.level.contains(ws + "|" + st_b), "A brought B level")
+  // B takes one more entry (a device's word): what A heard did not move, so A asks nothing; B brings A level.
+  match take_person_chain(store_b, "alice", ws, [form_of(e0), form_of(e1), form_of(e2)], true, secs.to_double()) { Ok(_) => (); Err((_, why)) => panic(why) }
+  a.mark_lock_sync_dirty()
+  a.sync_persons_tick(2000L, secs)
+  debug_assert(a.net.active.length() == 0, "A heard nothing new")
+  b.sync_persons_look(2000L, secs)
+  pp_settle(a, b, false, 2000L, secs)
+  debug_assert(pp_chain(store_a) == [h0, h1, h2], "B offered A what it lacked")
+  // A station that keeps none of it (C) asks B for every entry B keeps there.
+  let store_c = pp_store("/c", st_a, st_b, ws)
+  let c = lo_plane(store_c, 244, st_a, true)
+  c.sync_persons_look(3000L, secs)
+  pp_settle(c, b, false, 3000L, secs)
+  debug_assert(pp_chain(store_c) == [h0, h1, h2], "C asked B for every entry B keeps that it lacks")
+}
+
+test "a station from before is brought level by its chains' heads and whole chains" {
+  let (st_a, st_b) = (lp_pub_hex(lp_seed(250)), lp_pub_hex(lp_seed(251)))
+  let ws = "ws-pp-old"
+  let store_a = pp_store("/a", st_a, st_b, ws)
+  let store_b = pp_store("/b", st_b, st_a, ws)
+  let a = lo_plane(store_a, 250, st_a, true)
+  let b = lo_plane(store_b, 251, st_b, true)
+  let secs = 1800000000L
+  let s1 = lp_seed(252)
+  let (k1, d1) = device_of(s1)
+  let (h0, e0) = person_entry(0L, None, "genesis", "{\"sub\":\"alice\",\"device\":{\"key\":\"" + k1 + "\",\"id\":\"" + d1 + "\",\"label\":\"Phone\"}}", s1)
+  let form_of = fn(j : base_codec::Json) -> form::Json { match form::parse_json(base_codec::json_stringify(j)) { Ok(f) => f; Err(_) => form::Json::Null } }
+  match take_person_chain(store_a, "alice", ws, [form_of(e0)], true, secs.to_double()) { Ok(_) => (); Err((_, why)) => panic(why) }
+  a.sync_persons_look(1000L, secs)
+  pp_settle(a, b, true, 1000L, secs)
+  debug_assert(pp_chain(store_b) == [h0], "B took A's chain put whole")
+  debug_assert(a.lock_sync.persons.level.contains(ws + "|" + st_b), "done with it")
+}
+
+test "a peer that does not answer is asked again after a backoff that doubles" {
+  let (st_a, st_b) = (lp_pub_hex(lp_seed(260)), lp_pub_hex(lp_seed(261)))
+  let ws = "ws-pp-retry"
+  let a = lo_plane(pp_store("/a", st_a, st_b, ws), 260, st_a, true)
+  let key = ws + "|" + st_b
+  a.sync_persons_look(1000L, 1800000000L)
+  for id in a.net.active.keys() {
+    match a.net.active.get(id) { Some(q) => match q.answer { Some(r) => { q.answer = None; deliver(r, Err("the line is down")) }; None => () }; None => () }
+  }
+  a.net.active.clear()
+  a.drain_persons_replies(1000L, 1800000000L)
+  match a.lock_sync.persons.retries.get(key) { Some((w, due)) => debug_assert(w == PERSON_SYNC_RETRY_MS && due == 1000L + PERSON_SYNC_RETRY_MS, "first backoff"); None => panic("no retry") }
+  a.sync_persons_tick(1000L + PERSON_SYNC_RETRY_MS, 1800000000L)
+  debug_assert(a.net.active.length() == 1, "asked again once due")
+}

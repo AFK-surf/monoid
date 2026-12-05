@@ -536,33 +536,6 @@ fn register_admin_parts(
   }))
 
   // ── Memory, Share, Skill Peer, Remote Describe, and Jobs-Ask Parts Routes ──
-  routes.add("POST", "/parts/ask/memory.level", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-    })
-  }))
-
-  let memory_snapshot = fn() -> base_codec::Json {
-    let files : Array[(String, base_codec::Json)] = []
-    let mpath = data + "/agent/MEMORY.md"
-    match fs_read(w, mpath) {
-      Ok(text) => files.push(("MEMORY.md", base_codec::json_str(text)))
-      Err(_) => ()
-    }
-    base_codec::json_obj([
-      ("clock", base_codec::json_int(1)),
-      ("files", base_codec::json_obj(files)),
-    ])
-  }
-
-  routes.add("POST", "/parts/ask/memory.kept", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { parts_json_ok(memory_snapshot()) })
-  }))
-
-  routes.add("POST", "/parts/peer/memory.get", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { parts_json_ok(memory_snapshot()) })
-  }))
-
   routes.add("POST", "/parts/ask/share.state", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
       submit_or_503(pool, AdminTask::ShareState(share, done), done)

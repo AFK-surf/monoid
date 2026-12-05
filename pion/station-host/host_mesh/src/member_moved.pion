@@ -773,7 +773,7 @@ fn Plane::lock_bodies_route(self : Plane, viewer : Viewer, method : String, body
   }
   match take_lock_bodies(store, ws_opt, bodies, now_d) {
     Ok((taken, refused)) => {
-      if taken > 0 { self.members_changed(secs) }
+      if taken > 0 { self.members_changed(secs); self.lock_sync.persons.dirty = true }
       let fields : Array[(String, form::Json)] = [("taken", form::Json::Num(taken.to_double()))]
       if refused.length() > 0 { fields.push(("refused", refused_bodies_json(refused))) }
       lock_said(200, fields)

@@ -101,7 +101,7 @@ fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env 
   Ok(Ran::{code:code,signal:signal,output:out.text.to_string(),cut:out.cut,timed_out:timed_out})
 }
 
-fn grant_error(e : GrantError) -> String {
+pub fn grant_error(e : GrantError) -> String {
   match e { Refused(_,why) => why; Storage => "vault storage unavailable" }
 }
 

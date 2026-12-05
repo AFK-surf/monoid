@@ -279,6 +279,10 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
     Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
     None => ()
   }
+  match self.handle_peer_person_rpc(ws, from, request, now, secs) {
+    Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
+    None => ()
+  }
   match self.handle_peer_ways_rpc(ws, request, now, secs) {
     Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
     None => ()

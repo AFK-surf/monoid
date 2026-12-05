@@ -478,6 +478,8 @@ struct Plane {
 }
 
 fn Plane::ask_new_kept_person_locks(self : Plane, secs : Int64) -> Unit {
+  // (a person's own lock kept here moved: each station of the workspaces it was heard in brought level with it)
+  self.lock_sync.persons.dirty = true
   if !station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) { return }
   match self.client.ws_handle {
     Some(id) => {
@@ -719,6 +721,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     if relocked { p.members_changed(secs); p.mark_lock_sync_dirty(); p.hub_on_change(now,secs) }
     p.drain_lock_sync_replies(now,secs)
     p.sync_locks_tick(now,secs)
+    p.sync_persons_tick(now,secs)
     p.drain_ways_sync_replies(now,secs)
     p.sync_ways_tick(now,secs)
     p.mesh_tick(w,now)
