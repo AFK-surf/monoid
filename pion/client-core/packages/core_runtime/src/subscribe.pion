@@ -61,6 +61,8 @@ fn runtime_gens(sess : RuntimeSession, topic : protocol::Topic) -> (Int64, Int64
 /// Note `v` as what went to `sub` last (none: nothing, or a refusal), under the generations now.
 fn note_runtime_sent(sess : RuntimeSession, sub : RuntimeSub, v : Option[base_codec::Json]) -> Unit {
   sub.last_val = v
+  sub.source = v
+  sub.walks = protocol::DiffWork::new()
   let (ag, vg) = runtime_gens(sess, sub.topic)
   sub.auth_gen = ag
   sub.vault_gen = vg
@@ -127,6 +129,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
           }
           let (j, b) = sess.core.encode_sub_event(sub.topic, sev)
           emit_wire(j, payload=b)
+          if sub.last_val.is_some() { pool_chats_sent(sess, sub.topic) }
         }
         None => ()
       }
@@ -195,6 +198,8 @@ fn runtime_subscribe(
         topic: topic,
         keyed: keyed,
         last_val: val_opt,
+        source: val_opt,
+        walks: protocol::DiffWork::new(),
         last_err: err_opt,
         auth_gen: ag,
         vault_gen: vg,
@@ -226,6 +231,7 @@ fn runtime_subscribe(
       }
       let (out_j, out_b) = sess.core.encode_sub_event(topic, out_ev)
       emit_wire(out_j, payload=out_b)
+      if val_opt.is_some() { pool_chats_sent(sess, topic) }
       let _ = drain_and_emit(sess)
       flush_session_md_stores(sess)
       return true

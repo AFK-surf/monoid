@@ -35,8 +35,13 @@ test "runtime: 8A two accounts signed in hold one handle each; a switch takes th
   let _ = rls_b_docs(h)
   let (sess, _, _) = rgn_session(h)
   rls_with_b(h, sess)
-  // (as `start_runtime` opens them beside the one mounted)
-  pool_open_signed_in(sess)
+  pool_defer_startup(sess)
+  let _ = h.rt.run_ready()
+  keep_runtime_workspace_owners(sess)
+  rap_must(h.opened_count("account-u-b") == 0, "owner reconciliation left the second account deferred")
+  h.rt.advance(1199)
+  rap_must(sess.pool.subs().length() == 1, "only the active account before the fallback")
+  h.rt.advance(1)
   rap_must(sess.pool.subs().length() == 2, "a slot an account")
   rap_must(h.opened_count("account-u-a") == 1 && h.opened_count("account-u-b") == 1, "each opened once: " + h.db_log.join(" "))
   let a_id = rap_db_id(sess, "u-a")
@@ -438,7 +443,7 @@ test "runtime: 8A R2 promoting an account disk no longer holds, or holds with an
   rap_must(promote("s-old", "").starts_with(sync::ACCOUNT_GONE), "one on disk, none asked: gone")
 }
 
-test "runtime: 8A R2 a start whose data directory could not be synced opens every signed-in account's database once it mounts the first" {
+test "runtime: 8A R2 a start whose data directory could not be synced mounts the active account and opens the others after its first chats" {
   let h = Harness::new()
   let _ = rls_b_docs(h)
   let (sess, _, _) = rgn_session(h)
@@ -454,7 +459,12 @@ test "runtime: 8A R2 a start whose data directory could not be synced opens ever
   reply_storage(h, sync::person_lock_storage_key("u-a"), None)
   rgn_settle(h, sess)
   rap_must(sess.core.db_account_sub == Some("u-a"), "u-a mounted")
-  rap_must(sess.pool.slot("u-b").is_some() && h.opened_count("account-u-b") == 1, "u-b's opened beside it: " + h.db_log.join(" "))
+  rap_must(sess.pool.slot("u-b").is_none() && h.opened_count("account-u-b") == 0, "u-b deferred after recovery")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":83,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + sess.core.workspace + "\"}}")
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":83,\"value\"") == 1, "chats delivered: " + emitted_text())
+  rap_must(sess.pool.slot("u-b").is_some() && h.opened_count("account-u-b") == 1, "u-b opened after first chats: " + h.db_log.join(" "))
 }
 
 test "runtime: 8A R3 another account's /v1/me of someone else is never kept as its own; one landing after its own was kept meanwhile writes nothing over it" {
