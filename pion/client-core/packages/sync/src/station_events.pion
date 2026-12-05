@@ -86,6 +86,15 @@ pub struct StationTransport {
 /// Station `/events` stream opener that delivers response headers (`stillfail-resumed`, `stillfail-head`, …)
 /// to `StationEvents` before the first SSE chunk (`link.ts` `RESUMED`).
 pub struct StationEventStream {
+  // Calls on_live once this stream is watched by the Hub socket instead of station SSE pings.
+  pub open_live_k : Option[(
+    String,
+    Array[(String, String)],
+    (Array[(String, String)]) -> Unit,
+    (Bytes) -> Unit,
+    () -> Unit,
+    (effect::Exit[Unit]) -> Unit,
+  ) -> Unit]
   pub open_k : (
     String,
     Array[(String, String)],
@@ -98,6 +107,7 @@ pub struct StationEventStream {
 /// Build a `StationEventStream` on top of a live `mesh::Link`, forwarding response headers on `2xx`.
 pub fn StationEventStream::from_link(link : mesh::Link) -> StationEventStream {
   StationEventStream::{
+    open_live_k: None,
     open_k: fn(
       path : String,
       headers : Array[(String, String)],
@@ -1272,6 +1282,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.closed_jobs = store::ClosedJobsCount::new()
   self.on_jobs_listed = fn() -> Unit { () }
   self.woke.wall_now = None
+  // (what waits behind the workspace in view holds its core: let go of here alone, a stop and start keeping it)
+  self.woke.behind_in_view = None
 }
 
 pub fn StationEvents::set_missed_hook(self : StationEvents, cb : () -> Unit) -> Unit {

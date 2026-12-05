@@ -1,10 +1,9 @@
 // What the composer's files say as they go, 1:1 with `client/core-ts/src/composer.ts`: a file of a station's drive sent
 // as a file (`mode: "file"`, `#upload`'s `driveStage`: `POST /drive/stage {root, path, zip?}`, that station copying it
-// among its uploads, `sent` its size and `done` its answer once it has), a picture's size read of its bytes as it is
-// added (`#measure` through `imageSize.ts` `shownSize`: `present`'s `image_shown_size`) and how far each has gone said
-// on the outbox's rows of the messages that wait for it (`views/local.ts` `uploadChanged`) and given to a message sent
-// before it was up (`views/calls.ts` `outgoing`'s `sizeOf` / `sentOf`). Not here: another station's drive file sent as
-// a file (read a part at a time from there, `remoteSource`), and a film's size (its picture track's header).
+// among its uploads, `sent` its size and `done` its answer once it has), a picture's or film's size read of its bytes
+// as it is added (`#measure` through `imageSize.ts` `shownSize`: `present`'s `image_shown_size`) and how far each has
+// gone said on the outbox's rows of the messages that wait for it (`views/local.ts` `uploadChanged`) and given to a
+// message sent before it was up (`views/calls.ts` `outgoing`'s `sizeOf` / `sentOf`).
 
 import "base_codec"
 import "effect"
@@ -79,9 +78,11 @@ fn ref_moded(r : ComposerRef, mode : String) -> ComposerRef {
   ComposerRef::{ station: r.station, station_name: r.station_name, path: r.path, dir: r.dir, mode, drive: r.drive }
 }
 
-/// `composer.mode` to a file: a file dragged in from a station's drive goes up (its station copies it); one with no
-/// drive location said (its bytes would come of the page) is refused as before.
-fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String) -> Result[Int, String] {
+/// `composer.mode` to a file: a file dragged in from a station's drive goes up (its station copies it); one whose content
+/// came with it (`held`: `#held`) goes up of that, too big said so; one with neither, whose bytes this core never held
+/// (a path's), says on its card that it has nothing to send (`upload_missing`, `mode`'s `!held`); a folder with none
+/// stays a path.
+fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String, lang : String = "zh", held : Bool = false) -> Result[Int, String] {
   let s = self.state_for(key)
   let mut updated = false
   for i in 0..<s.files.length() {
@@ -95,7 +96,19 @@ fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String)
           return Ok(s.version)
         }
         if r.drive.is_none() {
-          return Err("station file upload (mode=file) is not yet wired in Pion core")
+          if r.dir {
+            return Ok(s.version)
+          }
+          let error = if !held {
+            Some(i18n::tr(lang, "core-misc.composer.upload_missing", [("name", f.name)]))
+          } else if f.size > COMPOSER_MAX_FILE_BYTES {
+            Some(i18n::tr(lang, "core-misc.composer.too_big"))
+          } else {
+            None
+          }
+          s.files[i] = file_with_ref(f, ref_moded(r, "file"), None, f.done, error)
+          updated = true
+          continue
         }
         s.files[i] = file_with_ref(f, ref_moded(r, "file"), None, f.done, None)
         updated = true
@@ -173,7 +186,7 @@ fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, 
   let id = f.id
   self.composer_uploads.turn += 1
   let turn = self.composer_uploads.turn
-  let upload = ComposerUpload::{ station: st, name: f.name, size: f.size, bytes: None, turn, done: None, error: None, waiters: [] }
+  let upload = ComposerUpload::{ station: st, name: f.name, size: f.size, source: None, turn, done: None, error: None, waiters: [] }
   self.composer_uploads.uploads.set(id, upload)
   let epoch = self.account_epoch
   // (staged again since, or let go of: what this one does says nothing of the file)
@@ -275,7 +288,18 @@ fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, 
               return
             }
             upload.done = Some(said)
-            change(fn(x : ComposerFile) -> ComposerFile { file_with(x, Some(x.size), Some(said), None, false) })
+            let sized = composer_done_size(said)
+            match sized {
+              Some((w, h)) => self.local_outbox.upload_changed(id, [("width", base_codec::json_int(w)), ("height", base_codec::json_int(h))])
+              None => ()
+            }
+            change(fn(x : ComposerFile) -> ComposerFile {
+              let next = file_with(x, Some(x.size), Some(said), None, false)
+              match sized {
+                Some((w, h)) => ComposerFile::{ ..next, width: Some(w), height: Some(h) }
+                None => next
+              }
+            })
             finish(Ok(said))
           } else if reply.status == 404 && bytes_to_str(reply.body).contains("no route") {
             failed(protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "station.core.driveOldStation") }, false)
@@ -457,7 +481,15 @@ fn ClientCore::composer_remote_step(self : ClientCore, r : RemoteRead) -> Unit {
     return
   }
   if r.at >= r.size {
-    let up = self.composer_upload(r.st, r.id, r.name, join_pieces(r.pieces))
+    let joined = join_pieces(r.pieces)
+    match present::image_shown_size(joined) {
+      Some((w, h)) => {
+        self.composer_told(self.composers.patch_file(r.id, fn(x : ComposerFile) -> ComposerFile { ComposerFile::{ ..x, width: Some(w), height: Some(h) } }))
+        self.local_outbox.upload_changed(r.id, [("width", base_codec::json_int(w)), ("height", base_codec::json_int(h))])
+      }
+      None => ()
+    }
+    let up = self.composer_upload(r.st, r.id, r.name, upload_source_of(joined))
     // (who waited on the read waits on what went up)
     let waiting = r.upload.waiters.copy()
     r.upload.waiters.clear()
@@ -486,6 +518,22 @@ fn ClientCore::composer_remote_step(self : ClientCore, r : RemoteRead) -> Unit {
       Err(f) => if (r.stands)() && self.station_read_open(r.from) { (r.failed)(f.error, f.status == 0 && (f.error.code == "mesh" || f.error.code == "timeout" || f.error.code == "host" || f.error.code == "offline")) } else { self.composer_remote_step(r) }
     }
   })
+}
+
+/// Positive integer dimensions carried back by a staged drive upload (`POST /drive/stage`).
+fn composer_done_size(said : base_codec::Json) -> Option[(Int, Int)] {
+  match (base_codec::json_get(said, "width"), base_codec::json_get(said, "height")) {
+    (Some(base_codec::Json::Num(w, _)), Some(base_codec::Json::Num(h, _))) => {
+      let wi = w.to_int()
+      let hi = h.to_int()
+      if wi > 0 && hi > 0 && wi.to_double() == w && hi.to_double() == h {
+        Some((wi, hi))
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
 }
 
 /// Those already waiting on an upload that ended before they were moved to it told how it came out.

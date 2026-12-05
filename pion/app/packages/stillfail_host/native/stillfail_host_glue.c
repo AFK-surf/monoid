@@ -154,6 +154,13 @@ extern int64_t pion_sf_apple_tell(
     int64_t b_len,
     int64_t n,
     int64_t m);
+#if TARGET_OS_IPHONE && !defined(STILLFAIL_CORE_TS)
+/* `stillfail_host_pushed_apple.m`: the app's `mb_core_start` / `mb_core_stop`, taking the core a silent push started
+ * (`mb_core_pushed`), as `client/hermes-host/apple_core.mm` takes it. */
+extern void stillfail_host_ios_core_start(
+    const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
+extern void stillfail_host_ios_core_stop(void);
+#endif
 #if TARGET_OS_IPHONE
 extern void stillfail_host_apple_web_auth(
     const char *url,
@@ -421,6 +428,9 @@ void pion_stillfail_host_attach(void) {
 #if defined(__ANDROID__)
     g_pion_core_api_engine.start = stillfail_host_android_core_start;
     g_pion_core_api_engine.stop = stillfail_host_android_core_stop;
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+    g_pion_core_api_engine.start = stillfail_host_ios_core_start;
+    g_pion_core_api_engine.stop = stillfail_host_ios_core_stop;
 #endif
 #elif defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)
     pion_mbc_attach_core_api(

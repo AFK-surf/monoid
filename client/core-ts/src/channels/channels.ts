@@ -52,9 +52,10 @@ export type Channel = { readonly kind: Kind; readonly station: string; readonly 
 
 /// Where channels' items are held, and how far each is known to go.
 export type Held = {
-  /// The numbers held of a channel, in order; the lowest and highest of them (null: none); how many of `from ..= to`.
+  /// The numbers held of a channel, in order; the lowest and highest of them and how many (null: none); how many of
+  /// `from ..= to`.
   numbers(channel: Channel): readonly number[];
-  span(channel: Channel): { min: number; max: number } | null;
+  span(channel: Channel): { min: number; max: number; count: number } | null;
   count(channel: Channel, from: number, to: number): number;
   /// Items into a channel, by number, in place of those held under the same numbers. `cutAfter`: nothing past it is
   /// kept.
@@ -183,7 +184,13 @@ export class Channels {
   /// none of which is held (brought when a UI shows it, or in the background).
   behind(c: Channel): boolean {
     if (this.#held.letGo(c)) return false;
-    if (c.kind.whole || this.#holes(c)) return fill.behind(this.#held.numbers(c), this.#held.head(c));
+    // (fill.behind of what is held, from its span alone: it goes further than the highest held, or fewer are held than
+    // the lowest to the highest, a hole. Every number held is not read: a burst of letters for chats held whole was
+    // their every number read again, `event.letters` 2.7 s of a phone's chat.open, 2026-12-04)
+    if (c.kind.whole || this.#holes(c)) {
+      const span = this.#held.span(c);
+      return span !== null && (this.#held.head(c) > span.max || span.count < span.max - span.min + 1);
+    }
     // Not kept whole from what is held (an agent's card): its latest page alone, a hole in it (a stream that came back
     // past an item) and what came after it, never what is before it (`#window`).
     const held = this.#held.numbers(c);
@@ -222,24 +229,38 @@ export class Channels {
   /// latest page, while none is held.
   next(c: Channel): fill.Read | null {
     if (this.#held.letGo(c)) return null;
-    const held = this.#held.numbers(c);
-    if (!c.kind.whole) {
-      if (held.length === 0) return { latest: true };
-      // Not kept whole from what is held (an agent's card): its latest page, then a hole in it, never before it.
-      if (!this.#holes(c)) {
-        // (as far as it goes: what its station said, or what is held past that)
-        const head = Math.max(this.#held.head(c), held[held.length - 1]!);
-        const window = this.#window(c, held, head);
-        if (window.length === 0) return { latest: true };
-        return fill.behind(window, head) ? fill.next(window, head, c.kind.page) : null;
-      }
+    if (c.kind.whole) return this.#fillNext(c);
+    if (this.#holes(c)) {
       // What came after what is held, a hole in it; what is before all that is held only while it is brought whole
       // (else gone back to as asked): the page before it, down to its first.
-      const read = fill.next(held, this.#held.head(c), c.kind.page);
-      if (read !== null && !("to" in read && read.to < held[0]!)) return read;
-      return held[0]! > c.kind.first && this.#held.whole?.(c) === true ? { before: held[0]! } : null;
+      const span = this.#held.span(c);
+      if (span === null) return { latest: true };
+      const read = this.#fillNext(c);
+      if (read !== null && !("to" in read && read.to < span.min)) return read;
+      return span.min > c.kind.first && this.#held.whole?.(c) === true ? { before: span.min } : null;
     }
-    return fill.next(held, this.#held.head(c), c.kind.page);
+    // Not kept whole from what is held (an agent's card): its latest page, then a hole in it, never before it.
+    const held = this.#held.numbers(c);
+    if (held.length === 0) return { latest: true };
+    // (as far as it goes: what its station said, or what is held past that)
+    const head = Math.max(this.#held.head(c), held[held.length - 1]!);
+    const window = this.#window(c, held, head);
+    if (window.length === 0) return { latest: true };
+    return fill.behind(window, head) ? fill.next(window, head, c.kind.page) : null;
+  }
+
+  /// fill.next of what is held of a channel, from its span where what is held has no hole (what it mostly is): its every
+  /// number read only where it has one. A station's history swept in the background read every number of every chat's
+  /// entries to say what to read of each next (`batched`).
+  #fillNext(c: Channel): fill.Read | null {
+    const span = this.#held.span(c);
+    const head = this.#held.head(c);
+    if (span === null) return { latest: true };
+    if (head > span.max) return { after: span.max };
+    if (span.count !== span.max - span.min + 1) return fill.next(this.#held.numbers(c), head, c.kind.page);
+    // (unbroken: the hole is the one below its lowest, as fill.missing says, and nothing held below it)
+    const hole = span.min - 1;
+    return hole >= 1 ? { from: Math.max(1, hole - c.kind.page + 1), to: hole } : null;
   }
 
   /// Brings a channel onto the device, a read a run (the task asks itself again while there is more and the last read
@@ -266,13 +287,13 @@ export class Channels {
       const top = this.#unsure.delete(keyOf(c)) && !this.#held.letGo(c) ? (this.#held.span(c)?.max ?? null) : null;
       const read: fill.Read | null = top !== null ? { after: top } : this.next(c);
       if (read === null) return;
-      const before = top !== null ? 0 : this.#held.numbers(c).length;
+      const before = top !== null ? 0 : (this.#held.span(c)?.count ?? 0);
       const revision = this.#held.revision?.(c);
       const outcome = this.#tookResult(c, read, yield* Effect.result(this.#reach.read(c.station, c.kind.path(c.id, read), { quiet: true })), revision);
       if (outcome.stale || !outcome.ok) return;
       // More to bring: asked again, behind what is more urgent. Not after a read that brought nothing new (its station
       // does not have what is asked: asked again, it would answer the same), but for the asking of what came after.
-      const brought = top !== null || this.#held.numbers(c).length > before;
+      const brought = top !== null || (this.#held.span(c)?.count ?? 0) > before;
       if (brought && (how === "whole" ? this.next(c) !== null : this.behind(c))) this.bring(c, priority, how);
     });
   }

@@ -179,12 +179,13 @@ test "a folder sent as a file goes zipped; a station from before staging and a r
   let _ = cg_ref_add(core, 3, key, station, "d3", "file", ",\"drive\":{\"station\":\"" + ch_st("st2") + "\",\"root\":\"home\",\"path\":\"b.txt\"}")
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 2 && cg_file(core, key, "d3").error.is_some(), "another station's not read: failed, nothing staged")
-  // no drive location: refused as before
+  // no drive location and no bytes beside it: refused (composer.ts `add`: no blob)
   let refused = cg_ref_add(core, 4, key, station, "d4", "file", "")
-  cg_must(refused.contains("not yet wired"), "no drive: refused: " + refused)
+  cg_must(refused.contains("bytes are not given"), "no drive, no bytes: refused: " + refused)
+  // a path switched to a file with nothing held of it: its card says so (`mode`'s `!held`)
   let _ = cg_ref_add(core, 5, key, station, "d5", "path", "")
   let m = cg_call(core, "{\"id\":6,\"call\":\"composer.mode\",\"params\":{\"key\":\"" + key + "\",\"id\":\"d5\",\"mode\":\"file\"}}")
-  cg_must(m.contains("not yet wired"), "switched with no drive: refused: " + m)
+  cg_must(m.contains("\"ok\"") && cg_file(core, key, "d5").error.is_some(), "switched with no drive: nothing to send said: " + m)
 }
 
 /// What a message's files came to at `st` (`uploaded`): none yet while one is on its way.
@@ -373,7 +374,7 @@ test "B1a R2 remoteSource: a file's station no longer read while the chat's stat
   let failed : Array[String] = []
   // (no station read any more: signed out under it)
   core.membership.set_unauthenticated(true)
-  let upload = ComposerUpload::{ station: ch_st("st1"), name: "b.txt", size: 5L, bytes: None, turn: 1, done: None, error: None, waiters: [] }
+  let upload = ComposerUpload::{ station: ch_st("st1"), name: "b.txt", size: 5L, source: None, turn: 1, done: None, error: None, waiters: [] }
   core.composer_remote_step(RemoteRead::{
     st: ch_st("st1"),
     from: ch_st("st2"),

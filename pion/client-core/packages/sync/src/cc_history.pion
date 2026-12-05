@@ -235,6 +235,8 @@ pub fn ClientCore::history_syncing(self : ClientCore, stations : Array[String]) 
 
 fn ClientCore::history_told(self : ClientCore) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" })
+  // (how far a station caught up moved: the workspace in view's first round may be had, `#inViewFirst`)
+  self.links_moved()
 }
 
 /// `#catchingFrom`: the station's stream opened after the device was away from it: what changed meanwhile is being

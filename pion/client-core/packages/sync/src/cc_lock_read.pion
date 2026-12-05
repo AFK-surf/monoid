@@ -79,6 +79,12 @@ struct LockReadPart {
   mut ends : Int
   // (a read of it decided this run, of the stations or the cloud: its lock known, held or none, `held(ws) !== null`)
   mut known : Bool
+  // (the stations whose last read of the lock this run was whole and taken, `stoods`: its chain, and on a moved
+  // workspace the logs and bodies it gives, none of what it was asked for still lacked once taken; let go of as
+  // another read of it begins)
+  stood : Map[String, Bool]
+  // (the reads of each station's lock, numbered as they begin, `stoodReads`: only the latest begun stands as it ends)
+  read_nos : Map[String, Int]
 }
 
 /// Whether station `id` answered an ask of the lock (`unreachable`): an answer, or its refusal of this device or of
@@ -107,7 +113,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new() }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -291,10 +297,16 @@ struct LockServed {
   logs : Array[base_codec::Json]
   reset : Option[base_codec::Json]
   receipt_only : Bool
+  // (the number its read of the station began with, `readBegins`)
+  read_no : Int
+  // (what it was asked of a moved chain's making by its heads, `givenOf`'s `still`: none of it may still be lacked here
+  // once what it gave is taken for its read to stand)
+  mut asked : MovedAsked
   given_later : Option[Array[String]]
-  /// What it gave of a moved chain's making came whole (`MovedGiven.complete`; true where none was asked of it): one
-  /// thing a read's end and `given_later` both go by.
-  complete : Bool
+  /// What it gave of a moved chain's making came whole and was kept (`MovedGiven.complete`; true where none was asked
+  /// of it; of a `given_later` station only once that read came whole and was kept, `lock_read_given_later_k`): one
+  /// thing a read's end and whether its read stands both go by.
+  mut complete : Bool
 }
 
 /// How a keeper's chain of the lock held stands to it (`ahead`).
@@ -381,6 +393,8 @@ fn ClientCore::lock_read_ask_k(
 ) -> Unit {
   let ws = f.ws
   let p = self.lock_read_part(ws)
+  // (read again: it stands only once this read of it is whole and taken, `lock_station_read_stands`)
+  let read_no = self.lock_read_begins(ws + "/" + id)
   let may = Some(fn() -> Bool { self.lock_read_stands(f) })
   let after = match was.head {
     Some(h) => if was.off { -1 } else { h.seq }
@@ -471,6 +485,8 @@ fn ClientCore::lock_read_ask_k(
             logs: [],
             reset: base_codec::json_get(j, "reset"),
             receipt_only: true,
+            read_no,
+            asked: moved_asked_none(),
             given_later: None,
             complete: true,
           }))
@@ -591,11 +607,14 @@ fn ClientCore::lock_read_ask_k(
             logs: g.logs,
             reset: reset,
             receipt_only: false,
+            read_no,
+            asked: g.asked,
             given_later: later,
-            complete: !asked || g.complete,
+            // (what a chain held only now is made of not read yet: whole only once it is, and kept)
+            complete: later.is_none() && (!asked || g.complete),
           }))
         }
-        let nothing = MovedGiven::{ bodies: [], lacking: [], logs: [], answered: false, complete: false }
+        let nothing = MovedGiven::{ bodies: [], lacking: [], logs: [], answered: false, complete: false, asked: moved_asked_none() }
         // (one keeping none of the moved chain held here: what it gives of that chain's making read all the same, the
         // logs and bodies where it keeps any (`always` false), so this read's end counts what it brings)
         if head.is_none() {
@@ -754,7 +773,14 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
           LockRecordState::None | LockRecordState::Absent => !self.lock_head_unheld(ws)
           LockRecordState::Undecided => false
         }
-        self.lock_read_part(ws).known = out.err.is_none() && given_failed[0].is_none() && decided
+        let whole = out.err.is_none() && given_failed[0].is_none()
+        self.lock_read_part(ws).known = whole && decided
+        // (what each station gave whole is taken now: its read stands, nothing of it read again as its stream goes on;
+        // the latest read of it begun, and none of what it was asked for still lacked here; none of it where what the
+        // read brought could not be held or kept)
+        if whole {
+          self.lock_reads_stood(ws, served)
+        }
         self.own_lock_soon(ws)
       }
       k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })
@@ -821,5 +847,62 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
         timer(LOCK_OTHERS_MS)
       }
     })
+  }
+}
+
+/// A read of station `address`'s lock (`ws/id`) begins (`readBegins`), or a `lock` event of it is told: numbered, and
+/// its last read stands no more (one out already never stands either). The number.
+fn ClientCore::lock_read_begins(self : ClientCore, address : String) -> Int {
+  let slash = address.index_of("/")
+  if slash < 0 {
+    return 0
+  }
+  let p = self.lock_read_part(address.slice(0, slash))
+  let id = address.slice(slash + 1, address.length())
+  let no = p.read_nos.get(id).unwrap_or(0) + 1
+  p.read_nos.set(id, no)
+  p.stood.remove(id)
+  no
+}
+
+/// What each station gave whole of a read decided and taken (`readLockOnce`'s end): its read stands where it is the
+/// latest begun of it and none of what it was asked for is still lacked here (a log it gave that did not hold, or one
+/// it said it keeps and then did not give, is read again).
+fn ClientCore::lock_reads_stood(self : ClientCore, ws : String, served : Array[LockServed]) -> Unit {
+  let p = self.lock_read_part(ws)
+  for a in served {
+    if a.complete && !a.receipt_only && p.read_nos.get(a.id) == Some(a.read_no) && !self.moved_still_lacked(ws, a.asked) {
+      p.stood.set(a.id, true)
+    }
+  }
+}
+
+/// Whether this run's last read of station `address`'s lock went well, nothing of it to be read again as its stream
+/// goes on (`readOfStationStands`): it answered with the head held here (none, none held), so nothing is to be carried
+/// to it either, and was not found unreached since.
+pub fn ClientCore::lock_station_read_stands(self : ClientCore, address : String) -> Bool {
+  let slash = address.index_of("/")
+  if slash < 0 {
+    return false
+  }
+  let ws = address.slice(0, slash)
+  let id = address.slice(slash + 1, address.length())
+  let p = match self.lock_writes.reads.get(ws) {
+    Some(p) => p
+    None => return false
+  }
+  if p.stood.get(id).is_none() || p.unreachable.get(id).is_some() {
+    return false
+  }
+  // (found behind as the draft asked it, `probes`' `old`: read again)
+  match self.lock_writes.drafts.get(ws) {
+    Some(d) => if d.probes.get(id) == Some("old") {
+      return false
+    }
+    None => ()
+  }
+  match p.heads.get(id) {
+    Some(h) => same_head_said(h, self.lock_was(ws).head)
+    None => false
   }
 }

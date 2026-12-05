@@ -214,7 +214,10 @@ fn Plane::gate_issue(self : Plane, call : GateCall, op : String, fields : Array[
   self.gate.calls.set(id, call)
 }
 
-fn Plane::gate_start(self : Plane) -> Unit { self.gate_issue(GateListen, "tcp.listen", [("port", base_codec::json_int(0))], None) }
+fn Plane::gate_start(self : Plane) -> Unit {
+  self.inbox.listener_starting()
+  self.gate_issue(GateListen, "tcp.listen", [("port", base_codec::json_int(0))], None)
+}
 
 fn Plane::gate_completed(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   let call = match self.gate.calls.get(d.id) { Some(c) => c; None => return false }
@@ -223,9 +226,11 @@ fn Plane::gate_completed(self : Plane, d : host_shim::ShellDone, now : Int64, se
   let handle = read_handle(value)
   match call {
     GateListen => {
-      if d.error != "" || handle < 0L { return true }
+      let port = if d.error != "" || handle < 0L { 0 } else { station_common::json_int_field(value, "port").unwrap_or(0) }
+      self.inbox.listener_started(port, gateway=true)
+      if port <= 0 { return true }
       self.gate.listener = handle
-      self.inbox.gate.store(station_common::json_int_field(value, "port").unwrap_or(0))
+      self.inbox.gate.store(port)
       self.gate_issue(GateAccept, "tcp.accept", [("id", base_codec::json_int64(handle))], None)
     }
     GateAccept => {

@@ -78,6 +78,22 @@ test("the reader finds a file a session names as the worker does", { skip: binar
     const said = JSON.stringify(first);
     for (const sign of ["apps/x/lib/ifc/a.ex", "repos/new/src/main.ts", "\"dir\":true", "image/png", "text/markdown", "\"status\":403", "\"status\":404", "unknown session missing", "MEMORY.md"])
       assert.ok(said.includes(sign), sign);
+    // Untracked new files created AFTER the repository listing cache was populated (direct, nested suffix, ellipsis)
+    // and inside a git worktree (`.git` is a file) must be found immediately by both the Pion reader and reference.
+    put(join(w, "cue", "src", "brand_new.ts"), "export const v = 1;\n");
+    put(join(w, "cue", "apps", "x", "lib", "ifc", "after_cache.ex"), "defmodule Fresh do\nend\n");
+    // A git worktree whose `.git` is a file pointing to a repo's worktrees dir.
+    execFileSync("git", ["-C", join(w, "cue"), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"]);
+    execFileSync("git", ["-C", join(w, "cue"), "worktree", "add", "-q", "--detach", join(w, "wt-fresh")]);
+    put(join(w, "wt-fresh", "wt_untracked.ts"), "export const wt = true;\n");
+    const freshPaths = ["src/brand_new.ts", "ifc/after_cache.ex", "apps/.../after_cache.ex", "wt_untracked.ts"];
+    for (const p of freshPaths) {
+      const gotProg = await read(program, { key: "plain", path: p, lang: "en" }, "en");
+      const gotWork = await read(worker, { key: "plain", path: p, lang: "en" }, "en");
+      assert.deepEqual(gotProg, gotWork, p);
+      assert.equal(gotProg.status, undefined, `expected ${p} to resolve, got ${JSON.stringify(gotProg)}`);
+      assert.ok(String(gotProg.path).endsWith(p.split("/").at(-1)!), `path for ${p}: ${gotProg.path}`);
+    }
   } finally {
     worker.close(); program.close();
     store.close();

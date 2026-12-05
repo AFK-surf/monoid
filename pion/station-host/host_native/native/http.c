@@ -361,3 +361,24 @@ void hn_response_free(hn_response *rs) {
   free(rs->error);
   memset(rs, 0, sizeof *rs);
 }
+
+// A bounded binary response for the Pion host. The caller owns the returned body.
+void *hn_http_bytes(const char *method, const char *url, const char *headers, const void *body,
+                    int32_t body_len, int wake, int32_t timeout_ms, int32_t most,
+                    int32_t *status, int32_t *body_out_len) {
+  hn_request rq = {
+    .method = method, .url = url, .headers = headers, .body = body, .body_len = (size_t)body_len,
+    .wake = wake, .timeout_ms = timeout_ms, .most = most
+  };
+  hn_response rs;
+  if (!hn_http(&rq, &rs)) {
+    hn_response_free(&rs);
+    return NULL;
+  }
+  void *out = rs.body;
+  *status = rs.status;
+  *body_out_len = (int32_t)rs.body_len;
+  rs.body = NULL;
+  hn_response_free(&rs);
+  return out;
+}

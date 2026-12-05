@@ -131,7 +131,7 @@ fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
               Option::None => sfbase::attachment_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("")), ("path", mbt_compat::MbtJson::String(key))])))
             }
           }, loc="src/sfpages/message_files_node.mbt:127:23-135:12@stillfail")
-          let a = fn() { found.get() }
+          let a = fn() { sfbase::sent_attachment_with_size((place.station)(), found.get()) }
           // (sent from here a moment ago: where its tile stood in the composer, which it flies from as it is made:
           // sfbase's sent_part_take, taken once)
           let part = signals::untracked(fn() { k.get() })

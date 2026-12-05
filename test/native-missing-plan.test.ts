@@ -113,10 +113,8 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_MAC_SHELL_STATION",
     "BRANCH_MAC_STATION_PION",
     "BRANCH_NATIVES",
-    "BRANCH_STATION_HARNESS",
     "BRANCH_WIN_READER",
   ]);
-  assert.deepEqual(BRANCH.BRANCH_STATION_HARNESS, ["station-test-harness:linux-x64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
@@ -251,8 +249,7 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/station/packages/readops_core/src/selftest.pion", true],
     ["pion/base/packages/base_codec/src/lib.pion", true],
     ["pion/station-main/pion.toml", true],
-    ["pion/station-main/scripts/build.sh", true],
-    ["pion/station-main/packages/station_main/src/main.pion", true],
+    ["pion/station-main/packages/station_cli/src/cli.pion", true],
     ["pion/station-host/pion.lock", true],
     ["pion/station-host/scripts/build.sh", true],
     ["pion/station-host/host_main/src/main.pion", true],
@@ -265,7 +262,7 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/base/packages/base_codec/src/lib_test.pion", false],
     ["pion/station/AGENTS.md", false],
     ["pion/station/README.md", false],
-    ["pion/station-main/packages/station_main/src/main_test.pion", false],
+    ["pion/station-main/packages/station_cli/src/station_cli_test.pion", false],
     ["pion/station-main/packages/station_sys/native/station_sys_test.c", false],
     ["pion/station-main/packages/station_replica/scripts/sfb1-interop.mjs", false],
     ["pion/station-main/AGENTS.md", false],

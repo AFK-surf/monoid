@@ -206,7 +206,11 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
       if base_codec::json_get(params, "otherWorkspaces").is_some() || base_codec::json_get(params, "workspace").is_some() {
         let _ = reconcile_station_autodial(sess)
         read_linked_workspaces(sess)
+        autodial_focus_moved(sess)
       }
+    } else if call_name == "client.focus" {
+      // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`)
+      autodial_focus_moved(sess)
     }
     _ => ()
   }

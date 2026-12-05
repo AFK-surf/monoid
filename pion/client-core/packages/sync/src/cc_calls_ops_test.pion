@@ -17,16 +17,19 @@ struct HeldStation {
   seen : Array[String]
   held : Array[(String, (effect::Exit[HttpReply]) -> Unit)]
   mut next : Int
+  // each request's body, in the order asked
+  bodies : Array[Bytes]
 }
 
 fn HeldStation::new() -> HeldStation {
-  HeldStation::{ seen: [], held: [], next: 0 }
+  HeldStation::{ seen: [], held: [], next: 0, bodies: [] }
 }
 
 fn HeldStation::transport(self : HeldStation) -> StationTransport {
   StationTransport::{
-    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       self.seen.push(m + " " + p)
+      self.bodies.push(b)
       self.held.push((m + " " + p, k))
     },
     stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {

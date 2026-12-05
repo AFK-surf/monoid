@@ -233,11 +233,8 @@ pub fn drive_op_zip(w : World, data : String, viewer : DriveViewer, root : Strin
   drive_op_zip_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, tmp, clock_now_ms(w))
 }
 
-// A file of the drive, or a folder zipped, to send in a chat (drive.ts `stage`): put where the chat's own uploads wait
-// for their message, by `into` (the uploads' name and place, host_sessions `upload_place`), as an upload is, so the
-// message takes it as it takes one. Answered with the name shown, its path and size.
-pub fn drive_op_stage(w : World, data : String, viewer : DriveViewer, root : String, rel : String, zip : Bool, anywhere : Bool, into : (String) -> Result[(String, String), String]) -> Result[base_codec::Json, DriveErr] {
-  let (root_real, _, full) = resolve_drive_target(w, data, viewer, root, rel, anywhere, true)?
+fn drive_op_stage_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, zip : Bool, anywhere : Bool, into : (String) -> Result[(String, String), String]) -> Result[base_codec::Json, DriveErr] {
+  let (root_real, _, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, anywhere, true)?
   let st = match stat_follow(full) {
     Ok(s) => s
     Err(-2) => return Err(d_err(404, "not_found", "not found"))
@@ -249,7 +246,7 @@ pub fn drive_op_stage(w : World, data : String, viewer : DriveViewer, root : Str
   let base = drive_base_name(full)
   let raw = if st.is_dir {
     let files : Array[(String, Bytes)] = []
-    collect_zip_files_safe(full, base, root_real, protected_dirs(w, data), files)?
+    collect_zip_files_safe(full, base, root_real, prot, files)?
     build_zip_bytes(files)
   } else {
     // (whole, as many bytes as it says it has: one larger than a read goes as too big, never cut short)
@@ -264,9 +261,28 @@ pub fn drive_op_stage(w : World, data : String, viewer : DriveViewer, root : Str
   if !write_atomic_bytes(dest, raw) {
     return Err(d_err(500, "io_error", "cannot write staged file"))
   }
-  Ok(base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("name", base_codec::json_str(shown)),
     ("path", base_codec::json_str(dest)),
     ("size", base_codec::json_int(raw.length())),
-  ]))
+  ]
+  if !st.is_dir {
+    match base_codec::media_facts_bytes(raw) {
+      Some(facts) => {
+        fields.push(("width", base_codec::json_int(facts.width)))
+        fields.push(("height", base_codec::json_int(facts.height)))
+        match facts.duration { Some(d) => fields.push(("duration", base_codec::json_int64(d))); None => () }
+        match facts.frames { Some(n) => fields.push(("frames", base_codec::json_int64(n))); None => () }
+      }
+      None => ()
+    }
+  }
+  Ok(base_codec::json_obj(fields))
+}
+
+// A file of the drive, or a folder zipped, to send in a chat (drive.ts `stage`): put where the chat's own uploads wait
+// for their message, by `into` (the uploads' name and place, host_sessions `upload_place`), as an upload is, so the
+// message takes it as it takes one. Answered with the name shown, its path and size.
+pub fn drive_op_stage(w : World, data : String, viewer : DriveViewer, root : String, rel : String, zip : Bool, anywhere : Bool, into : (String) -> Result[(String, String), String]) -> Result[base_codec::Json, DriveErr] {
+  drive_op_stage_with_prot(data, protected_dirs(w, data), viewer, root, rel, zip, anywhere, into)
 }

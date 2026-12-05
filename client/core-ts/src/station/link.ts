@@ -21,6 +21,7 @@ import { GONE, NETWORK, type Wake } from "../wake.ts";
 import { ofAddress } from "../workspace.ts";
 import { StationAddr } from "./addr.ts";
 import { Back, BACK_AWAY_MS, BACK_WATCH_MS } from "./back.ts";
+import { coalesced } from "./burst.ts";
 import { Cursor, upTo } from "./cursor.ts";
 import { type Keeper, Memory } from "./memory.ts";
 import { LIVE_RATES, HEAD, RESUMED, type Requests } from "./requests.ts";
@@ -103,6 +104,9 @@ export const STREAM_QUIET_MS = 30_000;
 /// up to BRIEF_MAX_MS, and the station answering cuts that short: 60 s of 正在重连 after the link was good again, the
 /// agent's replies unshown, cost more than such a reading.
 export const STREAM_HELD_MS = 25_000;
+/// How long a burst of a stream's events is told before the engine's turn goes to what else came in (a UI's message
+/// opening a chat, which then goes first: store.ts `turn`). A frame's time.
+export const EVENTS_SLICE_MS = 16;
 export const BRIEF_MAX_MS = 8_000;
 
 /// The steps in flight and the phase of a session at work, as its stream says them.
@@ -1123,7 +1127,13 @@ export class Links {
               read += chunk.length;
               if (link.state.state === "reconnecting") self.setLink(address, { state: "online" });
               let authStale = false;
-              for (const [name, data, id] of parser.feed(chunk)) {
+              let left = false;
+              const burst = parser.feed(chunk);
+              // (what a later event of the burst makes nothing of is not told: burst.ts)
+              const told = coalesced(burst);
+              let sliceAt = core.host.monotonicMs();
+              for (let i = 0; i < burst.length; i++) {
+                const [name, data, id] = burst[i]!;
                 if (core.store.authGen.workspaceAuthGen(ofAddress(address)) !== streamReadGen) {
                   authStale = true;
                   break;
@@ -1139,13 +1149,31 @@ export class Links {
                 if (name === "missed") {
                   if (!snapshotted) self.#told.afresh(address, null);
                   snapshotted = true;
-                } else self.#told.event(address, name, data, head !== null && id !== undefined && upTo(id, head), streamReadGen);
+                } else {
+                  const as = told[i];
+                  if (as) self.#told.event(address, as[0], as[1], head !== null && id !== undefined && upTo(id, head), streamReadGen);
+                }
                 if (id !== undefined) {
                   link.cursor.heard(id);
                   link.back?.end("event");
                   link.back = null;
                 }
+                // A page waiting on the store (a chat being opened), or a slice of the burst told: the page's turn before
+                // the rest, what was told written down first with where the stream is (`heard`, in the same write), so a
+                // stream let go meanwhile goes on from there. A burst of hundreds held a phone's chat.open 2.6-11.4 s
+                // (2026-12-04). One event alone, or none waiting, never waits here.
+                if (i + 1 < burst.length && (core.store.firstValuesPending() || core.host.monotonicMs() - sliceAt >= EVENTS_SLICE_MS)) {
+                  const keep = link.cursor.toKeep();
+                  if (keep !== null) core.data.put("heard", address, keep);
+                  yield* core.store.turn();
+                  if (link.generation !== generation || self.#links.get(address) !== link) {
+                    left = true;
+                    break;
+                  }
+                  sliceAt = core.host.monotonicMs();
+                }
               }
+              if (left) return { done: true } as const;
               if (authStale) {
                 why = "auth_gen_changed";
                 break;

@@ -45,6 +45,9 @@ pub fn Mesh::wake(
     return
   }
   self.woke.told = gen
+  // (what each station was narrowed to taken back: the connections are suspected)
+  self.relax_all()
+  self.wake_all_steers()
   let why = if network {
     "the network changed"
   } else if retry {
@@ -225,6 +228,7 @@ fn Mesh::rebind_loop_k(self : Mesh, gone : Array[base_codec::Json], k : (effect:
         }
         gone.push(self.endpoint)
         self.endpoint = endpoint
+        self.hot_endpoint_replaced()
         // (a token come while it was bound went to the endpoint before it: given this one)
         let now_token = self.relay_token_now()
         if now_token.length() > 0 && now_token != bound_token {

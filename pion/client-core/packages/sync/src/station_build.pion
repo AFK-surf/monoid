@@ -166,7 +166,15 @@ pub fn StationTransport::with_build(self : StationTransport, own : BuildSaid) ->
 
 /// An events stream opener whose requests say this core's build (`own`).
 pub fn StationEventStream::with_build(self : StationEventStream, own : BuildSaid) -> StationEventStream {
+  let open_live = match self.open_live_k {
+    Some(open) => Some(fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,
+      on_chunk : (Bytes) -> Unit, on_live : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      open(path, with_build_header(headers, own.build), on_headers, on_chunk, on_live, k)
+    })
+    None => None
+  }
   StationEventStream::{
+    open_live_k: open_live,
     open_k: fn(
       path : String,
       headers : Array[(String, String)],
@@ -230,6 +238,19 @@ pub fn StationStreams::with_build(self : StationStreams, own : BuildSaid) -> Sta
         k : (effect::Exit[StationDuplex]) -> Unit,
       ) -> Unit {
         d(method_name, path, with_build_header(headers, own.build), more, k)
+      })
+    },
+    screen_k: match self.screen_k {
+      None => None
+      Some(d) =>
+      Some(fn(
+        path : String,
+        headers : Array[(String, String)],
+        peek : Bool,
+        ask_of : (Bool, Int64) -> base_codec::Json,
+        k : (effect::Exit[ScreenSocket]) -> Unit,
+      ) -> Unit {
+        d(path, with_build_header(headers, own.build), peek, ask_of, k)
       })
     },
   }

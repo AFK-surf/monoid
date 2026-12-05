@@ -575,3 +575,6 @@ void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
   j->reason = cs_str(reason, reason_len);
   person_queue(j);
 }
+
+// kept.read, listen.* and picked.* (core_app_calls.h): win_core.c's, a saved file read on the core's thread.
+#include "core_app_calls.h"

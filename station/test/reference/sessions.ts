@@ -448,28 +448,58 @@ function inRepositories(dirs: (string | null)[], given: string, latest = false):
     for (const e of entries) if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules") look(join(dir, e.name), depth - 1);
   };
   for (const dir of dirs) if (dir && !(platform.hasFolderPermissions && protectedPlace(realOutside(dir) ?? dir) !== null)) look(dir, 2);
+  const hasEllipsis = tail.split("/").some((p) => p === "..." || p === "…");
   let best: string | null = null;
+  let bestReal: string | null = null;
   let bestAt = -1;
-  for (const repo of repos) {
-    let seen = listed.get(repo);
-    if (!seen || store.nowMs() - seen.at > 60_000) {
-      try {
-        const out = execFileSync("git", ["-C", repo, "ls-files", "-z"], { maxBuffer: 64 << 20, timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
-        seen = { at: store.nowMs(), files: out.toString("utf8").split("\0").filter(Boolean) };
-      } catch {
-        seen = { at: store.nowMs(), files: [] };
-      }
-      listed.set(repo, seen);
+  const take = (path: string, resolved: string, at: number) => {
+    if (best !== null && (at < bestAt || (at === bestAt && path.length >= best.length))) return;
+    [best, bestReal, bestAt] = [path, resolved, at];
+  };
+  const listGit = (repo: string) => {
+    let files: string[];
+    try {
+      const out = execFileSync("git", ["-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: 64 << 20, timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+      files = out.toString("utf8").split("\0").filter(Boolean);
+    } catch {
+      files = [];
     }
-    const at = latest ? touched(repo) : 0;
-    for (const f of seen.files) {
+    const entry = { at: store.nowMs(), files };
+    listed.set(repo, entry);
+    return entry;
+  };
+  const searchFiles = (repo: string, files: string[], at: number) => {
+    let matched = false;
+    for (const f of files) {
       const m = names.exec(f);
       if (m === null) continue;
       const path = join(repo, f.slice(0, m.index + m[0].length));
-      if (best === null || at > bestAt || (at === bestAt && path.length < best.length)) [best, bestAt] = [path, at];
+      const resolved = realOutside(clean(path));
+      if (resolved !== null) {
+        matched = true;
+        take(path, resolved, at);
+      }
+    }
+    return matched;
+  };
+  for (const repo of repos) {
+    const at = latest ? touched(repo) : 0;
+    if (!hasEllipsis) {
+      const direct = join(repo, tail);
+      const resolved = realOutside(clean(direct));
+      if (resolved !== null) {
+        take(direct, resolved, at);
+        continue;
+      }
+    }
+    let seen = listed.get(repo);
+    const fromCache = seen !== undefined && store.nowMs() - seen.at <= 60_000;
+    if (!fromCache) seen = listGit(repo);
+    if (!searchFiles(repo, seen!.files, at) && fromCache) {
+      searchFiles(repo, listGit(repo).files, at);
     }
   }
-  return best === null ? null : canonical(best);
+  return bestReal;
 }
 
 /// What finds a path named by `tail` (its parts between `/`) in a file's path as git lists it: the file, or the directory

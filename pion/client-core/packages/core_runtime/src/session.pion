@@ -53,6 +53,7 @@ struct RuntimeSession {
   kept_order : Array[String]
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
+  mut hub_pool : Option[sync::HubClientPool]
   /// The one mesh every station's transport is on (`mesh-wire.ts` `meshWire`, `mesh_attach.pion`), made as the first is
   /// attached; closed only as the session stops or its ephemeral caches are let go of, never by a station's transport.
   mut station_mesh : Option[sync::StationMesh]
@@ -174,6 +175,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
     }
   }
   sess.mesh_transports.clear()
+  clear_hub_pool(sess)
   close_station_mesh(sess)
   sess.autodialed.clear()
   autodial_waits_let_go(sess)
@@ -198,6 +200,11 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.session_gen += 1L
+  // Retire every old socket. A same-account sign-in can reuse the pool and its attached station wrappers.
+  match sess.hub_pool {
+    Some(pool) => pool.close()
+    None => ()
+  }
   clear_all_ws_confirm_401_state(sess)
   // (stations waiting to be dialed for the session that ended: none dialed for the next)
   autodial_waits_let_go(sess)
@@ -275,6 +282,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
     }
   }
   sess.mesh_transports.clear()
+  clear_hub_pool(sess)
   close_station_mesh(sess)
   sess.autodialed.clear()
   sess.ws_detail_inflight.clear()
@@ -341,6 +349,7 @@ fn new_runtime_session(
     kept_order: [],
     md_stores: Map::new(),
     mesh_transports: Map::new(),
+    hub_pool: None,
     station_mesh: None,
     station_mesh_gen: 0,
     desired_mesh_stations: Map::new(),

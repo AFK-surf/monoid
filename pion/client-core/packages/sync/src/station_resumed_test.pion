@@ -62,6 +62,7 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
 
 fn ResumedStation::event_stream(self : ResumedStation) -> StationEventStream {
   StationEventStream::{
+    open_live_k: None,
     open_k: fn(
       p : String,
       _h : Array[(String, String)],

@@ -53,29 +53,7 @@ extern "C" {
 //   STS_EV_SIGNAL: [30][sig_num:i32 le][sig_name_utf8...]
 #define STS_EV_SIGNAL 30u
 
-// PTY / ConPTY events:
-//   STS_EV_PTY_DATA: [40][bytes...]                                 (bounded)
-//   STS_EV_PTY_EOF:  [41]                                           (control)
-//   STS_EV_PTY_EXIT: [42][code:i32 le][sig:i32 le][sig_name]        (control)
-#define STS_EV_PTY_DATA 40u
-#define STS_EV_PTY_EOF  41u
-#define STS_EV_PTY_EXIT 42u
-
-// UDP dgram events:
-//   STS_EV_UDP_RECV:   [50][port:u16 le][addr_len:u16 le][addr_utf8][payload...] (bounded)
-//   STS_EV_UDP_CLOSED: [51]                                                      (control)
-#define STS_EV_UDP_RECV   50u
-#define STS_EV_UDP_CLOSED 51u
-
-// Async DNS / fsync+close / native CoW extent dedup events (pushed via sth_push_sys, control):
-//   STS_EV_DNS_RESOLVED: [60][rc:i32 le][ip_utf8...]
-//   STS_EV_FSYNC_DONE:   [61][rc:i32 le]
-//   STS_EV_DEDUP_DONE:   [62][report_json_utf8...]
-#define STS_EV_DNS_RESOLVED 60u
-#define STS_EV_FSYNC_DONE   61u
-#define STS_EV_DEDUP_DONE   62u
-
-// Spawn flags for `sts_proc_spawn` and `sts_pty_spawn`.
+// Spawn flags for `sts_proc_spawn`.
 #define STS_PROC_NEW_PGID        (1u << 0)
 #define STS_PROC_STRIP_MALLOC_SE (1u << 1)
 #define STS_PROC_PIPE_STDIN      (1u << 2)
@@ -83,7 +61,7 @@ extern "C" {
 #define STS_PROC_PIPE_STDERR     (1u << 4)
 #define STS_PROC_EXPLICIT_ENV    (1u << 5)
 
-// Portable signal numbers for `sts_proc_kill` / `sts_proc_kill_handle` / `sts_pty_kill`.
+// Portable signal numbers for `sts_proc_kill` / `sts_proc_kill_handle`.
 #define STS_SIG_PROBE 0
 #define STS_SIG_HUP   1
 #define STS_SIG_INT   2
@@ -93,10 +71,6 @@ extern "C" {
 #define STS_SIG_USR2  102
 #define STS_SIG_STOP  103
 #define STS_SIG_CONT  104
-
-// Portable cross-platform error codes returned by `sts_udp_send_to` / `sts_udp_send_once`.
-#define STS_ERR_NETUNREACH  (-101)
-#define STS_ERR_HOSTUNREACH (-113)
 
 // 1. Non-recursive directory or single-file fs.watch (Linux inotify, macOS FSEvents, Windows RDCW).
 int64_t sts_fs_watch_open(uint64_t event_id, const char *path);
@@ -116,7 +90,6 @@ int64_t sts_proc_spawn(
     char *err_buf,
     int64_t err_cap);
 int32_t sts_proc_write_stdin(int64_t handle, const uint8_t *data, int64_t len);
-int64_t sts_proc_stdin_queued(int64_t handle);
 int32_t sts_proc_close_stdin(int64_t handle);
 int32_t sts_proc_kill_handle(int64_t handle, int32_t sig, int32_t group);
 int32_t sts_proc_close(int64_t handle);
@@ -124,8 +97,6 @@ int32_t sts_proc_kill(int32_t pid, int32_t sig, int32_t group);
 int64_t sts_proc_start_time_ms(int32_t pid);
 int64_t sts_proc_start_ticks(int32_t pid);
 int32_t sts_proc_ppid(void);
-void *sts_proc_cmdline(int32_t pid, int64_t *out_len);
-int32_t sts_is_child_pgroup_leader(int32_t child_pid, int32_t expected_ppid, int32_t expected_pgid);
 void *sts_boot_id(int64_t *out_len);
 
 // 3. Launcher control channel (Unix control fd > 4 e.g. fd 5, Windows named pipe).
@@ -222,39 +193,10 @@ int32_t sts_utimes_dir_children_now(const char *dir_path);
 int32_t sts_cleanup_stale_tar_extracts_dir(const char *tmp_dir, int64_t now_ms, int64_t min_age_ms);
 int32_t sts_random_bytes(uint8_t *buf, int64_t len);
 
-// 6. Unix domain socket peer identity (JSON `{"pid":N,"auditToken":...|null}` or NULL).
-void *sts_peer_process(int32_t fd, int64_t *out_len);
-
-// 7. Process resource usage (JSON array aligned with `pids`; elements are object or null).
+// 6. Process resource usage (JSON array aligned with `pids`; elements are object or null).
 void *sts_process_usage(const int32_t *pids, int32_t count, int64_t *out_len);
 
-// 8. PTY / ConPTY.
-int64_t sts_pty_spawn(
-    uint64_t event_id,
-    const char *program,
-    const uint8_t *args_nul,
-    int64_t args_len,
-    const uint8_t *env_nul,
-    int64_t env_len,
-    const char *cwd,
-    int32_t cols,
-    int32_t rows,
-    uint32_t flags,
-    int64_t *out_pid,
-    char *err_buf,
-    int64_t err_cap);
-int32_t sts_pty_write(int64_t handle, const uint8_t *data, int64_t len);
-int32_t sts_pty_resize(int64_t handle, int32_t cols, int32_t rows);
-int32_t sts_pty_kill(int64_t handle, int32_t sig);
-int32_t sts_pty_close(int64_t handle);
-
-// 9. Minimal UDP dgram (for mesh/lan.ts).
-int64_t sts_udp_bind(uint64_t event_id, const char *addr, int32_t port, int64_t *out_port);
-int32_t sts_udp_send_to(int64_t handle, const char *addr, int32_t port, const uint8_t *data, int64_t len);
-int32_t sts_udp_close(int64_t handle);
-int32_t sts_udp_send_once(const char *addr, int32_t port, const uint8_t *data, int64_t len);
-
-// 10. Machine / OS info (RSS, open_fds, open_threads, now_ms, wall_ms, pid live in host_shim).
+// 7. Machine / OS info (RSS, open_fds, open_threads, now_ms, wall_ms, pid live in host_shim).
 int32_t sts_os_kind(void);   // 0=darwin, 1=linux, 2=win32, 3=other
 int32_t sts_arch_kind(void); // 0=arm64, 1=x64, 2=other
 void *sts_hostname(int64_t *out_len);
@@ -262,13 +204,10 @@ void *sts_homedir(int64_t *out_len);
 void *sts_tmpdir(int64_t *out_len);
 void *sts_env_all(int64_t *out_len);
 void *sts_env_get(const char *name, int64_t *out_len);
-int32_t sts_env_set(const char *name, const char *value);
-int32_t sts_env_unset(const char *name);
 int32_t sts_is_executable(const char *path);
 void *sts_disk_of(const char *path, int64_t *out_len);
 void *sts_machine_stats(int64_t *out_len);
 void *sts_psi_pressure(int64_t *out_len);
-void *sts_network_interfaces(int64_t *out_len);
 
 // Active I/O event-publisher worker count (excludes silent child reapers; 0 when all I/O workers have exited).
 int32_t sts_active_workers(void);
@@ -371,7 +310,7 @@ int32_t sts_register_sqlite_js_lower(void);
 //   1  literal IP / `localhost` allowed (`out_ip` holds canonical literal IP),
 //  -2  if `reject_loopback_or_unspec != 0` and literal/localhost is loopback/unspecified
 //      (127.0.0.0/8, 0.0.0.0, ::1, ::, ::ffff:127.0.0.0/104, ::ffff:0.0.0.0, decimal/hex/octal IPv4),
-//   0  non-literal hostname requiring async DNS via `sts_resolve_host_for_tunnel_async`,
+//   0  non-literal hostname requiring async DNS,
 //  -1  invalid input or buffer too small.
 int32_t sts_resolve_host_for_tunnel(
     const char *host,
@@ -379,49 +318,14 @@ int32_t sts_resolve_host_for_tunnel(
     char *out_ip,
     size_t out_cap);
 
-// Non-blocking async DNS resolution on a detached worker thread; emits `STS_EV_DNS_RESOLVED`
-// (`[60][rc:i32 le][ip_utf8...]`, rc=1 allowed, -2 blocked loopback/unspec, -1 DNS error).
-// Returns 1 if the worker was spawned, 0 on error.
-int32_t sts_resolve_host_for_tunnel_async(
-    uint64_t event_id,
-    const char *host,
-    int32_t reject_loopback_or_unspec);
-
-// Non-blocking async DNS resolution returning ALL A/AAAA addresses separated by '\n'
-// via `STS_EV_DNS_RESOLVED` (`[60][rc:i32 le][ip1\nip2...]`, rc=1 ok, -1 error).
-int32_t sts_resolve_host_all_async(
-    uint64_t event_id,
-    const char *host);
-
 // Dirfd-anchored single-open streaming file handles (eliminates check->open parent TOCTOU):
 // - `sts_open_ro_under_nofollow`: opens an existing regular file under `root` for `sts_file_pread`/`sts_file_close`.
 // - `sts_create_excl_open_under_nofollow`: exclusively creates a new file under `root` (`O_CREAT|O_EXCL|O_NOFOLLOW` / `CREATE_NEW`)
-//   returning a writable handle for `sts_file_pwrite` / `sts_file_rw_close` / `sts_file_fsync_close_async`.
-// - `sts_file_fsync_close_async`: takes ownership of the writable handle, runs `fsync`/`FlushFileBuffers` + close on a
-//   bounded detached worker thread, and emits `STS_EV_FSYNC_DONE` (`[61][rc:i32 le]`, rc=0 ok, -1 error).
-// - `sts_file_fsync_publish_noreplace_async`: takes ownership of the writable handle, runs `fsync` + identity-verified
-//   no-replace atomic publish (`part_rel` -> `dst_rel` under `root`) + close on a bounded detached worker thread,
-//   and emits `STS_EV_FSYNC_DONE` (`[61][rc:i32 le]`, rc=0 ok, -7 EEXIST, -5 symlink/replaced-staging, -1 error).
+//   returning a writable handle for `sts_file_pwrite` / `sts_file_rw_close`.
 int64_t sts_open_ro_under_nofollow(const char *root, const char *rel, int64_t *out_size, int32_t *out_err);
 int64_t sts_create_excl_open_under_nofollow(const char *root, const char *rel, int32_t mode, int32_t *out_err);
 int32_t sts_file_pwrite(int64_t handle, const uint8_t *data, int64_t len, int64_t offset);
 int32_t sts_file_rw_close(int64_t handle);
-int32_t sts_file_fsync_close_async(uint64_t event_id, int64_t handle);
-int32_t sts_file_fsync_publish_noreplace_async(
-    uint64_t event_id,
-    int64_t handle,
-    const char *root,
-    const char *part_rel,
-    const char *dst_rel);
-// Atomically cancel an in-flight async fsync/publish task by `event_id` so the worker aborts
-// before publishing (`linkat` / `renameatx_np` / `SetFileInformationByHandle`), cleans up `.part`, and closes its handle.
-int32_t sts_fsync_cancel(uint64_t event_id);
-// Returns 1 if an async fsync/publish worker slot for `event_id` is still active, 0 once released.
-int32_t sts_fsync_slot_active(uint64_t event_id);
-// Host hook table exported by `station_sys.c` and registered into Rust `station_fs.rs`
-// so async fsync workers push `STS_EV_FSYNC_DONE` via `sth_push_sys` and count in `sts_active_workers`.
-const void *sts_sys_fs_hooks(void);
-void sts_fs_register_sys_hooks(const void *hooks);
 
 // Replace the current process in-place:
 // - POSIX: `execv(program, argv)` preserving PID, PGID, signal mask, and inherited FDs (e.g. launcher 3/4/5).
@@ -444,32 +348,9 @@ int32_t sts_clone_file(const char *src, const char *dst, int32_t excl);
 int32_t sts_clone_file_only(const char *src, const char *dst, int32_t excl);
 int32_t sts_clone_tree(const char *src_dir, const char *dst_dir);
 
-// Native CoW extent deduplication (Linux FIDEDUPERANGE; returns supported:false on APFS/Windows):
-void *sts_dedup_run(const char *req_json, int64_t *out_len);
-int32_t sts_clone_verified(const char *donor_root, const char *donor_rel, int64_t expected_size, const char *expected_hash, const char *blobs_dir, const char *tmp_name);
+// Worktree warm CoW helpers (implemented in client/shell):
 void *sts_worktree_warm_json(const char *req_json, int64_t *out_len);
 void *sts_worktree_warm_apply_json(const char *req_json, int64_t *out_len);
-void *sts_find_room_donors_json(const char *req_json, int64_t *out_len);
-int32_t sts_dedup_run_async(uint64_t event_id, const char *req_json);
-int32_t sts_dedup_cancel(const char *session_key);
-
-// Connect to a local `stillfail-runner` Unix socket / Windows named pipe, verify the connected
-// peer's OS kernel PID (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS, `GetNamedPipeServerProcessId`
-// on Windows) equals `expected_pid`, and ONLY if equal write all `len` bytes within `timeout_ms`.
-// Returns:
-//   0  peer verified == `expected_pid` and all `len` bytes written,
-//  -1  definitely not submitted (0 bytes written; safe to retry),
-//  -2  peer identity mismatch or unverifiable (0 bytes written!),
-//  -3  submission in flight or partial write (outcome unknown; MUST NOT retry in parallel).
-int32_t sts_runner_sock_send_verified(const char *sock_path, int32_t expected_pid, const uint8_t *data, int64_t len, int32_t timeout_ms);
-
-// Deterministic self-test exercising the production lock-free `sts_vs_*` verified-send
-// cancel/submit state machine across all 4 interleavings. Returns 0 on pass, non-zero error code on failure.
-int32_t sts_selftest_verified_send_cancel(void);
-
-// Windows: send a single JSON line `{"op":"<op>"}\n` to `\\.\pipe\stillfail-launcher-<pid>`
-// after verifying the pipe server PID matches `pid`. Returns 0 on success, -1 on failure (and on Unix).
-int32_t sts_win_ask_launcher(int32_t pid, const char *op);
 
 // Build a safe `cmd.exe /d /v:off /s /c "..."` command line for launching a Windows `.cmd`/`.bat`
 // script without BatBadBut (`"`/`\r`/`\n`) injection or `%VAR%` expansion. Returns a heap-allocated

@@ -13,6 +13,8 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
   self.history_focus(params)
   // (whether the page is in view: a push shown only while none is, `attend.ts` `pushed`)
   self.attend_focus(params)
+  // (the stations the pages show looked at again: one shown now active at once, `sync.ts` `focusMoved`)
+  self.station_shown_now(None)
   match proto_int(params, "thread") {
     Some(th) => {
       self.focus_chat(th)

@@ -1,6 +1,6 @@
 // A third-party password manager's grants and denials, 1:1 with `client/core-ts/src/passwords/crypto.ts` and
-// `client/core-ts/src/passwords/provider.ts`, the station's side of them `pion/station-main/packages/station_passwords`
-// `crypto.pion` (which opens what is sealed here): the secret sealed to the request's one-time box
+// `client/core-ts/src/passwords/provider.ts`, matching the station's side (historical
+// `git show 487d755fb9:pion/station-main/packages/station_passwords/src/crypto.pion`, which opened what is sealed here): the secret sealed to the request's one-time box
 // (`stillfail-password-seal/1`: X25519 with an ephemeral key, HKDF-SHA256 over `ephPub ‖ boxPub`, ChaCha20-Poly1305 under
 // a zero nonce with the grant's context as additional data, `ephPub ‖ ciphertext ‖ tag` in base64url) and the bytes a
 // grant (`stillfail-password-grant/1`) or a denial (`stillfail-password-deny/1`) is signed over, the vault's

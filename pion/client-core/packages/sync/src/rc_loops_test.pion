@@ -75,7 +75,7 @@ test "rc loops: cred_attempt runs once more for each retry asked, with the epoch
 /// A stand-in station answering each stretch of a file at once, in two pieces, of `total` bytes in all.
 fn rc_fetch(total : Int64, asked : Array[(Int64, Int64)]) -> RangeFetch {
   RangeFetch::{
-    run: fn(at : Int64, n : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
+    run: fn(at : Int64, n : Int64, _no_hedge : Bool, take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
       asked.push((at, n))
       let head = PartHead::{ type_: "application/octet-stream", total, mtime: None }
       said(head)
@@ -133,7 +133,7 @@ test "rc loops: a FileRanges read over a range another reads goes slice by slice
     let asked : Array[(Int64, Int64)] = []
     let head = PartHead::{ type_: "text/plain", total: 100L, mtime: None }
     let fetch = RangeFetch::{
-      run: fn(at : Int64, n : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
+      run: fn(at : Int64, n : Int64, _no_hedge : Bool, take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
         asked.push((at, n))
         said(head)
         takes.push(take)
@@ -198,7 +198,7 @@ test "rc loops: a file sent up a part at a time goes on from what the station ha
         k(effect::Exit::Succeeded(()))
       },
     }
-    station_upload_k(rt, tr, "up", "key" + round.to_string(), "a.bin", bytes, fn(n : Int) -> Unit { went.push(n) }, fn(o : UploadOut) -> Unit { out.push(o) })
+    station_upload_k(rt, tr, "up", "key" + round.to_string(), "a.bin", upload_source_of(bytes), fn(n : Int) -> Unit { went.push(n) }, fn(o : UploadOut) -> Unit { out.push(o) })
     let _ = rt.run_ready()
     rc_must(out.length() == 1, "answered once")
     match out[0] {

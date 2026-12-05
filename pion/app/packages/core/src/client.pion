@@ -1497,7 +1497,12 @@ fn Client::build_call_auth(self : Client, name : String, params : mbt_compat::Mb
     return (Option::None, "", "", 0, 0)
   }
   let (raw_ws, vault, account) = call_params_target(params)
-  let ws = if raw_ws != "" {
+  // An operator's `admin.*` call names the workspace it changes, which is no workspace of theirs: the cloud checks the
+  // operator, and a workspace scope here would fail `verifyCallAuth`'s owner check (`client-auth.ts`, #10241).
+  let admin = name.starts_with("admin.")
+  let ws = if admin {
+    ""
+  } else if raw_ws != "" {
     raw_ws
   } else {
     match params {
@@ -1596,7 +1601,10 @@ pub fn Client::call(self : Client, name : String, params? : mbt_compat::MbtJson,
   let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(id.to_double(), Option::None)), ("call", mbt_compat::MbtJson::String(name)), ("params", params)])
   let (call_auth, call_ws, call_vault, call_auth_gen, call_vault_gen) = self.build_call_auth(name, params)
   let (raw_ws, eff_vault, _) = call_params_target(params)
-  let eff_ws = if raw_ws != "" {
+  // (an operator's `admin.*` call of no workspace's scope, as `build_call_auth` says it)
+  let eff_ws = if name.starts_with("admin.") {
+    ""
+  } else if raw_ws != "" {
     raw_ws
   } else {
     match params {

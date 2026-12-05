@@ -56,7 +56,7 @@ static struct {
   int global_fail_at;              // n > 0: the n-th NewGlobalRef from now runs out of memory
   int throw_in_on_app, throw_in_get_bytes, throw_in_started;
   int live_locals, live_globals, natives_registered;
-  int hosts_made, closings;
+  int hosts_made, closings, close_listens;
   int answer_inline;  // onApp answers before it returns (CoreHost's thread being quick)
   int closing_answers;  // closing() comes while an answer is being handed over
   int lock_held_in_java;  // this file's lock found held while Java was called (a lock-order fault)
@@ -119,6 +119,7 @@ static jmethodID JNICALL f_get_method_id(JNIEnv *env, jclass c, const char *name
     if (!strcmp(name, "started") && !strcmp(sig, "(J)V")) return (jmethodID)(uintptr_t)11;
     if (!strcmp(name, "closing") && !strcmp(sig, "()V")) return (jmethodID)(uintptr_t)12;
     if (!strcmp(name, "onApp") && !strcmp(sig, "(JLjava/lang/String;[B[B)V")) return (jmethodID)(uintptr_t)13;
+    if (!strcmp(name, "closeListens") && !strcmp(sig, "()V")) return (jmethodID)(uintptr_t)14;
   }
   printf("core_secure_android_test: FAIL: no method %s.%s %s\n", cn, name, sig);
   bad = 1;
@@ -278,6 +279,9 @@ static void JNICALL f_call_void(JNIEnv *env, jobject o, jmethodID m, ...) {
     // an answer handed over meanwhile (CoreHost.answer holds its monitor while it calls complete): it must find this
     // file's lock free, or the two would wait for each other
     if (J.closing_answers && J.on_apps) java_answers(h->handle, J.seq, "{}", NULL, NULL, -1);
+  } else if (m == (jmethodID)(uintptr_t)14) {
+    J.close_listens++;
+    CHECK(!h->closed, "closeListens on a CoreHost told it closes");
   } else if (m == (jmethodID)(uintptr_t)13) {
     J.on_apps++;
     J.seq = va_arg(ap, jlong);
@@ -598,6 +602,77 @@ int main(void) {
     t = take_one(37);
     CHECK(t.kind == 1 && t.blen == sizeof value, "the call of now still answered: %d %s", t.kind, t.text);
     CHECK(J.live_locals == 0, "a stale call left %d locals", J.live_locals);
+  }
+
+  // kept.read, listen.* and picked.*: each handed to onApp as android_core.c hands it (its op, its JSON, its bytes),
+  // its answer taken through complete as any other
+  {
+    int apps = J.on_apps;
+    static const char at[] = "/sdcard/Download/a \"b\".bin";
+    pion_core_kept_read(40, at, (int64_t)sizeof at - 1, 5, 9);
+    CHECK(!strcmp(J.op, "kept.read") && !strcmp(J.json, "{\"at\":\"/sdcard/Download/a \\\"b\\\".bin\",\"start\":5,\"end\":9}") && J.bytes_len == -1,
+          "kept.read: %s %s", J.op, J.json);
+    static const uint8_t four[] = {1, 2, 3, 4};
+    java_answers(J.host->handle, J.seq, "{}", NULL, four, sizeof four);
+    t = take_one(40);
+    CHECK(t.kind == 1 && t.blen == 4 && t.bytes[3] == 4, "kept.read answered with its bytes");
+    pion_core_kept_read(41, at, (int64_t)sizeof at - 1, 9, 5);
+    t = take_one(41);
+    CHECK(t.kind == 2 && J.on_apps == apps + 1, "kept.read out of order refused here: %s", t.text);
+    pion_core_listen_open(42, KEY("127.0.0.1"), 8085);
+    CHECK(!strcmp(J.op, "listen.open") && !strcmp(J.json, "{\"host\":\"127.0.0.1\",\"port\":8085}"), "listen.open: %s", J.json);
+    java_answers(J.host->handle, J.seq, "{\"id\":3,\"port\":8085}", NULL, NULL, -1);
+    t = take_one(42);
+    CHECK(t.kind == 0 && strstr(t.text, "\"id\":3"), "listen.open answered: %s", t.text);
+    apps = J.on_apps;
+    pion_core_listen_open(43, KEY("0.0.0.0"), 8085);
+    t = take_one(43);
+    CHECK(t.kind == 2 && J.on_apps == apps, "0.0.0.0 refused before Java: %s", t.text);
+    pion_core_listen_open(44, KEY("127.0.0.10"), 8085);
+    t = take_one(44);
+    CHECK(t.kind == 2 && J.on_apps == apps, "a name like it refused: %s", t.text);
+    pion_core_listen_next(45, 3);
+    CHECK(!strcmp(J.op, "listen.next") && !strcmp(J.json, "{\"id\":3}"), "listen.next: %s", J.json);
+    java_answers(J.host->handle, J.seq, "{\"request\":1,\"method\":\"GET\",\"path\":\"/cb\",\"headers\":[]}", NULL, four, 0);
+    t = take_one(45);
+    CHECK(t.kind == 1 && strstr(t.text, "\"path\":\"/cb\""), "listen.next answered: %s", t.text);
+    static const char heads[] = "Content-Type\0text/html\0X-\"q\"\0v\0odd\0";
+    static const uint8_t page[] = "<p>ok</p>";
+    pion_core_listen_respond(46, 3, 7, 200, heads, (int64_t)sizeof heads - 1, page, (int64_t)sizeof page - 1);
+    CHECK(!strcmp(J.op, "listen.respond") &&
+              !strcmp(J.json, "{\"id\":3,\"request\":7,\"status\":200,\"headers\":[[\"Content-Type\",\"text/html\"],[\"X-\\\"q\\\"\",\"v\"]]}") &&
+              J.bytes_len == (long)sizeof page - 1 && !memcmp(J.bytes, page, sizeof page - 1),
+          "listen.respond: %s (%ld)", J.json, J.bytes_len);
+    java_answers(J.host->handle, J.seq, "{}", NULL, NULL, -1);
+    t = take_one(46);
+    pion_core_listen_respond(47, 3, 8, 404, NULL, 0, NULL, 0);
+    CHECK(!strcmp(J.json, "{\"id\":3,\"request\":8,\"status\":404,\"headers\":[]}") && J.bytes_len == 0, "no headers, no body: %s", J.json);
+    java_answers(J.host->handle, J.seq, "{}", NULL, NULL, -1);
+    t = take_one(47);
+    pion_core_listen_close(48, 3);
+    CHECK(!strcmp(J.op, "listen.close") && !strcmp(J.json, "{\"id\":3}"), "listen.close: %s", J.json);
+    java_answers(J.host->handle, J.seq, "{}", NULL, NULL, -1);
+    t = take_one(48);
+    pion_core_picked_read(49, 5, 0, 4194304);
+    CHECK(!strcmp(J.op, "picked.read") && !strcmp(J.json, "{\"file\":5,\"start\":0,\"end\":4194304}"), "picked.read: %s", J.json);
+    java_answers(J.host->handle, J.seq, "{}", NULL, four, sizeof four);
+    t = take_one(49);
+    CHECK(t.kind == 1 && t.blen == 4, "picked.read's bytes");
+    pion_core_picked_hash(50, 5);
+    CHECK(!strcmp(J.op, "picked.hash") && !strcmp(J.json, "{\"file\":5}"), "picked.hash: %s", J.json);
+    java_answers(J.host->handle, J.seq, "{\"sha256\":\"ab\"}", NULL, NULL, -1);
+    t = take_one(50);
+    CHECK(t.kind == 0 && strstr(t.text, "ab"), "picked.hash answered: %s", t.text);
+    pion_core_picked_release(51, 5);
+    CHECK(!strcmp(J.op, "picked.release") && !strcmp(J.json, "{\"file\":5}"), "picked.release: %s", J.json);
+    java_answers(J.host->handle, J.seq, NULL, "gone", NULL, -1);
+    t = take_one(51);
+    CHECK(t.kind == 2 && !strcmp(t.text, "gone"), "an error handed back: %s", t.text);
+    // every listener closed, the CoreHost kept (told outside this file's lock)
+    int closings = J.closings;
+    pion_core_listen_close_all();
+    CHECK(J.close_listens == 1 && J.closings == closings && !J.host->closed && sa_host, "close_all: closeListens told, the host kept");
+    CHECK(!J.lock_held_in_java && J.live_locals == 0, "close_all: no lock held, no reference left (%d)", J.live_locals);
   }
 
   // close: closing() told outside this file's lock (an answer handed over meanwhile takes it), every call forgotten,

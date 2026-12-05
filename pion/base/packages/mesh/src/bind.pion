@@ -77,12 +77,18 @@ fn bind_k(
   secret : Bytes,
   k : (effect::Exit[base_codec::Json]) -> Unit,
   relay_token : String = "",
+  relay_allowlist : Option[Array[String]] = None,
+  allow_public_relays : Bool = false,
+  dht : Bool = true,
 ) -> Unit {
   let fields : Array[(String, base_codec::Json)] = [
     ("relayUrls", json_strings(relays)),
     ("relayOnly", base_codec::json_bool(relay_only)),
     ("lookup", base_codec::json_bool(binding.lookup && !relay_only && relays.length() > 0)),
   ]
+  if !dht {
+    fields.push(("dht", base_codec::json_bool(false)))
+  }
   if binding.takes.length() > 0 {
     let alpns : Array[base_codec::Json] = []
     for i in 0..<binding.takes.length() {
@@ -95,6 +101,14 @@ fn bind_k(
       fields.push(("relayEntries", base_codec::Json::Arr(routes)))
     }
     _ => ()
+  }
+  // (the relays alone it may take as a home or be led to, an endpoint of a way turned on: `mesh.ts` `#bind`)
+  match relay_allowlist {
+    Some(allow) => {
+      fields.push(("relayAllowlist", json_strings(allow)))
+      fields.push(("allowPublicRelays", base_codec::json_bool(allow_public_relays)))
+    }
+    None => ()
   }
   // (the relay token the relays ask of this endpoint, on every relay from its first connect: `Mesh::relay_token`)
   if relay_token.length() > 0 {
@@ -134,6 +148,8 @@ pub fn Mesh::retune(
   let next_entries = relay_entries_copy(entries)
   self.entries = next_entries
   self.entries_ver += 1
+  self.relax_all_state()
+  self.schedule_hot_sync()
   let ver = self.entries_ver
   if !same {
     self.relays = str_array_copy(relays)

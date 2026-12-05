@@ -22,11 +22,12 @@ import { nodeIroh } from "./node-iroh.ts";
 import { NodeSql } from "./node-sql.ts";
 import { HostWire } from "../station/wire.ts";
 import { HostError } from "../error.ts";
-import { SOCKET_PING, SOCKET_PING_MS, type TcpConnection, type DbRange, type Host, type LoopbackRequest, type Sql, SqlError, sqlError, type HttpRequest, type HttpResponse, type Pull, type StreamResponse } from "../host.ts";
+import { SOCKET_PING, SOCKET_PING_MS, type TcpConnection, type DbRange, type DuplexSocket, type Host, type LoopbackRequest, type Sql, SqlError, sqlError, type HttpRequest, type HttpResponse, type Pull, type StreamResponse } from "../host.ts";
 import type { ClientId, CoreMessage } from "../protocol.ts";
 import { service } from "../trace.ts";
 import { t } from "../i18n.ts";
 import { collate } from "./collate.ts";
+import { makeDuplexInbox } from "./duplex-inbox.ts";
 export { CoreFiles } from "./file-port.ts";
 export { ClientAuthTracker } from "../client-auth.ts";
 
@@ -195,42 +196,54 @@ export class NodeHost implements Host {
     });
   }
 
-  websocketDuplex(url: string, protocols: string[]): Effect.Effect<import("../host-of.ts").TextSocket, HostError, Scope.Scope> {
+  websocketDuplex(url: string, protocols: string[]): Effect.Effect<DuplexSocket, HostError, Scope.Scope> {
     return Effect.gen(function* () {
-      const frames = yield* Queue.unbounded<string | null | HostError>();
+      const inbox = yield* makeDuplexInbox;
       const socket = yield* Effect.acquireRelease(
         Effect.callback<WebSocket, HostError>((resume) => {
           const socket = new WebSocket(url, protocols);
+          const terminate = () => socket.terminate();
           let open = false;
           socket.on("open", () => {
             open = true;
             resume(Effect.succeed(socket));
           });
           socket.on("message", (data, binary) => {
-            if (!binary) Queue.offerUnsafe(frames, data.toString());
+            if (data instanceof ArrayBuffer) data = Buffer.from(data);
+            else if (Array.isArray(data)) data = Buffer.concat(data);
+            inbox.push(binary ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data.toString(), data.byteLength, terminate);
           });
-          socket.on("close", () => Queue.offerUnsafe(frames, null));
+          socket.on("close", (code) => {
+            if (!open) resume(Effect.fail(new HostError(`websocket refused (${code})`)));
+            else inbox.end();
+          });
           socket.on("unexpected-response", (_req, res) => {
             resume(Effect.fail(new HostError(`websocket refused (${res.statusCode})`)));
             socket.terminate();
           });
           socket.on("error", (e) => {
             if (!open) resume(Effect.fail(new HostError(`websocket: ${e.message}`)));
-            else Queue.offerUnsafe(frames, new HostError(`websocket: ${e.message}`));
+            else inbox.fail(new HostError(`websocket: ${e.message}`));
           });
           return Effect.sync(() => socket.terminate());
         }),
         (socket) => Effect.sync(() => socket.close()),
+        { interruptible: true },
       );
       return {
-        take: Effect.flatMap(Queue.take(frames), (v) => (v instanceof HostError ? Effect.fail(v) : Effect.succeed(v))),
-        send: (text: string) =>
-          Effect.try({
-            try: () => {
+        take: inbox.take,
+        send: (frame) =>
+          Effect.callback<void, HostError>((resume) => {
+            try {
               if (socket.readyState !== WebSocket.OPEN) throw new Error("websocket not open");
-              socket.send(text);
-            },
-            catch: (e) => new HostError(`websocket send: ${(e as Error).message}`),
+              const payload = typeof frame === "string" ? frame : Uint8Array.from(frame);
+              socket.send(payload, (error) => {
+                resume(error ? Effect.fail(new HostError(`websocket send: ${error.message}`)) : Effect.void);
+              });
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              resume(Effect.fail(new HostError(`websocket send: ${message}`)));
+            }
           }),
       };
     });

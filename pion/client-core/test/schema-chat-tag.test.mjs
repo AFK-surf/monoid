@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
-import { MIGRATIONS, ensureChatColumns, ensureMdKept, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -278,6 +278,26 @@ test("log_bytes, log_bytes_done and their triggers are the same whichever core m
   await pion.open(pn);
   assert.deepEqual(roomOf(pn), tsMade, "made again as schema.ts makes it");
   assert.equal(pn.all("SELECT count(*) FROM log_bytes_done").map((r) => num(r[0]))[0], 0, "its counts let go");
+  ts.close();
+  pn.close();
+});
+
+test("the logs' numbers' indexes (entry_n, letter_n, transcript_n) are the same whichever core made them, and neither makes the other's again", async () => {
+  const names = LOG_NUMBERS.map(([n]) => n);
+  const numbersOf = (sql) => Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN (${names.map(() => "?").join(", ")})`, names).map(([n, s]) => [n, spaced(String(s))]));
+  const ts = nodeSql(path.join(dir, "numbers-ts.db"));
+  migrate(ts);
+  ensureLetters(ts);
+  ensureLogNumbers(ts);
+  const tsMade = numbersOf(ts);
+  assert.deepEqual(Object.keys(tsMade).sort(), [...names].sort());
+  const pn = nodeSql(path.join(dir, "numbers-pion.db"));
+  await pion.open(pn);
+  assert.deepEqual(numbersOf(pn), tsMade, "Pion makes what schema.ts makes");
+  await pion.open(ts);
+  assert.deepEqual(numbersOf(ts), tsMade, "schema.ts's kept as they are");
+  ensureLogNumbers(pn);
+  assert.deepEqual(numbersOf(pn), tsMade, "Pion's kept as they are");
   ts.close();
   pn.close();
 });

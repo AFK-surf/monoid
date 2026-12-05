@@ -174,10 +174,8 @@ pub fn Viewer::read_on(self : Viewer, src : Source) -> Unit {
         f.got = f.total
         v.renewed(b)
       } else {
-        // (grown past a part since: read as it comes again, from its start)
-        v.flow = Option::None
-        v.flow_told.set(v.flow_told.untracked() + 1)
-        v.bytes.set(Option::None)
+        // (grown past a part since: show the new first part as a fresh flow)
+        v.renewed_flow(now, b)
       }
     }, fn() { v.read_part(src, f.got, flow_part, "file", took) })
   } else {

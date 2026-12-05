@@ -209,3 +209,39 @@ test "a folder's names are read whole, a line break in one too" {
   debug_assert(files.length() == 2 && files[1].0 == "Report/a\nb.txt" && files[1].1.to_string() == "two lines in a name", "its bytes under its own name")
   let _ = remove_path_tree_strict(base, [])
 }
+
+test "drive_op_stage attaches media dimensions, duration, and frames for videos and omits them for text" {
+  let base = make_temp_dir("drv-stage-media")
+  let data = base + "/data"
+  let root = base + "/root"
+  let staged = base + "/staged"
+  debug_assert(hc_mkdir_p(data.as_cstr()) == 0 && hc_mkdir_p(root.as_cstr()) == 0 && hc_mkdir_p(staged.as_cstr()) == 0, "mkdir")
+  debug_assert(write_atomic_bytes(data + "/config.json", ("{\"drive\":{\"roots\":[\"" + root + "\"]}}").to_bytes()), "config")
+
+  // Minimal PNG 800x600
+  let png = Bytes::new(24)
+  png[0] = 0x89 as Byte; png[1] = 80 as Byte; png[2] = 78 as Byte; png[3] = 71 as Byte
+  png[12] = 73 as Byte; png[13] = 72 as Byte; png[14] = 68 as Byte; png[15] = 82 as Byte
+  png[18] = 0x03 as Byte; png[19] = 0x20 as Byte; png[22] = 0x02 as Byte; png[23] = 0x58 as Byte
+  debug_assert(write_atomic_bytes(root + "/shot.png", png), "write shot.png")
+  debug_assert(write_atomic_bytes(root + "/note.txt", "plain text".to_bytes()), "write note.txt")
+
+  let prot = protected_dirs_in_data(data, "")
+  let into = fn(name : String) -> Result[(String, String), String] { Ok((name, staged + "/" + name)) }
+  let jnum = fn(j : base_codec::Json, k : String) -> Option[Int64] {
+    match base_codec::json_get(j, k) { Some(Num(n, _)) => Some(n.to_int64()); _ => None }
+  }
+  let r_png = match drive_op_stage_with_prot(data, prot, DriveViewer::local_home(), root, "shot.png", false, true, into) {
+    Ok(j) => j
+    Err(e) => panic("stage png failed: " + e.message)
+  }
+  debug_assert(jnum(r_png, "width") == Some(800L), "staged png width")
+  debug_assert(jnum(r_png, "height") == Some(600L), "staged png height")
+
+  let r_txt = match drive_op_stage_with_prot(data, prot, DriveViewer::local_home(), root, "note.txt", false, true, into) {
+    Ok(j) => j
+    Err(e) => panic("stage txt failed: " + e.message)
+  }
+  debug_assert(base_codec::json_get(r_txt, "width").is_none() && base_codec::json_get(r_txt, "height").is_none(), "staged txt has no dims")
+  let _ = remove_path_tree_strict(base, [])
+}

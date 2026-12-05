@@ -663,12 +663,22 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  // (what shows a station and who is told of it let go of: nothing of the session held by its core)
+  self.runtime_topics = None
+  self.on_station_shown = None
+  // (nothing waits behind the workspace in view once the session stops)
+  self.in_view_waits_let_go()
   // (the jobs' count lets go of its way back to this core: `start` arms it again)
   self.jobs_kept.count.on_full = fn() -> Unit { () }
   // (what the password manager unlocked wiped as the session stops)
   self.passwords_let_go()
   // (a preview's WebSockets let go of as the session stops, nothing said)
   self.preview_sockets_let_go()
+  // (every login's loopback relay let go of, its listeners closed: `stations.close`'s `relays.close`)
+  self.relays_close()
+  // (every file the composers hold let go of on its host, while its channel still answers: what is going up goes no
+  // further, and nothing held keeps this core alive through a host's file)
+  self.composer_uploads.clear()
   self.local_outbox.set_online(false)
   self.sync.bump_epoch()
   self.events.stop()

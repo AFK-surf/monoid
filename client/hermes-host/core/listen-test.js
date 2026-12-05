@@ -28,6 +28,10 @@ function bytes(s) {
 
 async function run() {
   try {
+    var seed = "0123456789abcdef".repeat(4);
+    __native.callSync("crypto.mldsa87Keygen", JSON.stringify({ seed: seed }));
+    __native.callSync("crypto.mldsa87Sign", JSON.stringify({ seed: seed, message: "00" }));
+    __native.callSync("ed25519.sign", JSON.stringify({ seed: seed, message: "00" }));
     var opened = (await call("listen.open", { port: 0, host: "127.0.0.1" })).json;
     var taken = null;
     try {

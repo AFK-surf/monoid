@@ -129,12 +129,13 @@ function readMcpPort(data: string): number | null {
 }
 
 function readAdminPort(data: string): number | null {
-  try {
-    const j = JSON.parse(readFileSync(join(data, "run/admin.json"), "utf8"));
-    return typeof j.port === "number" && j.port > 0 ? j.port : null;
-  } catch {
-    return null;
+  for (const [file, key] of [["admin.json", "port"], ["ports.json", "admin"]] as const) {
+    try {
+      const j = JSON.parse(readFileSync(join(data, "run", file), "utf8"));
+      if (typeof j[key] === "number" && j[key] > 0) return j[key];
+    } catch {}
   }
+  return null;
 }
 
 function isPidAlive(pid: number): boolean {
@@ -231,7 +232,7 @@ function resolvePionBinary(): string {
   const target = resolveTarget();
   const out = join(root, "pion/station-main/_build", `stillfail-station-pion-${target}`);
   if (!existsSync(out)) {
-    execFileSync("bash", [join(root, "pion/station-main/scripts/build.sh"), target, out], {
+    execFileSync("bash", [join(root, "pion/station-host/scripts/build.sh"), target, out], {
       cwd: root,
       stdio: "inherit",
     });
@@ -495,10 +496,12 @@ function freshS3Stats(): MockS3Stats {
 }
 
 const MOCK_S3_BUCKET = "synthetic-scale-bucket";
+const S3_STOP_FILE_BYTES = 4 * 1024 * 1024;
 
 /// A bucket in memory: keeps every PUT key (path or virtual-host style) and pages `ListObjectsV2` by
 /// `continuation-token`, so a restarted station's listing (`places.ts` `Known`, `s3_known.pion`) sees what it sent.
-async function startMockS3Server(): Promise<{ server: HttpServer; port: number; stats: MockS3Stats; reset: () => void }> {
+async function startMockS3Server() {
+  let heldPut: { prefix: string; bytes: number; closedAt: number | null } | undefined;
   let stats = freshS3Stats();
   const held = new Map<string, Buffer>();
   const keyOf = (req: { url?: string; headers: Record<string, string | string[] | undefined> }): { key: string; query: URLSearchParams } => {
@@ -534,6 +537,13 @@ async function startMockS3Server(): Promise<{ server: HttpServer; port: number; 
     });
     req.on("end", () => {
       if (req.method === "PUT") {
+        if (heldPut && key.startsWith(heldPut.prefix) && Number(req.headers["content-length"]) >= S3_STOP_FILE_BYTES) {
+          const stalled = heldPut;
+          heldPut = undefined;
+          stalled.bytes = parts.reduce((size, part) => size + part.length, 0);
+          res.once("close", () => { stalled.closedAt = performance.now(); });
+          return;
+        }
         stats.puts++;
         const seen = held.has(key);
         if (/\/files\/[^/]+\.enc$/.test(key)) {
@@ -605,6 +615,11 @@ async function startMockS3Server(): Promise<{ server: HttpServer; port: number; 
   const handle = {
     server,
     port: addr.port,
+    holdLargePut(prefix: string) {
+      const state = { prefix, bytes: 0, closedAt: null as number | null };
+      heldPut = state;
+      return state;
+    },
     get stats() {
       return stats;
     },
@@ -750,6 +765,7 @@ export interface ScaleMetrics {
   mcp_errors: number;
   mcp_timeouts: number;
   mcp_p50_ms: number;
+  mcp_p95_ms: number;
   mcp_p99_ms: number;
   max_tick_ms: number;
   heartbeat_max_ms: number;
@@ -810,6 +826,7 @@ async function startStation(
       STILLFAIL_NO_DISCOVERY: "1",
       STILLFAIL_NO_DHT: "1",
       STILLFAIL_NO_CLOUD: "1",
+      ...(engine === "pion" ? { STILLFAIL_LOCAL_ADMIN: "1" } : {}),
     },
   });
   trackedChildren.push({ child: lc, dataDir });
@@ -944,6 +961,18 @@ async function runEngineScaleBaseline(
   });
   const thread = seededStore.openThread("chat", "CHAT", "1700000000.000001", "Scale Probe", "lin@example.com");
   seededStore.joinThread(thread.id, "chat:scale-probe-01", "chat");
+  const uploads = join(sessWs, "uploads");
+  const attachment = join(uploads, "scale-attachment.bin");
+  mkdirSync(uploads, { recursive: true });
+  writeFileSync(attachment, Buffer.alloc(S3_STOP_FILE_BYTES, 0x73));
+  seededStore.insertMessage({
+    thread: thread.id,
+    ts: "1700000000.000002",
+    authorKind: "person",
+    author: "lin@example.com",
+    text: "Scale attachment",
+    attachments: [{ name: "scale-attachment.bin", path: attachment, size: S3_STOP_FILE_BYTES }],
+  });
   seededStore.close();
 
   // Seed 20,000 transcriptManifest chunks (files under replica/chunks/), the session's 200 real transcripts and
@@ -1064,6 +1093,22 @@ async function runEngineScaleBaseline(
       `[scale-gate] ${engine}: done (${probesTotal} probes, ok=${mcpOk}, err=${mcpErrors}, timeouts=${mcpTimeouts}, s3=${JSON.stringify(first)})\n`,
     );
 
+    if (engine === "pion" && first.putHead > 0) {
+      const view = await until("S3 target progress in backup settings", async () => {
+        const rsp = await fetch(`http://127.0.0.1:${station.mcpPort}/admin-api/copies/settings`, {
+          signal: AbortSignal.timeout(MCP_TIMEOUT_MS),
+        });
+        if (!rsp.ok) return false;
+        const raw = await rsp.text();
+        const target = JSON.parse(raw).s3.find((item: { id: string }) => item.id === "local-s3");
+        return target?.to > 0 ? { raw, target } : false;
+      }, MCP_TIMEOUT_MS);
+      assert.ok(view.target.at > 0);
+      assert.equal(view.target.error, null);
+      assert.equal(view.target.reason, null);
+      assert.ok(!view.raw.includes(encKey) && !view.raw.includes("synthetic-sk"), "backup view omits credentials");
+    }
+
     // Restart on the same data directory and bucket: the station lists what the bucket holds and sends only
     // what it lacks, so no `files/` or `log/` key held is PUT again.
     await stopChild(station.lc, dataDir);
@@ -1072,7 +1117,7 @@ async function runEngineScaleBaseline(
     // Wait for the listing, then (while chunks are still to send) for the first `files/` PUT after it, then count
     // PUTs a little longer. A wait that runs out is not thrown here: the assertions on the counts say what is missing.
     const restartUntil = Date.now() + RESTART_WAIT_MAX_MS;
-    const resumeExpected = first.putFiles < SCALE_CHUNKS;
+    const resumeExpected = first.putFiles < SCALE_CHUNKS + 1;
     const waitRestart = async (done: () => boolean) => {
       while (!done() && Date.now() < restartUntil) await new Promise((r) => setTimeout(r, PROBE_INTERVAL_MS));
     };
@@ -1081,13 +1126,34 @@ async function runEngineScaleBaseline(
     await new Promise((r) => setTimeout(r, RESTART_OBSERVE_MS));
     const restart = { ...s3.stats };
     process.stderr.write(`[scale-gate] ${engine}: after restart s3=${JSON.stringify(restart)}\n`);
-    await stopChild(station.lc, dataDir);
+    if (engine === "pion") {
+      // A config change wakes the backup worker without a store write. The bucket
+      // receives the large attachment and withholds the PUT response until shutdown.
+      const stalled = s3.holdLargePut("scale-reconfigured/");
+      baseConfig.backup.s3[0]!.prefix = stalled.prefix;
+      writeFileSync(join(dataDir, "config.json"), JSON.stringify(baseConfig) + "\n");
+      await until("S3 receives the large PUT under the updated prefix", () => stalled.bytes >= S3_STOP_FILE_BYTES, 5_000);
+      const stoppingAt = performance.now();
+      // Let the launcher send its normal stop command. Killing its process group
+      // also signals the exporter before the station can close it.
+      assert.ok(station.lc.kill("SIGTERM"));
+      const closedAt = await until("S3 closes its stalled PUT on stop", () => stalled.closedAt, 1_000);
+      const cancelledMs = closedAt - stoppingAt;
+      assert.ok(cancelledMs < 100, `stalled S3 PUT took ${cancelledMs.toFixed(1)}ms to cancel`);
+      await until("launcher finishes exporter and mesh teardown", () => station.lc.exitCode !== null || station.lc.signalCode !== null, 6_000);
+      assert.equal(station.lc.exitCode, 0, station.stderr());
+      process.stderr.write(`[scale-gate] pion: S3 PUT of ${stalled.bytes} bytes cancelled after ${cancelledMs.toFixed(1)}ms, launcher exited after ${(performance.now() - stoppingAt).toFixed(0)}ms\n`);
+      await stopChild(station.lc, dataDir);
+    } else {
+      await stopChild(station.lc, dataDir);
+    }
     const kept = keptTranscripts(dataDir, ws, replicaFixture.transcripts);
 
     mcpLatencies.sort((a, b) => a - b);
     hbLatencies.sort((a, b) => a - b);
 
     const mcpP50 = Number(percentile(mcpLatencies, 50).toFixed(2));
+    const mcpP95 = Number(percentile(mcpLatencies, 95).toFixed(2));
     const mcpP99 = Number(percentile(mcpLatencies, 99).toFixed(2));
     const maxTick = Number(Math.max(mcpLatencies.at(-1) ?? 0, hbLatencies.at(-1) ?? 0).toFixed(2));
     const hbMax = Number((hbLatencies.at(-1) ?? 0).toFixed(2));
@@ -1117,6 +1183,7 @@ async function runEngineScaleBaseline(
       mcp_errors: mcpErrors,
       mcp_timeouts: mcpTimeouts,
       mcp_p50_ms: mcpP50,
+      mcp_p95_ms: mcpP95,
       mcp_p99_ms: mcpP99,
       max_tick_ms: maxTick,
       heartbeat_max_ms: hbMax,
@@ -1162,7 +1229,7 @@ function assertReplicaUpload(m: ScaleMetrics): void {
 /// again. Node's `S3Place.held` takes a listed file as held only when a verified head names it, so chunks sent
 /// before the first whole head (behind a `partial` one) go again after a restart: reported, not held to this.
 function assertRestartSendsNothingHeld(m: ScaleMetrics): void {
-  if (m.s3_put_files_observed < SCALE_CHUNKS) {
+  if (m.s3_put_files_observed < SCALE_CHUNKS + 1) {
     assert.ok(m.restart_s3_put_files > 0, `${m.engine}: a restarted station goes on sending what the bucket lacks`);
   }
   assert.equal(m.restart_dup_put_files, 0, `${m.engine}: restart re-PUT ${m.restart_dup_put_files} files/ keys the bucket held`);

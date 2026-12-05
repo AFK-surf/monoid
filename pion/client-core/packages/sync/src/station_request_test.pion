@@ -118,6 +118,7 @@ fn rq_streams(head_at : Int, pieces_at : Array[Int], cut : Array[Int]) -> Statio
       })
     },
     duplex_k: None,
+    screen_k: None,
   }
 }
 
@@ -302,6 +303,7 @@ test "4H-24 builds: every request says this core's build, a station too old is r
       })
     },
     duplex_k: None,
+    screen_k: None,
   }
   let streams = plain.with_build(own)
   let status = [0]

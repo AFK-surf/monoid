@@ -1,6 +1,6 @@
-// The Public Suffix List as `tldts@7.5.4` (the TypeScript core's) holds it, ICANN and private rules: a copy of
-// `pion/station-main/packages/station_browser/src/psl_data.pion` (this workspace may not depend on the station's), read
-// by `site_match.pion`'s `domain_of`. Kept the same as that file: refresh both together.
+// The Public Suffix List as `tldts@7.5.4` (the TypeScript core's) holds it, ICANN and private rules: originally a copy of
+// historical `git show 487d755fb9:pion/station-main/packages/station_browser/src/psl_data.pion` (this workspace may not depend on the station's), read
+// by `site_match.pion`'s `domain_of`.
 
 fn psl_compressed_b64() -> String {
   let sb = StringBuilder::with_capacity(66832)
