@@ -266,6 +266,14 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + 500L, seconds: secs })
       continue
     }
+    match cmft_preflight_turn_start(db, owner.cmft, key) {
+      Err(err) => {
+        io_eprintln(w, "cmft: deferring waiting turn (" + key + "): " + err)
+        owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + CMFT_USAGE_RETRY_MIN_MS, seconds: secs })
+        continue
+      }
+      Ok(_) => ()
+    }
     let turn = new_id(w)
     if turn == "" { continue }
     let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])

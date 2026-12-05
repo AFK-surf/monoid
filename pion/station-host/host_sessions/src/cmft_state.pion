@@ -37,10 +37,12 @@ struct CmftState {
   mut pool : Option[WaitPool]
   mut counter : Option[UsageCounter]
   mut station_stop : host_runtime::CancelToken
+  // Monotonic deadline (ms) to retry `deliver_pending` after a transient CMFT start-baseline SQL read error (0: none).
+  mut baseline_retry_mono : Int64
   mut seq : Int64
 }
 
-fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), waking: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), seq: 0L } }
+fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), waking: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), baseline_retry_mono: 0L, seq: 0L } }
 
 fn CmftState::submit(self : CmftState, conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_http::Pending]) -> Bool {
   let job = CmftMcpJob::{ conn, work, done }

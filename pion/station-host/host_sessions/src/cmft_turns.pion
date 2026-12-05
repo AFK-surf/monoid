@@ -152,23 +152,32 @@ fn CmftState::draft(self : CmftState, owner : TurnOwner, t : CmftTurn, status : 
   }))
 }
 
-/// `onTurnStarted`: session `key` began running (its turn of `kind`).
-fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json]) -> Unit {
-  if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) || owner.cmft.turns.contains(key) { return }
-  let cc = match cmft_session_row(db, key) { Some(r) if text_column(r, "transport") == "connect" && text_column(r, "connect_id") != "" => r; _ => return }
+/// Validates before writing a `turns` row or spawning a runner that a CMFT connect session has no
+/// unsettled previous turn and can read a valid `usage_totals` baseline (never falling back to zero).
+fn cmft_preflight_turn_start(db : sql_db::Db, state : CmftState, key : String) -> Result[Unit, String] {
+  if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return Ok(()) }
+  if state.has_settling(key) { return Err("session is busy") }
+  if state.turns.contains(key) { return Ok(()) }
+  match cmft_session_row(db, key) {
+    Some(r) if text_column(r, "transport") == "connect" && text_column(r, "connect_id") != "" => {
+      let _ = cmft_read_usage(db, key)?
+      Ok(())
+    }
+    _ => Ok(())
+  }
+}
+
+/// `onTurnStarted` core: fails closed if a previous turn is still settling or `usage_totals` cannot be read (never falls back to zero).
+fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, key : String, row : Map[String, base_codec::Json], now : Int64, now_mono : Int64) -> Result[Unit, String] {
+  if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) || state.turns.contains(key) { return Ok(()) }
+  if state.has_settling(key) { return Err("session is busy") }
+  let cc = match cmft_session_row(db, key) { Some(r) if text_column(r, "transport") == "connect" && text_column(r, "connect_id") != "" => r; _ => return Ok(()) }
   let meta = match base_codec::json_parse(text_column(cc, "meta_json")) { Ok(m) => m; Err(_) => base_codec::json_obj([]) }
-  let now = clock_now_ms(w)
   let latest = match db.first("SELECT started_at, kind FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(r) => r; Err(_) => None }
   let started = match latest { Some(r) if row_int(r, "started_at") > 0L => row_int(r, "started_at"); _ => now }
   let kind = match latest { Some(r) => text_column(r, "kind"); None => "" }
-  let (cur, buckets) = match cmft_read_usage(db, key) {
-    Ok(v) => v
-    Err(e) => {
-      io_eprintln(w, "cmft: usage baseline read failed (" + key + "): " + e)
-      (CmftUsage::{ input: 0L, output: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L }, Map::new())
-    }
-  }
-  match owner.cmft.reported.get(key) {
+  let (cur, buckets) = cmft_read_usage(db, key)?
+  match state.reported.get(key) {
     Some(p) => { cur.input = max64(cur.input, p.input); cur.output = max64(cur.output, p.output); cur.cache_read = max64(cur.cache_read, p.cache_read); cur.cache_write = max64(cur.cache_write, p.cache_write); cur.cache_write_long = max64(cur.cache_write_long, p.cache_write_long) }
     None => ()
   }
@@ -179,21 +188,33 @@ fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String
   }
   let mut after_at = base_at
   let mut after_rowid = base_rowid
-  match owner.cmft.last_delivered.get(key) {
+  match state.last_delivered.get(key) {
     Some((la, lr)) if la > after_at || (la == after_at && lr > after_rowid) => { after_at = la; after_rowid = lr }
     _ => ()
   }
-  owner.cmft.seq = owner.cmft.seq + 1L
+  state.seq = state.seq + 1L
   let t = CmftTurn::{
-    seq: owner.cmft.seq, key, thread_key: { let tk = text_column(cc, "thread_key"); if tk != "" { tk } else { station_connects::cloud_channel_thread_key(key).unwrap_or("") } },
+    seq: state.seq, key, thread_key: { let tk = text_column(cc, "thread_key"); if tk != "" { tk } else { station_connects::cloud_channel_thread_key(key).unwrap_or("") } },
     connect_id: text_column(cc, "connect_id"), project_id: field(meta, "project_id").trim(), agent_id: field(meta, "agent_id").trim(),
     cft_session_id: field(meta, "cft_session_id").trim(), role: field(meta, "role").trim(), conversation_id: field(meta, "conversation_id").trim(),
     runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, base: cur, buckets,
     tool_calls: 0, preview: "", last_draft_ms: 0L, last_sent: "", suppress: kind == "title" || kind == "nudge", text_steps: [], tool_steps: [],
-    heartbeat_at: clock_monotonic_us() / 1000L + CMFT_DRAFT_HEARTBEAT_MS,
+    heartbeat_at: now_mono + CMFT_DRAFT_HEARTBEAT_MS,
   }
-  owner.cmft.turns.set(key, t)
-  owner.cmft.draft(owner, t, "working", "", now, None)
+  state.turns.set(key, t)
+  if !t.suppress {
+    let payload = station_connects::build_cmft_draft_payload(station_connects::CmftDraftUpdate::{
+      thread_key: t.thread_key, chat_key: t.key, project_id: t.project_id, agent_id: t.agent_id, cft_session_id: t.cft_session_id,
+      conversation_id: t.conversation_id, status: "working", preview: "", at_ms: now, step_name: "", step_id: "",
+    })
+    let _ = bridge.send_outbound(t.connect_id, host_connects::CommaOutboundCmd::Notify("cmft.draft", base_codec::json_stringify(payload)))
+  }
+  Ok(())
+}
+
+/// `onTurnStarted`: session `key` began running (its turn of `kind`).
+fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json]) -> Result[Unit, String] {
+  cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, clock_now_ms(w), clock_monotonic_us() / 1000L)
 }
 
 /// `onLiveMessage`: a step of session `key`'s turn (`{type:"step",event}`).
@@ -405,7 +426,11 @@ fn cmft_settle_tick_on(db : sql_db::Db, state : CmftState, bridge : host_connect
 /// Returns true if any settling turn finished so callers can wake `deliver_pending` for that session's next turn.
 fn cmft_turns_tick(w : World, db : sql_db::Db, owner : TurnOwner, now_mono : Int64) -> Bool {
   owner.cmft.flush_all_pending_usage(owner)
-  let drained = cmft_settle_tick_on(db, owner.cmft, owner.comma_bridge, now_mono)
+  let mut drained = cmft_settle_tick_on(db, owner.cmft, owner.comma_bridge, now_mono)
+  if owner.cmft.baseline_retry_mono > 0L && now_mono >= owner.cmft.baseline_retry_mono {
+    owner.cmft.baseline_retry_mono = 0L
+    drained = true
+  }
   if owner.cmft.turns.length() == 0 { return drained }
   let now = clock_now_ms(w)
   for key in owner.cmft.turns.keys() {
@@ -437,6 +462,10 @@ fn cmft_turns_delay_on(state : CmftState, now_mono : Int64) -> Int64 {
   }
   for st in state.settling {
     let d = if st.retry_at_mono > 0L { delta64(st.retry_at_mono, now_mono) } else { CMFT_USAGE_SETTLE_POLL_MS }
+    if best < 0L || d < best { best = d }
+  }
+  if state.baseline_retry_mono > 0L {
+    let d = delta64(state.baseline_retry_mono, now_mono)
     if best < 0L || d < best { best = d }
   }
   if state.pending_usage.length() > 0 && (best < 0L || 1000L < best) { best = 1000L }

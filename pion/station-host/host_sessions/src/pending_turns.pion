@@ -161,6 +161,14 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         if r.input.send(prompt) { r.pending=Some(pending); r.unread=true }
       }
       None => {
+        match cmft_preflight_turn_start(db, owner.cmft, key) {
+          Err(err) => {
+            io_eprintln(w, "cmft: deferring turn start (" + key + "): " + err)
+            if !owner.cmft.has_settling(key) { owner.cmft.baseline_retry_mono = clock_monotonic_us() / 1000L + CMFT_USAGE_RETRY_MIN_MS }
+            continue
+          }
+          Ok(_) => ()
+        }
         let turn = new_id(w)
         if turn == "" { return Err("cannot allocate turn id") }
         let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",batch.trigger)])

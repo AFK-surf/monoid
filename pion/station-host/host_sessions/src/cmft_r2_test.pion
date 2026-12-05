@@ -315,6 +315,127 @@ test "CMFT R4 wakeup: settling turn with retry_at_mono == 0 arms bounded actor d
   debug_assert(cmft_turns_delay_on(state, 5000L) == 1200L, "backoff retry_at_mono still governs exact retry delay")
 }
 
+test "CMFT R5 P1-1: compact_chat and retry_failed reject settling CMFT session before writing turns or starting runner" {
+  let key = "channel:c:cm:t_r5_gate"
+  let db = cmft_test_usage_db(key)
+  debug_assert(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO cloud_channel_sessions(chat_key,transport,connect_id,thread_key,outbound_mode,meta_json,session_mcp_json,updated_at) VALUES(?1,'connect','cm','t_r5_gate','mcp_only','{}','{}',1000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "seed cloud_channel_sessions",
+  )
+  let tid = match cmft_home_thread(db, key, "T", "u", 1000L) { Ok(id) => id; Err(e) => panic(e) }
+  debug_assert(
+    db.run(
+      "INSERT INTO turns(id,session_key,kind,outcome,declared,thread,about_thread,about_n,started_at,ended_at) VALUES('t_prev',?1,'message','failed','need_human',?2,?2,1,1000,1500)",
+      [base_codec::json_str(key), sql_db::int64_to_json(tid)],
+    ).is_ok(),
+    "seed prior failed turn",
+  )
+
+  let owner = wt_test_owner("/tmp/cmft-r5-gate")
+  // Session is no longer in `owner.active`, but its previous turn is still settling (flush held).
+  owner.cmft.settling.push(CmftSettling::{ turn: cmft_test_turn(1L, key), turn_id: "t_prev", ended_at: 1500L, flush_gen: 1L, retry_at_mono: 0L, backoff_ms: CMFT_USAGE_RETRY_MIN_MS })
+
+  match compact_chat_preflight(db, owner, key) {
+    Err(e) => debug_assert(e == "session is busy", "compact rejected while settling: " + e)
+    Ok(_) => panic("compact_chat must reject settling CMFT session")
+  }
+  let retry_body = "{\"thread\":" + tid.to_string() + ",\"seq\":1}"
+  match retry_failed_preflight(db, owner, key, retry_body) {
+    Err((code, e)) => debug_assert(code == 409 && e == "session is busy", "retry_failed rejected while settling: " + e)
+    Ok(_) => panic("retry_failed must reject settling CMFT session")
+  }
+  let cnt = match db.first("SELECT COUNT(*) AS n FROM turns WHERE session_key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => row_int(r, "n"); _ => -1L }
+  debug_assert(cnt == 1L, "no new turn row written while settling")
+  debug_assert(owner.active.get(key).is_none(), "no runner started while settling")
+
+  // Once settling drains, both preflights pass.
+  owner.cmft.settling.clear()
+  debug_assert(compact_chat_preflight(db, owner, key).is_ok(), "compact allowed after settling drains")
+  debug_assert(retry_failed_preflight(db, owner, key, retry_body).is_ok(), "retry_failed allowed after settling drains")
+  db.close()
+}
+
+test "CMFT R5 P1-2: start-baseline SQL read error fails closed after restart and never misattributes historical 1000 tokens" {
+  let key = "channel:c:cm:t_r5_base"
+  let db = cmft_test_usage_db(key)
+  debug_assert(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO cloud_channel_sessions(chat_key,transport,connect_id,thread_key,outbound_mode,meta_json,session_mcp_json,updated_at) VALUES(?1,'connect','cm','t_r5_base','mcp_only','{}','{}',1000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "seed cloud_channel_sessions",
+  )
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("session row") }
+
+  // Fresh CmftState (empty in-memory `reported`, simulating restart/takeover) + SQL read error at turn start.
+  let state = CmftState::new()
+  let counter = UsageCounter::new()
+  state.counter = Some(counter)
+  let bridge = host_connects::CommaBridge::new()
+  let ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
+  bridge.register_worker("cm", ch)
+
+  debug_assert(db.exec("DROP TABLE usage_totals;").is_ok(), "inject start-baseline SQL read error")
+  debug_assert(cmft_preflight_turn_start(db, state, key).is_err(), "preflight refuses turn start on baseline read error")
+  debug_assert(cmft_turn_started_on(db, state, bridge, key, srow, 2000L, 5000L).is_err(), "cmft_turn_started fails closed instead of zero fallback")
+  debug_assert(!state.turns.contains(key), "no zero-baseline turn opened on SQL read error")
+
+  // DB recovers with 1000 historical input / 400 historical output tokens already accumulated before restart.
+  debug_assert(
+    db.exec(
+      "CREATE TABLE usage_totals (session TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL, calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, PRIMARY KEY (session, runtime, model, fast)) WITHOUT ROWID;",
+    ).is_ok(),
+    "restore usage_totals",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO usage_totals(session,runtime,model,fast,calls,input,cache_read,cache_write,cache_write_long,output) VALUES(?1,'claude','claude-sonnet-4-5',0,5,1000,0,0,0,400)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "seed historical 1000/400 usage",
+  )
+  debug_assert(cmft_preflight_turn_start(db, state, key).is_ok(), "preflight succeeds after DB recovery")
+  debug_assert(cmft_turn_started_on(db, state, bridge, key, srow, 3000L, 6000L).is_ok(), "turn starts with real historical baseline")
+  let t = state.turns[key]
+  debug_assert(t.base.input == 1000L && t.base.output == 400L, "baseline captured historical 1000/400")
+  let _ = state.turns.remove(key)
+
+  // This turn adds 120 input / 45 output (total 1120/445); settlement must report ONLY 120/45, never 1120/445.
+  let g1 = counter.changed_seq(key)
+  state.settling.push(CmftSettling::{ turn: t, turn_id: "t_after_restart", ended_at: 4000L, flush_gen: g1, retry_at_mono: 0L, backoff_ms: CMFT_USAGE_RETRY_MIN_MS })
+  debug_assert(
+    db.run(
+      "UPDATE usage_totals SET calls=6, input=1120, output=445 WHERE session=?1",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "add current turn 120/45 tokens",
+  )
+  counter.mark_flushed([(key, g1)])
+  debug_assert(cmft_settle_tick_on(db, state, bridge, 6100L), "turn settles cleanly")
+
+  let mut usage_events = 0
+  while true {
+    match ch.try_recv() {
+      Ok(Some(host_connects::CommaOutboundCmd::Notify("cmft.usage", raw))) => {
+        let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
+        let inp = match base_codec::json_get(j, "input_tokens") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        let outp = match base_codec::json_get(j, "output_tokens") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        debug_assert(inp == 120L && outp == 45L, "only current turn delta 120/45 reported, historical 1000/400 excluded")
+        usage_events = usage_events + 1
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(usage_events == 1, "exactly one cmft.usage emitted")
+  db.close()
+}
+
 test "CMFT R3 P1-2: counter read failure or slow wait never emits fake final usage and retries with backoff until recovery" {
   let key = "channel:c:cm:t_r3_retry"
   let db = cmft_test_usage_db(key)
