@@ -476,7 +476,7 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
         }
         // (one from the whole window's viewer: back there, 移回主窗口; one from the panel: back beside its chat, 移到侧边)
         if viewing {
-          sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "arrow-left", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, back_to_main, tip=tips)
+          sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "window-dock", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, back_to_main, tip=tips)
           |> ignore
         } else {
           sf::tool_node(row, fn() { sf::ToolSaid::{ icon: "panel-open", label: sf::t("web-main.preview.moveBeside"), on: false, disabled: false } }, ink, corner, back, tip=tips, loc="src/sfdesk/tab_full_node.mbt:516:11-523:12@stillfail")

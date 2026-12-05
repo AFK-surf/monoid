@@ -654,7 +654,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         r.show(at_once=true, fn() { s.taking_over_now() }, fn(k) { take_over_node(k, pg, in_bar=true, placed=false) }, loc="src/sfpages/screen_bars_node.mbt:667:9-667:119@stillfail")
         // (alone in a window of this run beside the first: 移回主窗口, the screen back on top there, its view as it is)
         if pg.lone && wid > 0 {
-          sf::tool_node(r, fn() { sf::ToolSaid::{ icon: "arrow-left", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, fn() {
+          sf::tool_node(r, fn() { sf::ToolSaid::{ icon: "window-dock", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, fn() {
             screen_window_back()
           }, tip=pg.tips)
           |> ignore

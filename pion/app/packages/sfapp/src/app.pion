@@ -1155,13 +1155,7 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       Some((sfbase::Page::Terminal(at), _)) =>
       // (in a window of this run beside the first: its back 移回主窗口, the terminal back on top there as it is; a run of
       // its own: none, its window's close closes it)
-      sfpages::terminal_pane_node(q, src, at, back=fn() { if wid > 0 { sf::t("web-pages.window.backToMain") } else { "" } }, on_back=fn() {
-        if wid > 0 {
-          sfpages::screen_window_back()
-        } else {
-          lone_closed(q)
-        }
-      }, top=fn() { ui::system_bars().top }, width=fn() { q.window_w() }, on_switch_page=sfbase::lone_page_replace)
+      sfpages::terminal_pane_node(q, src, at, back=fn() { "" }, on_back=fn() { lone_closed(q) }, top=fn() { ui::system_bars().top }, width=fn() { q.window_w() }, on_switch_page=sfbase::lone_page_replace, back_to_main?=if wid > 0 { Some(sfpages::screen_window_back) } else { Option::None })
       // (a chat's tab: drawn as over the whole window, its bar the window's top row, clear of the window's buttons as
       // that bar keeps itself (sf's viewer_bar_node), its 移到侧边 putting it back beside the chat and closing the
       // window: sfdesk's tab_window_node)

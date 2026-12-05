@@ -69,12 +69,13 @@ pub fn play_page_node(v : view::View, src : sfbase::Source, at : sfbase::DriveAt
 /// window closed: sfbase's window_take_back), its 选集's next played in its place in this window.
 pub fn drive_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page) -> Unit {
   v.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
-  let label = fn() { sf::t("web-pages.window.backToMain") }
+  // (no way back at its bar's start, 移回主窗口 at its end, as every window of its own beside the app's has it)
+  let to_main = Some(fn() { drive_window_back(p) })
   match p {
-    .DriveRead(at) => sfbase::drive_reader_node(v, src, at, fn() { drive_window_back(p) }, back_label=label)
+    .DriveRead(at) => sfbase::drive_reader_node(v, src, at, fn() { drive_window_back(p) }, back_to_main=to_main)
     .DrivePlay(at) =>
     // (the next played in its place here, the first window's page of it the same one: sfbase's window_here_replace)
-    sfbase::drive_player_node(v, src, at, fn() { drive_window_back(p) }, fn(other) { sfbase::window_here_replace(.DrivePlay(other)) |> ignore }, back_label=label)
+    sfbase::drive_player_node(v, src, at, fn() { drive_window_back(p) }, fn(other) { sfbase::window_here_replace(.DrivePlay(other)) |> ignore }, back_to_main=to_main)
     _ => ()
   }
 }

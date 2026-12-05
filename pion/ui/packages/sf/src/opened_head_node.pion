@@ -26,7 +26,9 @@ import "view"
 /// themselves as they are pressed (a panel beside each). Under it while `line` says words: those, then a button `act`
 /// names, `acting` as it is pressed.
 
-pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> String, meta : () -> String, title : () -> String, top : () -> Double, wide : Bool, more : (view::View) -> Unit, went : () -> Unit, line : () -> String, act : () -> String, acting : () -> Unit, keys_shown? : () -> Bool, keys_on? : () -> Bool, keys? : (view::View) -> Unit, paste? : () -> Unit, loc~ : String = "") -> Unit {
+pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> String, meta : () -> String, title : () -> String, top : () -> Double, wide : Bool, more : (view::View) -> Unit, went : () -> Unit, line : () -> String, act : () -> String, acting : () -> Unit, keys_shown? : () -> Bool, keys_on? : () -> Bool, keys? : (view::View) -> Unit, paste? : () -> Unit, back_to_main? : Option[() -> Unit], loc~ : String = "") -> Unit {
+  let back_to_main = match back_to_main { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let back = if back_to_main is Some(_) { fn() { "" } } else { back }
   let keys_shown = match keys_shown { Some(__mbt_v) => __mbt_v, None => fn() { false } }
   let keys_on = match keys_on { Some(__mbt_v) => __mbt_v, None => fn() { false } }
 
@@ -57,6 +59,11 @@ pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> S
           }
           let dots : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
           dots.v = Some(tool_node(row, fn() { ToolSaid::{ icon: "sliders", label: t("web-pages.screen.panel"), on: false, disabled: false } }, ink, corner, fn() { match dots.v { Some(m) => more(m); Option::None => () } }, tip=tips, loc="src/controls/opened_head_node.mbt:88:15-95:16@ui"),)
+          // (in a window of its own beside the app's: 移回主窗口 at the bar's end, no way back at its start)
+          match back_to_main {
+            Some(f) => tool_node(row, fn() { ToolSaid::{ icon: "window-dock", label: t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, f, tip=tips) |> ignore
+            Option::None => ()
+          }
         }, went, tips, loc="src/controls/opened_head_node.mbt:42:9-100:10@ui")
         |> ignore
         tips_at.v = Some(p.box(fn(l) { l.over(.Is(true), loc="src/controls/opened_head_node.mbt:102:42-102:58@ui") |> ignore }, loc="src/controls/opened_head_node.mbt:102:28-102:71@ui"))
