@@ -3,9 +3,9 @@
 
 import "sql_db"
 
-fn legacy_edit_latest_sql(old_index : Bool) -> String {
+fn legacy_edit_latest_sql(thread : String, target : String, old_index : Bool) -> String {
   let witness = if old_index {
-    "witness AS MATERIALIZED (SELECT x.n FROM entries x INDEXED BY entries_target WHERE x.thread=m.thread AND x.target=m.n ORDER BY x.rowid DESC LIMIT 1), "
+    "witness AS MATERIALIZED (SELECT x.n FROM entries x INDEXED BY entries_target WHERE x.thread=" + thread + " AND x.target=" + target + " ORDER BY x.rowid DESC LIMIT 1), "
   } else {
     ""
   }
@@ -15,17 +15,17 @@ fn legacy_edit_latest_sql(old_index : Bool) -> String {
   let witness_result = if old_index { "SELECT n FROM witness UNION ALL " } else { "" }
   let old_hint = if old_index { " INDEXED BY entries_target" } else { "" }
   "CASE WHEN (SELECT scanned FROM legacy_edit_meta WHERE id=1)=0 THEN " +
-  "(SELECT x.n FROM entries x" + old_hint + " WHERE x.thread=m.thread AND x.target=m.n ORDER BY x.n DESC LIMIT 1) " +
+  "(SELECT x.n FROM entries x" + old_hint + " WHERE x.thread=" + thread + " AND x.target=" + target + " ORDER BY x.n DESC LIMIT 1) " +
   "WHEN NOT EXISTS (SELECT 1 FROM legacy_edit_dirty LIMIT 1) THEN " +
-  "(SELECT s.n FROM legacy_edit_build s WHERE s.thread=m.thread AND s.target=m.n ORDER BY s.n DESC LIMIT 1) " +
-  "WHEN NOT EXISTS (SELECT 1 FROM legacy_edit_targets t WHERE t.thread=m.thread AND t.target=m.n) THEN " +
-  "(SELECT s.n FROM legacy_edit_build s WHERE s.thread=m.thread AND s.target=m.n AND NOT EXISTS (SELECT 1 FROM legacy_edit_dirty d WHERE d.thread=s.thread AND d.n=s.n) ORDER BY s.n DESC LIMIT 1) " +
+  "(SELECT s.n FROM legacy_edit_build s WHERE s.thread=" + thread + " AND s.target=" + target + " ORDER BY s.n DESC LIMIT 1) " +
+  "WHEN NOT EXISTS (SELECT 1 FROM legacy_edit_targets t WHERE t.thread=" + thread + " AND t.target=" + target + ") THEN " +
+  "(SELECT s.n FROM legacy_edit_build s WHERE s.thread=" + thread + " AND s.target=" + target + " AND NOT EXISTS (SELECT 1 FROM legacy_edit_dirty d WHERE d.thread=s.thread AND d.n=s.n) ORDER BY s.n DESC LIMIT 1) " +
   "ELSE (WITH " + witness + "dirty_latest AS MATERIALIZED (" +
   "SELECT x.n FROM " + from_witness + "legacy_edit_meta lm CROSS JOIN legacy_edit_targets t CROSS JOIN entries x ON x.thread=t.thread AND x.n=t.n " +
-  "WHERE lm.id=1 AND lm.scanned=1 AND t.thread=m.thread AND t.target=m.n AND x.target=t.target" + dirty_bound + " ORDER BY t.n DESC LIMIT 1" +
+  "WHERE lm.id=1 AND lm.scanned=1 AND t.thread=" + thread + " AND t.target=" + target + " AND x.target=t.target" + dirty_bound + " ORDER BY t.n DESC LIMIT 1" +
   ") SELECT n FROM (" + witness_result + "SELECT n FROM dirty_latest UNION ALL " +
   "SELECT n FROM (SELECT s.n FROM " + from_witness + "legacy_edit_meta lm CROSS JOIN legacy_edit_build s " +
-  "WHERE lm.id=1 AND lm.scanned=1 AND s.thread=m.thread AND s.target=m.n AND s.n>=COALESCE((SELECT n FROM dirty_latest)," + prepared_bound + ") " +
+  "WHERE lm.id=1 AND lm.scanned=1 AND s.thread=" + thread + " AND s.target=" + target + " AND s.n>=COALESCE((SELECT n FROM dirty_latest)," + prepared_bound + ") " +
   "AND NOT EXISTS (SELECT 1 FROM legacy_edit_dirty d WHERE d.thread=s.thread AND d.n=s.n) ORDER BY s.n DESC LIMIT 1)" +
   ") ORDER BY n DESC LIMIT 1) END"
 }
@@ -37,11 +37,94 @@ fn legacy_merged_view_sql(old_index : Bool) -> String {
   "CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, " +
   "m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter " +
   "FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (" +
-  legacy_edit_latest_sql(old_index) + ") WHERE m.kind = 'message';"
+  legacy_edit_latest_sql("m.thread", "m.n", old_index) + ") WHERE m.kind = 'message';"
 }
 
-/// Install or repair `legacy_edit_meta` + tables/triggers and `merged` view (matches
-/// `station/src/store/legacy-edits-build.ts` `installLegacyEdits` and `schema.ts` `repairMergedEditLookup`).
+fn widget_source_stage_insert_sql(legacy_edits : Bool, old_index : Bool, entry_rowid : String) -> String {
+  let latest_check = if legacy_edits {
+    "COALESCE((" + legacy_edit_latest_sql("NEW.thread", "NEW.target", old_index) + ")<=NEW.n,1)"
+  } else {
+    "NOT EXISTS (SELECT 1 FROM entries x WHERE x.thread=NEW.thread AND x.target=NEW.target AND x.n>NEW.n)"
+  }
+  let candidates = "SELECT NEW.thread AS thread, NEW.n AS n WHERE NEW.kind = 'message' " +
+  "UNION SELECT NEW.thread, NEW.target WHERE NEW.target IS NOT NULL"
+  let conflicts = "SELECT e.thread, e.n FROM entries e WHERE e.thread = NEW.thread AND e.n = NEW.n AND e.kind = 'message' " +
+  "UNION SELECT e.thread, e.target FROM entries e WHERE e.thread = NEW.thread AND e.n = NEW.n AND e.target IS NOT NULL " +
+  "UNION SELECT e.thread, e.n FROM entries e WHERE NEW.ts IS NOT NULL AND e.thread = NEW.thread AND e.ts = NEW.ts AND e.kind = 'message' " +
+  "UNION SELECT e.thread, e.target FROM entries e WHERE NEW.ts IS NOT NULL AND e.thread = NEW.thread AND e.ts = NEW.ts AND e.target IS NOT NULL " +
+  "UNION SELECT e.thread, e.n FROM entries e WHERE e.rowid = " + entry_rowid + " AND e.kind = 'message' " +
+  "UNION SELECT e.thread, e.target FROM entries e WHERE e.rowid = " + entry_rowid + " AND e.target IS NOT NULL"
+  let needs_insert = "(NEW.kind = 'message' AND NEW.target IS NOT NULL) " +
+  "OR (NEW.target IS NOT NULL AND EXISTS (SELECT 1 FROM merged m WHERE m.thread=NEW.thread AND m.n=NEW.target AND m.attachments IS NOT NEW.attachments AND " + latest_check + ")) " +
+  "OR EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.n=NEW.n) " +
+  "OR (NEW.ts IS NOT NULL AND EXISTS (SELECT 1 FROM entries e WHERE e.thread=NEW.thread AND e.ts=NEW.ts)) " +
+  "OR EXISTS (SELECT 1 FROM entries e WHERE e.rowid=" + entry_rowid + ")"
+  "DELETE FROM widget_source_changed WHERE thread IS NOT NULL; " +
+  "INSERT INTO widget_source_changed (thread, n, existed, attachments, at, dirty) " +
+  "SELECT k.thread, k.n, m.n IS NOT NULL, m.attachments, m.created_at, 0 " +
+  "FROM (" + candidates + " UNION " + conflicts + ") k " +
+  "LEFT JOIN merged m ON m.thread = k.thread AND m.n = k.n " +
+  "WHERE EXISTS (SELECT 1 FROM widget_source_scopes s WHERE s.thread=k.thread) AND (" + needs_insert + ");"
+}
+
+fn widget_source_before_gate_sql(old_index : Bool) -> String {
+  let trig = "CREATE TRIGGER widget_source_before_gate_run INSTEAD OF INSERT ON widget_source_before_gate BEGIN __BODY__ END; ".replace(
+    "__BODY__",
+    widget_source_stage_insert_sql(true, old_index, "NEW.entry_rowid"),
+  )
+  "CREATE VIEW widget_source_before_gate(thread,n,kind,target,ts,entry_rowid,attachments) AS " +
+  "SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL WHERE 0; " + trig
+}
+
+fn widget_source_before_add_sql(legacy_edits : Bool) -> String {
+  let tracked = "EXISTS (SELECT 1 FROM widget_source_scopes s WHERE s.thread=NEW.thread) " +
+  "OR EXISTS (SELECT 1 FROM entries e JOIN widget_source_scopes s ON s.thread=e.thread WHERE e.rowid=NEW.rowid) " +
+  "OR EXISTS (SELECT 1 FROM widget_source_changed)"
+  let body = if legacy_edits {
+    "INSERT INTO widget_source_before_gate(thread,n,kind,target,ts,entry_rowid,attachments) " +
+    "VALUES(NEW.thread,NEW.n,NEW.kind,NEW.target,NEW.ts,NEW.rowid,NEW.attachments);"
+  } else {
+    widget_source_stage_insert_sql(false, false, "NEW.rowid")
+  }
+  "CREATE TRIGGER widget_source_before_add BEFORE INSERT ON entries WHEN __WHEN__ BEGIN __BODY__ END;"
+  .replace("__WHEN__", tracked)
+  .replace("__BODY__", body)
+}
+
+/// Mirror `station/src/store/widget-sources.ts` `repairWidgetSourceBeforeAdd`:
+/// called inside the caller's write transaction after changing the `merged` lookup.
+/// Never creates widget-source triggers on a database that has not installed `widget_source_before_add`.
+fn repair_widget_source_before_add(t : sql_db::Db, legacy : Bool, old_index : Bool) -> Result[Unit, sql_db::SqlError] {
+  let add_sql = match t.sqlite_master_sql("trigger", "widget_source_before_add")? {
+    Some(s) => s
+    None => return Ok(())
+  }
+  let gated = add_sql.contains("widget_source_before_gate")
+  let has_gate = t.has_schema("view", "widget_source_before_gate")?
+  let gate_run = t.sqlite_master_sql("trigger", "widget_source_before_gate_run")?
+  let has_run = gate_run.is_some()
+  let run_mismatch = match gate_run {
+    Some(r) => legacy && (r.contains("INDEXED BY entries_target") != old_index)
+    None => false
+  }
+  let needs = gated != legacy || has_gate != legacy || has_run != legacy ||
+  (!gated && add_sql.contains("FROM entries x INDEXED BY entries_target")) ||
+  run_mismatch
+  if !needs { return Ok(()) }
+  let gate_ddl = if legacy { widget_source_before_gate_sql(old_index) } else { "" }
+  t.exec(
+    "DROP TRIGGER widget_source_before_add; " +
+    "DROP TRIGGER IF EXISTS widget_source_before_gate_run; " +
+    "DROP VIEW IF EXISTS widget_source_before_gate; " +
+    gate_ddl + widget_source_before_add_sql(legacy),
+  )
+}
+
+/// Install or repair `legacy_edit_meta` + tables/triggers, `merged` view, and
+/// `widget_source_before_add` / `widget_source_before_gate_run` triggers (matches
+/// `station/src/store/legacy-edits-build.ts` `installLegacyEdits`,
+/// `station/src/store/schema.ts` `repairMergedEditLookup`, and
+/// `station/src/store/widget-sources.ts` `repairWidgetSourceBeforeAdd`).
 pub fn install_legacy_edits(db : sql_db::Db, prefer_native : Bool = true) -> Result[Bool, sql_db::SqlError] {
   if !db.has_schema("index", "entries_ts")? { return Ok(false) }
   let body = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
@@ -51,6 +134,7 @@ pub fn install_legacy_edits(db : sql_db::Db, prefer_native : Bool = true) -> Res
       if cur_view.contains("legacy_edit_meta") || cur_view.contains("INDEXED BY entries_target") {
         t.exec("DROP VIEW IF EXISTS merged; " + MERGED_VIEW_SQL)?
       }
+      repair_widget_source_before_add(t, false, false)?
       return Ok(false)
     }
     if !t.has_schema("table", "legacy_edit_meta")? {
@@ -84,6 +168,7 @@ pub fn install_legacy_edits(db : sql_db::Db, prefer_native : Bool = true) -> Res
       if !cur_view.contains("legacy_edit_meta") || stale_old_view {
         t.exec("DROP VIEW IF EXISTS merged; " + legacy_merged_view_sql(use_old))?
       }
+      repair_widget_source_before_add(t, true, use_old)?
     }
     t.has_schema("table", "legacy_edit_meta")
   }

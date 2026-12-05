@@ -294,8 +294,32 @@ fn p_seed_legacy_100(db : sql_db::Db) -> Unit {
   let _ = db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'s1',NULL)", [])
 }
 
-test "parity(pending-legacy-index-repair): COLLATE NOCASE entries_target and post-init dropped entries_target repair to merged_read_ready and deliver via deliver_pending_prepare" {
-  // Case A: malformed COLLATE NOCASE entries_target must be rejected (old_index=0) and converge cleanly.
+fn p_install_legacy_widget_source_triggers(db : sql_db::Db) -> Unit {
+  let latest_old = "CASE WHEN (SELECT scanned FROM legacy_edit_meta WHERE id=1)=0 THEN " +
+  "(SELECT x.n FROM entries x INDEXED BY entries_target WHERE x.thread=NEW.thread AND x.target=NEW.target ORDER BY x.n DESC LIMIT 1) " +
+  "ELSE (SELECT x.n FROM entries x INDEXED BY entries_target WHERE x.thread=NEW.thread AND x.target=NEW.target ORDER BY x.rowid DESC LIMIT 1) END"
+  let ddl = "CREATE TABLE IF NOT EXISTS widget_source_scopes (thread INTEGER PRIMARY KEY, last_n INTEGER, end_n INTEGER, complete INTEGER NOT NULL) WITHOUT ROWID; " +
+  "CREATE TABLE IF NOT EXISTS widget_source_changed (thread INTEGER NOT NULL, n INTEGER NOT NULL, existed INTEGER NOT NULL, attachments TEXT, at INTEGER, dirty INTEGER NOT NULL, PRIMARY KEY(thread,n)) WITHOUT ROWID; " +
+  "INSERT OR IGNORE INTO widget_source_scopes(thread,last_n,end_n,complete) VALUES(1,NULL,NULL,1); " +
+  "CREATE VIEW widget_source_before_gate(thread,n,kind,target,ts,entry_rowid,attachments) AS SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL WHERE 0; " +
+  "CREATE TRIGGER widget_source_before_gate_run INSTEAD OF INSERT ON widget_source_before_gate BEGIN " +
+  "DELETE FROM widget_source_changed WHERE thread IS NOT NULL; " +
+  "INSERT INTO widget_source_changed (thread, n, existed, attachments, at, dirty) " +
+  "SELECT k.thread, k.n, m.n IS NOT NULL, m.attachments, m.created_at, 0 " +
+  "FROM (SELECT NEW.thread AS thread, NEW.n AS n WHERE NEW.kind = 'message' UNION SELECT NEW.thread, NEW.target WHERE NEW.target IS NOT NULL) k " +
+  "LEFT JOIN merged m ON m.thread = k.thread AND m.n = k.n " +
+  "WHERE EXISTS (SELECT 1 FROM widget_source_scopes s WHERE s.thread=k.thread) AND " +
+  "((NEW.kind = 'message' AND NEW.target IS NOT NULL) OR (NEW.target IS NOT NULL AND EXISTS (SELECT 1 FROM merged m WHERE m.thread=NEW.thread AND m.n=NEW.target AND m.attachments IS NOT NEW.attachments AND COALESCE((" + latest_old + ")<=NEW.n,1)))); " +
+  "END; " +
+  "CREATE TRIGGER widget_source_before_add BEFORE INSERT ON entries WHEN EXISTS (SELECT 1 FROM widget_source_scopes s WHERE s.thread=NEW.thread) OR EXISTS (SELECT 1 FROM widget_source_changed) BEGIN " +
+  "INSERT INTO widget_source_before_gate(thread,n,kind,target,ts,entry_rowid,attachments) VALUES(NEW.thread,NEW.n,NEW.kind,NEW.target,NEW.ts,NEW.rowid,NEW.attachments); " +
+  "END;"
+  debug_assert(db.exec(ddl).is_ok(), "install legacy widget_source_before_add/gate_run triggers")
+}
+
+test "parity(pending-legacy-index-repair): COLLATE NOCASE entries_target, post-init dropped entries_target, native takeover, and widget_source_before_gate_run repair" {
+  // Case A: malformed COLLATE NOCASE entries_target must be rejected (old_index=0) and converge cleanly,
+  // without creating widget_source triggers on a DB that never installed them.
   let base_a = "/tmp/host-sessions-legacy-nocase-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base_a), "mkdir a")
   let path_a = base_a + "/stillfail.db"
@@ -305,6 +329,7 @@ test "parity(pending-legacy-index-repair): COLLATE NOCASE entries_target and pos
   p_seed_legacy_100(db_a)
   debug_assert(station_store::init_schema(db_a, 1).is_ok(), "re-init a")
   debug_assert(p_count_int(db_a, "SELECT old_index AS c FROM legacy_edit_meta WHERE id=1", []) == 0, "COLLATE NOCASE entries_target rejected (old_index=0)")
+  debug_assert(p_count_int(db_a, "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='trigger' AND name IN ('widget_source_before_add','widget_source_before_gate_run')", []) == 0, "Case A must not invent widget_source triggers")
   let view_a = match db_a.sqlite_master_sql("view", "merged") { Ok(Some(s)) => s; _ => "" }
   debug_assert(!view_a.contains("INDEXED BY entries_target"), "merged view omits INDEXED BY entries_target for NOCASE index")
   let own_a = wt_test_owner(base_a)
@@ -317,7 +342,8 @@ test "parity(pending-legacy-index-repair): COLLATE NOCASE entries_target and pos
   db_a.close()
   let _ = station_sys::unlink(path_a); let _ = station_sys::unlink(path_a + "-wal"); let _ = station_sys::unlink(path_a + "-shm"); let _ = station_sys::rmdir(base_a)
 
-  // Case B: valid entries_target dropped AFTER init_schema -> worker repairs old_index=0 & merged view before waking.
+  // Case B: valid entries_target dropped AFTER init_schema (with widget_source_before_gate_run using INDEXED BY entries_target) ->
+  // worker repairs old_index=0, merged view, and widget_source_before_gate_run in one tx so normal INSERT INTO entries succeeds.
   let base_b = "/tmp/host-sessions-legacy-dropidx-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base_b), "mkdir b")
   let path_b = base_b + "/stillfail.db"
@@ -327,21 +353,26 @@ test "parity(pending-legacy-index-repair): COLLATE NOCASE entries_target and pos
   p_seed_legacy_100(db_b)
   debug_assert(station_store::init_schema(db_b, 1).is_ok(), "re-init b")
   debug_assert(p_count_int(db_b, "SELECT old_index AS c FROM legacy_edit_meta WHERE id=1", []) == 1, "valid entries_target detected (old_index=1)")
+  p_install_legacy_widget_source_triggers(db_b)
   debug_assert(db_b.exec("DROP INDEX entries_target").is_ok(), "drop entries_target post-init")
+  debug_assert(db_b.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,101,'message','101.1','person','u1','fail-before-repair',101)", []).is_err(), "Case B insert fails before repair due to stale widget_source_before_gate_run")
   debug_assert(match builders_legacy::merged_read_ready(db_b) { Ok(false) => true; _ => false }, "dropped entries_target makes merged_read_ready=false")
   let own_b = wt_test_owner(base_b)
   debug_assert(deliver_pending_prepare(db_b, own_b, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
     run_legacy_edits_prep(db_path, stop, fn(_ : Int) -> Unit { () }, fn() -> Unit { notify_legacy_edits_ready(box) })
   }).is_ok(), "deliver_pending_prepare b")
   debug_assert(p_count_int(db_b, "SELECT old_index AS c FROM legacy_edit_meta WHERE id=1", []) == 0, "Case B repaired old_index=0")
+  let gate_b = match db_b.sqlite_master_sql("trigger", "widget_source_before_gate_run") { Ok(Some(s)) => s; _ => "" }
+  debug_assert(gate_b != "" && !gate_b.contains("INDEXED BY entries_target"), "Case B rebuilt widget_source_before_gate_run without INDEXED BY entries_target")
+  debug_assert(db_b.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,101,'message','101.1','person','u1','ok-after-repair',101)", []).is_ok(), "Case B normal INSERT INTO entries succeeds after repair")
   debug_assert(match builders_legacy::merged_read_ready(db_b) { Ok(true) => true; _ => false }, "Case B converged to merged_read_ready=true")
   let res_b = match pending_batches(db_b, InboxNotices::new()) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(res_b.length() == 1 && res_b[0].messages[0].contains("corrected-old") && res_b[0].messages[0].contains("/uploads/notes.txt"), "Case B delivered corrected-old + notes.txt")
   db_b.close()
   let _ = station_sys::unlink(path_b); let _ = station_sys::unlink(path_b + "-wal"); let _ = station_sys::unlink(path_b + "-shm"); let _ = station_sys::rmdir(base_b)
 
-  // Case C: after legacy init with entries_target, another tx creates native entries_edits AND drops entries_target ->
-  // worker switches merged view back to native MERGED_VIEW_SQL, wakes once (no spin loop), and delivers corrected-old + notes.txt.
+  // Case C: after legacy init with entries_target + widget_source_before_gate_run, another tx creates native entries_edits AND drops entries_target ->
+  // worker switches merged view and widget_source_before_add back to native (dropping gate/gate_run), wakes once, normal INSERT succeeds, and delivers corrected-old + notes.txt.
   let base_c = "/tmp/host-sessions-legacy-native-takeover-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base_c), "mkdir c")
   let path_c = base_c + "/stillfail.db"
@@ -351,9 +382,11 @@ test "parity(pending-legacy-index-repair): COLLATE NOCASE entries_target and pos
   p_seed_legacy_100(db_c)
   debug_assert(station_store::init_schema(db_c, 1).is_ok(), "re-init c")
   debug_assert(p_count_int(db_c, "SELECT old_index AS c FROM legacy_edit_meta WHERE id=1", []) == 1, "Case C starts with old_index=1")
+  p_install_legacy_widget_source_triggers(db_c)
   debug_assert(db_c.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     t.exec("CREATE INDEX entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL; DROP INDEX entries_target;")
   }).is_ok(), "Case C create native entries_edits and drop entries_target in one tx")
+  debug_assert(db_c.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,101,'message','101.1','person','u1','fail-before-repair',101)", []).is_err(), "Case C insert fails before repair due to stale widget_source_before_gate_run")
   debug_assert(match builders_legacy::merged_read_ready(db_c) { Ok(false) => true; _ => false }, "Case C stale merged view reports merged_read_ready=false")
   let wake_c = AtomicInt::new(0)
   let own_c = wt_test_owner(base_c)
@@ -363,11 +396,60 @@ test "parity(pending-legacy-index-repair): COLLATE NOCASE entries_target and pos
   debug_assert(wake_c.load() == 1, "Case C worker woke exactly once without spinning")
   let view_c = match db_c.sqlite_master_sql("view", "merged") { Ok(Some(s)) => s; _ => "" }
   debug_assert(!view_c.contains("legacy_edit_meta") && !view_c.contains("INDEXED BY entries_target"), "Case C merged view switched back to native: " + view_c)
+  debug_assert(p_count_int(db_c, "SELECT COUNT(*) AS c FROM sqlite_master WHERE name IN ('widget_source_before_gate','widget_source_before_gate_run')", []) == 0, "Case C dropped legacy gate view/trigger")
+  let add_c = match db_c.sqlite_master_sql("trigger", "widget_source_before_add") { Ok(Some(s)) => s; _ => "" }
+  debug_assert(add_c != "" && !add_c.contains("widget_source_before_gate") && !add_c.contains("INDEXED BY entries_target"), "Case C rebuilt native widget_source_before_add")
+  debug_assert(db_c.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,101,'message','101.1','person','u1','ok-after-repair',101)", []).is_ok(), "Case C normal INSERT INTO entries succeeds after repair")
   debug_assert(match builders_legacy::merged_read_ready(db_c) { Ok(true) => true; _ => false }, "Case C merged_read_ready=true")
   let res_c = match pending_batches(db_c, InboxNotices::new()) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(res_c.length() == 1 && res_c[0].messages[0].contains("corrected-old") && res_c[0].messages[0].contains("/uploads/notes.txt"), "Case C delivered corrected-old + notes.txt")
   db_c.close()
   let _ = station_sys::unlink(path_c); let _ = station_sys::unlink(path_c + "-wal"); let _ = station_sys::unlink(path_c + "-shm"); let _ = station_sys::rmdir(base_c)
+
+  // Case D: re-running init_schema after switch (both native takeover and drop-only) repairs merged view + widget_source_before_gate_run synchronously.
+  let base_d1 = "/tmp/host-sessions-legacy-reopen-native-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(base_d1), "mkdir d1")
+  let path_d1 = base_d1 + "/stillfail.db"
+  let db_d1 = match sql_db::Db::create(path_d1) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db_d1, 1).is_ok(), "init d1")
+  debug_assert(db_d1.exec("PRAGMA journal_mode=WAL; DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target; CREATE INDEX entries_target ON entries (thread, target);").is_ok(), "install entries_target d1")
+  p_seed_legacy_100(db_d1)
+  debug_assert(station_store::init_schema(db_d1, 1).is_ok(), "re-init d1")
+  p_install_legacy_widget_source_triggers(db_d1)
+  debug_assert(db_d1.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec("CREATE INDEX entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL; DROP INDEX entries_target;")
+  }).is_ok(), "Case D1 switch to native and drop entries_target")
+  debug_assert(station_store::init_schema(db_d1, 1).is_ok(), "Case D1 reopen init_schema repairs merged + widget_source triggers")
+  debug_assert(p_count_int(db_d1, "SELECT COUNT(*) AS c FROM sqlite_master WHERE name IN ('widget_source_before_gate','widget_source_before_gate_run')", []) == 0, "Case D1 dropped legacy gate view/trigger")
+  debug_assert(db_d1.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,101,'message','101.1','person','u1','ok-reopen-native',101)", []).is_ok(), "Case D1 normal INSERT INTO entries succeeds after reopen")
+  let res_d1 = match pending_batches(db_d1, InboxNotices::new()) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(res_d1.length() == 1 && res_d1[0].messages[0].contains("corrected-old") && res_d1[0].messages[0].contains("/uploads/notes.txt"), "Case D1 delivered corrected-old + notes.txt")
+  db_d1.close()
+  let _ = station_sys::unlink(path_d1); let _ = station_sys::unlink(path_d1 + "-wal"); let _ = station_sys::unlink(path_d1 + "-shm"); let _ = station_sys::rmdir(base_d1)
+
+  let base_d2 = "/tmp/host-sessions-legacy-reopen-drop-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(base_d2), "mkdir d2")
+  let path_d2 = base_d2 + "/stillfail.db"
+  let db_d2 = match sql_db::Db::create(path_d2) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db_d2, 1).is_ok(), "init d2")
+  debug_assert(db_d2.exec("PRAGMA journal_mode=WAL; DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target; CREATE INDEX entries_target ON entries (thread, target);").is_ok(), "install entries_target d2")
+  p_seed_legacy_100(db_d2)
+  debug_assert(station_store::init_schema(db_d2, 1).is_ok(), "re-init d2")
+  p_install_legacy_widget_source_triggers(db_d2)
+  debug_assert(db_d2.exec("DROP INDEX entries_target").is_ok(), "Case D2 drop entries_target")
+  debug_assert(station_store::init_schema(db_d2, 1).is_ok(), "Case D2 reopen init_schema repairs merged + widget_source_before_gate_run")
+  debug_assert(p_count_int(db_d2, "SELECT old_index AS c FROM legacy_edit_meta WHERE id=1", []) == 0, "Case D2 repaired old_index=0")
+  let gate_d2 = match db_d2.sqlite_master_sql("trigger", "widget_source_before_gate_run") { Ok(Some(s)) => s; _ => "" }
+  debug_assert(gate_d2 != "" && !gate_d2.contains("INDEXED BY entries_target"), "Case D2 rebuilt widget_source_before_gate_run without INDEXED BY entries_target")
+  debug_assert(db_d2.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,101,'message','101.1','person','u1','ok-reopen-drop',101)", []).is_ok(), "Case D2 normal INSERT INTO entries succeeds after reopen")
+  let own_d2 = wt_test_owner(base_d2)
+  debug_assert(deliver_pending_prepare(db_d2, own_d2, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
+    run_legacy_edits_prep(db_path, stop, fn(_ : Int) -> Unit { () }, fn() -> Unit { notify_legacy_edits_ready(box) })
+  }).is_ok(), "deliver_pending_prepare d2")
+  let res_d2 = match pending_batches(db_d2, InboxNotices::new()) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(res_d2.length() == 1 && res_d2[0].messages[0].contains("corrected-old") && res_d2[0].messages[0].contains("/uploads/notes.txt"), "Case D2 delivered corrected-old + notes.txt")
+  db_d2.close()
+  let _ = station_sys::unlink(path_d2); let _ = station_sys::unlink(path_d2 + "-wal"); let _ = station_sys::unlink(path_d2 + "-shm"); let _ = station_sys::rmdir(base_d2)
 }
 
 test "parity(pending-snapshot): pending_batches reads deliveries, edits, and letters under one WAL read snapshot" {
