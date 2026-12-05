@@ -81,15 +81,6 @@ fn find_live_group_cfg(data : String, id : String) -> Option[LiveConnectConfig] 
   None
 }
 
-fn fail_group_cmd(cmd : GroupOutboundCmd, reason : String) -> Unit {
-  match cmd {
-    Post(_, _, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    Edit(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DownloadFile(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    CardEnded(_, _, _, _) | Live(_, _, _, _, _) | Disconnect(_) => ()
-  }
-}
-
 fn drain_fail_group_out(ch : Channel[GroupOutboundCmd], reason : String) -> Unit {
   while true {
     match ch.try_recv() {
@@ -698,6 +689,8 @@ pub fn run_group_worker(
                       let _ = reply.send(Err("group download queue busy"))
                     }
                   }
+                  // (where a chat may be relayed: group_relay.pion)
+                  relay => answer_relay_cmd(w, st, link, bridge, relay)
                 }
               }
               _ => break

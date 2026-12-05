@@ -107,6 +107,12 @@ pub enum GroupOutboundCmd {
   Live(String, String, String, String, Option[String])
   DownloadFile(String, String, String, String, String, Channel[Result[String, String]])
   Disconnect(String)
+  // Where a chat may be relayed (group/surface.ts `places`, `peopleIn`, `begin`): the spaces it is in (a JSON list of
+  // `{id, name, kind: "space"}`); a space's people but its bot (`[{id, name}]`); a topic of its own opened in a space,
+  // called by its title (Ok(false): the anchor refused it).
+  Places(Channel[Result[String, String]])
+  People(String, Channel[Result[String, String]])
+  OpenTopic(String, String, String, Channel[Result[Bool, String]])
 }
 
 pub fn group_post_timeout_ms(w : World) -> Int64 {

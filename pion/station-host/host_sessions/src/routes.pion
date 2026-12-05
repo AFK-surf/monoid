@@ -103,6 +103,8 @@ pub enum Request {
   ConnectsChanged
   // What a connects' route came to (connects_door.pion), answered by the actor.
   ConnectsDone(ConnectsDone)
+  RelayClaim(RelayClaimReq)
+  RelayRelease(String,String)
   // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
   // took before is in the store (a whole move's, before its chats go).
   ConnectsPause(String,Channel[Bool])
@@ -329,6 +331,9 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("PUT","/admin-api/feishu/connects/:id/secret",connects_route("PUT"))
     routes.add("POST","/admin-api/comma/connects",connects_route("POST"))
     routes.add("POST","/admin-api/group/connects",connects_route("POST"))
+    routes.pattern("GET","/admin-api/threads/:id/relay",connects_route("GET"))
+    routes.pattern("GET","/admin-api/threads/:id/relay/people",connects_route("GET"))
+    routes.pattern("POST","/admin-api/threads/:id/relay",connects_route("POST"))
     routes.pattern("PUT","/admin-api/connects/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutConnect(id, text), done) })

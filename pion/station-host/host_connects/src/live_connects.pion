@@ -2,6 +2,7 @@ import "base_codec"
 import "connects_proto"
 import "host_runtime"
 import "http"
+import "station_connects"
 
 pub struct ConnectInboundEvent {
   pub kind : String
@@ -246,18 +247,32 @@ fn run_slack_worker(
   }
 }
 
-fn strip_feishu_mentions(raw_text : String) -> String {
-  let mut t = raw_text.trim()
-  while t.starts_with("@_user_") {
-    let sp = t.index_of(" ")
-    if sp < 0 { return "" }
-    t = t.slice(sp + 1, t.length()).trim()
+fn feishu_fetch_bot_open_id(
+  w : World,
+  stop : host_runtime::CancelToken,
+  base : String,
+  tenant_token : String,
+) -> String {
+  match http_request_cancel(w, stop, "GET", base + "/open-apis/bot/v3/info", [("Authorization", "Bearer " + tenant_token)], "", 10000) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(bj) => {
+        let code_ok = match base_codec::json_get(bj, "code") { Some(Num(n, _)) => n == 0.0; _ => false }
+        if !code_ok { return "" }
+        let bot = match base_codec::json_get(bj, "bot") {
+          Some(Obj(fs)) => base_codec::json_obj(fs)
+          _ => base_codec::json_get(base_codec::json_get(bj, "data").unwrap_or(base_codec::json_null()), "bot").unwrap_or(base_codec::json_null())
+        }
+        j_str(bot, "open_id")
+      }
+      Err(_) => ""
+    }
+    _ => ""
   }
-  t
 }
 
 fn run_feishu_worker(
   w : World,
+  data_dir : String,
   cfg : LiveConnectConfig,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
@@ -266,14 +281,25 @@ fn run_feishu_worker(
 ) -> Unit {
   let base = feishu_base_url(w, cfg.feishu_domain)
   let mut backoff = 500L
+  let chat_topics : Map[String, Bool] = Map::new()
+  let mut bot_open_id = cfg.feishu_bot_open_id
   while !host_runtime::cancelled(stop) {
     // 1. Fetch tenant_access_token
-    if feishu_tenant_token_cancel(w, stop, base, cfg.feishu_app_id, cfg.feishu_app_secret).is_err() {
+    let tenant_token = match feishu_tenant_token_cancel(w, stop, base, cfg.feishu_app_id, cfg.feishu_app_secret) {
+      Ok(tok) => tok
+      Err(_) => {
+        if host_runtime::cancelled(stop) { break }
+        let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("tenant token failed"))
+        sleep_cancellable(w, stop, backoff)
+        backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
+        continue
+      }
+    }
+    // 1b. Resolve bot open_id if not already cached or persisted in config.json.
+    let mut bot_info_next_us = 0L
+    if bot_open_id == "" {
+      bot_open_id = feishu_fetch_bot_open_id(w, stop, base, tenant_token)
       if host_runtime::cancelled(stop) { break }
-      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("tenant token failed"))
-      sleep_cancellable(w, stop, backoff)
-      backoff = if backoff < 8000L { backoff * 2L } else { 8000L }
-      continue
     }
     // 2. Request WS endpoint
     let ep_body = base_codec::json_stringify(base_codec::json_obj([
@@ -307,7 +333,14 @@ fn run_feishu_worker(
     let cancel_fd = host_runtime::subscribe(stop)
     while !host_runtime::cancelled(stop) {
       let (op, data) = ws_read_once(ws, cancel_fd, 5000)
-      if op == -1 { continue }
+      if op == -1 {
+        if bot_open_id == "" && clock_monotonic_us() >= bot_info_next_us {
+          let oid = feishu_fetch_bot_open_id(w, stop, base, tenant_token)
+          if host_runtime::cancelled(stop) { break }
+          if oid != "" { bot_open_id = oid } else { bot_info_next_us = clock_monotonic_us() + 5000000L }
+        }
+        continue
+      }
       if op < 0 || op == 8 { break }
       if op != 2 { continue }
       match feishu_frame_decode(data) {
@@ -322,41 +355,45 @@ fn run_feishu_worker(
                   if j_str(hdr, "event_type") == "im.message.receive_v1" {
                     let ev = base_codec::json_get(env, "event").unwrap_or(base_codec::json_null())
                     let msg = base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
-                    let sender = base_codec::json_get(ev, "sender").unwrap_or(base_codec::json_null())
-                    let sid = base_codec::json_get(sender, "sender_id").unwrap_or(base_codec::json_null())
-                    let author = j_str(sid, "open_id")
-                    let chat_id = j_str(msg, "chat_id")
-                    let mid = j_str(msg, "message_id")
-                    let root_id = j_str(msg, "root_id")
-                    let parent_id = j_str(msg, "parent_id")
-                    let thread_ts = if root_id != "" { root_id } else if parent_id != "" { parent_id } else { mid }
-                    let chat_type = j_str(msg, "chat_type")
-                    let content_raw = j_str(msg, "content")
-                    let text_raw = match base_codec::json_parse(content_raw) {
-                      Ok(cj) => j_str(cj, "text")
-                      Err(_) => content_raw
+                    if bot_open_id == "" && j_str(msg, "chat_type") != "p2p" && clock_monotonic_us() >= bot_info_next_us {
+                      let oid = feishu_fetch_bot_open_id(w, stop, base, tenant_token)
+                      if host_runtime::cancelled(stop) { break }
+                      if oid != "" { bot_open_id = oid } else { bot_info_next_us = clock_monotonic_us() + 5000000L }
                     }
-                    let has_mentions = match base_codec::json_get(msg, "mentions") {
-                      Some(Arr(ms)) => ms.length() > 0
-                      _ => false
+                    match station_connects::feishu_parse_message(ev, bot_open_id) {
+                      None => ()
+                      Some(parsed) => {
+                        let msg_thread_id = parsed.topic.unwrap_or("")
+                        let root_id = parsed.root_id.unwrap_or("")
+                        let is_topic_group = if msg_thread_id != "" && !parsed.p2p {
+                          let fallback = !cfg.feishu_threads && feishu_threads_topic_root(data_dir, cfg.id, root_id).is_none()
+                          feishu_chat_topic_cached(chat_topics, parsed.chat_id, fn() -> Option[base_codec::Json] {
+                            match http_request_cancel(w, stop, "GET", base + "/open-apis/im/v1/chats/" + url_encode_form_part(parsed.chat_id), [("Authorization", "Bearer " + tenant_token)], "", 10000) {
+                              Ok((st, body, _)) if st >= 200 && st < 300 => feishu_parse_chat_info_ok(body)
+                              _ => None
+                            }
+                          }, fallback)
+                        } else { false }
+                        let thread_ts = feishu_inbound_thread_ts(data_dir, cfg.id, parsed.chat_id, parsed.message_id, msg_thread_id, root_id, parsed.p2p, is_topic_group, cfg.feishu_threads, cfg.feishu_direct_threads, parsed.addressed, parsed.fresh)
+                        let tenant = j_str(hdr, "tenant_key")
+                        let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
+                        let ev_item = ConnectInboundEvent::{
+                          kind: "feishu",
+                          connect_id: cfg.id,
+                          workspace: cfg.workspace,
+                          surface: surface,
+                          channel: parsed.chat_id,
+                          thread_ts: thread_ts,
+                          message_ts: parsed.message_id,
+                          author: if parsed.user != "" { parsed.user } else { "feishu-user" },
+                          text: parsed.text,
+                          is_mention: parsed.addressed,
+                          bind_runtime: cfg.bind_runtime,
+                          bind_profile: cfg.bind_profile,
+                        }
+                        let _ = inbound.send(move ev_item)
+                      }
                     }
-                    let tenant = j_str(hdr, "tenant_key")
-                    let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
-                    let ev_item = ConnectInboundEvent::{
-                      kind: "feishu",
-                      connect_id: cfg.id,
-                      workspace: cfg.workspace,
-                      surface: surface,
-                      channel: chat_id,
-                      thread_ts: thread_ts,
-                      message_ts: mid,
-                      author: if author != "" { author } else { "feishu-user" },
-                      text: strip_feishu_mentions(text_raw),
-                      is_mention: chat_type == "p2p" || has_mentions,
-                      bind_runtime: cfg.bind_runtime,
-                      bind_profile: cfg.bind_profile,
-                    }
-                    let _ = inbound.send(move ev_item)
                   }
                 }
                 Err(_) => ()
@@ -713,7 +750,7 @@ fn run_connects(
         let h = handle.clone()
         let c = cfg
         spawn(s, fn() -> Unit {
-          if slack { run_slack_worker(w, data, move c, move h, inbound, on_change, own) } else { run_feishu_worker(w, move c, move h, inbound, on_change, own) }
+          if slack { run_slack_worker(w, data, move c, move h, inbound, on_change, own) } else { run_feishu_worker(w, data, move c, move h, inbound, on_change, own) }
           let _ = done.send(true)
         })
       }

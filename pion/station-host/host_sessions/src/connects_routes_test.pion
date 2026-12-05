@@ -1,8 +1,10 @@
 import "base_codec"
+import "host_connects"
 import "host_mesh"
 import "host_shim"
 import "host_upkeep"
 import "sql_db"
+import "station_connects"
 import "station_jobs"
 import "station_ops"
 import "station_store"
@@ -199,4 +201,119 @@ test "feishu registration preserves pending credentials when directory is 0000 (
   debug_assert(saved.length() == 1 && field(saved[0], "state") == "done", "saved done")
   debug_assert(field(prop(saved[0], "app"), "appId") == "cli_zero" && field(prop(saved[0], "app"), "appSecret") == "sec_zero", "kept first credentials")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a relay's note: each @name of the place's people their mention, the longest name first, never inside a word" {
+  let people = [jp("{\"id\":\"U1\",\"name\":\"Amy\",\"aka\":\"Amy Lin\"}"),jp("{\"id\":\"U2\",\"name\":\"zed\"}")]
+  let said = relay_mentioned("@Amy Lin and @Amy, mail@zed stays, @zedd stays, (@zed)",people,fn(id : String) -> String { "<@" + id + ">" })
+  debug_assert(said == "<@U1> and <@U1>, mail@zed stays, @zedd stays, (<@U2>)", said)
+  debug_assert(relay_mentioned("no one",people,fn(id : String) -> String { id }) == "no one", "nothing to mention")
+}
+
+test "where a chat goes: places relayed to before first, the latest first, then by name; a group topic's title" {
+  let sorted = sort_places([jp("{\"id\":\"b\",\"name\":\"beta\"}"),jp("{\"id\":\"a\",\"name\":\"alpha\"}"),jp("{\"id\":\"o\",\"name\":\"old\",\"used\":1}"),jp("{\"id\":\"n\",\"name\":\"new\",\"used\":5}")])
+  let ids : Array[String] = []
+  for p in sorted { ids.push(field(p,"id")) }
+  debug_assert(ids == ["n","o","a","b"], ids.join(","))
+  debug_assert(group_topic_title("  Plan\nnext  ") == "Plan next", group_topic_title("  Plan\nnext  "))
+}
+
+test "claim_relay_slot matches workspace-suffixed surfaces, blocks concurrent duplicates, and guards late timed-out claims with zero residual state" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','c1','thread','claude','p','/w1','t1',1,1,'w2')",[]).is_ok(), "s1")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s2','c1','thread','claude','p','/w2','t2',1,1,'w2')",[]).is_ok(), "s2")
+  // Thread stored under workspace-suffixed surface `slack:T1@w2` (same as find_workspace_thread_in_tx).
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'slack:T1@w2','C1','1700.1',1)",[]).is_ok(), "scoped thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s1','c1',1)",[]).is_ok(), "joined s1")
+  let claims : Map[String,(String,String)] = Map::new()
+  let k1 = relay_claim_key("w2","slack:T1","C1","1700.1","c1")
+  debug_assert(claim_relay_slot(db,claims,k1,"tok1",AtomicInt::new(0),"slack:T1","slack:T1@w2","C1","1700.1","c1","s1") == Err("this chat's agent is in that thread already"), "same session on scoped surface")
+  debug_assert(claim_relay_slot(db,claims,k1,"tok2",AtomicInt::new(0),"slack:T1","slack:T1@w2","C1","1700.1","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "other session on scoped surface")
+  // Concurrent in-flight claim for a new target thread reserves slot atomically before DB commit.
+  let k2 = relay_claim_key("w2","slack:T1","C2","1700.2","c1")
+  debug_assert(claim_relay_slot(db,claims,k2,"tokA",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Ok(()), "first claim succeeds")
+  debug_assert(claim_relay_slot(db,claims,k2,"tokB",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s1") == Err("this chat's agent is in that thread already"), "concurrent same session blocked")
+  debug_assert(claim_relay_slot(db,claims,k2,"tokC",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Err("another chat's agent is in that thread: it cannot be relayed there"), "concurrent other session blocked")
+  // Stale/wrong token release (e.g. after a rejected timed-out claim) never removes another caller's slot and leaves zero state.
+  release_relay_slot(claims,k2,"tokB")
+  debug_assert(claims.contains(k2), "rejected/wrong token must not release active slot")
+  release_relay_slot(claims,k2,"tokA")
+  debug_assert(!claims.contains(k2), "matching token releases slot")
+  // Late timed-out claim: caller sets AtomicInt cancelled=1 before actor runs claim_relay_slot -> skipped cleanly.
+  let late_flag = AtomicInt::new(1)
+  debug_assert(claim_relay_slot(db,claims,k2,"tokLate",late_flag,"slack:T1","slack:T1@w2","C2","1700.2","c1","s1").is_err(), "late timed-out claim rejected")
+  debug_assert(!claims.contains(k2), "late timed-out claim must not lock slot")
+  debug_assert(claim_relay_slot(db,claims,k2,"tokNext",AtomicInt::new(0),"slack:T1","slack:T1@w2","C2","1700.2","c1","s2") == Ok(()), "subsequent caller succeeds")
+  db.close()
+}
+
+test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThreads, /new fresh, bot open_id mentions, code==0 cache, and corrupt feishu-threads.json" {
+  let dir = station_sys::tmpdir() + "/host-sessions-feishu-threads-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "dir")
+  // Strict code==0 check: missing/string/non-zero code rejected; numeric 0 + data object accepted.
+  debug_assert(host_connects::feishu_parse_chat_info_ok("{\"data\":{\"chat_mode\":\"topic\"}}").is_none(), "missing code rejected")
+  debug_assert(host_connects::feishu_parse_chat_info_ok("{\"code\":\"0\",\"data\":{\"chat_mode\":\"topic\"}}").is_none(), "string code rejected")
+  debug_assert(host_connects::feishu_parse_chat_info_ok("{\"code\":230001,\"data\":{\"chat_mode\":\"topic\"}}").is_none(), "nonzero code rejected")
+  debug_assert(host_connects::feishu_parse_chat_info_ok("{\"code\":0,\"data\":{\"chat_mode\":\"topic\"}}").is_some(), "numeric 0 accepted")
+  // Topic predicate & cache: recognizes both group_message_type=thread and chat_mode=topic, and never caches failures.
+  let cache : Map[String,Bool] = Map::new()
+  let mut calls = 0
+  let fail_once = host_connects::feishu_chat_topic_cached(cache,"oc_mode_topic",fn() -> Option[base_codec::Json] { calls = calls + 1; None },false)
+  debug_assert(!fail_once && calls == 1 && !cache.contains("oc_mode_topic"), "transient failure must not be cached")
+  let ok_topic = host_connects::feishu_chat_topic_cached(cache,"oc_mode_topic",fn() -> Option[base_codec::Json] { calls = calls + 1; Some(jp("{\"chat_mode\":\"topic\"}")) },false)
+  debug_assert(ok_topic && calls == 2 && cache.get("oc_mode_topic") == Some(true), "chat_mode:topic recognized and cached")
+  let cached_hit = host_connects::feishu_chat_topic_cached(cache,"oc_mode_topic",fn() -> Option[base_codec::Json] { calls = calls + 1; Some(jp("{\"chat_mode\":\"group\"}")) },false)
+  debug_assert(cached_hit && calls == 2, "cached result reused")
+  // addressed & fresh via station_connects::feishu_parse_message: @other is NOT addressed; @bot /new (text and rich post) sets addressed=true & fresh=true.
+  let p_other = station_connects::feishu_parse_message(jp("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}},\"message\":{\"message_id\":\"m1\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\",\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_other\"}}],\"content\":\"{\\\"text\\\":\\\"@_user_1 /new\\\"}\"}}"),"ou_bot")
+  debug_assert(match p_other { Some(m) => !m.addressed && !m.fresh; None => false }, "@other must not be addressed or fresh")
+  let p_bot = station_connects::feishu_parse_message(jp("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}},\"message\":{\"message_id\":\"m2\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\",\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"}}],\"content\":\"{\\\"text\\\":\\\"@_user_1 /new\\\"}\"}}"),"ou_bot")
+  debug_assert(match p_bot { Some(m) => m.addressed && m.fresh; None => false }, "@bot /new text is addressed and fresh")
+  let p_post = station_connects::feishu_parse_message(jp("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}},\"message\":{\"message_id\":\"m3\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"post\",\"content\":\"{\\\"zh_cn\\\":{\\\"title\\\":\\\"\\\",\\\"content\\\":[[{\\\"tag\\\":\\\"at\\\",\\\"user_id\\\":\\\"ou_bot\\\",\\\"user_name\\\":\\\"Bot\\\"},{\\\"tag\\\":\\\"text\\\",\\\"text\\\":\\\" /new\\\"}]]}}\"}}"),"ou_bot")
+  debug_assert(match p_post { Some(m) => m.addressed && m.fresh; None => false }, "@bot /new rich post is addressed and fresh")
+  // Normal group with threads: true: reply inside thread carries omt_+root_id -> keeps root_id; quote outside thread -> starts new thread mid.
+  debug_assert(host_connects::feishu_threads_heard_topic(dir,"fei1","om_open1","om_open1").is_ok(), "register normal thread root")
+  let ts_norm = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_norm","om_reply1","omt_xyz","om_open1",false,false,true,false,false,false)
+  debug_assert(ts_norm == "om_open1", "normal threads:true reply keeps root_id: " + ts_norm)
+  let ts_quote_norm = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_norm","om_quote1","","om_old_quoted",false,false,true,false,true,false)
+  debug_assert(ts_quote_norm == "om_quote1", "normal threads:true quote without thread_id starts new thread: " + ts_quote_norm)
+  // p2p respects direct_threads independently of group thread_mode.
+  let ts_p2p_a = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_dm","om_dm1","","",true,false,false,true,true,false)
+  let ts_p2p_b = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_dm","om_dm2","","",true,false,false,true,true,false)
+  debug_assert(ts_p2p_a == "om_dm1" && ts_p2p_b == "om_dm2", "p2p with directThreads:true splits messages")
+  let ts_p2p_flat1 = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_dm_flat","om_f1","","",true,false,true,false,true,false)
+  let ts_p2p_flat2 = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_dm_flat","om_f2","","",true,false,true,false,true,false)
+  debug_assert(ts_p2p_flat1 == "om_f1" && ts_p2p_flat2 == "om_f1", "p2p with directThreads:false stays in one conversation")
+  // Topic group: reply with omt_top1 + root_id=om_troot routes to omt_top1 and records root.
+  let ts_topic = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_top","om_treply","omt_top1","om_troot",false,true,false,false,false,false)
+  debug_assert(ts_topic == "omt_top1", "topic group routes to omt_: " + ts_topic)
+  debug_assert(host_connects::feishu_threads_topic_root(dir,"fei1","omt_top1") == Some("om_troot"), "topic root recorded")
+  // Flat normal group: follow-up + quote-reply route to current, while @bot /new (fresh=true) updates current to mid.
+  debug_assert(host_connects::feishu_threads_begin(dir,"fei1","oc_flat","om_flat0").is_ok(), "begin flat")
+  let ts_flat = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_flat","om_flat1","","",false,false,false,false,false,false)
+  debug_assert(ts_flat == "om_flat0", "flat group routes to current: " + ts_flat)
+  let ts_flat_quote = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_flat","om_flat2","","om_old_before_relay",false,false,false,false,false,false)
+  debug_assert(ts_flat_quote == "om_flat0", "flat group quote-reply still routes to relayed current conversation: " + ts_flat_quote)
+  let ts_flat_new = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_flat","om_flat_new","","",false,false,false,false,true,true)
+  debug_assert(ts_flat_new == "om_flat_new" && host_connects::feishu_threads_current(dir,"fei1","oc_flat") == Some("om_flat_new"), "@bot /new starts new conversation")
+  // Corrupt JSON on disk: write must return Err and preserve bytes instead of clobbering with {}.
+  let path = dir + "/feishu-threads.json"
+  debug_assert(station_sys::write_file_atomic(path,"{corrupt".to_bytes()), "seed corrupt")
+  debug_assert(host_connects::feishu_threads_begin(dir,"fei2","oc_2","om_2").is_err(), "corrupt file fails begin")
+  let kept = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(kept == "{corrupt", "corrupt file not clobbered: " + kept)
+  // Unwritable dir (0500): write must return Err.
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "dir2")
+  debug_assert(station_sys::chmod(dir,320), "chmod 0500")
+  debug_assert(host_connects::feishu_threads_begin(dir,"fei2","oc_2","om_2").is_err(), "unwritable dir returns Err")
+  let _ = station_sys::chmod(dir,448)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "is_local_origin_surface is true only for local still.fail chats, false for disabled external connects" {
+  debug_assert(is_local_origin_surface("chat") && is_local_origin_surface("ember"), "local chats")
+  debug_assert(!is_local_origin_surface("slack:T1") && !is_local_origin_surface("feishu:tk1") && !is_local_origin_surface("group:crew") && !is_local_origin_surface(""), "external surfaces")
 }

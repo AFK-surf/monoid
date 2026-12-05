@@ -369,7 +369,15 @@ viewer's own. A Feishu scan (`feishu_apps.pion`) is kept in Node's `<data>/feish
 link to its connect, asked on by one registrar thread (`run_registrar`, Feishu's interval, resumed as the station starts)
 and saved as its connect by itself where its context was given, once (`complete_registration`, under the registrations'
 lock, shared with an older client's save). Slack's and Feishu's stand-ins are `STILLFAIL_SLACK_API` and
-`STILLFAIL_FEISHU_API` (`tests/e2e/connects-routes.test.ts`). Not here yet: an effort checked against what the profiles
+`STILLFAIL_FEISHU_API` (`tests/e2e/connects-routes.test.ts`). A chat relayed (api/routes/hub.ts `/threads/:id/relay`,
+`/relay/people`; sessions/relay.ts) goes the same way (`relay.pion`, `relay_platforms.pion`): its places, people and
+first message asked of Slack, Feishu or the group connect's worker (`GroupOutboundCmd::Places`, `People`, `OpenTopic`)
+on the pool, the store read there through a connection of its own, what is kept (the thread, its agent joined,
+`relayed_to`, the station's words both sides, the agent told) written by the actor (`keep_relay`). Its thread is kept
+where that connect's messages find theirs (`slack:<team>`, `feishu:<tenant>`, `group:<connect>`; a Feishu reply's root
+message), so replies there reach the agent. Not here yet: the agent's first post folded into the opening message
+(`hub.openings`), and a Slack bot's own `channels:join` (the shell gives no headers, so no open channel is offered;
+one asked to join by id is joined). Not here yet: an effort checked against what the profiles
 report (accounts.ts `modelEfforts`) and a Slack 429's own `Retry-After` (the shell gives no headers: a second is waited).
 
 A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
