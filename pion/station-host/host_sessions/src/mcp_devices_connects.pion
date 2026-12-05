@@ -139,19 +139,26 @@ fn call_devices_or_connects_tool(
       return Some(Some(text_result("workspace required", true)))
     }
     if name == "phone_use" {
+      let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
+      let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
+      if is_done {
+        return Some(Some(text_result("{\"status\":\"released\"}", false)))
+      }
       let reason = field(args, "reason").trim()
       let assignee = session_created_by(db, session)
-      let adb_obj = base_codec::json_obj([
+      let adb_fields : Array[(String, base_codec::Json)] = [
         ("reason", base_codec::json_str(reason)),
         ("status", base_codec::json_str("pending")),
-      ])
+      ]
+      if reask { adb_fields.push(("reask", base_codec::json_bool(true))) }
+      let adb_obj = base_codec::json_obj(adb_fields)
       let card = base_codec::json_obj([
         ("type", base_codec::json_str("adb")),
         ("adb", adb_obj),
         ("assignee", base_codec::json_str(assignee)),
       ])
       return Some(Some(match post_system_card(w, db, session, if reason != "" { reason } else { "Request phone access" }, base_codec::json_stringify(card)) {
-        Ok(ts) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(ts)) + ",\"status\":\"pending\"}", false)
+        Ok(ts) => text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(ts)) + ",\"status\":\"pending\",\"reask\":" + (if reask { "true" } else { "false" }) + "}", false)
         Err(e) => text_result(e, true)
       }))
     }
@@ -364,9 +371,13 @@ fn call_devices_or_connects_tool(
         let home_ws = home_workspace(w, data).unwrap_or("")
         let want_ws = workspace.unwrap_or(home_ws)
         let explicit_id = field(args, "connect").trim()
+        let bot_arg = field(args, "bot").trim()
+        let save_files = match base_codec::json_get(args, "save_files") { Some(Bool(true)) => true; _ => false }
         let is_slack = name == "slack_api"
         let wanted_id = if explicit_id != "" {
           explicit_id
+        } else if is_slack && bot_arg != "" {
+          bot_arg
         } else if session_connect != "" && session_connect != "chat" {
           session_connect
         } else {
@@ -394,6 +405,7 @@ fn call_devices_or_connects_tool(
           want_ws: want_ws,
           home_ws: home_ws,
           is_slack: is_slack,
+          save_files: save_files,
           method_arg: method_arg,
           params_raw: base_codec::json_stringify(params_obj),
           slack_channel: slack_ch,
@@ -411,4 +423,48 @@ fn call_devices_or_connects_tool(
     }))
   }
   None
+}
+
+fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String {
+  let parsed = match base_codec::json_parse(resp) { Ok(Obj(fs)) => fs; _ => return resp }
+  let files_raw : Array[base_codec::Json] = []
+  let root = base_codec::json_obj(parsed)
+  match base_codec::json_get(root, "file") { Some(Obj(f)) => files_raw.push(base_codec::json_obj(f)); _ => () }
+  match base_codec::json_get(root, "files") { Some(Arr(arr)) => { for it in arr { files_raw.push(it) } }; _ => () }
+  match base_codec::json_get(root, "messages") {
+    Some(Arr(msgs)) => {
+      for m in msgs {
+        match base_codec::json_get(m, "files") { Some(Arr(arr)) => { for it in arr { files_raw.push(it) } }; _ => () }
+      }
+    }
+    _ => ()
+  }
+  let saved : Array[base_codec::Json] = []
+  let not_saved : Array[String] = []
+  let dir = job.data + "/sessions/" + job.session + "/workspace/uploads"
+  if files_raw.length() > 0 { let _ = station_sys::mkdir_mode(dir, mode=448) }
+  for f in files_raw {
+    let raw_name = { let n = field(f, "name").trim(); if n != "" { n } else { field(f, "id").trim() } }
+    let name = if raw_name == "" { "file" } else { raw_name.replace("/", "_").replace("\\", "_") }
+    let url = { let u = field(f, "url_private_download").trim(); if u != "" { u } else { field(f, "url_private").trim() } }
+    if url == "" { continue }
+    match host_connects::slack_download_private(w, job.data, job.connect_id, job.want_ws, job.home_ws, url) {
+      Ok(data_str) => {
+        let dest = dir + "/" + name
+        let bytes = data_str.to_bytes()
+        if station_sys::write_file_atomic(dest, bytes, mode=384) {
+          saved.push(base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str(dest)), ("size", base_codec::json_int(bytes.length()))]))
+        } else {
+          not_saved.push(name + ": write failed")
+        }
+      }
+      Err(e) => not_saved.push(name + ": " + e)
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = [
+    ("saved_files", base_codec::json_arr(saved)),
+    ("not_saved", base_codec::json_str(not_saved.join("\n"))),
+  ]
+  for kv in parsed { out.push(kv) }
+  base_codec::json_stringify(base_codec::json_obj(out))
 }

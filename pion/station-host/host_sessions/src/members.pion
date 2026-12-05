@@ -93,7 +93,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     }
   }
   if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
-  match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.login_route(pool,owner.stop,ask,path) { Some(r) => return r; None => () }
   match remoting.personal_mark(ask,path) { Some(r) => return Some(r); None => () }
   match remoting.personal_records(pool,ask,path) { Some(r) => return r; None => () }
   match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers) { Some(r) => return Some(r); None => () }

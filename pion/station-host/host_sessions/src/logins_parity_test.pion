@@ -1,0 +1,107 @@
+import "base_codec"
+import "sql_db"
+import "station_devices"
+import "station_store"
+import "station_sys"
+
+test "station_devices check_callback validates method, path, state, workspace isolation, and one-shot relay" {
+  let mgr = station_devices::LoginsManager::new(None)
+  let starter = station_devices::LoginStarter::{
+    by: station_devices::LoginPerson::{ email: "alice@example.com", name: "Alice" },
+    workspace: Some("ws1"),
+    chat: Some("c1"),
+    chat_title: None,
+  }
+  let v = match mgr.start_words(["gh", "auth", "login"], starter, Some(["gh", "auth", "login", "--web"]), false, 1000L) {
+    Ok(x) => x
+    Err(e) => panic(e.message)
+  }
+  let run = match mgr.get_run(v.id) { Some(r) => r; None => panic("missing run") }
+  run.step = Some(station_devices::LoginStep::Loopback)
+  run.loopback = Some(station_devices::Loopback::{ host: "127.0.0.1", port: 43210, path: "/cb", state: Some("tok-123"), post: false })
+
+  let home = station_devices::InWorkspace::{ workspace: "ws1", home: true }
+  let other_ws = station_devices::InWorkspace::{ workspace: "ws2", home: false }
+
+  // Cross-workspace viewer gets 404.
+  debug_assert(match mgr.check_callback(v.id, Some(other_ws), "GET", "/cb?state=tok-123", None) { Err(r) => r.status == 404; Ok(_) => false }, "cross-ws must 404")
+  // Wrong method / path / state get 400.
+  debug_assert(match mgr.check_callback(v.id, Some(home), "POST", "/cb?state=tok-123", None) { Err(r) => r.status == 400; Ok(_) => false }, "wrong method 400")
+  debug_assert(match mgr.check_callback(v.id, Some(home), "GET", "/wrong?state=tok-123", None) { Err(r) => r.status == 400; Ok(_) => false }, "wrong path 400")
+  debug_assert(match mgr.check_callback(v.id, Some(home), "GET", "/cb?state=bad", None) { Err(r) => r.status == 400; Ok(_) => false }, "wrong state 400")
+  // Valid callback succeeds once, then mark_relayed blocks second attempt with 409.
+  debug_assert(match mgr.check_callback(v.id, Some(home), "GET", "/cb?code=abc&state=tok-123", None) { Ok(b) => b.port == 43210; Err(_) => false }, "valid callback ok")
+  mgr.mark_relayed(v.id, Some(starter.by))
+  debug_assert(match mgr.check_callback(v.id, Some(home), "GET", "/cb?code=abc&state=tok-123", None) { Err(r) => r.status == 409; Ok(_) => false }, "second relay 409")
+}
+
+test "ProfileLogins open_browser returns 404 for unknown login and 409 when pending has no url" {
+  let pl = open_profile_logins("/tmp/sf-pl-browser-test-" + host_shim::wall_ms().to_string())
+  let r404 = pl.open_browser("missing-id")
+  debug_assert(r404.status == 404, "unknown login browser must 404")
+  pl.pending.set("l1", ProfileLogin::{
+    id: "l1", runtime: "claude", home: "/tmp/h1", state: "starting",
+    url: None, user_code: None, error: None, started_at: 1L, expires_at: 1000L,
+    created: None, create_error: None, child: None, event_id: 1L,
+    out_eof: false, err_eof: false, exited: false, exit_code: None, output: "",
+  })
+  let r409_no_url = pl.open_browser("l1")
+  debug_assert(r409_no_url.status == 409 && r409_no_url.body.contains("no sign-in page"), "no url must 409")
+  pl.pending["l1"].url = Some("https://claude.ai/login")
+  let r409_no_browser = pl.open_browser("l1")
+  debug_assert(r409_no_browser.status == 409 && r409_no_browser.body.contains("not available"), "no browser must 409")
+}
+
+test "parse_wait_spec_json parses all 5 station_version wait condition kinds and rejects invalid specs" {
+  debug_assert(match parse_wait_spec_json("pr:10307") { Ok(j) => field(j, "kind") == "pr"; Err(_) => false }, "pr spec")
+  debug_assert(match parse_wait_spec_json("fix:FB-42") { Ok(j) => field(j, "kind") == "fix"; Err(_) => false }, "fix spec")
+  debug_assert(match parse_wait_spec_json("commit:9d18ff7304") { Ok(j) => field(j, "kind") == "commit"; Err(_) => false }, "commit spec")
+  debug_assert(match parse_wait_spec_json("version:0.1.99") { Ok(j) => field(j, "kind") == "version"; Err(_) => false }, "version spec")
+  debug_assert(match parse_wait_spec_json("after:0.1.50") { Ok(j) => field(j, "kind") == "after"; Err(_) => false }, "after spec")
+  debug_assert(parse_wait_spec_json("pr:0").is_err(), "pr:0 invalid")
+  debug_assert(parse_wait_spec_json("commit:abc").is_err(), "short commit invalid")
+  debug_assert(parse_wait_spec_json("unknown:1").is_err(), "unknown kind invalid")
+}
+
+test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use reask card persistence" {
+  let dir = "/tmp/sf-logins-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec(station_store::core_schema_ddl()) { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
+  match db.run(
+    "INSERT INTO sessions(key, connect, runtime, profile, scope, workspace, token, created_by, created_at, last_active_at, ws) VALUES('s1', 'chat', 'claude', 'p', 'chat', ?1, 'tok1', 'alice@example.com', 1000, 1000, 'ws1')",
+    [base_codec::json_str(dir)],
+  ) { Ok(_) => (); Err(e) => panic("insert session failed: " + e.message) }
+  match db.run(
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES(1, 'chat', 'CHAT', '1000.1', 'Test', 'alice@example.com', 1000, 's1')",
+    [],
+  ) { Ok(_) => (); Err(e) => panic("insert thread failed: " + e.message) }
+  match db.run(
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's1', 'chat', 1000)",
+    [],
+  ) { Ok(_) => (); Err(e) => panic("insert thread_sessions failed: " + e.message) }
+  // Verify login.told workspace-scoped session lookup matches ws1 and rejects ws2.
+  let ws1_hit = match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3", [base_codec::json_str("s1"), base_codec::json_str("ws1"), base_codec::json_str("ws1")]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  let ws2_hit = match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3", [base_codec::json_str("s1"), base_codec::json_str("ws1"), base_codec::json_str("ws2")]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  debug_assert(ws1_hit && !ws2_hit, "login.told session lookup must enforce workspace isolation")
+
+  // Verify phone_use reask card entry schema on core_schema_ddl().
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("adb")),
+    ("adb", base_codec::json_obj([("reason", base_codec::json_str("debug app")), ("status", base_codec::json_str("pending")), ("reask", base_codec::json_bool(true))])),
+    ("assignee", base_codec::json_str("alice@example.com")),
+  ])
+  match db.run(
+    "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, card, at) VALUES(1, 1, 'message', '1000.2', 'agent', 's1', 'debug app', ?1, 1001)",
+    [base_codec::json_str(base_codec::json_stringify(card))],
+  ) { Ok(_) => (); Err(e) => panic("insert entry failed: " + e.message) }
+  let row = match db.first("SELECT card FROM entries WHERE thread=1 AND n=1", []) { Ok(Some(r)) => r; _ => panic("missing card entry") }
+  debug_assert(text_column(row, "card").contains("\"reask\":true"), "card persisted with reask:true")
+  db.close()
+}

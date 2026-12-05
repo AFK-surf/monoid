@@ -340,7 +340,8 @@ fn run_connect_api_job(w : World, job : ConnectApiJob) -> Unit {
         if job.is_slack && host_connects::is_slack_write_method(job.method_arg) && job.slack_channel != "" {
           record_slack_write_outcome(w, job, pjson, resp)
         }
-        text_result(resp, false)
+        let final_resp = if job.is_slack && job.save_files { save_slack_api_files(w, job, resp) } else { resp }
+        text_result(final_resp, false)
       }
       Err(e) => text_result(e, true)
     }

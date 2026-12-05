@@ -383,6 +383,33 @@ pub fn slack_api_call(
   Ok(resp)
 }
 
+pub fn slack_download_private(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  raw_url : String,
+) -> Result[String, String] {
+  let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
+  if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
+  let safe_url = validate_slack_download_url(raw_url, slack_base_url(w))?
+  let (status, body, _) = match http_request(
+    "GET",
+    safe_url,
+    [("Authorization", "Bearer " + cfg.slack_bot_token)],
+    "",
+    30000,
+  ) {
+    Ok(r) => r
+    Err(e) => return Err("Slack download failed: " + e)
+  }
+  if status < 200 || status >= 300 {
+    return Err("Slack download returned HTTP " + status.to_string())
+  }
+  Ok(body)
+}
+
 pub fn slack_post_message(
   w : World,
   data : String,

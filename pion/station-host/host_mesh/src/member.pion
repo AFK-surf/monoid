@@ -258,9 +258,13 @@ struct Members {
   builds : DeviceBuilds
   // Members' keyed writes, answered once (member_once.pion).
   once : MemberOnce
+  // Members' devices seen on this station (member_lock_parts.pion).
+  seen : SeenDevices
+  // Pre-registered TOFU device keys (member_lock_parts.pion).
+  device_keys : DeviceKeysHolder
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new()} }
 
 fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
   let id = self.issue(call)
@@ -413,6 +417,7 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
     Ok((viewer,lock_id,named,exp,iat,sid)) => {
       door.viewer = Some(viewer)
       door.lock_id = lock_id
+      self.members.seen.saw(self.client.store.data,secs,viewer,base_codec::json_get(asked,"lock"))
       self.streams_held(door)
       door.named = named
       door.exp = exp
@@ -745,6 +750,11 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd)
     return
   }
+  if api == "/lock/devices" { let (st,ans) = self.lock_devices_route(viewer,method,secs); self.member_reply(door,sid,st,"application/json",ans,zstd=want_zstd); return }
+  if api == "/lock/logs" { let (st,ans) = self.lock_logs_route(viewer,method,secs); self.member_reply(door,sid,st,"application/json",ans,zstd=want_zstd); return }
+  if api == "/lock/heads" { let (st,ans) = self.lock_heads_route(viewer,method,secs); self.member_reply(door,sid,st,"application/json",ans,zstd=want_zstd); return }
+  if api == "/lock/given" { let (st,ans) = self.lock_given_route(viewer,method,frame.body().to_string(),secs); self.member_reply(door,sid,st,"application/json",ans,zstd=want_zstd); return }
+  if api == "/lock/device-keys" { let (st,ans) = self.lock_device_keys_route(viewer,method,frame.body().to_string(),secs); self.member_reply(door,sid,st,"application/json",ans,zstd=want_zstd); return }
   if api == "/workspaces" || api.starts_with("/workspaces/") {
     match self.workspaces_route(door,sid,viewer,method,api,frame.body().to_string(),secs) { Some((status,answer)) => self.member_reply(door,sid,status,"application/json",answer,zstd=want_zstd); None => () }
     return

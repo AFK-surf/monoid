@@ -1,6 +1,8 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "sql_db"
 import "station_devices"
 import "station_sys"
@@ -179,34 +181,34 @@ fn home_of(data : String) -> Option[String] {
 // this station's agents there telling them of it.
 fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
   let session = field(request,"session")
-  if req.method() == "login.call" {
-    let by = prop(request,"by")
-    // (its chat named by the station and session it came from: one of another's never answers it, nor shares its login)
-    let starter = station_devices::LoginStarter::{by:station_devices::LoginPerson::{email:field(by,"email"),name:field(by,"name")},workspace:optional(req.workspace),chat:Some("peer:" + req.peer + ":" + session),chat_title:optional(field(request,"chatTitle"))}
-    let args = match prop(request,"args") { Obj(fs) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-    let peer = LoginPeer::{station:req.peer,workspace:req.workspace,session:session}
-    self.logins.act(args,starter,Some(peer),fn(id : String) -> Bool { match self.logins.peers.get(id) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false } },fn(r : Result[String,String]) -> Unit {
-      req.answer(match r { Ok(t) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("text",base_codec::json_str(t))]),None)); Err(e) => Err(e) })
-    })
-    self.logins_said()
-    return
-  }
-  if req.method() == "login.told" {
-    let text = field(request,"text")
-    let login = field(request,"login")
-    // (only of a login this station's agent asked that station for, in that workspace, still waited on)
-    let ours = match self.logins.sent.get(login_sent_key(req.peer,login)) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false }
-    let known = match self.db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(session),base_codec::json_str(home_of(self.data).unwrap_or("")),base_codec::json_str(req.workspace)]) { Ok(Some(_)) => true; _ => false }
-    if !ours || !known || text == "" { req.answer(Err("no such login of this station's")); return }
-    if prop(request,"ended") is Bool(true) {
-      let _ = self.logins.sent.remove(login_sent_key(req.peer,login))
-      let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session,Some(req.peer))
+  match req.method() {
+    "login.call" => {
+      let by = prop(request,"by")
+      // (its chat named by the station and session it came from: one of another's never answers it, nor shares its login)
+      let starter = station_devices::LoginStarter::{by:station_devices::LoginPerson::{email:field(by,"email"),name:field(by,"name")},workspace:optional(req.workspace),chat:Some("peer:" + req.peer + ":" + session),chat_title:optional(field(request,"chatTitle"))}
+      let args = match prop(request,"args") { Obj(fs) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+      let peer = LoginPeer::{station:req.peer,workspace:req.workspace,session:session}
+      self.logins.act(args,starter,Some(peer),fn(id : String) -> Bool { match self.logins.peers.get(id) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false } },fn(r : Result[String,String]) -> Unit {
+        req.answer(match r { Ok(t) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("text",base_codec::json_str(t))]),None)); Err(e) => Err(e) })
+      })
+      self.logins_said()
     }
-    self.notify(session,text)
-    req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]),None)))
-    return
+    "login.told" => {
+      let text = field(request,"text")
+      let login = field(request,"login")
+      // (only of a login this station's agent asked that station for, in that workspace, still waited on)
+      let ours = match self.logins.sent.get(login_sent_key(req.peer,login)) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false }
+      let known = match self.db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(session),base_codec::json_str(home_of(self.data).unwrap_or("")),base_codec::json_str(req.workspace)]) { Ok(Some(_)) => true; _ => false }
+      if !ours || !known || text == "" { req.answer(Err("no such login of this station's")); return }
+      if prop(request,"ended") is Bool(true) {
+        let _ = self.logins.sent.remove(login_sent_key(req.peer,login))
+        let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session,Some(req.peer))
+      }
+      self.notify(session,text)
+      req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]),None)))
+    }
+    _ => req.answer(Err("unknown method " + req.method()))
   }
-  req.answer(Err("unknown method " + req.method()))
 }
 
 // What the logins have to tell agents, told: here as a station notice (an ended one's cards closed), there by
@@ -231,9 +233,44 @@ fn Remoting::logins_said(self : Remoting) -> Unit {
   }
 }
 
+// Relays a validated loopback callback to the login command on the wait pool (logins/relay.ts).
+struct LoginCallbackJob {
+  stop : host_runtime::CancelToken
+  port : Int
+  method : String
+  path : String
+  headers : ImmArray[(String,String)]
+  body : String
+  ask : host_mesh::MemberAsk
+}
+
+fn LoginCallbackJob::run(self : LoginCallbackJob, w : World) -> Unit {
+  let req_headers : Array[(String,String)] = []
+  for kv in self.headers.to_array() { req_headers.push(kv) }
+  let url4 = "http://127.0.0.1:" + self.port.to_string() + self.path
+  let res = match host_connects::http_request_cancel(w,self.stop,self.method,url4,req_headers,self.body,30000) {
+    Ok(r) => Ok(r)
+    Err(_) => {
+      let url6 = "http://[::1]:" + self.port.to_string() + self.path
+      host_connects::http_request_cancel(w,self.stop,self.method,url6,req_headers,self.body,30000)
+    }
+  }
+  match res {
+    Ok((status,resp_body,_)) => {
+      let out = base_codec::json_obj([
+        ("status",base_codec::json_int(status)),
+        ("headers",base_codec::json_obj([])),
+        ("body",base_codec::json_str(base_codec::base64_encode(resp_body.to_bytes()))),
+      ])
+      self.ask.answer(200,"application/json",base_codec::json_stringify(out))
+    }
+    Err(e) => self.ask.answer(502,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("the login command did not answer: " + e))])))
+  }
+}
+
 // A member's request of the machine's logins (api/routes/logins.ts): those of their workspace; a read-only member
-// sees how they stand only.
-fn Remoting::login_route(self : Remoting, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+// sees how they stand only. Returns None if not a `/machine-logins` route; Some(None) if answered on the wait pool.
+fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::CancelToken, ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {
   if path != "/machine-logins" && !path.starts_with("/machine-logins/") { return None }
   let viewer = ask.viewer
   let inws = station_devices::InWorkspace::{workspace:viewer.workspace,home:viewer.home}
@@ -241,8 +278,8 @@ fn Remoting::login_route(self : Remoting, ask : host_mesh::MemberAsk, path : Str
   let by = station_devices::LoginPerson::{email:viewer.email,name:viewer.name}
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
-  let out = fn(status : Int, body : base_codec::Json) -> Option[host_http::Reply] { Some(host_http::Reply::{status:status,body:base_codec::json_stringify(body)}) }
-  let no = fn(status : Int, why : String) -> Option[host_http::Reply] { out(status,base_codec::json_obj([("error",base_codec::json_str(why))])) }
+  let out = fn(status : Int, body : base_codec::Json) -> Option[Option[host_http::Reply]] { Some(Some(host_http::Reply::{status:status,body:base_codec::json_stringify(body)})) }
+  let no = fn(status : Int, why : String) -> Option[Option[host_http::Reply]] { out(status,base_codec::json_obj([("error",base_codec::json_str(why))])) }
   if parts.length() == 1 && ask.method == "GET" {
     let all : Array[base_codec::Json] = []
     let listed : Array[String] = []
@@ -255,6 +292,53 @@ fn Remoting::login_route(self : Remoting, ask : host_mesh::MemberAsk, path : Str
   }
   if parts.length() < 2 { return no(404,"no route " + ask.method + " " + path) }
   let id = parts[1]
+  if ask.method == "POST" && parts.length() == 3 && parts[2] == "again" {
+    if viewer.read_only() { return no(403,"read-only") }
+    return match self.logins.again(id,inws,by) {
+      Ok(v) => { self.logins_said(); out(200,shown(v)) }
+      Err((st,msg)) => no(st,msg)
+    }
+  }
+  if ask.method == "POST" && parts.length() == 3 && parts[2] == "code" {
+    if viewer.read_only() { return no(403,"read-only") }
+    return match self.logins.to_code(id,inws,by) {
+      Ok(v) => { self.logins_said(); out(200,shown(v)) }
+      Err((st,msg)) => no(st,msg)
+    }
+  }
+  if ask.method == "POST" && parts.length() == 3 && parts[2] == "browser" {
+    if viewer.read_only() { return no(403,"read-only") }
+    return match self.logins.open_browser(id,inws) {
+      Ok(screen) => out(200,base_codec::json_obj([("screen",base_codec::json_str(screen))]))
+      Err((st,msg)) => no(st,msg)
+    }
+  }
+  if ask.method == "POST" && parts.length() == 3 && parts[2] == "callback" {
+    if viewer.read_only() { return no(403,"read-only") }
+    let body = ask.json()
+    let cb_method = field(body,"method")
+    let cb_path = field(body,"path")
+    if cb_method == "" || cb_path == "" { return no(400,"method and path") }
+    let cb_body_b64 = match base_codec::json_get(body,"body") { Some(Str(s)) => Some(s); _ => None }
+    let back = match self.logins.manager.check_callback(id,Some(inws),cb_method,cb_path,cb_body_b64) {
+      Ok(b) => b
+      Err(r) => return no(r.status,r.message)
+    }
+    let filtered : Array[(String,String)] = []
+    match base_codec::json_get(body,"headers") {
+      Some(Obj(hs)) => {
+        for kv in hs {
+          match kv.1 { Str(v) if !station_devices::is_login_hop_header(kv.0) => filtered.push((station_common::ascii_lower(kv.0),v)); _ => () }
+        }
+      }
+      _ => ()
+    }
+    let decoded_body = match cb_body_b64 { Some(b64) if b64 != "" => match base_codec::base64_decode(b64) { Some(b) => b.to_string(); None => "" }; _ => "" }
+    self.logins.manager.mark_relayed(id,Some(by))
+    self.logins_said()
+    let job = LoginCallbackJob::{stop:stop,port:back.port,method:if back.post { "POST" } else { "GET" },path:cb_path,headers:ImmArray::from_array(filtered),body:decoded_body,ask:ask}
+    return if pool.submit(Job::LoginCallback(job)) { Some(None) } else { no(503,"the station is busy; try again shortly") }
+  }
   let view = match self.logins.manager.get_for(id,Some(inws)) {
     Some(v) => v
     None => {

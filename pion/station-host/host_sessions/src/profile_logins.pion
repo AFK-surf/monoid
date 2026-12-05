@@ -45,6 +45,7 @@ struct ProfileLogins {
   pending : Map[String, ProfileLogin]
   events : Map[Int64, String]
   mut next_event : Int64
+  mut dirty : Bool
 }
 
 fn open_profile_logins(data : String, share : Option[host_upkeep::ShareHandle] = None) -> ProfileLogins {
@@ -54,6 +55,7 @@ fn open_profile_logins(data : String, share : Option[host_upkeep::ShareHandle] =
     pending: Map::new(),
     events: Map::new(),
     next_event: PROFILE_LOGIN_EVENTS,
+    dirty: false,
   }
 }
 
@@ -482,7 +484,19 @@ fn is_active_login_state(state : String) -> Bool {
   state != "done" && state != "failed" && state != "cancelled"
 }
 
+fn ProfileLogins::open_browser(self : ProfileLogins, id : String) -> host_http::Reply {
+  let p = match self.pending.get(id) {
+    Some(x) => x
+    None => return reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("no route POST /logins/" + id + "/browser"))])))
+  }
+  if p.url.is_none() {
+    return reply(409, "{\"error\":\"no sign-in page to open yet\"}")
+  }
+  reply(409, "{\"error\":\"station browser is not available\"}")
+}
+
 fn ProfileLogins::delay(self : ProfileLogins, now : Int64) -> Int64 {
+  if self.dirty { return 0L }
   let mut best = -1L
   for id in self.pending.keys() {
     let p = self.pending[id]
@@ -495,7 +509,8 @@ fn ProfileLogins::delay(self : ProfileLogins, now : Int64) -> Int64 {
 
 // Expires any pending sign-in past `expires_at` (15 min, matching `station/src/accounts/login.ts:441`).
 fn ProfileLogins::tick(self : ProfileLogins, now : Int64) -> Bool {
-  let mut changed = false
+  let mut changed = self.dirty
+  self.dirty = false
   for id in self.pending.keys() {
     let p = self.pending[id]
     if !is_active_login_state(p.state) || now < p.expires_at { continue }
