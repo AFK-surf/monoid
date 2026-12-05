@@ -53,6 +53,7 @@ test "b6c1b moved: catch-up reads every page before reconciling and keeps live m
   let stream = SimStation::new(rt)
   let core = ch_core(rt, source)
   let st = ch_st("st1")
+  b6b_event(core, "chat-moved", b6b_moved_row("returned-while-away", "st2", 11, 32))
   core.attach_station_transport(st, b6b_sim_with_http(stream, source))
   core.start()
   rt.advance(10)
@@ -68,9 +69,11 @@ test "b6c1b moved: catch-up reads every page before reconciling and keeps live m
   let _ = rt.run_ready()
   let second = "/moved?after=1499&limit=500"
   ch_must(source.count("GET", second) == 1, "another page asked by the last session")
+  ch_must(b6b_moved_to(core, st, "returned-while-away").is_some(), "an unfinished snapshot cannot remove an old route")
   b6b_event(core, "chat-moved", b6b_moved_row("fresh", "st3", 10, 31))
   source.answer("GET", second, 200, "{\"moved\":[" + b6b_moved_row("last", "st2", 8, 41) + "]}")
   let _ = rt.run_ready()
+  ch_must(b6b_moved_to(core, st, "returned-while-away").is_none(), "a complete snapshot lets go of a move that ended while offline")
   let a = b6b_required(b6b_moved_to(core, st, "last"))
   let b = b6b_required(b6b_moved_to(core, st, "1499"))
   ch_must(a.station == ch_st("st2") && a.thread == Some(8) && a.there == Some(19), "an SSE move wins over a later page")
@@ -241,7 +244,7 @@ test "b6c1b pace: subscribe, use v2 revisions, refetch a foreign base and reread
   b6b_event(core, "usage", "{}")
   station.answer("GET", path + "&sinceRev=r%3A1", 200, "{\"delta\":true,\"base\":\"foreign\",\"rev\":\"r:2\",\"keep\":[],\"profiles\":{}}")
   let _ = rt.run_ready()
-  station.answer("GET", path, 200, "{\"profiles\":{\"p1\":{\"quotas\":[],\"spend\":[{\"hour\":1,\"scope\":\"\",\"weight\":2}]}},\"rev\":\"r:3\",\"nowAt\":50}")
+  station.answer("GET", path, 200, "{\"profiles\":{\"p1\":{\"quotas\":[],\"spend\":[{\"hour\":1,\"scope\":\"\",\"weight\":2}]}},\"rev\":\"r:3\",\"nowAt\":50,\"speedHours\":[{\"at\":0,\"model\":\"claude-opus-5-5\",\"output\":500,\"ms\":1000}]}")
   let _ = rt.run_ready()
   stream.drop_stream()
   let _ = rt.run_ready()
@@ -261,6 +264,9 @@ test "b6c1b pace: subscribe, use v2 revisions, refetch a foreign base and reread
   let cached = match cached { Some(frame) => Some(frame); None => Some(ch_later(cold, 2)) }
   let value = b6b_wire_value(cached, "value")
   ch_must(j_int(value, "nowAt") == 50 && base_codec::json_stringify(value).contains("\"weight\":2"), "a fresh core exposes the saved history before the station replies")
+  let overview = ch_topic(cold, 3, "{\"topic\":\"profilesOverview\",\"scope\":\"" + CH_WS + "\"}")
+  let shown = base_codec::json_stringify(overview)
+  ch_must(shown.contains("\"speed\":") && shown.contains("500"), "the real overview projects the station's persisted speed history: " + shown)
   cold.stop()
 }
 
@@ -401,6 +407,15 @@ test "b6c1b contact: response without events, cadence, clock correction and clos
   let _ = rt.run_ready()
   core.stop()
   ch_must(b6b_kept_contact(core, st) == 1700000108L, "shutdown flushes contact inside the normal cadence")
+  let cold = ClientCore::new(CH_WS, st, rt, core.db, station.transport(), fn() -> Unit {})
+  let _ = cold.set_db_account_sub("u-alice")
+  cold.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  cold.set_choose_host(fn(_ : String) -> Bool { false }, fn() -> Int64 { now[0] + 120000L })
+  cold.note_station_link(st, ConnectionState::Disconnected("stopped"))
+  let shown = ch_topic(cold, 2, "{\"topic\":\"station\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st + "\"}")
+  let (state, _) = present::station_state(false, false, "", Some(1700000108.0), true, 0.0, cold.station_clock())
+  ch_must(j_str(shown, "stateText") == state, "the station page reads the saved last-online time after restart: " + base_codec::json_stringify(shown))
+  cold.stop()
 }
 
 test "b6c1b notice: the first call on a cold link reads the target page and commits before replying" {

@@ -816,4 +816,5 @@ test "b6c1b streams: a stopped live response keeps the decoded bytes while trunc
   }
   sx_must(closed.length() == 2 && closed[0] == 1 && closed[1] == 1, "both decoders close")
   core.stop()
+  host.clear()
 }
