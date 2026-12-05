@@ -483,6 +483,11 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     }, fn(p, kind) {
       if grouped {
         sf::style_node(p, fn() { sf::ask_foot }, loc="src/sfapp/settings/vault_ask_node.mbt:508:11-508:51@stillfail")
+      } else if kind == 4 {
+        // (存入 and 保存到 Bitwarden side by side as the foot's own buttons are: where they have not the room on one
+        // line, the second goes on to a line over the first, the first kept in the foot's start corner)
+        sf::style_node(p, fn() { sf::ask_foot.then(ui::css("w=Full")) })
+        p.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true) |> ignore
       }
       if kind != 3 {
         primary(p, kind)
