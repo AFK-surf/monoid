@@ -37,7 +37,7 @@ fn adb_phone_of(supported? : Bool, developer? : Bool, wireless? : Bool, wifi? : 
 ///|
 /// The native calls asked so far by `name`.
 fn asked_native(t : ui::Tester, name : String) -> Array[mbt_compat::MbtJson] {
-  mbt_compat::arr_map(mbt_compat::arr_filter(t.native_asked(), fn(a) { a.0 == name }), fn(a) { a.1 })
+  mbt_compat::arr_map(mbt_compat::arr_filter(t.native_asked(), fn(a) { a.0 == name }), fn(a) { mbt_compat::json_of_codec(a.1) })
 }
 
 ///|
@@ -45,7 +45,7 @@ fn asked_native(t : ui::Tester, name : String) -> Array[mbt_compat::MbtJson] {
 /// motions run to their declared end: nothing left waited on or moving.
 fn adb_done(t : ui::Tester) -> Unit {
   for c in t.native_calls() {
-    t.answer_native(c.0, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))
+    t.answer_native(c.0, mbt_compat::json_to_codec(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
   }
   t.draw()
   sfapptest::to_bar_rest(t)
@@ -61,7 +61,7 @@ test "共享调试 on a phone no chat holds: its switch and the chats alone, the
   let calls = t.native_calls()
   { let __mbt_aa_1 = calls.length(); let __mbt_aa_2 = 1; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at adb_test.mbt:49") } }
   { let __mbt_aa_3 = calls[0].1; let __mbt_aa_4 = "adb.phone"; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at adb_test.mbt:50") } }
-  t.answer_native(calls[0].0, adb_phone_of(developer=false))
+  t.answer_native(calls[0].0, mbt_compat::json_to_codec(adb_phone_of(developer=false)))
   t.draw()
   t.run_for(ui::move_most_ms)
   let said = mbt_compat::arr_map(t.words(), fn(w) { w.0 })
@@ -96,7 +96,7 @@ fn phone_chat_calls(mode : String, phone? : mbt_compat::MbtJson) -> (ui::Tester,
   t.run_for(ui::move_most_ms)
   for c in t.native_calls() {
     if c.1 == "adb.phone" {
-      t.answer_native(c.0, phone)
+      t.answer_native(c.0, mbt_compat::json_to_codec(phone))
     }
   }
   t.draw()
@@ -156,7 +156,7 @@ test "an agent's request for this phone refused via the top-right ×: adb.decide
   t.run_for(ui::move_most_ms)
   for c in t.native_calls() {
     if c.1 == "adb.phone" {
-      t.answer_native(c.0, adb_phone_of(wireless=true))
+      t.answer_native(c.0, mbt_compat::json_to_codec(adb_phone_of(wireless=true)))
     }
   }
   t.draw()
@@ -187,12 +187,12 @@ test "共享调试: granted, the app turns Wireless debugging on itself; the hos
   t.draw()
   { let __mbt_aa_50 = asked_native(t, "adb.switch").length(); let __mbt_aa_51 = 1; if !(__mbt_aa_50 == __mbt_aa_51) { panic("assert_eq failed at adb_test.mbt:179") } }
   // the host's answer: on; the phone asked again, as the host says it now
-  t.answer_native(t.native_calls()[0].0, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("on", mbt_compat::MbtJson::True)])))
+  t.answer_native(t.native_calls()[0].0, mbt_compat::json_to_codec(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("on", mbt_compat::MbtJson::True)]))))
   t.draw()
   t.draw()
   let again = t.native_calls()
   { let __mbt_aa_52 = mbt_compat::arr_map(again, fn(c) { c.1 }); let __mbt_aa_53 = ["adb.phone"]; if !(__mbt_aa_52 == __mbt_aa_53) { panic("assert_eq failed at adb_test.mbt:185") } }
-  t.answer_native(again[0].0, adb_phone_of(wireless=true, can_switch=true))
+  t.answer_native(again[0].0, mbt_compat::json_to_codec(adb_phone_of(wireless=true, can_switch=true)))
   t.draw()
   t.run_for(ui::move_most_ms)
   // all it needs on, its stations holding it: nothing left to say
@@ -222,7 +222,7 @@ test "共享调试 on a host with no adb at all (a computer's): no card saying a
   adb_done(t)
   // the host says the phone has no Wireless debugging: why, and the chats said of this phone
   let t = sfapptest::settings_tester("adb:", loc="src/sfapp_pages_test/adb_test.mbt:215:11-215:34@stillfail")
-  t.answer_native(t.native_calls()[0].0, adb_phone_of(supported=false))
+  t.answer_native(t.native_calls()[0].0, mbt_compat::json_to_codec(adb_phone_of(supported=false)))
   t.draw()
   { let __mbt_aa_63 = t.find("需要 Android 11 及以上：此设备不支持无线调试") is Some(_); if !(__mbt_aa_63) { panic("assertion failed at adb_test.mbt:218: expected true") } }
   { let __mbt_aa_64 = t.find("现在没有对话在用这台手机") is Some(_); if !(__mbt_aa_64) { panic("assertion failed at adb_test.mbt:219: expected true") } }

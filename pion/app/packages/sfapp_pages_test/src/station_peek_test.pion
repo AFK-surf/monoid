@@ -517,7 +517,7 @@ test "共享调试 opened from a wide chat: beside it in a tab, the chats' sideb
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat(r)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_peek_test.mbt:509:11-509:101@stillfail")
-  t.native_answers("adb.phone", fn(_) { adb_phone_of(wireless=true) })
+  t.native_answers("adb.phone", fn(_) { mbt_compat::json_to_codec(adb_phone_of(wireless=true)) })
   t.run_for(ui::move_most_ms)
   sfbase::open_page(.Setting(settings::Route::AdbShare("ws1/st1")))
   t.run_for(ui::move_most_ms)
