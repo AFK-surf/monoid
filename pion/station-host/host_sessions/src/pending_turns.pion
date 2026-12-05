@@ -541,7 +541,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
             owner.borrow.release_slot(key)
             owner.borrow.sync_local_active(owner)
             owner.failed_input.set(key,newest)
-            finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,opener=owner.opener)?
+            finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,opener=owner.opener,remote_live=owner.remote_live)?
           }
           Ok(_) => {
             let tid_live = match batch.live_thread { Num(d,_) if d>0.0 => d.to_int64(); _ => 0L }
@@ -549,7 +549,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
             owner.active[key].pending = Some(pending)
             owner.active[key].thread_id = tid_live
             owner.active[key].trigger_ts = batch.trigger_ts
-            group_notify_live(owner.group_bridge,db,home_workspace(w,owner.data).unwrap_or(""),key,tid_live,"working",trigger_ts=trig_ts)
+            group_notify_live(owner.group_bridge,db,home_workspace(w,owner.data).unwrap_or(""),key,tid_live,"working",trigger_ts=trig_ts,data=owner.data,remote_live=owner.remote_live)
           }
         }
       }

@@ -86,9 +86,14 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
       }
     }
     let method = field(ask,"method")
-    let copy = if method == "session.create" || method == "session.create.speed" || method == "session.open" { base_codec::json_null() } else { prop(ask,"presetCopy") }
+    let wants_preset = match method {
+      "session.create.preset" | "session.create.preset.speed" | "session.create.preset.tui" => true
+      "session.create" | "session.create.speed" | "session.open" => false
+      _ => false
+    }
+    let copy = if wants_preset { prop(ask,"presetCopy") } else { base_codec::json_null() }
     if !(copy is Null) && (field(copy,"name").trim() == "" || field(copy,"name").length() > 128) { return Err(reject("presetCopy: a preset needs a name")) }
-    if method.starts_with("session.create.preset") && copy is Null { return Err(reject("presetCopy: a preset needs a name")) }
+    if wants_preset && copy is Null { return Err(reject("presetCopy: a preset needs a name")) }
     let model_copy = prop(copy,"model")
     let requested = optional(field(model_copy,"runtime")).unwrap_or(field(ask,"runtime"))
     let model = match optional(field(model_copy,"model")) { Some(v) => Some(v); None => optional(field(ask,"model")) }

@@ -99,6 +99,9 @@ fn format_search_groups(raw : String) -> String {
 
 enum Job {
   PeerRead(PeerRead)
+  PeerConnectCall(PeerConnectCall)
+  PeerConnectForward(PeerConnectForward)
+  PeerConnectBots(PeerConnectBotsBroadcast)
   Tool(StationTool)
   Grant(GrantJob)
   BrowserCall(BrowserCall)
@@ -304,10 +307,10 @@ struct ConnectPostJob {
 struct ConnectFetchJob {
   stop : host_runtime::CancelToken
   data : String
+  plane : Option[host_mesh::PlaneInbox]
   comma_bridge : host_connects::CommaBridge
   group_bridge : host_connects::GroupBridge
-  is_group : Bool
-  is_weixin : Bool
+  surface : String
   session : String
   to_thread : String
   file_ids : ImmArray[String]
@@ -345,6 +348,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
             continue
           }
           Some(PeerRead(job)) => job.run(w)
+          Some(PeerConnectCall(job)) => job.run(w)
+          Some(PeerConnectForward(job)) => job.run(w)
+          Some(PeerConnectBots(job)) => job.run(w)
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
           Some(ConnectApi(job)) => run_connect_api_job(w, job)
@@ -426,6 +432,8 @@ fn WaitPool::stop(self : WaitPool) -> Unit {
 fn refuse_wait_job(job : Job) -> Unit {
   match job {
     PeerRead(j) => j.ask.answer(Err("station stopping"))
+    PeerConnectCall(j) => { j.ask.discard_spool(); j.ask.answer(Err("station stopping")) }
+    PeerConnectForward(_) | PeerConnectBots(_) => ()
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)

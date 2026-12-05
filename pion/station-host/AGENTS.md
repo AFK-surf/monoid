@@ -517,8 +517,8 @@ report (accounts.ts `modelEfforts`) and a Slack 429's own `Retry-After` (the she
 A chat here of a thread of a connect another station runs (connects/remote.ts, workspace.ts `taken`) takes that
 connect's events as that station hands them (`connect.event`, host_sessions `remote_connects.pion`: the connect known here
 as `<id>@<origin>`, what its station said of it kept in `<data>/remote-connects.json` in Node's shape), and its
-`chat_post` there goes back through that station (`connect.call` `post` in Node's arguments, on the wait pool); a file
-with it is refused with the reason, never dropped.
+`chat_post` there goes back through that station (`connect.call` `upload` then `post` in Node's arguments, on the wait
+pool; deferred inbound files are fetched via `connect.call` `download` with local cache reuse).
 
 For a workspace with a connector-capable Hub, an owner or admin can prepare, finish, or abort a move to the
 Hub, or import a stopped Hub connector (`POST /connects/:id/hub/{prepare,finish,abort,import}`). Prepare pauses the

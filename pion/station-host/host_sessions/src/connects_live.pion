@@ -64,10 +64,11 @@ fn find_workspace_thread_in_tx(
   home_ws_str : String,
   connect_id : String,
 ) -> Result[(Option[(Int64, String)], String), sql_db::SqlError] {
-  let ws_scope = if target_ws_str != "" { target_ws_str } else { connect_id }
+  let ws_scope = if target_ws_str != "" && connect_id != "" { target_ws_str + ":" + connect_id } else if target_ws_str != "" { target_ws_str } else { connect_id }
   let scoped_surf = base_surface + "@" + ws_scope
+  let legacy_surf = if target_ws_str != "" { base_surface + "@" + target_ws_str } else { scoped_surf }
   let owned = t.first(
-    "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)=?5) OR (?5='' AND m.connect=?7))) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5) OR (?5='' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
+    "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND (?5='' OR COALESCE(s.ws,?6)=?5) AND (?7='' OR m.connect=?7)) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5) OR (?7<>'' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
     [
       base_codec::json_str(channel),
       base_codec::json_str(thread_ts),
@@ -76,6 +77,7 @@ fn find_workspace_thread_in_tx(
       base_codec::json_str(target_ws_str),
       base_codec::json_str(home_ws_str),
       base_codec::json_str(connect_id),
+      base_codec::json_str(legacy_surf),
     ],
   )?
   match owned {
@@ -92,14 +94,7 @@ fn find_workspace_thread_in_tx(
 
 // Handles an inbound Slack or Feishu message event on the sessions actor thread.
 // Returns true if a new deliverable message was inserted so the actor runs deliver_pending.
-fn handle_connect_inbound_in_db(
-  db : sql_db::Db,
-  data : String,
-  home_ws : Option[String],
-  now : Int64,
-  ev : host_connects::ConnectInboundEvent,
-  hub_description : base_codec::Json = base_codec::json_null(),
-) -> Result[Bool, String] {
+fn handle_connect_inbound_in_db(db : sql_db::Db, data : String, home_ws : Option[String], now : Int64, ev : host_connects::ConnectInboundEvent, hub_description : base_codec::Json = base_codec::json_null(), quoted : String = "", quoted_text : String = "", quoted_files_json : String = "") -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
     let mut binding_ok = false
@@ -269,15 +264,16 @@ fn handle_connect_inbound_in_db(
     } else {
       None
     }
+    let (final_text, final_files_json) = apply_quoted_context_in_tx(t, tid, ev.text, ev.files_json, quoted, quoted_text, quoted_files_json)?
     let msg = station_store::NewMessage::{
       thread: tid,
       ts: optional(ev.message_ts),
       author_kind: "person",
       author: ev.author,
       agent_identity: None,
-      text: Some(ev.text),
+      text: Some(final_text),
       attachments: final_attachments,
-      quotes: None,
+      quotes: optional(quoted),
       declared: None,
       client: None,
       card: None,
@@ -285,10 +281,30 @@ fn handle_connect_inbound_in_db(
       proposal: None,
       at: now,
     }
-    let (inserted_n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=[target_key])?
+    let (entry_n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=[target_key])?
     if deferred_items.length() > 0 {
       let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
-      insert_weixin_deferred_files_in_tx(t, tid, inserted_n, ev.connect_id, binding_id, deferred_items)?
+      insert_weixin_deferred_files_in_tx(t, tid, entry_n, ev.connect_id, binding_id, deferred_items)?
+    }
+    if final_files_json != "" {
+      match base_codec::json_parse(final_files_json) {
+        Ok(Arr(fs)) => {
+          for i in 0..<fs.length() {
+            let f = fs[i]
+            let fid = field(f, "id")
+            let url = field(f, "url")
+            if fid == "" && url == "" { continue }
+            let name = optional(field(f, "name")).unwrap_or("file")
+            let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
+            let thumb_url = optional(field(f, "thumbUrl")).unwrap_or(field(f, "thumb_url"))
+            let _ = t.run(
+              "INSERT OR REPLACE INTO deferred_files(thread,n,file_id,name,size,url,ord,thumb_url) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n), base_codec::json_str(fid), base_codec::json_str(name), sql_db::int64_to_json(size), base_codec::json_str(url), base_codec::json_int(i), nullable_text(thumb_url)],
+            )?
+          }
+        }
+        _ => ()
+      }
     }
     Ok(true)
   })
@@ -507,49 +523,6 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
   wdb.close()
 }
 
-fn persist_group_outbound_in_tx(
-  t : sql_db::Db,
-  tid : Int64,
-  session : String,
-  identity : String,
-  state : String,
-  card_raw : Option[String],
-  edit_ts_opt : Option[String],
-  posted_ts : String,
-  text : String,
-  now : Int64,
-) -> Result[Int64, sql_db::SqlError] {
-  match edit_ts_opt {
-    Some(ets) if ets != "" => append_group_edit_in_tx(t, tid, ets, "agent", session, text, now)
-    _ => {
-      if posted_ts != "" {
-        match station_store::message_number_at(t, tid, posted_ts)? {
-          Some(n) => return Ok(n)
-          None => ()
-        }
-      }
-      let msg = station_store::NewMessage::{
-        thread: tid,
-        ts: optional(posted_ts),
-        author_kind: "agent",
-        author: session,
-        agent_identity: if identity != "" { Some(identity) } else { None },
-        text: Some(text),
-        attachments: None,
-        quotes: None,
-        declared: optional(state),
-        client: None,
-        card: card_raw,
-        options: None,
-        proposal: None,
-        at: now,
-      }
-      let (inserted_n, _) = station_store::insert_message_in_tx(t, msg)?
-      Ok(inserted_n)
-    }
-  }
-}
-
 fn wx_session_failed_outcome(error : String) -> host_connects::WeixinSendOutcome {
   host_connects::WeixinSendOutcome::{
     ok: false,
@@ -692,7 +665,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
     text_result("station stopping", true)
   } else {
     let mut posted_attachments : Option[String] = None
-    let remote = remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array())
+    let remote = remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session)
     let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_group {
       group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
     } else if job.is_comma {
@@ -986,12 +959,14 @@ fn run_connect_fetch_job(w : World, job : ConnectFetchJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
-    let dl = if job.is_group {
+    let dl = if job.surface.starts_with("group:") && !is_remote_thread_connect(job.data, job.session, job.to_thread) {
       group_download_inbound_files(w, job.group_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
-    } else if job.is_weixin {
+    } else if job.surface.starts_with("weixin:") {
       weixin_download_inbound_files(w, job.data, job.session, job.to_thread, job.file_ids.to_array())
-    } else {
+    } else if job.surface.starts_with("comma:") {
       comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
+    } else {
+      remote_or_local_download_inbound_files(w, job.stop, job.plane, job.data, job.session, job.to_thread, job.file_ids.to_array())
     }
     match dl {
       Ok(paths) => text_result("Fetched files:\n" + paths.join("\n"), false)

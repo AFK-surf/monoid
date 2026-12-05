@@ -114,6 +114,9 @@ pub enum GroupOutboundCmd {
   Places(Channel[Result[String, String]])
   People(String, Channel[Result[String, String]])
   OpenTopic(String, String, String, Channel[Result[Bool, String]])
+  DownloadRaw(String, String, String, Channel[Result[String, String]])
+  History(String, String, String, String, Int, Int64, Channel[Result[String, String]])
+  LookupName(Bool, String, Channel[Result[Option[String], String]])
 }
 
 pub fn group_post_timeout_ms(w : World) -> Int64 {
