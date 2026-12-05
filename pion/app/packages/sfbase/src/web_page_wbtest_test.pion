@@ -14,7 +14,7 @@ test "web_link: http(s) inside, other schemes the system's, those that run or re
   wp_check(web_link("  http://example.com  ") == WebLink::Inside("http://example.com"), "http, trimmed")
   wp_check(web_link("https://notstill.fail.example.com/") == WebLink::Inside("https://notstill.fail.example.com/"), "a site only named like the cloud's")
   wp_check(web_link("HTTPS://Example.com/") == WebLink::Inside("HTTPS://Example.com/"), "a scheme in capitals")
-  for href in ["https://still.fail/w/ws1/s/st1/adb", "https://app.youdid.wtf/x", "https://APP.Monoid.Build:443/y", "mailto:a@example.com", "slack://channel?id=1", "itms-beta://", "tel:+123", "feishu://x"] {
+  for href in ["https://still.fail./w/ws1", "https://app.still.fail../x", "https://still.fail/w/ws1/s/st1/adb", "https://app.youdid.wtf/x", "https://APP.Monoid.Build:443/y", "mailto:a@example.com", "slack://channel?id=1", "itms-beta://", "tel:+123", "feishu://x"] {
     wp_check(web_link(href) == WebLink::Outside, "the system's: " + href)
   }
   for href in [
@@ -44,4 +44,20 @@ test "web_host: the site of an address" {
   wp_check(web_host("https://www.example.com:8080/a?b#c") == "www.example.com:8080", "with a port and a path")
   wp_check(web_host("http://example.com") == "example.com", "alone")
   wp_check(web_host("example.com") == "", "no scheme")
+}
+
+///|
+test "web_scheme_refused, web_link_is_page: refused before the core is asked; pages of the open web, the clouds' own too" {
+  for href in ["javascript:alert(1)", " JAVASCRIPT:x", "file:///etc/passwd", "data:,x", "blob:x"] {
+    wp_check(web_scheme_refused(href), "refused: " + href)
+  }
+  for href in ["https://example.com", "mailto:a@b.c", "/relative", "example.com", ""] {
+    wp_check(!web_scheme_refused(href), "not a refused scheme: " + href)
+  }
+  for href in ["https://example.com/a", "HTTPS://Example.com", "https://still.fail/x"] {
+    wp_check(web_link_is_page(href), "a page: " + href)
+  }
+  for href in ["mailto:a@b.c", "slack://x", "javascript:x", "https://user:pass@example.com/", "https://exa mple.com"] {
+    wp_check(!web_link_is_page(href), "not a page: " + href)
+  }
 }

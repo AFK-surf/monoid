@@ -575,31 +575,31 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   }, answer=fn(name) { if name == "link.parse" { sffixture::fixture_link_parse(chat_url) } else { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()) } }, platform=0)
   { let __mbt_aa_90 = t.find("集群监控") is Some(_); if !(__mbt_aa_90) { panic("assertion failed at chat_parity_wbtest.mbt:686: expected true") } }
   { let __mbt_aa_91 = t.find(":8080") is Some(_); if !(__mbt_aa_91) { panic("assertion failed at chat_parity_wbtest.mbt:687: expected true") } }
-  // 1. Right-click web service capsule: offers 打开服务, 在浏览器中打开链接, 复制链接 (not 打开对话).
+  // 1. Right-click web service capsule: offers 打开服务, 在系统浏览器中打开, 复制链接 (not 打开对话).
   let (sx, sy, sw, sh) = t.run_rects("集群监控")[0]
   t.right_click(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(sf::presented_rest() - t.time())
   { let __mbt_aa_92 = t.find("打开服务") is Some(_); let __mbt_aa_93 : String = "service menu offers 打开服务"; if !(__mbt_aa_92) { panic("assertion failed at chat_parity_wbtest.mbt:692: " + __mbt_aa_93) } }
-  { let __mbt_aa_94 = t.find("在浏览器中打开链接") is Some(_); let __mbt_aa_95 : String = "service menu offers 在浏览器中打开链接"; if !(__mbt_aa_94) { panic("assertion failed at chat_parity_wbtest.mbt:693: " + __mbt_aa_95) } }
+  { let __mbt_aa_94 = t.find("在系统浏览器中打开") is Some(_); let __mbt_aa_95 : String = "service menu offers 在系统浏览器中打开"; if !(__mbt_aa_94) { panic("assertion failed at chat_parity_wbtest.mbt:693: " + __mbt_aa_95) } }
   { let __mbt_aa_96 = t.find("复制链接") is Some(_); let __mbt_aa_97 : String = "service menu offers 复制链接"; if !(__mbt_aa_96) { panic("assertion failed at chat_parity_wbtest.mbt:694: " + __mbt_aa_97) } }
   { let __mbt_aa_98 = t.find("打开对话") is Option::None; let __mbt_aa_99 : String = "service menu must not offer 打开对话"; if !(__mbt_aa_98) { panic("assertion failed at chat_parity_wbtest.mbt:695: " + __mbt_aa_99) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(sf::presented_rest() - t.time())
-  // 2. Right-click chat link: offers 打开对话, 在浏览器中打开链接, 复制链接 (not 打开服务).
+  // 2. Right-click chat link: offers 打开对话, 在系统浏览器中打开, 复制链接 (not 打开服务).
   let (cx, cy, cw, ch) = t.run_rects("目标对话")[0]
   t.right_click(cx + cw / 2.0, cy + ch / 2.0)
   t.run_for(sf::presented_rest() - t.time())
   { let __mbt_aa_100 = t.find("打开对话") is Some(_); let __mbt_aa_101 : String = "chat menu offers 打开对话"; if !(__mbt_aa_100) { panic("assertion failed at chat_parity_wbtest.mbt:702: " + __mbt_aa_101) } }
-  { let __mbt_aa_102 = t.find("在浏览器中打开链接") is Some(_); let __mbt_aa_103 : String = "chat menu offers 在浏览器中打开链接"; if !(__mbt_aa_102) { panic("assertion failed at chat_parity_wbtest.mbt:703: " + __mbt_aa_103) } }
+  { let __mbt_aa_102 = t.find("在系统浏览器中打开") is Some(_); let __mbt_aa_103 : String = "chat menu offers 在系统浏览器中打开"; if !(__mbt_aa_102) { panic("assertion failed at chat_parity_wbtest.mbt:703: " + __mbt_aa_103) } }
   { let __mbt_aa_104 = t.find("复制链接") is Some(_); let __mbt_aa_105 : String = "chat menu offers 复制链接"; if !(__mbt_aa_104) { panic("assertion failed at chat_parity_wbtest.mbt:704: " + __mbt_aa_105) } }
   { let __mbt_aa_106 = t.find("打开服务") is Option::None; let __mbt_aa_107 : String = "chat menu must not offer 打开服务"; if !(__mbt_aa_106) { panic("assertion failed at chat_parity_wbtest.mbt:705: " + __mbt_aa_107) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(sf::presented_rest() - t.time())
-  // 3. Right-click external web link: offers 在浏览器中打开链接, 复制链接 only.
+  // 3. Right-click external web link: offers 打开链接 (the app's browser), 在系统浏览器中打开, 复制链接; nothing of a chat or a service.
   let (ex, ey, ew, eh) = t.run_rects("外部文档")[0]
   t.right_click(ex + ew / 2.0, ey + eh / 2.0)
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_108 = t.find("在浏览器中打开链接") is Some(_); let __mbt_aa_109 : String = "external menu offers 在浏览器中打开链接"; if !(__mbt_aa_108) { panic("assertion failed at chat_parity_wbtest.mbt:712: " + __mbt_aa_109) } }
+  { let __mbt_aa_108 = t.find("在系统浏览器中打开") is Some(_); let __mbt_aa_109 : String = "external menu offers 在系统浏览器中打开"; if !(__mbt_aa_108) { panic("assertion failed at chat_parity_wbtest.mbt:712: " + __mbt_aa_109) } }
   { let __mbt_aa_110 = t.find("复制链接") is Some(_); let __mbt_aa_111 : String = "external menu offers 复制链接"; if !(__mbt_aa_110) { panic("assertion failed at chat_parity_wbtest.mbt:713: " + __mbt_aa_111) } }
   { let __mbt_aa_112 = t.find("打开服务") is Option::None && t.find("打开对话") is Option::None; let __mbt_aa_113 : String = "external menu has no in-app open items"; if !(__mbt_aa_112) { panic("assertion failed at chat_parity_wbtest.mbt:714: " + __mbt_aa_113) } }
   t.key_told(ui::key_escape, 0, t.time())

@@ -10,7 +10,6 @@
 
 import "sf"
 import "sfbase"
-import "ui"
 
 // A link held in a message: its own menu, open it or copy it, rather than the message's (picking its words) and rather
 // than the link opening as the finger lifts; a tap stays the link's. The library's link menu (@sf.link_menu), presented
@@ -26,8 +25,8 @@ fn link_menu_at(href : String, x : Double, top : Double, bottom : Double) -> Uni
   if web {
     before.push(Some(sf::menu_item_of(sfbase::tr("web-pages.webPage.open"), fn() { sfbase::open_link(href) }, icon="web")))
   }
-  sf::link_menu_items(href, from=sf::Beside::At(x, top, 0.0, bottom - top), before=before, open_words=if web { sfbase::tr("web-pages.webPage.openInSystem") } else { "" }, fn() {
-    if web { ui::open_url(href) |> ignore } else { sfbase::open_link(href) }
+  sf::link_menu_items(href, from=sf::Beside::At(x, top, 0.0, bottom - top), before=before, open_words=if web { sfbase::tr("web-pages.webPage.openInSystem") } else { "" }, opens=sfbase::web_link_is_page(href), fn() {
+    if web { sfbase::open_in_system(href) } else { sfbase::open_link(href) }
   }, fn() {
     sfbase::copy_out(href, said=sfbase::tr("common.link.copied"))
   })

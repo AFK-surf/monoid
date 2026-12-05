@@ -11,12 +11,12 @@ import "view"
 // take it) over its stage (the browser's view, or why it did not load). Where a window of its own draws it, the page it
 // left says so in its place (web_page_held_node): 移回此处, 跳转到窗口. The frame puts it where it goes: the phone's
 // stack a page of its own under its nav bar (`Narrow`), the wide frame over all of it (sfapp's wide_page), a window of
-// its own alone (`Lone`: its way back 移回主窗口, the window's title its page's).
+// its own alone (`Lone`: its way back 移回主窗口 at the bar's end, the window's title its page's).
 
 ///|
 /// How a page of the open web is drawn (web_page_node's): over the app's stack on a phone (`Narrow`: its nav bar's
 /// back, the bar of keys under it), over all of the wide frame (`Wide`: one bar, the window's top row), or alone in a
-/// window of its own (`Lone`: one bar, the window's top row, its way back 移回主窗口).
+/// window of its own (`Lone`: one bar, the window's top row, its way back 移回主窗口 at its end).
 
 #derive(Eq)
 pub enum WebPageIn {
@@ -89,19 +89,27 @@ fn web_bar_row(parent : view::View, way : WebPageIn) -> view::View {
 }
 
 ///|
-/// The way back at the bar's start (`Wide`, `Lone`): back to the page under it, or, in a window of its own, the page
-/// moved back to the app's window (移回主窗口). None on a phone, whose nav bar has it.
+/// The way back at the bar's start over the wide frame (`Wide`): back to the page under it. None on a phone, whose nav
+/// bar has it, nor in a window of its own, whose 移回主窗口 is at the bar's end.
 fn web_lead_key(row : view::View, s : sfbase::WebSession, way : WebPageIn, back : () -> String, on_back : () -> Unit, tips : sf::TipLayer) -> Unit {
   match way {
     WebPageIn::Narrow => ()
     WebPageIn::Wide => sf::bar_key_node(row, fn() { "chevron-left" }, back, on_back, tips=tips) |> ignore
-    WebPageIn::Lone =>
-    sf::bar_key_node(row, fn() { "panel-open" }, fn() { sf::t("web-pages.webPage.moveBack") }, fn() {
-      sfbase::web_page_take_back(s.at) |> ignore
-      on_back()
-    }, tips=tips)
-    |> ignore
+    // (in a window of its own its way back is 移回主窗口, the last of the bar's tools: web_move_back_key)
+    WebPageIn::Lone => ()
   }
+}
+
+///|
+/// 移回主窗口 at the end of a window of its own's bar, as every window of its own has it there (← at its top right, its
+/// top left clear for the system's buttons): the page moved back to the app's window (sfbase's web_page_take_back) and
+/// this window closed once the press is done (`on_back`).
+fn web_move_back_key(row : view::View, s : sfbase::WebSession, on_back : () -> Unit, tips : sf::TipLayer) -> Unit {
+  sf::bar_key_node(row, fn() { "arrow-left" }, fn() { sf::t("web-pages.webPage.moveBack") }, fn() {
+    sfbase::web_page_take_back(s.at) |> ignore
+    on_back()
+  }, tips=tips)
+  |> ignore
 }
 
 ///|
@@ -180,8 +188,10 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
         |> ignore
       })
       |> ignore
-      // 在新窗口打开, where a window of this run can take it (not in one already)
-      if way != WebPageIn::Lone {
+      // 在新窗口打开, where a window of this run can take it (not in one already); in one, 移回主窗口
+      if way == WebPageIn::Lone {
+        web_move_back_key(row, s, on_back, tips)
+      } else {
         row.show(at_once=true, fn() { sfbase::web_window_offered() }, fn(k) {
           k.row(.Is(true)) |> ignore
           sf::bar_key_node(k, fn() { "external" }, fn() { sf::t("web-pages.webPage.openWindow") }, fn() { sfbase::open_window(.WebPage(at)) |> ignore }, tips=tips) |> ignore
@@ -206,11 +216,9 @@ fn web_open_in_system(view : ui::NativeView) -> Unit {
 }
 
 ///|
-/// `url` opened by the system's browser, said when nothing took it.
+/// `url` opened by the system's browser, said when nothing took it; one sfbase's web_link refuses never handed over.
 fn web_open_url(url : String) -> Unit {
-  if !ui::open_url(url) {
-    sfbase::toast_later(sf::t("android-misc.link.cantOpen"))
-  }
+  sfbase::open_in_system(url)
 }
 
 ///|
@@ -316,9 +324,7 @@ fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPage
     m.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
     sf::empty_state_node(m, "web", fn() { sf::t("web-pages.webPage.unavailable") }, note=fn() { sf::t("web-pages.webPage.unavailableNote") }, action=fn(a) {
       sf::button_node(a, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() {
-        if !ui::open_url(at.url) {
-          sfbase::toast_later(sf::t("android-misc.link.cantOpen"))
-        }
+        sfbase::open_in_system(at.url)
       }, tone=.Primary)
       |> ignore
     })

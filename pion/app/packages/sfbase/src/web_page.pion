@@ -115,12 +115,18 @@ fn web_host_name(url : String) -> String {
   if n > 0 && mbt_compat::utf16_code_unit_at(h, 0) == 0x5B {
     return h
   }
+  let mut end = n
   for i in 0..<n {
     if mbt_compat::utf16_code_unit_at(h, i) == 0x3A {
-      return mbt_compat::utf16_slice(h, 0, i)
+      end = i
+      break
     }
   }
-  h
+  // (a name's trailing dots, the root's, left off: `still.fail.` is still.fail)
+  while end > 0 && mbt_compat::utf16_code_unit_at(h, end - 1) == 0x2E {
+    end -= 1
+  }
+  mbt_compat::utf16_slice(h, 0, end)
 }
 
 ///|
@@ -149,6 +155,42 @@ fn web_host_port(s : String) -> Bool {
     }
   }
   digits > 0
+}
+
+///|
+/// Whether `href`'s scheme is one that runs or reads something here (web_refused_schemes): refused before anything is
+/// asked of it, the core's `link.parse` included.
+pub fn web_scheme_refused(href : String) -> Bool {
+  match web_scheme_of(href.trim()) {
+    Some(sc) => web_refused_schemes.contains(sc)
+    Option::None => false
+  }
+}
+
+///|
+/// Whether `href` is a page of the open web (an http(s) address the app's browser or the system's may open: web_link's
+/// Inside, or Outside of an http(s) scheme, one of the clouds' own sites).
+pub fn web_link_is_page(href : String) -> Bool {
+  match web_link(href) {
+    WebLink::Inside(_) => true
+    WebLink::Outside =>
+    match web_scheme_of(href.trim()) {
+      Some("http") | Some("https") => true
+      _ => false
+    }
+    WebLink::Refused => false
+  }
+}
+
+///|
+/// Link `href` handed to the system (its browser, or the app that takes it), said when nothing took it; one web_link
+/// refuses never handed over, said so.
+pub fn open_in_system(href : String) -> Unit {
+  if web_link(href) == WebLink::Refused {
+    toast_later(sf::t("web-pages.webPage.refused"))
+  } else if !ui::open_url(href.trim()) {
+    toast_later(sf::t("android-misc.link.cantOpen"))
+  }
 }
 
 ///|
@@ -316,8 +358,14 @@ fn web_page_up(p : Page) -> Unit {
 /// offers 打开链接 apart from 在系统浏览器中打开. A host that has none after all (Windows without WebView2) opens none
 /// (web_session), the link then the system's.
 pub fn web_browser_here() -> Bool {
-  ui::platform() != 4
+  ui::platform() != 4 && !web_browser_held_off.v
 }
+
+///|
+/// Whether the app's browser is held off, a link the system's as before it had one: a replay of a run recorded then
+/// (sfreplay_flows' 75-open-link), whose core heard nothing of a page over the chat, plays as that run did.
+// kept across runs: put back by web_pages_reset
+pub let web_browser_held_off : signals::Ref[Bool] = mbt_compat::ref_new(false)
 
 ///|
 /// A page of the open web at `url` opened (a link tapped): the page held for it (opened at it, or gone there since)
@@ -362,14 +410,9 @@ pub fn open_web_page(url : String) -> Bool {
 /// A link tapped (a message's, a page's) that is not one of still.fail's: an http(s) one in the app's browser where
 /// this host has one, else the system's; one of a scheme that runs or reads something here opened nowhere, said so.
 pub fn open_web_link(href : String) -> Unit {
-  let system = fn() {
-    if !ui::open_url(href) {
-      toast_later(sf::t("android-misc.link.cantOpen"))
-    }
-  }
   match web_link(href) {
-    WebLink::Inside(url) => if !open_web_page(url) { system() }
-    WebLink::Outside => system()
+    WebLink::Inside(url) => if !open_web_page(url) { open_in_system(url) }
+    WebLink::Outside => open_in_system(href)
     WebLink::Refused => toast_later(sf::t("web-pages.webPage.refused"))
   }
 }
@@ -407,6 +450,10 @@ pub fn web_page_take_back(at : WebPageAt) -> Int {
       s.wid.set(0)
       web_page_up(.WebPage(at))
     })
+  }
+  // (the app's window to the front, where the page is now: put away by the person, brought back)
+  if wid > 0 {
+    ui::window_front_here(0) |> ignore
   }
   if ui::current_window_id() == 0 {
     here()
@@ -462,4 +509,5 @@ pub fn web_pages_reset() -> Unit {
   }
   web_sessions.clear()
   web_sessions_told.set(0)
+  web_browser_held_off.v = false
 }
