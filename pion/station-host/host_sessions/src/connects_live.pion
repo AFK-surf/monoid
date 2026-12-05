@@ -98,6 +98,7 @@ fn handle_connect_inbound_in_db(
   home_ws : Option[String],
   now : Int64,
   ev : host_connects::ConnectInboundEvent,
+  hub_description : base_codec::Json = base_codec::json_null(),
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
@@ -112,13 +113,29 @@ fn handle_connect_inbound_in_db(
       return Ok(false)
     }
   }
-  let key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
+  let single = field(hub_description,"mode") == "single-session"
+  let hub_bind = prop(hub_description,"bind")
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
   let home_ws_str = home_ws.unwrap_or("")
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str) }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let default_key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
+    let key = if single {
+      let args = [base_codec::json_str(ev.connect_id),base_codec::json_str(home_ws_str),base_codec::json_str(target_ws_str)]
+      let binding = t.first("SELECT b.session_key FROM bindings b JOIN sessions s ON s.key=b.session_key WHERE b.connect=?1 AND COALESCE(s.ws,?2)=?3 LIMIT 1",args)?
+      match binding {
+        Some(row) => text_column(row,"session_key")
+        None => {
+          // A handover carries the session with its connector alias, including those from hosts that kept no binding.
+          match t.first("SELECT key FROM sessions WHERE connect=?1 AND COALESCE(ws,?2)=?3 AND scope='all' ORDER BY created_at LIMIT 1",args)? {
+            Some(row) => text_column(row,"key")
+            None => ev.connect_id + ":s-" + host_upkeep::random_hex(8)
+          }
+        }
+      }
+    } else { default_key }
     let (existing_opt, create_surf) = find_workspace_thread_in_tx(
       t,
       ev.surface,
@@ -144,10 +161,12 @@ fn handle_connect_inbound_in_db(
           let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
           let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
           if !station_sys::mkdir_p(wd) { return Err(reject("could not create connect workspace")) }
-          let mval = match model_opt { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+          let model = match optional(field(hub_bind,"model")) { Some(m) => Some(m); None => model_opt }
+          let mval = match model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+          let effort = prop(hub_bind,"effort")
           let at = sql_db::int64_to_json(now)
           let _ = t.run(
-            "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,?1,?3,?4,?5,?6,?7,NULL,?8,?9,?10,?10,?11)",
+            "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,?13,?3,?4,?5,?6,?7,?12,?8,?9,?10,?10,?11)",
             [
               base_codec::json_str(key),
               base_codec::json_str(ev.connect_id),
@@ -160,8 +179,11 @@ fn handle_connect_inbound_in_db(
               base_codec::json_str(token),
               at,
               ws_json,
+              effort,
+              base_codec::json_str(if single { "all" } else { key }),
             ],
           )?
+          if single { let _ = t.run("INSERT OR REPLACE INTO bindings(connect,session_key) VALUES(?1,?2)",[base_codec::json_str(ev.connect_id),base_codec::json_str(key)])? }
           Ok(true)
         }
       }
@@ -377,10 +399,10 @@ fn run_connect_api_job(w : World, job : ConnectApiJob) -> Unit {
     text_result("station stopping", true)
   } else {
     let pjson = match base_codec::json_parse(job.params_raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-    let res = if job.is_slack {
-      host_connects::slack_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
-    } else {
-      host_connects::feishu_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
+    let res = match job.hub {
+      Some(plane) => hub_connect_api(job,plane,pjson)
+      None if job.is_slack => host_connects::slack_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
+      None => host_connects::feishu_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
     }
     match res {
       Ok(resp) => {

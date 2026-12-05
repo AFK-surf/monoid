@@ -113,10 +113,13 @@ export function attachHubInbound(hub: HubClient, answer: PeerAnswer): void {
     }
   });
   hub.onInboxMsg(async (m) => {
+    if (m.from === HUB_PEER && m.request?.type === "connect.event") {
+      await answer(m.from, m.workspace, { ...m.request, method: "connect.event" });
+      return;
+    }
     try {
       await answer(m.from, m.workspace, m.request);
     } catch (e) {
-      // (what a station refuses it would refuse again: taken as answered, as a stream's refusal is)
       log.info("hub", "a message of the mailbox was refused", { from: m.from.slice(0, 12), method: String(m.request?.method ?? ""), error: (e as Error).message });
     }
   });

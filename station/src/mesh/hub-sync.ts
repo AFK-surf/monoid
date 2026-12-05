@@ -461,6 +461,10 @@ export class HubSyncBridge {
     for (const kind of ["lock", "person", "ways", "marks", "describe"] as const) this.#each(kind);
   }
 
+  describeChanged(): void {
+    for (const ws of this.#workspaces()) if (this.#hub.carriesConnectors(ws)) this.#describe(ws, false);
+  }
+
   #each(kind: StateKind): void {
     for (const ws of this.#workspaces()) this.#kick(kind, ws);
   }
@@ -723,6 +727,11 @@ export function startHub(settings: HubSettings, s: HubStart) {
     });
     attachHubInbound(client, (peer, ws, request) => {
       if (!carries(ws)) return Promise.reject(new Refused("workspace is not enabled on this hub"));
+      if (peer === HUB_PEER && client.carriesConnectors(ws)) {
+        if (request?.method === "connect.event" || (request?.method === "connect.list" && request.workspace === ws)) {
+          return peers.handle(ws, peer, request);
+        }
+      }
       return answerPeerRequest(cloud, peers, s.answerDirectory, peer, ws, request);
     });
     const clientBridge = s.admin !== undefined
@@ -740,7 +749,7 @@ export function startHub(settings: HubSettings, s: HubStart) {
       Effect.sync(() => {
         const hub = side.hub;
         if (hub !== undefined) {
-          hub.current = { mirror: bridge.mirror, client, carries };
+          hub.current = { mirror: bridge.mirror, client, carries, describeChanged: () => bridge.describeChanged() };
           for (const f of [...hub.listeners]) f(hub.current);
         }
         offConn = client.onConnected(notifyHub);

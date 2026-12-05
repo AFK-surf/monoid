@@ -8,6 +8,7 @@ fn test_weixin_cfg(id : String, user_id : String, binding_id : String) -> LiveCo
     kind: "weixin",
     workspace: "ws-1",
     enabled: true,
+    hub_transfer_pending: false,
     mode: "multi-session",
     require_mention: false,
     bind_runtime: "claude",

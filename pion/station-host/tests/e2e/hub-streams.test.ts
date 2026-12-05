@@ -14,7 +14,7 @@ import { entryHash, type Entry } from "../../../../shared/lock.ts";
 import { key } from "../../../../station/test/lock-chains.ts";
 import { verifyHubPqSignature } from "../../../../station/src/mesh/hub-client.ts";
 import { hubHelloSignMessage } from "../../../../station/src/mesh/hub-protocol.ts";
-import { closers, given, launch, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+import { closers, given, http, launch, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
 
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
@@ -22,7 +22,16 @@ setupRetireHarness();
 
 test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { skip, timeout: 30_000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const station = stationDir({ language: "en" });
+  const pending = ["fixture-finish", "fixture-abort"].map((id) => ({
+    id, kind: "slack", enabled: false, workspace: "w1", bind: { runtime: "claude" },
+    slack: { appToken: "xapp-fixture", botToken: "xoxb-" + id },
+    hubTransfer: { token: "transfer-token-" + id, enabled: true, described: {} },
+  }));
+  const station = stationDir({ language: "en", connects: pending });
+  const hubConnects = pending.map((c) => ({
+    connectId: c.id, fingerprint: createHash("sha256").update("slack\n" + c.slack.botToken).digest("hex"),
+    enabled: false, leaseHeld: false,
+  }));
   const peer = "a".repeat(64);
   const nonces = new Map<WebSocket, string>();
   const controls: Record<string, any>[] = [];
@@ -70,7 +79,10 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
         const f = JSON.parse(String(m));
         controls.push(f);
         if (f.type === "hello") {
-          ws.send(JSON.stringify({ type: "welcome", protocol: 1, hubId: "test", station: f.station, epoch: f.epoch, caps: ["streams-v1"] }));
+          ws.send(JSON.stringify({ type: "welcome", protocol: 1, hubId: "test", station: f.station, epoch: f.epoch, caps: ["streams-v1", "connectors"] }));
+        } else if (f.type === "connect.list") {
+          assert.equal(f.workspace, "w1");
+          ws.send(JSON.stringify({ type: "connect.list.ok", id: f.id, connects: hubConnects }));
         } else if (f.type === "ping") ws.send(JSON.stringify({ type: "pong", id: f.id }));
       });
       ws.send(JSON.stringify({ type: "challenge", nonce }));
@@ -84,11 +96,13 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   });
   mkdirSync(join(station.data, "mesh"), { recursive: true });
   writeFileSync(join(station.data, "mesh", "cloud.json"), JSON.stringify({ origin: `http://${authority}`, station: station.id, ...state }));
-  const running = await launch(station.data, station.app, { PATH: process.env.PATH!, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const running = await launch(station.data, station.app, {
+    PATH: process.env.PATH!, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: `http://${authority}/slack`,
+  });
   const detail = () => `controls=${controls.map((f) => f.type)} frames=${frames.map((f) => f.kind)} requests=${JSON.stringify(tokenRequests)} ${running.err()}`;
   const hello = await given("Hub hello", () => controls.find((f) => f.type === "hello"), detail);
   const ws = await given("Hub socket", () => conn, detail);
-  assert.deepEqual(hello.caps, ["streams-v1"]);
+  assert.deepEqual(hello.caps, ["streams-v1", "connectors"]);
   assert.deepEqual(hello.workspaces, ["w1"]);
   assert.equal(hello.token, "test-hub-token");
   assert.ok(verifyHubPqSignature(hello.publicKey, hubHelloSignMessage(nonces.get(ws)!, station.id, hello.epoch, ["w1"]), hello.signature));
@@ -107,6 +121,32 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   assert.equal(described.result?.protocol, 1, JSON.stringify(described));
   control({ type: "inbox.msg", workspace: "w1", seq: 1, msgId: "test-mailbox", from: peer, request: { method: "describe" } });
   await given("durable mailbox acknowledgement", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 1), detail);
+  assert.equal(described.result?.connectors, true);
+  assert.ok(Array.isArray(described.result?.models));
+  assert.ok(Array.isArray(described.result?.namedModels));
+  control({ type: "ask.in", id: "connector-list", workspace: "w1", from: "hub",
+    request: { method: "connect.list", workspace: "w1", fingerprint: "a".repeat(64) } });
+  const duplicate = await given("connector fingerprint answer", () => controls.find((f) => f.type === "reply" && f.id === "connector-list"), detail);
+  assert.deepEqual(duplicate.result, { has: false });
+  const connector = { kind: "slack", workspace: "w1", team: "T-fixture", mode: "multi-session",
+    requireMention: true, bind: { runtime: "claude" }, has: ["post"], mention: ["<@", ">"] };
+  control({ type: "inbox.msg", workspace: "w1", seq: 2, msgId: "connect:support:fixture", from: "hub",
+    request: { type: "connect.event", connect: "support@hub", described: connector,
+      event: { type: "message", message: { channel: "C-fixture", threadTs: "100.2", ts: "100.2", addressed: true, user: "U-fixture", text: "Hub fixture" } } } });
+  await given("connector mailbox acknowledgement", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 2), detail);
+  control({ type: "inbox.msg", workspace: "w1", seq: 3, msgId: "connect:malformed", from: "hub",
+    request: { type: "connect.event", described: connector, event: { type: "message" } } });
+  control({ type: "inbox.msg", workspace: "w1", seq: 4, msgId: "mailbox-after-malformed", from: peer, request: { method: "describe" } });
+  await given("the mailbox advances past a rejected connector event", () => controls.some((f) => f.type === "inbox.ack" && f.seq === 4), detail);
+  assert.equal(conn, ws);
+  assert.equal(ws.readyState, WebSocket.OPEN);
+  assert.equal(controls.filter((f) => f.type === "hello").length, 1);
+  const savedConnects = JSON.parse(readFileSync(join(station.data, "remote-connects.json"), "utf8"));
+  assert.equal(savedConnects["support@hub.w1"]?.connectId, "support");
+  const inbound = new DatabaseSync(join(station.data, "stillfail.db"), { readOnly: true });
+  try {
+    assert.equal(inbound.prepare("SELECT text FROM entries WHERE ts = '100.2' AND author = 'U-fixture'").get()?.text, "Hub fixture");
+  } finally { inbound.close(); }
   open(1, "/admin/api/events?running=1&noping=1&host=1", true);
   const h1 = await head(1);
   assert.ok(h1.kind === "RES" && h1.meta.status === 200 && h1.flags & FLAG_SSE_PRIO);
@@ -127,9 +167,9 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   await given("station host sample", () => text(1).includes("event: host"), detail);
   control({ type: "state.event", workspace: "w1", kind: "ways", key: "record", seq: 1, from: peer,
     value: { relays: [], off: [], at: 110, station: peer }, deleted: false });
-  const ways = await given("workspace ways multicast", () => frames.find((f) => f.kind === "MDATA" && f.targets.includes(1) && f.targets.includes(2)), detail);
+  const ways = await given("workspace ways multicast", () => frames.find((f) =>
+    f.kind === "MDATA" && f.targets.includes(1) && f.targets.includes(2) && /^event: ways$/m.test(Buffer.from(f.body).toString())), detail);
   assert.ok(ways.kind === "MDATA" && ways.flags === FLAG_SSE_PRIO);
-  assert.match(Buffer.from(ways.body).toString(), /event: ways/);
   open(3, "/admin/api/overview", false, "invalid");
   const h3 = await head(3);
   assert.ok(h3.kind === "RES" && h3.meta.status === 401 && h3.flags & FLAG_FIN);
@@ -217,6 +257,66 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const lines = downloaded.toString().trimEnd().split("\n").map((line) => JSON.parse(line));
   assert.equal(lines.length, 16);
   assert.ok(lines.every((line) => line.status === 200 && JSON.stringify(line.body).includes(page)));
+
+  // Recover a transfer already on disk, with no transfer token in the requesting client.
+  let requestId = 30;
+  const connectRequest = async (method: string, path: string, body: object, role = "admin") => {
+    const id = requestId++;
+    send({ id, kind: "OPEN", workspace: "w1", station: station.id, flags: FLAG_FIN,
+      meta: { method, path: `/admin/api/connects/${path}`,
+        headers: [["content-type", "application/json"]], credential: signMemberJwt("w1", peer, role), sse: false },
+      body: Buffer.from(JSON.stringify(body)) });
+    const result = await head(id);
+    assert.ok(result.kind === "RES");
+    await given("complete connect response " + id, () => frames.some((f) =>
+      f.id === id && (f.kind === "RES" || f.kind === "DATA") && (f.flags & FLAG_FIN) !== 0), detail);
+    return { status: result.meta.status, text: text(id) };
+  };
+  const resume = (connect: string, stage: "finish" | "abort", role = "admin") =>
+    connectRequest("POST", `${connect}/hub/${stage}`, { resume: true }, role);
+  const [finishing, aborting] = hubConnects;
+  assert.ok(finishing && aborting);
+  assert.equal((await connectRequest("PUT", aborting.connectId, { enabled: true })).status, 409);
+  assert.equal((await connectRequest("DELETE", aborting.connectId, {})).status, 409);
+  const inactive = await resume(finishing!.connectId, "finish");
+  assert.equal(inactive.status, 409, inactive.text);
+  assert.match(inactive.text, /Activate the same Hub connector/);
+  aborting!.leaseHeld = true;
+  const active = await resume(aborting!.connectId, "abort");
+  assert.equal(active.status, 409, active.text);
+  assert.match(active.text, /Stop the Hub connector/);
+  const overview = await http(running.door, "/admin-api/overview");
+  assert.equal(overview.status, 200, overview.text);
+  for (const c of pending) {
+    const shown = overview.json.connects.find((row: { id: string }) => row.id === c.id);
+    assert.equal(shown?.hubTransferPending, true);
+    assert.equal(shown?.enabled, false);
+    assert.equal("hubTransfer" in shown, false);
+    assert.ok(!overview.text.includes(c.hubTransfer.token));
+  }
+  finishing!.enabled = true;
+  assert.equal((await resume(finishing!.connectId, "finish", "viewer")).status, 403);
+  const finished = await resume(finishing!.connectId, "finish");
+  assert.equal(finished.status, 200, finished.text);
+  aborting!.leaseHeld = false;
+  const aborted = await resume(aborting!.connectId, "abort");
+  assert.equal(aborted.status, 200, aborted.text);
+  const restored = (await http(running.door, "/admin-api/overview")).json.connects;
+  assert.equal(restored.some((row: { id: string }) => row.id === finishing!.connectId), false);
+  const resumed = restored.find((row: { id: string }) => row.id === aborting!.connectId);
+  assert.equal(resumed?.enabled, true);
+  assert.equal("hubTransferPending" in resumed, false);
+
+  assert.equal((await connectRequest("PUT", aborting.connectId, { enabled: false })).status, 200);
+  aborting.enabled = true;
+  const duplicateEnable = await connectRequest("PUT", aborting.connectId, { enabled: true });
+  assert.equal(duplicateEnable.status, 409, duplicateEnable.text);
+  assert.match(duplicateEnable.text, /active Monoid Hub connector/);
+  aborting.enabled = false;
+  const enabled = await connectRequest("PUT", aborting.connectId, { enabled: true });
+  assert.equal(enabled.status, 200, enabled.text);
+  assert.equal(JSON.parse(enabled.text).connects.find((row: { id: string }) => row.id === aborting.connectId)?.enabled, true);
+
   cloud.send(JSON.stringify({ type: "state", ...state, revocations: [{ kind: "sub", id: "user-lin", at: Math.floor(Date.now() / 1000) }] }));
   for (const id of [1]) {
     const rst = await given("authorization reset", () => frames.find((f) => f.kind === "RST" && f.id === id), detail);

@@ -13,6 +13,8 @@ pub let HUB_TARGETS_MAX : Int = 1024
 pub let HUB_WINDOW : Int64 = 262144L
 pub let HUB_EXPANDED_MAX : Int = 2097152
 pub let HUB_ID_MAX : Int64 = 4294967295L
+pub let HUB_CONNECTOR_STREAM_START : Int64 = 2147483648L
+pub let HUB_CONNECTOR_FILE_MAX : Int = 50000000
 
 pub let HUB_CANCEL : Int = 0
 pub let HUB_STATION_OFFLINE : Int = 1
@@ -41,6 +43,8 @@ pub struct HubResMeta {
 pub enum HubPayload {
   Open(String, String, HubOpenMeta, Bytes)
   Res(HubResMeta, Bytes)
+  ConnectorOpen(String, String, base_codec::Json)
+  ConnectorRes(base_codec::Json, Bytes)
   Data(Bytes)
   Mdata(Array[Int64], Bytes)
   Win(Int64)
@@ -147,11 +151,20 @@ pub fn hub_frame_decode(bytes : Bytes) -> Result[HubFrame, String] {
       let (workspace, to_ws) = hub_take_field(bytes, 8, 2)?
       let (station, to_station) = hub_take_field(bytes, to_ws, 2)?
       let (meta, to_meta) = hub_take_field(bytes, to_station, 4)?
-      HubPayload::Open(hub_utf8(workspace)?, hub_utf8(station)?, hub_open_meta(meta)?, bytes.slice(to_meta, n))
+      let ws = hub_utf8(workspace)?
+      let to = hub_utf8(station)?
+      if id >= HUB_CONNECTOR_STREAM_START && to.starts_with("$connect:") {
+        if to.length() <= 9 || to_meta != n { return Err("invalid connector OPEN target or body") }
+        let obj = match base_codec::json_parse(hub_utf8(meta)?) { Ok(Obj(f)) => base_codec::json_obj(f); _ => return Err("invalid connector OPEN metadata") }
+        HubPayload::ConnectorOpen(ws,to.slice(9,to.length()),obj)
+      } else { HubPayload::Open(ws,to,hub_open_meta(meta)?,bytes.slice(to_meta,n)) }
     }
     2 if n <= HUB_HEAD_MAX => {
       let (meta, to_meta) = hub_take_field(bytes, 8, 4)?
-      HubPayload::Res(hub_res_meta(meta)?, bytes.slice(to_meta, n))
+      if id >= HUB_CONNECTOR_STREAM_START {
+        let obj = match base_codec::json_parse(hub_utf8(meta)?) { Ok(Obj(f)) => base_codec::json_obj(f); _ => return Err("invalid connector response metadata") }
+        HubPayload::ConnectorRes(obj, bytes.slice(to_meta, n))
+      } else { HubPayload::Res(hub_res_meta(meta)?, bytes.slice(to_meta, n)) }
     }
     3 if n - 8 <= HUB_CHUNK_MAX => HubPayload::Data(bytes.slice(8, n))
     4 if n >= 10 => {
@@ -209,6 +222,18 @@ pub fn hub_frame_encode(frame : HubFrame) -> Result[Bytes, String] {
         ("status", base_codec::json_int(m.status)), ("headers", hub_headers_json(m.headers)),
       ])).to_bytes()
       if 12 + meta.length() + body.length() > HUB_HEAD_MAX { return Err("RES too large") }
+      (2, station_common::bytes_concat_all([hub_field(meta, 4), body]))
+    }
+    ConnectorOpen(workspace, connect, metadata) => {
+      let w = workspace.to_bytes()
+      let t = ("$connect:" + connect).to_bytes()
+      let meta = base_codec::json_stringify(metadata).to_bytes()
+      if frame.id < HUB_CONNECTOR_STREAM_START || 16 + w.length() + t.length() + meta.length() > HUB_HEAD_MAX { return Err("Invalid Hub connector OPEN") }
+      (1, station_common::bytes_concat_all([hub_field(w, 2), hub_field(t, 2), hub_field(meta, 4)]))
+    }
+    ConnectorRes(metadata, body) => {
+      let meta = base_codec::json_stringify(metadata).to_bytes()
+      if frame.id < HUB_CONNECTOR_STREAM_START || 12 + meta.length() + body.length() > HUB_HEAD_MAX { return Err("Invalid Hub connector RES") }
       (2, station_common::bytes_concat_all([hub_field(meta, 4), body]))
     }
     Data(body) => {

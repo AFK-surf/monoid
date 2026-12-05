@@ -10,6 +10,7 @@ export const HUB_STREAM_WINDOW = 262_144;
 export const HUB_STREAM_DECOMPRESSED_MAX = 2_097_152;
 export const HUB_STREAM_COMPRESS_MIN = 1024;
 export const HUB_STREAM_ID_MAX = 0xffff_ffff;
+export const HUB_CONNECTOR_STREAM_START = 0x8000_0000;
 export const EMPTY_HUB_BODY = new Uint8Array(0);
 
 export const HUB_RESET = {
@@ -40,6 +41,13 @@ export type HubStreamFrame = { id: number; flags: number } & (
   | { kind: "MDATA"; targets: number[]; body: Uint8Array }
   | { kind: "WIN"; credit: number }
   | { kind: "RST"; code: HubResetCode; reason: string }
+);
+type ConnectorMeta = { method: string; params: unknown };
+export type HubConnectorStreamFrame = Exclude<HubStreamFrame, { kind: "OPEN" | "RES" }> | (
+  { id: number; flags: number; body: Uint8Array } & (
+    | { kind: "OPEN"; workspace: string; station: string; meta: ConnectorMeta }
+    | { kind: "RES"; meta: Record<string, unknown> }
+  )
 );
 
 const kinds = ["OPEN", "RES", "DATA", "MDATA", "WIN", "RST"] as const;
@@ -85,9 +93,22 @@ export function hubStreamAddress(bytes: Uint8Array): { id: number; flags: number
 }
 
 export function decodeHubStream(bytes: Uint8Array): HubStreamFrame | null {
+  return decodeStream(bytes, false) as HubStreamFrame | null;
+}
+
+export function decodeHubConnectorStream(bytes: Uint8Array): HubConnectorStreamFrame | null {
+  return decodeStream(bytes, true) as HubConnectorStreamFrame | null;
+}
+
+function connectorMeta(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function decodeStream(bytes: Uint8Array, connector: boolean): HubStreamFrame | HubConnectorStreamFrame | null {
   const address = hubStreamAddress(bytes);
   const kind = kinds[bytes[1]! - 1];
   if (address === null || kind === undefined || !validFlags(address.flags) || (kind === "MDATA" ? address.id !== 0 : !idOf(address.id))) return null;
+  if (connector && address.id < HUB_CONNECTOR_STREAM_START) return null;
   const fields = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let at = 8;
   const sizedText = (lengthBytes: 2 | 4) => {
@@ -105,11 +126,17 @@ export function decodeHubStream(bytes: Uint8Array): HubStreamFrame | null {
         const workspace = sizedText(2);
         const station = sizedText(2);
         const meta: unknown = JSON.parse(sizedText(4));
+        if (connector) {
+          return connectorMeta(meta) && typeof meta.method === "string" && "params" in meta && station.startsWith("$connect:")
+            ? { ...address, kind, workspace, station, meta: { method: meta.method, params: meta.params }, body: bytes.subarray(at) }
+            : null;
+        }
         return openMeta(meta) ? { ...address, kind, workspace, station, meta, body: bytes.subarray(at) } : null;
       }
       case "RES": {
         if (bytes.length > HUB_STREAM_HEAD_MAX) return null;
         const meta: unknown = JSON.parse(sizedText(4));
+        if (connector) return connectorMeta(meta) ? { ...address, kind, meta, body: bytes.subarray(at) } : null;
         return resMeta(meta) ? { ...address, kind, meta, body: bytes.subarray(at) } : null;
       }
       case "DATA":
@@ -139,7 +166,7 @@ export function decodeHubStream(bytes: Uint8Array): HubStreamFrame | null {
   }
 }
 
-export function encodeHubStream(frame: HubStreamFrame): Uint8Array {
+export function encodeHubStream(frame: HubStreamFrame | HubConnectorStreamFrame): Uint8Array {
   const { kind, id, flags } = frame;
   if (!validFlags(flags) || (kind === "MDATA" ? id !== 0 : !idOf(id))) throw new RangeError("invalid hub stream header");
   const make = (payload: number) => {

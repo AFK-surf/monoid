@@ -41,3 +41,19 @@ test "streams-v1 mixed control and binary frames and per-direction credit" {
   link.lost()
   debug_assert(!link.welcomed && !link.streams, "disconnect clears negotiation")
 }
+
+test "Hub connector OPEN and RES keep raw metadata and high stream IDs" {
+  let id = HUB_CONNECTOR_STREAM_START
+  let meta = base_codec::json_obj([("method",base_codec::json_str("download")),("params",base_codec::json_arr([]))])
+  let open = HubFrame::{id,flags:HUB_FIN,payload:HubPayload::ConnectorOpen("ws","support",meta)}
+  let encoded = hub_frame_encode(open).unwrap_or(Bytes::new(0))
+  debug_assert(base_codec::hex_encode(encoded).starts_with("010100018000000000027773001024636f6e6e6563743a737570706f7274"), "wire target and ID")
+  let take = hub_frame_decode(encoded)
+  debug_assert(match take { Ok(f) => match f.payload { ConnectorOpen("ws","support",obj) => base_codec::json_stringify(obj) == base_codec::json_stringify(meta); _ => false }; Err(_) => false }, "connector OPEN decodes")
+  let file = base_codec::json_obj([("feishuFile",base_codec::json_obj([("contentType",base_codec::json_str("application/octet-stream"))]))])
+  let res = HubFrame::{id,flags:HUB_FIN,payload:HubPayload::ConnectorRes(file,Bytes::new(0))}
+  debug_assert(match hub_frame_decode(hub_frame_encode(res).unwrap_or(Bytes::new(0))) {
+    Ok(f) => match f.payload { ConnectorRes(obj, _) => base_codec::json_get(obj,"feishuFile").is_some(); _ => false }
+    Err(_) => false
+  }, "connector response keeps file metadata")
+}

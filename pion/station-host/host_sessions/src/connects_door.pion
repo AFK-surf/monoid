@@ -35,6 +35,8 @@ struct ConnectsCall {
   viewer : host_mesh::Viewer
   lang : String
   local : Bool
+  // Original connect JSON when the pool must check the Hub before enabling it.
+  hub_enable : String
 }
 
 // What a pool's route came to (`Request::ConnectsDone`): its answer (a JSON object's text), where the overview goes in
@@ -98,7 +100,14 @@ fn connects_route_of(method : String, path : String) -> Bool {
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
   let n = parts.length()
-  (n == 3 || n == 4) && parts[0] == "threads" && parts[2] == "relay" || n >= 1 && ["slack","feishu","weixin","comma","group"].contains(parts[0]) || (n == 1 || n == 3 || (n == 2 && (method == "PUT" || method == "DELETE"))) && parts[0] == "connects" || n >= 2 && parts[0] == "me" && parts[1] == "slack"
+  if n == 0 { return false }
+  match parts[0] {
+    "threads" => (n == 3 || n == 4) && parts[2] == "relay"
+    "slack" | "feishu" | "weixin" | "comma" | "group" => true
+    "connects" => n == 1 || n == 3 || n == 2 && (method == "PUT" || method == "DELETE") || n == 4 && parts[2] == "hub"
+    "me" => n >= 2 && parts[1] == "slack"
+    _ => false
+  }
 }
 
 fn seg(s : String) -> String { http::url_decode(s.replace("+","%2B")) }
@@ -122,15 +131,30 @@ fn ConnectsDoor::route(self : ConnectsDoor, w : World, db : sql_db::Db, owner : 
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if !connects_route_of(ask.method,path) { return None }
-  let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false}
+  let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false,hub_enable:""}
   Some(self.take(w,db,owner,ask.viewer,call,ByMember(ask)))
 }
 
 // The station's own door's (`/admin-api/...`), as the station's owner of its home workspace.
 fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending) -> Unit {
   if !connects_route_of(method,path) { let _ = done.send(said_error(404,"no route " + method + " " + path)); return }
-  let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true}
+  let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true,hub_enable:""}
   match self.take(w,db,owner,viewer,call,ByStation(done)) { Some(r) => { let _ = done.send(r) }; None => () }
+}
+
+// An enabled Hub is consulted from the wait pool when a local Slack or Feishu socket would start.
+fn ConnectsDoor::hub_enable_route(self : ConnectsDoor, w : World, method : String, path : String, body : String) -> Bool {
+  if method != "PUT" || path.split("/").length() != 3 || !path.starts_with("/connects/") { return false }
+  let patch = match base_codec::json_parse(body) { Ok(p) => p; Err(_) => return false }
+  let id = seg(path.slice(10,path.length()))
+  let entry = hub_move_entry(connects_of(base_codec::json_obj(read_config_obj(w,self.data))),id).unwrap_or(base_codec::json_null())
+  self.hub_enable_entry(entry,patch)
+}
+
+fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json, patch : base_codec::Json) -> Bool {
+  if !(prop(patch,"enabled") is Bool(true)) || !(prop(entry,"enabled") is Bool(false)) { return false }
+  if !["slack","feishu"].contains(optional(field(entry,"kind")).unwrap_or("slack")) { return false }
+  match self.plane { Some(p) => p.has_hub_connectors(); None => false }
 }
 
 // Answered here at once where it writes the store alone or nothing at all; else handed to the pool.
@@ -149,30 +173,13 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     if host_upkeep::connect_busy(w,self.data,cid) { return Some(said_error(409,"connect " + cid + " is moving to another station: edit it once it is there")) }
     let mut existing = base_codec::json_null()
     for c in connects_of(cfg) { if field(c,"id") == cid { existing = c; break } }
-    if existing is Null {
-      // Creating a new connect: run on connect_pool to check cross-station `held_by` dedup (connects_calls.pion).
-      self.next = self.next + 1L
-      self.asks.set(self.next,(asker,call))
-      let job = MemberConnects::{call:call,data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:self.next}
-      if self.pool.submit(ConnectsAsked(job)) { return None }
-      let _ = self.asks.remove(self.next)
-      return Some(said_error(503,"the station is busy; try again shortly"))
+    if existing is Null { return self.on_pool(call,asker) }
+    if self.hub_enable_entry(existing,input) {
+      return self.on_pool(ConnectsCall::{..call,hub_enable:base_codec::json_stringify(existing)},asker)
     }
-    let old_bind = prop(existing,"bind")
-    match update_connect(w,self.data,asker_words,cid,input) {
+    match apply_connect_edit(w,db,owner,self.data,asker_words,cid,input,existing) {
       Err(r) => return Some(said_error(r.status,r.words))
-      Ok(_) => {
-        match sync_single_session_bind(w,db,owner,self.data,cid,old_bind) {
-          Err((st,msg)) => {
-            restore_connect_entry(w,self.data,cid,existing)
-            return Some(said_error(st,msg))
-          }
-          Ok(_) => ()
-        }
-        owner.comma_bridge.clear_auth_failed(cid)
-        owner.group_bridge.clear_auth_failed(cid)
-        return self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
-      }
+      Ok(_) => return self.later(call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
     }
   }
   if call.method == "DELETE" && n == 2 && parts[0] == "connects" {
@@ -216,6 +223,10 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
   }
   // (what asks Slack, Feishu or another station: on the pool, its asker kept here by a token; a path none answers is
   // refused there)
+  self.on_pool(call,asker)
+}
+
+fn ConnectsDoor::on_pool(self : ConnectsDoor, call : ConnectsCall, asker : ConnectsAsker) -> Option[host_http::Reply] {
   self.next = self.next + 1L
   self.asks.set(self.next,(asker,call))
   let job = MemberConnects::{call:call,data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:self.next}
@@ -234,6 +245,14 @@ fn ConnectsDoor::later(self : ConnectsDoor, call : ConnectsCall, asker : Connect
 
 // What a route came to, on the actor (whether a chat was relayed, so what waits is delivered at once): the connects run as config.json says, the overview told, its asker answered.
 fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> base_codec::Json, connects_reload : Channel[host_connects::ConnectsCtl], publish : () -> Unit) -> Bool {
+  let kept = self.asks.get(done.token)
+  let done = match kept {
+    Some((_,call)) if done.status == 200 && call.hub_enable != "" => match self.finish_enable(w,db,owner,call) {
+      Ok(_) => ConnectsDone::{..done,changed:true}
+      Err(r) => ConnectsDone::{..done,status:r.status,body:base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(r.words))])),overview:""}
+    }
+    _ => done
+  }
   if done.clear_binding != "" {
     let _ = db.run("DELETE FROM bindings WHERE connect = ?1", [base_codec::json_str(done.clear_binding)])
   }
@@ -244,7 +263,7 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     owner.group_bridge.reconcile_connects()
   }
   if done.changed || done.overview != "" { publish() }
-  let (asker,call) = match self.asks.get(done.token) { Some(a) => { let _ = self.asks.remove(done.token); a }; None => return false }
+  let (asker,call) = match kept { Some(a) => { let _ = self.asks.remove(done.token); a }; None => return false }
   let viewer = if call.local { None } else { Some(call.viewer) }
   match done.relay {
     Some(r) => {
@@ -260,11 +279,33 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, db : sql_db::Db, owner : T
     base_codec::json_obj_set(fs,done.overview,overview_for(viewer))
     base_codec::json_stringify(base_codec::json_obj(fs))
   }
-  asker.answer(done.status,body)
+  match asker {
+    ByMember(a) if call.path.ends_with("/hub/prepare") => a.answer_headers(done.status,[("content-type","application/json"),("cache-control","no-store")],body)
+    _ => asker.answer(done.status,body)
+  }
   false
 }
 
 // Restores `prev` into config.json after a bound-session sync failure so config.json never diverges from SQLite.
+fn ConnectsDoor::finish_enable(self : ConnectsDoor, w : World, db : sql_db::Db, owner : TurnOwner, call : ConnectsCall) -> Result[Unit,Refusal] {
+  let existing = match base_codec::json_parse(call.hub_enable) { Ok(j) => j; Err(_) => return Err(refusal(409,"The Station connector changed. Retry the edit")) }
+  let cid = field(existing,"id")
+  if host_upkeep::connect_busy(w,self.data,cid) { return Err(refusal(409,"connect " + cid + " is moving to another station: edit it once it is there")) }
+  let input = match base_codec::json_parse(call.body) { Ok(j) => j; Err(_) => return Err(refusal(400,"invalid JSON")) }
+  apply_connect_edit(w,db,owner,self.data,asker_of(w,self.data,call),cid,input,existing,expected=call.hub_enable,local=call.local)
+}
+
+fn apply_connect_edit(w : World, db : sql_db::Db, owner : TurnOwner, data : String, asker : Asker, cid : String, input : base_codec::Json, existing : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
+  update_connect(w,data,asker,cid,input,expected=expected,local=local)?
+  match sync_single_session_bind(w,db,owner,data,cid,prop(existing,"bind")) {
+    Err((st,msg)) => { restore_connect_entry(w,data,cid,existing); return Err(refusal(st,msg)) }
+    Ok(_) => ()
+  }
+  owner.comma_bridge.clear_auth_failed(cid)
+  owner.group_bridge.clear_auth_failed(cid)
+  Ok(())
+}
+
 fn restore_connect_entry(w : World, data : String, cid : String, prev : base_codec::Json) -> Unit {
   let _ = host_upkeep::update_config(w,data,fn(fs : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list : Array[base_codec::Json] = []
@@ -385,14 +426,15 @@ fn connect_print(kind : String, own : base_codec::Json) -> String {
 }
 
 // Another station's `connect.list`: whether a connect of its workspace runs here with that secret.
-fn connect_list_answer(w : World, data : String, home : String, ws : String, request : base_codec::Json) -> base_codec::Json {
-  connects_have(base_codec::json_obj(read_config_obj(w,data)),home,ws,request)
+fn connect_list_answer(w : World, data : String, home : String, ws : String, request : base_codec::Json, active_only : Bool = false) -> base_codec::Json {
+  connects_have(base_codec::json_obj(read_config_obj(w,data)),home,ws,request,active_only=active_only)
 }
 
-fn connects_have(cfg : base_codec::Json, home : String, ws : String, request : base_codec::Json) -> base_codec::Json {
+fn connects_have(cfg : base_codec::Json, home : String, ws : String, request : base_codec::Json, active_only : Bool = false) -> base_codec::Json {
   let print = field(request,"fingerprint")
   let mut has = false
   for c in connects_of(cfg) {
+    if active_only && prop(c,"enabled") is Bool(false) { continue }
     let at = host_connects::connect_workspace(c)
     let kind = if field(c,"kind") == "" { "slack" } else { field(c,"kind") }
     if (if at == "" { home } else { at }) == ws && print != "" && connect_print(kind,prop(c,kind)) == print { has = true }
@@ -455,5 +497,5 @@ fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Rep
 // The registrar's own job: what it saves a scanned app's connect with (nobody waits on it by a token).
 fn ConnectsDoor::registrar_job(self : ConnectsDoor) -> MemberConnects {
   let none = host_mesh::Viewer::{sub:"",email:"",name:"",role:"",workspace:"",device:"",home:true,lock_base:None,lock_proof:None}
-  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
+  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:""},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
 }

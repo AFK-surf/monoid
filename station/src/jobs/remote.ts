@@ -414,6 +414,7 @@ export class Remote {
   private diskGate: DiskLowGate;
   private removeMirror: (path: string) => Promise<void>;
   private described: ((peer: string, workspace: string) => Json) | null = null;
+  private connectorDescription: ((workspace: string) => Json) | null = null;
   private acceptAutoChats: (() => boolean) | null = null;
   private traces: (() => Traces | null) | null = null;
   private version: string;
@@ -1092,6 +1093,10 @@ export class Remote {
     this.described = more;
   }
 
+  setConnectorDescription(models: ((workspace: string) => Json) | null): void {
+    this.connectorDescription = models;
+  }
+
   /// `what`, or null when it has not settled within `ms` on the clock (it goes on); its rejection as `error`.
   private async bounded<T>(what: Promise<T>, ms: number): Promise<{ ok: T } | { error: Error } | null> {
     let out: { ok: T } | { error: Error } | null = null;
@@ -1141,7 +1146,7 @@ export class Remote {
         }
       }
     }
-    return this.described === null ? answer : { ...answer, ...this.described(peer, workspace) };
+    return { ...answer, ...this.described?.(peer, workspace), ...this.connectorDescription?.(workspace) };
   }
 
   private recordRescueFromDescribe(id: string, name: string, workspace: string, described: Json): void {

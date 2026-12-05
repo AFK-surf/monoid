@@ -493,6 +493,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     kind: "weixin",
     workspace: "ws1",
     enabled: true,
+    hub_transfer_pending: false,
     mode: "multi-session",
     require_mention: false,
     bind_runtime: "claude",
