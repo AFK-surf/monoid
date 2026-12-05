@@ -20,6 +20,9 @@ struct LetterFilesJob {
   sender : String
   to : String
   text : String
+  caller_ws : String
+  target_ws : Option[String]
+  home_ws : String
   // where the sender's relative paths are, and the room whose uploads the files go to
   room : String
   dest : String
@@ -34,6 +37,9 @@ pub struct LetterFiled {
   sender : String
   to : String
   text : String
+  caller_ws : String
+  target_ws : Option[String]
+  home_ws : String
   // the copies as their attachments' JSON (kept as text to cross threads), else why none
   made : String
   why : String
@@ -115,7 +121,7 @@ fn LetterFilesJob::run(self : LetterFilesJob) -> Unit {
     }
   }
   let (made,why) = match files { Ok(m) => (m,""); Err(e) => ("",e) }
-  let filed = LetterFiled::{sender:self.sender,to:self.to,text:self.text,made:made,why:why,rid:self.rid,done:self.done}
+  let filed = LetterFiled::{sender:self.sender,to:self.to,text:self.text,caller_ws:self.caller_ws,target_ws:self.target_ws,home_ws:self.home_ws,made:made,why:why,rid:self.rid,done:self.done}
   if self.box.try_send(Request::LetterFiled(filed)) { wake() } else {
     let_copies_go(filed.made)
     answer(filed.rid,Err("the station is busy or stopping; try again shortly"),filed.done)
@@ -124,17 +130,17 @@ fn LetterFilesJob::run(self : LetterFilesJob) -> Unit {
 
 // session_send with files, on the sessions actor: the chat checked as a letter is, then its files copied off this
 // thread (None: the call is answered when they are), else why not at once.
-fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : host_runtime::Mailbox[Request], sender : String, to : String, text : String, paths : Array[String], rid : String, done : host_http::Pending) -> Option[String] {
+fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : host_runtime::Mailbox[Request], sender : String, to : String, text : String, paths : Array[String], rid : String, done : host_http::Pending, now : Int64 = 0L, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "") -> Option[String] {
   if sender == to { return Some("use chat_post for your own conversation") }
   if text.trim() == "" { return Some("a letter needs text") }
-  let row = match letter_thread(db,sender,to) { Ok(r) => r; Err(e) => return Some(e.message) }
+  let row = match letter_thread(db,sender,to,now=now,caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws) { Ok(r) => r; Err(e) => return Some(e.message) }
   let targets = match recipients(db,sql_db::row_val(row,"id"),Some(sql_db::row_val(row,"ws"))) { Ok(t) => t; Err(e) => return Some(e.message) }
   let dest = match db.first("SELECT workspace FROM sessions WHERE key=?",[base_codec::json_str(targets[0])]) {
     Ok(Some(r)) => text_column(r,"workspace")
     Ok(None) => return Some("unknown chat")
     Err(e) => return Some(e.message)
   }
-  let job = LetterFilesJob::{data:data,sender:sender,to:to,text:text,room:text_column(row,"room"),dest:dest,paths:paths,rid:rid,done:done,box:box}
+  let job = LetterFilesJob::{data:data,sender:sender,to:to,text:text,caller_ws:caller_ws,target_ws:target_ws,home_ws:home_ws,room:text_column(row,"room"),dest:dest,paths:paths,rid:rid,done:done,box:box}
   if waits.submit(Job::LetterFiles(job)) { None } else { Some("the station is busy; ask again shortly") }
 }
 
@@ -142,7 +148,7 @@ fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : hos
 fn letter_filed(w : World, db : sql_db::Db, filed : LetterFiled) -> Unit {
   if filed.why != "" { answer(filed.rid,Err(filed.why),filed.done); return }
   let made = filed.made
-  match letter_here(db,filed.sender,filed.to,filed.text,clock_now_ms(w),base_codec::json_str(made)) {
+  match letter_here(db,filed.sender,filed.to,filed.text,clock_now_ms(w),base_codec::json_str(made),caller_ws=filed.caller_ws,target_ws=filed.target_ws,home_ws=filed.home_ws) {
     Ok(said) => answer(filed.rid,Ok(said),filed.done)
     Err(e) => {
       let_copies_go(made)

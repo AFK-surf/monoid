@@ -5,7 +5,9 @@ import "sql_db"
 import "station_common"
 import "station_sys"
 
-struct PeerChatTarget { workspace : String; station : String; key : String }
+// A chat on another station: its workspace there, the station, its key; the sender's workspace (`as_ws`: another than
+// the chat's for one shared with it, xshare.pion) and the shares' part that sends it the shared way.
+struct PeerChatTarget { workspace : String; station : String; key : String; as_ws : String; xshare : Option[XshareHandle] }
 
 fn send_peer_message(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sender : String, origin : base_codec::Json, room : String, args : base_codec::Json, opened : Bool) -> Result[base_codec::Json,String] {
   let text = field(args,"text").trim()
@@ -22,7 +24,7 @@ fn send_peer_message(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sen
     ("to",base_codec::json_str(target.key)),("toWorkspace",base_codec::json_str(target.workspace)),
     ("text",base_codec::json_str(text)),("from",origin),("opened",base_codec::json_bool(opened)),("files",base_codec::json_arr(files)),
   ])
-  Ok(plane.ask(Some(target.workspace),target.station,ask,None)?.json())
+  Ok(peer_ask(plane,target.xshare,target.as_ws,target.station,ask)?.json())
 }
 
 fn send_peer_file(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sender : String, room : String, given : String) -> Result[base_codec::Json,String] {
@@ -42,7 +44,15 @@ fn send_peer_file(plane : host_mesh::PlaneInbox, target : PeerChatTarget, sender
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(name)),("size",base_codec::json_int64(file.size)),
   ]
   let size = file.size
-  let sent = plane.ask_file(Some(target.workspace),target.station,base_codec::json_obj(ask),file)
+  // (to a chat of another workspace, the shared way: index.ts `address`)
+  let (asked,ws) = match target.xshare {
+    Some(x) if target.as_ws != target.workspace => {
+      ask.push(("workspace",base_codec::json_str(target.as_ws)))
+      x.address(target.station,base_codec::json_obj(ask))
+    }
+    _ => (base_codec::json_obj(ask),None)
+  }
+  let sent = plane.ask_file(Some(ws.unwrap_or(target.workspace)),target.station,asked,file)
   match sent.result {
     Ok(answer) if station_common::json_strict_int64_field(answer.json(),"bytes")==Some(size) => ()
     Ok(_) => return Err("the file did not all come: "+given)
@@ -71,10 +81,12 @@ fn send_a_peer_letter(call : StationTool, plane : host_mesh::PlaneInbox, cloud :
   let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
   let sender = peer_sender(db,call.session,cloud,ws)
   let target = match peer_chat_location(to) {
-    Some((where,station,key)) if where==ws => Ok(PeerChatTarget::{workspace:ws,station:station,key:key})
+    Some((where,station,key)) if where==ws => Ok(PeerChatTarget::{workspace:ws,station:station,key:key,as_ws:ws,xshare:call.xshare})
+    // (a chat of another workspace shared with this one, or a session of one that wrote here: index.ts `send`)
+    Some((where,station,key)) if call.xshare.is_some() => Ok(PeerChatTarget::{workspace:where,station:station,key:key,as_ws:ws,xshare:call.xshare})
     Some(_) => Err("that chat is not shared with your workspace")
     None => match handed_to(db,call.session,field(cloud,"workspace"),to) {
-      Some((station,where)) if where==ws => Ok(PeerChatTarget::{workspace:ws,station:station,key:to})
+      Some((station,where)) if where==ws => Ok(PeerChatTarget::{workspace:ws,station:station,key:to,as_ws:ws,xshare:call.xshare})
       _ => Err("give the link to a chat on another station")
     }
   }
@@ -136,7 +148,7 @@ fn create_peer_chat(w : World, call : StationTool, plane : host_mesh::PlaneInbox
   local.close()
   match stored { Err(e) => return Err(e.message); _ => () }
   if !(prop(got,"said") is Bool(true)) {
-    let there = PeerChatTarget::{workspace:ws,station:station,key:child}
+    let there = PeerChatTarget::{workspace:ws,station:station,key:child,as_ws:ws,xshare:None}
     match send_peer_message(plane,there,call.session,from,text_column(row,"workspace"),args,true) {
       Ok(_) => ()
       Err(e) => return Err("opened "+optional(link).unwrap_or(child)+", but its first message was not sent: "+e+". Call chat_create again with the same key.")

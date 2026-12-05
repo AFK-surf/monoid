@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "host_sessions"
 import "host_upkeep"
@@ -551,11 +552,7 @@ fn register_admin_parts(
     })
   }))
 
-  routes.add("POST", "/parts/ask/xshare.reaches", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_bool(false))
-    })
-  }))
+  register_admin_xshare(routes, plane)
 
   routes.add("POST", "/parts/peer/move.vault.put", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {

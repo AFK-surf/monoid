@@ -289,6 +289,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
     })
     let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions,share=Some(share))
+    // (chats shared with other workspaces and from them: xshare.pion)
+    let xshare = host_sessions::XshareHandle::start(w,owners,data,plane,sessions)
     // (the repositories, settings, jobs and sizes a move carries, as the station taking them answers)
     let move_items = host_sessions::MoveItems::start(w,owners,data,plane,sessions)
     let rig_bridge_ch = spawn_rig_host_bridge(w,owners,data,ver,plane,devices)
@@ -298,7 +300,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     control.attach_passwords(w, passwords)
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -334,7 +336,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             }
             let routes = host_http::Routes::new()
             if i == 0 {
-              host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves),data=data)
+              host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves),data=data,xshare=Some(xshare))
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
@@ -394,6 +396,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     resources.stop()
     exports.close()
     moves.stop()
+    xshare.stop()
     move_items.stop()
     admin_pool.stop()
     host_runtime::cancel(session_stop)

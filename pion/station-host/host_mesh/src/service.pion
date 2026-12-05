@@ -42,14 +42,6 @@ pub fn decode_lock_reply(raw : String) -> Result[LockStateReply, String] {
   LockStateReply::from_json(raw)
 }
 
-pub fn encode_xshare_grant(grant : XShareGrant) -> String {
-  grant.to_json()
-}
-
-pub fn decode_xshare_grant(raw : String) -> Result[XShareGrant, String] {
-  XShareGrant::from_json(raw)
-}
-
 pub fn encode_file_chunk(msg : FileChunkMsg) -> String {
   msg.to_json()
 }

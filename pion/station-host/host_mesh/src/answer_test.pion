@@ -72,7 +72,7 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
     }
   }
   debug_assert(registered.length() == 2, "PlaneInbox::serve enqueued both sinks")
-  let req_vault = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.vault.put\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, token: 1L, inbox: plane, cancelled: AtomicInt::new(0) }
+  let req_vault = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.vault.put\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, token: 1L, inbox: plane, cancelled: AtomicInt::new(0) }
   debug_assert(dispatch_peer_request(registered, "move.vault.put", move req_vault) is DispatchPeer::Queued, "dispatch_peer_request delivered move.vault.put")
   match q_vault.try_take() {
     Some(r) => debug_assert(r.method() == "move.vault.put", "move.vault.put arrived in vault queue")
@@ -82,7 +82,7 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
     Some(_) => panic("move.vault.put must NOT arrive in move queue")
     None => ()
   }
-  let req_open = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.open\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, token: 2L, inbox: plane, cancelled: AtomicInt::new(0) }
+  let req_open = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.open\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, token: 2L, inbox: plane, cancelled: AtomicInt::new(0) }
   debug_assert(dispatch_peer_request(registered, "move.open", move req_open) is DispatchPeer::Queued, "dispatch_peer_request delivered move.open")
   match q_move.try_take() {
     Some(r) => debug_assert(r.method() == "move.open", "move.open arrived in move queue")
@@ -100,13 +100,13 @@ test "R3 P1-3: PeerQueue rejects busy non-blockingly when full and timeout marks
   p.serve(["task."], base_codec::json_obj([]), q, 0L, [], "", None)
   // Fill queue to PEER_QUEUED_MOST without any consumer draining it.
   for i in 0..<PEER_QUEUED_MOST {
-    let req = PeerRequest::{ workspace: "w1", peer: "st-b", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, token: (i + 1).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+    let req = PeerRequest::{ workspace: "w1", peer: "st-b", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, token: (i + 1).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
     debug_assert(dispatch_peer_request(p.net.sinks, "task.run", move req) is DispatchPeer::Queued, "within bound")
   }
   debug_assert(q.full() && q.len() == PEER_QUEUED_MOST, "queue at capacity")
   let busy_spool = "/tmp/stillfail-peer-busy-" + host_shim::pid().to_string() + ".spool"
   debug_assert(station_sys::write_file_mode(busy_spool, "overflow".to_bytes(), 384, false), "create busy spool file")
-  let overflow = PeerRequest::{ workspace: "w1", peer: "st-b", request: "{\"method\":\"task.run\"}", raw: None, spool: Some(Spooled::{ path: busy_spool, sha256: "def", error: "" }), allow_rig: false, bootstrap_peer: false, token: 999L, inbox: p.inbox, cancelled: AtomicInt::new(0) }
+  let overflow = PeerRequest::{ workspace: "w1", peer: "st-b", request: "{\"method\":\"task.run\"}", raw: None, spool: Some(Spooled::{ path: busy_spool, sha256: "def", error: "" }), allow_rig: false, bootstrap_peer: false, outside: false, token: 999L, inbox: p.inbox, cancelled: AtomicInt::new(0) }
   debug_assert(dispatch_peer_request(p.net.sinks, "task.run", move overflow) is DispatchPeer::Busy, "full queue rejects non-blockingly with Busy")
   debug_assert(station_sys::lstat_raw(busy_spool).is_none(), "Busy rejection unlinks spooled file")
   // Drain the queue back to empty.
@@ -120,7 +120,7 @@ test "R3 P1-3: PeerQueue rejects busy non-blockingly when full and timeout marks
   let tmp = "/tmp/stillfail-peer-cancel-" + host_shim::pid().to_string() + ".spool"
   debug_assert(station_sys::write_file_mode(tmp, "payload".to_bytes(), 384, false), "create spool file")
   let cancelled = AtomicInt::new(0)
-  let timed_req = PeerRequest::{ workspace: "w1", peer: "st-b", request: "{\"method\":\"task.run\"}", raw: None, spool: Some(Spooled::{ path: tmp, sha256: "abc", error: "" }), allow_rig: false, bootstrap_peer: false, token: -77L, inbox: p.inbox, cancelled: cancelled }
+  let timed_req = PeerRequest::{ workspace: "w1", peer: "st-b", request: "{\"method\":\"task.run\"}", raw: None, spool: Some(Spooled::{ path: tmp, sha256: "abc", error: "" }), allow_rig: false, bootstrap_peer: false, outside: false, token: -77L, inbox: p.inbox, cancelled: cancelled }
   debug_assert(dispatch_peer_request(p.net.sinks, "task.run", move timed_req) is DispatchPeer::Queued, "queued for timeout")
   let ex = exchange_for("st-b", "w1", Bytes::new(0), None, None, None, 10L, Step::Handle, 1000L)
   ex.stream = 11L

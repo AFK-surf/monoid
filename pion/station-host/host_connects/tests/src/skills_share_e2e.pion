@@ -49,7 +49,7 @@ fn pump(w : World, peers : Array[Peer], stop : AtomicInt) -> Unit {
           let req = host_mesh::PeerRequest::local(ws.unwrap_or("w1"), peers[i].id, request, peers[j].plane)
           let _ = peers[j].share.send(host_upkeep::ShareMsg::Peer(req))
         }
-        Ok(Some(host_mesh::PlaneMessage::Answered(_, result))) => {
+        Ok(Some(host_mesh::PlaneMessage::Answered(_, result, _))) => {
           idle = false
           if answered[i] < waiting[i].length() { waiting[i][answered[i]].tell(result); answered[i] = answered[i] + 1 }
         }
@@ -169,7 +169,7 @@ fn skills_case(w : World, a : Peer, b : Peer) -> Result[Unit, String] {
   ])
   let _ = a.share.send(host_upkeep::ShareMsg::Peer(host_mesh::PeerRequest::local("w1", b.id, base_codec::json_stringify(old), probe)))
   let answer = match probe.input.recv_timeout(10000L) {
-    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(got)))) => got.json()
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(got), _))) => got.json()
     _ => return Err("no answer to an edit on an older copy")
   }
   if !(at(answer, ["conflict"]) is Bool(true)) { return Err("not a conflict: " + base_codec::json_stringify(answer)) }

@@ -2,7 +2,7 @@
 // its own workspace's roster, and the station transport as a direct call that checks what peer.ts checks (a station of
 // another workspace is asked only when this one shares chats with it or from it).
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1393,4 +1393,170 @@ test("round-6 P2-2: pre-PR hosted record without `from` still sends W3 removal w
   assert.deepEqual(q.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W1, "c_move"]]);
 
   await Promise.all([x.close(), p.close(), q.close()]);
+});
+
+test("per-chat hosted[chat].guests isolation matches Pion state.json and never lets one share widen another chat", async () => {
+  const EVIL = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+  const EVIL2 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const dir = mkdtempSync(join(tmpdir(), "xshare-per-chat-"));
+  const shares = new Shares();
+  const inboxCalls: { peer: string; chat: string }[] = [];
+  const x = new ChatShares({
+    data: dir,
+    store: shares as any,
+    cloud: w1.cloudFor(X),
+    ask: async () => ({ ok: true }),
+    link: (c) => `https://app.still.fail/o/${W1}/${X}/${c}`,
+    title: (c) => c,
+    touches: (r) => {
+      const m = String(r.method ?? "");
+      if (m === "session.read") return [String((r.args as any)?.chat ?? "")];
+      return [String(r.to ?? "")];
+    },
+    inbox: async (peer, req) => {
+      inboxCalls.push({ peer, chat: String((req.args as any)?.chat ?? req.to ?? "") });
+      return { ok: true };
+    },
+  });
+
+  // Bob shares chatB with W2 for legitimate station P; Alice shares chatA with W2 supplying attacker EVIL.
+  await x.share("chatB", [{ workspace: W2, name: "Target", stations: [{ id: P, name: "laptop" }] }], true, "bob@example.com");
+  await x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: EVIL, name: "evil" }] }], true, "alice@example.com");
+
+  // EVIL sees only chatA in xshare.list and is refused on chatB; P sees and accesses chatB.
+  const evilList = await x.outside(EVIL, { method: "xshare.list", as: W2 }, W1);
+  assert.deepEqual(evilList.chats.map((c: any) => c.chat), ["chatA"]);
+  const goodList = await x.outside(P, { method: "xshare.list", as: W2 }, W1);
+  assert.deepEqual(goodList.chats.map((c: any) => c.chat), ["chatB"]);
+
+  await assert.rejects(
+    x.outside(EVIL, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatB" } }, W1),
+    /not shared with your workspace/,
+  );
+  await assert.rejects(
+    x.outside(EVIL, { method: "session.message", as: W2, to: "chatB", toWorkspace: W1, text: "hi" }, W1),
+    /not shared with your workspace/,
+  );
+  await x.outside(P, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatB" } }, W1);
+  assert.deepEqual(inboxCalls, [{ peer: P, chat: "chatB" }]);
+
+  // EVIL calling xshare.roster updates ONLY chatA, never chatB or top-level guests.
+  await x.outside(EVIL, { method: "xshare.roster", as: W2, stations: [{ id: EVIL, name: "evil" }, { id: EVIL2, name: "evil2" }] }, W1);
+  await assert.rejects(
+    x.outside(EVIL2, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatB" } }, W1),
+    /not shared with your workspace/,
+  );
+  await x.outside(EVIL2, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1);
+
+  await x.close();
+  // Verify on-disk state.json matches Pion's per-chat `hosted[chat].guests` layout with empty top-level `guests`.
+  const persisted = JSON.parse(readFileSync(join(dir, "xshare", "state.json"), "utf8"));
+  assert.deepEqual(persisted.guests, {});
+  assert.deepEqual(Object.keys(persisted.hosted.chatB.guests[W2].stations), [P]);
+  assert.deepEqual(Object.keys(persisted.hosted.chatA.guests[W2].stations).sort(), [EVIL, EVIL2]);
+});
+
+test("mutating share/rosterOf propagate state.json write errors, rollback memory, and tighten SQLite before state write", async () => {
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-xshare-persist-"));
+  const shares = new Shares();
+  const x = new ChatShares({
+    data: dir,
+    store: shares as any,
+    cloud: w1.cloudFor(X),
+    ask: async () => ({ ok: true }),
+    link: (c) => `https://app.still.fail/o/${W1}/${X}/${c}`,
+    title: (c) => c,
+    touches: (r) => {
+      const m = String(r.method ?? "");
+      if (m === "session.read") return [String((r.args as any)?.chat ?? "")];
+      return [String(r.to ?? "")];
+    },
+    inbox: async () => ({ ok: true }),
+  });
+
+  await x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: P, name: "laptop" }] }], true, "lin@example.com");
+
+  // Block state.json with a directory so PrivateFile.write rejects with EISDIR.
+  const statePath = join(dir, "xshare", "state.json");
+  rmSync(statePath, { force: true });
+  mkdirSync(statePath);
+
+  await assert.rejects(
+    x.outside(P, { method: "xshare.roster", as: W2, stations: [{ id: P, name: "laptop" }, { id: Q, name: "injected" }] }, W1),
+  );
+  // In-memory roster rolled back: Q is not authorized.
+  await assert.rejects(
+    x.outside(Q, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1),
+    /shares no chat with your workspace/,
+  );
+
+  // Tightening write: true -> false updates SQLite fail-closed BEFORE state.json write and rolls back roster on failure.
+  await assert.rejects(
+    x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: Q, name: "new" }] }], false, "lin@example.com"),
+  );
+  assert.equal(shares.chatShare("chatA")?.write, false);
+  await assert.rejects(
+    x.outside(Q, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1),
+    /shares no chat with your workspace/,
+  );
+  await x.close();
+});
+
+test("overlapping share update and stop on the same chat serialize cleanly without reviving SQLite", async () => {
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-xshare-serial-"));
+  const shares = new Shares();
+  const x = new ChatShares({
+    data: dir,
+    store: shares as any,
+    cloud: w1.cloudFor(X),
+    ask: async () => ({ ok: true }),
+    link: (c) => `https://app.still.fail/o/${W1}/${X}/${c}`,
+    title: (c) => c,
+    touches: (r) => {
+      const m = String(r.method ?? "");
+      if (m === "session.read") return [String((r.args as any)?.chat ?? "")];
+      return [String(r.to ?? "")];
+    },
+    inbox: async () => ({ ok: true }),
+  });
+
+  await x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: P, name: "laptop" }] }], false, "lin@example.com");
+
+  // Gate the first writeState() inside the update so a stop arrives while the update is mid-write.
+  const origWrite = (x as any).writeState.bind(x);
+  let releaseFirstWrite!: () => void;
+  let firstWriteStarted!: () => void;
+  const started = new Promise<void>((r) => { firstWriteStarted = r; });
+  const gate = new Promise<void>((r) => { releaseFirstWrite = r; });
+  let gated = false;
+  (x as any).writeState = () => {
+    const p = origWrite();
+    if (!gated) {
+      gated = true;
+      firstWriteStarted();
+      return gate.then(() => p);
+    }
+    return p;
+  };
+
+  const updateP = x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: Q, name: "other" }] }], true, "lin@example.com");
+  await started;
+  const stopP = x.share("chatA", [], false, "lin@example.com");
+  releaseFirstWrite();
+
+  await Promise.all([updateP, stopP]);
+  // Stop ran strictly after update: SQLite has no share and per-chat guests are cleared.
+  assert.equal(shares.chatShare("chatA"), null);
+  await assert.rejects(
+    x.outside(Q, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1),
+    /shares no chat with your workspace/,
+  );
+  await assert.rejects(
+    x.outside(P, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1),
+    /shares no chat with your workspace/,
+  );
+  await x.close();
 });

@@ -9,7 +9,11 @@ import "sql_db"
 fn read_peer_thread(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, tool : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   if tool == "session_history" { return peer_execution_history(db,data,cloud,ws,reference,args) }
   if tool != "chat_read" { return Err(reject("cannot read with "+tool)) }
-  let thread = peer_thread(db,cloud,ws,reference)?
+  read_thread_row(db,cloud,ws,peer_thread(db,cloud,ws,reference)?,reference,args)
+}
+
+// A conversation read for another station (others.ts `chatRead`): its messages and their attachments.
+fn read_thread_row(db : sql_db::Db, cloud : base_codec::Json, ws : String, thread : Map[String,base_codec::Json], reference : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   let tid = sql_db::row_val(thread,"id")
   let members = peer_thread_agents(db,tid,field(cloud,"workspace"),ws)?
   let keys : Array[String] = []

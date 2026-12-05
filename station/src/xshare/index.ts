@@ -60,12 +60,13 @@ export type Target = { workspace: string; name: string; stations: Station[] };
 export type Borrowed = { workspace: string; workspaceName: string; station: string; chat: string; title: string; link: string; write: boolean; version: number; as?: string };
 /// A chat's share as the pages are told it.
 type Shown = Omit<ChatShare, "to" | "thread"> & { to: { workspace: string; name: string }[] };
-type Hosted = { version: number; hash: string; told: Record<string, number>; from?: string; staleFrom?: Record<string, string[]> };
+type Guest = { name: string; stations: Record<string, string> };
+type Hosted = { version: number; hash: string; told: Record<string, number>; from?: string; staleFrom?: Record<string, string[]>; guests?: Record<string, Guest> };
 /// `as`: the workspace of this station's whose member said so (absent: the home one, as kept before).
 type Host = { workspace: string; name: string; stationName: string; as?: string };
 type State = {
-  /// The stations of each workspace something is shared with: id → name.
-  guests: Record<string, { name: string; stations: Record<string, string> }>;
+  /// Legacy station-wide guest stations (read-only fallback for pre-per-chat shares): id → name.
+  guests: Record<string, Guest>;
   /// Each chat shared from here: its version, and each `<workspace>/<station>` (legacy `<station>`) told of it at which version.
   hosted: Record<string, Hosted>;
   /// Chats shared with this station's workspaces, by `<as>/<station>/<workspace>/<chat>`
@@ -171,6 +172,10 @@ export class ChatShares {
   /// an answer that comes before its send returns is taken, and one never sent (the station stopped meanwhile, or the
   /// send failed) leaves nothing on disk.
   private pending = new Map<string, number>();
+  /// Chats currently mid-`share()` (awaiting `writeState()` before `setChatShare`), so concurrent `reconcile()` never prunes them.
+  private sharing = new Map<string, number>();
+  /// Per-chat serialization tail for `share()` / `add()` so concurrent updates and stops on the same chat never interleave.
+  private shareQueue = new Map<string, Promise<void>>();
   private closed = false;
 
   constructor(deps: XshareDeps) {
@@ -295,29 +300,55 @@ export class ChatShares {
     return this.workspaceOf(station, as);
   }
 
+  /// Guest stations authorized for a specific chat in `workspace`: per-share `hosted[chat].guests[workspace]` when
+  /// recorded (so sharing one chat never widens another chat's guest roster), falling back to legacy `state.guests`.
+  private chatGuestStations(state: State, chat: string, workspace: string): Guest | null {
+    const h = state.hosted[chat];
+    if (h?.guests && Object.keys(h.guests).length > 0) return h.guests[workspace] ?? null;
+    return state.guests[workspace] ?? null;
+  }
+
+  private chatGuestHas(state: State, chat: string, workspace: string, station: string): boolean {
+    return station in (this.chatGuestStations(state, chat, workspace)?.stations ?? {});
+  }
+
+  private anyGuestHas(state: State, workspace: string, station: string): boolean {
+    if (station in (state.guests[workspace]?.stations ?? {})) return true;
+    return Object.values(state.hosted).some((h) => station in (h.guests?.[workspace]?.stations ?? {}));
+  }
+
   /// Whether workspace `as` of this station's may address `station` in `workspace` (explicitly approved in `hosts` for
   /// `as`, or a guest station of `workspace`). Unapproved `borrowed`-only rows never grant network access.
   private reachesFor(station: string, as: string | null, workspace: string): boolean {
     if (this.hostOf(station, as, workspace) !== null) return true;
-    const state = this.readState();
-    return station in (state.guests[workspace]?.stations ?? {});
+    return this.anyGuestHas(this.readState(), workspace, station);
   }
 
   /// The workspace a station is in that chats here are shared with, or null.
   private guestOf(station: string): string | null {
-    for (const [workspace, g] of Object.entries(this.readState().guests)) if (station in g.stations) return workspace;
+    const state = this.readState();
+    for (const [workspace, g] of Object.entries(state.guests)) if (station in g.stations) return workspace;
+    for (const h of Object.values(state.hosted)) {
+      for (const [workspace, g] of Object.entries(h.guests ?? {})) if (station in g.stations) return workspace;
+    }
     return null;
   }
 
   /// The workspace chats here are shared with that a station asks for: the one it says it asks for (`as`), when it is
   /// one of its stations; none else (never the others the same station is in).
   private guestsOf(station: string, as: string): string[] {
-    return station in (this.readState().guests[as]?.stations ?? {}) ? [as] : [];
+    return this.anyGuestHas(this.readState(), as, station) ? [as] : [];
   }
 
   /// Every workspace chats here are shared with that `station` is a station of: what it is told of, never what it may ask.
   private guestWorkspacesOf(station: string): string[] {
-    return Object.entries(this.readState().guests).flatMap(([workspace, g]) => (station in g.stations ? [workspace] : []));
+    const state = this.readState();
+    const out = new Set<string>();
+    for (const [workspace, g] of Object.entries(state.guests)) if (station in g.stations) out.add(workspace);
+    for (const h of Object.values(state.hosted)) {
+      for (const [workspace, g] of Object.entries(h.guests ?? {})) if (station in g.stations) out.add(workspace);
+    }
+    return [...out];
   }
 
   /// Whether this station may ask `target` of workspace `workspace` (not its own) anything: a station approved in
@@ -325,7 +356,13 @@ export class ChatShares {
   reaches(target: string, workspace: string): boolean {
     const state = this.readState();
     if (Object.entries(state.hosts).some(([key, h]) => this.hostKey(key, h)[1] === target && h.workspace === workspace)) return true;
-    return target in (state.guests[workspace]?.stations ?? {});
+    if (this.anyGuestHas(state, workspace, target)) return true;
+    return Object.values(state.hosted).some((h) =>
+      [...Object.keys(h.told), ...Object.values(h.staleFrom ?? {}).flat()].some((k) => {
+        const [ws, st] = this.toldTarget(k);
+        return ws === workspace && st === target;
+      }),
+    );
   }
 
   private addressOf(station: string, request: Json): { addressed: Json; outside: false } | { addressed: OutsideRequest; outside: true } {
@@ -635,7 +672,7 @@ export class ChatShares {
       }
       if (from !== "") hosted.from = from;
       // (a share kept with no chat, from before the chat was kept with it, gives none: its stations are told it is gone)
-      const audience = share.thread === null ? new Map<string, [string, string]>() : this.audience(share);
+      const audience = share.thread === null ? new Map<string, [string, string]>() : this.audience(chat, share);
       // A removal still owed for the workspace the chat is in again is superseded: its stations are told the current
       // row instead (sent late, it would erase that row).
       this.dropSuperseded(hosted, from, audience);
@@ -654,7 +691,7 @@ export class ChatShares {
       }
     }
     for (const [chat, hosted] of Object.entries(state.hosted)) {
-      if (shares.has(chat)) continue;
+      if (shares.has(chat) || this.sharing.has(chat)) continue;
       this.expandLegacyTold(hosted);
       const from = hosted.from ?? (this.chatWs(chat) ?? "");
       if ((hosted.from ?? "") === "" && from !== "" && typeof this.deps.cloud.memberships === "function") {
@@ -679,7 +716,9 @@ export class ChatShares {
         const [workspace, station] = this.toldTarget(key);
         if (workspace === null || (await tell(station, workspace, gone))) delete hosted.told[key];
       }
-      if (Object.keys(hosted.told).length === 0 && (!hosted.staleFrom || Object.keys(hosted.staleFrom).length === 0)) delete state.hosted[chat];
+      const stillLapsed = this.deps.store.chatShareLapsed(chat, null);
+      const stillShared = this.deps.store.chatShares().has(chat) || this.sharing.has(chat);
+      if (!stillShared && !stillLapsed && Object.keys(hosted.told).length === 0 && (!hosted.staleFrom || Object.keys(hosted.staleFrom).length === 0)) delete state.hosted[chat];
     }
     // Workspaces nothing is shared with any more, once told so: forgotten (those a share with lapsed are answered why).
     // Re-read current chatShares() after the async tell loops so a concurrent share() cannot have its new guest pruned.
@@ -809,12 +848,12 @@ export class ChatShares {
 
   /// The stations a chat is shared with now: each keyed by `<workspace>/<station>` (this station, in another of its
   /// workspaces, is told nothing: it has the chat).
-  private audience(share: ChatShare): Map<string, [string, string]> {
+  private audience(chat: string, share: ChatShare): Map<string, [string, string]> {
     const state = this.readState();
     const me = this.station();
     const out = new Map<string, [string, string]>();
     for (const t of share.to) {
-      for (const station of Object.keys(state.guests[t.workspace]?.stations ?? {})) {
+      for (const station of Object.keys(this.chatGuestStations(state, chat, t.workspace)?.stations ?? {})) {
         if (station !== me) out.set(`${t.workspace}/${station}`, [t.workspace, station]);
       }
     }
@@ -945,20 +984,22 @@ export class ChatShares {
         return this.rosterOf(peer, as, request);
       case "session.read":
       case "session.file":
-        this.check(guests, request, false, targetWs);
+        this.check(peer, guests, request, false, targetWs);
         return this.deps.inbox(peer, request, targetWs);
       default: {
-        this.check(guests, request, true, targetWs, handed !== null);
+        this.check(peer, guests, request, true, targetWs, handed !== null);
         if (handed !== null) throw new Error(this.movedError(handed, to));
         return this.deps.inbox(peer, request, targetWs);
       }
     }
   }
 
-  /// Whether a request reads (or writes in) a chat of `targetWs` (when given) shared with one of `workspaces`; throws
-  /// why not. Its share goes on from now (except when `allowHanded` is set to refuse a moved chat without extending TTL).
-  private check(workspaces: string[], request: Record<string, unknown>, write: boolean, targetWs: string | null = null, allowHanded = false) {
+  /// Whether a request from `peer` reads (or writes in) a chat of `targetWs` (when given) shared with one of
+  /// `workspaces` (and authorized for `peer` on that chat); throws why not. Its share goes on from now (except when
+  /// `allowHanded` is set to refuse a moved chat without extending TTL).
+  private check(peer: string, workspaces: string[], request: Record<string, unknown>, write: boolean, targetWs: string | null = null, allowHanded = false) {
     const store = this.deps.store;
+    const state = this.readState();
     const chats = this.deps.touches(request);
     const scoped = targetWs === null
       ? chats
@@ -971,10 +1012,13 @@ export class ChatShares {
         });
     const shared = scoped.flatMap((c) => {
       const s = store.chatShare(c);
-      return s !== null && s.to.some((t) => workspaces.includes(t.workspace)) ? [{ chat: c, share: s }] : [];
+      return s !== null && s.to.some((t) => workspaces.includes(t.workspace) && this.chatGuestHas(state, c, t.workspace, peer)) ? [{ chat: c, share: s }] : [];
     });
     if (shared.length === 0) {
-      if (scoped.some((c) => store.chatShareLapsed(c, workspaces))) throw new Error(LAPSED);
+      if (scoped.some((c) => {
+        const allowedWs = workspaces.filter((ws) => this.chatGuestHas(state, c, ws, peer));
+        return allowedWs.length > 0 && store.chatShareLapsed(c, allowedWs);
+      })) throw new Error(LAPSED);
       throw new Error("that chat is not shared with your workspace");
     }
     if (write && !shared.some((s) => s.share.write)) throw new Error("that chat is shared with your workspace to read only: nothing can be sent to it");
@@ -983,34 +1027,68 @@ export class ChatShares {
     }
   }
 
-  /// xshare.list: the chats of workspace `here` (null: the home one) shared with the asking station's workspaces; it
-  /// has them now.
+  /// xshare.list: the chats of workspace `here` (null: the home one) shared with the asking station's workspaces (and
+  /// authorized for `peer`); it has them now.
   private list(peer: string, here: string | null, workspaces: string[]): Json {
     this.deps.prepareIndex?.();
     const state = this.readState();
     const chats: Json[] = [];
     for (const [chat, share] of this.deps.store.chatShares()) {
       // (a share kept with no chat, from before it was kept, gives none: not listed)
-      if (share.thread === null || !share.to.some((t) => workspaces.includes(t.workspace)) || this.chatWs(chat) !== here) continue;
+      if (share.thread === null || !share.to.some((t) => workspaces.includes(t.workspace) && this.chatGuestHas(state, chat, t.workspace, peer)) || this.chatWs(chat) !== here) continue;
       const link = this.deps.link(chat);
       if (link === null) continue;
       const hosted = state.hosted[chat];
       chats.push({ chat, title: this.deps.title(chat, share.thread), link, write: share.write, version: hosted?.version ?? 0 });
       if (hosted) {
-        for (const ws of workspaces) if (share.to.some((t) => t.workspace === ws)) hosted.told[`${ws}/${peer}`] = hosted.version;
+        for (const ws of workspaces) if (share.to.some((t) => t.workspace === ws) && this.chatGuestHas(state, chat, ws, peer)) hosted.told[`${ws}/${peer}`] = hosted.version;
       }
     }
     this.writeState();
     return { from: here ?? "", fromName: here === null ? "" : this.nameOf(here), chats };
   }
 
-  /// xshare.roster: the stations of the asking station's workspace now, in place of those known; the new ones are told.
-  private rosterOf(peer: string, workspace: string, request: Json): Json {
+  /// xshare.roster: the stations of the asking station's workspace now, scoped strictly to chats `peer` is already
+  /// authorized for (never widening unrelated chats shared with `workspace`); the new ones are told.
+  private async rosterOf(peer: string, workspace: string, request: Json): Promise<Json> {
     const stations = stationsOf(request?.stations);
     if (!stations.some((s) => s.id === peer)) throw new Error("the stations given must include the one giving them");
     const state = this.readState();
-    state.guests[workspace] = { name: state.guests[workspace]?.name ?? workspace, stations: Object.fromEntries(stations.map((s) => [s.id, s.name])) };
-    this.writeState();
+    const makeStations = () => Object.fromEntries(stations.map((s) => [s.id, s.name]));
+    const prevHosted: { hosted: Hosted; prev: Guest }[] = [];
+    let updated = false;
+    for (const hosted of Object.values(state.hosted)) {
+      const g = hosted.guests?.[workspace];
+      if (g && peer in g.stations) {
+        prevHosted.push({ hosted, prev: { name: g.name, stations: { ...g.stations } } });
+        hosted.guests![workspace] = { name: g.name, stations: makeStations() };
+        updated = true;
+      }
+    }
+    let prevLegacy: Guest | null = null;
+    if (peer in (state.guests[workspace]?.stations ?? {})) {
+      let hasLegacyShare = false;
+      for (const [chat, share] of this.deps.store.chatShares()) {
+        if (share.to.some((t) => t.workspace === workspace) && state.hosted[chat]?.guests?.[workspace] === undefined) {
+          hasLegacyShare = true;
+          break;
+        }
+      }
+      if (hasLegacyShare) {
+        const g = state.guests[workspace]!;
+        prevLegacy = { name: g.name, stations: { ...g.stations } };
+        state.guests[workspace] = { name: g.name, stations: makeStations() };
+        updated = true;
+      }
+    }
+    if (!updated) throw new Error("this station shares no chat with your workspace");
+    try {
+      await this.writeState();
+    } catch (err) {
+      for (const { hosted, prev } of prevHosted) hosted.guests![workspace] = prev;
+      if (prevLegacy !== null) state.guests[workspace] = prevLegacy;
+      throw err;
+    }
     void this.reconcile();
     return { ok: true };
   }
@@ -1111,9 +1189,24 @@ export class ChatShares {
 
   // ── the pages ──
 
+  private serializeChat<T>(chat: string, run: () => Promise<T>): Promise<T> {
+    const prev = this.shareQueue.get(chat) ?? Promise.resolve();
+    const next = prev.then(run, run);
+    const tail = next.then(() => undefined, () => undefined);
+    this.shareQueue.set(chat, tail);
+    void tail.finally(() => {
+      if (this.shareQueue.get(chat) === tail) this.shareQueue.delete(chat);
+    });
+    return next;
+  }
+
   /// Shares chat `chat` (by the session key its link names) with workspaces `to` (none: no longer), as `by`.
   /// `thread`: the one chat it gives (Store.shareThread); none named, the one chat that goes by `chat`, else refused.
-  async share(chat: string, to: Target[], write: boolean, by: string, thread: number | null = null): Promise<Shown | null> {
+  share(chat: string, to: Target[], write: boolean, by: string, thread: number | null = null): Promise<Shown | null> {
+    return this.serializeChat(chat, () => this.shareNow(chat, to, write, by, thread));
+  }
+
+  private async shareNow(chat: string, to: Target[], write: boolean, by: string, thread: number | null = null): Promise<Shown | null> {
     const chats = to.length === 0 || thread !== null ? [] : this.deps.store.shareCandidates(chat);
     if (to.length > 0 && thread === null && chats.length !== 1) throw new Error("say which chat is shared: more than one, or none, goes by its key");
     if (thread === null && chats.length === 1) thread = chats[0]!.id;
@@ -1122,13 +1215,73 @@ export class ChatShares {
     const state = this.readState();
     // Its own workspace is the one it is in.
     const own = this.chatWs(chat);
+    const parsed: { workspace: string; name: string; stations: Record<string, string> }[] = [];
     for (const t of to) {
       if (!isId(t.workspace) || t.workspace === own) throw new Error("to: other workspaces, each {workspace, name, stations}");
-      state.guests[t.workspace] = { name: t.name, stations: Object.fromEntries(stationsOf(t.stations).map((s) => [s.id, s.name])) };
+      parsed.push({ workspace: t.workspace, name: t.name, stations: Object.fromEntries(stationsOf(t.stations).map((s) => [s.id, s.name])) });
     }
-    this.writeState();
-    this.deps.store.setChatShare(chat, to.map((t) => ({ workspace: t.workspace, name: text(t.name, 80) || t.workspace })), write, by, thread);
-    this.lapseLater();
+    const namedTo = to.map((t) => ({ workspace: t.workspace, name: text(t.name, 80) || t.workspace }));
+    this.sharing.set(chat, (this.sharing.get(chat) ?? 0) + 1);
+    try {
+      // Keep client-supplied stations strictly per-chat under `hosted[chat].guests` (never widening top-level `guests`).
+      if (parsed.length === 0) {
+        this.deps.store.setChatShare(chat, namedTo, write, by, thread);
+        if (state.hosted[chat]) delete state.hosted[chat]!.guests;
+        this.lapseLater();
+        await this.writeState();
+      } else {
+        const hadHosted = chat in state.hosted;
+        const prevGuests = state.hosted[chat]?.guests
+          ? Object.fromEntries(Object.entries(state.hosted[chat]!.guests!).map(([ws, g]) => [ws, { name: g.name, stations: { ...g.stations } }]))
+          : undefined;
+        const restore = () => {
+          if (!hadHosted) {
+            delete state.hosted[chat];
+          } else if (state.hosted[chat]) {
+            if (prevGuests === undefined) delete state.hosted[chat]!.guests;
+            else state.hosted[chat]!.guests = prevGuests;
+          }
+        };
+        const applyGuests = () => {
+          const hosted = (state.hosted[chat] ??= { version: 0, hash: "", told: {} });
+          hosted.guests = Object.fromEntries(parsed.map((p) => [p.workspace, { name: p.name, stations: p.stations }]));
+        };
+        const prevShare = this.deps.store.chatShare(chat);
+        const tighteningWrite = prevShare !== null && prevShare.write && !write;
+        if (tighteningWrite) {
+          // Tighten write permission in SQLite first so a crash can never pair a new roster with an old writable share.
+          this.deps.store.setChatShare(chat, namedTo, write, by, thread);
+          applyGuests();
+          try {
+            await this.writeState();
+          } catch (err) {
+            restore();
+            this.lapseLater();
+            throw err;
+          }
+        } else {
+          applyGuests();
+          try {
+            await this.writeState();
+          } catch (err) {
+            restore();
+            throw err;
+          }
+          try {
+            this.deps.store.setChatShare(chat, namedTo, write, by, thread);
+          } catch (err) {
+            restore();
+            void this.writeState();
+            throw err;
+          }
+        }
+        this.lapseLater();
+      }
+    } finally {
+      const n = (this.sharing.get(chat) ?? 1) - 1;
+      if (n <= 0) this.sharing.delete(chat);
+      else this.sharing.set(chat, n);
+    }
     void this.reconcile();
     const now = this.deps.store.chatShare(chat);
     return now === null ? null : { to: now.to.map(({ workspace, name }) => ({ workspace, name })), write: now.write, by: now.by, at: now.at };
@@ -1137,15 +1290,17 @@ export class ChatShares {
   /// Shares chat `chat` (its chat `thread`) with workspace `target` too, as it is shared otherwise: with whom and whether
   /// to write as its share kept with that very chat says, never as a page guessed it (a share kept with another chat of
   /// the key, or none live, gives it nothing to go on: the chat is then shared with `target` alone, to read).
-  async add(chat: string, target: Target, by: string, thread: number): Promise<Shown | null> {
-    const now = this.deps.store.chatShare(chat);
-    const same = now !== null && now.thread === thread;
-    const guests = this.readState().guests;
-    const to: Target[] = same
-      ? now.to.map((t) => ({ workspace: t.workspace, name: t.name, stations: Object.entries(guests[t.workspace]?.stations ?? {}).map(([id, name]) => ({ id, name })) }))
-      : [];
-    if (!to.some((t) => t.workspace === target.workspace)) to.push(target);
-    return this.share(chat, to, same ? now.write : false, by, thread);
+  add(chat: string, target: Target, by: string, thread: number): Promise<Shown | null> {
+    return this.serializeChat(chat, () => {
+      const now = this.deps.store.chatShare(chat);
+      const same = now !== null && now.thread === thread;
+      const state = this.readState();
+      const to: Target[] = same
+        ? now.to.map((t) => ({ workspace: t.workspace, name: t.name, stations: Object.entries(this.chatGuestStations(state, chat, t.workspace)?.stations ?? {}).map(([id, name]) => ({ id, name })) }))
+        : [];
+      if (!to.some((t) => t.workspace === target.workspace)) to.push(target);
+      return this.shareNow(chat, to, same ? now.write : false, by, thread);
+    });
   }
 
   /// A member of workspace `as` of this station's (absent: the home one) says it takes chats from `station`, of
@@ -1155,10 +1310,21 @@ export class ChatShares {
     if (of === null || this.deps.cloud.membership(of) === null) throw new Error("this station is in no workspace");
     if (!isId(workspace) || workspace === of || !isId(station)) throw new Error("workspace and station are another workspace's");
     const state = this.readState();
-    for (const [k] of this.hostsOf(station, of, workspace)) delete state.hosts[k];
-    state.hosts[`${of}/${station}/${workspace}`] = { workspace, name: text(name, 80) || workspace, stationName: text(stationName, 80), as: of };
-    this.listed.delete(`${of}/${station}/${workspace}`);
-    this.writeState();
+    const key = `${of}/${station}/${workspace}`;
+    const prevHosts: [string, Host][] = this.hostsOf(station, of, workspace).map(([k, h]) => [k, { ...h }]);
+    const hadKey = key in state.hosts;
+    const prevKeyHost = hadKey ? { ...state.hosts[key]! } : null;
+    for (const [k] of prevHosts) delete state.hosts[k];
+    state.hosts[key] = { workspace, name: text(name, 80) || workspace, stationName: text(stationName, 80), as: of };
+    try {
+      await this.writeState();
+    } catch (err) {
+      if (hadKey && prevKeyHost !== null) state.hosts[key] = prevKeyHost;
+      else delete state.hosts[key];
+      for (const [k, h] of prevHosts) state.hosts[k] = h;
+      throw err;
+    }
+    this.listed.delete(key);
     void this.reconcile();
   }
 

@@ -1,19 +1,19 @@
 # host_mesh
 
 The station's mesh for `pion/station-host`: the presence socket and the one iroh endpoint (`Plane`), requests
-between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` and `xshare.session` actor.
+between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFile` actor.
 
 ## Architecture
 
 - Single serial OS-thread `MeshActor` (`src/actor.pion`) owning `host_runtime::Mailbox[MeshCmd]`
-  and in-memory authorization/lock/xshare state (zero disk I/O in the actor thread).
+  and in-memory authorization/lock state (zero disk I/O in the actor thread).
   `MeshHandle::stop()` drains and exits the actor cleanly without requiring `CancelToken`.
 - Cryptographic lock verification (`src/lock_crypto.pion`, `src/lock_state.pion`) delegates to
   `pion/rules/packages/lock` (`lock_chain` + `fold`) over `crypto` (RFC 8032 Ed25519 / SHA-256 /
   P-256). Unverified `pending_pins` block all non-lock-sync peer capabilities; active pinned
   locks enforce membership in the cryptographically verified `LockState.stations`.
 - Wire protocol types (`src/protocol.pion`) use `pion/tools/codecgen` to generate
-  `src/protocol_codec_gen.pion` (7 types, `--check` verified, zero hand-rolled JSON).
+  `src/protocol_codec_gen.pion` (5 types, `--check` verified, zero hand-rolled JSON).
 - `src/enroll.pion` provides atomic `enroll_join(...)` matching `station/src/cli.ts:89-216`
   (clone-and-verify before commit, locked-workspace invariant, `kept another` 409 protection,
   64-hex pin/rig checks, existing rig preservation, and rig-only -> full home promotion).
@@ -33,10 +33,18 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   `PeerReply.unreached` sets a transport failure apart from a refusal by type, never by its words);
   `PlaneInbox::serve` hands admitted requests of the named methods to a queue. A station no workspace here admits is
   answered `peer not admitted` for each request it sends (a few such connections at once, `MAX_OUTSIDERS`), its bytes
-  never spooled, nothing else of it served. A part that serves requests
+  never spooled, nothing else of it served, but what `src/outside.pion` lets in. A part that serves requests
   registers there and says what it serves in `describe`; never open a second transport beside it. `rosters_to` gives
   every workspace's stations at once; `watch_rosters` tells a part each time the control plane's word on them may have
   changed, so it reads them again then instead of on a timer.
+- `src/outside.pion` hears stations of other workspaces a chat is shared with (peer.ts `answerPeerRequest`'s outside
+  branch): a request of a station no workspace here admits, or of one asking in a workspace it is not of here, goes to
+  the part registered with `PlaneInbox::serve_outside` (host_sessions `xshare*.pion`) as `PeerRequest::outside` only for
+  `OUTSIDE_METHODS`, only in a workspace this station is a full one of, only while the roster is current (a file's bytes
+  for `session.put` alone, spooled as the workspace's own stations' are); everything else stays `peer not admitted`.
+  Which of them it may ask (and in which workspace) is that part's word (`PlaneInbox::reach`, `Reaches`), set before it
+  asks: an ask in a workspace not this station's goes there only while reached, dialed at the addresses a shared
+  workspace lists, and its exchanges (asked or heard) end once that no longer holds (`outside_still`).
 - `src/peer_stream.pion` carries a request's bytes of any size a piece at a time both ways (peer.ts `sendBytes`,
   `Incoming`): `PlaneInbox::ask_file` sends a file the asker opened, read as the stream takes it while concurrently
   listening for an early peer answer (`Promise.race([sending, answered])` via duplex `read_call_id`/`write_call_id`),

@@ -300,7 +300,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
   let token = self.serial
   let ask = PeerRequest::{
     workspace: ws, peer: from, request: base_codec::json_stringify(request), raw: None, spool: None,
-    allow_rig: false, bootstrap_peer: false, token, inbox: self.inbox, cancelled: AtomicInt::new(0),
+    allow_rig: false, bootstrap_peer: false, outside: false, token, inbox: self.inbox, cancelled: AtomicInt::new(0),
   }
   match dispatch_peer_request(self.net.sinks, method, move ask) {
     Queued => self.hub.inbound.set(token, work)

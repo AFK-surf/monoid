@@ -109,6 +109,14 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
   if path == "/memory" || path == "/skills" { return memory_route(w, db, owner, pool, ask, path, query) }
+  // (chats shared with other workspaces: api/routes/xshare.ts)
+  let parts = path.split("/")
+  if ask.method == "PUT" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "xshare" {
+    return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
+  }
+  if ask.method == "PUT" && path_of(ask) == "/xshare/hosts" {
+    return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
+  }
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
@@ -315,4 +323,12 @@ fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool
   let query = if action == "transfer_cancel" || action == "transfer_retry" { "id=" + path.split("/")[3] } else { query }
   let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:action,query:query})
   if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+}
+
+// A member's request of the chats shared with other workspaces, answered on the wait pool by `XShares`.
+fn xshare_asked(remoting : Remoting, pool : WaitPool, ask : host_mesh::MemberAsk, page : Option[XPage]) -> Option[host_http::Reply] {
+  match (remoting.xshare,page) {
+    (Some(x),Some(p)) => if pool.submit(XshareAsked(x,p,ask)) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+    _ => Some(said(404,"sharing chats with other workspaces is not available on this station"))
+  }
 }

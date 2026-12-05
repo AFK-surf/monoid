@@ -23,6 +23,8 @@ struct StationTool {
   workspace : Option[String]
   plane : Option[host_mesh::PlaneInbox]
   upkeep : Option[host_upkeep::UpkeepHandle]
+  // Chats shared across workspaces (xshare.pion): chat_list's borrowed chats, reads and sends to another workspace's.
+  xshare : Option[XshareHandle]
   id : String
   args : String
   done : host_http::Pending
@@ -105,6 +107,8 @@ enum Job {
   ConnectPost(ConnectPostJob)
   ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
+  // A member's share of a chat with other workspaces, or a host they take chats from (xshare_pages.pion).
+  XshareAsked(XshareHandle, XPage, host_mesh::MemberAsk)
   RigAsked(MemberRig)
   DriveAsked(MemberDrive)
   SessionFileAsked(MemberSessionFile)
@@ -292,6 +296,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ConnectPost(job)) => run_connect_post_job(w, job)
           Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
           Some(MoveAsked(job)) => job.run()
+          Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page); ask.answer(status, "application/json", body) }
           Some(RigAsked(job)) => job.run(dev_worker)
           Some(DriveAsked(job)) => job.run(w)
           Some(SessionFileAsked(job)) => job.run()
@@ -349,6 +354,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     ConnectPost(j) => answer(j.rid, Err("station stopping"), j.done)
     ConnectFetch(j) => answer(j.rid, Err("station stopping"), j.done)
     MoveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    XshareAsked(_, _, ask) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     RigAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     DriveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     SessionFileAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")

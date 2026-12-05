@@ -97,6 +97,8 @@ pub enum Request {
   Hold(String,Channel[Bool])
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
   Moved(String)
+  // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
+  SharesChanged(String)
   // config.json's connects changed (one moved here or away): run as it says now.
   ConnectsChanged
   // What a connects' route came to (connects_door.pion), answered by the actor.
@@ -134,7 +136,7 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   }
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "") -> Unit {
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "", xshare : Option[XshareHandle] = None) -> Unit {
   routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -169,6 +171,24 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
         let name = query_param(req.raw_path,"name").unwrap_or("file")
         host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply { save_upload(data,name,body,host_shim::wall_ms()) })
       }))
+    }
+    match xshare {
+      Some(x) => {
+        // (the station's own door is its owner's, of its home workspace: api/routes/xshare.ts)
+        let own = XViewer::{ email: "", role: "owner", workspace: "", home: true }
+        routes.pattern("PUT","/admin-api/sessions/:key/xshare",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+          let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+          host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+            if !x.send(XPageLater(XShareChat(own,key,body),done)) { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }
+          })
+        }))
+        routes.add("PUT","/admin-api/xshare/hosts",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+          host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+            if !x.send(XPageLater(XTrustHost(own,body),done)) { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }
+          })
+        }))
+      }
+      None => ()
     }
     routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
@@ -429,3 +449,9 @@ pub fn register_upkeep(routes : host_http::Routes, box : host_runtime::Mailbox[R
     host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobUpkeep, done) })
   }))
 }
+
+fn reply(status : Int, body : String) -> host_http::Reply {
+  host_http::Reply::{status:status,body:body}
+}
+
+fn matches_null(v : base_codec::Json) -> Bool { match v { Null => true; _ => false } }
