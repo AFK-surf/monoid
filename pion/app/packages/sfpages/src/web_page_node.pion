@@ -1,0 +1,328 @@
+import "mbt_compat"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// A page of the open web in the app's own browser (sfbase's web_page.pion: one view an address, whichever window
+// draws it) as nodes of the window's tree, made once: its bar (the way back, ← → of its own history, ⟳, its address
+// with how far it came along its foot, 在系统浏览器中打开 and its ⋯, and 在新窗口打开 where a window of this run can
+// take it) over its stage (the browser's view, or why it did not load). Where a window of its own draws it, the page it
+// left says so in its place (web_page_held_node): 移回此处, 跳转到窗口. The frame puts it where it goes: the phone's
+// stack a page of its own under its nav bar (`Narrow`), the wide frame over all of it (sfapp's wide_page), a window of
+// its own alone (`Lone`: its way back 移回主窗口, the window's title its page's).
+
+///|
+/// How a page of the open web is drawn (web_page_node's): over the app's stack on a phone (`Narrow`: its nav bar's
+/// back, the bar of keys under it), over all of the wide frame (`Wide`: one bar, the window's top row), or alone in a
+/// window of its own (`Lone`: one bar, the window's top row, its way back 移回主窗口).
+
+#derive(Eq)
+pub enum WebPageIn {
+  Narrow
+  Wide
+  Lone
+}
+
+///|
+/// Page `at` of the open web in `v`, drawn as `way` has it: `back` what its way back says (the page under it),
+/// `on_back` what it does (the stack's back; in a window of its own, the window closed once the page went back),
+/// `top` how far down its bar starts (the phone's status bar).
+pub fn web_page_node(v : view::View, at : sfbase::WebPageAt, way : WebPageIn, back : () -> String, on_back : () -> Unit, top : () -> Double) -> Unit {
+  v
+  .grow(.Is(1.0))
+  .min_height(.Is(Some(0.0)))
+  .ground(.By(fn() { sf::theme().p.bg }))
+  |> ignore
+  if way == WebPageIn::Narrow {
+    sf::nav_bar_node(v, back, fn() { sfbase::web_page_title(at) }, on_back, top=top)
+  }
+  // (a window of its own started with it alone, MBUI_WINDOW's, holds none handed over: its own made here)
+  if way == WebPageIn::Lone {
+    signals::untracked(fn() { sfbase::web_session(at) }) |> ignore
+  }
+  // 0: drawn here; 1: a window of its own draws it; 2: none held (no browser's view on this host)
+  v.pick(at_once=true, fn() {
+    match sfbase::web_session_of(at) {
+      Some(s) => if way != WebPageIn::Lone && s.wid.get() > 0 { 1 } else { 0 }
+      Option::None => 2
+    }
+  }, fn(b, state) {
+    b.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+    match (state, signals::untracked(fn() { sfbase::web_session_of(at) })) {
+      (0, Some(s)) => web_browser_node(b, s, way, back, on_back)
+      (1, Some(s)) => web_page_held_node(b, s, way, back, on_back)
+      _ => web_page_none_node(b, at, way, back, on_back)
+    }
+  })
+}
+
+///|
+/// The bar's row in `parent` where it is the window's top row (`Wide`, `Lone`): a bar's height, what of it takes no press
+/// moving the window, clear of its buttons (the system's at its left, a Mac's; the app's at its right, Windows' and
+/// Linux's) as a web service's window's bar is (service_page_bar_node's `beside`). Else `parent` itself.
+fn web_bar_row(parent : view::View, way : WebPageIn) -> view::View {
+  if way == WebPageIn::Narrow {
+    return parent
+  }
+  parent.box(fn(w) {
+    w
+    .row(.Is(true))
+    .lines_up(.Is(Some(view::Along::Middle)))
+    .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }))
+    .shrink(.Is(0.0))
+    .moves_window(.By(ui::window_inset_now))
+    .padding(.By(fn() {
+      let pad = ui::Space::px(ui::Space::S2)
+      let start = if ui::window_keys_left_now() { window_bar_buttons_in } else { window_bar_in }
+      let roots = ui::tree_corner_roots_now()
+      let end = if ui::window_keys_own_now() {
+        sf::window_keys_room(roots=roots) + window_bar_in
+      } else {
+        sf::window_corner_past(window_bar_in, roots=roots)
+      }
+      (sf::dmax(0.0, start - pad), sf::window_keys_bar_over_now(), sf::dmax(0.0, end - pad), 1.0)
+    }))
+    |> ignore
+  })
+}
+
+///|
+/// The way back at the bar's start (`Wide`, `Lone`): back to the page under it, or, in a window of its own, the page
+/// moved back to the app's window (移回主窗口). None on a phone, whose nav bar has it.
+fn web_lead_key(row : view::View, s : sfbase::WebSession, way : WebPageIn, back : () -> String, on_back : () -> Unit, tips : sf::TipLayer) -> Unit {
+  match way {
+    WebPageIn::Narrow => ()
+    WebPageIn::Wide => sf::bar_key_node(row, fn() { "chevron-left" }, back, on_back, tips=tips) |> ignore
+    WebPageIn::Lone =>
+    sf::bar_key_node(row, fn() { "panel-open" }, fn() { sf::t("web-pages.webPage.moveBack") }, fn() {
+      sfbase::web_page_take_back(s.at) |> ignore
+      on_back()
+    }, tips=tips)
+    |> ignore
+  }
+}
+
+///|
+/// How far the page came, along its address's foot, as a share (-1: none shown): a little at once as it starts to
+/// load, then on towards most of the way in steps that glide there, all the way as it has loaded and gone a moment
+/// later. The host says only whether it loads.
+fn web_progress(v : view::View, view : ui::NativeView) -> signals::Signal[Double] {
+  let part : signals::Signal[Double] = signals::signal(-1.0)
+  let run = mbt_compat::ref_new(0)
+  let glide = fn(to : Double) { view::transition(within=v, fn() { part.set(to) }) }
+  v.reacts(fn() { view.page_at().3 }, fn(loading) {
+    run.v = run.v + 1
+    let mine = run.v
+    let from = v.cause_at()
+    if loading {
+      part.set(0.12)
+      for step in [(300.0, 0.45), (1200.0, 0.7), (3000.0, 0.85)] {
+        v.at_moment(from + step.0, fn() { if run.v == mine { glide(step.1) } }) |> ignore
+      }
+    } else if part.untracked() >= 0.0 {
+      glide(1.0)
+      v.at_moment(from + 260.0, fn() { if run.v == mine { part.set(-1.0) } }) |> ignore
+    }
+  })
+  part
+}
+
+///|
+/// The page drawn here, in `parent`: its bar over its stage.
+fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn, back : () -> String, on_back : () -> Unit) -> Unit {
+  let view = s.view
+  let at = s.at
+  // (the window that draws it, as it is made: its title the page's, as the page says it)
+  let wid = ui::current_window_id()
+  if way == WebPageIn::Lone && wid > 0 {
+    parent.reacts(fn() { sfbase::web_page_title(at) }, fn(t) { ui::set_window_title_of(wid, t) })
+  }
+  // the system's back steps the page back first, at its first page it leaves (as a web service's: service_view_node)
+  parent.show(at_once=true, fn() { view.page_at().1 }, fn(b) {
+    b.width(.Is(Some(0.0))).height(.Is(Some(0.0))).takes_back(fn() { view.go_back() }) |> ignore
+  })
+  let tips_at : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tips = sf::TipLayer::new(fn() { tips_at.v })
+  parent.owns(fn() { tips_at.v = Option::None }) |> ignore
+  parent.box(fn(col) {
+    col.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+    let row_at = web_bar_row(col, way)
+    let part = web_progress(col, view)
+    sf::page_bar_node(row_at, fn(row) {
+      if way != WebPageIn::Narrow {
+        row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      }
+      row.fits(.Is(true)) |> ignore
+      web_lead_key(row, s, way, back, on_back, tips)
+      back_forward_node(row, view, tips)
+      reload_key_node(row, view, tips)
+      web_address_node(row, s, part)
+      // 在系统浏览器中打开: where it is now, the first to leave the bar short of room (its ⋯ then)
+      let system_slot : signals::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+      row.box(fn(slot) {
+        slot.drops(.Is(1)) |> ignore
+        system_slot.v = Some(slot)
+        sf::bar_key_node(slot, fn() { "arrow-up-right" }, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() { web_open_in_system(view) }, tips=tips) |> ignore
+      })
+      |> ignore
+      row.box(fn(slot) {
+        sf::bar_key_node(slot, fn() { "more" }, fn() { sf::t("web-main.menu.more") }, fn() {
+          let lines : Array[Option[sf::MenuItem]] = []
+          match system_slot.v {
+            Some(k) if k.left_out() => lines.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { web_open_in_system(view) }, icon="arrow-up-right")))
+            _ => ()
+          }
+          lines.push(Some(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(signals::untracked(fn() { view.page_at().0 }), said=sf::t("common.link.copied")) }, icon="copy")))
+          sf::menu(lines, from=.Node(slot))
+        }, tips=tips)
+        |> ignore
+      })
+      |> ignore
+      // 在新窗口打开, where a window of this run can take it (not in one already)
+      if way != WebPageIn::Lone {
+        row.show(at_once=true, fn() { sfbase::web_window_offered() }, fn(k) {
+          k.row(.Is(true)) |> ignore
+          sf::bar_key_node(k, fn() { "external" }, fn() { sf::t("web-pages.webPage.openWindow") }, fn() { sfbase::open_window(.WebPage(at)) |> ignore }, tips=tips) |> ignore
+        })
+      }
+    })
+    |> ignore
+    col.box(fn(st) {
+      st.grow(.Is(1.0)).min_height(.Is(Some(0.0))).clips(.Is(true)) |> ignore
+      web_stage_node(st, view)
+    })
+    |> ignore
+  })
+  |> ignore
+  tips_at.v = Some(parent.box(fn(l) { l.over(.Is(true)).stacked(.Is(1)) |> ignore }))
+}
+
+///|
+/// The page at its address now, opened by the system's browser, said when nothing took it.
+fn web_open_in_system(view : ui::NativeView) -> Unit {
+  web_open_url(signals::untracked(fn() { view.page_at().0 }))
+}
+
+///|
+/// `url` opened by the system's browser, said when nothing took it.
+fn web_open_url(url : String) -> Unit {
+  if !ui::open_url(url) {
+    sfbase::toast_later(sf::t("android-misc.link.cantOpen"))
+  }
+}
+
+///|
+/// Its address in `parent`: the place's capsule (@sf.address_field_node), the page's title before it, its address
+/// followed while nobody types there; pressed into, all of it picked to be written over, Enter going there as
+/// sfbase's web_address has it (a site without a scheme over https, any other scheme refused, said so); how far it came along its foot.
+fn web_address_node(parent : view::View, s : sfbase::WebSession, part : signals::Signal[Double]) -> Unit {
+  let view = s.view
+  parent.box(fn(slot) {
+    slot.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(window_bar_field_least))).row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+    sf::address_field_node(slot, s.field, fn() { view.page_at().0 }, fn(typed) {
+      match sfbase::web_address(typed) {
+        // (one of the clouds' own sites: the system's browser's, where the person is signed in to it)
+        Some(url) if sfbase::web_link(url) == sfbase::WebLink::Outside => web_open_url(url)
+        Some(url) => view.load(url)
+        Option::None => sfbase::toast_later(sf::t("web-pages.webPage.badAddress"))
+      }
+    }, fn() { sf::t("web-pages.webPage.address") }, placeholder=fn() { sf::t("web-pages.webPage.addressHint") }, lead=fn(b) {
+      // (its safety as its address says it: a shield over https, the web's mark over plain http)
+      let secure = fn() { mbt_compat::str_to_lower(view.page_at().0).starts_with("https://") }
+      sf::icon_node(b, "shield-check", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted }), name_now=fn() { if secure() { "shield-check" } else { "web" } }) |> ignore
+      b.show(at_once=true, fn() { view.page_at().4.trim() != "" }, fn(t) {
+        t.shrink(.Is(1.0)).min_width(.Is(Some(0.0))).max_width(.Is(Some(web_title_most))) |> ignore
+        sf::words_node(t, fn() { view.page_at().4.trim() }, fn() { address_name_words }).shrink(.Is(1.0)) |> ignore
+      })
+    }, progress=fn() {
+      let k = part.get()
+      if k < 0.0 { Option::None } else { Some((k, .Accent)) }
+    }, least=window_bar_field_least, anywhere=true)
+    |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// The most the page's title takes of its address's capsule before its words are cut short (the address the rest).
+let web_title_most : Double = 220.0
+
+///|
+/// All of the room for the page in `parent`: the browser's view, on the card's ground till it has drawn; why its last
+/// page did not load over it, with ⟳ (sfbase's view, its `page_error`).
+fn web_stage_node(parent : view::View, view : ui::NativeView) -> Unit {
+  parent.ground(.By(fn() { if view.shown() { sf::no_ground } else { sf::theme().p.card } })) |> ignore
+  ui::native(parent, view, kept=true).grow(.Is(1.0)).min_height(.Is(Some(0.0))).over(.Is(true)) |> ignore
+  parent.show(at_once=true, fn() { view.page_error() != "" }, fn(e) {
+    e.over(.Is(true)).ground(.By(fn() { sf::theme().p.bg })).lies_along(.Is(.Middle)) |> ignore
+    sf::empty_state_node(e, "web", fn() { sf::t("web-pages.webPage.failed") }, note=fn() { view.page_error() }, action=fn(a) {
+      sf::button_node(a, fn() { sf::t("web-main.preview.reload") }, fn() { view.reload() }, tone=.Primary) |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+/// Where a window of its own draws the page (its view handed there whole): said in its place, in `parent`, with what
+/// moves it back here (移回此处: the same view, never loaded again; the window closed) and what brings that window to
+/// the front (跳转到窗口).
+fn web_page_held_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn, back : () -> String, on_back : () -> Unit) -> Unit {
+  let at = s.at
+  if way == WebPageIn::Wide {
+    let row_at = web_bar_row(parent, way)
+    sf::page_bar_node(row_at, fn(row) {
+      row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      sf::bar_key_node(row, fn() { "chevron-left" }, back, on_back) |> ignore
+    })
+    |> ignore
+  }
+  parent.box(fn(m) {
+    m.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+    sf::empty_state_node(m, "external", fn() { sfbase::web_page_title(at) }, note=fn() { sf::t("web-pages.webPage.inWindow") }, action=fn(a) {
+      sf::button_node(a, fn() { sf::t("web-pages.webPage.moveHere") }, fn() {
+        let wid = sfbase::web_page_take_back(at)
+        if wid > 0 {
+          ui::window_close_here(wid)
+        }
+      }, tone=.Primary)
+      |> ignore
+      sf::button_node(a, fn() { sf::t("web-pages.webPage.goToWindow") }, fn() {
+        let wid = signals::untracked(fn() { s.wid.get() })
+        if wid > 0 {
+          ui::window_front_here(wid) |> ignore
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// No browser's view holds the page (none on this host): said so in `parent`, with what opens it in the system's.
+fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPageIn, back : () -> String, on_back : () -> Unit) -> Unit {
+  if way != WebPageIn::Narrow {
+    let row_at = web_bar_row(parent, way)
+    sf::page_bar_node(row_at, fn(row) {
+      row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      sf::bar_key_node(row, fn() { "chevron-left" }, back, on_back) |> ignore
+    })
+    |> ignore
+  }
+  parent.box(fn(m) {
+    m.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+    sf::empty_state_node(m, "web", fn() { sf::t("web-pages.webPage.unavailable") }, note=fn() { sf::t("web-pages.webPage.unavailableNote") }, action=fn(a) {
+      sf::button_node(a, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() {
+        if !ui::open_url(at.url) {
+          sfbase::toast_later(sf::t("android-misc.link.cantOpen"))
+        }
+      }, tone=.Primary)
+      |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+}

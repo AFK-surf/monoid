@@ -66,6 +66,7 @@ fn window_spec(p : Page) -> (String, Double, Double, Double, Double) {
   match p {
     Page::Terminal(_) => ("terminal", 880.0, 580.0, 420.0, 300.0)
     .SideTab(_) => ("tab", 960.0, 720.0, 420.0, 320.0)
+    .WebPage(_) => ("browser", 1160.0, 800.0, 480.0, 360.0)
     _ => ("screen", 1120.0, 760.0, 480.0, 360.0)
   }
 }
@@ -104,6 +105,7 @@ pub fn window_title(p : Page) -> String {
     Page::Screen(at) => if at.title != "" { at.title } else { at.screen }
     Page::Terminal(at) => if at.cwd != "" { at.cwd } else { svc("web-pages.terminal.title") }
     .SideTab(f) => side_tab_title(f)
+    .WebPage(at) => web_page_title(at)
     _ => ""
   }
 }
@@ -120,6 +122,8 @@ pub fn window_text(p : Page) -> Option[String] {
     (({ let __mbt_pairs_140_9 : Array[(String, mbt_compat::MbtJson)] = [("terminal", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(at.station)), ("terminal", mbt_compat::MbtJson::String(at.terminal)), ("watch", (if at.watch { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("cwd", mbt_compat::MbtJson::String(at.cwd))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_140_9) }), window_title(p))
     .SideTab(f) if f.tab != "" && f.chat.station != "" && f.chat.session != "" =>
     (({ let __mbt_pairs_152_9 : Array[(String, mbt_compat::MbtJson)] = [("sideTab", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(f.chat.station)), ("session", mbt_compat::MbtJson::String(f.chat.session)), ("chatTitle", mbt_compat::MbtJson::String(f.chat.title)), ("tab", mbt_compat::MbtJson::String(f.tab))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_152_9) }), window_title(p))
+    .WebPage(at) if at.url != "" =>
+    (mbt_compat::ordered_map_from_array([("webPage", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("url", mbt_compat::MbtJson::String(at.url))])))]), window_title(p))
     _ => return Option::None
   }
   let (role, w, h, min_w, min_h) = window_spec(p)
@@ -200,7 +204,15 @@ pub fn window_page(s : String) -> Option[Page] {
         let title = match mbt_compat::ordered_map_get_mapkey(at, "chatTitle") { Some(.String(t)) => t; _ => "" }
         Some(.SideTab(TabFull::{ chat: ChatRef::{ station: station, session: session, title: title, station_name: "" }, tab: tab }))
       }
-      _ => Option::None
+      _ =>
+      match mbt_compat::ordered_map_get_mapkey(m, "webPage") {
+        Some(.Object(at)) =>
+        match mbt_compat::ordered_map_get_mapkey(at, "url") {
+          Some(.String(url)) if ui::browser_url_allowed(url) => Some(.WebPage(WebPageAt::{ url: url }))
+          _ => Option::None
+        }
+        _ => Option::None
+      }
     }
   }
 }
@@ -213,7 +225,7 @@ pub fn window_opens_for(p : Page) -> Bool {
   lone_page.v is Option::None &&
   ui::window_opens() &&
   window_text(p) is Some(_) &&
-  (!(p is .SideTab(_)) || ui::windows_here())
+  (!(p is .SideTab(_) || p is .WebPage(_)) || ui::windows_here())
 }
 
 ///|
@@ -247,6 +259,10 @@ pub fn open_window(p : Page) -> Bool {
         let wid = ui::window_open_here(what)
         windows_here_opening_owner.v = Option::None
         if wid > 0 {
+          match p {
+            .WebPage(at) => web_window_took(at, wid)
+            _ => ()
+          }
           windows_open.set(key, .Here(wid))
           windows_here_show.set(wid, p)
           windows_here_owner.set(wid, owner)
@@ -258,7 +274,8 @@ pub fn open_window(p : Page) -> Bool {
           tab_viewer_moves_cancel(f.chat.station + ":" + f.chat.session, f.tab)
         }
       }
-      if p is .SideTab(_) {
+      // (a chat's tab, a page of the open web: what it shows is this run's, handed over, never another run's)
+      if p is .SideTab(_) || p is .WebPage(_) {
         return false
       }
       let opened = ui::window_open(what)
@@ -411,6 +428,7 @@ fn window_key_for_owner(p : Page, owner : String) -> Option[String] {
     Page::Screen(at) => Some(owner + "\u{2}screen\n" + at.station + "\n" + at.screen)
     Page::Terminal(at) if at.terminal != "" && terminal_base_id(at.terminal) != "new" => Some("terminal\n" + at.station + "\n" + at.terminal)
     .SideTab(f) if f.tab != "" => Some(owner + "\u{2}tab\n" + f.chat.station + "\n" + f.chat.session + "\n" + f.tab)
+    .WebPage(at) if at.url != "" => Some("web\n" + at.url)
     _ => Option::None
   }
 }
@@ -579,6 +597,7 @@ fn window_here_gone(wid : Int) -> Unit {
   }
   match p {
     .SideTab(f) => (window_tab_left.v)(f)
+    .WebPage(at) => web_window_gone(at)
     _ => (window_page_left.v)(p, owner)
   }
   windows_here_changed()
@@ -596,7 +615,7 @@ pub fn window_front(p : Page) -> Bool {
     .Run(what) => ui::window_front(what)
   }
   if there {
-    if !(p is .SideTab(_)) {
+    if !(p is .SideTab(_) || p is .WebPage(_)) {
       toast_later(sf::t("web-pages.screen.windowOpen"))
     }
   } else {

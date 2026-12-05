@@ -402,6 +402,8 @@ fn pages_left(src : sfbase::Source) -> Unit {
         }
       }
       .History(r, key, _) => if !kept { history_left(src, r, key) }
+      // (a page of the open web: its view let go of, unless a window of its own draws it: sfbase's web_page.pion)
+      .WebPage(at) => if !kept { sfbase::web_page_left(at) }
       // the drive's folders read, watched for changes while shown: let go of once no page of the drive is left on
       // the stack (a folder entered over another, its columns reading those above it, keeps them)
       // the drive's folders read, watched for changes while shown: let go of once no page of the drive is left on
@@ -924,7 +926,7 @@ pub fn app_tree(src : sfbase::Source) -> (view::View) -> Unit {
       } else if sh is .Stacked {
         .Band
       } else if sh is .Taped {
-        if (match sfbase::app.nav.top() { sfbase::Page::Screen(_) | sfbase::Page::Terminal(_) | .DriveRead(_) | .DrivePlay(_) => true, _ => false }) {
+        if sfbase::page_over_all(sfbase::app.nav.top()) {
           .Bar
         } else {
           .Tape
@@ -1130,6 +1132,7 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       }
       Some(sfbase::Page::Terminal(at)) => Some((sfbase::Page::Terminal(at), 0))
       Some(.SideTab(f)) => Some((sfbase::Page::SideTab(f), 0))
+      Some(.WebPage(at)) => Some((sfbase::Page::WebPage(at), 0))
       _ => None
     }
   }, fn(q, shown) {
@@ -1158,6 +1161,9 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       // that bar keeps itself (sf's viewer_bar_node), its 移到侧边 putting it back beside the chat and closing the
       // window: sfdesk's tab_window_node)
       Some((.SideTab(f), _)) => sfdesk::tab_window_node(q, src, f, top=fn() { 0.0 }, on_close=fn() { lone_closed(q) })
+      // (a page of the open web: its bar the window's top row, its 移回主窗口 moving it back to the app's window and
+      // closing this one; the window's title its page's, as the page says it: sfpages' web_page_node)
+      Some((.WebPage(at), _)) => sfpages::web_page_node(q, at, sfpages::WebPageIn::Lone, fn() { "" }, fn() { lone_closed(q) }, fn() { 0.0 })
       Some(_) => ()
       None => ()
     }

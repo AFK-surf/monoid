@@ -363,7 +363,13 @@ fn context_items() -> Array[Option[sf::MenuItem]] {
   }
   let link = context.link
   if link.starts_with("https://") || link.starts_with("http://") {
-    item("desktop.contextMenu.openLink", "external", fn() { ui::open_url(link) |> ignore }, false)
+    // (where the app has a browser of its own: the link there, as a tap opens it, and in the system's apart)
+    if sfbase::web_browser_here() {
+      item("web-pages.webPage.open", "web", fn() { sfbase::open_link(link) }, false)
+      item("web-pages.webPage.openInSystem", "external", fn() { ui::open_url(link) |> ignore }, false)
+    } else {
+      item("desktop.contextMenu.openLink", "external", fn() { ui::open_url(link) |> ignore }, false)
+    }
   }
   if link != "" {
     item("desktop.contextMenu.copyLink", "link", fn() { sfbase::copy_out(link) }, false)

@@ -1,0 +1,465 @@
+import "collections"
+import "mbt_compat"
+import "sf"
+import "signals"
+import "ui"
+
+// A page of the open web in the app's own browser (Page::WebPage: invar's NativeView::browser, kind 5), opened by a link
+// tapped in a message that is not one of still.fail's (open_link). Each address has one page held at a time
+// (WebSession, by its key: the address it was opened at), whichever window draws it: the app's, where its page on the
+// stack shows it, or a window of this run of its own (open_window), where it was handed whole (the same web view, its
+// page, history, scroll and sign-ins as they were, never loaded again); the page it left on the stack shows that it is
+// there (sfpages' web_page_node) until it is moved back (web_page_take_back). Let go of (its view closed) once neither
+// the stack nor a window holds it (web_page_left, web_window_gone).
+//
+// Only http(s) goes into it (ui::browser_url_allowed): a link of a scheme that runs or reads something here
+// (`javascript:`, `file:`, `data:`, `blob:`, …) goes nowhere, any other (`mailto:`, an app's own) to the system as it
+// went before (web_link), and so where the host has no such view (a browser's page, whose frames most sites refuse;
+// Windows without WebView2; Linux without WebKitGTK 6.0). Nothing of the app's is ever given to the page.
+
+///|
+/// Where a page of the open web was opened: its address, also what it is known by (the same address again finds it).
+
+#derive(Eq)
+pub struct WebPageAt {
+  pub url : String
+}
+
+///|
+/// What a link tapped is to the app's browser (web_link): an address it opens (`Inside`, as it is to be opened), one
+/// the system opens (`Outside`: `mailto:`, an app's own scheme), or one opened nowhere (`Refused`: a scheme that runs or
+/// reads something here, or no address at all).
+
+#derive(Eq)
+pub enum WebLink {
+  Inside(String)
+  Outside
+  Refused
+}
+
+///|
+/// Schemes never opened, here or by the system: what they run or read is the device's or the app's, never a page's.
+let web_refused_schemes : Array[String] = ["javascript", "vbscript", "file", "data", "blob", "about", "view-source", "filesystem"]
+
+///|
+/// `s`'s scheme in lower case (letters, digits, `+`, `-`, `.` after a letter, before its first `:`); None where it has
+/// none.
+fn web_scheme_of(s : String) -> Option[String] {
+  let n = mbt_compat::utf16_len(s)
+  for i in 0..<n {
+    let c = mbt_compat::utf16_code_unit_at(s, i)
+    if c == 0x3A {
+      return if i > 0 { Some(mbt_compat::str_to_lower(mbt_compat::utf16_slice(s, 0, i))) } else { Option::None }
+    }
+    let letter = (c >= 0x61 && c <= 0x7A) || (c >= 0x41 && c <= 0x5A)
+    let ok = letter || (i > 0 && ((c >= 0x30 && c <= 0x39) || c == 0x2B || c == 0x2D || c == 0x2E))
+    if !ok {
+      return Option::None
+    }
+  }
+  Option::None
+}
+
+///|
+/// What link `href` is to the app's browser (WebLink): an http(s) address it may open (ui::browser_url_allowed) inside,
+/// but one of the clouds' own sites the system's (web_own_site);
+/// one of an http(s) scheme it may not (a user in it, a space, a control character) nowhere; one of a scheme that runs
+/// or reads something here (web_refused_schemes), or with none, nowhere; any other the system's.
+pub fn web_link(href : String) -> WebLink {
+  let s = href.trim()
+  match web_scheme_of(s) {
+    Some("http") | Some("https") =>
+    if !ui::browser_url_allowed(s) {
+      WebLink::Refused
+    } else if web_own_site(s) {
+      WebLink::Outside
+    } else {
+      WebLink::Inside(s)
+    }
+    Some(sc) => if web_refused_schemes.contains(sc) { WebLink::Refused } else { WebLink::Outside }
+    Option::None => WebLink::Refused
+  }
+}
+
+///|
+/// The clouds' own sites (still.fail's, its test channel's, monoid's): a page of theirs the app did not open itself
+/// (link_target's) is the system's browser's, where the person is signed in to it, never the app's own browser's, which
+/// holds nothing of theirs.
+let web_own_zones : Array[String] = ["still.fail", "youdid.wtf", "monoid.build", "monoid.zone"]
+
+///|
+/// Whether `url` is on one of the clouds' own sites (web_own_zones, or the cloud the app is on: link_origin).
+fn web_own_site(url : String) -> Bool {
+  let host = web_host_name(url)
+  let origin = web_host_name(link_origin())
+  if host == "" {
+    return false
+  }
+  if origin != "" && host == origin {
+    return true
+  }
+  for z in web_own_zones {
+    if host == z || host.ends_with("." + z) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The host an address names in lower case, its port and any user left off ("" where it has none).
+fn web_host_name(url : String) -> String {
+  let h = mbt_compat::str_to_lower(web_host(url))
+  let n = mbt_compat::utf16_len(h)
+  // (a bracketed IPv6 address keeps its colons)
+  if n > 0 && mbt_compat::utf16_code_unit_at(h, 0) == 0x5B {
+    return h
+  }
+  for i in 0..<n {
+    if mbt_compat::utf16_code_unit_at(h, i) == 0x3A {
+      return mbt_compat::utf16_slice(h, 0, i)
+    }
+  }
+  h
+}
+
+///|
+/// Whether `s` is a host and its port, `name:digits`, maybe a path after it (what a scheme would look like: `localhost:3000`).
+fn web_host_port(s : String) -> Bool {
+  let n = mbt_compat::utf16_len(s)
+  let mut colon = -1
+  for i in 0..<n {
+    if mbt_compat::utf16_code_unit_at(s, i) == 0x3A {
+      colon = i
+      break
+    }
+  }
+  if colon < 0 {
+    return false
+  }
+  let mut digits = 0
+  for i in (colon + 1)..<n {
+    let c = mbt_compat::utf16_code_unit_at(s, i)
+    if c >= 0x30 && c <= 0x39 {
+      digits += 1
+    } else if c == 0x2F || c == 0x3F || c == 0x23 {
+      break
+    } else {
+      return false
+    }
+  }
+  digits > 0
+}
+
+///|
+/// The address what is typed in the browser's address goes to: an http(s) one as typed, a site without a scheme
+/// (`example.com`, `localhost:3000/x`) over https; None for anything else (another scheme, a space in it, nothing), which
+/// it never goes to.
+pub fn web_address(typed : String) -> Option[String] {
+  let s = typed.trim()
+  if s == "" {
+    return Option::None
+  }
+  let url = match web_scheme_of(s) {
+    Some("http") | Some("https") => s
+    Some(sc) => if !web_refused_schemes.contains(sc) && web_host_port(s) { "https://" + s } else { return Option::None }
+    Option::None => "https://" + s
+  }
+  if ui::browser_url_allowed(url) {
+    Some(url)
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// The site an address is on (`https://www.example.com:8080/a` → `www.example.com:8080`), "" where it has none.
+pub fn web_host(url : String) -> String {
+  let n = mbt_compat::utf16_len(url)
+  let mut from = -1
+  for i in 0..<(n - 2) {
+    if mbt_compat::utf16_code_unit_at(url, i) == 0x3A && mbt_compat::utf16_code_unit_at(url, i + 1) == 0x2F && mbt_compat::utf16_code_unit_at(url, i + 2) == 0x2F {
+      from = i + 3
+      break
+    }
+  }
+  if from < 0 {
+    return ""
+  }
+  let mut to = n
+  for i in from..<n {
+    let c = mbt_compat::utf16_code_unit_at(url, i)
+    if c == 0x2F || c == 0x3F || c == 0x23 {
+      to = i
+      break
+    }
+  }
+  mbt_compat::utf16_slice(url, from, to)
+}
+
+///|
+/// A page of the open web as it is held (web_sessions'): its view, the address it is typed in, and the window of this run
+/// beside the first that draws it (0: none, its page on the app's stack draws it).
+pub struct WebSession {
+  pub at : WebPageAt
+  pub view : ui::NativeView
+  pub field : ui::Field
+  pub wid : signals::Signal[Int]
+}
+
+///|
+/// The pages of the open web held, by their key (WebPageAt's address).
+// kept across runs: put back by web_pages_reset
+let web_sessions : collections::OrderedMap[String, WebSession] = collections::ordered_map_new()
+
+///|
+/// How many of web_sessions there are, said as they change: what a page reads to know its own came or went.
+// kept across runs: put back by web_pages_reset
+let web_sessions_told : signals::Signal[Int] = signals::signal(0)
+
+///|
+fn web_sessions_changed() -> Unit {
+  web_sessions_told.set(web_sessions_told.untracked() + 1)
+}
+
+///|
+/// The page of the open web held for `at` (followed: as it is made or let go), None where none is.
+pub fn web_session_of(at : WebPageAt) -> Option[WebSession] {
+  web_sessions_told.get() |> ignore
+  web_sessions.get(at.url)
+}
+
+///|
+/// The page held for `at`, made now where none is (its view opened at its address); None where it opens none (an
+/// address not allowed, or no browser's view on this host: nothing kept then).
+pub fn web_session(at : WebPageAt) -> Option[WebSession] {
+  match web_sessions.get(at.url) {
+    Some(s) => Some(s)
+    Option::None => {
+      // (a link its page leaves by to another scheme: the system's, as one tapped in a message, unless it runs or
+      // reads something here; the host stops those too)
+      let view = ui::NativeView::browser(at.url, leave=fn(url) {
+        if web_link(url) == WebLink::Outside {
+          ui::open_url(url) |> ignore
+        }
+      })
+      if !view.here() {
+        view.close()
+        return Option::None
+      }
+      let s = WebSession::{ at: at, view: view, field: ui::Field::new(), wid: signals::signal(0) }
+      web_sessions.set(at.url, s)
+      web_sessions_changed()
+      Some(s)
+    }
+  }
+}
+
+///|
+/// What a page of the open web is called: its title as its page says it, else its site, else its address.
+pub fn web_page_title(at : WebPageAt) -> String {
+  let (url, title) = match web_session_of(at) {
+    Some(s) => {
+      let (u, _, _, _, t) = s.view.page_at()
+      (u, t)
+    }
+    Option::None => (at.url, "")
+  }
+  if title.trim() != "" {
+    title.trim()
+  } else if web_host(url) != "" {
+    web_host(url)
+  } else {
+    url
+  }
+}
+
+///|
+/// Whether a page over the whole window in the wide frame (a station's screen, its terminal, a drive's text read or
+/// film played, a page of the open web) is `p`: the frame's panes left as they were under it, back to them as they were.
+pub fn page_over_all(p : Page) -> Bool {
+  p is Page::Screen(_) || p is Page::Terminal(_) || p is .DriveRead(_) || p is .DrivePlay(_) || p is .WebPage(_)
+}
+
+///|
+/// Where page `p` is on the app's stack (not its root), -1 where it is not.
+fn web_page_depth(p : Page) -> Int {
+  let pages = app.nav.pages()
+  for let mut k = pages.length() - 1; k >= 1; k = k - 1 {
+    if pages[k] == p {
+      return k
+    }
+  }
+  -1
+}
+
+///|
+/// Page `p` on top of the app's stack: where it is under others, taken from there and put on top (those over it kept,
+/// in their order); else opened.
+fn web_page_up(p : Page) -> Unit {
+  let pages = app.nav.pages()
+  let k = web_page_depth(p)
+  if k < 0 {
+    open_page(p)
+  } else if k < pages.length() - 1 {
+    let over : Array[Page] = []
+    for i in (k + 1)..<pages.length() {
+      over.push(pages[i])
+    }
+    over.push(p)
+    history_act(fn() { app.nav.replace_above(k, over) })
+  }
+}
+
+///|
+/// Whether this app may have a browser's view of its own (not the browser's page, whose frames most sites refuse): what
+/// offers 打开链接 apart from 在系统浏览器中打开. A host that has none after all (Windows without WebView2) opens none
+/// (web_session), the link then the system's.
+pub fn web_browser_here() -> Bool {
+  ui::platform() != 4
+}
+
+///|
+/// A page of the open web at `url` opened (a link tapped): the page held for it (opened at it, or gone there since)
+/// where there is one; where a window of this run shows it, that window brought to
+/// the front; where the stack has it, brought to its top; else its page opened over the page in view. False where it
+/// opens none here (no browser's view on this host): the caller hands the link to the system.
+pub fn open_web_page(url : String) -> Bool {
+  if !web_browser_here() {
+    return false
+  }
+  // (the page held for it: the one opened at it, else one whose page went there since; its page as it is now, never
+  // loaded again, never a second view of it)
+  let held = match web_sessions.get(url) {
+    Some(s) => Some(s)
+    Option::None => mbt_compat::arr_get(mbt_compat::arr_filter(web_sessions.values(), fn(s) { signals::untracked(fn() { s.view.page_at().0 }) == url }), 0)
+  }
+  let at = match held {
+    Some(s) => s.at
+    Option::None => WebPageAt::{ url: url }
+  }
+  let p : Page = .WebPage(at)
+  match held {
+    Some(s) if s.wid.untracked() > 0 =>
+    if ui::window_front_here(s.wid.untracked()) {
+      return true
+    } else {
+      // (its window gone without a word of it: drawn here again)
+      s.wid.set(0)
+    }
+    _ => ()
+  }
+  guard web_session(at) is Some(_) else { return false }
+  if web_page_depth(p) >= 0 {
+    web_page_up(p)
+  } else {
+    open_page(p)
+  }
+  true
+}
+
+///|
+/// A link tapped (a message's, a page's) that is not one of still.fail's: an http(s) one in the app's browser where
+/// this host has one, else the system's; one of a scheme that runs or reads something here opened nowhere, said so.
+pub fn open_web_link(href : String) -> Unit {
+  let system = fn() {
+    if !ui::open_url(href) {
+      toast_later(sf::t("android-misc.link.cantOpen"))
+    }
+  }
+  match web_link(href) {
+    WebLink::Inside(url) => if !open_web_page(url) { system() }
+    WebLink::Outside => system()
+    WebLink::Refused => toast_later(sf::t("web-pages.webPage.refused"))
+  }
+}
+
+///|
+/// Window `wid` of this run took page `at`'s view as it opened (open_window): that window draws it from now on.
+fn web_window_took(at : WebPageAt, wid : Int) -> Unit {
+  match web_sessions.get(at.url) {
+    Some(s) => s.wid.set(wid)
+    Option::None => ()
+  }
+}
+
+///|
+/// Whether the app's window may hand its page of the open web to a window of its own (window_opens_for's, read as the
+/// first window's bindings read it, whichever window's runtime is in place: first_lone_page).
+pub fn web_window_offered() -> Bool {
+  first_lone_page() is Option::None && ui::window_opens() && ui::windows_here()
+}
+
+///|
+/// Page `at` moved back from the window of this run that draws it (its 移回主窗口, or 移回此处 where it was left): that
+/// window forgotten (window_gives_back: nothing let go of as it closes) and the page on top of the app's stack, its
+/// view drawn there again. The window that drew it (0: none), for the caller to close once its press is done.
+pub fn web_page_take_back(at : WebPageAt) -> Int {
+  guard web_sessions.get(at.url) is Some(s) else { return 0 }
+  let wid = s.wid.untracked()
+  if wid > 0 {
+    window_gives_back(wid)
+  }
+  // (what it changes is the first window's, made as that window's runtime is in place: from a press in the window
+  // that drew it, once that press is done, so that what it binds anew is never made under that window's runtime)
+  let here = fn() {
+    ui::as_window(0, fn() {
+      s.wid.set(0)
+      web_page_up(.WebPage(at))
+    })
+  }
+  if ui::current_window_id() == 0 {
+    here()
+  } else {
+    ui::after_drawn_frame(here)
+  }
+  wid
+}
+
+///|
+/// Its view let go of (closed) and forgotten, unless the app's stack or a window still holds it.
+fn web_session_let_go(at : WebPageAt) -> Unit {
+  guard web_sessions.get(at.url) is Some(s) else { return }
+  if s.wid.untracked() > 0 || web_page_depth(.WebPage(at)) >= 0 {
+    return
+  }
+  web_sessions.remove(at.url)
+  s.view.close()
+  web_sessions_changed()
+}
+
+///|
+/// Page `at` left the app's stack (sfapp's pages_left): let go of, unless a window of this run draws it (or the stack
+/// has it again, moved up: web_page_up).
+pub fn web_page_left(at : WebPageAt) -> Unit {
+  web_session_let_go(at)
+}
+
+///|
+/// The window of this run that drew page `at` closed (window_here_gone): drawn by its page on the stack again where the
+/// stack has it, else let go of.
+fn web_window_gone(at : WebPageAt) -> Unit {
+  ui::as_window(0, fn() {
+    match web_sessions.get(at.url) {
+      Some(s) => s.wid.set(0)
+      Option::None => ()
+    }
+    web_session_let_go(at)
+  })
+}
+
+///|
+/// How many pages of the open web are held now (tests: none left once nothing holds them).
+pub fn web_sessions_held() -> Int {
+  web_sessions.length()
+}
+
+///|
+/// As at the start (tests): no page of the open web held, each one's view closed.
+pub fn web_pages_reset() -> Unit {
+  for s in web_sessions.values() {
+    s.view.close()
+  }
+  web_sessions.clear()
+  web_sessions_told.set(0)
+}

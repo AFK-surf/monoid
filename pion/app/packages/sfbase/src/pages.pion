@@ -42,6 +42,7 @@ pub enum Page {
   Screen(ScreenAt)
   Terminal(TerminalAt)
   SideTab(TabFull)
+  WebPage(WebPageAt)
 }
 
 ///|
@@ -1151,6 +1152,7 @@ pub fn page_kind(p : Page) -> String {
     Page::Screen(_) => "Screen"
     Page::Terminal(_) => "Terminal"
     .SideTab(_) => "SideTab"
+    .WebPage(_) => "WebPage"
   }
 }
 
@@ -1721,6 +1723,8 @@ pub fn reset() -> Unit {
   writings_reset()
   // services' pages kept, their sizes, what was marked on them (service_page.mbt)
   service_pages_reset()
+  // pages of the open web held, their views closed (web_page.pion)
+  web_pages_reset()
   // a file open over the pages, what it flew from and kept (viewer.mbt, viewer_marks.mbt)
   file_viewer_reset()
   machine_here.v = Option::None
@@ -1842,6 +1846,7 @@ pub fn back_label(p : Page) -> String {
     Page::Place("remote") => sf::t("web-main.rail.remote")
     Page::Place("usage") => sf::t("web-pages.settings.nav.usage")
     Page::Place("vault") => sf::t("android-settings.vault.title")
+    .WebPage(at) => web_page_title(at)
     _ => sf::t("common.back")
   }
 }

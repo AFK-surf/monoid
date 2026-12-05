@@ -10,6 +10,7 @@
 
 import "collections"
 import "halt"
+import "hostapi"
 import "mbt_compat"
 import "settings"
 import "sf"
@@ -301,6 +302,7 @@ pub fn open_drive_fixture(mode : String) -> Unit {
       open_play_fixture(mode)
       open_service_fixture(mode)
       open_share_fixture(mode)
+      open_web_fixture(mode)
     }
   }
 }
@@ -1133,4 +1135,22 @@ pub fn fixture_corner_modes() -> Array[String] {
     modes.push("share-card-" + looks[i])
   }
   modes
+}
+
+///|
+/// MBUI_FIXTURE=webpage…: the first row's chat, a page of the open web over it in the app's browser; `-held`: a
+/// window of this run of its own drawing it, its place saying so (window 1, as the first opened beside).
+fn open_web_fixture(mode : String) -> Unit {
+  guard mode == "webpage" || mode == "webpage-held" else { return }
+  // (as a Mac's desktop app has it: a window of this run of its own offered, as its bar's 在新窗口打开 shows it)
+  let h = hostapi::host()
+  h.window_opens = fn() { true }
+  h.windows_in_process = fn() { true }
+  let at = sfbase::WebPageAt::{ url: "https://example.com/docs/getting-started" }
+  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+  match sfbase::web_session(at) {
+    Some(s) => if mode == "webpage-held" { s.wid.set(1) }
+    Option::None => ()
+  }
+  sfbase::app.nav.push(sfbase::Page::WebPage(at))
 }
