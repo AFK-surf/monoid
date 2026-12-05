@@ -1207,6 +1207,8 @@ pub fn fixture_page(mode : String) -> String {
     // a connect's page; its way of making sessions asked (src/sfpages connect.mbt's dialog)
     "settings-connect-menu" => ()
     "settings-connect-mode" => fixture_open.desk = "connect-mode"
+    // a station's connects to move out before maintenance (connect_takeover.pion), another full station up to take them
+    "settings-station-drain" => fx.mba_online = true
     "settings-vault-off" => fx.vault_off = true
     "settings-vault-elsewhere" => {
       fx.vault_off = true
@@ -1475,7 +1477,7 @@ pub fn fixture_page(mode : String) -> String {
     // a new Slack app's step: its name, its look
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.v = "app"
-    "settings-connects" | "settings-connects-hub" => fx_connects_waiting.v = true
+    "settings-connects" | "settings-connects-hub" | "settings-connects-offline" => fx_connects_waiting.v = true
     "settings-workspace-git-outdated" => fx_git_outdated.v = ["Maple"]
     "settings-workspace-git-unset" => fx_git_identities.set("ws1", ("", ""))
     _ => fx_connect_step.v = "team"
@@ -1506,6 +1508,10 @@ pub fn fixture_page(mode : String) -> String {
     "profile:ws1/st1#cc"
     "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
+    // (a down station's connect, as the stations up know it: its page, and taking it over)
+    "settings-connect-offline" => "connect:ws1/st2#k-off"
+    "settings-connects-offline" => "connects"
+    "settings-station-drain" => "station:ws1/st1"
     "settings-connect-run" | "settings-connect-switch" | "settings-slack-app" => "connect:ws1/st1#k1"
     // the page of a connect of another kind, none of its sessions yet
     // the page of a connect of another kind, none of its sessions yet
@@ -3166,6 +3172,8 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
     Some(obj([("text", str("HTTPS_PROXY=http://127.0.0.1:7890\nNO_PROXY=localhost,.internal\nBAD LINE")), ("lines", mbt_compat::MbtJson::Array([obj([("parts", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::False)]), obj([("parts", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::False)]), obj([("parts", mbt_compat::MbtJson::Array([])), ("error", mbt_compat::MbtJson::True), ("problem", str("缺少「=」"))])])), ("errors", mbt_compat::MbtJson::Number(1.0, Option::None)), ("dirty", mbt_compat::MbtJson::True), ("pending", mbt_compat::MbtJson::False)]),)
     "connects" if mode == "settings-connect-hub-pending-admin" || mode == "settings-connect-hub-pending-member" =>
     fixture_hub_pending(fixture_topic("settings-connects", name, params), mode == "settings-connect-hub-pending-admin")
+    "connects" if mode == "settings-connects-offline" || mode == "settings-connect-offline" =>
+    fixture_offline_connects(fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub"))
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
     "connects" =>

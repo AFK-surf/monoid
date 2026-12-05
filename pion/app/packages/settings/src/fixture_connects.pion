@@ -55,6 +55,49 @@ fn fixture_hub_connects(all : Option[mbt_compat::MbtJson], mode : String) -> Opt
   Some(mbt_compat::MbtJson::Object(out))
 }
 
+/// The connects with a down station's beside them (connect_takeover.pion), as the core makes it of the stations up's
+/// connect directory: Maple (`ws1/st2`) down, its Slack connect `Shelly Bot` offline, its page saying who may take it
+/// over and to where (Willow, the full station up).
+fn fixture_offline_connects(all : Option[mbt_compat::MbtJson]) -> Option[mbt_compat::MbtJson] {
+  guard all is Some(mbt_compat::MbtJson::Object(data)) else { return all }
+  let rows = items(all, "items").copy()
+  guard mbt_compat::arr_get(rows, 0) is Some(mbt_compat::MbtJson::Object(first)) else { return all }
+  guard field(Some(mbt_compat::MbtJson::Object(first)), "connect") is Some(mbt_compat::MbtJson::Object(bot)) else { return all }
+  let connect = bot.copy()
+  connect.set("id", str("k-off"))
+  connect.set("name", str("Shelly Bot"))
+  connect.set("team", str("Acme"))
+  connect.set("placeText", str("Acme"))
+  connect.set("presence", str("offline"))
+  connect.set("statusText", str("离线"))
+  connect.set("runtimeText", str(""))
+  connect.set("runText", str(""))
+  connect.set("sessions", mbt_compat::MbtJson::Number(0.0, None))
+  connect.remove("createdBy")
+  connect.remove("botImage")
+  connect.remove("modelName")
+  connect.set("bind", obj([("runtime", str("claude"))]))
+  let row : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_new()
+  row.set("station", str("ws1/st2"))
+  row.set("stationName", str("Maple"))
+  row.set("offline", mbt_compat::MbtJson::True)
+  row.set("origin", str("st2"))
+  row.set("directoryId", str("k-off"))
+  row.set("epoch", mbt_compat::MbtJson::Number(3.0, None))
+  row.set("canTakeover", mbt_compat::MbtJson::True)
+  row.set("targets", mbt_compat::MbtJson::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow"))])]))
+  row.set("connect", mbt_compat::MbtJson::Object(connect))
+  row.set("sessions", mbt_compat::MbtJson::Array([]))
+  row.set("candidates", mbt_compat::MbtJson::Array([]))
+  row.set("running", mbt_compat::MbtJson::Number(0.0, None))
+  row.set("changes", mbt_compat::MbtJson::Array([]))
+  row.set("runtimeChanges", mbt_compat::MbtJson::False)
+  rows.push(mbt_compat::MbtJson::Object(row))
+  let view = data.copy()
+  view.set("items", mbt_compat::MbtJson::Array(rows))
+  Some(mbt_compat::MbtJson::Object(view))
+}
+
 fn fixture_hub_pending(all : Option[mbt_compat::MbtJson], admin : Bool) -> Option[mbt_compat::MbtJson] {
   guard all is Some(mbt_compat::MbtJson::Object(data)) else { return all }
   let rows = items(all, "items").copy()

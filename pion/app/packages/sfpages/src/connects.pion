@@ -314,6 +314,8 @@ struct ConnectPlace {
   address : String
   station_name : String
   connect : Option[mbt_compat::MbtJson]
+  /// Its station is down: the connect as the stations up know it (the core's `offline`).
+  offline : Bool
   piece : sf::CardPiece
   prev_key : Option[String]
 }
@@ -325,6 +327,7 @@ impl Eq for ConnectPlace {
     a.address == b.address &&
     a.station_name == b.station_name &&
     a.piece == b.piece &&
+    a.offline == b.offline &&
     a.prev_key == b.prev_key &&
     json_opt_same(a.connect, b.connect)
   }
@@ -351,6 +354,7 @@ fn connects_placed(shown : Array[mbt_compat::MbtJson]) -> mbt_compat::OrderedMap
         address: address,
         station_name: settings::text(x, "stationName"),
         connect: settings::field(x, "connect"),
+        offline: settings::flag(x, "offline"),
         piece: sf::card_piece_of(at_all, all),
         prev_key: prev,
       })
@@ -381,11 +385,12 @@ fn connects_row_block(b : view::View, core : settings::Core, only : String, plac
   let prev_key = signals::computed(fn(_) { mbt_compat::opt_bind(held.get(), fn(p) { p.prev_key }) }, loc="src/sfpages/connects.mbt:406:18-406:84@stillfail")
   let name = signals::computed(fn(_) { mbt_compat::opt_map(held.get(), fn(p) { p.station_name }).unwrap_or("") }, loc="src/sfpages/connects.mbt:407:14-407:97@stillfail")
   let cv = signals::computed(fn(_) { mbt_compat::opt_bind(held.get(), fn(p) { p.connect }) }, same=json_opt_same, loc="src/sfpages/connects.mbt:408:12-408:97@stillfail")
+  let down = signals::computed(fn(_) { mbt_compat::opt_map(held.get(), fn(p) { p.offline }).unwrap_or(false) })
   // (as tall as its block, its piece of the card in it as tall: card_piece_node)
   b.grow(.Is(1.0), loc="src/sfpages/connects.mbt:410:3-410:18@stillfail") |> ignore
   sf::card_piece_node(b, fn() { piece.get() }, wide_group=true, wide_group_foot=false, wide_group_ends_pad=true, fn(card) {
     sf::card_sep_node(card, fn() { piece.get() }, lit=row_lit, key=key, prev_key=fn() { prev_key.get() }, inset=ui::Space::S2.px(), loc="src/sfpages/connects.mbt:418:7-418:131@stillfail")
-    cn_row_node(card, core, only, address, fn() { name.get() }, fn() { station_of(address) }, fn() { cv.get() }, tips, stint, lit=row_lit, key=key)
+    cn_row_node(card, core, only, address, fn() { name.get() }, fn() { station_of(address) }, fn() { cv.get() }, tips, stint, lit=row_lit, key=key, down=fn() { down.get() })
   }, loc="src/sfpages/connects.mbt:411:3-433:4@stillfail")
 }
 
@@ -470,7 +475,7 @@ fn cn_add_node(parent : view::View, src : sfbase::Source, core : settings::Core,
 ///   workspace, and right-aligned compact status (error/busy/offline text + dot, or online session count + green dot).
 /// - Line 2 (flush left under icon, no `·`): Slot 1 station mark + name (when `only == ""`), Slot 2 runtime + bound
 ///   model as separate nodes, Slot 3 wide owner (`row_end_facts_node`) + quiet modeShort (full modeText in `says`/`tips`).
-fn cn_row_node(r : view::View, core : settings::Core, only : String, station : String, station_name : () -> String, s : () -> Option[mbt_compat::MbtJson], cv : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, stint : () -> Int, sample? : Bool, lit? : sf::CardRowLit, key? : String) -> Unit {
+fn cn_row_node(r : view::View, core : settings::Core, only : String, station : String, station_name : () -> String, s : () -> Option[mbt_compat::MbtJson], cv : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, stint : () -> Int, sample? : Bool, lit? : sf::CardRowLit, key? : String, down? : () -> Bool) -> Unit {
   let sample = match sample { Some(__mbt_v) => __mbt_v, None => false }
   let key = match key { Some(__mbt_v) => __mbt_v, None => "" }
 
@@ -499,7 +504,10 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
   let teamed = signals::computed(fn(_) { settings::opt_text(cv(), "team") is Some(_) }, loc="src/sfpages/connects.mbt:578:16-578:78@stillfail")
   let image = signals::computed(fn(_) { settings::opt_text(cv(), "botImage") }, loc="src/sfpages/connects.mbt:579:15-579:70@stillfail")
   let presence = said(fn(c) { settings::text(c, "presence") })
-  let status = said(fn(c) { settings::text(c, "statusText") })
+  // (its station down, as the stations up know it: said so in place of its own state, connect_takeover.pion)
+  let down = match down { Some(d) => d; None => fn() { false } }
+  let own_status = said(fn(c) { settings::text(c, "statusText") })
+  let status = fn() { if down() { sf::t("web-pages.connects.stationDown") } else { own_status() } }
   let sessions = signals::computed(fn(_) { settings::number(cv(), "sessions").to_int() }, loc="src/sfpages/connects.mbt:582:18-582:80@stillfail")
   let by = signals::computed(fn(_) { settings::field(cv(), "createdBy") }, same=json_opt_same, loc="src/sfpages/connects.mbt:583:12-583:85@stillfail")
   let on = fn() { [("station", station), ("id", id())] }
@@ -642,10 +650,11 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
       sub.box(fn(tail) {
         sf::style_node(tail, fn() { cn_sub_tail }, loc="src/sfpages/connects.mbt:722:9-722:51@stillfail")
         tail.drops(.Is(cn_drop_tail), loc="src/sfpages/connects.mbt:723:9-723:37@stillfail").shrink(.Is(0.0), loc="src/sfpages/connects.mbt:723:9-723:53@stillfail") |> ignore
+        // (who made it: not the Hub's to say, nor the directory's of a down station's)
         if station != "hub" {
           sf::row_end_facts_node(tail, fn(f) {
             f.drops(.Is(cn_drop_facts), loc="src/sfpages/connects.mbt:725:11-725:37@stillfail") |> ignore
-            cn_owner_node(f, core, fn() { by.get() }, tips, stint)
+            f.show(at_once=true, fn() { !down() }, fn(o) { cn_owner_node(o, core, fn() { by.get() }, tips, stint) })
           })
         }
         tail.show(at_once=true, fn() { mode_short() != "" }, fn(m) {

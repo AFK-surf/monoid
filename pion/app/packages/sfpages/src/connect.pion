@@ -62,6 +62,8 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
   let state = fn() {
     match read().value {
       Option::None => if error() != "" { CdFailed } else { CdReading }
+      // (its station down: what the stations up know of it, its page made again as the station comes or goes)
+      c if station != "hub" && !settings::flag(c, "hubHosted") && settings::flag(c, "offline") => CdOffline
       Some(mbt_compat::MbtJson::Object(_)) => CdFound
       Some(_) => CdGone
     }
@@ -88,6 +90,13 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
           }, loc="src/sfpages/connect.mbt:90:13-92:15@stillfail")
         })
       }
+      // (its station down, as the stations up know it: what happened, and taking it over; never one the Hub runs)
+      CdOffline =>
+      sf::page_node(p, back, fn() { ["offline"] }, fn(b, _) {
+        offline_connect_node(b, core, here, found, on_back)
+      }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, head=fn(h) {
+        offline_connect_head(h, core, found, stint)
+      })
       CdFound => {
         // (while it is found: gone, the page is CdGone's and this one let go with its pick)
         let item = found
@@ -128,6 +137,7 @@ enum CdState {
   CdFailed
   CdReading
   CdGone
+  CdOffline
   CdFound
 }
 

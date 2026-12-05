@@ -430,6 +430,16 @@ fn ops_connect_request(op : String, params : base_codec::Json) -> OpResult {
       effect: OpEffect::Connect(p_word(params, "id")),
     })
   }
+  // A connect of a station that is down, taken over by this one (`station`), keeping its id and origin; refused 409
+  // while its holder answers, 400 for another bot's credentials till `confirmRotate` (`ops.ts`).
+  if op == "connect.takeover" {
+    return make_station_op(params, "POST", "/connects/takeover", Some(p_pick(params, ["id", "origin", "kind", "credentials", "confirmRotate", "bind"])), OpEffect::Overview)
+  }
+  // Every connect of the workspace on `station` moved to `to` before maintenance: `{moved, failed}`.
+  if op == "connect.drain" {
+    let to = match op_str(params, "to") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_station_op(params, "POST", "/connects/drain", Some(base_codec::json_obj([("to", base_codec::json_str(to))])), OpEffect::Overview)
+  }
   if op == "connect.bindSession" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let conn_enc = match p_at(params, "connect") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
