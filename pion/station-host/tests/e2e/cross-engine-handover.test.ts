@@ -35,6 +35,58 @@ test("a mesh bind reported during a failed dial supplies the next dial's port", 
   assert.deepEqual(dialed, ["127.0.0.1:42001", "127.0.0.1:42002"]);
 });
 
+test("connect waits past transient 503 starting responses but returns immediately on other statuses or waitServing=false", async () => {
+  const makeTwins = () => {
+    const twins = new Twins();
+    Object.assign(twins, {
+      client: {
+        id: () => "device",
+        connect: async () => ({
+          openBi: async () => {
+            let sent = false;
+            return {
+              write: async () => {},
+              finish: async () => {},
+              read: async () => (sent ? null : ((sent = true), Buffer.from('{"ok":true}\n'))),
+            };
+          },
+          close: () => {},
+        }),
+      },
+    });
+    return twins;
+  };
+  const makeStation = (answers: { status: number; json: any; text: string }[]) => {
+    const s = new Station({ kind: "pion", app: "", data: "", out: "", id: "station", bin: "" });
+    s.logs = () => 'mesh listening sockets=["127.0.0.1:42001"]\n';
+    let calls = 0;
+    s.ask = async () => answers[Math.min(calls++, answers.length - 1)]!;
+    return { s, calls: () => calls };
+  };
+
+  // Retries only "the station is starting" 503 until the member door installs its queue.
+  const starting = makeStation([
+    { status: 503, json: { error: "the station is starting; try again shortly" }, text: '{"error":"the station is starting; try again shortly"}' },
+    { status: 503, json: { error: "the station is starting; try again shortly" }, text: '{"error":"the station is starting; try again shortly"}' },
+    { status: 200, json: { sessions: [] }, text: '{"sessions":[]}' },
+  ]);
+  await makeTwins().connect(starting.s);
+  assert.equal(starting.calls(), 3);
+
+  // Does not retry non-starting 503 ("stopping") or 500 errors.
+  const stopping = makeStation([
+    { status: 503, json: { error: "the station is stopping" }, text: '{"error":"the station is stopping"}' },
+    { status: 200, json: { sessions: [] }, text: '{"sessions":[]}' },
+  ]);
+  await makeTwins().connect(stopping.s);
+  assert.equal(stopping.calls(), 1);
+
+  // waitServing: false skips the readiness probe altogether.
+  const noWait = makeStation([{ status: 503, json: { error: "the station is starting; try again shortly" }, text: '{"error":"the station is starting; try again shortly"}' }]);
+  await makeTwins().connect(noWait.s, { waitServing: false });
+  assert.equal(noWait.calls(), 0);
+});
+
 test("a handover by the launcher: Node → Pion → Pion → Node, the session answers, its job runs on in its group, the event stream resumes", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   let at = "start";

@@ -453,7 +453,10 @@ export class Twins {
   }
 
   /// A member let in on the mesh, each try's handshake given up after 5 s (iroh's own wait is its idle timeout's).
-  async connect(s: Station) {
+  /// By default (`waitServing`), also waits past the Pion host's cross-thread startup handoff where `host_mesh` answers
+  /// `503` ("the station is starting") until `host_sessions` handles `Request::Serving` and installs its `MemberQueue`
+  /// (`host_mesh/src/member.pion`); any other status returns immediately so callers still assert on real errors.
+  async connect(s: Station, { waitServing = true }: { waitServing?: boolean } = {}) {
     const now = Math.floor(Date.now() / 1000);
     const credential = this.grant.credential({ typ: "stillfail-member+jwt" }, { iss: "stillfail-cloud", sub: "u1", email: "ada@x.com", name: "Ada", ws: "w1", role: "owner", device: this.client.id(), sid: "s1", iat: now, exp: now + 3600 });
     const old = s.conn as Connection | undefined;
@@ -484,6 +487,17 @@ export class Twins {
         giveUp();
       }
     }, s.tail, 30_000, s.exited);
+    if (waitServing) {
+      let last = "";
+      await until(`${s.kind}: member door serving`, async () => {
+        const r = await s.ask("GET", "/sessions");
+        if (r.status === 503 && /the station is starting/.test(r.text)) {
+          last = `last GET /sessions: 503 ${r.text}`;
+          return null;
+        }
+        return r;
+      }, () => (last ? `${last}\n${s.tail()}` : s.tail()), 15_000, s.exited);
+    }
   }
 
 }
