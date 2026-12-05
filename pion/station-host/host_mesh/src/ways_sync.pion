@@ -28,6 +28,7 @@ struct WaysSyncState {
   mut serial : Int64
   mut dirty : Bool
   mut rescan_on_free : Bool
+  mut busy_waiting : Bool
   mut draining : Bool
   level : Map[String, String]
   inflight : Map[String, Bool]
@@ -56,6 +57,7 @@ fn WaysSyncState::new() -> WaysSyncState {
     serial: 0L,
     dirty: true,
     rescan_on_free: false,
+    busy_waiting: false,
     draining: false,
     level: Map::new(),
     inflight: Map::new(),
@@ -126,6 +128,15 @@ fn Plane::sync_ways_cloud_relays(self : Plane, secs : Int64) -> Unit {
 
 fn Plane::mark_ways_sync_dirty(self : Plane) -> Unit {
   self.ways_sync.dirty = true
+}
+
+fn Plane::clear_ways_sync_retries(self : Plane, ws : String) -> Unit {
+  let prefix = ws + "|"
+  let drop : Array[String] = []
+  for k in self.ways_sync.retries.keys() {
+    if k.starts_with(prefix) { drop.push(k) }
+  }
+  for k in drop { let _ = self.ways_sync.retries.remove(k) }
 }
 
 fn Plane::ways_route(
@@ -255,6 +266,10 @@ fn Plane::ways_sync_issue(
   let token = self.ways_sync.serial
   match self.ask_start(Some(ws), peer, req, None, None, Reply::{ queue: self.ways_sync.replies, token: token, wake: 0L }, now, secs, allow_rig=true) {
     Ok(_) => self.ways_sync.pending.set(token, WaysSyncPending::{ ws: ws, peer: peer, fp: fp, phase: phase })
+    Err((why, _)) if why == PEER_TRANSPORT_BUSY => {
+      let _ = self.ways_sync.inflight.remove(ways_sync_key(ws, peer))
+      self.ways_sync.busy_waiting = true
+    }
     Err(_) => self.ways_sync_fail(ws, peer, now)
   }
 }
@@ -282,11 +297,13 @@ fn Plane::ways_sync_done(self : Plane, ws : String, peer : String, fp : String) 
 fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   if !self.ways_sync.draining { self.drain_ways_sync_replies(now, secs) }
   let store = self.client.store
-  if !store.peers_current || store.removed() {
+  if self.net.endpoint < 0L || !store.peers_current || store.removed() {
     self.ways_sync.dirty = false
     self.ways_sync.rescan_on_free = false
+    self.ways_sync.busy_waiting = false
     return
   }
+  self.ways_sync.busy_waiting = false
   let listed = store.memberships(secs.to_double())
   let active_keys : Map[String, Bool] = Map::new()
   let mut capped = false

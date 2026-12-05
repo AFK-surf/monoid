@@ -351,3 +351,63 @@ test "R3 P2-1: MemberQueue coalesces duplicate Told events by key while untaken 
   debug_assert(q.put(MemberNote::Told("ways", "{\"workspace\":\"w1\"}", "w1", "ways\u{0}w1")), "w1 told again after drain")
   debug_assert(q.queued.load() == 1 && q.try_take() is Some(Told(_, _, _, _)), "re-enqueued after take")
 }
+
+test "ways: sync skips before endpoint bind without arming retry backoff and starts once bound" {
+  let p = wr_plane(wr_cloud(""), front=Some(FrontLink::new("/nonexistent/front-bind-ways.sock", 9)))
+  // Endpoint is unbound (-1L): sync_ways_look must not arm a 5s retry backoff before the mesh listens.
+  p.sync_ways_look(1000L, WR_SECS)
+  debug_assert(p.ways_sync.retries.length() == 0 && p.ways_sync.pending.length() == 0 && !p.ways_sync.busy_waiting, "no retry armed before bind")
+  // Endpoint bind completion marks ways_sync dirty so the next tick immediately issues ways.get.
+  p.net.binding = -9L
+  let _ = p.peer_completed(host_shim::ShellDone::{ id: -9L, error: "", json: "{\"id\":1,\"sockets\":[]}", bytes: None }, 1001L, WR_SECS)
+  debug_assert(p.net.endpoint == 1L && p.ways_sync.dirty, "bind marks ways_sync dirty")
+  p.sync_ways_tick(1001L, WR_SECS)
+  debug_assert(p.ways_sync.pending.length() == 1 && p.ways_sync.inflight.contains(ways_sync_key("w1", "st-b")), "ways.get starts immediately after bind")
+}
+
+test "ways: peer transport busy wakes on freed outbound exchange without 5s backoff and ways_changed clears stale retries" {
+  let p = wr_plane(wr_cloud(""), front=Some(FrontLink::new("/nonexistent/front-busy-ways.sock", 10)))
+  p.net.endpoint = 1L
+  // Occupy all background slots to st-b with two in-flight outbound exchanges.
+  let occupied : Array[Exchange] = []
+  for i in 0..<MAX_BACKGROUND_PER_PEER {
+    let q = exchange_for("st-b", "w1", Bytes::new(), None, None, Some(Reply::{ queue: ReplyQueue::new(4), token: i.to_int64(), wake: 0L }), -1L, Connect, 11000L)
+    q.priority = Some(false)
+    q.background = true
+    q.call_id = -(100 + i).to_int64()
+    p.net.active.set(q.call_id, q)
+    occupied.push(q)
+  }
+  p.sync_ways_look(1000L, WR_SECS)
+  debug_assert(p.ways_sync.busy_waiting && !p.ways_sync.dirty && p.ways_sync.retries.length() == 0 && p.ways_sync.inflight.length() == 0 && p.ways_sync.pending.length() == 0, "busy_waiting armed with zero backoff and no tick spin")
+  // Also verify lock_sync and person_sync busy_waiting flags wake on outbound exchange end.
+  p.lock_sync.busy_waiting = true
+  p.lock_sync.dirty = false
+  p.lock_sync.persons.busy_waiting = true
+  p.lock_sync.persons.dirty = false
+  // Freeing one background exchange wakes busy_waiting immediately (+1ms, not +5000ms).
+  let q0 = occupied[0]
+  p.remove_active(q0)
+  p.end_unreached(q0, "peer request timed out")
+  debug_assert(!p.ways_sync.busy_waiting && p.ways_sync.dirty, "ways_sync woken on freed outbound exchange")
+  debug_assert(!p.lock_sync.busy_waiting && p.lock_sync.dirty, "lock_sync woken on freed outbound exchange")
+  debug_assert(!p.lock_sync.persons.busy_waiting && p.lock_sync.persons.dirty, "person_sync woken on freed outbound exchange")
+  p.sync_ways_tick(1001L, WR_SECS)
+  debug_assert(p.ways_sync.pending.length() == 1 && p.ways_sync.inflight.contains(ways_sync_key("w1", "st-b")), "ways.get issued immediately after slot freed")
+
+  // Genuine network failure still arms backoff, and ways_changed clears only that workspace's stale retries.
+  let joined_w2 = ",\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"J\",\"name\":\"alpha\",\"peers\":[{\"id\":\"st-b\",\"name\":\"B\",\"ips\":[]}],\"revocations\":[],\"grant_keys\":{\"keys\":[]}}]"
+  let p2 = wr_plane(wr_cloud(joined_w2), front=Some(FrontLink::new("/nonexistent/front-retry-ways.sock", 11)))
+  p2.net.endpoint = 1L
+  p2.ways_sync.retries.set(ways_sync_key("w1", "st-b"), (20000L, 25000L))
+  p2.ways_sync.retries.set(ways_sync_key("w2", "st-b"), (20000L, 25000L))
+  p2.sync_ways_look(2000L, WR_SECS)
+  debug_assert(p2.ways_sync.pending.length() == 0, "unexpired backoff still suppresses routine scan")
+  match p2.ways.set_relays("w1", [WR_OWN], Some("Ada"), 2001L) {
+    Ok(_) => ()
+    Err(e) => { debug_assert(false, e); return }
+  }
+  p2.ways_changed("w1", 2001L, WR_SECS)
+  debug_assert(!p2.ways_sync.retries.contains(ways_sync_key("w1", "st-b")) && p2.ways_sync.retries.contains(ways_sync_key("w2", "st-b")), "ways_changed clears only w1 retries")
+  debug_assert(p2.ways_sync.pending.length() == 1 && p2.ways_sync.inflight.contains(ways_sync_key("w1", "st-b")), "ways_changed immediately dials peer without waiting out old backoff")
+}

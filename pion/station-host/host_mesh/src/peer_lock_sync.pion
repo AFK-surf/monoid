@@ -37,6 +37,7 @@ struct LockSyncState {
   mut serial : Int64
   mut dirty : Bool
   mut rescan_on_free : Bool
+  mut busy_waiting : Bool
   mut draining : Bool
   level : Map[String, String]
   inflight : Map[String, Bool]
@@ -52,6 +53,7 @@ fn LockSyncState::new() -> LockSyncState {
     serial: 0L,
     dirty: true,
     rescan_on_free: false,
+    busy_waiting: false,
     draining: false,
     level: Map::new(),
     inflight: Map::new(),
@@ -322,6 +324,10 @@ fn Plane::lock_sync_issue(self : Plane, ws : String, peer : String, kept_fp : St
   let allow_off = lock_sync_phase_is_off(phase)
   match self.ask_start(Some(ws), peer, req, None, None, Reply::{ queue: self.lock_sync.replies, token: token, wake: 0L }, now, secs, allow_lock_off=allow_off) {
     Ok(_) => self.lock_sync.pending.set(token, LockSyncPending::{ ws: ws, peer: peer, kept_fp: kept_fp, phase: phase })
+    Err((why, _)) if why == PEER_TRANSPORT_BUSY => {
+      let _ = self.lock_sync.inflight.remove(lock_sync_key(ws, peer))
+      self.lock_sync.busy_waiting = true
+    }
     Err(_) => self.lock_sync_fail(ws, peer, now)
   }
 }
@@ -388,6 +394,7 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     _ => ()
   }
   let active_keys : Map[String, Bool] = Map::new()
+  self.lock_sync.busy_waiting = false
   let mut capped = false
   let mut deferred = false
   for tgt in targets {

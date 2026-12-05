@@ -51,6 +51,7 @@ struct PersonSync {
   replies : ReplyQueue
   mut serial : Int64
   mut dirty : Bool
+  mut busy_waiting : Bool
   level : Map[String, String]
   retries : Map[String, (Int64, Int64)]
   jobs : Map[String, PersonJob]
@@ -58,7 +59,7 @@ struct PersonSync {
 }
 
 fn PersonSync::new() -> PersonSync {
-  PersonSync::{ replies: ReplyQueue::new(128), serial: 0L, dirty: true, level: Map::new(), retries: Map::new(), jobs: Map::new(), pending: Map::new() }
+  PersonSync::{ replies: ReplyQueue::new(128), serial: 0L, dirty: true, busy_waiting: false, level: Map::new(), retries: Map::new(), jobs: Map::new(), pending: Map::new() }
 }
 
 // ── answering ──
@@ -287,6 +288,10 @@ fn Plane::persons_issue(self : Plane, key : String, step : PersonStep, req : bas
   let token = self.lock_sync.persons.serial
   match self.ask_start(Some(job.ws), job.peer, req, None, None, Reply::{ queue: self.lock_sync.persons.replies, token: token, wake: 0L }, now, secs, allow_lock_off=true, allow_rig=true) {
     Ok(_) => self.lock_sync.persons.pending.set(token, (key, step))
+    Err((why, _)) if why == PEER_TRANSPORT_BUSY => {
+      let _ = self.lock_sync.persons.jobs.remove(key)
+      self.lock_sync.persons.busy_waiting = true
+    }
     Err(_) => self.persons_fail(key, now)
   }
 }
@@ -518,7 +523,11 @@ fn Plane::sync_persons_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.drain_persons_replies(now, secs)
   let store = self.client.store
   // (none asked before the endpoint listens: looked at again once it does, `mark_lock_sync_dirty`)
-  if self.net.endpoint < 0L || !store.peers_current || store.removed() { return }
+  if self.net.endpoint < 0L || !store.peers_current || store.removed() {
+    self.lock_sync.persons.busy_waiting = false
+    return
+  }
+  self.lock_sync.persons.busy_waiting = false
   let now_d = secs.to_double()
   let targets : Array[(String, Array[base_codec::Json])] = []
   match store.state {

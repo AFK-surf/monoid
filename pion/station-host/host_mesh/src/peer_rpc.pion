@@ -32,6 +32,7 @@ let MAX_EXCHANGES_PER_PEER : Int = 8
 // A request's packed pieces at most (dirsync.ts `PACKED`) and its head.
 let MAX_BODY : Int = 17825792
 let MAX_HEAD : Int = 1048576
+let PEER_TRANSPORT_BUSY : String = "peer transport busy"
 
 extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 
@@ -443,8 +444,25 @@ fn Plane::issue(self : Plane,call : mesh_door::ShellEnvelope) -> Int64 {
   serial
 }
 
+fn Plane::on_outbound_freed(self : Plane, q : Exchange) -> Unit {
+  if q.priority.is_none() { return }
+  if self.ways_sync.busy_waiting {
+    self.ways_sync.busy_waiting = false
+    self.ways_sync.dirty = true
+  }
+  if self.lock_sync.busy_waiting {
+    self.lock_sync.busy_waiting = false
+    self.lock_sync.dirty = true
+  }
+  if self.lock_sync.persons.busy_waiting {
+    self.lock_sync.persons.busy_waiting = false
+    self.lock_sync.persons.dirty = true
+  }
+}
+
 fn Plane::end_exchange(self : Plane,q : Exchange,result : Result[PeerAnswer,String]) -> Unit {
   q.let_go()
+  self.on_outbound_freed(q)
   if q.connection>=0L {
     let _=self.issue(mesh_door::direct_conn_close(q.connection,0,"request complete"))
   }
@@ -456,6 +474,7 @@ fn deliver(reply : Reply,result : Result[PeerAnswer,String]) -> Unit { reply.tel
 // An ask ended because the other station was not reached (its connection failed, timed out, was cut).
 fn Plane::end_unreached(self : Plane,q : Exchange,why : String) -> Unit {
   q.let_go()
+  self.on_outbound_freed(q)
   if q.connection>=0L {
     let _=self.issue(mesh_door::direct_conn_close(q.connection,0,"request complete"))
   }
@@ -605,7 +624,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   if self.net.endpoint<0L { return Err(("peer transport unavailable: the station is not on the mesh yet",true)) }
   let priority = Some(priority_peer_method(method))
   let background = background_peer_method(method)
-  if !self.net.below_capacity(id,priority,background=background) { return Err(("peer transport busy",true)) }
+  if !self.net.below_capacity(id,priority,background=background) { return Err((PEER_TRANSPORT_BUSY,true)) }
   let env=station_mesh::PeerRequestEnvelope::{workspace:ws,request:request,has_bytes:body.is_some() || source.is_some()}
   let head=match station_mesh::encode_peer_request(env,true) { Ok(b) => b; Err(e) => return Err((e,false)) }
   let ips : Array[String]=[]
@@ -810,6 +829,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       self.inbox.listening.store(1)
       self.rosters_changed()
       self.mark_lock_sync_dirty()
+      self.mark_ways_sync_dirty()
     }
     n.retry=now+30000L
     return true
