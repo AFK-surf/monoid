@@ -419,6 +419,17 @@ fn group_reasons(pairs : Array[(String,String)]) -> Array[base_codec::Json] {
     let exs = examples.get(why).unwrap_or([])
     if exs.length() < SUMMARY_EXAMPLES { exs.push(short_label(ex)); examples.set(why,exs) }
   }
+  // Stable descending sort by count (top 20 most frequent full-reason groups, Node `tools/move.ts` `grouped`).
+  for i in 1..<keys.length() {
+    let cur = keys[i]
+    let cur_c = counts.get(cur).unwrap_or(0)
+    let mut j = i
+    while j > 0 && counts.get(keys[j - 1]).unwrap_or(0) < cur_c {
+      keys[j] = keys[j - 1]
+      j -= 1
+    }
+    keys[j] = cur
+  }
   let out : Array[base_codec::Json] = []
   for k in keys {
     if out.length() >= SUMMARY_GROUPS { break }
@@ -432,6 +443,12 @@ fn group_reasons(pairs : Array[(String,String)]) -> Array[base_codec::Json] {
 // Full Node-aligned `summaryOf(plan, stopped)` + `say` (station/src/tools/move.ts:340-370) over the full snapshot.
 pub fn move_summary(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, to : String, to_name : String, status : Bool, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String, peer_settings : Map[String,base_codec::Json] = Map::new(), peer_settings_err : String = "") -> Result[base_codec::Json,String] {
   let plan = build_snapshot(w,data,db,lang,here,home,to,ws,moving,last,name,peer_settings,peer_settings_err)?
+  let mod_list : Array[(String, Array[base_codec::Json])] = []
+  for m in plan.modules { mod_list.push((m.id, m.items)) }
+  Ok(summarize_move_modules(mod_list, plan.stopped, to, to_name, status, moving, last))
+}
+
+pub fn summarize_move_modules(mod_list : Array[(String, Array[base_codec::Json])], stopped : Array[base_codec::Json], to : String, to_name : String, status : Bool, moving : base_codec::Json, last : base_codec::Json) -> base_codec::Json {
   let modules : Array[(String,base_codec::Json)] = []
   let mut total_items = 0
   let mut sum_here = 0
@@ -443,14 +460,15 @@ pub fn move_summary(w : World, data : String, db : sql_db::Db, lang : Words, her
   let would_stop_pairs : Array[(String,String)] = []
   let lent_pairs : Array[(String,String)] = []
   let stopped_pairs : Array[(String,String)] = []
-  for m in plan.modules {
+  for entry in mod_list {
+    let (mid, m_items) = entry
     let mut c_here = 0
     let mut c_there = 0
     let mut c_moving = 0
     let mut c_stopped = 0
     let mut c_failed = 0
     let mut c_cannot = 0
-    for x in m.items {
+    for x in m_items {
       total_items += 1
       let st = jstr(x,"state")
       if st == "there" { c_there += 1; sum_there += 1 }
@@ -461,22 +479,22 @@ pub fn move_summary(w : World, data : String, db : sql_db::Db, lang : Words, her
       let why = jstr(x,"cannot")
       if why != "" && st != "there" {
         c_cannot += 1
-        cannot_pairs.push((m.id + ": " + why,jstr(x,"label")))
+        cannot_pairs.push((mid + ": " + why,jstr(x,"label")))
       }
       if st != "there" {
         match jget(x,"wouldStop") {
           Arr(ws_arr) if ws_arr.length() > 0 => {
             let exs : Array[String] = []
             for e in ws_arr { if exs.length() < SUMMARY_EXAMPLES { match e { Str(s) => exs.push(s); _ => () } } }
-            would_stop_pairs.push(("moving " + m.id + " " + jstr(x,"id") + " alone stops " + ws_arr.length().to_string() + " here",exs.join(", ")))
+            would_stop_pairs.push(("moving " + mid + " " + jstr(x,"id") + " alone stops " + ws_arr.length().to_string() + " here",exs.join(", ")))
           }
           _ => ()
         }
       }
       let lt = jstr(x,"lentTo")
-      if lt != "" { lent_pairs.push((m.id + " lent to " + lt,jstr(x,"label"))) }
+      if lt != "" { lent_pairs.push((mid + " lent to " + lt,jstr(x,"label"))) }
     }
-    modules.push((m.id,base_codec::json_obj([
+    modules.push((mid,base_codec::json_obj([
       ("here",base_codec::json_int(c_here)),
       ("there",base_codec::json_int(c_there)),
       ("moving",base_codec::json_int(c_moving)),
@@ -485,7 +503,7 @@ pub fn move_summary(w : World, data : String, db : sql_db::Db, lang : Words, her
       ("cannot",base_codec::json_int(c_cannot)),
     ])))
   }
-  for s in plan.stopped {
+  for s in stopped {
     let wf = jget(s,"waitsFor")
     let it = jget(s,"item")
     stopped_pairs.push(("waits for " + jstr(wf,"module") + " " + jstr(wf,"id"),jstr(it,"module") + " " + jstr(it,"id")))
@@ -511,5 +529,5 @@ pub fn move_summary(w : World, data : String, db : sql_db::Db, lang : Words, her
     ("moving",moving),
     ("last",bound_last(last)),
   ])
-  Ok(base_codec::json_obj([("summary",summary),("say",base_codec::json_str(parts.join(" ")))]))
+  base_codec::json_obj([("summary",summary),("say",base_codec::json_str(parts.join(" ")))])
 }

@@ -80,6 +80,14 @@ pub enum Request {
   Notice(String,String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
+  // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).
+  RunningSessions(Channel[String])
+  // Per-key live in-memory running check on the actor (avoids copying active map per room recheck).
+  IsSessionRunning(String,Channel[Bool])
+  // Station rejoined workspace `ws` (hub.ts `backIn`): recover running sessions and kick pending deliveries.
+  WorkspaceBack(String)
+  // Background `workspace_activity` backfill finished: retry any workspaces waiting on it.
+  WorkspaceActivityReady
   // A session_send's files copied (letter_files.pion), its letter to keep.
   LetterFiled(LetterFiled)
   WarmClosed(String,String,Bool)

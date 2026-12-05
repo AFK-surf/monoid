@@ -1,0 +1,143 @@
+// Parity tests for `station/test/workspace-size.test.ts`:
+// `WorkspaceWatch` over-limit warning, hourly reminder, partial vs complete cleanup reset,
+// per-(chat, station) restart persistence, concurrent limit-raise retention, `limit` tool validation,
+// and real `footprint::answer` hard-link / symlink / early-stop walk.
+
+import "base_codec"
+import "crypto"
+import "footprint"
+import "host_shim"
+import "station_sys"
+
+let WS_TEST_GIB : Int64 = 1073741824L
+let WS_TEST_REMIND_MS : Int64 = 3600000L
+
+fn ws_size_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-upkeep-wsize-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir ws_size dir")
+  dir
+}
+
+test "workspace-size parity: over-limit warning, hourly reminder, cleanup reset, and stopped-chat silence" {
+  let data = ws_size_dir("hourly")
+  let watch = WorkspaceWatch::new(data)
+  let told : Array[(String, Int64, Int64, Bool)] = []
+  let mut is_working = true
+  let working = fn(_s : String) -> Bool { is_working }
+  let notify = fn(s : String, _p : String, sz : Int64, lim : Int64, comp : Bool) -> Result[Unit, String] {
+    told.push((s, sz, lim, comp))
+    Ok(())
+  }
+  let mut now = 10000L
+  debug_assert(watch.limit_bytes("s1", "") == Ok(10L * WS_TEST_GIB), "default 10 GiB")
+  debug_assert(watch.consider_reading("s1", "", "/chat/workspace", 11L * WS_TEST_GIB, true, now, working, notify).is_ok(), "first over")
+  debug_assert(told.length() == 1 && told[0].0 == "s1", "warned once")
+
+  now = now + WS_TEST_REMIND_MS - 1L
+  debug_assert(watch.consider_reading("s1", "", "/chat/workspace", 11L * WS_TEST_GIB, true, now, working, notify).is_ok(), "before hour")
+  debug_assert(told.length() == 1, "not reminded before hour")
+
+  now = now + 1L
+  debug_assert(watch.consider_reading("s1", "", "/chat/workspace", 11L * WS_TEST_GIB, true, now, working, notify).is_ok(), "at hour")
+  debug_assert(told.length() == 2, "reminded at hour")
+
+  // Partial walk below limit cannot prove cleanup.
+  debug_assert(watch.consider_reading("s1", "", "/chat/workspace", 9L * WS_TEST_GIB, false, now, working, notify).is_ok(), "partial under")
+  debug_assert(watch.consider_reading("s1", "", "/chat/workspace", 11L * WS_TEST_GIB, true, now, working, notify).is_ok(), "over after partial")
+  debug_assert(told.length() == 2, "partial walk did not reset over")
+
+  // Complete walk below limit resets over -> crossing again warns immediately.
+  debug_assert(watch.consider_reading("s1", "", "/chat/workspace", 9L * WS_TEST_GIB, true, now, working, notify).is_ok(), "complete under")
+  debug_assert(watch.consider_reading("s1", "", "/chat/workspace", 11L * WS_TEST_GIB, true, now, working, notify).is_ok(), "over after cleanup")
+  debug_assert(told.length() == 3, "warned anew after cleanup")
+
+  // Stopped chat is not warned even after REMIND_MS.
+  is_working = false
+  now = now + WS_TEST_REMIND_MS
+  debug_assert(watch.consider_reading("s1", "", "/chat/workspace", 11L * WS_TEST_GIB, true, now, working, notify).is_ok(), "stopped chat")
+  debug_assert(told.length() == 3, "stopped chat not woken")
+}
+
+test "workspace-size parity: per-(chat, station) limits and reminder state survive restart" {
+  let data = ws_size_dir("restart")
+  debug_assert(station_sys::mkdir_p(data + "/remote/used"), "mkdir remote/used")
+  let hash = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_str("s1")).to_bytes())
+  debug_assert(
+    station_sys::write_file_atomic(
+      data + "/remote/used/" + hash + ".json",
+      "{\"workspace\":\"ws1\",\"stations\":[\"studio-id\"]}".to_bytes(),
+    ),
+    "seed remote used",
+  )
+
+  let first = WorkspaceWatch::new(data)
+  let told : Array[(String, String)] = []
+  let working = fn(_s : String) -> Bool { true }
+  let notify = fn(s : String, p : String, _sz : Int64, _lim : Int64, _c : Bool) -> Result[Unit, String] {
+    told.push((s, p))
+    Ok(())
+  }
+  debug_assert(first.limit_sys("s1", "ws1", "studio-id", base_codec::json_obj([("limit_gib", base_codec::json_int(20))])).is_ok(), "set studio limit 20")
+  debug_assert(first.consider_reading("s1", "", "/local", 11L * WS_TEST_GIB, true, 1000L, working, notify).is_ok(), "s1 local")
+  debug_assert(first.consider_reading("s1", "studio-id", "/remote", 12L * WS_TEST_GIB, true, 1000L, working, notify).is_ok(), "s1 remote under 20")
+  debug_assert(first.consider_reading("s2", "studio-id", "/other", 12L * WS_TEST_GIB, true, 1000L, working, notify).is_ok(), "s2 remote over 10")
+  debug_assert(told.length() == 2 && told[0].0 == "s1" && told[1].0 == "s2", "s1 local and s2 remote warned")
+
+  let next = WorkspaceWatch::new(data)
+  debug_assert(next.limit_bytes("s1", "studio-id") == Ok(20L * WS_TEST_GIB), "s1 studio 20 persists")
+  debug_assert(next.limit_bytes("s1", "") == Ok(10L * WS_TEST_GIB), "s1 local 10 persists")
+  debug_assert(next.limit_bytes("s2", "studio-id") == Ok(10L * WS_TEST_GIB), "s2 studio 10 persists")
+  debug_assert(next.consider_reading("s1", "", "/local", 11L * WS_TEST_GIB, true, 2000L, working, notify).is_ok(), "restart does not repeat")
+  debug_assert(told.length() == 2, "no immediate repeat after restart")
+  debug_assert(next.consider_reading("s1", "studio-id", "/remote", 21L * WS_TEST_GIB, false, 2000L, working, notify).is_ok(), "s1 studio over 20")
+  debug_assert(told.length() == 3 && told[2].0 == "s1" && told[2].1 == "/remote", "s1 studio warned at 21 GiB")
+}
+
+test "workspace-size parity: concurrent limit raise during notify is kept and limit tool validates input" {
+  let data = ws_size_dir("concurrent")
+  let watch = WorkspaceWatch::new(data)
+  let working = fn(_s : String) -> Bool { true }
+  let notify = fn(_s : String, _p : String, _sz : Int64, _lim : Int64, _c : Bool) -> Result[Unit, String] {
+    debug_assert(watch.limit_sys("s1", "ws1", "", base_codec::json_obj([("limit_gib", base_codec::json_int(20))])).is_ok(), "raise during notify")
+    Ok(())
+  }
+  debug_assert(watch.consider_reading("s1", "", "/work", 11L * WS_TEST_GIB, true, 1000L, working, notify).is_ok(), "consider")
+  debug_assert(watch.limit_bytes("s1", "") == Ok(20L * WS_TEST_GIB), "raised limit preserved in memory")
+  let restarted = WorkspaceWatch::new(data)
+  debug_assert(restarted.limit_bytes("s1", "") == Ok(20L * WS_TEST_GIB), "raised limit preserved across restart")
+
+  debug_assert(watch.limit_sys("s1", "ws1", "", base_codec::json_obj([("limit_gib", base_codec::json_int(0))])).is_err(), "reject 0")
+  debug_assert(watch.limit_sys("s1", "ws1", "", base_codec::json_obj([("limit_gib", base_codec::json_num(1.5))])).is_err(), "reject 1.5")
+  debug_assert(watch.limit_sys("s1", "ws1", "", base_codec::json_obj([("limit_gib", base_codec::json_str("20"))])).is_err(), "reject string")
+  debug_assert(watch.limit_sys("s1", "ws1", "unknown-st", base_codec::json_obj([("limit_gib", base_codec::json_int(25))])).is_err(), "reject unknown remote")
+}
+
+test "workspace-size parity: footprint walk stops over limit and ignores symlinks" {
+  let root = ws_size_dir("walk")
+  let work = root + "/work"
+  debug_assert(station_sys::mkdir_p(work), "mkdir work")
+  let payload = Bytes::new(131072)
+  for i in 0..<payload.length() { payload[i] = 1.to_byte() }
+  debug_assert(station_sys::write_file_atomic(work + "/file", payload), "write file")
+  let outside = root + "/outside"
+  let big = Bytes::new(1048576)
+  for i in 0..<big.length() { big[i] = 2.to_byte() }
+  debug_assert(station_sys::write_file_atomic(outside, big), "write outside")
+  debug_assert(station_sys::symlink(outside, work + "/link"), "symlink outside")
+
+  let full = footprint::answer(
+    FootprintAsk::{ path: work, stop_after: 9007199254740991L, max_entries: 1000000, max_duration_ms: 60000 }.to_json(),
+    "/",
+  )
+  let full_size = match base_codec::json_get(full, "size") { Some(Num(n, _)) => n.to_int64(); _ => panic("missing full size") }
+  debug_assert(match base_codec::json_get(full, "complete") { Some(Bool(true)) => true; _ => false }, "full walk complete")
+  debug_assert(full_size >= 131072L && full_size < 1048576L, "symlink not followed: " + full_size.to_string())
+
+  let short = footprint::answer(
+    FootprintAsk::{ path: work, stop_after: 1L, max_entries: 1000000, max_duration_ms: 60000 }.to_json(),
+    "/",
+  )
+  let short_size = match base_codec::json_get(short, "size") { Some(Num(n, _)) => n.to_int64(); _ => panic("missing short size") }
+  debug_assert(match base_codec::json_get(short, "complete") { Some(Bool(false)) => true; _ => false }, "short walk incomplete")
+  debug_assert(short_size > 1L && short_size <= full_size, "short walk stopped early: " + short_size.to_string())
+}

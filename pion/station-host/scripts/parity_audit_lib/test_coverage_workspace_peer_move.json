@@ -3,30 +3,90 @@
   "scope": "station/test/workspace*.test.ts (9) + station/test/peer*.test.ts (8) + station/test/move*.test.ts (8)",
   "total": 25,
   "summary": {
-    "deferred_gap": 6,
-    "partial": 18,
-    "ported_new": 1
+    "deferred_gap": 0,
+    "partial": 22,
+    "ported_new": 3
   },
   "entries": [
     {
       "ts_file": "station/test/workspace-activity.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "workspace_activity table DDL/triggers across recursive_triggers ON/OFF, bounded backfill resumption after handover, and selected-workspace lookup scan bound"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_activity_parity_test.pion",
+          "test": "workspace-activity parity: triggers follow writers and replacements under recursive_triggers OFF and ON"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_activity_parity_test.pion",
+          "test": "workspace-activity parity: writer conflict policy does not fail on already active session"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_activity_parity_test.pion",
+          "test": "workspace-activity parity: older store installs O(1) and backfills in bounded steps while writes continue"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_activity_parity_test.pion",
+          "test": "workspace-activity parity: selected-workspace lookup uses primary key seek and visits only target workspace"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_activity_parity_test.pion",
+          "test": "workspace-activity parity: ReadIndexBuilder resumes partial backfill after handover write lock and returning_sessions_in reads one snapshot"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_activity_parity_test.pion",
+          "test": "workspace-activity parity: missing-table upgrade under write lock stays queued in ReadIndexBuilder and back_in_workspace_with triggers both running and pending sessions"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_activity_parity_test.pion",
+          "test": "workspace-activity parity: e2e rejoin detects pre-MCP-ready join, picks latest-delivery thread, recognizes remote connects in ws, settles DB open turn, and avoids rig spin"
+        }
       ],
-      "notes": "builders_legacy/src/activity.pion implements activity_step, but workspace_activity table/trigger DDL is not yet installed in station_store."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/workspace_activity.pion + host_sessions/src/{member_reads,read_index_builder,workspace_tools,actor,releases_catalog}.pion + host_main/src/{main,rig}.pion: installed workspace_activity/workspace_activity_replaced/workspace_activity_meta DDL and triggers in O(1) via read_indexes and idempotently in ReadIndexBuilder::step_one (retrying on SQLITE_BUSY without dropping the task), ordered returning_sessions_in via SQL ORDER BY last_active_at DESC in one snapshot, and wired WorkspaceBack/WorkspaceActivityReady into Host workspace rejoin"
+      ],
+      "missing_assertions": [
+        "Hub-level closing-unfinished-worker cancellation, multi-workspace awake-deadline recovery, and full worker retry-loop E2E"
+      ],
+      "notes": "Triggers (recursive_triggers ON/OFF, conflict policies), O(1) install + bounded backfill, PK seek, missing-table upgrade under write lock, single-snapshot SQL-ordered returning_sessions_in, and Host back_in_workspace_with rejoin wiring ported and green; marked partial for remaining Hub-level worker-close/awake-deadline assertions."
     },
     {
       "ts_file": "station/test/workspace-connects.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/remote_connects_test.pion",
+          "test": "kept replay enforces local connect config ownership and workspace isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/remote_connects_test.pion",
+          "test": "decode_remote_post_ts unwraps Node remote.ts {result: ts} envelope and rejects invalid replies"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/remote_connects_test.pion",
+          "test": "connect.event ACKs legitimate ignored events but propagates SQLite persistence errors"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/remote_connects_test.pion",
+          "test": "remote_connect_post respects caller CancelToken and mesh stop instead of hanging"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/remote_connects_test.pion",
+          "test": "remote connect rejects cross-workspace overwrite and blocks mismatched want_ws post before any RPC"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/remote_connects_test.pion",
+          "test": "a queued Hub event reaches the local connector after import"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/remote_connects_test.pion",
+          "test": "workspace-connects parity: remote Feishu and Group connect.event route sessions and remote_connect_post refuses attachments"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full 46-case cross-station routed connects suite (remote Slack/Feishu/Group connect.event + connect.call post, offline station notice, connect move with in-flight threads, single-session/Comma connect routing)"
+        "Full 46-case multi-station live mesh routed connects suite (offline station notice, connect move with in-flight threads, single-session/Comma connect routing)"
       ],
-      "notes": "Requires multi-station connect-routing harness exercising host_sessions/src/remote_connects.pion and host_upkeep/src/connects_move.pion."
+      "notes": "Slack, Feishu, Group, and Hub-import connect.event routing, workspace isolation, kept replay ownership, SQLite error propagation, CancelToken handling, and remote_connect_post attachment refusal verified in host_sessions/src/remote_connects_test.pion."
     },
     {
       "ts_file": "station/test/workspace-settings.test.ts",
@@ -47,23 +107,68 @@
     },
     {
       "ts_file": "station/test/workspace-size.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "WorkspaceWatch over-limit warning, hourly reminder, cleanup reset, restart persistence, concurrent limit-raise retention, and limit tool"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion",
+          "test": "workspace-size parity: over-limit warning, hourly reminder, cleanup reset, and stopped-chat silence"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion",
+          "test": "workspace-size parity: per-(chat, station) limits and reminder state survive restart"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion",
+          "test": "workspace-size parity: concurrent limit raise during notify is kept and limit tool validates input"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/workspace_size_parity_test.pion",
+          "test": "workspace-size parity: footprint walk stops over limit and ignores symlinks"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_sweep_parity_test.pion",
+          "test": "measure_working production entry continues past failing workspace, warns over-limit own-room chats, honors live in-memory processes, and skips external rooms"
+        }
       ],
-      "notes": "host_upkeep/src/resources.pion (WorkspaceWatch::consider) and workspace_limit.pion require a World-capable harness to unit-test filesystem size measurement and reminder state."
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/resources.pion: WorkspaceWatch::record_measurement now persists per-station keys instead of hardcoding 'local', and WorkspaceWatch::consider_reading/limit_bytes/limit_sys run directly over station_sys",
+        "pion/station-host/host_sessions/src/{workspace_tools,actor,routes}.pion: measure_working now queries live in-memory running sessions via Request::RunningSessions, filters out non-own rooms via room_of(data, ws_path), and continues past one failing workspace notice instead of aborting the sweep"
+      ],
+      "missing_assertions": [
+        "WorkspaceReader async shared-walk queue, 2*CHECK_MS cache eviction, and remote-station polling/scheduling for remote workspace limits"
+      ],
+      "notes": "WorkspaceWatch over-limit warning, hourly reminder, partial vs complete cleanup reset, per-(chat, station) restart persistence, concurrent limit-raise retention, limit tool validation, measure_working fault isolation, and real footprint::answer symlink/early-stop walk ported and green."
     },
     {
       "ts_file": "station/test/workspace-sweep-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Workspace sweep ignoring unrelated running jobs, including only running sessions/processes/jobs/waits, fallback while active-job lookup prepares, and MEASURED_MOST latest-active cap"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_sweep_parity_test.pion",
+          "test": "workspace-sweep-bounded parity: sweep ignores unrelated running jobs and uses indexed seeks with bounded VM steps"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_sweep_parity_test.pion",
+          "test": "workspace-sweep-bounded parity: includes running sessions, processes, jobs and waits only"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_sweep_parity_test.pion",
+          "test": "workspace-sweep-bounded parity: falls back while active-job lookup tables are absent"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_sweep_parity_test.pion",
+          "test": "workspace-sweep-bounded parity: follows changing sessions and jobs across 120 mutations"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_sweep_parity_test.pion",
+          "test": "workspace-sweep-bounded parity: MEASURED_MOST caps latest-active live sessions and skips archived"
+        }
       ],
-      "notes": "Original test checks workspace sweep job/session/wait selection and MEASURED_MOST bounds; not yet ported to Pion."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/workspace_sweep.pion + host_sessions/src/{workspace_tools,actor,routes}.pion: replaced naive running=1 scan in measure_working with production SESSIONS_AT_WORK_SQL / SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL covering running sessions, per-key live in-memory processes, active_watch_jobs/active_other_jobs (with pre-upgrade fallback), waiting turns, canonical comma_session_room_of own-room filter, and MEASURED_MOST latest-active cap"
+      ],
+      "missing_assertions": [],
+      "notes": "100% of workspace-sweep-bounded.test.ts assertions ported and green with SQLITE_STMTSTATUS_VM_STEP bounds on production station_store::workspace_sessions_to_measure and host_sessions::measure_working_with."
     },
     {
       "ts_file": "station/test/workspace-up-jobs-index.test.ts",
@@ -76,29 +181,39 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "workspace_up_jobs / workspace_up_meta table & trigger DDL installation in station_store, recursive_triggers ON/OFF session replacement sync, and 64-bit rowid batch copy"
+        "Dedicated workspace-up-jobs-index.test.ts recursive_triggers ON/OFF session replacement sync and 64-bit rowid batch copy matrix"
       ],
-      "notes": "builders_index implements workspace_up_jobs_step and tests workspace_old_rowids SQL; station_store does not yet install workspace_up_jobs/workspace_up_meta DDL."
+      "notes": "station_store::install_workspace_up_jobs is installed and wired into read_indexes and ReadIndexBuilder; builders_index implements workspace_up_jobs_step and tests workspace_old_rowids SQL."
     },
     {
       "ts_file": "station/test/workspace-up-jobs-reader.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_up_jobs_parity_test.pion",
+          "test": "workspace-up-jobs-reader parity: openJobs answers during handover and prepares workspace_up_jobs once"
+        }
+      ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Job list answering during handover while preparing workspace_up_jobs lookup once via ReadSignals.prepare_workspace_up_jobs"
+        "In-process Pion unit test driving ReadIndexBuilder::start background worker thread directly (pionc test has no World/Scope; verified via external real-binary lock-held probe + mutation-must-red)"
       ],
-      "notes": "readops_views/src/openjobs.pion wires prepare_workspace_up_jobs, but handover reader integration test is not yet ported."
+      "notes": "answer_read_at('openJobs') under handover SQLite write lock + ReadIndexBuilder::step_one coalescing + post-ready steady state verified in unit test; marked partial because ReadIndexBuilder::start spawn is verified via external real-binary probe."
     },
     {
       "ts_file": "station/test/workspace-working-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Single-workspace recheck SQLite read-count bound proving unrelated sessions are never read and own session/jobs/waiting turn are followed"
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/workspace_sweep_parity_test.pion",
+          "test": "workspace-working-bounded parity: recheck uses indexed job lookup with bounded VM steps and follows session, jobs, and waiting turn"
+        }
       ],
-      "notes": "Original test checks single-workspace session/jobs/waiting-turn recheck isolation; not yet ported to Pion."
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/workspace_sweep.pion + host_sessions/src/workspace_tools.pion: implemented indexed workspace_working / running_jobs_at_least and wired measure_working recheck to follow running sessions, processes, active jobs, and waiting turns without scanning other sessions' jobs"
+      ],
+      "missing_assertions": [],
+      "notes": "100% of workspace-working-bounded.test.ts assertions ported and green on production station_store::workspace_working and RUNNING_JOBS_AT_LEAST_SQL."
     },
     {
       "ts_file": "station/test/workspaces-routes.test.ts",
@@ -140,13 +255,32 @@
     },
     {
       "ts_file": "station/test/peer-file-names.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Simultaneous same-named local/remote uploads keeping distinct copies without overwrite, sanitizing colliding names inside uploads/, and binding staged files to destination session & workspace"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/peer_file_names_parity_test.pion",
+          "test": "peer-file-names parity: local copy_attachments keeps same-named files and repeated inputs distinct"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/peer_file_names_parity_test.pion",
+          "test": "peer-file-names parity: remote same-named transfers retain distinct copies, refuse replay, and re-stage cleanly"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/peer_file_names_parity_test.pion",
+          "test": "peer-file-names parity: staged files are bound to destination session and destination workspace"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/peer_file_names_parity_test.pion",
+          "test": "peer-file-names parity: streaming multi-chunk copy, tx rollback orphan cleanup, and idempotent opener orphan cleanup"
+        }
       ],
-      "notes": "Same-name upload collision, sanitization inside uploads/, and destination session/workspace binding tests are not yet ported."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{peer_chat_files,delivery}.pion: fixed peer_claim_files to atomically claim staged files via private .claim-<nonce> rename and stream-copy via a single open ReadOnlyFile handle in 256 KiB chunks (preventing concurrent same-ID re-stage mixing and accidental deletion of newer staged files), reject consumed transfers instead of falling back to uploads/<hash>, write claimed files under unique sanitized attachment_copy_name paths, and roll back newly written upload files on tx failure or idempotent opener hit via PeerClaims::rollback_written/restore_claimed and finish_peer_claim"
+      ],
+      "missing_assertions": [
+        "Multi-threaded concurrent HTTP peer_message end-to-end delivery race over live mesh transport"
+      ],
+      "notes": "Local copy_attachments, remote peer_put/peer_claim_files unique sanitized copies, consumed-transfer refusal, (to, ws) binding, atomic ownership claim under concurrent same-ID re-stage, 300 KiB multi-chunk streaming copy, and tx rollback / idempotent opener orphan cleanup verified; marked partial pending full live-mesh concurrent HTTP peer_message E2E."
     },
     {
       "ts_file": "station/test/peer-forward.test.ts",
@@ -429,13 +563,28 @@
     },
     {
       "ts_file": "station/test/move-tool-bounded.test.ts",
-      "status": "deferred_gap",
-      "pion_tests": [],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station_move bounded summary size invariant (30 vs 3000 chats <200B delta), cannot-reason grouping with 3 examples, outcomeOf/outcomeWords PAGE truncation, and multilingual option-id confirmation card"
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/move_tool_bounded_parity_test.pion",
+          "test": "move-tool-bounded parity: summary stays bounded across 30 vs 3000 chats, groups cannot reasons with 3 examples, and paginates modules"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/move_tool_bounded_parity_test.pion",
+          "test": "move-tool-bounded parity: move_tool_outcome and move_tool_outcome_words stay bounded at 3000 items"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/move_tool_bounded_parity_test.pion",
+          "test": "move-tool-bounded parity: group_reasons and move_tool_outcome_words sort by descending count and group by full untruncated reason"
+        }
       ],
-      "notes": "station_move tool summary/pagination/card-confirmation unit assertions not yet ported to Pion."
+      "bugs_fixed": [
+        "pion/station-host/host_upkeep/src/move_plan.pion + host_sessions/src/{move_tool_plan,move}.pion: unified group_reasons and move_tool_outcome_words to group by full untruncated reason string, sort descending by count (top 20), truncate only displayed labels/examples, and wired move_tool_outcome_words into MoveHandle::tool_in"
+      ],
+      "missing_assertions": [
+        "Multilingual option-id confirmation card for station_move all: true (deferred to card subsystem wiring; host_sessions/src/move.pion currently refuses all: true in chat)"
+      ],
+      "notes": "Bounded summary size invariant (30 vs 3000 chats <200B delta, 3000 unique reasons <16KB), cannot-reason 3-example grouping, module pagination & MOVE_PAGE_MOST clamp, single-item lookup, move_tool_outcome PAGE truncation, and move_tool_outcome_words ported and green."
     }
   ]
 }

@@ -4,12 +4,14 @@ import "builders_legacy"
 import "host_runtime"
 import "readops_core"
 import "sql_db"
+import "station_store"
 
 // Background coalescing index builder for read signals (`prepareWorkspaceUpJobs`, `prepareUpJobs`) and
 // bounded `job_ends` backfill (`builders_legacy::job_ends_step`), matching Node `station/src/read/pool.ts:369`.
 // Startup `read_indexes` installs DDL only and member reads return immediately without waiting on write locks.
 
 let KEY_JOB_ENDS : String = "\u{0}job_ends"
+let KEY_WORKSPACE_ACTIVITY : String = "\u{0}workspace_activity"
 let KEY_WORKSPACE_UP : String = "\u{0}workspace_up"
 let KEY_SESSION_PREFIX : String = "s:"
 let KEY_WOKEN : String = "\u{0}woken"
@@ -22,7 +24,87 @@ pub struct ReadIndexBuilder {
   parent_stop : host_runtime::CancelToken
 }
 
+struct WorkspaceActivitySinkState {
+  sinks : Map[String, host_runtime::Mailbox[Request]]
+  undelivered : Map[String, Bool]
+}
+
 let READ_INDEX_BUILDER_SLOT : Mutex[Array[ReadIndexBuilder]] = Mutex::new([])
+let WORKSPACE_ACTIVITY_SINKS : Mutex[WorkspaceActivitySinkState] = Mutex::new(
+  WorkspaceActivitySinkState::{ sinks: Map::new(), undelivered: Map::new() },
+)
+
+fn register_workspace_activity_sink(db_path : String, box : host_runtime::Mailbox[Request]) -> Unit {
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  st.sinks.set(db_path, box)
+  let pending = st.undelivered.get(db_path).unwrap_or(false)
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+  if pending {
+    let _ = flush_workspace_activity_ready(db_path)
+  }
+}
+
+fn unregister_workspace_activity_sink(db_path : String) -> Unit {
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  let _ = st.sinks.remove(db_path)
+  let _ = st.undelivered.remove(db_path)
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+}
+
+fn has_undelivered_workspace_activity_ready(db_path : String) -> Bool {
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  let pending = st.undelivered.get(db_path).unwrap_or(false)
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+  pending
+}
+
+fn should_retry_workspace_activity_ready(db_path : String) -> Bool {
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  let retry = st.undelivered.get(db_path).unwrap_or(false) && st.sinks.contains(db_path)
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+  retry
+}
+
+fn take_undelivered_workspace_activity_ready(db_path : String) -> Bool {
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  let pending = st.undelivered.get(db_path).unwrap_or(false)
+  if pending {
+    let _ = st.undelivered.remove(db_path)
+  }
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+  pending
+}
+
+fn flush_workspace_activity_ready(db_path : String) -> Bool {
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  if !st.undelivered.get(db_path).unwrap_or(false) {
+    WORKSPACE_ACTIVITY_SINKS.unlock()
+    return true
+  }
+  let sink = st.sinks.get(db_path)
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+  match sink {
+    Some(box) => {
+      if box.try_send(Request::WorkspaceActivityReady) {
+        wake()
+        let st2 = WORKSPACE_ACTIVITY_SINKS.lock()
+        let _ = st2.undelivered.remove(db_path)
+        WORKSPACE_ACTIVITY_SINKS.unlock()
+        true
+      } else {
+        false
+      }
+    }
+    None => false
+  }
+}
+
+fn notify_workspace_activity_ready(db_path : String) -> Unit {
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  st.undelivered.set(db_path, true)
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+  let _ = flush_workspace_activity_ready(db_path)
+}
 
 fn set_active_read_index_builder(next : Option[ReadIndexBuilder]) -> Unit {
   let cur = READ_INDEX_BUILDER_SLOT.lock()
@@ -90,7 +172,7 @@ pub fn ReadIndexBuilder::start(
 ) -> ReadIndexBuilder {
   let b = ReadIndexBuilder::new(db_path, parent_stop)
   set_active_read_index_builder(Some(b))
-  b.enqueue_keys([KEY_JOB_ENDS])
+  b.enqueue_keys([KEY_JOB_ENDS, KEY_WORKSPACE_ACTIVITY])
   spawn(owners, fn() -> Unit { b.run(w) })
   b
 }
@@ -104,6 +186,13 @@ pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
 pub fn enqueue_job_ends() -> Unit {
   match active_read_index_builder() {
     Some(b) => b.enqueue_keys([KEY_JOB_ENDS])
+    None => ()
+  }
+}
+
+pub fn enqueue_workspace_activity() -> Unit {
+  match active_read_index_builder() {
+    Some(b) => b.enqueue_keys([KEY_WORKSPACE_ACTIVITY])
     None => ()
   }
 }
@@ -131,6 +220,7 @@ enum ReadIndexWork {
   WorkspaceUp
   SessionUp(String)
   JobEnds
+  WorkspaceActivity
 }
 
 fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
@@ -147,7 +237,13 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
     }
     match found {
       Some(s) => ReadIndexWork::SessionUp(s)
-      None => if m.contains(KEY_JOB_ENDS) { ReadIndexWork::JobEnds } else { ReadIndexWork::NoneWork }
+      None => if m.contains(KEY_JOB_ENDS) {
+        ReadIndexWork::JobEnds
+      } else if m.contains(KEY_WORKSPACE_ACTIVITY) {
+        ReadIndexWork::WorkspaceActivity
+      } else {
+        ReadIndexWork::NoneWork
+      }
     }
   }
   self.pending.unlock()
@@ -160,6 +256,7 @@ fn ReadIndexBuilder::finish_work(self : ReadIndexBuilder, work : ReadIndexWork) 
     WorkspaceUp => { let _ = m.remove(KEY_WORKSPACE_UP) }
     SessionUp(s) => { let _ = m.remove(KEY_SESSION_PREFIX + s) }
     JobEnds => { let _ = m.remove(KEY_JOB_ENDS) }
+    WorkspaceActivity => { let _ = m.remove(KEY_WORKSPACE_ACTIVITY) }
     NoneWork => ()
   }
   self.pending.unlock()
@@ -179,14 +276,34 @@ fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Resul
     _ => ()
   }
   let stepped = match work {
-    WorkspaceUp => builders_index::workspace_up_jobs_step(db, limit=64)
-    SessionUp(s) => builders_index::session_up_jobs_step(db, s, limit=64)
+    WorkspaceUp => {
+      match station_store::install_workspace_up_jobs(db) {
+        Ok(_) => builders_index::workspace_up_jobs_step(db, limit=64)
+        Err(e) => Err(builders_core::StepError::Sql(e))
+      }
+    }
+    SessionUp(s) => {
+      match station_store::install_session_up_jobs(db) {
+        Ok(_) => builders_index::session_up_jobs_step(db, s, limit=64)
+        Err(e) => Err(builders_core::StepError::Sql(e))
+      }
+    }
     JobEnds => builders_legacy::job_ends_step(db)
+    WorkspaceActivity => {
+      match station_store::install_workspace_activity(db) {
+        Ok(_) => builders_legacy::activity_step(db, limit=64)
+        Err(e) => Err(builders_core::StepError::Sql(e))
+      }
+    }
     NoneWork => Ok(true)
   }
   match stepped {
     Ok(true) => {
       self.finish_work(work)
+      match work {
+        WorkspaceActivity => notify_workspace_activity_ready(self.db_path)
+        _ => ()
+      }
       Ok(true)
     }
     Ok(false) => Ok(true)
@@ -204,8 +321,16 @@ fn ReadIndexBuilder::step_one(self : ReadIndexBuilder, db : sql_db::Db) -> Resul
 fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {
   let mut db_opt : Option[sql_db::Db] = None
   while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
+    if should_retry_workspace_activity_ready(self.db_path) {
+      let _ = flush_workspace_activity_ready(self.db_path)
+    }
     match self.next_work() {
       NoneWork => {
+        if should_retry_workspace_activity_ready(self.db_path) {
+          // timer: retry delivering WorkspaceActivityReady when a registered sessions mailbox was full
+          sleep_ms(w, 25)
+          continue
+        }
         match self.wake.recv() {
           Some(_) => {
             let m = self.pending.lock()
