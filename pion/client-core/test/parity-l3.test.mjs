@@ -2918,6 +2918,67 @@ test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs P
 });
 
 // ---------------------------------------------------------------------------
+// Sub-suite 18c: the Profile overview's 模型缓存 (`views/model-cache.ts` `modelCaches`) of what stations said of their
+// accounts' last hours (GET /profiles/pace's `cacheHours` / `cacheQuarters`), each span, before and after
+// `ModelCacheView`'s shape, against the Pion core's `present::model_caches`.
+// ---------------------------------------------------------------------------
+test("Sub-suite 18c: modelCache rows of the stations' cache statistic TS vs Pion (fixed + fuzz)", async () => {
+  const mcTs = await import("../../../client/core-ts/src/views/model-cache.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x18c));
+  const per = Number(process.env.L3_CACHE_N ?? 160);
+  const HOUR = 3_600_000;
+  const STATIONS = ["ws/a", "ws/b", "ws/c"];
+  const RUNTIMES = ["claude", "codex", "agy", "kiro", "", "grok"];
+  const MODELS = ["claude-opus-5-5", "anthropic/claude-opus-5.5", "claude-fable-5-2[1m]", "gpt-6.2-sol", "gemini-4-neon", "kimi-k3", "", "o"];
+  const one = (xs) => xs[rng.int(0, xs.length - 1)];
+  const strip = (o) => JSON.parse(JSON.stringify(o));
+  const n = { cases: 0, rows: 0, trends: 0, unpriced: 0, noDrop: 0 };
+  const bucket = (at) => {
+    const totalIn = rng.pick([0, rng.int(1, 9_000_000)]);
+    const cont = rng.int(0, 40);
+    const drop = rng.int(0, cont);
+    const b = { at, model: one(MODELS), runtime: one(RUNTIMES), totalIn, cacheRead: rng.int(0, totalIn), cont, drop, dropHot: rng.int(0, drop),
+      dropTtl: rng.int(0, drop), dropSwitch: rng.int(0, drop), expTok: rng.pick([0, rng.int(1, 3_000_000)]), lostTok: rng.int(0, 900_000) };
+    if (rng.next() < 0.85) b.penaltyUsd = rng.int(0, 90_000) / 1000;
+    if (rng.next() < 0.03) b.at = "x";
+    return b;
+  };
+  const paceOf = (now) => {
+    const pace = {};
+    for (const st of STATIONS) {
+      if (rng.next() < 0.15) continue;
+      const h = Math.floor(now / HOUR);
+      const q = Math.floor(now / 900_000);
+      pace[st] = { profiles: {}, cacheHours: Array.from({ length: rng.int(0, 60) }, () => bucket(h - rng.int(0, 200))),
+        cacheQuarters: Array.from({ length: rng.int(0, 40) }, () => bucket(q - rng.int(0, 40))) };
+    }
+    return pace;
+  };
+  const check = async (pace, now, span, what) => {
+    const stations = Object.keys(pace).concat(["ws/none"]);
+    const ts = strip(mcTs.modelCaches(stations, (st) => pace[st], now, span));
+    assertExact(ts, await rpc.call("model.caches", { stations, pace, now, span, lang: "zh" }), `${what} ${span} modelCaches`);
+    const r = conform(TOPIC_SHAPES.modelCache, ts);
+    assert.ok("ok" in r, `TS conform refused: ${r.error}`);
+    assertExact(r.ok, await rpc.call("model.caches", { stations, pace, now, span, lang: "zh", shaped: true }), `${what} ${span} shaped`);
+    n.cases++;
+    for (const row of ts.rows) {
+      n.rows++;
+      if (row.trend !== "") n.trends++;
+      if (row.n[8] === -1) n.unpriced++;
+      if (row.n[1] === -1) n.noDrop++;
+    }
+  };
+  const NOW = Date.UTC(2026, 11, 5, 18, 7, 33);
+  for (const span of mcTs.CACHE_SPANS) await check({}, NOW, span, "none");
+  for (let i = 0; i < per; i++) {
+    const now = NOW + rng.int(0, 30 * HOUR);
+    const pace = strip(paceOf(now));
+    for (const span of mcTs.CACHE_SPANS) await check(pace, now, span, `case ${i}`);
+  }
+  assert.ok(n.rows > per && n.trends > 0 && n.unpriced > 0 && n.noDrop > 0, JSON.stringify(n));
+});
+
 // Sub-suite 18 (4H-16b): the Profile overview's pools (`views/profiles-overview.ts` `profilesOverview`, made anew):
 // each pool's accounts and their hours as their stations kept them, the week on simulated, its pace, the hours it goes
 // without and #9994's `neededAccounts` / `neededPlan`, and the models' speed, before and after `ProfilesOverviewView`'s
