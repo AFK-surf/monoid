@@ -34,7 +34,7 @@ import { log } from "../ops/log.ts";
 import { PREVIOUS_LIMIT_MS } from "../ops/previous.ts";
 import { knownOf } from "../connects/remote.ts";
 import type { Described, Known } from "../connects/remote.ts";
-import { CHAT_TABLES, BY_N, MARKS, USAGE_TABLES, type ChatTable, type Counts, type HandedUsage, type ImportCtx, afterOf, handedStations, handedWithUsage, hasUsage, importHandedUsage, newCtx, threadOfRef, threadRefs, type ThreadRef } from "../store/handover.ts";
+import { CHAT_TABLES, BY_N, MARKS, SHOWN_MARKS, USAGE_TABLES, type ChatTable, type Counts, type HandedUsage, type ImportCtx, afterOf, handedStations, handedWithUsage, hasUsage, importHandedUsage, newCtx, threadOfRef, threadRefs, type ThreadRef } from "../store/handover.ts";
 import { usageNow } from "../read/usage.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
@@ -155,6 +155,8 @@ export type Out = {
   noHistory?: boolean;
   /// The station it goes to carries `deferred_files` (`handover.begin`'s `deferredFiles`).
   deferredFiles?: boolean;
+  /// The station it goes to keeps a viewer's showing of a chat its connect hid (`handover.begin`'s `shownChats`).
+  shownChats?: boolean;
   /// Other names of this station's data directory its sessions' rooms go by (`linkedRooms`: the data directory reached
   /// through a link, /home/yf → /home/YF): paths under one go said under the data directory as this station names it.
   aliases?: string[];
@@ -990,6 +992,7 @@ export class Handover {
         o.batched = begun?.rows === ROWS_BATCHED;
         o.projects = begun?.projects === true;
         o.deferredFiles = begun?.deferredFiles === true;
+        o.shownChats = begun?.shownChats === true;
         if (!o.projects) {
           let hasClassificationOrProposal = false;
           let scanAfter = 0;
@@ -1338,7 +1341,7 @@ export class Handover {
         const lastL = await pages("letters", t, from === null ? null : was.letters);
         o.sent[String(t)] = { entries: Math.max(was.entries, Number(lastE?.n ?? 0)), letters: Math.max(was.letters, Number(lastL?.n ?? 0)) };
         if (from === null) {
-          for (const table of [...BY_N.filter((x) => x === "closed_cards" || ((x === "entry_proposals" || x === "proposal_outcomes") && o.projects === true) || (x === "deferred_files" && o.deferredFiles === true)), ...MARKS]) await pages(table, t);
+          for (const table of [...BY_N.filter((x) => x === "closed_cards" || ((x === "entry_proposals" || x === "proposal_outcomes") && o.projects === true) || (x === "deferred_files" && o.deferredFiles === true)), ...MARKS, ...(o.shownChats === true ? SHOWN_MARKS : [])]) await pages(table, t);
         } else if (o.deferredFiles === true) {
           await pages("deferred_files", t, was.entries);
         }
@@ -1841,7 +1844,7 @@ export class Handover {
     await this.#saveIn(i);
     const [room, git] = await Promise.all([(this.#d.room ?? roomHere(this.#d.data))().catch(() => ({ free: null, total: null })), (this.#d.hasGit ?? (async () => true))().catch(() => false)]);
     // (`usage`: its calls are taken with its rows, and a chat's handed before as `handover.usage` brings them)
-    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, ...(hubConnectors ? { hubConnectors } : {}) };
+    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, shownChats: true, ...(hubConnectors ? { hubConnectors } : {}) };
   }
 
   #storeRuntimeSessions(keys: readonly string[]): { key: string; runtime: string; id: string; profile: string | null }[] {

@@ -17,7 +17,7 @@ import "station_sys"
 pub let HANDOVER_ROWS_MOST : Int = 500
 pub let HANDOVER_LACK_MOST : Int = 2000
 
-let CHAT_TABLES : Array[String] = ["letter_deliveries","threads","sessions","thread_sessions","entries","letters","turns","runtime_sessions","closed_cards","entry_proposals","proposal_outcomes","deferred_files","reads","hidden_chats","muted_chats","kept_chats","dismissed","pins","opened_chats","deliveries","usage","usage_files","session_usage"]
+let CHAT_TABLES : Array[String] = ["letter_deliveries","threads","sessions","thread_sessions","entries","letters","turns","runtime_sessions","closed_cards","entry_proposals","proposal_outcomes","deferred_files","reads","hidden_chats","shown_chats","muted_chats","kept_chats","dismissed","pins","opened_chats","deliveries","usage","usage_files","session_usage"]
 // What may still come after it was shown: what was said where it was meanwhile (handover.ts `AFTER_SHOWN`).
 let AFTER_SHOWN : Array[String] = ["letter_deliveries","entries","letters","deferred_files","deliveries","usage","usage_files","session_usage"]
 
@@ -437,6 +437,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   Ok(base_codec::json_obj([
     ("ok",base_codec::json_bool(true)),("free",free),("total",total),("git",base_codec::json_bool(false)),("usage",base_codec::json_bool(true)),
     ("rows",base_codec::json_str("batched")),("projects",base_codec::json_bool(true)),("deferredFiles",base_codec::json_bool(true)),("letterDeliveries",base_codec::json_bool(true)),
+    ("shownChats",base_codec::json_bool(true)),
   ]))
 }
 

@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS threads (
   project TEXT,
   project_locked INTEGER NOT NULL DEFAULT 0,
   tags TEXT,
+  default_hidden INTEGER NOT NULL DEFAULT 0,
   UNIQUE (surface, channel, thread_ts)
 );
 CREATE TABLE IF NOT EXISTS thread_sessions (
@@ -270,6 +271,13 @@ CREATE TABLE IF NOT EXISTS reads (
 );
 -- A viewer's personal list visibility; this is independent of the thread's archived state.
 CREATE TABLE IF NOT EXISTS hidden_chats (
+  viewer TEXT NOT NULL,
+  thread INTEGER NOT NULL,
+  PRIMARY KEY (viewer, thread)
+);
+-- A viewer's own showing of a chat its connect hid from the list by default (threads.default_hidden): its list
+-- visibility is theirs again (addDefaultHidden).
+CREATE TABLE IF NOT EXISTS shown_chats (
   viewer TEXT NOT NULL,
   thread INTEGER NOT NULL,
   PRIMARY KEY (viewer, thread)
@@ -902,6 +910,22 @@ export function addAutoTitleColumns(db: DatabaseSync): void {
 export function addThreadLinksColumn(db: DatabaseSync): void {
   if (!has(db, "threads", "links")) db.exec("ALTER TABLE threads ADD COLUMN links TEXT");
 }
+
+/// A chat a connect hid from the list by default (`threads.default_hidden`, sessions/visibility.ts) and a viewer's own
+/// showing of one (`shown_chats`): hidden for a viewer who hid it (`hidden_chats`) or, by default, unless they showed it.
+export function addDefaultHidden(db: DatabaseSync): void {
+  if (!has(db, "threads", "default_hidden")) db.exec("ALTER TABLE threads ADD COLUMN default_hidden INTEGER NOT NULL DEFAULT 0");
+  db.exec(`CREATE TABLE IF NOT EXISTS shown_chats (viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread));
+    ${DEFAULT_HIDDEN_ASKED}`);
+}
+
+/// A card posted in a chat its connect hid (a question, a login, an approval) shows it again for everyone, as it goes
+/// into 待处理: never a card no one sees in a list. A turn ending need_human does the same (store.ts `surfaceAsked`).
+/// Pion: station_store `schema.pion` (the same words).
+export const DEFAULT_HIDDEN_ASKED = `CREATE TRIGGER IF NOT EXISTS default_hidden_asked AFTER INSERT ON entries
+WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN
+  UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;
+END;`;
 
 /// add_watch_column: the column watching jobs came with (jobs.watch).
 export function addWatchColumn(db: DatabaseSync): void {

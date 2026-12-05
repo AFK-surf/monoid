@@ -164,19 +164,35 @@ export async function decide(config: DecisionConfig, question: ChoiceQuestion, s
 }
 
 /// Several questions of the same evidence: Jev's in one request, a chat model's one request each (side by side). Each
-/// answer by its question's name; one a chat model fails fails them all.
+/// answer by its question's name; one that does not come or does not read is left out, the others kept (none: it fails).
 export async function decideMany(config: DecisionConfig, questions: Questions, state: Json, timeoutMs = 12_000): Promise<Record<string, ChoiceResult>> {
   validate(config);
   if (questions.length === 0) return {};
   const out: Record<string, ChoiceResult> = {};
+  // (each answer on its own: one that does not read is left out, the others kept; none reading fails them all)
+  let first: unknown;
+  const keep = (name: string, answer: () => ChoiceResult) => {
+    try {
+      out[name] = answer();
+    } catch (error) {
+      first ??= error;
+    }
+  };
   if (config.provider === "jev") {
     const body = { model: config.model, state: JSON.stringify(state), questions: Object.fromEntries(questions.map(([name, q]) => [name, jevQuestion(q)])) };
     const raw = await post(config, body, timeoutMs);
-    for (const [name, q] of questions) out[name] = parse(config, q, raw, name);
-    return out;
+    for (const [name, q] of questions) keep(name, () => parse(config, q, raw, name));
+  } else {
+    const results = await Promise.allSettled(questions.map(([, q]) => decide(config, q, state, timeoutMs)));
+    questions.forEach(([name], i) => {
+      const r = results[i]!;
+      keep(name, () => {
+        if (r.status === "rejected") throw r.reason;
+        return r.value;
+      });
+    });
   }
-  const results = await Promise.all(questions.map(([, q]) => decide(config, q, state, timeoutMs)));
-  questions.forEach(([name], i) => (out[name] = results[i]!));
+  if (Object.keys(out).length === 0) throw first;
   return out;
 }
 

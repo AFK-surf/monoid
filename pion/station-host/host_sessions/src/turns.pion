@@ -101,6 +101,9 @@ struct TurnOwner {
   cmft : CmftState
   // New sessions of a connect's automatic run held for their tier (model_tiers.pion).
   tiers : TierWaits
+  // Store changes told to members' streams as the sessions program's are (MemberEvents `changed`): a chat its connect
+  // hid or showed again (default_hidden.pion).
+  told : Option[(Array[base_codec::Json]) -> Unit]
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
