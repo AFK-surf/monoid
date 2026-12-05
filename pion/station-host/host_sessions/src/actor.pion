@@ -17,19 +17,6 @@ fn reply(status : Int, body : String) -> host_http::Reply {
   host_http::Reply::{status:status,body:body}
 }
 
-fn release_archived_passwords(passwords : Option[host_passwords::PasswordsService], key : String, now : Int64) -> Unit {
-  match passwords { Some(service) => service.archive(key,now_ms=now); None => () }
-}
-
-fn drain_archived(w : World, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService]) -> Unit {
-  for key in owner.archived {
-    cancel_waiting(owner,key)
-    remoting.archived(key)
-    release_archived_passwords(passwords,key,clock_now_ms(w))
-  }
-  owner.archived.clear()
-}
-
 pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "") -> Result[Unit,String] {
   let engine = match attach(data,admin) {
     Ok(e) => e
@@ -348,7 +335,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
               let ask = match owner.once.take(ask,path_of(ask)) { Some(a) => a; None => continue }
-              match profiles.route(w,db,owner,ask,fn() -> base_codec::Json { overview_for(Some(ask.viewer)) }) {
+              match profiles.route(w,db,owner,ask,fn() -> base_codec::Json { overview_for(Some(ask.viewer)) },publish=publish) {
                 Some(Some(r)) => { ask.answer(r.status,"application/json",r.body); continue }
                 Some(None) => continue
                 None => ()
@@ -789,22 +776,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let failed = engine.app.host.flags.failed
   engine.close()
   if failed { Err("sessions actor failed") } else { Ok(()) }
-}
-
-// What waits on the sessions actor as it stops, answered so: refused.
-fn refuse_stopping(req : Request) -> Unit {
-  match req {
-    Lease(_,_,_,ch) => { let _ = ch.send(false) }
-    Hold(_,ch) => { let _ = ch.send(false) }
-    LeasePath(_,ch) => { let _ = ch.send(false) }
-    Http(_,done) => { let _ = done.send(reply(503,"station stopping")) }
-    // (a local events stream waiting to be opened: told none, so its thread ends and the door's scope with it)
-    LocalEventsOpen(_,_,_,ch) => { let _ = ch.send(0L) }
-    DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
-    MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
-    TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
-    _ => ()
-  }
 }
 
 fn matches_null(v : base_codec::Json) -> Bool { match v { Null => true; _ => false } }

@@ -1,0 +1,23 @@
+import "base_codec"
+
+struct ScreenCapture {
+  next : () -> Result[DesktopPicture,String]
+  input : (base_codec::Json,base_codec::Json,base_codec::Json) -> Result[Unit,String]
+  screen : String
+  title : String
+  address : String
+}
+
+fn ScreenCapture::picture(self : ScreenCapture) -> Result[DesktopPicture,String] { (self.next)() }
+
+fn ScreenCapture::send(self : ScreenCapture, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
+  (self.input)(mac,linux,portal)
+}
+
+fn desktop_screen_capture(pipe : DesktopFrames, title : String) -> ScreenCapture {
+  ScreenCapture::{
+    next:fn() -> Result[DesktopPicture,String] { pipe.picture() },
+    input:fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] { pipe.input(mac,linux,portal) },
+    screen:"desktop",title,address:"",
+  }
+}

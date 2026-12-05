@@ -103,7 +103,7 @@ fn register_devices_connects(
   }))
 
   routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Respond(parts_json_ok(screens_list_json(connects)))
+    host_http::Handler::Respond(parts_json_ok(connects.desktop_screens()))
   }))
 }
 
@@ -137,6 +137,7 @@ extern "C" fn read(fd : Int, buf : Ptr, count : Int) -> Int
 extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
 // poll(2) over the Unix `struct pollfd` layout written below (admin_http.c: WSAPoll on Windows).
 extern "C" fn host_poll(fds : Ptr, nfds : Int64, timeout : Int) -> Int
+extern "C" fn host_serial_open(path : Ptr) -> Int
 
 test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table" {
   let dir = "/tmp/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
@@ -169,7 +170,7 @@ fn open_serial_device_fd(w : World, path : String, baud : Int) -> Result[Int, St
   // (Node's own refusal, connect.ts `reachSerial`: no stty and no POSIX device there)
   if station_sys::os_name() == "win32" { return Err("serial ports are not reached on Windows stations yet") }
   // Match Node `station/src/devices/connect.ts:52`: set raw -echo <baud> via `stty` (-f on macOS, -F on Linux).
-  let stty_flag = if fs_exists(w, "/System/Library") { "-f" } else { "-F" }
+  let stty_flag = if station_sys::os_name() == "darwin" { "-f" } else { "-F" }
   let speed = if baud > 0 { baud } else { 115200 }
   let child = match proc::child_spawn(w, ["stty", stty_flag, path, "raw", "-echo", speed.to_string()], proc::spawn_options()) {
     Ok(c) => c
@@ -183,13 +184,11 @@ fn open_serial_device_fd(w : World, path : String, baud : Int) -> Result[Int, St
     Ok(_) => return Err("stty " + path + " terminated by signal")
     Err(e) => return Err("stty " + path + " wait failed: " + e)
   }
-  // POSIX O_RDWR == 2 on both Linux and macOS.
-  let fd = open(path.as_cstr(), 2, 0)
+  let fd = host_serial_open(path.as_cstr())
   let _ = path.length()
   if fd < 0 {
     return Err("cannot open serial device: " + path)
   }
-  let _ = host_fd_set_nonblocking(fd)
   Ok(fd)
 }
 
@@ -267,6 +266,8 @@ fn handle_peer_rig_duplex_open(
   devices : host_devices::DevicesService,
   open : host_mesh::MemberDuplexOpen,
   whole_plane : Option[host_mesh::PlaneInbox] = None,
+  data_dir : String = "",
+  assets_dir : String = "",
 ) -> Unit {
   if host_runtime::cancelled(open.cancel) {
     open.release_aborted(w)
@@ -316,16 +317,10 @@ fn handle_peer_rig_duplex_open(
         station_sys::TunnelResolveResult::Failed => Err(host_devices::RigTunnelError::{ status: 502, message: "invalid device target address" })
       }
     }
-    match devices.open_peer_device(w, ws, station_id, dev_id, probe, open.cancel, checked) {
-      Ok(host_devices::PeerDeviceOpen::SignedRig) => ()
-      Ok(host_devices::PeerDeviceOpen::Probed) => { open.reply_raw(w, "{\"status\":200}\n"); return }
-      Ok(host_devices::PeerDeviceOpen::Connected(fd)) => {
-        let _ = open.pump_socket(w, fd, prefix_to_app=open.carry, prefix_to_client="{\"status\":200}\n")
-        return
-      }
-      Err(_) if host_runtime::cancelled(open.cancel) => { open.release_aborted(w); return }
-      Err(e) => { open.reply_peer_text(w, e.status, "that machine refused: " + e.message); return }
-    }
+    if !probe { devices.track_whole_stream(ws, dev_id, open.token, open.cancel) }
+    let handled = serve_whole_device(w, devices, open, station_id, dev_id, probe, checked,data_dir,assets_dir)
+    if !probe { devices.untrack_whole_stream(open.token) }
+    if handled { return }
   }
   if probe {
     // Probe checks authorization ONLY (`touch = false`, zero dial, zero `last-used` renewal).
@@ -417,32 +412,7 @@ fn handle_peer_rig_duplex_open(
     Ok(_) => ()
   }
   if is_serial {
-    let cancel = open.cancel
-    let sfd = serial_raw_fd
-    let bfd = serial_bridge_fd
-    scope(w, fn(s : Scope) -> Unit {
-      spawn(s, fn() -> Unit {
-        let c1 = host_runtime::subscribe(cancel)
-        pump_fd_one_way(sfd, bfd, c1)
-        host_runtime::unsubscribe(w, cancel, c1)
-        let _ = host_fd_shutdown_write(bfd)
-      })
-      spawn(s, fn() -> Unit {
-        let c2 = host_runtime::subscribe(cancel)
-        pump_fd_one_way(bfd, sfd, c2)
-        host_runtime::unsubscribe(w, cancel, c2)
-      })
-      let _ = open.pump_socket(
-        w,
-        mesh_fd,
-        prefix_to_app=open.carry,
-        prefix_to_client="{\"status\":200}\n",
-        close_on_app_eof=false,
-      )
-      host_runtime::cancel(cancel)
-    })
-    tcp_close(w, sfd)
-    tcp_close(w, bfd)
+    pump_serial_device(w, open, mesh_fd, serial_raw_fd, serial_bridge_fd)
   } else {
     let _ = open.pump_socket(
       w,
@@ -591,8 +561,9 @@ fn handle_member_duplex_open(
   open : host_mesh::MemberDuplexOpen,
 ) -> Unit {
   match open.kind {
+    host_mesh::MemberDuplexKind::Screen => serve_member_screen(w,data,app+"/station",connects,open)
     host_mesh::MemberDuplexKind::PeerRig => {
-      handle_peer_rig_duplex_open(w, station_id, devices, move open, whole_plane=Some(plane))
+      handle_peer_rig_duplex_open(w, station_id, devices, move open, whole_plane=Some(plane),data_dir=data,assets_dir=app+"/station")
     }
     host_mesh::MemberDuplexKind::Terminal => {
       if host_runtime::cancelled(open.cancel) {
@@ -705,4 +676,49 @@ fn run_member_duplex_dispatcher(
       }
     }
   })
+}
+
+fn serve_whole_serial(w : World, devices : host_devices::DevicesService, open : host_mesh::MemberDuplexOpen, station : String, device : String, path : String, baud : Int) -> Unit {
+  let sfd = match open_serial_device_fd(w, path, baud) {
+    Ok(fd) => fd
+    Err(e) => { open.reply_peer_text(w, 502, "the serial device could not be reached there: " + e); return }
+  }
+  match devices.check_peer_serial(open.viewer.workspace, station, device, path, baud) {
+    Ok(_) => ()
+    Err(e) => { tcp_close(w, sfd); open.reply_peer_text(w, e.status, "that machine refused: " + e.message); return }
+  }
+  if host_runtime::cancelled(open.cancel) {
+    tcp_close(w, sfd)
+    open.release_aborted(w)
+    return
+  }
+  match host_mesh::open_duplex_socketpair() {
+    Ok((front, back)) => pump_serial_device(w, open, front, sfd, back)
+    Err(e) => { tcp_close(w, sfd); open.reply_peer_text(w, 503, e) }
+  }
+}
+
+fn pump_serial_device(w : World, open : host_mesh::MemberDuplexOpen, front : Int, serial : Int, back : Int) -> Unit {
+  let cancel = open.cancel
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let fd = host_runtime::subscribe(cancel)
+      if fd >= 0 {
+        pump_fd_one_way(serial, back, fd)
+        host_runtime::unsubscribe(w, cancel, fd)
+      }
+      let _ = host_fd_shutdown_write(back)
+    })
+    spawn(s, fn() -> Unit {
+      let fd = host_runtime::subscribe(cancel)
+      if fd >= 0 {
+        pump_fd_one_way(back, serial, fd)
+        host_runtime::unsubscribe(w, cancel, fd)
+      }
+    })
+    let _ = open.pump_socket(w, front, prefix_to_app=open.carry, prefix_to_client="{\"status\":200}\n", close_on_app_eof=false)
+    host_runtime::cancel(cancel)
+  })
+  tcp_close(w, serial)
+  tcp_close(w, back)
 }

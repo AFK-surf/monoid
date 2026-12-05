@@ -3,6 +3,7 @@ import "host_runtime"
 import "rig_proto"
 import "sqlite_ffi"
 import "station_devices"
+import "station_common"
 
 extern "C" fn hd_resolve_device_ip(host : Ptr, buf : Ptr, cap : Int) -> Int
 extern "C" fn hd_link_local_device_ip(ip : Ptr) -> Int
@@ -29,7 +30,14 @@ fn DevicesStore::whole_device_body(self : DevicesStore, workspace : String, devi
   row
 }
 
-fn sqlite_device_target(body : String) -> Result[(String, Int), RigTunnelError] {
+enum DeviceEndpoint {
+  Tcp(String, Int)
+  Serial(String, Int)
+  Airplay(String)
+  AndroidTv(String, ImmArray[String])
+}
+
+fn sqlite_device_target(body : String) -> Result[DeviceEndpoint, RigTunnelError] {
   let invalid = device_tunnel_error(502, "invalid stored device target")
   let row = match base_codec::json_parse(body) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -40,17 +48,38 @@ fn sqlite_device_target(body : String) -> Result[(String, Int), RigTunnelError] 
     _ => None
   }
   match kind {
+    Some(station_devices::DeviceKind::Serial) => {
+      let path = station_common::json_str_field(row, "target").unwrap_or("")
+      if path == "" || path.contains("\u{0}") { return Err(invalid) }
+      let baud = match base_codec::json_get(row, "baud") {
+        None => 115200L
+        Some(_) => station_common::json_strict_int64_field(row, "baud").unwrap_or(0L)
+      }
+      if baud < 50L || baud > 4000000L { return Err(invalid) }
+      Ok(DeviceEndpoint::Serial(path, baud.to_int()))
+    }
     Some(station_devices::DeviceKind::Tcp) => {
       match base_codec::json_get(row, "target") {
         Some(Str(target)) if !target.contains("\u{0}") => match station_devices::host_port(target) {
-          Some(hp) if hp.port >= 1 && hp.port <= 65535 => Ok((hp.host, hp.port))
+          Some(hp) if hp.port >= 1 && hp.port <= 65535 => Ok(DeviceEndpoint::Tcp(hp.host, hp.port))
           _ => Err(invalid)
         }
         _ => Err(invalid)
       }
     }
-    Some(station_devices::DeviceKind::Adb) => Ok(("127.0.0.1", 5037))
-    Some(_) => Err(device_tunnel_error(501, "device tunnel for this device kind is not yet implemented on Pion station"))
+    Some(station_devices::DeviceKind::Adb) => Ok(DeviceEndpoint::Tcp("127.0.0.1", 5037))
+    Some(station_devices::DeviceKind::AirPlay) => {
+      match base_codec::json_get(row,"target") {
+        Some(Str(target)) if target != "" && !target.contains("\u{0}") => Ok(DeviceEndpoint::Airplay(target))
+        _ => Err(invalid)
+      }
+    }
+    Some(station_devices::DeviceKind::AndroidTv) => {
+      let target = station_common::json_str_field(row,"target").unwrap_or("")
+      if target == "" || target.contains("\u{0}") { return Err(invalid) }
+      let protocols = android_tv_protocols(row)
+      Ok(DeviceEndpoint::AndroidTv(target,protocols.to_imm()))
+    }
     None => Err(invalid)
   }
 }
@@ -64,7 +93,7 @@ fn resolve_device_tunnel(
   station : String,
   device : String,
   workspace_is_rig : () -> Result[Bool, RigTunnelError],
-) -> Result[Option[(String, Int)], RigTunnelError] {
+) -> Result[Option[DeviceEndpoint], RigTunnelError] {
   match rigs.get(rig_map_key(workspace, station)) {
     Some(rig) if rig.mode is rig_proto::StationMode::Tasks => return Ok(None)
     _ => ()
@@ -115,7 +144,7 @@ fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelErr
 }
 
 // The rig watcher may not have loaded the signed registry yet after a role change.
-fn sqlite_workspace_is_rig(db_path : String, workspace : String) -> Result[Bool, RigTunnelError] {
+pub fn sqlite_workspace_is_rig(db_path : String, workspace : String) -> Result[Bool, RigTunnelError] {
   match read_optional_file_strict(parent_dir_of(db_path) + "/mesh/cloud.json") {
     Ok(Some(raw)) => sqlite_role_in(raw, workspace)
     _ => Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
@@ -127,8 +156,8 @@ fn DevicesService::resolve_device_tunnel(
   workspace : String,
   station : String,
   device : String,
-) -> Result[Option[(String, Int)], RigTunnelError] {
-  let reply : Channel[Result[Option[(String, Int)], RigTunnelError]] = Channel::new(1)
+) -> Result[Option[DeviceEndpoint], RigTunnelError] {
+  let reply : Channel[Result[Option[DeviceEndpoint], RigTunnelError]] = Channel::new(1)
   let stopped = Err(device_tunnel_error(503, "devices actor stopped"))
   if !self.mailbox.send(DeviceCommand::ResolveDeviceTunnel(workspace, station, device, reply)) { return stopped }
   reply.recv().unwrap_or(stopped)
@@ -155,7 +184,10 @@ fn link_local_device_ip(ip : String) -> Bool {
 pub enum PeerDeviceOpen {
   SignedRig
   Probed
+  Serial(String, Int)
   Connected(Int)
+  Airplay(AirplayDevice)
+  AndroidTv(AndroidTvDevice)
 }
 
 pub fn DevicesService::open_peer_device(
@@ -169,7 +201,13 @@ pub fn DevicesService::open_peer_device(
   check_literal : (String, Int) -> Result[Option[String], RigTunnelError],
 ) -> Result[PeerDeviceOpen, RigTunnelError] {
   let plan = self.resolve_device_tunnel(workspace, station, device)?
-  let (host, port) = match plan { Some(p) => p; None => return Ok(PeerDeviceOpen::SignedRig) }
+  let (host,port) = match plan {
+    Some(Tcp(host,port)) => (host,port)
+    Some(Serial(path,baud)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::Serial(path,baud) })
+    Some(Airplay(target)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::Airplay(AirplayDevice::{id:device,workspace,target}) })
+    Some(AndroidTv(target,protocols)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::AndroidTv(AndroidTvDevice::{id:device,workspace,target,protocols:protocols.to_array()}) })
+    None => return Ok(PeerDeviceOpen::SignedRig)
+  }
   let ip = match check_literal(host, port)? {
     Some(addr) => addr
     None => {
@@ -195,8 +233,17 @@ pub fn DevicesService::open_peer_device(
   }
   // The device or its workspace role may have changed during DNS or connect.
   match self.resolve_device_tunnel(workspace, station, device) {
-    Ok(Some(current)) if current == (host, port) => Ok(PeerDeviceOpen::Connected(fd))
+    Ok(Some(Tcp(h,p))) if h == host && p == port => Ok(PeerDeviceOpen::Connected(fd))
     Err(e) => { tcp_close(w, fd); Err(e) }
     _ => { tcp_close(w, fd); Err(device_tunnel_error(409, "device target changed during dial")) }
+  }
+}
+
+// A device can be removed or replaced while the serial port is opening.
+pub fn DevicesService::check_peer_serial(self : DevicesService, workspace : String, station : String, device : String, path : String, baud : Int) -> Result[Unit, RigTunnelError] {
+  match self.resolve_device_tunnel(workspace, station, device) {
+    Ok(Some(Serial(p,b))) if p == path && b == baud => Ok(())
+    Err(e) => Err(e)
+    _ => Err(device_tunnel_error(409, "device target changed during dial"))
   }
 }

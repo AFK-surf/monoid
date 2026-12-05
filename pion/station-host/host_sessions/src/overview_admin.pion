@@ -101,7 +101,7 @@ fn build_overview_json(
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
   base_codec::json_obj([
     ("connects", base_codec::json_arr(connects_arr)),
-    ("profiles", base_codec::json_arr(profiles_view(w, db, data, owner.borrow.share, viewer))),
+    ("profiles", base_codec::json_arr(visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer),profile_logins,viewer))),
     ("counts", base_codec::json_obj([
       ("sessions", base_codec::json_int(total_sessions)),
       ("running", base_codec::json_int(scoped_sessions(db, sight, owner.active.keys()))),

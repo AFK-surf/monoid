@@ -338,9 +338,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
-              register_host_routes(w,routes,data,local_admin,parts,resources)
+              register_host_routes(w,routes,data,local_admin,parts,resources,plane)
               register_updates_check(routes,app,admin_pool,local_admin)
-              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,share=Some(share))
+              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,plane,share=Some(share))
               register_copilot_door(routes,data,share)
               register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
               register_drive_routes(w,routes,data,admin_pool,drive_state,local_admin)

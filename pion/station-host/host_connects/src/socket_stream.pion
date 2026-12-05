@@ -1,0 +1,44 @@
+import "host_runtime"
+import "net"
+
+struct SocketStream {
+  fd : Int
+  reactor : host_runtime::Reactor[Int]
+  stream : host_runtime::Stream
+  stop : host_runtime::CancelToken
+  mut received : String
+  mut eof : Bool
+}
+
+fn SocketStream::write(self : SocketStream, w : World, text : String) -> Result[Unit,String] {
+  let mut at = 0
+  let until = clock_monotonic_us()+10000000L
+  while at < text.length() || self.stream.pending() > 0 {
+    at += self.stream.enqueue_from(text,at)
+    if !self.stream.drain(w) { return Err("cannot write to the connected socket") }
+    if at == text.length() && self.stream.pending() == 0 { break }
+    if !self.reactor.interest(w,self.fd,false,true) { return Err("cannot watch the connected socket") }
+    let left = ((until-clock_monotonic_us()+999L)/1000L).to_int()
+    if left <= 0 || host_runtime::cancelled(self.stop) { return Err("socket closed or stalled") }
+    let _ = self.reactor.wait(w,left)?
+  }
+  Ok(())
+}
+
+fn SocketStream::wait_input(self : SocketStream, w : World, ms : Int) -> Result[Unit,String] {
+  if !self.reactor.interest(w,self.fd,true,false) { return Err("cannot watch the connected socket") }
+  for event in self.reactor.wait(w,ms)? {
+    match event {
+      Source(_,_) => {
+        let chunk = StringBuilder()
+        let n = tcp_read_nb(w,self.fd,chunk,8192)
+        if n == 0 { self.eof = true }
+        else if n > 0 { self.received = self.received+chunk.to_string() }
+        else if n != net::IO_AGAIN { return Err("cannot read from the connected socket") }
+      }
+      Cancelled => return Err("station stopping")
+      Timeout => ()
+    }
+  }
+  Ok(())
+}

@@ -128,7 +128,10 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
 
 fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
   self.reactor.remove(w, fd)
-  match self.clients.get(fd) { Some(c) => match c.stream_close { Some(f) => f(); None => () }; None => () }
+  if self.clients.get(fd) is Some(c) {
+    match c.stream_close { Some(f) => f(); None => () }
+    if (c.body is Some(body)) && (body.handler is Consume(sink)) { sink.close() }
+  }
   self.clients.remove(fd)
   tcp_close(w, fd)
 }
@@ -200,11 +203,13 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
   let fd = tcp_accept_nb(w, listener)
   if fd < 0 { return }
   let _ = host_runtime::keep_from_children(fd)
-  if self.clients.length() >= 128 || !self.reactor.add(w, fd, Client(fd), net::EV_READ) {
-    tcp_close(w, fd)
-    return
-  }
-  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, json_reply: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L})
+  if self.clients.length() >= 128 || !self.watch_client(w, fd, 15000000L) { tcp_close(w, fd) }
+}
+
+fn Server::watch_client(self : Server, w : World, fd : Int, until_us : Int64) -> Bool {
+  if !self.reactor.add(w, fd, Client(fd), net::EV_READ) { return false }
+  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + until_us, answered: false, json_reply: false, streaming: false, response: "", offset: 0, read_eof: false, held: 0L})
+  true
 }
 
 // Replies given later: each to its client if it is still there, waiting for that request.

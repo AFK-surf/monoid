@@ -99,6 +99,8 @@ enum Job {
   PeerRead(PeerRead)
   Tool(StationTool)
   Grant(GrantJob)
+  BrowserCall(BrowserCall)
+  BrowserScreenAsked(BrowserScreenAsked)
   ConnectApi(ConnectApiJob)
   ConnectPost(ConnectPostJob)
   ConnectFetch(ConnectFetchJob)
@@ -122,6 +124,12 @@ enum Job {
   McpList(McpListJob)
   McpCall(McpCallJob)
   MemoryEdit(MemoryEditJob)
+  AirplayInstall(AirplayInstallJob)
+  DeviceScan(DeviceScanJob)
+  DeviceControl(DeviceControlJob)
+  Permission(PermissionJob)
+  ComputerTree(ComputerTreeJob)
+  ComputerPixels(ComputerPixelsJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -301,6 +309,14 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(McpList(job)) => job.run(w)
           Some(McpCall(job)) => job.run(w)
           Some(MemoryEdit(job)) => job.run()
+          Some(AirplayInstall(job)) => job.run(w)
+          Some(DeviceScan(job)) => job.run(w)
+          Some(DeviceControl(job)) => job.run(w)
+          Some(Permission(job)) => job.run(w)
+          Some(ComputerTree(job)) => job.run(w)
+          Some(ComputerPixels(job)) => job.run(w)
+          Some(BrowserCall(job)) => job.run()
+          Some(BrowserScreenAsked(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -349,6 +365,14 @@ fn refuse_wait_job(job : Job) -> Unit {
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)
     MemoryEdit(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    AirplayInstall(j) => j.finish(said(503, "station stopping"))
+    DeviceScan(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    DeviceControl(j) => answer(j.rid, Err("station stopping"), j.done)
+    Permission(j) => j.stopping()
+    ComputerTree(j) => answer(j.rid,Err("station stopping"),j.done)
+    ComputerPixels(j) => answer(j.rid,Err("station stopping"),j.done)
+    BrowserCall(j) => answer(j.rid,Err("station stopping"),j.done)
+    BrowserScreenAsked(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
   }
 }
 

@@ -1,0 +1,72 @@
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_sys"
+
+fn screen_agent_name(db : sql_db::Db, session : String) -> String {
+  let title = match db.first("SELECT COALESCE(title,key) AS title FROM sessions WHERE key=?1", [base_codec::json_str(session)]) {
+    Ok(Some(row)) => text_column(row,"title")
+    _ => session
+  }
+  "agent: "+title
+}
+
+fn screen_tool_view(views : host_connects::ScreenViews, link : base_codec::Json) -> base_codec::Json {
+  let fields = [("id",base_codec::json_str("desktop")),("kind",base_codec::json_str("desktop")),("title",base_codec::json_str(station_sys::hostname())),("link",link)]
+  let on : Array[base_codec::Json] = []
+  for pair in views.people("desktop") {
+    if pair.0 != "views" { fields.push(pair); continue }
+    if let Arr(rows) = pair.1 {
+      for view in rows {
+        let shaped = [("view",prop(view,"id")),("who",prop(view,"name")),("controlling",prop(view,"control"))]
+        if !(prop(view,"agent") is Bool(true)) {
+          let client = field(view,"client")
+          let app = field(view,"app")
+          shaped.push(("where",base_codec::json_str(if client != "" { client } else if app != "" { app } else { "still.fail" })))
+        }
+        on.push(base_codec::json_obj(shaped))
+      }
+    }
+  }
+  fields.push(("on",base_codec::json_arr(on)))
+  base_codec::json_obj(fields)
+}
+
+fn handle_live_screen_tool(db : sql_db::Db, session : String, views : host_connects::ScreenViews, data : String, args : base_codec::Json) -> base_codec::Json {
+  let action = field(args,"action").trim()
+  let id = field(args,"id").trim()
+  if action == "" || action == "list" {
+    if id != "" && id != "desktop" { return text_result("no screen "+id+" on this station (it has: desktop)",true) }
+    let pages = comma_pages_of(cloud_of(data))
+    let link = match pages {
+      Some(p) => base_codec::json_str(field(p,"origin")+"/w/"+field(p,"workspace")+"/s/"+field(p,"station")+"/screen/desktop")
+      None => base_codec::json_null()
+    }
+    let listing = base_codec::json_stringify(base_codec::json_arr([screen_tool_view(views,link)]))
+    let how = if pages.is_some() {
+      "To have a person act on a screen, post its link on a line of its own in the conversation (chat_post kind=need_human, saying what to do there) and end your turn. It opens the screen in their still.fail app."
+    } else {
+      "This station's control plane has no pages, so there is no link to give: a person opens its screens from the still.fail app."
+    }
+    return text_result(listing+"\n\n"+how,false)
+  }
+  if id == "" { return text_result(action+" needs id, the screen",true) }
+  if id != "desktop" { return text_result("This screen is no longer on this station",true) }
+  if !["take_control","disconnect","watch_only","disconnect_all"].contains(action) {
+    return text_result("no action "+action+": list, take_control, disconnect, watch_only or disconnect_all",true)
+  }
+  let one = action == "disconnect" || action == "watch_only"
+  let view = if one { field(args,"view").trim() } else { "" }
+  if one && view == "" { return text_result(action+" needs view, a view's id from the list",true) }
+  let op = if action == "take_control" || action == "watch_only" { "watch" } else { "end" }
+  match views.change_view(id,view,op,screen_agent_name(db,session)) {
+    Err((404,_)) => text_result("This connection has already ended",true)
+    Err((_,e)) => text_result(e,true)
+    Ok(n) => text_result(match action {
+      "take_control" => n.to_string()+" people's views of "+id+" now only look; your input goes through until one of them takes it back. Tell them when you are done."
+      "disconnect" => "View "+view+" of "+id+" disconnected; it is not opened again by itself."
+      "watch_only" => "View "+view+" of "+id+" now only looks."
+      _ => n.to_string()+" people's views of "+id+" disconnected."
+    },false)
+  }
+}

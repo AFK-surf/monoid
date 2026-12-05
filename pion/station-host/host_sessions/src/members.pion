@@ -63,6 +63,35 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     let job = Grant(Member(ask,path.slice(6,path.length()),query))
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
+  if ask.method == "GET" && path == "/devices" {
+    return Some(match remoting.device_inventory(ask.viewer.workspace,true) {
+      Ok(doc) => reply(200,base_codec::json_stringify(doc))
+      Err(e) => said(500,e)
+    })
+  }
+  if ask.method == "DELETE" && path.starts_with("/devices/") { return Some(remoting.delete_device(ask.viewer, path.slice(9,path.length()))) }
+  if ask.method == "POST" && path == "/devices" { return Some(remoting.attach_device(ask)) }
+  if ask.method == "POST" && path.starts_with("/devices/pair/") {
+    return remoting.airplay_pair_route(s,owner.stop,ask,path.slice(14,path.length()))
+  }
+  if ask.method == "POST" && path.starts_with("/devices/") && path.ends_with("/pair") {
+    return Some(remoting.rebind_device(ask,path.slice(9,path.length()-5)))
+  }
+  if ask.method == "POST" && path == "/devices/scan" { return device_scan_route(db,pool,owner,ask) }
+  if ask.method == "POST" && path == "/devices/airplay/install" { return remoting.airplay_installs.submit(pool, owner, ask) }
+  if ask.method == "POST" && path == "/permissions/request" { return remoting.member_permission(pool,owner,ask) }
+  if ask.method == "POST" && (path == "/screens/browser" || host_connects::is_browser_screen_action(path)) {
+    let live = match connects { Some(c) => c; None => return Some(said(503,"No Chrome browser is available on this station")) }
+    let job = BrowserScreenAsked(BrowserScreenAsked::{connects:live,ask,path})
+    return if pool.submit(job) { None } else { Some(said(503,"the station's browser is busy")) }
+  }
+  if let Some(connects) = connects {
+    let viewer = ask.viewer
+    let name = if viewer.name != "" { viewer.name } else { viewer.email }
+    if let Some(response) = connects.desktop_screen_route(host_upkeep::config_lang(w,owner.data),ask.method,path,viewer.read_only(),name) {
+      return Some(response)
+    }
+  }
   if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
   match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
   match remoting.personal_mark(ask,path) { Some(r) => return Some(r); None => () }

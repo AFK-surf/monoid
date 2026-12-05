@@ -26,6 +26,9 @@ enum ConnectsCmd {
   ListTerminals(String, Channel[String])
   RegisterTerminalRecord(String, String, String, String, Int, Int, Channel[Unit])
   CloseTerminalRecord(String, Channel[Unit])
+  BrowserScreenRequest(String,String,host_http::Pending)
+  OpenBrowserView(String,Bool,Bool,Channel[Result[BrowserViewOpen,(Int,String)]])
+  OpenChrome(String, Channel[Result[ChromeProxyInfo,String]])
   HandleBrowser(String, Channel[Result[String, String]])
   HandleSignIn(String, Channel[Result[String, String]])
   BrowsersRunning(Channel[String])
@@ -42,10 +45,12 @@ pub struct ConnectsHandle {
   hub_cmds : Channel[HubCmd]
   // The drive's transfers and grants, one for the station's door and the members' (drive_http.pion).
   pub drive : DriveHttpState
+  pub screen_views : ScreenViews
+  pub user_screens : UserBrowserScreens
 }
 
 pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
-  ConnectsHandle::{ box: self.box, data_dir: self.data_dir, next_term_id: self.next_term_id, hub_cmds: self.hub_cmds, drive: self.drive }
+  ConnectsHandle::{ box: self.box, data_dir: self.data_dir, next_term_id: self.next_term_id, hub_cmds: self.hub_cmds, drive: self.drive, screen_views:self.screen_views, user_screens:self.user_screens }
 }
 
 pub struct ConnectsRoutes {
@@ -108,17 +113,7 @@ fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
   if v.read_only { DriveCaller::read_only() } else { DriveCaller::member_rw() }
 }
 
-fn is_valid_user_screen_id(id : String) -> Bool {
-  if id.length() != 14 || !id.starts_with("u_") { return false }
-  for i in 2..<14 {
-    let c = id.code_unit_at(i)
-    let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
-    if !hex { return false }
-  }
-  true
-}
-
-// Mounts Connects / Screens / Terminals / Drive / sign_in / browser WS boundary routes onto `host_http::Routes`.
+// Mounts connects, screen, terminal and drive routes. The agents’ browser door is wired by host_main.
 // REST admin endpoints use `/admin-api/*`; interactive PTY duplex view uses `POST /admin/api/terminals/new/view`
 // (matching `station/src/terminals/terminals.ts`) via `host_http::Route::Hijack`.
 pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Routes) -> Unit {
@@ -130,29 +125,16 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
   routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_screens_json() })
   }))
-  routes.add("POST", "/admin-api/screens/browser", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
-      let url = match json::obj_get(v, "url") { Some(JStr(s)) => s.trim(); _ => "" }
-      if url == "" {
-        return host_http::Reply::{ status: 400, body: "{\"error\":\"url is required\"}" }
+  routes.add("POST", "/admin-api/screens/browser", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let viewer = viewer_of(req)
+    if viewer.workspace == "" || viewer.read_only {
+      return host_http::Handler::Respond(screen_admin_error(403,"a workspace member with write access is required"))
+    }
+    host_http::Handler::Later(fn(v : json::JsonValue, done : host_http::Pending) -> Unit {
+      if !h.submit_browser_screen("/screens/browser",json::stringify(v),done) {
+        let _ = done.send(screen_admin_error(503,"the station's browser is busy"))
       }
-      match json::obj_get(v, "id") {
-        Some(JStr(id)) if id != "" && !is_valid_user_screen_id(id) =>
-        return host_http::Reply::{ status: 400, body: "{\"error\":\"id must be u_ and 12 hex digits\"}" }
-        _ => ()
-      }
-      host_http::Reply::{ status: 501, body: "{\"error\":\"browser screen launch requires local browser host\"}" }
     })
-  }))
-  routes.pattern("GET", "/browser/:session", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let upgrade = req.head.header("upgrade").unwrap_or("")
-    if upgrade != "websocket" && upgrade != "WebSocket" {
-      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "WebSocket upgrade required\n" })
-    }
-    if req.head.header("sec-websocket-key").unwrap_or("") == "" {
-      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "missing Sec-WebSocket-Key\n" })
-    }
-    host_http::Handler::Respond(host_http::Reply::{ status: 503, body: "browser proxy unavailable\n" })
   }))
   routes.get("/admin-api/terminals", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let viewer = viewer_of(req)
@@ -521,6 +503,7 @@ fn connects_actor_loop(
   box : host_runtime::Mailbox[ConnectsCmd],
   stop : host_runtime::CancelToken,
   ready : Channel[Bool],
+  users : UserBrowserScreens,
 ) -> Unit {
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   let reactor = match opened {
@@ -536,7 +519,7 @@ fn connects_actor_loop(
     return
   }
   let channels : Map[String, ChannelRecord] = Map::new()
-  let browser = BrowserManager::new(data_dir, farview_bin, card_sink)
+  let browser = BrowserManager::new(data_dir, farview_bin, card_sink, users=Some(users))
   let drive = DriveManager::new()
   let drive_roots = DriveRootRegistry::new()
   let screens = ScreensRegistry::new()
@@ -660,6 +643,12 @@ fn dispatch_cmd(
       let _ = terminals.records.remove(id)
       let _ = reply.send(())
     }
+    BrowserScreenRequest(path,raw,done) => {
+      let doc = match base_codec::json_parse(raw) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
+      let _ = done.send(browser_user_action(w,browser_scope,browser.chrome,path,doc))
+    }
+    OpenBrowserView(id,read_only,peek,reply) => { let _ = reply.send(browser.chrome.browser_view(w,browser_scope,id,read_only,peek)) }
+    OpenChrome(session,reply) => { let _ = reply.send(browser.chrome.proxy(w,browser_scope,session)) }
     HandleBrowser(raw, reply) => {
       let res = match browser_proto::BrowserToolRequest::from_json(raw) {
         Ok(req) => match browser.handle_browser_tool(w, browser_scope, req) {
@@ -739,6 +728,7 @@ pub fn with_connects_with_sink(
   let stop = host_runtime::CancelToken::new()
   let hub_cmds : Channel[HubCmd] = Channel::new(256)
   let started = AtomicInt::new(0)
+  let users = UserBrowserScreens::load(data_dir,chrome_binary(w,chrome_browser_setting(data_dir)).is_some())
   scope(w, fn(s : Scope) -> Unit {
     let factory = card_sink_factory
     let pump_cmds = hub_cmds
@@ -748,12 +738,12 @@ pub fn with_connects_with_sink(
     })
     spawn(s, fn() -> Unit {
       let sink = (move factory)()
-      connects_actor_loop(w, data_dir, farview_bin, sink, box, stop, ready)
+      connects_actor_loop(w, data_dir, farview_bin, sink, box, stop, ready,users)
     })
     if ready.recv() == Some(true) {
       let _ = hub_ready.recv()
       started.store(1)
-      run(ConnectsHandle::{ box: box, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)) })
+      run(ConnectsHandle::{ box: box, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:ScreenViews::new(), user_screens:users })
     }
     host_runtime::cancel(stop)
     hub_cmds.close()

@@ -279,6 +279,7 @@ fn register_admin_parts(
   pool : AdminPool,
   local_admin : Bool,
   parts : Bool,
+  plane : host_mesh::PlaneInbox,
   share : Option[host_upkeep::ShareHandle] = None,
 ) -> Unit {
   let fp_cache : Mutex[Map[String, String]] = Mutex::new(Map::new())
@@ -608,13 +609,7 @@ fn register_admin_parts(
 
   routes.add("POST", "/parts/ask/remote.describe", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      parts_json_ok(base_codec::json_obj([
-        ("sessions", base_codec::json_bool(true)),
-        ("load", base_codec::json_obj([
-          ("gpus", base_codec::json_arr([])),
-          ("cpuBusy", base_codec::json_obj([("share", base_codec::json_num(0.05)), ("seconds", base_codec::json_int(15))])),
-        ])),
-      ]))
+      parts_json_ok(base_codec::json_obj([("sessions",base_codec::json_bool(true)),("load",plane.host_load())]))
     })
   }))
 

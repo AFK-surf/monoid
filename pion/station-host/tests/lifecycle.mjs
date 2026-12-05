@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 
 const run = promisify(execFile);
 const binary = process.argv[2];
@@ -16,7 +17,7 @@ const data = await mkdtemp(join(tmpdir(), "host-life-"));
 const active = new Set();
 const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim();
 
-async function start() {
+async function start(env = {}) {
   const listeners = [];
   try {
     for (let i = 0; i < 2; i++) {
@@ -27,6 +28,7 @@ async function start() {
     }
     const child = spawn(binary, ["run", "--app", data, "--data", data, "--launcher-fds", "3,4,5"], {
       stdio: ["ignore", "ignore", "inherit", ...listeners.map(s => s._handle.fd), "pipe"],
+      env: { ...process.env, ...env },
     });
     const ended = once(child, "exit");
     const peer = { child, ended };
@@ -35,6 +37,7 @@ async function start() {
     const lines = createInterface({ input: fd })[Symbol.asyncIterator]();
     return {
       child, ended,
+      mcpPort: listeners[0].address().port,
       send(message) { fd.write(JSON.stringify(message) + "\n"); },
       async next(key) {
         for (;;) {
@@ -62,9 +65,35 @@ try {
   assert.ok(ids.every(id => id === expected));
 
   await writeFile(join(data, "BUILD"), "");
-  const a = await start();
+  const gpuBin = join(data, "gpu-bin");
+  await mkdir(gpuBin);
+  await writeFile(join(gpuBin, "nvidia-smi"), "#!/bin/sh\nprintf '%s\\n' 'Fixture NVIDIA, 8192, 1024, 17'\n", { mode: 0o700 });
+  const a = await start({
+    PATH: `${gpuBin}:${process.env.PATH ?? ""}`,
+    STILLFAIL_LOCAL_ADMIN: "1",
+    STILLFAIL_PARTS_DOOR: "1",
+  });
   assert.equal(await a.next("ready"), true);
   assert.equal(await a.next("serving"), "admin");
+
+  const local = `http://127.0.0.1:${a.mcpPort}`;
+  const expectedGpu = { name: "Fixture NVIDIA", memoryTotalBytes: 8589934592, memoryUsedBytes: 1073741824, busy: 0.17 };
+  const deadline = AbortSignal.timeout(5000);
+  for (;;) {
+    const host = await fetch(local + "/admin-api/host", { signal: deadline });
+    assert.equal(host.status, 200);
+    const sampled = (await host.json()).gpus;
+    if (sampled !== null) {
+      assert.deepEqual(sampled.find(gpu => gpu.name === expectedGpu.name), expectedGpu);
+      break;
+    }
+    await delay(25, undefined, { signal: deadline });
+  }
+  const describe = await fetch(local + "/parts/ask/remote.describe", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: deadline,
+  });
+  assert.equal(describe.status, 200);
+  assert.deepEqual((await describe.json()).load.gpus.find(gpu => gpu.name === expectedGpu.name), expectedGpu);
   assert.match(await cli("status"), /0\.1\.0/);
   const snapshot = JSON.parse(await cli("heap", "--json")).path;
   assert.equal(JSON.parse(await readFile(snapshot)).pid, a.child.pid);

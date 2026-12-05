@@ -1,0 +1,30 @@
+import "host_passwords"
+
+fn release_archived_passwords(passwords : Option[host_passwords::PasswordsService], key : String, now : Int64) -> Unit {
+  match passwords { Some(service) => service.archive(key,now_ms=now); None => () }
+}
+
+fn drain_archived(w : World, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService]) -> Unit {
+  for key in owner.archived {
+    cancel_waiting(owner,key)
+    remoting.archived(key)
+    release_archived_passwords(passwords,key,clock_now_ms(w))
+  }
+  owner.archived.clear()
+}
+
+// What waits on the sessions actor as it stops, answered so: refused.
+fn refuse_stopping(req : Request) -> Unit {
+  match req {
+    Lease(_,_,_,ch) => { let _ = ch.send(false) }
+    Hold(_,ch) => { let _ = ch.send(false) }
+    LeasePath(_,ch) => { let _ = ch.send(false) }
+    Http(_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    // (a local events stream waiting to be opened: told none, so its thread ends and the door's scope with it)
+    LocalEventsOpen(_,_,_,ch) => { let _ = ch.send(0L) }
+    DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
+    MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
+    _ => ()
+  }
+}
