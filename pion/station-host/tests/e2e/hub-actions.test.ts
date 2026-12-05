@@ -105,7 +105,8 @@ test("a member stops a session's turn under way, ends its idle process and archi
     };
     const noticeN = (one<{ n: number }>("SELECT MAX(n) AS n FROM entries WHERE thread = ?", thread)?.n ?? 0) + 100;
     write("INSERT INTO entries (thread, n, ts, kind, author_kind, author, text, at) VALUES (?, ?, ?, 'message', 'station', 'station', '⚠️ overloaded', ?)", thread, noticeN, `ts-${noticeN}`, Date.now());
-    write("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, detail, declared, wait_seconds, thread, about_thread, about_n) VALUES ('t-retry', ?, 'message', ?, ?, 'failed', 'overloaded: busy', 'waiting', 600, ?, ?, ?)", key, Date.now() + 1, Date.now() + 2, thread, thread, noticeN);
+    const retryAt = Date.now();
+    write("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, detail, declared, wait_seconds, thread, about_thread, about_n) VALUES ('t-retry', ?, 'message', ?, ?, 'failed', 'overloaded: busy', 'waiting', 600, ?, ?, ?)", key, retryAt, retryAt, thread, thread, noticeN);
     assert.equal((await ask("POST", `/sessions/${encodeURIComponent(key)}/cancel-retry`, { thread, seq: 0 })).status, 400);
     assert.deepEqual((await ask("POST", `/sessions/${encodeURIComponent(key)}/cancel-retry`, { thread, seq: noticeN + 9 })).json, { ok: true });
     assert.equal(one<{ outcome: string }>("SELECT outcome FROM turns WHERE id = 't-retry'")?.outcome, "failed", "a stale notice changes nothing");
@@ -116,7 +117,8 @@ test("a member stops a session's turn under way, ends its idle process and archi
     // A failure whose allowance showed a limit moved to another account by its notice's press, going on there.
     const limitN = noticeN + 100;
     write("INSERT INTO entries (thread, n, ts, kind, author_kind, author, text, at) VALUES (?, ?, ?, 'message', 'station', 'station', '⚠️ limit', ?)", thread, limitN, `ts-${limitN}`, Date.now());
-    write("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, detail, thread, about_thread, about_n) VALUES ('t-limit', ?, 'message', ?, ?, 'failed', 'limit:: usage limit reached', ?, ?, ?)", key, Date.now() + 3, Date.now() + 4, thread, thread, limitN);
+    const limitAt = Date.now();
+    write("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, detail, thread, about_thread, about_n) VALUES ('t-limit', ?, 'message', ?, ?, 'failed', 'limit:: usage limit reached', ?, ?, ?)", key, limitAt, limitAt, thread, thread, limitN);
     assert.equal(one<{ profile: string }>("SELECT profile FROM sessions WHERE key = ?", key)?.profile, "p");
     assert.deepEqual((await ask("POST", `/sessions/${encodeURIComponent(key)}/reassign`, { thread, seq: limitN })).json, { ok: true });
     assert.equal(one<{ profile: string }>("SELECT profile FROM sessions WHERE key = ?", key)?.profile, "p", "kept to the account it was opened on");
@@ -125,7 +127,8 @@ test("a member stops a session's turn under way, ends its idle process and archi
     write("UPDATE sessions SET profile_pinned = 0, profiles = NULL WHERE key = ?", key);
     const again = limitN + 100;
     write("INSERT INTO entries (thread, n, ts, kind, author_kind, author, text, at) VALUES (?, ?, ?, 'message', 'station', 'station', '⚠️ limit', ?)", thread, again, `ts-${again}`, Date.now());
-    write("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, detail, thread, about_thread, about_n) VALUES ('t-limit2', ?, 'message', ?, ?, 'failed', 'limit:: usage limit reached', ?, ?, ?)", key, Date.now() + 5, Date.now() + 6, thread, thread, again);
+    const limit2At = Date.now();
+    write("INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, detail, thread, about_thread, about_n) VALUES ('t-limit2', ?, 'message', ?, ?, 'failed', 'limit:: usage limit reached', ?, ?, ?)", key, limit2At, limit2At, thread, thread, again);
     assert.deepEqual((await ask("POST", `/sessions/${encodeURIComponent(key)}/reassign`, { thread, seq: again })).json, { ok: true });
     assert.equal(one<{ profile: string }>("SELECT profile FROM sessions WHERE key = ?", key)?.profile, "q", "moved to the other account");
     await given("going on there", () => one<{ kind: string }>("SELECT kind FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1", key)?.kind === "resume", station.err);

@@ -28,6 +28,7 @@ struct WaysSyncState {
   mut serial : Int64
   mut dirty : Bool
   mut rescan_on_free : Bool
+  busy_keys : Map[String, Bool]
   mut draining : Bool
   level : Map[String, String]
   inflight : Map[String, Bool]
@@ -56,6 +57,7 @@ fn WaysSyncState::new() -> WaysSyncState {
     serial: 0L,
     dirty: true,
     rescan_on_free: false,
+    busy_keys: Map::new(),
     draining: false,
     level: Map::new(),
     inflight: Map::new(),
@@ -126,6 +128,15 @@ fn Plane::sync_ways_cloud_relays(self : Plane, secs : Int64) -> Unit {
 
 fn Plane::mark_ways_sync_dirty(self : Plane) -> Unit {
   self.ways_sync.dirty = true
+}
+
+fn Plane::clear_ways_sync_retries(self : Plane, ws : String) -> Unit {
+  let prefix = ws + "|"
+  let drop : Array[String] = []
+  for k in self.ways_sync.retries.keys() {
+    if k.starts_with(prefix) { drop.push(k) }
+  }
+  for k in drop { let _ = self.ways_sync.retries.remove(k) }
 }
 
 fn Plane::ways_route(
@@ -255,6 +266,11 @@ fn Plane::ways_sync_issue(
   let token = self.ways_sync.serial
   match self.ask_start(Some(ws), peer, req, None, None, Reply::{ queue: self.ways_sync.replies, token: token, wake: 0L }, now, secs, allow_rig=true) {
     Ok(_) => self.ways_sync.pending.set(token, WaysSyncPending::{ ws: ws, peer: peer, fp: fp, phase: phase })
+    Err((why, _)) if why == PEER_TRANSPORT_BUSY => {
+      let k = ways_sync_key(ws, peer)
+      let _ = self.ways_sync.inflight.remove(k)
+      self.ways_sync.busy_keys.set(k, true)
+    }
     Err(_) => self.ways_sync_fail(ws, peer, now)
   }
 }
@@ -262,6 +278,7 @@ fn Plane::ways_sync_issue(
 fn Plane::ways_sync_fail(self : Plane, ws : String, peer : String, now : Int64) -> Unit {
   let k = ways_sync_key(ws, peer)
   let _ = self.ways_sync.inflight.remove(k)
+  let _ = self.ways_sync.busy_keys.remove(k)
   let wait = match self.ways_sync.retries.get(k) {
     Some((prev_w, _)) => {
       let doubled = prev_w * 2L
@@ -275,6 +292,7 @@ fn Plane::ways_sync_fail(self : Plane, ws : String, peer : String, now : Int64) 
 fn Plane::ways_sync_done(self : Plane, ws : String, peer : String, fp : String) -> Unit {
   let k = ways_sync_key(ws, peer)
   let _ = self.ways_sync.inflight.remove(k)
+  let _ = self.ways_sync.busy_keys.remove(k)
   let _ = self.ways_sync.retries.remove(k)
   self.ways_sync.level.set(k, fp)
 }
@@ -282,9 +300,10 @@ fn Plane::ways_sync_done(self : Plane, ws : String, peer : String, fp : String) 
 fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   if !self.ways_sync.draining { self.drain_ways_sync_replies(now, secs) }
   let store = self.client.store
-  if !store.peers_current || store.removed() {
+  if self.net.endpoint < 0L || !store.peers_current || store.removed() {
     self.ways_sync.dirty = false
     self.ways_sync.rescan_on_free = false
+    self.ways_sync.busy_keys.clear()
     return
   }
   let listed = store.memberships(secs.to_double())
@@ -309,6 +328,7 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
         continue
       }
       if self.ways_sync.level.get(k) == Some(fp) { continue }
+      if self.ways_sync.busy_keys.contains(k) { continue }
       match self.ways_sync.retries.get(k) {
         Some((_, due)) if now < due => continue
         _ => ()
@@ -330,6 +350,9 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     let drop_retries : Array[String] = []
     for k in self.ways_sync.retries.keys() { if !active_keys.contains(k) { drop_retries.push(k) } }
     for k in drop_retries { let _ = self.ways_sync.retries.remove(k) }
+    let drop_busy : Array[String] = []
+    for k in self.ways_sync.busy_keys.keys() { if !active_keys.contains(k) { drop_busy.push(k) } }
+    for k in drop_busy { let _ = self.ways_sync.busy_keys.remove(k) }
   }
   self.ways_sync.rescan_on_free = deferred
   self.ways_sync.dirty = capped
@@ -346,6 +369,7 @@ fn Plane::sync_ways_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
   let mut due_any = false
   for k in self.ways_sync.retries.keys() {
+    if self.ways_sync.busy_keys.contains(k) { continue }
     match self.ways_sync.retries.get(k) {
       Some((_, due)) if now >= due => { due_any = true; break }
       _ => ()
@@ -376,7 +400,15 @@ fn Plane::drain_ways_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
         any_freed = true
       }
       Err(_) => {
-        self.ways_sync_fail(ws, peer, now)
+        if ways_fingerprint(self.ways, ws) != pend.fp {
+          let k = ways_sync_key(ws, peer)
+          let _ = self.ways_sync.inflight.remove(k)
+          let _ = self.ways_sync.busy_keys.remove(k)
+          let _ = self.ways_sync.retries.remove(k)
+          self.ways_sync.rescan_on_free = true
+        } else {
+          self.ways_sync_fail(ws, peer, now)
+        }
         any_freed = true
       }
       Ok(ans) => match pend.phase {
