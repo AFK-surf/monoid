@@ -516,11 +516,9 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
               }
               let away = sfpages::search_away_node(bar)
               let home_reveal = first_reveal_progress_node(bar)
-              let bar_ws_gen = mbt_compat::ref_new(0)
               bar
               .over(.Is(true), loc="src/sfapp/home_node.mbt:168:5-169:20@stillfail")
               .lies_along(.Is(.Start), loc="src/sfapp/home_node.mbt:168:5-170:27@stillfail")
-              .lays_anew(.Is(0.0), loc="src/sfapp/home_node.mbt:168:5-170:27@stillfail")
               .offset(.By(fn() { if home_waiting.get() { (0.0, 0.0) } else { (0.0, -10.0 * (1.0 - home_reveal())) } }), loc="src/sfapp/home_node.mbt:168:5-171:63@stillfail")
               .alpha(.By(fn() {
                 if home_waiting.get() {
@@ -532,14 +530,6 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
                 }
               }), loc="src/sfapp/home_node.mbt:168:5-172:105@stillfail")
               |> ignore
-              // (non-popover workspace switch is an epistemic page switch: lay the persistent bar out anew in that frame
-              // while keeping popover-driven switches strictly judged frame-by-frame during the 610ms liquid-glass morph)
-              bar.reacts(fn() { mbt_compat::opt_map(workspace(), fn(w) { w.id }) }, fn(_) {
-                if !signals::untracked(sf::presenter_visible) {
-                  bar_ws_gen.v = bar_ws_gen.v + 1
-                  bar.lays_anew(.Is(bar_ws_gen.v.to_double()), loc="src/sfapp/home_node.mbt:168:5-170:27@stillfail") |> ignore
-                }
-              }, at_start=false)
               home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), workspace, view, chats_err=chats_err, bell=fn() { !home_waiting.get() }, shown=fn() { sfbase::app.nav.shows(serial) })
             }, loc="src/sfapp/home_node.mbt:167:3-175:5@stillfail")
             outer.show(fn() { workspace() is Some(_) && !home_waiting.get() && sfpages::search_on_lists() }, fn(s) {

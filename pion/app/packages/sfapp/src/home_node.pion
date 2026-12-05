@@ -16,6 +16,7 @@ import "sfbase"
 import "sfdesk"
 import "sfpages"
 import "signals"
+import "ui"
 import "view"
 
 // Home made once (home.mbt's home_page as nodes of the window's tree): the workspace's chats' lists (sfpages'
@@ -371,7 +372,18 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       let open = fn(s : view::View) {
         sfpages::open_workspaces(src, sf::Anchor::Node(s), along=.End)
       }
-      sf::bar_pill_group_node(end, height=40.0, pad=3.0, gap=0.0, adaptive=true, fn(ws_pill) {
+      let ws_pill_w = fn() -> Double {
+        match signals::untracked(workspace) {
+          Some(w) => {
+            let title_w = ui::host_words_measure(w.name, sf::home_workspace_title_look, 1.0e9, signals::untracked(fn() { row.words_scale() })).0
+            let mark_w = if sf::has_station_mark(w.emoji, w.icon) { home_ws_mark + 4.0 } else { 0.0 }
+            // outer pad 3*2 + inner padding (6+16) + chevron 16 + gap 4 = 48pt + optional mark + measured title
+            48.0 + mark_w + title_w
+          }
+          Option::None => 0.0
+        }
+      }
+      let ws_pill = sf::bar_pill_group_node(end, height=40.0, pad=3.0, gap=0.0, adaptive=true, fn(ws_pill) {
         sf::action_box_node(ws_pill, fn() { mbt_compat::opt_map(workspace(), fn(w) { w.name }).unwrap_or("") }, open, fn(s) {
           s
           .row(.Is(true), loc="src/sfapp/home_node.mbt:449:13-450:27@stillfail")
@@ -425,9 +437,18 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
           |> ignore
         }, loc="src/sfapp/home_node.mbt:493:11-506:13@stillfail")
       }, loc="src/sfapp/home_node.mbt:447:9-507:11@stillfail")
+      ws_pill
       .shrink(.Is(1.0), loc="src/sfapp/home_node.mbt:447:9-508:25@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfapp/home_node.mbt:447:9-509:34@stillfail")
+      .lays_anew(.Is(ws_pill_w()), loc="src/sfapp/home_node.mbt:447:9-509:34@stillfail")
       |> ignore
+      // (programmatic/non-popover workspace switch lays only the workspace capsule out anew at its real laid width
+      // in pt, keeping sibling top-bar buttons strictly judged and keeping popover-driven switches strictly judged)
+      ws_pill.reacts(fn() { mbt_compat::opt_map(workspace(), fn(w) { w.id }) }, fn(_) {
+        if !signals::untracked(sf::presenter_visible) {
+          ws_pill.lays_anew(.Is(ws_pill_w()), loc="src/sfapp/home_node.mbt:447:9-509:34@stillfail") |> ignore
+        }
+      }, at_start=false)
       sf::bar_pill_group_node(end, height=40.0, pad=3.0, gap=0.0, adaptive=true, fn(set_pill) {
         sf::round_key_node(set_pill, "settings", fn() { sfbase::tr("android-chat.home.settings") }, fn() {
           sfbase::history_push()

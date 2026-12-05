@@ -33,7 +33,7 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
   let along_row = match along_row { Some(__mbt_v) => __mbt_v, None => false }
   let reset_on = match reset_on { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
 
-  let mount = fn(host : view::View, on_reset : () -> Unit, render_slot : (view::View, signals::Signal[String], () -> Bool, motion::NodeWay, motion::NodeWay, motion::NodeWay, signals::Signal[Option[(SyncRest, Double)]]) -> Unit) {
+  let mount = fn(host : view::View, on_reset : (Bool) -> Unit, render_slot : (view::View, signals::Signal[String], () -> Bool, motion::NodeWay, motion::NodeWay, motion::NodeWay, signals::Signal[Option[(SyncRest, Double)]]) -> Unit) {
     // (what it said last while it went on: its words once all is here)
     let said = signals::signal("")
     // (gone on later_ms: shown; shown once: its tick at its end)
@@ -55,6 +55,7 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
       let at = host.cause_at()
       (off_wait.v)()
       off_wait.v = fn() { }
+      let wait_ms = if on { sf::dmax(delay_ms, grace_until() - at) } else { 0.0 }
       if switched {
         (off_held.v)()
         off_held.v = fn() { }
@@ -66,7 +67,7 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
         back.put(0.0, loc="src/sfbase/sync_key_node.mbt:48:9-48:22@stillfail")
         ticked.put(0.0, loc="src/sfbase/sync_key_node.mbt:49:9-49:24@stillfail")
         said.set("")
-        on_reset()
+        on_reset(on && wait_ms <= 0.0)
       }
       if on {
         (off_held.v)()
@@ -77,7 +78,6 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
         back.put(0.0, loc="src/sfbase/sync_key_node.mbt:48:9-48:22@stillfail")
         ticked.put(0.0, loc="src/sfbase/sync_key_node.mbt:49:9-49:24@stillfail")
         // (a time nothing waits for, as a toast's on screen: what is idle is idle while it goes on; delay_ms <= 0 shows immediately)
-        let wait_ms = sf::dmax(delay_ms, grace_until() - at)
         if wait_ms <= 0.0 {
           said.set(signals::untracked(syncing).unwrap_or(""))
           waited.set(true)
@@ -184,7 +184,7 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
     |> ignore
   }
   if along_row {
-    mount(parent, fn() { }, fn(host, said, shown, resting, back, ticked, rest) {
+    mount(parent, fn(_) { }, fn(host, said, shown, resting, back, ticked, rest) {
       // (real app roots set `transitions_only()`: bridge `shown` into a transition scoped to `host` so
       // `host.show(along_row=true)` smoothly glides width/gap/opacity instead of snapping in one frame)
       let shown_on = signals::signal(signals::untracked(shown))
@@ -213,11 +213,16 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
       // (there while it shows or fades out: nothing of it made, nothing read of the clock for it, once it has faded)
       let there = signals::signal(false)
       let off_there : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
-      mount(k, fn() {
+      mount(k, fn(immediate) {
         (off_there.v)()
         off_there.v = fn() { }
-        there.set(false)
-        fade.put(0.0, loc="src/sfbase/sync_key_node.mbt:198:13-198:55@stillfail")
+        if immediate {
+          there.set(true)
+          fade.put(1.0, loc="src/sfbase/sync_key_node.mbt:198:13-198:55@stillfail")
+        } else {
+          there.set(false)
+          fade.put(0.0, loc="src/sfbase/sync_key_node.mbt:198:13-198:55@stillfail")
+        }
       }, fn(k, said, shown, resting, back, ticked, rest) {
         k.reacts(shown, fn(on) {
           (off_there.v)()
