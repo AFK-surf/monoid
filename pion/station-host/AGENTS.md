@@ -169,6 +169,18 @@ epoch), built on a thread of a build's own from this station's `outflowUsage`/`o
 them `comma.changed` with this station's reads (`comma_activity.pion`, `OwnerActivity`). host_connects' Comma worker
 pages both indexes to Comma (`comma_index_io.pion`) through `CommaBridge.index_in`; with no keeper running none is sent.
 
+Chats shared with other workspaces (station/src/xshare/index.ts, api/routes/xshare.ts) are host_sessions' `XShares`
+(`xshare*.pion`, a thread of its own and one more reading and writing for other workspaces' stations): it keeps
+`<data>/xshare/state.json` in Node's format (its seven tables in the order written, read once the run lock is this
+process's), writes `chat_shares` through station_store `chat_shares.pion` on a connection of its own (the views of a
+share's chats told through the sessions actor, `Request::SharesChanged`), serves `xshare.trusts` to the workspace's own
+stations and `xshare.list`/`roster`/`changed` and `session.read`/`file`/`put`/`message` to other workspaces' (host_mesh
+`outside.pion`) for what is shared with the workspace they name (`as`) or under a reply grant, and answers what it asks
+by token, never waiting on another station (`xshare_reconcile.pion`: a round at a time, its trust asks fanned out to the
+workspace's stations). The members' `PUT /sessions/:key/xshare` and `PUT /xshare/hosts` go to it on the wait pool, the
+station's own door's `/admin-api/…` as `Handler::LaterText`; the agents' chat_list, chat_read and session_send reach
+another workspace's chat through it (`XshareHandle::send_to`, `borrowed`, which never waits on the actor).
+
 Profiles shared between stations are host_upkeep's share actor (`share*.pion`, its own thread): it serves `share.*`
 over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
 copies in `config.json` in Node's format, and lends a subscription's login for each process a borrower starts
@@ -417,7 +429,7 @@ given in the release's `main.js`, never as STILLFAIL_PION_READER, which the laun
 with `STILLFAIL_MB_STATION_BIN` (a dev cloud, a real iroh relay, the owner's real core) runs in its own
 `station-host-token` job, as does `overview-workspaces.test.ts` (each member's overview of their own workspace alone,
 asked and told on a stream coming back, put through the real core's `Overview` shape; the member door's client is
-`member-door.ts`). `ways-told.test.ts` (in `station-host-e2e`'s `faults` shard) has a member change a workspace's ways on one
+`member-door.ts`). `xshare-workspaces.test.ts` (in `station-host-e2e`'s `faults` shard) shares a chat of one host's workspace with two hosts of another and a station of none: what each may reach, read and write, trusts vouched, reply grants, a share lapsed and one stopped. `ways-told.test.ts` (in `station-host-e2e`'s `faults` shard) has a member change a workspace's ways on one
 of two hosts: each tells the test's cloud `ways.put`, once a socket, and the other's devices are told `event: ways`. A cloud
 entry's race (the shell's `race`, from curl's `CONNECT_TO` form that `cloud_entry.pion` gives: the release feed, rollbacks
 and the `update` command) is checked against mock TLS servers by `host_upkeep/tests/integration.mjs`; the presence device tools on

@@ -195,7 +195,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station/packages/front/src/",
             "pion/station/packages/front_wire/src/",
         ],
-        "reason": "Iroh mesh front, peer RPC, member door, hub link, lock sync, ways, and xshare implemented in host_mesh & front.",
+        "reason": "Iroh mesh front, peer RPC, member door, hub link, lock sync, ways, and other workspaces' admission implemented in host_mesh & front.",
     },
     "models": {
         "counterparts": [
@@ -403,9 +403,15 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "xshare": {
         "counterparts": [
-            "pion/station-host/host_mesh/src/xshare.pion",
+            "pion/station-host/host_sessions/src/xshare.pion",
+            "pion/station-host/host_sessions/src/xshare_reconcile.pion",
+            "pion/station-host/host_sessions/src/xshare_serve.pion",
+            "pion/station-host/host_sessions/src/xshare_pages.pion",
+            "pion/station-host/host_sessions/src/xshare_state.pion",
+            "pion/station-host/host_mesh/src/outside.pion",
+            "pion/station-main/packages/station_store/src/chat_shares.pion",
         ],
-        "reason": "Cross-workspace xshare implemented in host_mesh/src/xshare.pion.",
+        "reason": "Chats shared across workspaces: host_sessions' XShares (state.json, reconcile, xshare.* and outside session.*), host_mesh's outside admission, station_store's chat_shares.",
     },
 }
 

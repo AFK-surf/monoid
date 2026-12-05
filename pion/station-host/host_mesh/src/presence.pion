@@ -154,6 +154,8 @@ pub enum PlaneMessage {
   // the gate saying which requests' bytes are.
   Serve(String,String,PeerQueue,Int64,String,String,Option[SpoolGate])
   Answered(Int64,Result[PeerAnswer,String])
+  // Where requests of stations of other workspaces go (outside.pion `serve_outside`).
+  ServeOutside(PeerQueue,Int64)
   Roster(Option[String],Reply)
   Rosters(Reply)
   // Told `{changed: true}` each time the control plane's word on this station's workspaces may have changed.
@@ -207,6 +209,8 @@ pub struct PlaneInbox {
   // Whether the endpoint is bound and listening now (1): what asks other stations by itself waits for it, never asking
   // into a mesh not there yet (a station just started or taking over).
   listening : AtomicInt
+  // The stations of other workspaces this one reaches (outside.pion), as the part keeping the shares says.
+  reach : Reaches
 }
 
 pub fn PlaneInbox::on_mesh(self : PlaneInbox) -> Bool { self.listening.load() == 1 }
@@ -254,7 +258,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0)} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),reach:Reaches::new()} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -756,6 +760,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(AskFile(ws,peer,request,handle,size,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}))
       Ok(Some(Serve(methods,describe,queue,wake,spooled,dir,gate))) => p.serve(methods.split(","),decoded(describe),queue,wake,if spooled=="" { [] } else { spooled.split(",") },dir,gate)
       Ok(Some(Answered(token,result))) => p.answered(token,result)
+      Ok(Some(ServeOutside(queue,wake))) => p.net.outside = Some((queue,wake))
       Ok(Some(Forward(request,to))) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Watch(to))) => p.watchers.push(to)

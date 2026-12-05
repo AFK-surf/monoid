@@ -1,0 +1,54 @@
+// Stations of other workspaces (outside.pion): what of theirs the plane hears and whom it asks.
+
+fn outside_store(root : String, current : Bool) -> station_cloud::CloudStore {
+  let fs = MemFs::{ files: Map::new() }
+  let me = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let cloud = "{\"origin\":\"https://still.fail\",\"station\":\"" + me + "\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"name\":\"Here\",\"relay_urls\":[]," +
+  "\"peers\":[{\"id\":\"" + me + "\",\"name\":\"Here\"},{\"id\":\"st-w1\",\"name\":\"Mate\"}]," +
+  "\"joined\":[{\"workspace\":\"w0\",\"workspace_name\":\"Bridge\",\"name\":\"Here\",\"peers\":[{\"id\":\"" + me + "\",\"name\":\"Here\"},{\"id\":\"st-far\",\"name\":\"Far\",\"ips\":[\"127.0.0.1:4001\"]}]}]}"
+  fs.files.set(root + "/mesh/cloud.json", cloud)
+  let store = station_cloud::CloudStore::open(root, fs.as_fs())
+  store.peers_current = current
+  store.reached = current
+  store
+}
+
+let OUT_SECS : Int64 = 1800000000L
+let OUT_ME : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+test "outside: a station of another workspace is heard for what is open to other workspaces alone, in a workspace this station is a full one of" {
+  let store = outside_store("/outside-a", true)
+  debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-x", "xshare.list", false, OUT_SECS), "xshare.list heard")
+  for m in ["describe", "xshare.roster", "xshare.changed", "session.read", "session.file", "session.message"] {
+    debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-x", m, false, OUT_SECS), m + " heard")
+  }
+  // (a station of w0 asking in w1, where it is not one: heard as another workspace's)
+  debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-far", "session.read", false, OUT_SECS), "a mate of another workspace asking in w1")
+  for m in ["task.list", "session.list", "session.create", "lock.get", "ways.get", "share.lend", "move.open", "memory.get"] {
+    debug_assert(!outside_admits(store, OUT_ME, true, "w1", "st-x", m, false, OUT_SECS), m + " refused")
+  }
+  debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-x", "session.put", true, OUT_SECS), "a file staged for a chat")
+  debug_assert(!outside_admits(store, OUT_ME, true, "w1", "st-x", "session.read", true, OUT_SECS), "no bytes but a file's")
+  debug_assert(!outside_admits(store, OUT_ME, false, "w1", "st-x", "xshare.list", false, OUT_SECS), "no part hears them")
+  debug_assert(!outside_admits(store, OUT_ME, true, "w9", "st-x", "xshare.list", false, OUT_SECS), "a workspace this station is not in")
+  debug_assert(!outside_admits(store, OUT_ME, true, "w1", OUT_ME, "xshare.list", false, OUT_SECS), "never itself")
+  let stale = outside_store("/outside-b", false)
+  debug_assert(!outside_admits(stale, OUT_ME, true, "w1", "st-x", "xshare.list", false, OUT_SECS), "not while the roster is not current")
+}
+
+test "outside: a station of another workspace is asked only where the shares say this station reaches it, at the addresses a shared workspace lists" {
+  let store = outside_store("/outside-c", true)
+  let reach = Reaches::new()
+  debug_assert(outside_target(store, reach, Some("w2"), "st-far", OUT_SECS).is_none(), "reached by none yet")
+  reach.set([("st-far", "w2"), ("st-guest", "w9")])
+  debug_assert(outside_target(store, reach, Some("w2"), "st-far", OUT_SECS) == Some("w2"), "a host of w2")
+  debug_assert(outside_target(store, reach, Some("w9"), "st-far", OUT_SECS).is_none(), "only in the workspace it is reached in")
+  debug_assert(outside_target(store, reach, Some("w1"), "st-far", OUT_SECS).is_none(), "one of this station's own workspaces goes as ever")
+  debug_assert(outside_target(store, reach, None, "st-far", OUT_SECS).is_none(), "a workspace must be named")
+  debug_assert(reach.has("st-guest", "w9") && !reach.has("st-guest", "w2"), "kept by station and workspace")
+  reach.set([])
+  debug_assert(!reach.has("st-far", "w2"), "replaced whole")
+  let p = outside_peer(store, "st-far", OUT_SECS)
+  debug_assert(base_codec::json_stringify(p) == "{\"id\":\"st-far\",\"ips\":[\"127.0.0.1:4001\"]}", base_codec::json_stringify(p))
+  debug_assert(base_codec::json_stringify(outside_peer(store, "st-none", OUT_SECS)) == "{\"id\":\"st-none\",\"ips\":[]}", "none listed")
+}

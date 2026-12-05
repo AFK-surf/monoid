@@ -1,0 +1,138 @@
+// Stations of other workspaces this one shares chats with (station/src/mesh/peer.ts `Outside`, `answerPeerRequest`,
+// xshare/index.ts): heard for the methods a chat shared across workspaces needs alone, each request naming the
+// workspace of this station's it is for (the envelope's), and asked only where the part that keeps the shares says this
+// station reaches them (`Reaches`, set by it as its hosts and guests change). Who they are and what they may read is that
+// part's to say (host_sessions `xshare*.pion`); the plane only keeps every other request of theirs out.
+
+// What a station of another workspace may ask (OUTSIDE_METHODS of xshare/index.ts, and a host's `xshare.changed`).
+pub let OUTSIDE_METHODS : Array[String] = [
+  "describe", "xshare.list", "xshare.roster", "xshare.changed", "session.read", "session.file", "session.put", "session.message",
+]
+
+// The stations of other workspaces this one may ask, each with the workspace it is asked in (`station\nworkspace`).
+pub struct Reaches {
+  pairs : Mutex[Map[String, Bool]]
+}
+
+pub fn Reaches::new() -> Reaches { Reaches::{ pairs: Mutex::new(Map::new()) } }
+
+fn reach_key(station : String, ws : String) -> String { station + "\n" + ws }
+
+// Every station of another workspace reached now, in place of those before: `(station, workspace)`.
+pub fn Reaches::set(self : Reaches, pairs : Array[(String, String)]) -> Unit {
+  let now : Map[String, Bool] = Map::new()
+  for p in pairs {
+    let (station, ws) = p
+    if station != "" && ws != "" { now.set(reach_key(station, ws), true) }
+  }
+  let _ = self.pairs.lock()
+  self.pairs.set(now)
+  self.pairs.unlock()
+}
+
+pub fn Reaches::has(self : Reaches, station : String, ws : String) -> Bool {
+  let pairs = self.pairs.lock()
+  let found = pairs.get(reach_key(station, ws)).unwrap_or(false)
+  self.pairs.unlock()
+  found
+}
+
+// Whether this station may ask `station` of workspace `ws` (not one of its own) anything: xshare/index.ts `reaches`.
+pub fn PlaneInbox::reaches(self : PlaneInbox, station : String, ws : String) -> Bool { self.reach.has(station, ws) }
+
+// The stations of other workspaces this one reaches now (`ChatShares`' hosts and guests).
+pub fn PlaneInbox::reach(self : PlaneInbox, pairs : Array[(String, String)]) -> Unit { self.reach.set(pairs) }
+
+// Requests of stations of other workspaces (`OUTSIDE_METHODS`) go to `queue`, each `PeerRequest::outside`, followed by
+// the system event `wake` (0: none): bus.ts `outside`. With none registered, every one is refused as before.
+pub fn PlaneInbox::serve_outside(self : PlaneInbox, queue : PeerQueue, wake : Int64) -> Bool {
+  let message = PlaneMessage::ServeOutside(queue, wake)
+  self.input.send(move message)
+}
+
+// Whether a request of station `peer`, not one of workspace `ws` here, is heard as one of another workspace's
+// (peer.ts `peerChecks` `outsider`, `answerPeerRequest`): a part hears them, the roster is current, this station is in a
+// workspace and a full station of `ws` (a rig serves no outside workspace), `peer` is not this station, and the method
+// is one open to them. `bytes`: whether bytes follow its head (a file staged for a chat, `session.put`, alone).
+fn outside_admits(store : station_cloud::CloudStore, self_id : String, served : Bool, ws : String, peer : String, method : String, bytes : Bool, secs : Int64) -> Bool {
+  if !served || !store.peers_current || store.removed() || store.home().is_none() || peer == self_id { return false }
+  if !OUTSIDE_METHODS.contains(method) || (bytes && method != "session.put") { return false }
+  if store.rig_in(ws).is_some() { return false }
+  for m in store.full_memberships(secs.to_double()) {
+    if m.workspace == ws { return true }
+  }
+  false
+}
+
+// Whether `station` of workspace `ws` is asked as another workspace's (peer.ts `workspaceFor`): `ws` not one of this
+// station's, this station in one, and the part keeping the shares saying it reaches it.
+fn outside_target(store : station_cloud::CloudStore, reach : Reaches, wanted : Option[String], station : String, secs : Int64) -> Option[String] {
+  let ws = match wanted { Some(w) if w != "" => w; _ => return None }
+  if store.removed() || store.home().is_none() || store.membership(ws, secs.to_double()).is_some() { return None }
+  if reach.has(station, ws) { Some(ws) } else { None }
+}
+
+// The addresses a station of another workspace is dialed at: those a workspace this station shares with it lists
+// (mesh/relays.ts `stationAddr`'s hints), else none (found by its relays alone).
+fn outside_peer(store : station_cloud::CloudStore, station : String, secs : Int64) -> base_codec::Json {
+  let ips : Array[String] = []
+  for m in store.memberships(secs.to_double()) {
+    for peer in m.peers {
+      if station_common::json_str_field(peer, "id") != Some(station) { continue }
+      match base_codec::json_get(peer, "ips") {
+        Some(Arr(values)) => {
+          for v in values {
+            match v { Str(s) if !ips.contains(s) && ips.length() < 8 => ips.push(s); _ => () }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  let listed : Array[base_codec::Json] = []
+  for ip in ips { listed.push(base_codec::json_str(ip)) }
+  base_codec::json_obj([("id", base_codec::json_str(station)), ("ips", base_codec::json_arr(listed))])
+}
+
+// Whether an exchange with a station of another workspace may go on (`peer_exchanges_check`, `answer_head`): one it
+// asked, while it reaches that station still; one it heard, while this station is a full one of the workspace it named.
+fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchange, secs : Int64) -> Bool {
+  if store.removed() || store.home().is_none() { return false }
+  if q.answer.is_some() { return reach.has(q.peer, q.workspace) && store.membership(q.workspace, secs.to_double()).is_none() }
+  store.rig_in(q.workspace).is_none() && store.membership(q.workspace, secs.to_double()).is_some()
+}
+
+// A request of a station no workspace here admits for it, or of one asking in a workspace it is not of here: heard as
+// another workspace's (`outside_admits`) by the part keeping the shares, else refused as ever.
+fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRequestEnvelope, method : String, secs : Int64) -> Unit {
+  let (queue, wake) = match self.net.outside {
+    Some(o) if outside_admits(self.client.store, self.client.key.id, true, env.workspace, q.peer, method, env.has_bytes, secs) => o
+    _ => { self.reply(q, station_mesh::encode_peer_answer_err("peer not admitted", true), None); return }
+  }
+  q.workspace = env.workspace
+  q.outside = true
+  let token = self.serial - 1L
+  let (raw, spool) = match (env.has_bytes, q.frame.spool) {
+    (false, _) => (None, None)
+    (true, Some(s)) => (None, Some(s.finish()))
+    (true, None) => (Some(q.frame.body().to_string()), None)
+  }
+  q.detach_gate()
+  let req_cancelled = AtomicInt::new(0)
+  let asked = PeerRequest::{
+    workspace: env.workspace, peer: q.peer, request: base_codec::json_stringify(env.request), raw: raw, spool: spool,
+    allow_rig: false, bootstrap_peer: false, outside: true, token: token, inbox: self.inbox, cancelled: req_cancelled,
+  }
+  match queue.try_put(move asked) {
+    Some(true) => {
+      if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+      self.serial = token
+      q.stage = Handle
+      q.deadline = clock_monotonic_us() / 1000L + HANDLE_MS
+      q.req_cancelled = Some(req_cancelled)
+      self.net.waiting.set(token, q)
+    }
+    Some(false) => { req_cancelled.store(1); self.reply(q, station_mesh::encode_peer_answer_err("station stopping", true), None) }
+    None => { req_cancelled.store(1); self.reply(q, station_mesh::encode_peer_answer_err("the station is busy; try again shortly", true), None) }
+  }
+}

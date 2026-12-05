@@ -1,0 +1,134 @@
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Chats shared across workspaces: state.json as Node keeps it, the tables read as index.ts reads them, and the store's
+// `chat_shares` (station_store `chat_shares.pion`) on the real schema (station/test/xshare*.test.ts' assertions).
+
+fn xs_test_db(name : String) -> sql_db::Db {
+  let dir = "/tmp/sf-xshare-" + name + "-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "schema")
+  db
+}
+
+fn xs_session(db : sql_db::Db, key : String, ws : Option[String], created_by : String) -> Unit {
+  let r = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws,created_by) VALUES(?1,'chat','s','claude','cc','/tmp',?2,0,1,1,?3,?4)", [
+    base_codec::json_str(key), base_codec::json_str("tok-" + key), match ws { Some(w) => base_codec::json_str(w); None => base_codec::json_null() }, base_codec::json_str(created_by),
+  ])
+  debug_assert(r.is_ok(), "session " + key)
+}
+
+fn xs_thread(db : sql_db::Db, ts : String, home : Option[String], agents : Array[String]) -> Int64 {
+  let _ = db.run("INSERT INTO threads(surface,channel,thread_ts,created_at,home,created_by) VALUES('chat','CHAT',?1,1,?2,'lin@example.com')", [base_codec::json_str(ts), match home { Some(h) => base_codec::json_str(h); None => base_codec::json_null() }])
+  let id = match db.first("SELECT id FROM threads WHERE thread_ts=?1", [base_codec::json_str(ts)]) { Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(-1L); _ => -1L }
+  let mut at = 1
+  for a in agents {
+    let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',?3)", [sql_db::int64_to_json(id), base_codec::json_str(a), base_codec::json_int(at)])
+    at += 1
+  }
+  id
+}
+
+test "xshare: a chat shared with workspaces, used, lapsing after six hours unused, and the one chat its share gives" {
+  let db = xs_test_db("store")
+  xs_session(db, "s1", None, "lin@example.com")
+  let home = xs_thread(db, "1.0", Some("s1"), ["s1"])
+  let other = xs_thread(db, "2.0", None, ["s1"])
+  let now = 100000000L
+  // (the session's own chat and the conversation of no session's own it is the first agent of, earliest first)
+  let chats = station_store::share_candidates(db, "s1").unwrap_or([])
+  debug_assert(chats.length() == 2 && chats[0].id == home && chats[1].id == other, "candidates")
+  let views = station_store::set_chat_share(db, "s1", [("w2", "Guests"), ("w9", "Far")], false, "lin@example.com", Some(home), now).unwrap_or([])
+  debug_assert(views.contains(home) && views.contains(other), "its conversations' views change")
+  let s = match station_store::chat_share(db, "s1", now) { Ok(Some(s)) => s; _ => panic("shared") }
+  debug_assert(s.to.length() == 2 && s.to[0].workspace == "w2" && s.to[0].used == now && !s.write && s.by == "lin@example.com" && s.thread == Some(home), "the share as kept")
+  debug_assert(match station_store::share_thread(db, "s1") { Ok(Some(t)) => t.id == home; _ => false }, "its chat kept with it")
+  // (shared again with no chat named: the chat kept stays)
+  let _ = station_store::set_chat_share(db, "s1", [("w2", "Guests"), ("w9", "Far")], true, "lin@example.com", None, now)
+  debug_assert(match station_store::share_thread(db, "s1") { Ok(Some(t)) => t.id == home; _ => false }, "kept, not moved")
+  // (a use noted at most once a minute, for the workspaces that used it)
+  debug_assert(station_store::used_chat_share(db, "s1", ["w2"], now + 30000L).unwrap_or(true) == false, "not within the minute")
+  debug_assert(station_store::used_chat_share(db, "s1", ["w2"], now + 60000L).unwrap_or(false) == true, "noted after it")
+  let used = match station_store::chat_share(db, "s1", now + 60000L) { Ok(Some(s)) => s; _ => panic("still shared") }
+  debug_assert(used.to[0].used == now + 60000L && used.to[1].used == now, "w2's use alone")
+  // (w9's lapses six hours after it was shared: told once, at its time; w2's next)
+  let six = station_store::XSHARE_IDLE_MS
+  match station_store::lapse_chat_shares(db, now, now + six - 1L) {
+    Ok((gone, next)) => debug_assert(gone.length() == 0 && next == Some(now + six), "none yet; w9's next")
+    Err(e) => panic(e.message)
+  }
+  match station_store::lapse_chat_shares(db, now + six - 1L, now + six) {
+    Ok((gone, next)) => debug_assert(gone == ["s1"] && next == Some(now + 60000L + six), "w9's lapsed; w2's next")
+    Err(e) => panic(e.message)
+  }
+  let live = match station_store::chat_share(db, "s1", now + six) { Ok(Some(s)) => s; _ => panic("w2 still on") }
+  debug_assert(live.to.length() == 1 && live.to[0].workspace == "w2", "w9's lapsed")
+  debug_assert(station_store::chat_share_lapsed(db, "s1", Some(["w9"]), now + six).unwrap_or(false) == true && station_store::chat_share_lapsed(db, "s1", Some(["w2"]), now + six).unwrap_or(true) == false, "said lapsed for w9 alone")
+  debug_assert(station_store::lapsed_share_workspaces(db, Some(["w2", "w9"]), now + six).unwrap_or([]) == ["w9"], "w9's stations told why")
+  // (used no more once lapsed: a person shares it again)
+  debug_assert(station_store::used_chat_share(db, "s1", ["w9"], now + six + 120000L).unwrap_or(true) == false, "a lapsed share stays so")
+  // (a row kept from before `used` counts from when it was shared)
+  let _ = db.run("UPDATE chat_shares SET shared=?1 WHERE session='s1'", [base_codec::json_str("[{\"workspace\":\"w2\",\"name\":\"Guests\"}]")])
+  debug_assert(match station_store::chat_share(db, "s1", now + 1000L) { Ok(Some(s)) => s.to[0].used == now; _ => false }, "used: when it was shared")
+  // (no longer shared)
+  let _ = station_store::set_chat_share(db, "s1", [], false, "lin@example.com", None, now)
+  debug_assert((station_store::chat_share(db, "s1", now) is Ok(None)) && (station_store::share_thread(db, "s1") is Ok(None)), "gone")
+  db.close()
+}
+
+test "xshare: state.json read and written as Node keeps it, reply grants of before naming no workspace dropped" {
+  let raw = "{\"guests\":{\"w2\":{\"name\":\"Guests\",\"stations\":{\"st-b\":\"b\",\"st-c\":\"c\"}}},\"hosted\":{\"s1\":{\"version\":2,\"hash\":\"h\",\"told\":{\"w2/st-b\":2,\"st-c\":1},\"from\":\"w1\",\"staleFrom\":{\"w3\":[\"w2/st-b\"]}}}," +
+  "\"borrowed\":{\"w2/st-a/w1/k\":{\"workspace\":\"w1\",\"workspaceName\":\"Hosts\",\"station\":\"st-a\",\"chat\":\"k\",\"title\":\"T\",\"link\":\"https://x/o/w1/st-a/k\",\"write\":true,\"version\":3,\"as\":\"w2\"}}," +
+  "\"hosts\":{\"st-a\":{\"workspace\":\"w1\",\"name\":\"Hosts\",\"stationName\":\"a\"}},\"replies\":{\"old\":[\"st-a\"],\"s2\":[\"w1/st-a\",\"st-x\"]},\"answered\":{\"s2\":{\"w1/st-a\":5}},\"roster\":{\"w2/st-a/w1\":\"r\"}}"
+  let j = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+  let s = xstate_of(j, 777L)
+  debug_assert(s.replies.list() == ["s2"] && s.replies.get("s2").unwrap_or([]) == ["w1/st-a"], "a grant naming no workspace dropped")
+  debug_assert(match s.answered.get("s2") { Some(a) => a.get("w1/st-a") == Some(5L); None => false }, "its time kept")
+  let back = base_codec::json_stringify(s.to_json())
+  debug_assert(back.contains("\"hosted\":{\"s1\":{\"version\":2,\"hash\":\"h\",\"told\":{\"w2/st-b\":2,\"st-c\":1},\"from\":\"w1\",\"staleFrom\":{\"w3\":[\"w2/st-b\"]}}}"), back)
+  debug_assert(back.contains("\"borrowed\":{\"w2/st-a/w1/k\":{\"workspace\":\"w1\",\"workspaceName\":\"Hosts\",\"station\":\"st-a\",\"chat\":\"k\",\"title\":\"T\",\"link\":\"https://x/o/w1/st-a/k\",\"write\":true,\"version\":3,\"as\":\"w2\"}}"), back)
+  debug_assert(back.contains("\"hosts\":{\"st-a\":{\"workspace\":\"w1\",\"name\":\"Hosts\",\"stationName\":\"a\"}}"), back)
+  // (a bare host key kept from before is the home workspace's; a bare told station the workspace it is a guest of)
+  debug_assert(s.host_of("st-a", "w2", Some("w1"), "w2").is_some() && s.host_of("st-a", "w3", None, "w2").is_none(), "hosts by the workspace that took them")
+  debug_assert(s.reaches("st-a", "w1") && s.reaches("st-c", "w2") && !s.reaches("st-a", "w2"), "reaches its hosts and guests alone")
+  match s.hosted.get("s1") {
+    Some(h) => {
+      s.expand_legacy_told(h)
+      debug_assert(h.told.get("w2/st-c") == Some(-1L) && !h.told.has("st-c"), "a bare told station expanded to its guest workspace")
+    }
+    None => panic("hosted")
+  }
+  let (ws, st) = s.told_target("w2/st-b")
+  debug_assert(ws == Some("w2") && st == "st-b", "told target")
+}
+
+test "xshare: a reply grant lets that station answer for that workspace alone, for six hours from its last word" {
+  let s = XState::new()
+  s.keep_grant("s1", "w1/st-a", 1000L)
+  debug_assert(s.grant_kept("s1", "w1/st-a", 1000L + station_store::XSHARE_IDLE_MS - 1L), "live within six hours")
+  debug_assert(!s.grant_kept("s1", "w1/st-a", 1000L + station_store::XSHARE_IDLE_MS), "lapsed at six hours")
+  debug_assert(!s.grant_kept("s1", "w9/st-a", 1000L), "for the workspace it wrote to alone")
+  debug_assert(!s.grant_kept("s2", "w1/st-a", 1000L), "for that session alone")
+  s.keep_grant("s1", "w1/st-a", 9000L)
+  debug_assert(s.replies.get("s1").unwrap_or([]) == ["w1/st-a"] && s.grant_kept("s1", "w1/st-a", 9000L + station_store::XSHARE_IDLE_MS - 1L), "a new send makes it live again, kept once")
+  for i in 0..<2001 { s.keep_grant("k" + i.to_string(), "w1/st-a", 1L) }
+  debug_assert(s.replies.length() == 2000 && !s.replies.has("s1") && s.replies.has("k2000"), "the oldest let go past 2000")
+}
+
+test "xshare: a chat's link and how its host describes it are checked to be of that host and workspace" {
+  debug_assert(xs_link_parts("https://app.still.fail/o/w1/st-a/chat%3Ac-1?x=1") == Some(("w1", "st-a", "chat:c-1")), "a link")
+  debug_assert(xs_link_parts("https://app.still.fail/chats/k").is_none(), "not a still.fail link")
+  let c = base_codec::json_obj([("chat", base_codec::json_str("k")), ("link", base_codec::json_str("https://x/o/w1/st-a/k")), ("title", base_codec::json_str("")), ("write", base_codec::json_bool(true)), ("version", base_codec::json_int(4))])
+  match borrowed_from("st-a", "w1", "Hosts", c) {
+    Some(b) => debug_assert(b.title == "k" && b.write && b.version == 4L && b.workspace_name == "Hosts", "taken")
+    None => panic("taken")
+  }
+  debug_assert(borrowed_from("st-b", "w1", "Hosts", c).is_none() && borrowed_from("st-a", "w2", "Hosts", c).is_none(), "of another host or workspace: refused")
+  debug_assert(match xs_stations_of(base_codec::json_arr([])) { Err(_) => true; Ok(_) => false }, "one station at least")
+  debug_assert(match xs_stations_of(base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("bad id"))])])) { Err(e) => e == "a station's id is its public key"; Ok(_) => false }, "ids checked")
+  debug_assert(xs_stations_of(base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("abcdef0123456789"))])])) .unwrap_or([]) == [("abcdef0123456789", "abcdef01")], "a station named by its id's head")
+}

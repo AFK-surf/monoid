@@ -152,17 +152,17 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
                   _ => ()
                 }
               }
-              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
+              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }
             "session_history" | "chat_read" | "chat_archive" | "chat_configure" if call_name=="session_history" || remote_chat_reference(field(coerced,"chat"),field(remoting.cloud_state(),"station")).is_some() || (["chat_read","chat_configure"].contains(call_name) && moved_read(db,session,workspace,remoting.cloud_state(),field(coerced,"chat"))) => {
-              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }
             "chat_create" if field(coerced,"station").trim()!="" && !is_here_station(remoting.cloud_state(),field(coerced,"station")) => {
-              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }
@@ -206,6 +206,11 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
                 "chat_create" => create_chat(w,db,owner.data,session,coerced)
                 "chat_archive" => archive_chat(w,db,jobs,owner,Some(session),field(coerced,"chat"))
                 "chat_leave" => leave_chat(w,db,session,coerced)
+                // (and the chats other workspaces share with this one: xshare.pion)
+                "chat_list" => match chat_query(db,session,call_name,coerced) {
+                  Ok(listed) => Ok(listed + shared_listing(remoting.xshare,workspace.unwrap_or(field(remoting.cloud_state(),"workspace")),coerced))
+                  Err(e) => Err(e)
+                }
                 _ => chat_query(db,session,call_name,coerced)
               }
               match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
@@ -213,7 +218,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
             "job_start" | "job_list" | "job_log" | "job_stop" => match job_tool(w,db,jobs,schedule,owner.rooms,session,call_name,coerced,id,done) { Some(v) => v; None => return None }
             "search" => {
-              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy searching; ask again shortly",true)
             }
@@ -233,7 +238,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
             "feedback_send" | "feedback_reply" if !remoting.feedback => return Some(failure(id, -32602, "unknown tool: " + call_name))
             "workspace_limit" | "skill_read" | "session_usage" | "feedback_send" | "feedback_reply" => {
-              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+              let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }
@@ -293,7 +298,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
                 let ws = workspace.unwrap_or(field(cloud,"workspace"))
                 let link = peer_chat_location(letter.to)
                 match link {
-                  Some((there,_,_)) if there!=ws => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result("that chat is not shared with your workspace",true)}.to_json()))
+                  // (one of another workspace goes the shared way where this station reaches it: xshare.pion)
+                  Some((there,station,_)) if there!=ws && (remoting.xshare.is_none() || station==field(cloud,"station")) => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result("that chat is not shared with your workspace",true)}.to_json()))
                   _ => ()
                 }
                 let local = match link { Some((_,station,key)) if station==field(cloud,"station") => key; _ => letter.to }
@@ -301,7 +307,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
                 if remote {
                   let fields = match coerced { Obj(f) => f; _ => [] }
                   base_codec::json_obj_set(fields,"to",base_codec::json_str(local))
-                  let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
+                  let call = StationTool::{name:call_name,stop:owner.stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
                   if waits.submit(Tool(call)) { return None }
                   text_result("the station is busy; ask again shortly",true)
                 } else {

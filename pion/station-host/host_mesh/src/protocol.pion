@@ -36,25 +36,6 @@ pub struct LockStateReply {
   pub entries : Array[LockEntry]
 }
 
-// @json(rename_all = "snake_case")
-pub enum XShareMode {
-  ReadOnly
-  ReadWrite
-}
-
-// @json(rename_all = "camelCase")
-pub struct XShareGrant {
-  pub host_workspace : String
-  pub chat_id : String
-  pub target_workspace : String
-  pub allowed_stations : Array[String]
-  pub mode : XShareMode
-  pub version : Int64
-  pub title : String
-  pub link : String
-  pub last_used_ms : Int64
-}
-
 // Unified wire payload for stationFile chunked upload and download.
 // @json(rename_all = "camelCase")
 pub struct FileChunkMsg {

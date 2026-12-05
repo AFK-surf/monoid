@@ -585,8 +585,16 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   }
   q.workspace = env.workspace
   if !q.frame.wants_body() { return None }
-  if q.outsider { return Some("peer not admitted") }
-  if eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
+  let asked = station_common::json_str_field(env.request, "method").unwrap_or("")
+  // (a file staged for a chat shared with another workspace, its share checked by the part keeping them: outside.pion)
+  let outside = (q.outsider || (eligible(self.client.store, env.workspace, q.peer, secs).is_none() && eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none())) &&
+  outside_admits(self.client.store, self.client.key.id, self.net.outside.is_some(), env.workspace, q.peer, asked, true, secs)
+  if q.outsider && !outside { return Some("peer not admitted") }
+  // (and a station of another workspace's file is written only where this station reaches it in the workspace it names:
+  // a guest of a share, a host answering a session here; never one of any station that only asks)
+  if outside && !self.inbox.reach.has(q.peer, station_common::json_str_field(env.request, "as").unwrap_or("")) { return Some("this station shares no chat with your workspace") }
+  q.outside = outside
+  if !outside && eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
     if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() {
       return Some("peer not admitted")
     }
@@ -608,7 +616,7 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
         let to_ws = station_common::json_str_field(env.request,"toWorkspace").unwrap_or("")
         let caller = station_common::json_str_field(env.request,"as").unwrap_or("")
         if size < 0L || size > 52428800L { return Some("file limit exceeded") }
-        if from == "" || to == "" || to_ws != env.workspace || (caller != "" && caller != env.workspace) {
+        if from == "" || to == "" || to_ws != env.workspace || (if outside { caller == "" || caller == env.workspace } else { caller != "" && caller != env.workspace }) {
           return Some("the file needs a sender and a destination in this workspace")
         }
         size
@@ -705,6 +713,9 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
     false
   }
   let revoked = fn(q : Exchange) -> Bool {
+    // (one of another workspace's, as outside.pion lets it in; one whose head has not come yet, waited for)
+    if q.outside { return !outside_still(store, self.inbox.reach, q, secs) }
+    if q.outsider && q.workspace == "" { return store.removed() }
     if q.workspace != "" {
       if q.allow_lock_off {
         store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none())

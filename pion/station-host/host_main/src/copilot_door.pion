@@ -429,7 +429,8 @@ fn share_state_reply(w : World, data : String, share : Option[host_upkeep::Share
     }
     None => host_upkeep::share_state_json(w, data)
   }
-  let xshare_json = match parts_read_json(w, data + "/share/xshare.json") { Some(j) => j; None => base_codec::json_obj([]) }
+  // (what the chats shared across workspaces keep, written through by host_sessions' `XShares`)
+  let xshare_json = match parts_read_json(w, data + "/xshare/state.json") { Some(j) => j; None => base_codec::json_obj([]) }
   parts_json_ok(base_codec::json_obj([("sharing", sharing_json), ("xshare", xshare_json)]))
 }
 

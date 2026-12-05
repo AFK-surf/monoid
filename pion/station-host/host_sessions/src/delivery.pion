@@ -174,7 +174,7 @@ fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::Pe
   let text = field(request,"text").trim()
   let target = field(request,"to")
   let from = field(request,"session")
-  peer_delivery_workspace(request,req.workspace)?
+  peer_delivery_workspace(request,req.workspace,req.outside)?
   let files = prop(request,"files")
   if (text == "" && values(files).length() == 0) || target == "" || from == "" { return Err("a message needs to, session and text or files") }
   let title = match base_codec::json_get(request,"from") { Some(f) if field(f,"title").trim() != "" => field(f,"title"); _ => from }
