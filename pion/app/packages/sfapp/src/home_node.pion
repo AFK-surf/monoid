@@ -46,9 +46,10 @@ fn first_reveal_progress_node(v : view::View) -> () -> Double {
 ///|
 /// Home in node `v` for `src` (as the narrow frame makes it once: narrow_made_as's Home): the lists under the top bar's
 /// room, over the bottom bar's; the top bar over them. Tips in `tips`, pictures asked for on `stint`.
-fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : () -> Int, serial? : Int, shown? : () -> Bool) -> Unit {
+fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : () -> Int, serial? : Int, shown? : () -> Bool, has_bar? : Bool) -> Unit {
   let serial = match serial { Some(__mbt_v) => __mbt_v, None => 0 }
   let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let has_bar = match has_bar { Some(__mbt_v) => __mbt_v, None => true }
 
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   let view = fn() {
@@ -167,22 +168,24 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
     }, loc="src/sfapp/home_node.mbt:143:5-164:7@stillfail")
   }, loc="src/sfapp/home_node.mbt:135:3-165:5@stillfail")
   |> ignore
-  v.box(fn(bar) {
-    bar
-    .over(.Is(true), loc="src/sfapp/home_node.mbt:168:5-169:20@stillfail")
-    .lies_along(.Is(.Start), loc="src/sfapp/home_node.mbt:168:5-170:27@stillfail")
-    .offset(.By(fn() { (0.0, -10.0 * (1.0 - home_reveal())) }), loc="src/sfapp/home_node.mbt:168:5-171:63@stillfail")
-    .alpha(.By(fn() { if serial != 0 && sfbase::app.nav.is_swapping_out(serial) { 0.0 } else { 1.0 - away() } }), loc="src/sfapp/home_node.mbt:168:5-172:105@stillfail")
+  if has_bar {
+    v.box(fn(bar) {
+      bar
+      .over(.Is(true), loc="src/sfapp/home_node.mbt:168:5-169:20@stillfail")
+      .lies_along(.Is(.Start), loc="src/sfapp/home_node.mbt:168:5-170:27@stillfail")
+      .offset(.By(fn() { (0.0, -10.0 * (1.0 - home_reveal())) }), loc="src/sfapp/home_node.mbt:168:5-171:63@stillfail")
+      .alpha(.By(fn() { if serial != 0 && sfbase::app.nav.is_swapping_out(serial) { 0.0 } else { 1.0 - away() } }), loc="src/sfapp/home_node.mbt:168:5-172:105@stillfail")
+      |> ignore
+      home_top_bar_node(bar, src, tips, workspace, view, chats_err=chats_err, shown=shown)
+    }, loc="src/sfapp/home_node.mbt:167:3-175:5@stillfail")
     |> ignore
-    home_top_bar_node(bar, src, tips, workspace, view, chats_err=chats_err, shown=shown)
-  }, loc="src/sfapp/home_node.mbt:167:3-175:5@stillfail")
-  |> ignore
-  v.show(sfpages::search_on_lists, fn(s) {
-    if serial != 0 {
-      tab_body_comes_in(s, serial)
-    }
-    sfpages::search_page_node(s, src, workspace, fn() { status_top_now(s.window_w()) }, .Whole)
-  }, loc="src/sfapp/home_node.mbt:177:3-182:5@stillfail")
+    v.show(sfpages::search_on_lists, fn(s) {
+      if serial != 0 {
+        tab_body_comes_in(s, serial)
+      }
+      sfpages::search_page_node(s, src, workspace, fn() { status_top_now(s.window_w()) }, .Whole)
+    }, loc="src/sfapp/home_node.mbt:177:3-182:5@stillfail")
+  }
 }
 
 ///|
@@ -221,9 +224,9 @@ fn home_cold_opens(src : sfbase::Source, ws : String, ask : (String, mbt_compat:
 /// narrow), what is catching up and going up beside it, the workspace's switcher and settings at the right; 待处理
 /// first unless not `bell` (over the page of a device waiting in the lock: nothing of the workspace's to attend to).
 /// Its tips in `tips`.
-fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, workspace : () -> Option[sfbase::Workspace], view : () -> Option[sfbase::ChatsView], chats_err? : () -> Option[String], bell? : Bool, shown? : () -> Bool) -> Unit {
+fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, workspace : () -> Option[sfbase::Workspace], view : () -> Option[sfbase::ChatsView], chats_err? : () -> Option[String], bell? : () -> Bool, shown? : () -> Bool) -> Unit {
   let chats_err = match chats_err { Some(__mbt_v) => __mbt_v, None => fn() { Option::None } }
-  let bell = match bell { Some(__mbt_v) => __mbt_v, None => true }
+  let bell = match bell { Some(__mbt_v) => __mbt_v, None => fn() { true } }
   let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
 
   v.box(fn(g) {
@@ -265,7 +268,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
         }
       }
       let has_left = fn() {
-        bell ||
+        bell() ||
         keyed() ||
         stations_said() != "" ||
         (match view() {
@@ -276,23 +279,20 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       let left_pill = sf::bar_pill_group_node(row, height=40.0, pad=3.0, gap=2.0, adaptive=true, fn(pill) {
         pill.fits(.Is(true), loc="src/sfapp/home_node.mbt:288:9-288:28@stillfail") |> ignore
         // 待处理, first on the bar: as a system's bar has it (no rail here to hold its bell)
-        if bell {
-          pill.box(fn(k) {
-            sf::round_key_node(k, "bell", fn() { sfbase::tr("web-main.attention.entry") }, fn() {
-              guard signals::untracked(workspace) is Some(w) else { return }
-              sfdesk::open_attention_panel(src, w, .Node(k))
-            }, loc="src/sfapp/home_node.mbt:292:13-295:15@stillfail")
-            k.show(fn() { mbt_compat::opt_map(workspace(), fn(w) { sfdesk::bell_lit(src, w) }).unwrap_or(false) }, fn(m) {
-              m.over(.Is(true), loc="src/sfapp/home_node.mbt:297:15-297:31@stillfail").row(.Is(true), loc="src/sfapp/home_node.mbt:297:15-297:45@stillfail").lies_along(.Is(.End), loc="src/sfapp/home_node.mbt:297:15-297:65@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfapp/home_node.mbt:297:15-297:91@stillfail") |> ignore
-              m.box(fn(at) {
-                at.offset(.Is((-home_bell_dot_at, home_bell_dot_at)), loc="src/sfapp/home_node.mbt:299:17-299:69@stillfail") |> ignore
-                sfpages::chat_mark_node(at, fn() { "done" })
-              }, loc="src/sfapp/home_node.mbt:298:15-301:17@stillfail")
-              |> ignore
-            }, loc="src/sfapp/home_node.mbt:296:13-303:15@stillfail")
-          }, loc="src/sfapp/home_node.mbt:291:11-304:13@stillfail")
-          |> ignore
-        }
+        pill.show(bell, at_once=true, fn(k) {
+          sf::round_key_node(k, "bell", fn() { sfbase::tr("web-main.attention.entry") }, fn() {
+            guard signals::untracked(workspace) is Some(w) else { return }
+            sfdesk::open_attention_panel(src, w, .Node(k))
+          }, loc="src/sfapp/home_node.mbt:292:13-295:15@stillfail")
+          k.show(fn() { mbt_compat::opt_map(workspace(), fn(w) { sfdesk::bell_lit(src, w) }).unwrap_or(false) }, fn(m) {
+            m.over(.Is(true), loc="src/sfapp/home_node.mbt:297:15-297:31@stillfail").row(.Is(true), loc="src/sfapp/home_node.mbt:297:15-297:45@stillfail").lies_along(.Is(.End), loc="src/sfapp/home_node.mbt:297:15-297:65@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfapp/home_node.mbt:297:15-297:91@stillfail") |> ignore
+            m.box(fn(at) {
+              at.offset(.Is((-home_bell_dot_at, home_bell_dot_at)), loc="src/sfapp/home_node.mbt:299:17-299:69@stillfail") |> ignore
+              sfpages::chat_mark_node(at, fn() { "done" })
+            }, loc="src/sfapp/home_node.mbt:298:15-301:17@stillfail")
+            |> ignore
+          }, loc="src/sfapp/home_node.mbt:296:13-303:15@stillfail")
+        }, loc="src/sfapp/home_node.mbt:291:11-304:13@stillfail")
         pill.show(keyed, fn(f) {
           let opener = sf::Opener::new()
           let shown = fn(w : sfbase::Workspace) {
@@ -467,13 +467,12 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
       |> ignore
     }, loc="src/sfapp/home_node.mbt:250:5-520:7@stillfail")
     |> ignore
-    if bell {
-      g.show(at_once=true, fn() {
-        mbt_compat::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) && sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
-      }, fn(bar) {
-        sfpages::active_filter_bar_node(bar, src, fn() { mbt_compat::opt_map_or(workspace(), "", fn(w) { w.id }) }, px=12.0, along=.Start)
-      }, loc="src/sfapp/home_node.mbt:523:7-531:8@stillfail")
-    }
+    g.show(at_once=true, fn() {
+      bell() &&
+      mbt_compat::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) && sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
+    }, fn(bar) {
+      sfpages::active_filter_bar_node(bar, src, fn() { mbt_compat::opt_map_or(workspace(), "", fn(w) { w.id }) }, px=12.0, along=.Start)
+    }, loc="src/sfapp/home_node.mbt:523:7-531:8@stillfail")
   }, loc="src/sfapp/home_node.mbt:236:3-533:5@stillfail")
   |> ignore
 }

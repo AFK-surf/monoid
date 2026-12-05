@@ -1333,7 +1333,8 @@ pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur
 /// What a device waiting to be confirmed in the workspace's safe mode sees in Home's place, in `q` (all of the page's
 /// room): sfpages' page over the navigation bar, Home's top bar over it (settings and the workspace's switcher: with no
 /// bottom bar either, a phone had no way out of the workspace, Security.kt SecurityWaitingScreen, 2026-10-23).
-fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -> Unit {
+fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core, has_bar? : Bool) -> Unit {
+  let has_bar = match has_bar { Some(__mbt_v) => __mbt_v, None => true }
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   q.box(fn(page) {
     page.over(.Is(true), loc="src/sfapp/app.mbt:1383:5-1383:24@stillfail") |> ignore
@@ -1353,12 +1354,14 @@ fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -
     page.box(fn(foot) { foot.height(.By(fn() { Some(nav_foot()) }), loc="src/sfapp/app.mbt:1397:25-1397:67@stillfail") |> ignore }, loc="src/sfapp/app.mbt:1397:5-1397:80@stillfail") |> ignore
   }, loc="src/sfapp/app.mbt:1382:3-1398:5@stillfail")
   |> ignore
-  q.box(fn(bar) {
-    bar.over(.Is(true), loc="src/sfapp/app.mbt:1401:5-1401:23@stillfail").lies_along(.Is(.Start), loc="src/sfapp/app.mbt:1401:5-1401:45@stillfail") |> ignore
-    // (nothing it shows has a tip: no chats' view, so nothing catching up)
-    home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), workspace, fn() { Option::None }, bell=false)
-  }, loc="src/sfapp/app.mbt:1400:3-1404:5@stillfail")
-  |> ignore
+  if has_bar {
+    q.box(fn(bar) {
+      bar.over(.Is(true), loc="src/sfapp/app.mbt:1401:5-1401:23@stillfail").lies_along(.Is(.Start), loc="src/sfapp/app.mbt:1401:5-1401:45@stillfail") |> ignore
+      // (nothing it shows has a tip: no chats' view, so nothing catching up)
+      home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), workspace, fn() { Option::None }, bell=fn() { false })
+    }, loc="src/sfapp/app.mbt:1400:3-1404:5@stillfail")
+    |> ignore
+  }
 }
 
 ///|
