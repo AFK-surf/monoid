@@ -2,6 +2,7 @@ import "base_codec"
 import "pieces"
 import "host_runtime"
 import "proc"
+import "station_common"
 import "station_drivers"
 
 fn acp_call(io : AgentIo, id : String, method : String, params : base_codec::Json) -> Result[Unit,String] {
@@ -133,7 +134,7 @@ fn acp_exchange(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchS
     o.stage = 3
     o.session = p.session
     // (another model or thinking level asked since: set in the running process first, agy.ts `retune`)
-    match acp_retune(run,p) { Some(ask) => o.asks.push(ask); None => () }
+    match acp_retune(run,p)? { Some(ask) => o.asks.push(ask); None => () }
     o.next(w,p,spec,run,input,said)?
   } else {
     // (followed: the answer of the request the turn under way is owned by, acp.ts `handed`, else of whichever prompt)
@@ -198,7 +199,13 @@ fn acp_exchange(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchS
               o.send(p.io,acp_ask("open","session/new",acp_opening(spec,run,"",false)))?
               continue
             }
-            if !o.waiting.optional { return Err(acp_refusal(run,o.waiting.method,prop(frame,"error"))) }
+            if !o.waiting.optional {
+              let refused = acp_refusal(run,o.waiting.method,prop(frame,"error"))
+              if o.waiting.method == "session/set_model" && acp_is_model_unsupported(refused) {
+                return Err("model_unsupported")
+              }
+              return Err(refused)
+            }
             o.next(w,p,spec,run,input,said)?
             continue
           }
@@ -253,20 +260,32 @@ fn acp_permit(id : base_codec::Json, options : base_codec::Json) -> base_codec::
   base_codec::json_obj([("jsonrpc",base_codec::json_str("2.0")),("id",id),("result",base_codec::json_obj([("outcome",outcome)]))])
 }
 
+// Whether a `session/set_model` refusal indicates the account does not offer the requested model.
+fn acp_is_model_unsupported(msg : String) -> Bool {
+  let lower = station_common::ascii_lower(msg)
+  lower.contains("unknown model id") || lower.contains("model not supported") || lower.contains("unsupported model") || lower.contains("model_not_found")
+}
+
 // The ACP `modelId` for the chat's model at its thinking level among the ones offered (agy.ts `agyVariant`, the models
 // `agyModels` lists, the current first): the runtime's current one where no level is asked and it is of the same
-// family, else the model as named when none of its family is offered; "" for none asked.
-fn agy_model_id(model : String, effort : String, models : base_codec::Json) -> String {
-  if model == "" { return "" }
+// family; `Some("")` for none asked; `Some(model)` when no models are listed; `None` when `models` lists a non-empty
+// catalog that omits the requested model.
+fn agy_model_id_opt(model : String, effort : String, models : base_codec::Json) -> Option[String] {
+  if model == "" { return Some("") }
   let current = field(models,"currentModelId")
   let offered = agy_offered(models)
   let (base, inline) = station_drivers::agy_base_model(model)
   let level = if station_drivers::agy_levels().contains(effort) { Some(effort) } else { inline }
   if level.is_none() && current.trim() != "" {
     let (current_base, _) = station_drivers::agy_base_model(current)
-    if current_base == base { return current }
+    if current_base == base { return Some(current) }
   }
-  station_drivers::agy_variant(model,optional(effort),offered).unwrap_or(model)
+  if offered.length() == 0 { return Some(model) }
+  station_drivers::agy_variant(model,optional(effort),offered)
+}
+
+fn agy_model_id(model : String, effort : String, models : base_codec::Json) -> String {
+  agy_model_id_opt(model,effort,models).unwrap_or("")
 }
 
 // The models it offers, the current first (agy.ts `agyModels`).

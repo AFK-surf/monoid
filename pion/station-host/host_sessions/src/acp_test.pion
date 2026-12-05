@@ -24,4 +24,7 @@ test "the chat's model goes at its thinking level among what the runtime offers 
   let at_high = base_codec::json_obj([("currentModelId", base_codec::json_str("gemini-4-neon-high")), ("availableModels", prop(offered, "availableModels"))])
   debug_assert(agy_model_id("gemini-4-neon", "", at_high) == "gemini-4-neon-high", "no level asked: the runtime's current one of the family stays")
   debug_assert(agy_model_id("gemini-4-neon", "low", at_high) == "gemini-4-neon-low", "a level asked is taken")
+  debug_assert(agy_model_id_opt("claude-opus-5-5", "", offered) is None, "non-empty catalog omitting requested model returns None")
+  debug_assert(acp_is_model_unsupported("agy session/set_model: Unknown model ID: claude-opus-5-5"), "Unknown model ID recognized as model_unsupported")
+  debug_assert(!acp_is_model_unsupported("agy session/set_model: connection reset by peer"), "network error not misclassified as model_unsupported")
 }

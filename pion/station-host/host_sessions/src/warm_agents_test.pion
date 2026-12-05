@@ -98,15 +98,20 @@ test "an Antigravity CLI process taken up goes on as its snapshot says: its sess
   debug_assert(p.session == "conv-1" && p.owner == "steer:2" && p.tools == "http://127.0.0.1:1/mcp", "as said")
   // (the level asked since is set in the running process before its prompt)
   match acp_retune(AcpRun::of(spec, input), p) {
-    Some(ask) => debug_assert(ask.method == "session/set_model" && field(ask.params, "modelId") == "gemini-4-neon-high" && ask.optional, "set: " + base_codec::json_stringify(ask.params))
-    None => panic("no model set")
+    Ok(Some(ask)) => debug_assert(ask.method == "session/set_model" && field(ask.params, "modelId") == "gemini-4-neon-high" && ask.optional, "set: " + base_codec::json_stringify(ask.params))
+    _ => panic("no model set")
   }
   p.answered(acp_set_model("conv-1", "gemini-4-neon-high"))
-  debug_assert(acp_retune(AcpRun::of(spec, input), p).is_none(), "the one it runs now")
+  debug_assert(match acp_retune(AcpRun::of(spec, input), p) { Ok(None) => true; _ => false }, "the one it runs now")
   // (no level asked any more: back to the model it opened on, agy.ts `agyVariant(…, defaultModelId)`)
   match acp_retune(AcpRun::of(spec, RunnerInput::{ ..input, effort: "" }), p) {
-    Some(ask) => debug_assert(field(ask.params, "modelId") == "gemini-4-neon-medium", "back: " + base_codec::json_stringify(ask.params))
-    None => panic("not set back")
+    Ok(Some(ask)) => debug_assert(field(ask.params, "modelId") == "gemini-4-neon-medium", "back: " + base_codec::json_stringify(ask.params))
+    _ => panic("not set back")
+  }
+  // (a model omitted from the warm process's non-empty catalog fails with model_unsupported)
+  match acp_retune(AcpRun::of(spec, RunnerInput::{ ..input, model: "claude-opus-5-5", effort: "" }), p) {
+    Err(e) => debug_assert(e == "model_unsupported", "expected model_unsupported, got: " + e)
+    Ok(_) => panic("expected model_unsupported on warm retune")
   }
   // (handed on again in Node's shape, its turn under way by the request that owns it)
   let again = match base_codec::json_parse(p.snapshot("agy-x")) { Ok(j) => j; Err(e) => panic(e) }

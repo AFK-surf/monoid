@@ -14,7 +14,7 @@ import { SessionsProgram, sessionsBinaryAvailable, type ProgramUser } from "../a
 import type { HostedProcess, Router } from "../agents/mb-agents.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
-import { modelLimitOf, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
+import { modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import * as instructions from "../agents/instructions.ts";
 import { handedOf, type MessageRow, type PendingMessage, type RunChange } from "../store/rows.ts";
 import { runChangeWords } from "./run-change.ts";
@@ -585,6 +585,9 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     // (a login over, and on which profile where known: the program goes on on another profile, as after a turn
     // refused `open_over`)
     ...(error instanceof RenewRefused || error instanceof ShareNotLent ? { auth: true, ...(error.profileId ? { authProfile: error.profileId } : {}) } : {}),
+    // (a model rejected while opening, and on which profile where known: the program cools it down and goes on on
+    // another profile, as after a turn refused `model_unsupported`)
+    ...(error instanceof ModelUnsupportedError ? { modelUnsupported: true, ...(error.profileId ? { modelUnsupportedProfile: error.profileId } : {}) } : {}),
     ...cap,
   };
 }

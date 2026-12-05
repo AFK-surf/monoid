@@ -27,17 +27,21 @@ fn AcpProcess::answered(self : AcpProcess, ask : AcpAsk) -> Unit {
 }
 
 // Another model or thinking level than the one it runs asked of an Antigravity CLI process (agy.ts `retune`): set in
-// the running process before the prompt, among the models it offers. None where what it offers is not known.
-fn acp_retune(run : AcpRun, p : AcpProcess) -> Option[AcpAsk] {
-  if run.runtime != "agy" || p.models is Null { return None }
+// the running process before the prompt, among the models it offers. `Ok(None)` where what it offers is not known or
+// unchanged; `Err("model_unsupported")` when the process's non-empty catalog omits the requested model.
+fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Option[AcpAsk],String] {
+  if run.runtime != "agy" || p.models is Null { return Ok(None) }
   // (chosen from the model it opened on, agy.ts `agyVariant(…, defaultModelId)`: no level asked goes back to it)
-  let wanted = agy_model_id(run.asked,run.effort,if p.default_model != "" { agy_models_with(p.models,p.default_model) } else { p.models })
-  if wanted == "" { return None }
+  let wanted = match agy_model_id_opt(run.asked,run.effort,if p.default_model != "" { agy_models_with(p.models,p.default_model) } else { p.models }) {
+    Some(w) => w
+    None => return Err("model_unsupported")
+  }
+  if wanted == "" { return Ok(None) }
   let (base, _) = station_drivers::agy_base_model(wanted)
   run.model = base
-  if wanted == field(p.models,"currentModelId") { return None }
+  if wanted == field(p.models,"currentModelId") { return Ok(None) }
   // (refused, the turn goes on with the model it has, as a set Node sends unanswered does)
-  Some(AcpAsk::{..acp_set_model(p.session,wanted),optional:true})
+  Ok(Some(AcpAsk::{..acp_set_model(p.session,wanted),optional:true}))
 }
 
 // Node's snapshot of the process, runner `runner` (acp.ts `snapshot`, agy.ts `kept`): its session, the turn under way

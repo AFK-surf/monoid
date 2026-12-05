@@ -185,3 +185,16 @@ test "a Grok Build session is not found through a link on its way" {
   debug_assert(station_sys::symlink(home + "/elsewhere", home + "/grok/sessions/-linked", is_dir=true), "linked")
   debug_assert(grok_session_dir(home, "g-3") is None, "the linked directory is not followed")
 }
+
+test "Antigravity CLI opened returns model_unsupported when non-empty catalog omits requested model, but connection failed on empty catalog" {
+  let missing = acp_run_for("agy", "/h", "claude-opus-5-5", "", "")
+  let offered = json_of("{\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-medium\"},{\"modelId\":\"gemini-4-neon-high\"}]}}")
+  match missing.opened("a1", offered) {
+    Err(e) => debug_assert(e == "model_unsupported", "expected model_unsupported, got: " + e)
+    Ok(_) => debug_assert(false, "non-empty catalog omitting requested model must fail")
+  }
+  match missing.opened("a1", json_of("{\"models\":null}")) {
+    Err(e) => debug_assert(e.contains("connection failed") && e != "model_unsupported", "empty catalog must stay connection failed: " + e)
+    Ok(_) => debug_assert(false, "empty catalog must fail")
+  }
+}

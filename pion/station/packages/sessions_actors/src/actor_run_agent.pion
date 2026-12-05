@@ -143,6 +143,9 @@ pub fn open_error_type(e : effect::EffectError) -> (String, Bool) {
       if is_opt_json_true(sessions_core::jget(j, "auth")) {
         return ("auth", false)
       }
+      if is_opt_json_true(sessions_core::jget(j, "modelUnsupported")) {
+        return ("model_unsupported", false)
+      }
       if is_opt_json_true(sessions_core::jget(j, "missing")) {
         return ("missing", false)
       }
@@ -515,9 +518,150 @@ pub fn ActorsGen::open_over_k(
                   )
                   return
                 }
+                if !passive &&
+                is_opt_json_true(sessions_core::jget(j, "modelUnsupported")) &&
+                !is_some(open_abort_reason(e)) {
+                  let id_opt : Option[String] = match
+                  sessions_core::str_of(sessions_core::jget(j, "modelUnsupportedProfile"))
+                  {
+                    Some(p) => if p != "" { Some(p) } else { None }
+                    None => None
+                  }
+                  let resolved_id : Option[String] = match id_opt {
+                    Some(p) => Some(p)
+                    None => {
+                      match a.profile {
+                        base_codec::Json::Str(p) => if p != "" { Some(p) } else { None }
+                        _ => None
+                      }
+                    }
+                  }
+                  let id = match resolved_id {
+                    Some(p) => p
+                    None => {
+                      a.model_unsupported_tried = []
+                      sk(effect::Exit::Failed(e))
+                      return
+                    }
+                  }
+                  if a.model_unsupported_tried.length() >= AUTH_TRIED_MOST ||
+                  array_contains_str(a.model_unsupported_tried, id) {
+                    a.model_unsupported_tried = []
+                    sk(effect::Exit::Failed(e))
+                    return
+                  }
+                  let tried_items : Array[base_codec::Json] = []
+                  for i in 0..<a.model_unsupported_tried.length() {
+                    tried_items.push(sessions_core::jstr(a.model_unsupported_tried[i]))
+                  }
+                  let tried_before = base_codec::json_arr(tried_items)
+                  a.model_unsupported_tried.push(id)
+                  let err_msg = (sessions_core::jget(j, "message")).unwrap_or(sessions_core::jstr(""))
+                  sessions_core::try_k(
+                    fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+                      self.deps_k(
+                        a,
+                        "spend",
+                        [
+                          sessions_core::jstr(a.key),
+                          sessions_core::jstr(id),
+                          base_codec::json_null(),
+                          err_msg,
+                          sessions_core::jstr("model_unsupported"),
+                          tried_before,
+                        ],
+                        tk,
+                      )
+                    },
+                    fn(ex_mu : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
+                      match ex_mu {
+                        effect::Exit::Interrupted => {
+                          a.model_unsupported_tried = []
+                          sk(effect::Exit::Interrupted)
+                        }
+                        effect::Exit::Failed(e2) => {
+                          a.model_unsupported_tried = []
+                          sk(effect::Exit::Failed(e2))
+                        }
+                        effect::Exit::Succeeded(res) => {
+                          let moved = match res {
+                            Ok(v) => v
+                            Err(err_sp) => {
+                              self.log(
+                                a,
+                                "warn",
+                                "could not move off a profile that rejected the model during open",
+                                [
+                                  ("profile", sessions_core::jstr(id)),
+                                  ("error", sessions_core::jstr(sessions_core::error_message(err_sp))),
+                                ],
+                              )
+                              base_codec::json_null()
+                            }
+                          }
+                          match moved {
+                            base_codec::Json::Arr(m) => {
+                              let from_v = if m.length() > 0 { m[0] } else { base_codec::json_null() }
+                              let to_v = if m.length() > 1 { m[1] } else { base_codec::json_null() }
+                              self.log(
+                                a,
+                                "info",
+                                "model unsupported where it was to open; going on on another profile",
+                                [
+                                  ("profile", sessions_core::jstr(id)),
+                                  ("from", from_v),
+                                  ("to", to_v),
+                                  ("error", err_msg),
+                                ],
+                              )
+                              sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
+                            }
+                            base_codec::Json::Obj(_) if opt_str_is(
+                              sessions_core::str_of(sessions_core::jget(moved, "paused")),
+                              "session_cap",
+                            ) => {
+                              a.model_unsupported_tried = []
+                              let cap_err = base_codec::json_obj([
+                                ("message", err_msg),
+                                ("sessionCap", sessions_core::jbool(true)),
+                                (
+                                  "profile",
+                                  (sessions_core::jget(moved, "profile")).unwrap_or(sessions_core::jstr("")),
+                                ),
+                                (
+                                  "profileId",
+                                  (sessions_core::jget(moved, "profileId")).unwrap_or(sessions_core::jstr("")),
+                                ),
+                                (
+                                  "active",
+                                  (sessions_core::jget(moved, "active")).unwrap_or(sessions_core::jnum(0.0)),
+                                ),
+                                (
+                                  "cap",
+                                  (sessions_core::jget(moved, "cap")).unwrap_or(sessions_core::jnum(0.0)),
+                                ),
+                                (
+                                  "protection",
+                                  (sessions_core::jget(moved, "protection")).unwrap_or(sessions_core::jbool(false)),
+                                ),
+                              ])
+                              sk(effect::Exit::Failed(sessions_core::AskedError::new(cap_err).to_effect_error()))
+                            }
+                            _ => {
+                              a.model_unsupported_tried = []
+                              sk(effect::Exit::Failed(e))
+                            }
+                          }
+                        }
+                      }
+                    },
+                  )
+                  return
+                }
               }
               None => ()
             }
+            a.model_unsupported_tried = []
             sk(effect::Exit::Failed(e))
           }
         }
