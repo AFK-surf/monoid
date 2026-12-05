@@ -597,13 +597,9 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       }
       let entries = present::hw_arr(body, "entries")
       let came = entries.length()
-      let body_last = match base_codec::json_get(body, "last") {
-        Some(base_codec::Json::Num(n, _)) => {
-          let lv = n.to_int()
-          store::history_raise_last(self.db, st, id, lv)
-          lv
-        }
-        _ => 0
+      match base_codec::json_get(body, "last") {
+        Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, id, n.to_int())
+        _ => ()
       }
       self.history_caught_up(st, id, false)
       if came > 0 {
@@ -611,13 +607,16 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
         if self.has_open_chat_sub_for_thread(st, id) {
           self.outbox.tell(CoreEvent::OverlayApplied(st, id.to_string(), "chat_window"))
         }
-        // Only pre-parse Markdown when this page can affect the latest page (`Latest`/`After`)
-        // or when a ranged (`from=` / `before=`) page's actual `[min_n, max_n]` overlaps the
-        // latest window `[last - 49, last]` or `opens_at` window `[opens_at - 50, opens_at + 49]`.
-        let eff_last = if body_last > 0 { body_last } else { store::history_thread_last(self.db, st, id) }
+        // Use the O(log N) locally held max sequence (`store::log_max_n`, never remote `body.last`)
+        // so partial `After` catch-up pages warm the newest locally held entries immediately while
+        // older `from=` / `before=` pages outside both windows skip Markdown loading altogether.
+        let local_max = match store::log_max_n(self.db, "entry", st, id) {
+          sql::SqlResult::Ok(m) => m
+          sql::SqlResult::Err(_) => 0
+        }
         let is_ranged = path.contains("from=") || path.contains("before=")
         let should_warm = if !is_ranged {
-          true
+          local_max > 0
         } else {
           let mut min_n = 0
           let mut max_n = 0
@@ -641,11 +640,10 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
               _ => ()
             }
           }
-          self.md_ahead_range_overlaps(st, id, min_n, max_n, eff_last)
+          self.md_ahead_range_overlaps(st, id, min_n, max_n, local_max)
         }
         if should_warm {
-          let hint = if eff_last > 0 { Some(eff_last) } else { None }
-          self.md_ahead_thread(st, id, max_n_hint=hint)
+          self.md_ahead_thread(st, id, max_n_hint=Some(local_max))
         }
         self.history_entries_read(st, id)
       } else {

@@ -26,7 +26,7 @@ fn push_unique_chat_key(
 fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   let captured_epoch = sess.core.account_epoch
   // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes
-  let next_due = sess.sh.turn_taking(fn() -> Bool {
+  let mut next_due = sess.sh.turn_taking(fn() -> Bool {
     let shell_took = sess.sh.pump(0L)
     let secure_took = secure_drain()
     shell_took || secure_took
@@ -377,6 +377,17 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // a station's cloud moved: the lock's `monoidHint` (`cc_lock_brands.pion`)
   if sess.core.take_lock_brands_touched() {
     emit_topic_refresh(sess, "lock")
+  }
+  // Pre-parse at most one cooperative batch (8 items) of queued Markdown AFTER all pending
+  // `FrameOutbox` chat updates have been emitted; return `Some(1L)` while more batches remain
+  // so incoming UI calls always run before the next batch and `stop()` leaves 0 live timers.
+  if !sess.stopped && sess.core.md_ahead_has_work() {
+    if sess.core.md_ahead_step() {
+      next_due = match next_due {
+        Some(ms) if ms <= 1L => Some(ms)
+        _ => Some(1L)
+      }
+    }
   }
   next_due
 }

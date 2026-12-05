@@ -278,6 +278,20 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       None => ()
     }
+  } else if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" {
+    let k = p_str(p, 0) + " " + p_str(p, 1)
+    match self.entries.get(k) {
+      Some(all) if all.length() > 0 => {
+        let mut best = all[0].0
+        for i in 1..<all.length() {
+          if all[i].0 > best {
+            best = all[i].0
+          }
+        }
+        rows.push(base_codec::json_arr([base_codec::json_int(best)]))
+      }
+      _ => ()
+    }
   } else if stmt == "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n" {
     let k = p_str(p, 0) + " " + p_str(p, 1)
     let lo = p_int(p, 2)

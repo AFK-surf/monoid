@@ -1,18 +1,19 @@
-// Persistent per-station `MdStore` registry + background `MdAhead` pre-parsing
+// Persistent per-station `MdStore` registry + host-turn `MdAhead` pre-parsing
 // (1:1 with `client/core-ts/src/data.ts` `mdStore`/`flushMd` and `client/core-ts/src/md-ahead.ts`).
 //
 // - All stations share one account-level `store::MdStores` registry (`ClientCore.md_stores`,
 //   injected into `Slice1Router`), sharing one 32 MiB LRU budget across stations and flushed in
 //   one `sql::Burst` transaction via `flush_all_md_stores` after views are returned — keeping
 //   0 SQLite writes before first view.
-// - Background `md_ahead_thread(st, th)` pre-parses the latest page (50 entries, matching TS
-//   `channel-kinds.ts` `PAGE`) and opening window (first unread / saved `place`) of agent/notice
-//   replies brought by history backfill into `md_kept` in cooperative steps (`MD_AHEAD_STEP = 8`),
-//   re-queuing each step via `rt.fork_quiet_named` so ready interactive tasks always run between
-//   batches.
+// - `md_ahead_thread(st, th)` enqueues unparsed agent/notice replies from the latest locally held
+//   page (50 entries, matching TS `channel-kinds.ts` `PAGE`) and opening window (first unread /
+//   saved `place`) into a pure-data O(1) cursor queue with zero background fibers or timers.
+// - The host runtime (`drain_and_emit`) drains at most one batch (`MD_AHEAD_STEP = 8`) at the
+//   very end of each turn AFTER all pending `FrameOutbox` chat updates have been emitted, and
+//   returns `Some(1L)` while more items remain so incoming UI calls always run first and `stop()`
+//   leaves zero live fibers or timers immediately.
 
 import "base_codec"
-import "effect"
 import "present"
 import "sql"
 import "store"
@@ -32,9 +33,6 @@ struct MdAheadState {
   queue : Array[MdAheadItem]
   mut queue_head : Int
   queued : Map[String, Bool]
-  mut running : Bool
-  mut gen : Int
-  mut fiber : Option[effect::Fiber[Unit]]
 }
 
 fn MdAheadState::new() -> MdAheadState {
@@ -42,9 +40,6 @@ fn MdAheadState::new() -> MdAheadState {
     queue: [],
     queue_head: 0,
     queued: Map::new(),
-    running: false,
-    gen: 0,
-    fiber: None,
   }
 }
 
@@ -63,19 +58,16 @@ pub fn ClientCore::flush_all_md_stores(self : ClientCore) -> Unit {
   self.md_stores.flush_all()
 }
 
-/// Cancel any pending `MdAhead` background work, interrupt its parked fiber/timer, and clear its queue.
+/// Whether `MdAhead` has queued Markdown items waiting to be pre-parsed.
+pub fn ClientCore::md_ahead_has_work(self : ClientCore) -> Bool {
+  self.md_ahead.remaining() > 0
+}
+
+/// Cancel any pending `MdAhead` items and clear its queue (zero fibers/timers to clean up).
 fn ClientCore::md_ahead_reset(self : ClientCore) -> Unit {
-  self.md_ahead.gen += 1
   self.md_ahead.queue.clear()
   self.md_ahead.queue_head = 0
   self.md_ahead.queued.clear()
-  self.md_ahead.running = false
-  let fib = self.md_ahead.fiber
-  self.md_ahead.fiber = None
-  match fib {
-    Some(f) => f.interrupt()
-    None => ()
-  }
 }
 
 /// Remove queued `MdAhead` items for `(station, thread)` when `cache.clear` forgets that chat,
@@ -98,16 +90,6 @@ fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread 
     self.md_ahead.queue_head = 0
     for i in 0..<kept.length() {
       self.md_ahead.queue.push(kept[i])
-    }
-    if kept.length() == 0 {
-      self.md_ahead.gen += 1
-      self.md_ahead.running = false
-      let fib = self.md_ahead.fiber
-      self.md_ahead.fiber = None
-      match fib {
-        Some(f) => f.interrupt()
-        None => ()
-      }
     }
   }
 }
@@ -185,22 +167,22 @@ fn ClientCore::md_ahead_opens_at(self : ClientCore, station : String, thread : I
 }
 
 /// Whether a ranged history page (`from=` / `before=`) covering `[min_n, max_n]` overlaps
-/// either the thread's latest page `[last - MD_AHEAD_PAGE + 1, last]` or its opening window
-/// `[opens_at - MD_AHEAD_PAGE, opens_at + MD_AHEAD_PAGE - 1]`.
+/// either the locally held latest page `[local_max - MD_AHEAD_PAGE + 1, local_max]` or the
+/// thread's opening window `[opens_at - MD_AHEAD_PAGE, opens_at + MD_AHEAD_PAGE - 1]`.
 fn ClientCore::md_ahead_range_overlaps(
   self : ClientCore,
   station : String,
   thread : Int,
   min_n : Int,
   max_n : Int,
-  last : Int,
+  local_max : Int,
 ) -> Bool {
   if min_n <= 0 || max_n < min_n {
     return false
   }
-  if last > 0 {
-    let latest_from = if last > MD_AHEAD_PAGE { last - MD_AHEAD_PAGE + 1 } else { 1 }
-    if max_n >= latest_from && min_n <= last {
+  if local_max > 0 {
+    let latest_from = if local_max > MD_AHEAD_PAGE { local_max - MD_AHEAD_PAGE + 1 } else { 1 }
+    if max_n >= latest_from && min_n <= local_max {
       return true
     }
   }
@@ -214,10 +196,9 @@ fn ClientCore::md_ahead_range_overlaps(
   }
 }
 
-/// Enqueue unparsed agent/notice replies from the latest page (and opening window, if any) of
-/// `(station, thread)` for cooperative background Markdown pre-parsing (`md-ahead.ts` `thread`).
-/// When `max_n_hint` is provided (e.g. from `history_apply`'s `body.last`), skips the full-log
-/// `SELECT count(*), coalesce(max(n), 0)` span scan.
+/// Enqueue unparsed agent/notice replies from the latest locally held page (and opening window,
+/// if any) of `(station, thread)` for host-turn Markdown pre-parsing (`md-ahead.ts` `thread`).
+/// Uses O(log N) `store::log_max_n` (or caller's `max_n_hint`) instead of a full `count(*)` scan.
 pub fn ClientCore::md_ahead_thread(
   self : ClientCore,
   station : String,
@@ -226,8 +207,8 @@ pub fn ClientCore::md_ahead_thread(
 ) -> Unit {
   let max_n = match max_n_hint {
     Some(m) if m > 0 => m
-    _ => match store::log_span(self.db, "entry", station, thread) {
-      sql::SqlResult::Ok((count, m)) => if count > 0 && m > 0 { m } else { return }
+    _ => match store::log_max_n(self.db, "entry", station, thread) {
+      sql::SqlResult::Ok(m) => if m > 0 { m } else { return }
       sql::SqlResult::Err(_) => return
     }
   }
@@ -283,7 +264,6 @@ pub fn ClientCore::md_ahead_thread(
   let md = self.md_store_for(station)
   let kept = md.has_many(keys)
   let of_ = "t:" + thread.to_string()
-  let mut added = false
   for i in 0..<cands.length() {
     let (text, mk) = cands[i]
     if kept.get(mk).is_some() {
@@ -293,30 +273,20 @@ pub fn ClientCore::md_ahead_thread(
     if self.md_ahead.queued.get(qid).is_none() {
       self.md_ahead.queued.set(qid, true)
       self.md_ahead.queue.push(MdAheadItem::{ station, of_, text, key: mk })
-      added = true
     }
-  }
-  if added && !self.md_ahead.running {
-    self.md_ahead.running = true
-    let gen = self.md_ahead.gen
-    let fib = self.rt.fork_quiet_named("md-ahead", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.md_ahead_step_k(gen, fk)
-    })
-    self.md_ahead.fiber = Some(fib)
   }
 }
 
-fn ClientCore::md_ahead_step_k(self : ClientCore, gen : Int, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+/// Synchronously pre-parse and flush at most one batch (`MD_AHEAD_STEP = 8`) of queued Markdown
+/// items. Returns `true` if more items remain in the queue for a subsequent host turn.
+pub fn ClientCore::md_ahead_step(self : ClientCore) -> Bool {
   let rem = self.md_ahead.remaining()
-  if self.md_ahead.gen != gen || rem == 0 {
-    if self.md_ahead.gen == gen {
+  if rem == 0 {
+    if self.md_ahead.queue.length() > 0 {
       self.md_ahead.queue.clear()
       self.md_ahead.queue_head = 0
-      self.md_ahead.running = false
-      self.md_ahead.fiber = None
     }
-    k(effect::Exit::Succeeded(()))
-    return
+    return false
   }
   let batch_n = if rem < MD_AHEAD_STEP { rem } else { MD_AHEAD_STEP }
   let now = self.choose_now()
@@ -342,41 +312,5 @@ fn ClientCore::md_ahead_step_k(self : ClientCore, gen : Int, k : (effect::Exit[U
   for i in 0..<st_keys.length() {
     let _ = self.md_store_for(st_keys[i]).flush_turn()
   }
-  if self.md_ahead.gen != gen || self.md_ahead.remaining() == 0 {
-    if self.md_ahead.gen == gen {
-      self.md_ahead.running = false
-      self.md_ahead.fiber = None
-    }
-    k(effect::Exit::Succeeded(()))
-    return
-  }
-  // Yield across the host `Shell::turn` boundary via a 1 ms timer on a tracked fiber so
-  // `rt.idle()` becomes true, `FrameOutbox` chat updates flush, UI calls run first, and
-  // `md_ahead_reset()` / `stop()` can interrupt the parked timer immediately.
-  let fib = self.rt.fork_quiet_named("md-ahead", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    effect::sleep_k(1, fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Interrupted => {
-          if self.md_ahead.gen == gen {
-            self.md_ahead.running = false
-            self.md_ahead.fiber = None
-          }
-          fk(effect::Exit::Interrupted)
-          return
-        }
-        _ => ()
-      }
-      if self.md_ahead.gen != gen || self.md_ahead.remaining() == 0 {
-        if self.md_ahead.gen == gen {
-          self.md_ahead.running = false
-          self.md_ahead.fiber = None
-        }
-        fk(effect::Exit::Succeeded(()))
-        return
-      }
-      self.md_ahead_step_k(gen, fk)
-    })
-  })
-  self.md_ahead.fiber = Some(fib)
-  k(effect::Exit::Succeeded(()))
+  self.md_ahead.remaining() > 0
 }
