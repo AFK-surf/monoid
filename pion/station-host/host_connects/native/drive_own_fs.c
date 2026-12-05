@@ -100,12 +100,37 @@ static int hc_win_icu_local(const char *tz, int64_t ms, int *y, int *mo, int *d,
   return status <= 0;
 }
 
+static int hc_is_ascii_alpha(char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static int hc_is_ascii_digit(char c) {
+  return c >= '0' && c <= '9';
+}
+
+// Strict Microsoft CRT _tzset syntax: tzn[+|-]hh[:mm[:ss]][dzn]\0
 static int hc_win_is_crt_posix_tz(const char *tz) {
-  int n = 0;
-  while ((tz[n] >= 'A' && tz[n] <= 'Z') || (tz[n] >= 'a' && tz[n] <= 'z')) n++;
-  if (n < 3) return 0;
-  if (tz[n] == '+' || tz[n] == '-') n++;
-  return tz[n] >= '0' && tz[n] <= '9';
+  if (!hc_is_ascii_alpha(tz[0]) || !hc_is_ascii_alpha(tz[1]) || !hc_is_ascii_alpha(tz[2])) return 0;
+  const char *p = tz + 3;
+  if (*p == '+' || *p == '-') p++;
+  if (!hc_is_ascii_digit(*p)) return 0;
+  p++;
+  if (hc_is_ascii_digit(*p)) p++;
+  if (*p == ':') {
+    p++;
+    if (!hc_is_ascii_digit(*p)) return 0;
+    p++;
+    if (hc_is_ascii_digit(*p)) p++;
+    if (*p == ':') {
+      p++;
+      if (!hc_is_ascii_digit(*p)) return 0;
+      p++;
+      if (hc_is_ascii_digit(*p)) p++;
+    }
+  }
+  if (*p == '\0') return 1;
+  if (!hc_is_ascii_alpha(p[0]) || !hc_is_ascii_alpha(p[1]) || !hc_is_ascii_alpha(p[2])) return 0;
+  return p[3] == '\0';
 }
 
 int hc_zip_has_iana_tz(void) {

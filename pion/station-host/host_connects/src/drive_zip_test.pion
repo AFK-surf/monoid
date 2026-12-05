@@ -156,7 +156,7 @@ test "parity(zip-time): hardcoded 3-timezone (America/Chicago, UTC, Asia/Shangha
     let os_time = (os_dos & 0xFFFFL).to_int()
     let os_date = ((os_dos >> 16) & 0xFFFFL).to_int()
     debug_assert(os_date != d1980, "no-ICU OS local time must not drop to 1980-01-01")
-    for fallback_tz in ["America/Chicago", "Singapore"] {
+    for fallback_tz in ["America/Chicago", "Singapore", "ABCD6", "CST6/Unknown"] {
       debug_assert(hc_set_tz(fallback_tz.as_cstr()) == 0, "set fallback TZ " + fallback_tz)
       let zip = build_zip_bytes([
         ZipEntry::{ name: "folder/", data: Bytes::new(0), mtime_ms: 1717766055000L },
