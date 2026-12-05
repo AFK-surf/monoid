@@ -66,6 +66,17 @@ fn FormerHistory::drop_workspace(self : FormerHistory, ws : String) -> Unit {
   }
 }
 
+fn FormerHistory::sync_revoked(self : FormerHistory) -> Bool {
+  let kept = match filter_revoked_workspaces(self.target, self.owned) {
+    Ok(ids) => ids
+    Err(e) => { self.fail(e); return false }
+  }
+  if kept.length() < self.owned.length() {
+    for ws in self.owned.copy() { if !kept.contains(ws) { self.drop_workspace(ws) } }
+  }
+  true
+}
+
 fn FormerHistory::fail(self : FormerHistory,e : String) -> Unit {
   log_runtime_warn("former history import: " + e)
   self.stop()
@@ -112,6 +123,8 @@ fn FormerHistory::read(self : FormerHistory,key : String,k : (Option[base_codec:
 }
 
 fn FormerHistory::turn(self : FormerHistory, publishing : Map[String,Bool], changed : (String,Map[String,Bool]) -> Unit) -> Unit {
+  // A mount can replay pendingMe before the session installs its removal hook. Save checks at its write.
+  if !(self.next is FormerStep::Save(_, _)) && !self.sync_revoked() { return }
   match self.next {
     FormerStep::Page(table,after) => match self.page(table,after,changed) {
       Err(e) => self.fail(e)
@@ -214,6 +227,7 @@ fn FormerHistory::read_chunk(self : FormerHistory, log : FormerChunk) -> Unit {
 }
 
 fn FormerHistory::save_page(self : FormerHistory, log : FormerChunk, offset : Int, changed : (String,Map[String,Bool]) -> Unit) -> Unit {
+  if !self.sync_revoked() { return }
   if !self.owned.contains(former_workspace(log.station)) { self.next = FormerStep::NextLog; return }
   let end = if log.items.length()-offset > 128 { offset+128 } else { log.items.length() }
   let table = if log.thread { "entry" } else { "transcript" }

@@ -86,7 +86,8 @@ export function formerAccountCases(Core, Loopback, signedIn, untilFile, keptWork
     check("u-live", db => assert.equal(db.prepare("SELECT count(*) n FROM chat").get().n,1));
     assert.ok(fs.existsSync(path.join(dir,encodeURIComponent(thread + "/0"))));
   });
-  async function revokedHistory(t, restartOffline) {
+  async function revokedHistory(t, scenario) {
+    const restartOffline = scenario !== "live";
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "former-revoked-"));
     const cloud = await new Loopback().listen();
     cloud.cloudDown = true;
@@ -116,7 +117,7 @@ export function formerAccountCases(Core, Loopback, signedIn, untilFile, keptWork
     // Hold the revoked station's chunk until /v1/me has committed the removal.
     const fifo = storage(logs[0] + "/0");
     execFileSync("mkfifo", [fifo]);
-    let core = new Core(dir, cloud.origin);
+    let core = new Core(dir, scenario === "pendingMe" ? "" : cloud.origin);
     core.signal = t.signal;
     let writer;
     t.after(async () => {
@@ -135,8 +136,10 @@ export function formerAccountCases(Core, Loopback, signedIn, untilFile, keptWork
         await core.call(id++, "prefs.get");
       }
     }
-    cloud.cloudDown = false;
-    assert.equal((await core.call(id++, "cloud.sync", {workspace: keptWorkspace})).ok?.email, "lin@example.com");
+    if (scenario !== "pendingMe") {
+      cloud.cloudDown = false;
+      assert.equal((await core.call(id++, "cloud.sync", {workspace: keptWorkspace})).ok?.email, "lin@example.com");
+    }
     const accountFile = path.join(dir, "databases", "account-u-live.db");
     if (restartOffline) {
       await core.stop();
@@ -145,7 +148,8 @@ export function formerAccountCases(Core, Loopback, signedIn, untilFile, keptWork
         const meta = interrupted.prepare("SELECT value FROM meta WHERE key=?");
         assert.ok(meta.get("formerRows"));
         assert.equal(meta.get("imported"), undefined);
-        assert.deepEqual(JSON.parse(meta.get("membership:revoked_workspaces").value).revoked, [removed]);
+        const revoked = meta.get("membership:revoked_workspaces");
+        assert.deepEqual(revoked ? JSON.parse(revoked.value).revoked : [], scenario === "pendingMe" ? [] : [removed]);
       } finally { interrupted.close(); }
       fs.unlinkSync(fifo);
       fs.writeFileSync(fifo, items);
@@ -154,6 +158,17 @@ export function formerAccountCases(Core, Loopback, signedIn, untilFile, keptWork
     }
     fs.closeSync(writer);
     writer = undefined;
+    if (scenario === "pendingMe") {
+      const [account] = JSON.parse(fs.readFileSync(storage("accounts")));
+      cloud.cloudDown = false;
+      const response = await fetch(cloud.origin + "/v1/me", {headers: {Authorization: "Bearer " + account.access}});
+      assert.equal(response.status, 200);
+      const file = storage("device/choice");
+      const choice = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : {};
+      choice.pendingMe = {[account.sub]: await response.json()};
+      choice.pendingMeSessions = {[account.sub]: account.session};
+      fs.writeFileSync(file, JSON.stringify(choice));
+    }
     if (restartOffline) {
       core = new Core(dir, "");
       core.signal = t.signal;
@@ -166,15 +181,18 @@ export function formerAccountCases(Core, Loopback, signedIn, untilFile, keptWork
     const counts = station => ["entry", "transcript"].map(tbl =>
       db.prepare("SELECT count(*) AS n FROM " + tbl + " WHERE station=?").get(station).n);
     try {
+      assert.deepEqual(JSON.parse(db.prepare("SELECT value FROM meta WHERE key='membership:revoked_workspaces'").get().value).revoked, [removed]);
       assert.deepEqual(counts(gone), [0, 0]);
       assert.deepEqual(counts(kept), [129, 130]);
       assert.equal(db.prepare("SELECT value FROM meta WHERE key='imported'").get()?.value, "former records");
     } finally { db.close(); }
   }
   test("workspace revocation during former history import keeps removed rows out of SQLite",
-    { timeout: 40_000 }, t => revokedHistory(t, false));
+    { timeout: 40_000 }, t => revokedHistory(t, "live"));
   test("offline restart of an interrupted former history import respects committed workspace revocation",
-    { timeout: 40_000 }, t => revokedHistory(t, true));
+    { timeout: 40_000 }, t => revokedHistory(t, "restart"));
+  test("offline mount replays pendingMe before former history writes revoked workspace rows",
+    { timeout: 40_000 }, t => revokedHistory(t, "pendingMe"));
   test("sign-out, password sign-in and cold open keep a former account's records deleted", {timeout: 40_000}, async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(),"former-signed-out-"));
     const cloud = await new Loopback().listen();
