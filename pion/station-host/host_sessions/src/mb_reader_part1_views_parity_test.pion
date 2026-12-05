@@ -114,7 +114,7 @@ test "mb-reader-archive-look: archiveLook reports idle/shown/bound/pinned/waitin
   add_sess("bound", 2000, "ember", None)
   debug_assert(db.exec("INSERT INTO bindings(connect,session_key) VALUES('team','bound')").is_ok(), "binding")
   add_sess("pinned", 3000, "ember", None)
-  debug_assert(db.exec("INSERT INTO pins(viewer,session,at) VALUES('me@x','pinned',1); INSERT INTO archive_pin_rows(session,position) VALUES('pinned',1)").is_ok(), "pin")
+  debug_assert(db.exec("INSERT INTO pins(viewer,session,at) VALUES('me@x','pinned',1); INSERT OR IGNORE INTO archive_pin_rows(session,position) VALUES('pinned',1)").is_ok(), "pin")
   add_sess("slack-one", 7000, "team", None)
   add_sess("other-a", 1000, "ember", Some("ws-other"))
   add_sess("other-b", 1100, "ember", Some("ws-other"))
@@ -129,7 +129,7 @@ test "mb-reader-archive-look: archiveLook reports idle/shown/bound/pinned/waitin
   // Own chats: idle, recent, kept, hidden
   debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','idle','Idle',100),(2,'chat','CHAT','recent','Recent',100),(3,'chat','CHAT','kept','Kept',100),(4,'chat','CHAT','hidden','Hidden',100)").is_ok(), "own chats")
   debug_assert(db.exec("UPDATE threads SET hidden_at = 5 WHERE id = 4").is_ok(), "hidden")
-  debug_assert(db.exec("INSERT INTO kept_chats(viewer,thread) VALUES('me@x',3); INSERT INTO archive_keep_rows(thread,position) VALUES(3,1)").is_ok(), "kept")
+  debug_assert(db.exec("INSERT INTO kept_chats(viewer,thread) VALUES('me@x',3); INSERT OR IGNORE INTO archive_keep_rows(thread,position) VALUES(3,1)").is_ok(), "kept")
   debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1','person','p@x','m1',1200),(2,1,'message','2','person','p@x','m2',9800)").is_ok(), "msgs")
 
   // Session in 40 Slack threads: capped at 20 in archiveLook
