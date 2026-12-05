@@ -1,0 +1,377 @@
+import "base_codec"
+import "host_connects"
+import "host_upkeep"
+import "readops_core"
+import "sql_db"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+// Keyed async-safe mutexes (using Channel::close wakeups) for serializing per-workspace renames
+// (P1-3) and per-(thread, proposer, name) proposals (P1-5), plus external channel proposal delivery
+// with persistent `pending_proposals` outbox and echo reconciliation (P1-2).
+
+let NOTICE_MARK : String = "\u{2063}"
+
+struct KeyedLocks {
+  mu : Mutex[Map[String,Channel[Bool]]]
+}
+
+fn KeyedLocks::new() -> KeyedLocks {
+  KeyedLocks::{mu:Mutex::new(Map::new())}
+}
+
+fn KeyedLocks::try_acquire(self : KeyedLocks, key : String) -> Option[Channel[Bool]] {
+  let g = self.mu.lock()
+  let out = match g.get(key) {
+    Some(ch) => Some(ch)
+    None => {
+      g.set(key,Channel::new(1))
+      None
+    }
+  }
+  self.mu.unlock()
+  out
+}
+
+fn KeyedLocks::acquire(self : KeyedLocks, key : String) -> Unit {
+  while true {
+    match self.try_acquire(key) {
+      None => return
+      Some(ch) => { let _ = ch.recv() }
+    }
+  }
+}
+
+fn KeyedLocks::take_held(self : KeyedLocks, key : String) -> Option[Channel[Bool]] {
+  let g = self.mu.lock()
+  let out = match g.get(key) {
+    Some(ch) => {
+      let _ = g.remove(key)
+      Some(ch)
+    }
+    None => None
+  }
+  self.mu.unlock()
+  out
+}
+
+fn KeyedLocks::release(self : KeyedLocks, key : String) -> Unit {
+  match self.take_held(key) {
+    Some(ch) => ch.close()
+    None => ()
+  }
+}
+
+struct PendingProposalOutbox {
+  id : String
+  payload : base_codec::Json
+  posted_ts : Option[String]
+  base_n : Int64
+  sending : Bool
+  connect : String
+  created_at : Int64
+}
+
+fn is_definitely_not_sent_proposal(err : String) -> Bool {
+  let low = station_common::ascii_lower(err)
+  for tok in [
+    "channel_not_found","not_in_channel","is_archived","thread_not_found","missing_scope",
+    "invalid_auth","not_authed","account_inactive","permission","forbidden","unauthorized",
+    "rate_limited","ratelimited","msg_too_long"," 400"," 401"," 403"," 404"," 429",
+    "status 400","status 401","status 403","status 404","status 429",
+    "unknown connect","not connected","unsupported external surface",
+  ] {
+    if low.contains(tok) { return true }
+  }
+  false
+}
+
+fn get_pending_proposal_outbox(db : sql_db::Db, tid : base_codec::Json, author : String, name : String) -> Result[Option[PendingProposalOutbox],sql_db::SqlError] {
+  match db.first("SELECT id, payload, posted_ts, base_n, sending, connect, created_at FROM pending_proposals WHERE thread = ?1 AND author = ?2 AND name = ?3",[tid,base_codec::json_str(author),base_codec::json_str(name)])? {
+    Some(r) => {
+      let payload = match base_codec::json_parse(text_column(r,"payload")) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+      let posted_ts = match sql_db::row_val(r,"posted_ts") { Str(s) if s != "" => Some(s); _ => None }
+      let base_n = match sql_db::row_val(r,"base_n") { Num(v,_) => v.to_int64(); _ => 0L }
+      let sending = match sql_db::row_val(r,"sending") { Num(v,_) => v.to_int() == 1; _ => false }
+      let created_at = match sql_db::row_val(r,"created_at") { Num(v,_) => v.to_int64(); _ => 0L }
+      Ok(Some(PendingProposalOutbox::{id:text_column(r,"id"),payload,posted_ts,base_n,sending,connect:text_column(r,"connect"),created_at}))
+    }
+    None => Ok(None)
+  }
+}
+
+fn find_echo_entry_after(db : sql_db::Db, tid : base_codec::Json, base_n : Int64, proposal_id : String) -> Result[Option[(Int64,String)],sql_db::SqlError] {
+  let rows = db.all(
+    "SELECT e.n, e.ts, e.author_kind, e.text, COALESCE(e.proposal, ep.proposal) AS eff_proposal FROM entries e LEFT JOIN entry_proposals ep ON ep.thread = e.thread AND ep.n = e.n WHERE e.thread = ?1 AND e.n > ?2 AND e.kind = 'message' ORDER BY e.n DESC LIMIT 50",
+    [tid,sql_db::int64_to_json(base_n)],
+  )?
+  let link_marker = "#proposal=" + proposal_id
+  let plain_marker = "[#" + proposal_id + "]"
+  for r in rows {
+    let n = match sql_db::row_val(r,"n") { Num(v,_) => v.to_int64(); _ => 0L }
+    let ts = text_column(r,"ts")
+    match readops_core::parsed_proposal(sql_db::row_val(r,"eff_proposal")) {
+      Some(p) => {
+        if field(p,"id") == proposal_id { return Ok(Some((n,ts))) }
+        continue
+      }
+      None => ()
+    }
+    if text_column(r,"author_kind") == "person" { continue }
+    let txt = text_column(r,"text").trim()
+    if !txt.ends_with(NOTICE_MARK) { continue }
+    if txt.contains(link_marker) || txt.contains(plain_marker) {
+      return Ok(Some((n,ts)))
+    }
+  }
+  Ok(None)
+}
+
+fn find_existing_pending_proposal(db : sql_db::Db, tid : base_codec::Json, proposer : String, name : String) -> Result[Option[(Int64,String,base_codec::Json)],sql_db::SqlError] {
+  match db.first(
+    "SELECT o.n, e.ts, COALESCE(e.proposal, ep.proposal) AS proposal FROM open_proposals o JOIN entries e ON e.thread = o.thread AND e.n = o.n LEFT JOIN entry_proposals ep ON ep.thread = o.thread AND ep.n = o.n LEFT JOIN proposal_outcomes po ON po.thread = o.thread AND po.n = o.n WHERE o.thread = ?1 AND o.proposer = ?2 AND o.name = ?3 AND po.thread IS NULL ORDER BY o.n DESC LIMIT 1",
+    [tid,base_codec::json_str(proposer),base_codec::json_str(name)],
+  )? {
+    Some(ex) => match readops_core::parsed_proposal(sql_db::row_val(ex,"proposal")) {
+      Some(p) if field(p,"name") == name && field(p,"status") == "pending" => {
+        let n_val = match sql_db::row_val(ex,"n") { Num(v,_) => v.to_int64(); _ => 0L }
+        Ok(Some((n_val,text_column(ex,"ts"),p)))
+      }
+      _ => Ok(None)
+    }
+    None => Ok(None)
+  }
+}
+
+fn proposal_dedup_json(prop_id : String, name : String, tid : base_codec::Json, n : Int64, ts : String) -> String {
+  js_stringify(base_codec::json_obj([
+    ("proposed",base_codec::json_bool(true)),("deduplicated",base_codec::json_bool(true)),
+    ("id",base_codec::json_str(prop_id)),("name",base_codec::json_str(name)),
+    ("thread",tid),("n",sql_db::int64_to_json(n)),("ts",base_codec::json_str(ts)),
+    ("reminder",base_codec::json_str(PROPOSAL_REMINDER)),
+  ]))
+}
+
+fn send_external_proposal_live(w : World, data : String, home_ws : String, ws : String, session : String, comma_bridge : host_connects::CommaBridge, group_bridge : host_connects::GroupBridge, surface : String, connect_id : String, channel : String, thread_ts : String, marked_text : String) -> Result[String,String] {
+  if surface.starts_with("group:") {
+    group_post_message(w,group_bridge,data,session,"","",connect_id,ws,channel,thread_ts,marked_text,None,[])
+  } else if surface.starts_with("comma:") {
+    comma_post_message(w,comma_bridge,data,connect_id,ws,thread_ts,session,marked_text,None,[])
+  } else if surface.starts_with("slack:") {
+    host_connects::slack_post_message(w,data,connect_id,ws,home_ws,channel,thread_ts,marked_text)
+  } else if surface == "feishu" || surface.starts_with("feishu:") {
+    host_connects::feishu_post_message(w,data,connect_id,ws,home_ws,channel,optional(thread_ts),marked_text,[],None)
+  } else {
+    Err("unsupported external surface " + surface + " for proposal delivery")
+  }
+}
+
+fn pm_propose_core(db : sql_db::Db, events : MemberEvents, locks : KeyedLocks, words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, args : base_codec::Json, now : Int64, send_ext : (String,String,String,String,String) -> Result[String,String]) -> Result[String,String] {
+  let name = station_store::normalize_project(field(args,"name"))?
+  if name == "" { return Err("args.name is required to propose a new project") }
+  let note = match base_codec::json_get(args,"note") {
+    None | Some(Null) => None
+    Some(v) => normalize_note(v,false)?
+  }
+  let refs = match base_codec::json_get(args,"refs") {
+    None | Some(Null) => None
+    Some(v) => normalize_refs(v,false)?
+  }
+  let to_raw = field(args,"to").trim()
+  let thread_row = if to_raw != "" {
+    match peer_thread(db,cloud,ws,to_raw) { Ok(r) => r; Err(e) => return Err(e.message) }
+  } else {
+    match db.first("SELECT t.* FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 ORDER BY m.joined_at DESC, t.id DESC LIMIT 1",[base_codec::json_str(session)]) {
+      Ok(Some(r)) => r
+      Ok(None) => return Err("no conversation thread found for this session")
+      Err(e) => return Err(e.message)
+    }
+  }
+  let tid_val = sql_db::row_val(thread_row,"id")
+  let thread_id = match tid_val { Num(v,_) => v.to_int64(); _ => 0L }
+  let channel = text_column(thread_row,"channel")
+  let thread_ts = text_column(thread_row,"thread_ts")
+  let surface = text_column(thread_row,"surface")
+  let addr = channel + "/" + thread_ts
+  let connect_id = match db.first("SELECT connect, left_at FROM thread_sessions WHERE thread = ?1 AND session = ?2",[tid_val,base_codec::json_str(session)]) {
+    Ok(Some(m)) => {
+      if !(sql_db::row_val(m,"left_at") is Null) {
+        return Err("you left " + addr + ": cannot post a proposal there")
+      }
+      text_column(m,"connect")
+    }
+    Ok(None) => return Err("you are not a member of " + addr)
+    Err(e) => return Err(e.message)
+  }
+  if text_column(thread_row,"hidden_by") == "manual" {
+    return Err(addr + " was archived by hand: cannot post proposal")
+  }
+  let dedup_key = thread_id.to_string() + "\u{0}" + session + "\u{0}" + name
+  locks.acquire(dedup_key)
+  let res = pm_propose_locked(db,events,words,cloud,ws,session,thread_row,tid_val,thread_id,surface,connect_id,channel,thread_ts,name,note,refs,now,send_ext)
+  locks.release(dedup_key)
+  res
+}
+
+fn render_proposal_body(words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, thread_row : Map[String,base_codec::Json], thread_id : Int64, surface : String, prop_id : String, name : String, note : Option[String], refs : Option[Array[String]]) -> String {
+  let lines : Array[String] = [words.tr("station.proposal.title",[("name",name)])]
+  if surface != "chat" {
+    let home_key = text_column(thread_row,"home")
+    let link_base = peer_chat_link(cloud,ws,if home_key != "" { home_key } else { session })
+    if link_base != "" {
+      let sep = if link_base.contains("?") { "&" } else { "?" }
+      let with_t = if home_key == "" { link_base + sep + "thread=" + thread_id.to_string() } else { link_base }
+      lines.push(words.tr("station.proposal.confirmLink",[("link",with_t + "#proposal=" + prop_id)]))
+    } else {
+      lines.push(words.tr("station.proposal.confirmId",[("id",prop_id)]))
+    }
+  } else {
+    match note { Some(n) => lines.push(words.tr("station.proposal.note",[("note",n)])); None => () }
+    match refs { Some(rs) if rs.length() > 0 => lines.push(words.tr("station.proposal.refs",[("refs",rs.join(words.tr("station.proposal.refsSep",[])))])); _ => () }
+  }
+  lines.join("\n")
+}
+
+fn pm_propose_locked(db : sql_db::Db, events : MemberEvents, words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, thread_row : Map[String,base_codec::Json], tid_val : base_codec::Json, thread_id : Int64, surface : String, connect_id : String, channel : String, thread_ts : String, name : String, note : Option[String], refs : Option[Array[String]], now : Int64, send_ext : (String,String,String,String,String) -> Result[String,String]) -> Result[String,String] {
+  match find_existing_pending_proposal(db,tid_val,session,name) {
+    Ok(Some((n,ts,p))) => {
+      let _ = db.run("DELETE FROM pending_proposals WHERE thread = ?1 AND author = ?2 AND name = ?3",[tid_val,base_codec::json_str(session),base_codec::json_str(name)])
+      return Ok(proposal_dedup_json(field(p,"id"),name,tid_val,n,ts))
+    }
+    Ok(None) => ()
+    Err(e) => return Err(e.message)
+  }
+  if surface == "chat" {
+    let prop_id = "prop-" + match station_sys::random_hex(6) { Ok(h) => h; Err(_) => "000000000000" }
+    let p_fs : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(prop_id)),("name",base_codec::json_str(name))]
+    match note { Some(n) => p_fs.push(("note",base_codec::json_str(n))); None => () }
+    match refs { Some(rs) if rs.length() > 0 => p_fs.push(("refs",strs(rs))); _ => () }
+    p_fs.push(("proposer",base_codec::json_str(session)))
+    p_fs.push(("status",base_codec::json_str("pending")))
+    let prop_json = js_stringify(base_codec::json_obj(p_fs))
+    let text = render_proposal_body(words,cloud,ws,session,thread_row,thread_id,surface,prop_id,name,note,refs)
+    let inserted = db.tx(fn(t : sql_db::Db) -> Result[(Bool,String,Int64,String),sql_db::SqlError] {
+      match find_existing_pending_proposal(t,tid_val,session,name)? {
+        Some((en,ets,ep)) => return Ok((true,field(ep,"id"),en,ets))
+        None => ()
+      }
+      let msg = station_store::NewMessage::{
+        thread:thread_id,ts:None,author_kind:"agent",author:session,agent_identity:None,
+        text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,
+        proposal:Some(prop_json),at:now,
+      }
+      let (n,_) = station_store::insert_message_in_tx(t,msg)?
+      let n_json = sql_db::int64_to_json(n)
+      let _ = t.run("INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) VALUES (?1, ?2, ?3, ?4)",[tid_val,base_codec::json_str(session),base_codec::json_str(name),n_json])?
+      let ts = match t.first("SELECT ts FROM entries WHERE thread = ?1 AND n = ?2",[tid_val,n_json])? { Some(r) => text_column(r,"ts"); None => "" }
+      Ok((false,prop_id,n,ts))
+    })
+    let (dedup,final_id,n,ts) = match inserted { Ok(v) => v; Err(e) => return Err(e.message) }
+    if dedup { return Ok(proposal_dedup_json(final_id,name,tid_val,n,ts)) }
+    emit_proposal_resolved(events,tid_val)
+    return Ok(js_stringify(base_codec::json_obj([
+      ("proposed",base_codec::json_bool(true)),("id",base_codec::json_str(final_id)),("name",base_codec::json_str(name)),
+      ("thread",tid_val),("n",sql_db::int64_to_json(n)),("ts",base_codec::json_str(ts)),
+      ("reminder",base_codec::json_str(PROPOSAL_REMINDER)),
+    ])))
+  }
+  // External surface: persistent `pending_proposals` outbox + connector delivery + echo reconciliation.
+  let outbox = match get_pending_proposal_outbox(db,tid_val,session,name) { Ok(v) => v; Err(e) => return Err(e.message) }
+  let (prop_id,prop_json,base_n,sending,saved_ts) = match outbox {
+    Some(o) => (o.id,js_stringify(o.payload),o.base_n,o.sending,o.posted_ts)
+    None => {
+      let last_n = match db.first("SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread = ?1",[tid_val]) {
+        Ok(Some(r)) => match sql_db::row_val(r,"m") { Num(v,_) => v.to_int64(); _ => 0L }
+        _ => 0L
+      }
+      let pid = "prop-" + match station_sys::random_hex(6) { Ok(h) => h; Err(_) => "000000000000" }
+      let p_fs : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(pid)),("name",base_codec::json_str(name))]
+      match note { Some(n) => p_fs.push(("note",base_codec::json_str(n))); None => () }
+      match refs { Some(rs) if rs.length() > 0 => p_fs.push(("refs",strs(rs))); _ => () }
+      p_fs.push(("proposer",base_codec::json_str(session)))
+      p_fs.push(("status",base_codec::json_str("pending")))
+      let pjson = js_stringify(base_codec::json_obj(p_fs))
+      match db.run(
+        "INSERT OR IGNORE INTO pending_proposals (thread, author, name, id, payload, base_n, sending, connect, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
+        [tid_val,base_codec::json_str(session),base_codec::json_str(name),base_codec::json_str(pid),base_codec::json_str(pjson),sql_db::int64_to_json(last_n),base_codec::json_str(connect_id),sql_db::int64_to_json(now)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      (pid,pjson,last_n,false,None)
+    }
+  }
+  let text = render_proposal_body(words,cloud,ws,session,thread_row,thread_id,surface,prop_id,name,note,refs)
+  let mut posted_ts = saved_ts
+  if posted_ts.is_none() && sending {
+    match find_echo_entry_after(db,tid_val,base_n,prop_id) {
+      Ok(Some((en,ets))) => {
+        let attached = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+          let en_j = sql_db::int64_to_json(en)
+          let _ = t.run("INSERT OR IGNORE INTO entry_proposals (thread, n, proposal) VALUES (?1, ?2, ?3)",[tid_val,en_j,base_codec::json_str(prop_json)])?
+          let _ = t.run("INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) VALUES (?1, ?2, ?3, ?4)",[tid_val,base_codec::json_str(session),base_codec::json_str(name),en_j])?
+          let _ = t.run("DELETE FROM pending_proposals WHERE thread = ?1 AND author = ?2 AND name = ?3",[tid_val,base_codec::json_str(session),base_codec::json_str(name)])?
+          Ok(())
+        })
+        match attached { Ok(_) => (); Err(e) => return Err(e.message) }
+        emit_proposal_resolved(events,tid_val)
+        return Ok(proposal_dedup_json(prop_id,name,tid_val,en,ets))
+      }
+      Ok(None) => return Err("proposal post receipt is uncertain (external send was already attempted without a saved ts): paused to avoid duplicate messages — wait for the channel echo to reconcile, or ask a member to confirm/create the project directly in still.fail")
+      Err(e) => return Err(e.message)
+    }
+  }
+  if posted_ts.is_none() {
+    match db.run("UPDATE pending_proposals SET sending = 1 WHERE thread = ?1 AND author = ?2 AND name = ?3",[tid_val,base_codec::json_str(session),base_codec::json_str(name)]) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    match send_ext(surface,connect_id,channel,thread_ts,text + NOTICE_MARK) {
+      Ok(ts_out) => {
+        if ts_out.trim() == "" {
+          return Err("proposal post receipt is uncertain (external send returned empty ts): paused to avoid duplicate messages")
+        }
+        posted_ts = Some(ts_out)
+        let _ = db.run("UPDATE pending_proposals SET posted_ts = ?1 WHERE thread = ?2 AND author = ?3 AND name = ?4",[base_codec::json_str(ts_out),tid_val,base_codec::json_str(session),base_codec::json_str(name)])
+      }
+      Err(e) => {
+        if is_definitely_not_sent_proposal(e) {
+          let _ = db.run("DELETE FROM pending_proposals WHERE thread = ?1 AND author = ?2 AND name = ?3",[tid_val,base_codec::json_str(session),base_codec::json_str(name)])
+        }
+        return Err(e)
+      }
+    }
+  }
+  let final_ts = posted_ts.unwrap_or("")
+  let persisted = db.tx(fn(t : sql_db::Db) -> Result[(Int64,String),sql_db::SqlError] {
+    let msg = station_store::NewMessage::{
+      thread:thread_id,ts:Some(final_ts),author_kind:"agent",author:session,agent_identity:None,
+      text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,
+      proposal:Some(prop_json),at:now,
+    }
+    let (n,fresh) = station_store::insert_message_in_tx(t,msg)?
+    let n_j = sql_db::int64_to_json(n)
+    if !fresh {
+      let cur_p = match t.first("SELECT COALESCE(e.proposal, ep.proposal) AS eff_proposal FROM entries e LEFT JOIN entry_proposals ep ON ep.thread = e.thread AND ep.n = e.n WHERE e.thread = ?1 AND e.n = ?2",[tid_val,n_j])? {
+        Some(r) => readops_core::parsed_proposal(sql_db::row_val(r,"eff_proposal"))
+        None => None
+      }
+      match cur_p {
+        None => { let _ = t.run("INSERT OR IGNORE INTO entry_proposals (thread, n, proposal) VALUES (?1, ?2, ?3)",[tid_val,n_j,base_codec::json_str(prop_json)])? }
+        Some(ep) if field(ep,"id") != prop_id => return Err(reject("entry at ts " + final_ts + " already carries a different proposal (" + field(ep,"id") + "): keeping outbox intact"))
+        Some(_) => ()
+      }
+    }
+    let _ = t.run("INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) VALUES (?1, ?2, ?3, ?4)",[tid_val,base_codec::json_str(session),base_codec::json_str(name),n_j])?
+    let _ = t.run("DELETE FROM pending_proposals WHERE thread = ?1 AND author = ?2 AND name = ?3",[tid_val,base_codec::json_str(session),base_codec::json_str(name)])?
+    Ok((n,final_ts))
+  })
+  let (n,ts) = match persisted { Ok(v) => v; Err(e) => return Err(e.message) }
+  emit_proposal_resolved(events,tid_val)
+  Ok(js_stringify(base_codec::json_obj([
+    ("proposed",base_codec::json_bool(true)),("id",base_codec::json_str(prop_id)),("name",base_codec::json_str(name)),
+    ("thread",tid_val),("n",sql_db::int64_to_json(n)),("ts",base_codec::json_str(ts)),
+    ("reminder",base_codec::json_str(PROPOSAL_REMINDER)),
+  ])))
+}

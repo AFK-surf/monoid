@@ -106,9 +106,7 @@ fn presets_candidates(data : String, presets : Array[base_codec::Json], here : (
       match session_of_gitdir(where_) { Some(s) if !sessions.contains(s) => sessions.push(s); _ => () }
       match station_sys::stat_raw(file) { Some(st) => { let at = stat_mtime(st); if at > last { last = at } }; None => () }
     }
-    let config = match station_sys::read_file_strict(git + "/config") { Ok(b) => b.to_string(); Err(_) => "" }
     let repo = match repo_origin_of(path) { Some(r) => base_codec::json_str(r); None => base_codec::json_null() }
-    let _ = config
     let key = match repo { Str(r) => r; _ => path }
     if keys.contains(key) { continue }
     keys.push(key)
@@ -167,14 +165,38 @@ fn presets_error(status : Int, e : String) -> host_http::Reply {
 
 // The presets' routes (api/routes/presets.ts) for one who asks in workspace `ws` (`None`: the station's own door, the
 // home workspace's): Some answers, `changed` set where devices are to read them again (`presets`).
-fn presets_route(at : PresetsAt, data : String, method : String, path : String, body : String, sub : String, email : String, read_only : Bool, now : Int64, home_dir : String) -> Option[(host_http::Reply,Bool)] {
+fn presets_route(at : PresetsAt, data : String, method : String, path : String, body : String, sub : String, email : String, read_only : Bool, now : Int64, home_dir : String, clones : Option[PresetClones] = None, ws_id : String = "", w_opt : Option[World] = None, s_opt : Option[Scope] = None, events : Option[MemberEvents] = None) -> Option[(host_http::Reply,Bool)] {
   let parts = path.split("/")
   if parts.length() < 2 || parts[1] != "presets" { return None }
   let json_body = fn() -> Result[base_codec::Json,String] { match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(v) => Ok(v); Err(_) => Err("invalid JSON") } }
   if method == "GET" && path == "/presets" {
     let listed = presets_listed(at)
     let offered = presets_candidates(data,presets_list(at),fn(s : String) -> Bool { at.me != "" && (s == at.me || s.ends_with("/" + at.me)) })
-    return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("presets",base_codec::json_arr(listed)),("candidates",base_codec::json_arr(offered)),("clones",base_codec::json_arr([]))]))),false))
+    let clone_list = match clones { Some(c) => c.list(ws_id); None => [] }
+    return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("presets",base_codec::json_arr(listed)),("candidates",base_codec::json_arr(offered)),("clones",base_codec::json_arr(clone_list))]))),false))
+  }
+  if method == "POST" && path == "/presets/clone" {
+    if read_only { return Some((presets_error(403,"read-only members cannot clone repositories"),false)) }
+    let input = match json_body() { Ok(v) => v; Err(e) => return Some((presets_error(400,e),false)) }
+    match (clones,w_opt,s_opt) {
+      (Some(c),Some(w),Some(s)) => {
+        return Some(match c.start(w,s,data,ws_id,prop(input,"url"),email,now,events) {
+          Ok(ans) => (reply(200,base_codec::json_stringify(ans)),false)
+          Err(e) => (presets_error(400,e),false)
+        })
+      }
+      _ => return Some((presets_error(503,"repository cloning is unavailable"),false))
+    }
+  }
+  if method == "DELETE" && parts.length() == 4 && parts[2] == "clones" && preset_id_ok(parts[3]) {
+    if read_only { return Some((presets_error(403,"read-only members cannot clone repositories"),false)) }
+    match clones {
+      Some(c) => {
+        if !c.drop(ws_id,parts[3],events) { return Some((presets_error(404,"no clone " + parts[3]),false)) }
+        return Some((reply(200,"{\"ok\":true}"),false))
+      }
+      None => return Some((presets_error(404,"no clone " + parts[3]),false))
+    }
   }
   if method == "GET" && path == "/presets/kept" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_kept(at,sub,email)))]))),false)) }
   if method == "GET" && path == "/presets/others" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_others(at,sub,email)))]))),false)) }

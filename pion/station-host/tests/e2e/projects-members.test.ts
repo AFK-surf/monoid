@@ -99,3 +99,131 @@ test("a workspace's projects and presets over the member door: kept where Node k
     await station.stop();
   }
 });
+
+async function mcpTool(port: number, token: string, name: string, args: unknown) {
+  const method = name === "tools/list" ? "tools/list" : "tools/call";
+  const params = name === "tools/list" ? {} : { name, arguments: args };
+  const r = await fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return (await r.json()) as any;
+}
+
+const mcpSaid = (j: any) => ({ text: j.result?.content?.[0]?.text as string, error: j.result?.isError === true });
+
+test("project_manage MCP, proposals/resolve, projects/rename|merge, and presets/clone over real host", { skip, timeout: 90000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({
+    language: "en",
+    profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+  });
+  const membership = {
+    workspace: "w1",
+    workspace_name: "Home",
+    name: "a",
+    peers: [{ id: a.id, name: "a", ips: [] }],
+    grant_keys: grantKeys,
+    joined: [{ workspace: "w2", workspace_name: "Other", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], revocations: [] }],
+  };
+  const p = await plane(() => ({ ...membership, workspaces: membership.joined }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const station = await launch(a.data, a.app, { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const [memberEp, viewerEp, otherWsEp] = [await bound(), await bound(), await bound()];
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const member = (await openAdminConn(memberEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", memberEp.id(), "member", { sub: "user-lin", email: "lin@example.com" }))).conn;
+    const viewer = (await openAdminConn(viewerEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", viewerEp.id(), "viewer", { sub: "user-ann", email: "ann@example.com" }))).conn;
+    const otherWs = (await openAdminConn(otherWsEp, a.id, `127.0.0.1:${port}`, signMemberJwt("w2", otherWsEp.id(), "member", { sub: "user-bob", email: "bob@example.com" }))).conn;
+
+    const made = await ask(member, "POST", "/sessions", { runtime: "claude", profile: "p", title: "pm chat" });
+    assert.equal(made.status, 200, made.text);
+    const key = made.json.key as string;
+    const thread = made.json.thread.id as number;
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    const row = db.prepare("SELECT token FROM sessions WHERE key = ?").get(key) as { token: string };
+
+    // 1. project_manage is exposed in tools/list and rejects direct create.
+    const listedTools = (await mcpTool(station.door, row.token, "tools/list", {})).result.tools.map((t: any) => t.name);
+    assert.ok(listedTools.includes("project_manage"), `project_manage missing: ${listedTools}`);
+    const badCreate = mcpSaid(await mcpTool(station.door, row.token, "project_manage", { action: "create", args: { name: "Nope" } }));
+    assert.ok(badCreate.error && badCreate.text.includes("propose"), badCreate.text);
+
+    // 2. project_manage(propose) creates proposal + deduplicates retry.
+    const prop1 = mcpSaid(await mcpTool(station.door, row.token, "project_manage", { action: "propose", args: { name: "Alpha", note: "alpha note", refs: ["https://alpha.example"] } }));
+    assert.ok(!prop1.error, prop1.text);
+    const prop1Json = JSON.parse(prop1.text);
+    assert.equal(prop1Json.proposed, true);
+    assert.equal(prop1Json.name, "Alpha");
+    const propDup = JSON.parse(mcpSaid(await mcpTool(station.door, row.token, "project_manage", { action: "propose", args: { name: "Alpha" } })).text);
+    assert.equal(propDup.deduplicated, true);
+
+    // 3. POST /threads/:id/proposals/:n/resolve enforces read-only 403 & cross-workspace 404, then accepts.
+    assert.equal((await ask(viewer, "POST", `/threads/${thread}/proposals/${prop1Json.n}/resolve`, { action: "accept" })).status, 403);
+    assert.equal((await ask(otherWs, "POST", `/threads/${thread}/proposals/${prop1Json.n}/resolve`, { action: "accept" })).status, 404);
+    const resolved = await ask(member, "POST", `/threads/${thread}/proposals/${prop1Json.n}/resolve`, { action: "accept" });
+    assert.equal(resolved.status, 200, resolved.text);
+    assert.equal(resolved.json.proposal.status, "accepted");
+    assert.equal(resolved.json.proposal.resolvedProject, "Alpha");
+    assert.equal(resolved.json.alreadyResolved, false);
+    const infoText = () => readFileSync(join(a.data, "agent", "PROJECTS.jsonl"), "utf8");
+    assert.ok(infoText().includes('"name":"Alpha"'), infoText());
+
+    // 4. project_manage(set_info, reclassify, list).
+    const setInfo = mcpSaid(await mcpTool(station.door, row.token, "project_manage", { action: "set_info", args: { name: "Alpha", note: "updated note" } }));
+    assert.ok(!setInfo.error, setInfo.text);
+    assert.equal(JSON.parse(setInfo.text).info.note, "updated note");
+    const badSetInfo = mcpSaid(await mcpTool(station.door, row.token, "project_manage", { action: "set_info", args: { name: "Ghost", note: "x" } }));
+    assert.ok(badSetInfo.error, badSetInfo.text);
+
+    const rc = JSON.parse(mcpSaid(await mcpTool(station.door, row.token, "project_manage", { action: "reclassify", args: { items: [{ chat: "self", project: "Alpha", tags: ["backend"] }] } })).text);
+    assert.equal(rc.ok, 1);
+    assert.equal(rc.updated, 1);
+    const listed = JSON.parse(mcpSaid(await mcpTool(station.door, row.token, "project_manage", { action: "list" })).text);
+    assert.ok(listed.projects.some((x: any) => x.name === "Alpha" && x.count === 1 && x.note === "updated note"), JSON.stringify(listed));
+
+    // 5. POST /projects/rename & POST /projects/merge (threads + PROJECTS.jsonl + preset_projects + read-only 403).
+    assert.equal((await ask(member, "PUT", "/preset-projects", { presetProjects: { p1: { project: "Alpha", rev: 1, at: 10 } } })).status, 200);
+    assert.equal((await ask(viewer, "POST", "/projects/rename", { from: "Alpha", to: "Gamma" })).status, 403);
+    const renamed = await ask(member, "POST", "/projects/rename", { from: "Alpha", to: "Gamma" });
+    assert.equal(renamed.status, 200, renamed.text);
+    assert.equal(renamed.json.local.updated, 1);
+    assert.ok(infoText().includes('"name":"Gamma"'), infoText());
+    const ppAfter = await ask(member, "GET", "/preset-projects");
+    assert.equal(ppAfter.json.presetProjects.p1.project, "Gamma");
+    assert.equal(ppAfter.json.presetProjects.p1.rev, 1);
+    assert.ok(typeof ppAfter.json.presetProjects.p1.ren === "number");
+
+    assert.equal((await ask(member, "PUT", "/projects/info", { name: "Target", note: "dest" })).status, 200);
+    assert.equal((await ask(viewer, "POST", "/projects/merge", { from: "Gamma", to: "Target" })).status, 403);
+    const merged = await ask(member, "POST", "/projects/merge", { from: "Gamma", to: "Target" });
+    assert.equal(merged.status, 200, merged.text);
+    assert.equal(merged.json.local.updated, 1);
+    assert.equal((db.prepare("SELECT project FROM threads WHERE id = ?").get(thread) as { project: string }).project, "Target");
+    db.close();
+
+    // 6. POST /presets/clone & DELETE /presets/clones/:id (validation, read-only 403, cached "there", 404 drop).
+    assert.equal((await ask(viewer, "POST", "/presets/clone", { url: "AFK-surf/monoid" })).status, 403);
+    assert.equal((await ask(viewer, "DELETE", "/presets/clones/c-abc12")).status, 403);
+    assert.equal((await ask(member, "POST", "/presets/clone", { url: "file:///etc/passwd" })).status, 400);
+    assert.equal((await ask(member, "POST", "/presets/clone", { url: "-u evil" })).status, 400);
+    assert.equal((await ask(member, "DELETE", "/presets/clones/c-missing")).status, 404);
+    const cachedRepo = join(a.data, "repos", "demo-repo");
+    mkdirSync(join(cachedRepo, ".git"), { recursive: true });
+    writeFileSync(join(cachedRepo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/demo-repo.git\n');
+    const there = await ask(member, "POST", "/presets/clone", { url: "acme/demo-repo" });
+    assert.equal(there.status, 200, there.text);
+    assert.equal(there.json.state, "there");
+    assert.equal(there.json.repo, "github.com/acme/demo-repo");
+  } finally {
+    await memberEp.close();
+    await viewerEp.close();
+    await otherWsEp.close();
+    await station.stop();
+  }
+});

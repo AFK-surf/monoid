@@ -278,11 +278,15 @@ the station's own door reads a chat's files as a member's does (`session_files_l
 
 A workspace's projects are its agent home's PROJECTS.jsonl in Node's lines byte for byte (`projects_jsonl.pion`,
 `projects_info.pion`: info.ts's watermarks, deletions and decision ids; each write made on what it read and read again
-when the file changed meanwhile, a private file kept 0600): `GET/PUT /projects/info` and a person's
-`PUT /threads/:id/classification` (locked against agents, its project registered) are `projects_routes.pion`; each
-person's default project per preset is the store's `preset_projects` with its rename watermarks (`preset_projects.pion`,
-preset-records.ts and preset-projects.ts); presets are the workspace's `presets.json` (`presets*.pion`, `preset_records.pion`),
-chat_configure's `preset` taken from it. `tests/e2e/projects-members.test.ts` checks them on the real host.
+when the file changed meanwhile, a private file kept 0600): `GET/PUT /projects/info`, a person's
+`PUT /threads/:id/classification` (locked against agents, its project registered), `POST /threads/:id/proposals/:id/resolve`
+(`proposals_resolve.pion`), `POST /projects/rename` and `POST /projects/merge` (`projects_rename*.pion`, peer
+`thread.classify` rename fan-out), and the `project_manage` MCP tool (`project_manage.pion`, 6 actions) live in
+`projects_routes.pion` and `host_sessions`; each person's default project per preset is the store's `preset_projects`
+with its rename watermarks (`preset_projects.pion`, preset-records.ts and preset-projects.ts); presets and background
+git clones (`POST /presets/clone`, `DELETE /presets/clones/:id`) are `presets*.pion`, `preset_records.pion`, and
+`preset_clones.pion`, chat_configure's `preset` taken from it. `tests/e2e/projects-members.test.ts` checks them on the
+real host.
 
 Rig device tunnels run over `host_mesh`'s multi-stream `stillfail/http/1` acceptor (`forward_plane.pion`, keeping the control connection accept loop alive and reclaiming single streams via `DuplexQueue` + `front_link` dual-FIN without closing the parent connection), authorized strictly by authenticated mesh peer station ID into `host_devices` (`rig_cloud.pion` + `rig_handlers.pion`). `host_devices` aligns 1:1 with Node `<data>/mesh/cloud.json` (`rig` + `joined[].rig`) and `<data>/rig/grants.json` (Ed25519-signed devices defaulting to `open: false`, signed `settings`/`deviceSettings`, `scopedGrants`/`scopedRevoked`), partitions rigs strictly by `(workspace, station)`, keeps `probe: true` zero-dial without renewing `last-used`, and cuts active tunnels immediately on `reload_rig_grants`, revocation, device detach/rebind, or workspace leave (`run_rig_cloud_sync_watcher` + `peer_duplex_check`).
 
