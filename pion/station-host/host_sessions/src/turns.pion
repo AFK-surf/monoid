@@ -129,10 +129,12 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
 
 fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None) -> Result[Unit,String] {
   cancel_waiting(owner,key)
+  let profile_id = text_column(row,"profile")
+  owner.borrow.take_slot(key,profile_id)?
   let (spec,home,instructions) = match preplanned {
     Some(p) => p
     None => {
-      let lent = owner.borrow.take(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"))?
+      let lent = owner.borrow.take(w,owner,profile_id,text_column(row,"runtime"),text_column(row,"ws"))?
       plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent)?
     }
   }
@@ -140,7 +142,6 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
-  let profile_id = text_column(row,"profile")
   prior.push(profile_id)
   let steerable = !compact && (spec.runtime is Claude || is_bridge_wire_runtime(text_column(row,"runtime")))
   let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
@@ -153,6 +154,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
         match warm_start(w,s,owner,row,bin,spec,WarmTurn::{input:input,prompt:prompt}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
         // (the turn asked to stop ends with its process, as one started for it would: Claude Code's goes on warm)
         owner.active.set(key,if claude { run } else { Running::{..run,stop:owner.warm[key].stop} })
+        owner.borrow.sync_local_active(owner)
         return Ok(())
       }
       _ => ()
@@ -162,11 +164,13 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     let req = CodexTurn::{input:input,options:spec.mcp_config_json.unwrap_or("{}"),prompt:prompt,stop:stop}
     match start_codex(w,s,owner,profile_id,spec,req) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
     owner.active.set(key,run)
+    owner.borrow.sync_local_active(owner)
     return Ok(())
   }
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
       owner.active.set(key,run)
+      owner.borrow.sync_local_active(owner)
       let box = owner.box
       spawn(s,fn() -> Unit {
         let done = match run_bridge_runtime(w,move spec,prompt,stop,input) { Ok(_) => None; Err(err) => Some(err) }
@@ -178,6 +182,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     _ => ()
   }
   owner.active.set(key,run)
+  owner.borrow.sync_local_active(owner)
   let box = owner.box
   spawn(s,fn() -> Unit {
     let done = match run_child(w,move spec,prompt,stop,input) { Ok(_) => None; Err(err) => Some(err) }

@@ -326,6 +326,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_host_routes(w,routes,data,local_admin,parts,resources)
               register_updates_check(routes,app,admin_pool,local_admin)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,share=Some(share))
+              register_copilot_door(routes,data,share)
               register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
               register_drive_routes(w,routes,data,admin_pool,drive_state,local_admin)
               register_screens_browser_routes(w,routes,data,move scr_connects,local_admin)

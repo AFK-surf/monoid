@@ -113,8 +113,8 @@ The overview is one for the station's own door and a member's (`overview_admin.p
 stations a share names, this one and those of their workspace, a home member's too), told to each member stream's
 device whenever it changes for them, and whole to a stream that comes back (`first_told`). Members' profile routes
 (`profiles_member.pion`: `GET /overview`, `POST /profiles/claude-token`, `/profiles/:id/login-token`, `/check`,
-`/quota`, `/share`) keep what comes of them on the sessions actor, the store's one writer; what blocks (Anthropic asked
-of a token, `claude auth status`, a `claude setup-token` login's one-turn `claude -p` probe, a copy's host asked
+`/quota`, `/reset-quota`, `/share`) keep what comes of them on the sessions actor, the store's one writer; what blocks (Anthropic asked
+of a token, `claude auth status`, a `claude setup-token` login's one-turn `claude -p` probe, multi-runtime `CheckAny`/`QuotaAny` probes in `profile_check.pion`/`profile_quota.pion`/`profile_quota_agy_kiro.pion`, a copy's host asked
 `share.status`) runs on the wait pool (`profile_jobs.pion`, `claude_token.pion`) and names the member it answers by a
 token alone. A token login's allowance follows accounts/index.ts (`TokenQuotas`: probed at once when none was told of
 this login, by hand a minute after the last, else hourly and not while a turn tells it, asked every five minutes while a
@@ -137,7 +137,8 @@ over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<d
 copies in `config.json` in Node's format, and lends a subscription's login for each process a borrower starts
 (host_sessions `borrow.pion`: a turn on a copy waits for its lend; a Codex login is renewed first by the app-server
 running on it here, an Antigravity CLI sign-in by `agy models` on the share actor's renewer thread (`share_agy.pion`),
-a lend waiting 10 s at most). A share is lent only in the workspace its request was admitted in.
+a borrowed Copilot subscription leases an expiring API credential via `share.copilotLease` offloaded to `CopilotExchanger` (`share_copilot.pion`) and streams through the hijacked `/copilot-api/:key/:profile/*` door (`host_main/src/copilot_door.pion` + `hn_http_stream_to_fd`),
+a lend waiting 10 s at most). Cross-station account concurrency limits coordinate over `share.slotClaim`, `share.slotRelease`, `share.slotRenew`, and `share.slots` (`share_slots.pion`, combining host local active sessions with remote peer slots and waking `host_sessions` on slot release); `share.quotaReset` and symlink-safe atomic `share.get`/`share.put` for shared skills live in `share_reset_put.pion`. A share is lent only in the workspace its request was admitted in.
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
 

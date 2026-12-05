@@ -108,6 +108,7 @@ fn pending_batches(db : sql_db::Db, notices : InboxNotices) -> Result[Array[Inpu
 }
 
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Result[Unit,String] {
+  owner.borrow.reconcile_slots(owner)
   let batches = match pending_batches(db,owner.notices) { Ok(v) => v; Err(err) => return Err(err.message) }
   for batch in batches {
     let row = batch.session
@@ -119,7 +120,26 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
     let rt = text_column(row,"runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
-    if running.is_none() && owner.borrow.waits(w,owner,text_column(row,"profile"),rt,text_column(row,"ws")) { continue }
+    let mut prof_id = text_column(row,"profile")
+    let pinned = sql_db::row_val(row,"profile_pinned") is Num(n,_) && n != 0.0
+    if running.is_none() {
+      // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.
+      if !pinned && owner.borrow.is_slot_capped(w,key,prof_id) {
+        let listed = match sql_db::row_val(row,"profiles") { Str(sv) => match base_codec::json_parse(sv) { Ok(Arr(items)) => string_items(base_codec::json_arr(items)); _ => [] }; _ => [] }
+        match select_profile(w,db,owner,rt,optional(text_column(row,"model")),optional(text_column(row,"ws")),listed,[prof_id],false) {
+          Ok(next_p) if next_p.id != prof_id => {
+            let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",[base_codec::json_str(next_p.id),base_codec::json_str(key),base_codec::json_str(prof_id)])
+            row.set("profile",base_codec::json_str(next_p.id))
+            row.set("runtime_session_id",base_codec::json_null())
+            owner.borrow.release_slot(key)
+            prof_id = next_p.id
+          }
+          _ => ()
+        }
+      }
+      if owner.borrow.waits_slot(w,owner,key,prof_id,pinned) { continue }
+      if owner.borrow.waits(w,owner,prof_id,rt,text_column(row,"ws")) { continue }
+    }
     let keyarg = base_codec::json_str(key)
     let (prefix,told) = choices(db,keyarg)?
     let prompt = user_line(prefix+batch.messages.join("\n"))
@@ -140,6 +160,8 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         e.store("startTurnFor",[base_codec::json_str(turn),keyarg,base_codec::json_str(kind),by])?
         match start_runner(w,s,e,db,owner,row,key,turn,prompt,false) {
           Err(err) => {
+            owner.borrow.release_slot(key)
+            owner.borrow.sync_local_active(owner)
             owner.failed_input.set(key,newest)
             finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,opener=owner.opener)?
           }

@@ -12,9 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#include <winsock2.h>
 #define strncasecmp _strnicmp
 #else
+#include <errno.h>
+#include <poll.h>
 #include <strings.h>
+#include <sys/socket.h>
 #endif
 
 #define HN_REDIRECTS 5
@@ -381,4 +385,181 @@ void *hn_http_bytes(const char *method, const char *url, const char *headers, co
   rs.body = NULL;
   hn_response_free(&rs);
   return out;
+}
+
+int32_t hn_write_all_fd(int fd, const void *buf, size_t len, int wake) {
+  const uint8_t *p = (const uint8_t *)buf;
+#if !defined(_WIN32) && !defined(MSG_NOSIGNAL) && defined(SO_NOSIGPIPE)
+  int yes = 1;
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+  while (len > 0) {
+#ifdef _WIN32
+    int chunk = (int)(len > 65536 ? 65536 : len);
+    int n = send((SOCKET)fd, (const char *)p, chunk, 0);
+    if (n > 0) {
+      p += n;
+      len -= (size_t)n;
+      continue;
+    }
+    if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
+      fd_set wfds, rfds;
+      FD_ZERO(&wfds);
+      FD_SET((SOCKET)fd, &wfds);
+      FD_ZERO(&rfds);
+      if (wake >= 0) FD_SET((SOCKET)wake, &rfds);
+      struct timeval tv = { 30, 0 };
+      int sr = select(0, wake >= 0 ? &rfds : NULL, &wfds, NULL, &tv);
+      if (sr <= 0) return 0;
+      if (wake >= 0 && FD_ISSET((SOCKET)wake, &rfds)) return 0;
+      continue;
+    }
+    return 0;
+#else
+#ifdef MSG_NOSIGNAL
+    ssize_t n = send(fd, p, len, MSG_NOSIGNAL | MSG_DONTWAIT);
+#else
+    ssize_t n = send(fd, p, len, MSG_DONTWAIT);
+#endif
+    if (n > 0) {
+      p += n;
+      len -= (size_t)n;
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      struct pollfd pfs[2];
+      pfs[0].fd = fd;
+      pfs[0].events = POLLOUT;
+      int nfds = 1;
+      if (wake >= 0) {
+        pfs[1].fd = wake;
+        pfs[1].events = POLLIN;
+        nfds = 2;
+      }
+      int pr = poll(pfs, (nfds_t)nfds, 30000);
+      if (pr < 0) {
+        if (errno == EINTR) continue;
+        return 0;
+      }
+      if (pr == 0) return 0;
+      if (nfds == 2 && (pfs[1].revents & (POLLIN | POLLHUP | POLLERR))) return 0;
+      if (pfs[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return 0;
+      continue;
+    }
+    return 0;
+#endif
+  }
+  return 1;
+}
+
+static int hn_skip_resp_header(const char *name, size_t nlen) {
+  if (nlen == 10 && strncasecmp(name, "connection", 10) == 0) return 1;
+  if (nlen == 17 && strncasecmp(name, "transfer-encoding", 17) == 0) return 1;
+  if (nlen == 10 && strncasecmp(name, "keep-alive", 10) == 0) return 1;
+  if (nlen == 7 && strncasecmp(name, "upgrade", 7) == 0) return 1;
+  if (nlen == 10 && strncasecmp(name, "set-cookie", 10) == 0) return 1;
+  if (nlen == 14 && strncasecmp(name, "content-length", 14) == 0) return 1;
+  return 0;
+}
+
+// Streams an upstream HTTP(S) response directly to client socket `fd` with chunked transfer encoding
+// and forwarded response headers (no full-body buffering, no redirect following).
+// Returns: 0 streamed to fd; 401 when upstream returned 401 and `stop_on_401 != 0` (nothing written to fd);
+// 502 when upstream returned 3xx (nothing written to fd); -1 when upstream connection/open failed before headers.
+int32_t hn_http_stream_to_fd(const char *method, const char *url, const char *headers,
+                             const void *body, int32_t body_len, int wake, int32_t fd,
+                             int32_t stop_on_401) {
+  char *env_ca = NULL;
+  if (!hn_env_ca(&env_ca)) return -1;
+  url_parts u;
+  if (!url || !parse_url(url, &u)) { free(env_ca); return -1; }
+  const char *m = method && *method ? method : "GET";
+  int with_body = body_len > 0 || !strcmp(m, "POST") || !strcmp(m, "PUT") || !strcmp(m, "PATCH");
+  hn_buf j = { 0 };
+  hn_puts(&j, "{\"method\":");
+  hn_put_str(&j, m, strlen(m));
+  hn_puts(&j, ",\"url\":");
+  hn_put_str(&j, url, strlen(url));
+  hn_puts(&j, ",\"redirect\":\"manual\"");
+  put_headers(&j, headers, 0);
+  const char *proxy = env_proxy(url);
+  if (proxy) { hn_puts(&j, ",\"proxy\":"); hn_put_str(&j, proxy, strlen(proxy)); }
+  if (env_ca && *env_ca) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, env_ca, strlen(env_ca)); }
+  hn_puts(&j, "}");
+  free(env_ca);
+  if (j.oom) { hn_buf_free(&j); return -1; }
+  hn_call *c = hn_start("stream.open", j.p, j.len, body, with_body ? (size_t)body_len : 0, with_body);
+  hn_buf_free(&j);
+  if (!c) return -1;
+  int rc = hn_wait(&c, 1, wake, 0);
+  if (rc != 0) { hn_cancel(c); hn_abandon(c); return -1; }
+  if (hn_error(c)) { hn_release(c); return -1; }
+  size_t n = 0, hl = 0;
+  const char *a = hn_json(c, &n);
+  int64_t id = hn_int(a, n, "id", -1);
+  int status = (int)hn_int(a, n, "status", 0);
+  const char *hv = hn_find(a, n, "headers", &hl);
+  size_t head_len = 0;
+  char *head = hv ? hn_pairs_lines(hv, hl, &head_len) : strdup("");
+  hn_release(c);
+  if (id < 0 || status <= 0) { free(head); return -1; }
+  char idj[40];
+  snprintf(idj, sizeof idj, "{\"id\":%lld}", (long long)id);
+  if (status == 401 && stop_on_401) {
+    hn_tell("stream.close", idj);
+    free(head);
+    return 401;
+  }
+  if (status >= 300 && status < 400) {
+    hn_tell("stream.close", idj);
+    free(head);
+    return 502;
+  }
+  hn_buf out = { 0 };
+  char sl[64];
+  snprintf(sl, sizeof sl, "HTTP/1.1 %d OK\r\n", status);
+  hn_puts(&out, sl);
+  if (head) {
+    const char *p = head, *end = head + head_len;
+    while (p < end) {
+      const char *nl = memchr(p, '\n', (size_t)(end - p));
+      const char *le = nl ? nl : end;
+      const char *col = memchr(p, ':', (size_t)(le - p));
+      if (col && col > p && !hn_skip_resp_header(p, (size_t)(col - p))) {
+        hn_put(&out, p, (size_t)(le - p));
+        hn_puts(&out, "\r\n");
+      }
+      p = nl ? nl + 1 : end;
+    }
+    free(head);
+  }
+  hn_puts(&out, "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+  int ok = !out.oom && hn_write_all_fd(fd, out.p, out.len, wake);
+  hn_buf_free(&out);
+  while (ok) {
+    c = hn_start("stream.read", idj, strlen(idj), NULL, 0, 0);
+    if (!c) { ok = 0; break; }
+    rc = hn_wait(&c, 1, wake, 0);
+    if (rc != 0) { hn_cancel(c); hn_abandon(c); ok = 0; break; }
+    if (hn_error(c)) { hn_release(c); ok = 0; break; }
+    size_t bl = 0;
+    const uint8_t *piece = hn_bytes(c, &bl);
+    if (!piece) { hn_release(c); break; }
+    if (bl > 0) {
+      char chdr[32];
+      int cn = snprintf(chdr, sizeof chdr, "%zx\r\n", bl);
+      if (!hn_write_all_fd(fd, chdr, (size_t)cn, wake) ||
+          !hn_write_all_fd(fd, piece, bl, wake) ||
+          !hn_write_all_fd(fd, "\r\n", 2, wake)) {
+        hn_release(c);
+        ok = 0;
+        break;
+      }
+    }
+    hn_release(c);
+  }
+  if (ok) (void)hn_write_all_fd(fd, "0\r\n\r\n", 5, wake);
+  hn_tell("stream.close", idj);
+  return 0;
 }

@@ -86,6 +86,7 @@ fn Sharing::lend(self : Sharing, w : World, req : host_mesh::PeerRequest, p : ba
       self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"codex",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
     }
     "agy" => self.lend_agy(w,req,p)
+    "copilot" => req.answer(Err("Update the borrowing station to request a Copilot API credential"))
     other => req.answer(Err("a " + other + " login is not lent by this station"))
   }
 }
@@ -185,15 +186,17 @@ fn unlent(home : String) -> Bool {
 }
 
 // Asks the host of borrowed profile `id` for its login, for a process starting here, in a workspace both are in.
-fn Sharing::borrow_lend(self : Sharing, w : World, id : String, ws : String, rejected : Bool, to : host_mesh::Reply) -> Unit {
+fn Sharing::borrow_lend(self : Sharing, w : World, id : String, ws : String, rejected : String, to : host_mesh::Reply) -> Unit {
   let (p,host,share) = match borrowed_of(w,self.data,id) { Some(b) => b; None => { to.tell(Err("no borrowed subscription " + id)); return } }
   // (asked in the session's workspace alone: one the copy serves and both stations are in)
   let at = if ws == "" { self.rosters.home } else { ws }
   let theirs = self.rosters.of.get(host).unwrap_or([])
   if at == "" || !station_common::str_array_contains(json_strings(jget(jget(p,"share"),"workspaces")),at) || !station_common::str_array_contains(theirs,at) { to.tell(Err(self.not_lent(w))); return }
   if !self.state.borrowed.contains(share) { to.tell(Err(self.not_lent(w))); return }
-  let request = base_codec::json_obj([("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share))])
-  self.ask(host,Some(at),request,LendUp(id,host,share,self.gens.get(share).unwrap_or(0),rejected,to))
+  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share))]
+  if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
+  let request = base_codec::json_obj(fields)
+  self.ask(host,Some(at),request,LendUp(id,host,share,self.gens.get(share).unwrap_or(0),rejected != "",to))
 }
 
 fn Sharing::lent_here(self : Sharing, w : World, id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool) -> Unit {

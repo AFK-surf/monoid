@@ -36,6 +36,9 @@ enum AdminTask {
   Drive(host_connects::DriveViewer, String, ImmArray[(String, String)], String, host_http::Pending)
   UiAsk(String, host_http::Pending)
   CheckUpdates(String, host_http::Pending)
+  AccountsState(host_http::Pending)
+  ShareState(Option[host_upkeep::ShareHandle], host_http::Pending)
+  ShareStatus(Option[host_upkeep::ShareHandle], String, String, String, host_http::Pending)
 }
 
 struct AdminPool {
@@ -129,6 +132,9 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     Drive(_, _, _, _, d) => d
     UiAsk(_, d) => d
     CheckUpdates(_, d) => d
+    AccountsState(d) => d
+    ShareState(_, d) => d
+    ShareStatus(_, _, _, _, d) => d
   }
   let _ = done.send(r)
 }
@@ -245,7 +251,7 @@ fn run_admin_task(
       let _ = done.send(r)
     }
     CheckProfile(id, done) => {
-      let _ = done.send(execute_profile_check(w, data, id))
+      let _ = done.send(execute_profile_check(w, stop, data, id))
     }
     Search(req, done) => {
       let _ = done.send(execute_search_http(w, data, stop, search_cache, req))
@@ -265,6 +271,15 @@ fn run_admin_task(
         Err(e) => upkeep_err(500, e)
       }
       let _ = done.send(reply)
+    }
+    AccountsState(done) => {
+      let _ = done.send(accounts_state_reply(data))
+    }
+    ShareState(share, done) => {
+      let _ = done.send(share_state_reply(w, data, share))
+    }
+    ShareStatus(share, from_peer, from_ws, raw, done) => {
+      let _ = done.send(share_status_peer_reply(share, from_peer, from_ws, raw))
     }
   }
 }
@@ -326,7 +341,7 @@ fn execute_search_http(
   }
 }
 
-fn execute_profile_check(w : World, data : String, id : String) -> host_http::Reply {
+fn execute_profile_check(w : World, stop : host_runtime::CancelToken, data : String, id : String) -> host_http::Reply {
   let mut found : Option[base_codec::Json] = None
   match parts_read_json(w, data + "/config.json") {
     Some(cfg) => match base_codec::json_get(cfg, "profiles") {
@@ -343,21 +358,19 @@ fn execute_profile_check(w : World, data : String, id : String) -> host_http::Re
   let access = base_codec::json_get(profile, "access").unwrap_or(base_codec::json_null())
   let kind = station_common::json_str_field(access, "kind").unwrap_or("")
   let provider = station_common::json_str_field(access, "provider").unwrap_or("")
-  let (state, models) = if kind == "anthropic-api" {
-    check_anthropic_profile(w, station_common::json_str_field(access, "key").unwrap_or(""))
-  } else if kind == "api-provider" && provider == "google-vertex" {
-    check_vertex_agy_profile(w, data, profile)
-  } else {
-    return parts_err(400, "unsupported profile kind for check: " + kind)
-  }
   let now = clock_now_ms(w)
-  let marr : Array[base_codec::Json] = []
-  for m in models { marr.push(base_codec::json_str(m)) }
-  let res = base_codec::json_obj([
-    ("state", base_codec::json_str(state)),
-    ("models", base_codec::json_arr(marr)),
-    ("checkedAt", base_codec::json_int64(now)),
-  ])
+  let res = if kind == "api-provider" && provider == "google-vertex" {
+    let (state, models) = check_vertex_agy_profile(w, data, profile)
+    let marr : Array[base_codec::Json] = []
+    for m in models { marr.push(base_codec::json_str(m)) }
+    base_codec::json_obj([
+      ("state", base_codec::json_str(state)),
+      ("models", base_codec::json_arr(marr)),
+      ("checkedAt", base_codec::json_int64(now)),
+    ])
+  } else {
+    host_sessions::check_profile_full(w, stop, data, profile, false)
+  }
   save_profile_check(data, id, res, now)
   parts_json_ok(res)
 }
