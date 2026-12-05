@@ -1161,28 +1161,39 @@ pub fn LocalOutbox::migrate_bare_station(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(xs) => xs
       }
-      let merged : Array[base_codec::Json] = []
+      let short_list : Array[base_codec::Json] = []
       for j in 0..<short_items.length() {
         let ck = j_str(short_items[j], "idem", fallback=j_str(short_items[j], "clientKey", fallback=j_str(short_items[j], "id")))
-        if ck.length() == 0 || !outbox_json_has_key(merged, ck) {
-          merged.push(short_items[j])
+        if ck.length() == 0 || !outbox_json_has_key(short_list, ck) {
+          short_list.push(short_items[j])
         }
       }
+      let canon_list : Array[base_codec::Json] = []
       for j in 0..<canon_items.length() {
         let ck = j_str(canon_items[j], "idem", fallback=j_str(canon_items[j], "clientKey", fallback=j_str(canon_items[j], "id")))
-        if ck.length() == 0 || !outbox_json_has_key(merged, ck) {
-          merged.push(canon_items[j])
+        if ck.length() == 0 || (!outbox_json_has_key(short_list, ck) && !outbox_json_has_key(canon_list, ck)) {
+          canon_list.push(canon_items[j])
         }
       }
-      for k in 1..<merged.length() {
-        let cur = merged[k]
-        let cur_at = outbox_item_created_at(cur)
-        let mut pos = k
-        while pos > 0 && outbox_item_created_at(merged[pos - 1]) > cur_at {
-          merged[pos] = merged[pos - 1]
-          pos -= 1
+      let merged : Array[base_codec::Json] = []
+      let mut si = 0
+      let mut ci = 0
+      while si < short_list.length() && ci < canon_list.length() {
+        if outbox_item_created_at(short_list[si]) <= outbox_item_created_at(canon_list[ci]) {
+          merged.push(short_list[si])
+          si += 1
+        } else {
+          merged.push(canon_list[ci])
+          ci += 1
         }
-        merged[pos] = cur
+      }
+      while si < short_list.length() {
+        merged.push(short_list[si])
+        si += 1
+      }
+      while ci < canon_list.length() {
+        merged.push(canon_list[ci])
+        ci += 1
       }
       if merged.length() > 0 {
         let raw = base_codec::json_stringify(base_codec::json_arr(merged))

@@ -1455,3 +1455,163 @@ test "b6e3 R9 P2-1 & P2-2: interleaved canonical+bare rows sort stably by create
     "newer bare message 2 dispatched second after message 1 ACK: " + st.body_of("POST", path),
   )
 }
+
+test "b6e3 R10 P1: flush_station_outbox gates all 4 station wakeup paths (register_station_transport, note_station_link, SSE fresh & SSE resumed) on migration success" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r10-p1") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+
+  // Seed same thread 77 with bare-station head `old-head` (`t=10`) + canonical successor `canon-next` (`t=20`):
+  core.set_online(false)
+  match core.local_outbox.send_message(rt, 77, "old-head", "me", "older bare head", 10L, station=Some("st1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match core.local_outbox.send_message(rt, 77, "canon-next", "me", "newer canonical successor", 20L, station=Some(station_addr)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  core.stop()
+
+  let reopened = ClientCore::new(CH_WS, station_addr, rt, db, st.transport(), fn() -> Unit { () })
+  reopened.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  sim.fail_sql_contains = "DELETE FROM outbox"
+
+  // Trigger ALL 4 station-scoped wakeup paths while `DELETE FROM outbox` fails:
+  // 1) `register_station_transport`
+  reopened.register_station_transport(station_addr, st.transport())
+  // 2) `note_station_link(Connected)` (`came_back == true`)
+  reopened.note_station_link(station_addr, ConnectionState::Disconnected("down"))
+  reopened.note_station_link(station_addr, ConnectionState::Connected)
+  // 3) SSE fresh open (`last_stream_resumed == false`)
+  reopened.events.last_stream_resumed = false
+  let on_conn_fresh = reopened.events.on_connected
+  on_conn_fresh()
+  // 4) SSE resumed (`last_stream_resumed == true`)
+  reopened.events.last_stream_resumed = true
+  let on_conn_resumed = reopened.events.on_connected
+  on_conn_resumed()
+
+  let _ = rt.run_ready()
+  let path = "/threads/77/messages"
+  b6e3_mk_must(
+    st.count("POST", path) == 0 &&
+    sim.outbox_rows.get("st1:77").unwrap_or("").contains("old-head"),
+    "all 4 station wakeup paths suppressed outbox flush when migration failed, preserving bare head: count=" + st.count("POST", path).to_string(),
+  )
+
+  // Clear disk fault and reconnect via `note_station_link(Connected)` -> migrates & dispatches `old-head` FIRST, then `canon-next` SECOND!
+  sim.fail_sql_contains = ""
+  reopened.note_station_link(station_addr, ConnectionState::Disconnected("down"))
+  reopened.note_station_link(station_addr, ConnectionState::Connected)
+  let _ = rt.run_ready()
+  b6e3_mk_must(
+    st.count("POST", path) == 1 && st.body_of("POST", path).contains("older bare head"),
+    "recovered reconnect sent older bare head first: " + st.body_of("POST", path),
+  )
+  st.answer("POST", path, 200, "{\"n\":1,\"clientKey\":\"old-head\"}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(
+    st.count("POST", path) == 2 && st.body_of("POST", path).contains("newer canonical successor"),
+    "recovered reconnect sent newer canonical successor second: " + st.body_of("POST", path),
+  )
+}
+
+test "b6e3 R10 P2: 2-way merge preserves intra-queue append FIFO under clock rollback and merges non-empty bare + canonical queues in order" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e3-r10-p2") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  let station_addr = ch_st("st1")
+  core.attach_station_transport(station_addr, st.transport())
+
+  // 1. Thread 77: bare `"st1"` appends `A(createdAt=2000)` THEN `B(createdAt=1000)` (clock rollback within single queue);
+  // 2. Thread 88: bare `"st1"` has `[S1(10), S2(30)]` AND canonical `station_addr` has `[C1(20), C2(40)]` (both non-empty 2-way merge).
+  core.set_online(false)
+  match core.local_outbox.send_message(rt, 77, "idem-A", "me", "msg A before clock step", 2000L, station=Some("st1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match core.local_outbox.send_message(rt, 77, "idem-B", "me", "msg B after clock step", 1000L, station=Some("st1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match core.local_outbox.send_message(rt, 88, "s1", "me", "short 10", 10L, station=Some("st1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match core.local_outbox.send_message(rt, 88, "c1", "me", "canon 20", 20L, station=Some(station_addr)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match core.local_outbox.send_message(rt, 88, "s2", "me", "short 30", 30L, station=Some("st1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match core.local_outbox.send_message(rt, 88, "c2", "me", "canon 40", 40L, station=Some(station_addr)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  core.stop()
+
+  let reopened = ClientCore::new(CH_WS, station_addr, rt, db, st.transport(), fn() -> Unit { () })
+  reopened.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  reopened.attach_station_transport(station_addr, st.transport())
+  reopened.set_online(true)
+
+  let row77 = sim.outbox_rows.get(station_addr + ":77").unwrap_or("")
+  b6e3_mk_must(
+    row77.index_of("idem-A") >= 0 && row77.index_of("idem-A") < row77.index_of("idem-B"),
+    "persisted thread 77 preserved intra-queue append order A before B under clock rollback: " + row77,
+  )
+
+  let _ = rt.run_ready()
+  let path77 = "/threads/77/messages"
+  b6e3_mk_must(
+    st.count("POST", path77) == 1 && st.body_of("POST", path77).contains("msg A before clock step"),
+    "thread 77 sent msg A first: " + st.body_of("POST", path77),
+  )
+  st.answer("POST", path77, 200, "{\"n\":1,\"clientKey\":\"idem-A\"}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(
+    st.count("POST", path77) == 2 && st.body_of("POST", path77).contains("msg B after clock step"),
+    "thread 77 sent msg B second: " + st.body_of("POST", path77),
+  )
+
+  let path88 = "/threads/88/messages"
+  b6e3_mk_must(st.count("POST", path88) == 1 && st.body_of("POST", path88).contains("short 10"), "88 #1")
+  st.answer("POST", path88, 200, "{\"n\":1,\"clientKey\":\"s1\"}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", path88) == 2 && st.body_of("POST", path88).contains("canon 20"), "88 #2")
+  st.answer("POST", path88, 200, "{\"n\":2,\"clientKey\":\"c1\"}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", path88) == 3 && st.body_of("POST", path88).contains("short 30"), "88 #3")
+  st.answer("POST", path88, 200, "{\"n\":3,\"clientKey\":\"s2\"}")
+  let _ = rt.run_ready()
+  b6e3_mk_must(st.count("POST", path88) == 4 && st.body_of("POST", path88).contains("canon 40"), "88 #4")
+}

@@ -59,6 +59,16 @@ pub fn ClientCore::with_own_build_event_stream(self : ClientCore, stream : Stati
   stream.with_build(self.build_said)
 }
 
+/// Single station-scoped outbox flush entry point: migrates any unambiguous legacy bare-station
+/// `outbox` / `pending` rows FIRST and suppresses flush on SQLite migration failure so newer
+/// canonical messages can NEVER overtake an unmigrated bare-station head-of-line item.
+pub fn ClientCore::flush_station_outbox(self : ClientCore, station : String) -> Unit {
+  match self.maybe_migrate_bare_station(station) {
+    Ok(_) => self.local_outbox.flush_station_offline(self.rt, station)
+    Err(_) => ()
+  }
+}
+
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
 /// binding extra stations to their own workspace (explicit `workspace` -> `MembershipAuthority` ->
 /// `self.workspace`), persisting canonical station bindings, enforcing the unified read gate, restarting
@@ -165,7 +175,7 @@ pub fn ClientCore::attach_station_transport(
   // (how it is reached read while what shows it is shown)
   self.way_samplers_again()
   if migrated_ok && self.local_outbox.has_unreached_for_station(station) {
-    self.local_outbox.flush_station_offline(self.rt, station)
+    self.flush_station_outbox(station)
   }
   self.retry_failed_chat_peeks_for_station(station)
 }
