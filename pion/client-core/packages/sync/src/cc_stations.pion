@@ -184,6 +184,17 @@ pub fn ClientCore::attach_mesh_station_transport(
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     event_stream=Some(ctrl.event_stream()),
   )
+  // Wire real mesh `health_change_k` into the attached `StationEvents` (`link.ts:1044`, `#10279`).
+  let target_ev = if station == self.station { Some(self.events) } else { self.extra_events.get(station) }
+  match target_ev {
+    Some(ev) => ev.set_mesh_health_watcher(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+      match ctrl.mesh_inst {
+        Some(m) => m.health_change_k(ctrl.config.peer_id, was, k, link_scope=ctrl.config.link_scope)
+        None => k(effect::Exit::Failed(effect::EffectError::Custom("mesh_not_started")))
+      }
+    })
+    None => ()
+  }
   let ep = ctrl.live_admitted_cred_epoch()
   if ep > 0L {
     self.on_station_admitted_cred_epoch(station, ep)
@@ -659,7 +670,6 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
-  self.flush_all_station_last_seen()
   self.md_ahead_reset()
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None

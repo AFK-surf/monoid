@@ -876,27 +876,57 @@ fn StationEvents::apply_shared_delta_in_burst(
   sql::SqlResult::Ok(count)
 }
 
-/// Apply or stage a `POST /changed/shared` `{ changed, gone }` response on `StationEvents`.
+/// Check whether local `shared_meta` baseline identity matches the current viewer (`sync.ts:3262-3267`).
+pub fn StationEvents::shared_baseline_identity_valid(self : StationEvents) -> Bool {
+  if self.viewer_email.length() == 0 {
+    return false
+  }
+  match self.db.all("SELECT me, selves FROM shared_meta WHERE station = ?", params=[base_codec::json_str(self.station)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => {
+      if sql::col_text(rows[0], 0) != self.viewer_email {
+        return false
+      }
+      if !self.marks_pending {
+        match self.shared_viewer {
+          Some(v) => {
+            let previous : Array[String] = []
+            match shared_object_from_sql(rows[0], 1) {
+              base_codec::Json::Arr(items) => {
+                for value in items {
+                  match value {
+                    base_codec::Json::Str(alias) => previous.push(alias)
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+            return str_arrays_equal_cc(previous, v.selves)
+          }
+          None => ()
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Apply or stage a `POST /changed/shared` `{ order, rows }` delta (already validated and diffed against `held`).
 /// Stages until whole viewer marks arrive when `marks_pending || shared_viewer.is_none()`.
 pub fn StationEvents::apply_shared_changed_delta(
   self : StationEvents,
-  payload : base_codec::Json,
+  changed_rows : Array[base_codec::Json],
+  gone_ids : Array[String],
   shared_fence : Option[String] = None,
 ) -> sql::SqlResult[Int] {
-  let changed_rows = shared_items(payload, "changed")
-  let gone_raw = shared_items(payload, "gone")
-  let gone_ids : Array[String] = []
-  for i in 0..<gone_raw.length() {
-    match gone_raw[i] {
-      base_codec::Json::Str(s) => gone_ids.push(s)
-      _ => ()
-    }
-  }
   let waiting = self.marks_pending || self.shared_viewer.is_none()
   if waiting {
+    self.staged_shared = None
     self.woke.staged_delta_changed = Some(changed_rows)
     self.woke.staged_delta_gone = gone_ids
     self.woke.staged_delta_fence = shared_fence.unwrap_or("")
+    self.woke.staged_delta_reading = self.heard_epoch()
     return sql::SqlResult::Ok(changed_rows.length() + gone_ids.length())
   }
   let viewer = self.shared_viewer.unwrap_or(SharedViewer::{
@@ -917,10 +947,10 @@ pub fn StationEvents::apply_shared_changed_delta(
   match res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => {
+      self.shared_refetch = false
+      self.staged_shared = None
       self.shared_events.clear()
-      self.woke.staged_delta_changed = None
-      self.woke.staged_delta_gone = []
-      self.woke.staged_delta_fence = ""
+      self.clear_staged_delta()
       if affected.length() > 0 {
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, affected))
       }

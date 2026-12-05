@@ -123,18 +123,13 @@ fn ClientCore::call_chat_create(self : ClientCore, id : Int64, params : base_cod
 /// yet, kept with it (`pendingQueue`) and sent, in order, once its station makes it, the chat asked for again where its
 /// asking had failed; a listed chat, its thread's outbox. Answers `{ id }` (and the thread's send's fields).
 fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let raw_station = match proto_str(params, "station") {
+  let station = match proto_str(params, "station") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
   }
-  let raw_session = match proto_str(params, "session") {
+  let session = match proto_str(params, "session") {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
-  }
-  // Follow any recorded `moved` hops so sends aimed at an old station route to where the chat lives now.
-  let (station, session) = match store::resolve_chat_now(self.db, raw_station, raw_session) {
-    sql::SqlResult::Ok(Some(loc)) => (loc.station, loc.session)
-    _ => (raw_station, raw_session)
   }
   match self.write_refused(station) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))

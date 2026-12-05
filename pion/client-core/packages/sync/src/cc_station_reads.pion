@@ -259,10 +259,6 @@ fn ClientCore::station_stream_opened(
 ) -> Unit {
   self.downloads_station_back(st)
   self.fill_station_back(st)
-  self.note_station_contact(st, self.rt.now())
-  self.sync_station_moved(st)
-  self.read_station_marks(st)
-  self.fetch_station_pace(st)
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
   // (its transfers only while its workspace's list is shown, which reads every station of it as it starts: the stream
@@ -383,10 +379,6 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "host" {
     // (its machine's reading: kept in its link's memory, `sync.ts` `#event`)
     self.host_told(st, data)
-  } else if name == "stationMarks" {
-    if j_str(data, "workspace") == present::choose_scope_of(st) {
-      self.read_station_marks(st)
-    }
   } else if name == "stars" {
     // (its person's stars of this workspace changed: `views/presets.ts` takes it only where it names the workspace)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {

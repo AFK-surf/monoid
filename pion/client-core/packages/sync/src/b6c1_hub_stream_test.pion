@@ -247,3 +247,72 @@ test "b6c1 stream-span: event stream cancelled before opening records stillfail.
   b6c1_must(spans[0].interrupted, "stillfail.interrupted == true")
   b6c1_must(spans[0].stream, "stillfail.stream == true")
 }
+
+test "b6c1 #10279-2 lifecycle: expired old stream ending late does not kill new stream health watcher" {
+  let rt = effect::Runtime::new()
+  let db = b6c1_make_db(rt, "b6c1-hub-lifecycle")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let stream_chunks : Array[(Bytes) -> Unit] = []
+  let stream_dones : Array[(effect::Exit[Unit]) -> Unit] = []
+  let health_cbs : Array[(effect::Exit[Bool]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, on_chunk, k) -> Unit {
+      stream_chunks.push(on_chunk)
+      stream_dones.push(k)
+    },
+  }
+  let ev = StationEvents::new("ws", "ws/st-life", db, ob, tr)
+  ev.set_mesh_health_watcher(fn(_was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+    health_cbs.push(k)
+  })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  // Open stream #1 -> starts health watcher #1
+  (stream_chunks[0])("event: ping\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  b6c1_must(health_cbs.length() == 1, "stream #1 started health watcher #1")
+  // Replace transport (bumps stream_epoch) and start stream #2
+  ev.set_transport(tr)
+  ev.start(rt)
+  let _ = rt.run_ready()
+  b6c1_must(stream_chunks.length() == 2, "stream #2 opened on new epoch")
+  (stream_chunks[1])("event: ping\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  b6c1_must(health_cbs.length() == 2, "stream #2 started health watcher #2")
+  // Now stream #1 completes late on the expired epoch!
+  (stream_dones[0])(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  // Health watcher #2 must STILL be alive and able to transition stream #2's link state!
+  b6c1_must(ev.woke.health_watch.is_some(), "stream #2 health watcher still registered after old stream ended")
+  (health_cbs[1])(effect::Exit::Succeeded(false))
+  let _ = rt.run_ready()
+  b6c1_must(ev.link.state == "reconnecting", "stream #2 health watcher still drove link state to reconnecting, got " + ev.link.state)
+  ev.stop()
+  let _ = rt.run_ready()
+}
+
+test "b6c1 stream-span production wiring: ClientCore wires stream span exporter automatically" {
+  let rt = effect::Runtime::new()
+  let db = b6c1_make_db(rt, "b6c1-core-span")
+  let hanging_tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, _oc, _k) -> Unit {},
+  }
+  let core = ClientCore::new("ws", "ws/st-core-span", rt, db, hanging_tr, fn() -> Unit {})
+  let exported : Array[(String, StreamSpanRecord)] = []
+  core.set_stream_span_exporter(fn(st : String, rec : StreamSpanRecord) -> Unit {
+    exported.push((st, rec))
+  })
+  core.start()
+  let _ = rt.run_ready()
+  rt.advance(500)
+  let _ = rt.run_ready()
+  b6c1_must(exported.length() == 0, "no span emitted before stream opens or cancels")
+  core.stop()
+  let _ = rt.run_ready()
+  b6c1_must(exported.length() == 1, "ClientCore exported 1 interrupted span on stop before open")
+  b6c1_must(core.recorded_stream_spans().length() == 1, "ClientCore recorded 1 stream span")
+  b6c1_must(exported[0].0 == "ws/st-core-span", "exported station matches")
+  b6c1_must(exported[0].1.status_code == 2 && exported[0].1.interrupted && exported[0].1.stream, "span carries status=2, interrupted=true, stream=true")
+}

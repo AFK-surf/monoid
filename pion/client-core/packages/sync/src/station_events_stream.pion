@@ -49,6 +49,7 @@ pub fn StationEvents::apply_marks_to_db(
   let muted_known = shared_field(payload, "muted") is base_codec::Json::Arr(_)
   let affected : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
+  let staged_delta_reading = self.woke.staged_delta_reading
   let staged_ids : Array[String] = []
   let staged_first = [false]
   if is_whole { self.rows_told_clear() }
@@ -348,9 +349,7 @@ pub fn StationEvents::apply_marks_to_db(
       if is_whole {
         self.marks_pending = false
         self.staged_shared = None
-        self.woke.staged_delta_changed = None
-        self.woke.staged_delta_gone = []
-        self.woke.staged_delta_fence = ""
+        self.clear_staged_delta()
       }
       for id in staged_ids { push_unique_str(affected, seen, id) }
       let cb = self.on_marks_applied
@@ -364,7 +363,9 @@ pub fn StationEvents::apply_marks_to_db(
       }
       match ready {
         Some(snapshot) => self.heard_list_read("chats", snapshot.reading, true)
-        None => ()
+        None => if ready_delta.is_some() && !refetch {
+          self.heard_list_read("chats", staged_delta_reading, true)
+        }
       }
       sql::SqlResult::Ok(affected)
     }
@@ -768,42 +769,6 @@ fn StationEvents::process_sse_chunk_with_cap(
       segment.clear()
       return Ok(())
     }
-    let slice_lim = self.woke.burst_slice_limit
-    if slice_lim > 0 && segment.length() > slice_lim {
-      let mut idx = 0
-      let mut total = 0
-      while idx < segment.length() {
-        if is_stale() {
-          need_reconnect = true
-          break
-        }
-        let end = if idx + slice_lim < segment.length() { idx + slice_lim } else { segment.length() }
-        let chunk_seg : Array[wire::Event] = []
-        for si in idx..<end {
-          chunk_seg.push(segment[si])
-        }
-        match self.apply_sse_batch(chunk_seg) {
-          sql::SqlResult::Ok(n) => total += n
-          sql::SqlResult::Err(e) => {
-            segment.clear()
-            return Err(e.to_string())
-          }
-        }
-        idx = end
-        if idx < segment.length() {
-          match self.woke.on_burst_yield {
-            Some(cb) => cb(total, store::heard_read(self.db, self.workspace, self.heard_address()))
-            None => ()
-          }
-          if is_stale() {
-            need_reconnect = true
-            break
-          }
-        }
-      }
-      segment.clear()
-      return Ok(())
-    }
     match self.apply_sse_batch(segment) {
       sql::SqlResult::Ok(_) => {
         segment.clear()
@@ -889,6 +854,34 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let stream_fn = self.transport.stream_k
   let ev_stream = self.event_stream
   let hub_watched : Array[Bool] = [false]
+  let local_health : Array[Option[effect::Fiber[Unit]]] = [None]
+  let pending_evs : Array[wire::Event] = []
+  let burst_draining : Array[Bool] = [false]
+  let burst_fiber : Array[Option[effect::Fiber[Unit]]] = [None]
+  let burst_told : Array[Int] = [0]
+  let stop_local_health = fn() -> Unit {
+    match local_health[0] {
+      Some(f) => {
+        local_health[0] = None
+        f.interrupt()
+      }
+      None => ()
+    }
+    if self.stream_epoch == my_epoch {
+      self.woke.health_watch = None
+    }
+  }
+  let stop_local_burst = fn() -> Unit {
+    pending_evs.clear()
+    burst_draining[0] = false
+    match burst_fiber[0] {
+      Some(f) => {
+        burst_fiber[0] = None
+        f.interrupt()
+      }
+      None => ()
+    }
+  }
   let span_closed : Array[Bool] = [false]
   let emit_open_span = fn(status_code : Int, interrupted : Bool) -> Unit {
     if span_closed[0] {
@@ -961,15 +954,17 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           on_conn()
         }
         // Start mesh healthChange watcher only when NOT via Hub (`link.ts:1043-1058`, `#10279`).
-        self.stop_health_watch()
+        stop_local_health()
         if !hub_watched[0] {
           match self.woke.mesh_health_k {
             Some(hk) => {
-              self.woke.health_watch = Some(
-                rt.fork_quiet_named("sse-health:" + self.station, fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                  self.run_health_watch_k(hk, my_epoch, true, wk)
-                }),
-              )
+              let hf = rt.fork_quiet_named("sse-health:" + self.station, fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                self.run_health_watch_k(hk, my_epoch, true, wk)
+              })
+              local_health[0] = Some(hf)
+              if self.stream_epoch == my_epoch {
+                self.woke.health_watch = Some(hf)
+              }
             }
             None => ()
           }
@@ -978,20 +973,38 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       match parser.feed(chunk) {
         wire::FeedResult::Ok(evs) => {
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
-          match self.process_sse_chunk_with_cap(evs, stream_cap, expected_link_uid=expected_uid) {
-            Ok(true) => ()
-            Ok(false) | Err(_) => {
-              // Immediately cancel the underlying old stream so no further chunks arrive or advance
-              // `last_event_id`. If paused for admission, do NOT schedule a reconnect timer!
-              aborted[0] = true
-              self.cancel_active_stream()
-              if !self.is_admitted_for_current_auth() {
-                self.paused_for_admission = true
-                self.clear_handover()
-                let _ = done_sig.succeed(false)
-              } else {
-                let _ = done_sig.succeed(true)
-              }
+          let abort_stream = fn() -> Unit {
+            aborted[0] = true
+            self.cancel_active_stream()
+            if !self.is_admitted_for_current_auth() {
+              self.paused_for_admission = true
+              self.clear_handover()
+              let _ = done_sig.succeed(false)
+            } else {
+              let _ = done_sig.succeed(true)
+            }
+          }
+          let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
+          if !burst_draining[0] && evs.length() <= limit && self.woke.is_page_waiting.is_none() {
+            match self.process_sse_chunk_with_cap(evs, stream_cap, expected_link_uid=expected_uid) {
+              Ok(true) => ()
+              Ok(false) | Err(_) => abort_stream()
+            }
+          } else {
+            for i in 0..<evs.length() {
+              pending_evs.push(evs[i])
+            }
+            if !burst_draining[0] {
+              burst_draining[0] = true
+              burst_told[0] = 0
+              burst_fiber[0] = Some(
+                rt.fork_quiet_named("sse-burst:" + self.station, fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                  self.drain_sse_burst_k(
+                    pending_evs, stream_cap, hub_watched, stream_link_uid_box,
+                    my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, abort_stream, bk,
+                  )
+                }),
+              )
             }
           }
         }
@@ -1030,7 +1043,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           if !aborted[0] && self.stream_epoch == my_epoch {
             hub_watched[0] = true
             self.stop_idle_watch()
-            self.stop_health_watch()
+            stop_local_health()
           }
         }, on_done)
         None => (es.open_k)(path, headers, on_headers, on_chunk, on_done)
@@ -1070,17 +1083,19 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     }
   }
   done_sig.wait_k(fn(wex : effect::Exit[Bool]) -> Unit {
+    stop_local_burst()
     if self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
       if !opened_box[0] {
         emit_open_span(2, true)
       }
-      self.stop_health_watch()
+      // Only stop THIS expired stream's own health watcher — never clobber a newer stream's watcher!
+      stop_local_health()
       k(effect::Exit::Interrupted)
       return
     }
     self.cancel_marks_retry()
     self.stop_idle_watch()
-    self.stop_health_watch()
+    stop_local_health()
     self.active_stream_fiber = None
     self.active_cancel = None
     if self.stopped || effect::is_interrupted() {

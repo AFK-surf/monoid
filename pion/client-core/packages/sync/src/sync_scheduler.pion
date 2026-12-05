@@ -295,6 +295,7 @@ fn SyncScheduler::retire_jobs_waiters(self : SyncScheduler, reason : String) -> 
 /// and any pending stale-refresh / lock-refresh retries stop immediately.
 pub fn SyncScheduler::bump_epoch(self : SyncScheduler) -> Unit {
   self.events.clear_shared_reconciliation()
+  self.events.clear_staged_delta()
   self.transport_epoch += 1L
   self.pending_refresh.clear()
   self.pending_lock_refresh = false
@@ -307,6 +308,7 @@ pub fn SyncScheduler::bump_epoch(self : SyncScheduler) -> Unit {
 /// inherits admission evidence from a detached transport or previous account.
 pub fn SyncScheduler::set_transport(self : SyncScheduler, transport : StationTransport) -> Unit {
   self.events.clear_shared_reconciliation()
+  self.events.clear_staged_delta()
   self.transport_epoch += 1L
   self.admitted_cred_epoch = 0L
   self.admitted_cred_epoch_getter = None
@@ -707,11 +709,11 @@ pub fn SyncScheduler::fetch_marks_k(
             Some(read) => read
             None => return Err("shared_read_epoch_changed")
           }
-          let staged = self.events.staged_shared
+          let staged = self.events.has_staged_shared()
           match self.events.apply_marks_to_db(j, is_whole, scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=fence[0]) {
             sql::SqlResult::Err(e) => Err(e.to_string())
             sql::SqlResult::Ok(affected) => {
-              if is_whole && staged.is_some() && !self.events.shared_refetch {
+              if is_whole && staged && !self.events.shared_refetch {
                 self.notify_resource_confirmed("chats:" + self.station, self.current_auth_gen(), start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
               }
               self.pending_refresh.remove(key)
@@ -819,6 +821,34 @@ pub fn SyncScheduler::fetch_snapshot_k(
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
         let is_delta_reply : Array[Bool] = [false]
+        let delta_changed_box : Array[Array[base_codec::Json]] = [[]]
+        let delta_gone_box : Array[Array[String]] = [[]]
+        let is_no_route_404 = fn(body_bytes : Bytes) -> Bool {
+          let raw = bytes_to_str(body_bytes)
+          if raw.starts_with("no route ") {
+            return true
+          }
+          match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(j) => {
+              match base_codec::json_get(j, "error") {
+                Some(base_codec::Json::Str(s)) if s.starts_with("no route ") => return true
+                _ => ()
+              }
+              match base_codec::json_get(j, "message") {
+                Some(base_codec::Json::Str(s)) if s.starts_with("no route ") => return true
+                _ => ()
+              }
+              false
+            }
+            base_codec::JsonParseResult::Err(_) => false
+          }
+        }
+        let now_ms_of = fn() -> Int64 {
+          match self.events.woke.wall_now {
+            Some(f) => f()
+            None => self.events.heard_at
+          }
+        }
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
           if self.transport_epoch != enqueue_epoch {
             fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -837,6 +867,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
           self.events.shared_events.clear()
           self.events.shared_list_read = true
           is_delta_reply[0] = false
+          delta_changed_box[0] = []
+          delta_gone_box[0] = []
           let req_fn = self.transport.request_k
           let fetch_whole = fn() -> Unit {
             is_delta_reply[0] = false
@@ -869,9 +901,18 @@ pub fn SyncScheduler::fetch_snapshot_k(
               }
             })
           }
-          let digests = self.events.read_shared_baseline_digests()
-          if digests.length() > 0 && !self.events.shared_no_route_cached() && !self.events.shared_refetch {
-            let body = base_codec::json_stringify(base_codec::json_obj([("digests", base_codec::json_obj(digests))])).to_bytes()
+          let now_ms = now_ms_of()
+          let digests = if !self.events.shared_no_route_refused(now_ms) && !self.events.shared_refetch && self.events.shared_baseline_identity_valid() {
+            self.events.read_shared_baseline_digests()
+          } else {
+            []
+          }
+          if digests.length() > 0 {
+            let held_set : Map[String, Bool] = Map::new()
+            for i in 0..<digests.length() {
+              held_set.set(digests[i].0, true)
+            }
+            let body = base_codec::json_stringify(base_codec::json_obj([("held", base_codec::json_obj(digests))])).to_bytes()
             req_fn("POST", "/changed/shared", [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
               if self.transport_epoch != enqueue_epoch {
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -889,27 +930,80 @@ pub fn SyncScheduler::fetch_snapshot_k(
                     Some(b) => self.events.note_station_build(b)
                     None => ()
                   }
-                  if reply.status == 404 {
-                    self.events.mark_shared_no_route()
+                  if reply.status == 404 && is_no_route_404(reply.body) {
+                    self.events.mark_shared_no_route(now_ms_of())
                     fetch_whole()
                   } else if reply.status == 413 {
                     fetch_whole()
                   } else if reply.status < 200 || reply.status >= 300 {
-                    // 403 and other non-404/413 errors NEVER degrade to GET /chats?shared=1
+                    // 403, non-"no route" 404, 400, 5xx NEVER degrade to GET /chats?shared=1
                     fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
                   } else {
+                    self.events.clear_shared_no_route()
+                    if !self.events.shared_baseline_identity_valid() {
+                      fetch_whole()
+                      return
+                    }
                     match base_codec::json_parse(bytes_to_str(reply.body)) {
                       base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
                       base_codec::JsonParseResult::Ok(j) => {
-                        let valid_delta = match (base_codec::json_get(j, "changed"), base_codec::json_get(j, "gone")) {
-                          (Some(base_codec::Json::Arr(_)), Some(base_codec::Json::Arr(_))) => true
-                          _ => false
-                        }
-                        if valid_delta {
-                          is_delta_reply[0] = true
-                          fk(effect::Exit::Succeeded(j))
-                        } else {
-                          fetch_whole()
+                        match (base_codec::json_get(j, "order"), base_codec::json_get(j, "rows")) {
+                          (Some(base_codec::Json::Arr(order)), Some(base_codec::Json::Arr(rows))) => {
+                            let changed_map : Map[String, base_codec::Json] = Map::new()
+                            let changed_rows : Array[base_codec::Json] = []
+                            for i in 0..<rows.length() {
+                              let r = rows[i]
+                              match r {
+                                base_codec::Json::Obj(_) => {
+                                  match j_opt_str(r, "id") {
+                                    Some(id) if id.length() > 0 => {
+                                      changed_map.set(id, r)
+                                      changed_rows.push(r)
+                                    }
+                                    _ => ()
+                                  }
+                                }
+                                _ => ()
+                              }
+                            }
+                            let order_set : Map[String, Bool] = Map::new()
+                            let mut complete = true
+                            for i in 0..<order.length() {
+                              let key_opt = match order[i] {
+                                base_codec::Json::Str(s) if s.length() > 0 => Some(s)
+                                base_codec::Json::Num(n, _) => Some(n.to_int64().to_string())
+                                _ => None
+                              }
+                              match key_opt {
+                                Some(k) => {
+                                  if changed_map.get(k).is_none() && held_set.get(k).is_none() {
+                                    complete = false
+                                    break
+                                  }
+                                  order_set.set(k, true)
+                                }
+                                None => {
+                                  complete = false
+                                  break
+                                }
+                              }
+                            }
+                            if complete {
+                              let gone : Array[String] = []
+                              for id in held_set.keys() {
+                                if order_set.get(id).is_none() {
+                                  gone.push(id)
+                                }
+                              }
+                              delta_changed_box[0] = changed_rows
+                              delta_gone_box[0] = gone
+                              is_delta_reply[0] = true
+                              fk(effect::Exit::Succeeded(j))
+                            } else {
+                              fetch_whole()
+                            }
+                          }
+                          _ => fetch_whole()
                         }
                       }
                     }
@@ -935,12 +1029,12 @@ pub fn SyncScheduler::fetch_snapshot_k(
             return Err("shared_read_epoch_changed")
           }
           if is_delta_reply[0] {
-            match self.events.apply_shared_changed_delta(j, shared_fence=Some(fence[0])) {
+            match self.events.apply_shared_changed_delta(delta_changed_box[0], delta_gone_box[0], shared_fence=Some(fence[0])) {
               sql::SqlResult::Err(e) => Err(e.to_string())
               sql::SqlResult::Ok(n) => {
                 self.pending_refresh.remove(key)
                 self.completed_order.push("snapshot")
-                if self.events.woke.staged_delta_changed.is_none() {
+                if !self.events.has_staged_shared() {
                   self.notify_resource_confirmed("chats:" + self.station, cap_gen, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
                 }
                 Ok(n)
