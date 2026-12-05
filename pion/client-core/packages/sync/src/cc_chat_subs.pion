@@ -213,7 +213,8 @@ fn ClientCore::chat_window_keys_of(self : ClientCore, topic : protocol::Topic) -
   out
 }
 
-/// Whether a `chat` subscription still held names chat window `key` (`views.ts` `stop`: let go of only once none does).
+/// Whether a `chat` subscription still held, the router's or `core_runtime`'s own, names chat window `key`
+/// (`views.ts` `stop`: let go of only once none does).
 fn ClientCore::chat_window_in_use(self : ClientCore, key : String) -> Bool {
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
@@ -221,7 +222,21 @@ fn ClientCore::chat_window_in_use(self : ClientCore, key : String) -> Bool {
       return true
     }
   }
+  for id in self.runtime_chats.keys() {
+    match self.runtime_chats.get(id) {
+      Some(t) => if self.chat_window_keys_of(t).contains(key) { return true }
+      None => ()
+    }
+  }
   false
+}
+
+/// `core_runtime`'s own subscription `id` holds `topic` now (none: let go of); only a `chat` topic is kept.
+pub fn ClientCore::runtime_chat_held(self : ClientCore, id : Int64, topic : Option[protocol::Topic]) -> Unit {
+  match topic {
+    Some(t) => if t.name == "chat" { self.runtime_chats.set(id, t) } else { self.runtime_chats.remove(id) }
+    None => self.runtime_chats.remove(id)
+  }
 }
 
 /// A `chat` subscription let go of (`Unsubscribe`, `drop_router_sub`): the windows its page told for it let go of where

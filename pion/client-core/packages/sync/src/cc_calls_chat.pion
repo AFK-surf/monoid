@@ -23,8 +23,13 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
   self.station_shown_now(None)
   // (the chat the sync raises: the call's own `thread` fetched as before; else that of the windows still in view, so a
   // window closed, left or saying no `thread` takes no other window's away)
+  // (a window closed raises nothing of its own, whatever `thread` it names)
+  let closed = match base_codec::json_get(params, "closed") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
   match proto_int(params, "thread") {
-    Some(th) => self.focus_chat(th)
+    Some(th) => if closed { self.sync.focus_thread(self.focus_sync_thread()) } else { self.focus_chat(th) }
     None => self.sync.focus_thread(self.focus_sync_thread())
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))

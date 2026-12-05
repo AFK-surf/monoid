@@ -48,9 +48,28 @@ pub fn focus_params_check(lang : String, params : base_codec::Json) -> Result[Un
     param("window", ParamKind::U32, ParamMode::Opt),
     param("closed", ParamKind::Bool, ParamMode::Opt),
   ]) {
-    Ok(_) => Ok(())
-    Err(e) => Err(e)
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
+  // (a chat shown or left as `attend-parse.ts` `chatOf` reads it: its station, and each else of its kind)
+  for name in ["chat", "left"] {
+    match base_codec::json_get(params, name) {
+      None | Some(base_codec::Json::Null) => ()
+      Some(c) =>
+      match read_params(lang, c, [
+        param("station", ParamKind::Str, ParamMode::Req),
+        param("thread", ParamKind::U64, ParamMode::Opt),
+        param("session", ParamKind::Str, ParamMode::Opt),
+        param("end", ParamKind::Bool, ParamMode::Default),
+        param("endSeq", ParamKind::U64, ParamMode::Opt),
+        param("seen", ParamKind::U64, ParamMode::Opt),
+      ]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(())
 }
 
 /// `client.focus`'s `window` (0 where it says none or `null`), the whole `u32`.
@@ -87,12 +106,6 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     Some(base_codec::Json::Bool(b)) => f.visible = b
     _ => ()
   }
-  // (a chat raised by the call's own `thread`, as before windows: kept with its window)
-  match base_codec::json_get(params, "thread") {
-    Some(base_codec::Json::Num(n, _)) => f.thread = Some(n.to_int())
-    Some(base_codec::Json::Null) => f.thread = None
-    _ => ()
-  }
   match base_codec::json_get(params, "focused") {
     Some(base_codec::Json::Bool(b)) => f.focused = b
     _ => ()
@@ -102,6 +115,7 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
       (Some(left), Some(c)) => if present::attend_is(c, left.station, left.thread, left.session) {
         f.chat = None
         f.chat_ws = None
+        f.thread = None
       }
       _ => ()
     }
@@ -111,8 +125,10 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     Some(base_codec::Json::Null) => {
       f.chat = None
       f.chat_ws = None
+      f.thread = None
     }
     Some(c) => {
+      f.thread = None
       f.chat = nc_chat_of(c)
       f.chat_ws = match f.chat {
         Some(ch) => Some(history_ws_of(ch.station))
@@ -120,6 +136,13 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
       }
     }
     None => ()
+  }
+  // (a chat raised by the call's own `thread`, as before windows: kept with its window, after the chat it names, which
+  // lets an older one go)
+  match base_codec::json_get(params, "thread") {
+    Some(base_codec::Json::Num(n, _)) => f.thread = Some(n.to_int())
+    Some(base_codec::Json::Null) => f.thread = None
+    _ => ()
   }
   match base_codec::json_get(params, "workspace") {
     Some(base_codec::Json::Str(w)) => f.workspace = if w.length() > 0 { Some(w) } else { None }

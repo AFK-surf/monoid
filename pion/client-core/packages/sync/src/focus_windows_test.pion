@@ -211,3 +211,41 @@ test "chat.window let go of with a chat subscription let go of while it waited, 
   let _ = ch_wire(core, "{\"id\":72,\"unsubscribe\":true}")
   ch_must(core.chat_windows.get(st + ":t:7").is_none(), "neither: let go of")
 }
+
+test "focus windows: a window closed naming a thread raises nothing; a window's own thread goes with the chat it leaves or changes" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  fw_on(core, 1, 0, 7, CH_WS)
+  fw_on(core, 2, 1, 8, CH_WS)
+  fw_focus(core, 3, "{\"window\":1,\"closed\":true,\"thread\":9}")
+  ch_must(core.sync.focused_thread == Some(7), "closed with a thread: window 0's, not 9")
+  // (window 0's own thread, then its chat moved or none: its own thread goes with it)
+  fw_focus(core, 4, "{\"window\":0,\"thread\":9}")
+  ch_must(core.sync.focused_thread == Some(9), "its own thread")
+  fw_focus(core, 5, "{\"window\":0,\"chat\":{\"station\":\"" + ch_st("st1") + "\",\"thread\":7}}")
+  ch_must(core.sync.focused_thread == Some(7), "its chat moved: the old thread gone")
+  fw_focus(core, 6, "{\"window\":0,\"thread\":9}")
+  fw_focus(core, 7, "{\"window\":0,\"chat\":null}")
+  ch_must(core.sync.focused_thread.is_none(), "no chat: none")
+  fw_focus(core, 8, "{\"window\":0,\"chat\":{\"station\":\"" + ch_st("st1") + "\",\"thread\":7},\"thread\":9}")
+  ch_must(core.sync.focused_thread == Some(9), "a thread said with the chat stays")
+  fw_focus(core, 9, "{\"window\":0,\"left\":{\"station\":\"" + ch_st("st1") + "\",\"thread\":7}}")
+  ch_must(core.sync.focused_thread.is_none(), "left: its thread gone too")
+}
+
+test "focus windows: a chat or left not of attend-parse.ts's shape is refused before anything moves" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  fw_on(core, 1, 0, 7, CH_WS)
+  for bad in [
+    "{\"window\":0,\"closed\":true,\"chat\":{}}", "{\"window\":0,\"closed\":true,\"left\":{}}", "{\"chat\":\"x\"}",
+    "{\"chat\":{\"station\":1}}", "{\"chat\":{\"station\":\"a/b\",\"thread\":\"7\"}}", "{\"chat\":{\"station\":\"a/b\",\"end\":\"yes\"}}",
+    "{\"left\":{\"station\":\"a/b\",\"seen\":-1}}", "{\"chat\":{\"station\":\"a/b\",\"session\":3}}",
+  ] {
+    let (code, _) = ch_refused(core, 2, "client.focus", bad)
+    ch_must(code == "invalid_params", bad + ": refused, " + code)
+  }
+  ch_must(core.notices.windows.length() == 1 && core.focus_workspaces() == [CH_WS] && core.sync.focused_thread == Some(7), "window 0 as it was")
+  fw_focus(core, 3, "{\"window\":0,\"chat\":{\"station\":\"" + ch_st("st1") + "\",\"thread\":8,\"end\":true,\"endSeq\":3,\"seen\":2,\"session\":\"k\"}}")
+  ch_must(core.sync.focused_thread == Some(8), "a whole chat taken")
+}
