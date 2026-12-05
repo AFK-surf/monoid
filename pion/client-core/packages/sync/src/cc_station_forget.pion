@@ -23,7 +23,7 @@ fn station_inventory_sql() -> String {
   "WITH RECURSIVE " + walks.join(", ") + " " + reads.join(" UNION ")
 }
 
-fn ClientCore::cloud_stations_gone(self : ClientCore, b : sql::Burst, ws : CloudWorkspace) -> sql::SqlResult[Array[String]] {
+fn ClientCore::cloud_stations_gone(self : ClientCore, b : sql::Burst, ws : CloudWorkspace, previous : base_codec::Json) -> sql::SqlResult[Array[String]] {
   if self.db.is_read_only() { return sql::SqlResult::Ok([]) }
   let raw = match base_codec::json_get(ws.raw, "stations") {
     Some(base_codec::Json::Arr(rows)) => rows
@@ -40,10 +40,18 @@ fn ClientCore::cloud_stations_gone(self : ClientCore, b : sql::Burst, ws : Cloud
   let prefix = ws.id + "/"
   let bounds = [base_codec::json_str(prefix), base_codec::json_str(ws.id + "0")]
   let gone : Map[String, Bool] = Map::new()
-  for st in self.collect_attached_stations_for_workspace(ws.id) {
-    if st.starts_with(prefix) && wanted.get(st).is_none() && (st != self.station || self.station_links.get(st).is_some()) {
-      gone.set(st, true)
+  // A listed station may have active readers before its first document is stored.
+  // A manually connected station outside both rosters can keep its link.
+  match previous {
+    base_codec::Json::Obj(labels) => {
+      for label in labels {
+        match resolve_station_for_workspace(ws.id, label.0) {
+          Ok(st) if wanted.get(st).is_none() => gone.set(st, true)
+          _ => ()
+        }
+      }
     }
+    _ => ()
   }
   let rows = match b.all(station_inventory_sql(), params=bounds) {
     sql::SqlResult::Ok(rs) => rs

@@ -596,7 +596,7 @@ pub fn ClientCore::commit_cloud_workspace(
   let burst = sql::Burst::new(self.db)
   let gone_stations : Array[String] = []
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match self.cloud_stations_gone(b, ws) {
+    match self.cloud_stations_gone(b, ws, prev_roster) {
       sql::SqlResult::Ok(stations) => { for st in stations { gone_stations.push(st) } }
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
