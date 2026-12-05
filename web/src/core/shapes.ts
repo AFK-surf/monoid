@@ -2680,6 +2680,8 @@ export interface VaultAsk {
 	lasts?: string;
 	/** With answer approve, a save when more than one keyed vault exists: personal vaults first, workspace vaults after. */
 	saveTargets?: VaultTarget[];
+	/** With a secret_save card: true when the request is against a legacy plaintext vault without typed user input (client cannot unseal it for an external password manager). */
+	savePlain?: boolean;
 }
 
 /** A matched personal item in the connected password manager. */
