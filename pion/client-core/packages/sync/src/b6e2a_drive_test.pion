@@ -237,7 +237,7 @@ test "B6e-2a R2 drive: mkdir refreshes a persisted folder before answering even 
   dl_must(frame_of(ops_frames(core), 1).is_some() && dr_sub(core, 2, "docs").contains("\"name\":\"new\""), "the cache contains the new folder")
 }
 
-test "B6e-2a R2 drive: mkdir waits for the newer overlapping refresh" {
+test "B6e-2a R2 drive: mkdir waits for its list when an earlier refresh is in flight" {
   let rt = effect::Runtime::new()
   let st = HeldStation::new()
   let core = ops_core(rt, SimAccountDb::new(rt), st)
@@ -250,19 +250,20 @@ test "B6e-2a R2 drive: mkdir waits for the newer overlapping refresh" {
   let prefix = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":"
   let _ = dl_call(core, 2, "drive.mkdir", prefix + "\"docs/new\"}")
   let _ = rt.run_ready()
-  st.answer(200, "{}")
-  let _ = rt.run_ready()
   let _ = dl_call(core, 3, "drive.refresh", prefix + "\"docs\"}")
   let _ = rt.run_ready()
-  dl_must(st.seen.length() == 4, "both overlapping folder reads are in flight")
+  st.answer(200, "{}")
+  let _ = rt.run_ready()
+  dl_must(st.seen.length() == 3, "only the earlier refresh is in flight")
   st.answer(200, "{\"entries\":[{\"name\":\"stale.txt\"}]}")
   let _ = rt.run_ready()
-  let stale = ops_frames(core)
-  dl_must(frame_of(stale, 1).is_none() && frame_of(stale, 2).is_none(), "the discarded list must not answer mkdir")
+  let earlier = ops_frames(core)
+  dl_must(base_codec::json_stringify(frame_of(earlier, 1).unwrap_or(base_codec::json_null())).contains("\"name\":\"stale.txt\"") && frame_of(earlier, 3).is_some(), "the earlier list publishes and answers its own caller")
+  dl_must(frame_of(earlier, 2).is_none() && st.seen.length() == 4, "mkdir waits for a list started after its write")
   st.answer(200, "{\"entries\":[{\"name\":\"new\",\"dir\":true}]}")
   let _ = rt.run_ready()
   let fresh = ops_frames(core)
-  dl_must(base_codec::json_stringify(frame_of(fresh, 1).unwrap_or(base_codec::json_null())).contains("\"name\":\"new\"") && frame_of(fresh, 2).is_some() && frame_of(fresh, 3).is_some(), "both callers answer after the new folder appears")
+  dl_must(base_codec::json_stringify(frame_of(fresh, 1).unwrap_or(base_codec::json_null())).contains("\"name\":\"new\"") && frame_of(fresh, 2).is_some() && frame_of(fresh, 3).is_none(), "mkdir answers when its folder appears")
 }
 
 test "B6e-2a R2 drive: a folder without a watch is read on station reconnect" {
@@ -314,4 +315,121 @@ test "B6e-2a R2 drive: the bounded JSON reply preserves station headers" {
   })
   let _ = rt.run_ready()
   dl_must(replies.length() == 1 && replies[0].status == 200 && replies[0].headers == headers && bytes_to_str(replies[0].body) == "{}", "the bounded reply keeps the whole response")
+}
+
+test "B6e-2a R3 drive: repeated watch changes never starve an outstanding write or list" {
+  let rt = effect::Runtime::new()
+  let station = WatchStation::{ seen: [], held: [], streams: [] }
+  let core = dw_core(rt, station)
+  dt_put_workspace(core)
+  dw_sub(core, 1, "docs")
+  let (_, first) = station.held[0]
+  first(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"entries\":[]}".to_bytes() }))
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  let _ = dl_call(core, 2, "drive.mkdir", "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs/new\"}")
+  let _ = rt.run_ready()
+  let (_, write) = station.held[1]
+  write(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+  let _ = rt.run_ready()
+  let (_, tell, _) = station.streams[0]
+  for n in 0..<65 {
+    rt.advance(1000)
+    tell("event: changed\ndata: {}\n\nevent: changed\ndata: {}\n\n".to_bytes())
+    let _ = rt.run_ready()
+    let count = dw_reads(station)
+    let (_, read) = station.held[2 + n]
+    let name = "new-" + n.to_string()
+    read(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("{\"entries\":[{\"name\":\"" + name + "\",\"dir\":true}]}").to_bytes() }))
+    let _ = rt.run_ready()
+    let frames = ops_frames(core)
+    let published = base_codec::json_stringify(frame_of(frames, 1).unwrap_or(base_codec::json_null()))
+    dl_must(published.contains(name), "a watch notification cannot prevent the current list from publishing")
+    dl_must(frame_of(frames, 2).is_some() == (n == 0), "the write settles once on its first list")
+    dl_must(count == 2 + n && dw_reads(station) == count + 1, "busy notifications coalesce into one later list")
+  }
+}
+
+test "B6e-2a R3 drive: invalidating the account settles every pending folder caller once" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), st)
+  dt_put_workspace(core)
+  let _ = dr_sub(core, 1, "docs")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"entries\":[]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  let p = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":"
+  let _ = dl_call(core, 2, "drive.mkdir", p + "\"docs/new\"}")
+  let _ = rt.run_ready()
+  st.answer(200, "{}")
+  let _ = rt.run_ready()
+  let _ = dl_call(core, 3, "drive.refresh", p + "\"docs\"}")
+  let _ = rt.run_ready()
+  dl_must(ops_frames(core).is_empty() && st.seen[2].starts_with("GET /drive/list"), "both calls are pending")
+  dl_must(core.invalidate_session("u-alice", persist_accounts=false), "invalidate the mounted account")
+  let terminal = ops_frames(core)
+  let mut mkdir_errors = 0
+  let mut refresh_errors = 0
+  for frame in terminal {
+    if base_codec::json_get(frame, "id") is Some(base_codec::Json::Num(id, _)) && (id == 2.0 || id == 3.0) {
+      dl_must(err_code(Some(frame)) == "auth_stale", "the pending call receives an auth error: " + base_codec::json_stringify(frame))
+      if id == 2.0 {
+        mkdir_errors += 1
+      } else {
+        refresh_errors += 1
+      }
+    }
+  }
+  dl_must(mkdir_errors == 1 && refresh_errors == 1, "each pending call receives one auth error: " + base_codec::json_stringify(base_codec::Json::Arr(terminal)))
+  st.answer(200, "{\"entries\":[]}")
+  let _ = rt.run_ready()
+  let late = ops_frames(core)
+  dl_must(frame_of(late, 2).is_none() && frame_of(late, 3).is_none(), "the old response cannot settle either call again")
+}
+
+test "B6e-2a R3 drive: truncated JSON cannot replace the folder on disk" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let core = ops_core(rt, sim, station)
+  dt_put_workspace(core)
+  let _ = dr_sub(core, 1, "docs")
+  let _ = rt.run_ready()
+  station.answer(200, "{\"entries\":[{\"name\":\"cached.txt\"}]}")
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  let _ = dl_call(core, 2, "drive.refresh", "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs\"}")
+  let _ = rt.run_ready()
+  station.answer(200, "{")
+  let _ = rt.run_ready()
+  core.stop()
+  let next = ops_core(rt, sim, HeldStation::new())
+  dl_must(dr_sub(next, 1, "docs").contains("cached.txt"), "the last good list remains on disk")
+}
+
+test "B6e-2a R3 drive: an unchanged list retries a failed SQLite write" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let station = HeldStation::new()
+  let core = ops_core(rt, sim, station)
+  dt_put_workspace(core)
+  let _ = dr_sub(core, 1, "docs")
+  let _ = rt.run_ready()
+  let folder = "{\"entries\":[{\"name\":\"cached.txt\"}]}"
+  sim.fail_sql_contains = store::sql_station_doc_put()
+  station.answer(200, folder)
+  let _ = rt.run_ready()
+  let frames = ops_frames(core)
+  dl_must(base_codec::json_stringify(frame_of(frames, 1).unwrap_or(base_codec::json_null())).contains("cached.txt"), "show the network result while SQLite is full")
+  dl_must(sim.station_docs.length() == 0, "the first list did not reach disk")
+  sim.fail_sql_contains = ""
+  let _ = dl_call(core, 2, "drive.refresh", "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs\"}")
+  let _ = rt.run_ready()
+  station.answer(200, folder)
+  let _ = rt.run_ready()
+  core.stop()
+  let next = ops_core(rt, sim, HeldStation::new())
+  dl_must(dr_sub(next, 1, "docs").contains("cached.txt"), "a later identical response reaches disk")
 }
