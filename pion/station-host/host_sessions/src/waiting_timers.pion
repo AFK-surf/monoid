@@ -266,13 +266,13 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + 500L, seconds: secs })
       continue
     }
-    match cmft_preflight_turn_start(db, owner.cmft, key) {
+    let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) {
       Err(err) => {
         io_eprintln(w, "cmft: deferring waiting turn (" + key + "): " + err)
         owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + CMFT_USAGE_RETRY_MIN_MS, seconds: secs })
         continue
       }
-      Ok(_) => ()
+      Ok(p) => p
     }
     let turn = new_id(w)
     if turn == "" { continue }
@@ -293,7 +293,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       }
     }
     let prompt = user_line(body)
-    match start_runner(w, s, e, db, owner, srow, key, turn, prompt, false) {
+    match start_runner(w, s, e, db, owner, srow, key, turn, prompt, false, cmft_prepared=cmft_prep) {
       Err(err) => {
         let _ = finish(w, e, db, key, turn, Some(err), comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s))
       }

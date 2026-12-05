@@ -152,31 +152,39 @@ fn CmftState::draft(self : CmftState, owner : TurnOwner, t : CmftTurn, status : 
   }))
 }
 
-/// Validates before writing a `turns` row or spawning a runner that a CMFT connect session has no
-/// unsettled previous turn and can read a valid `usage_totals` baseline (never falling back to zero).
-fn cmft_preflight_turn_start(db : sql_db::Db, state : CmftState, key : String) -> Result[Unit, String] {
-  if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return Ok(()) }
+struct CmftPrepared {
+  cc : Map[String, base_codec::Json]
+  base : CmftUsage
+  buckets : Map[String, (String, Bool, Int64)]
+}
+
+/// Reads `cloud_channel_sessions` and `usage_totals` ONCE before writing a `turns` row or spawning a runner.
+/// Fails closed on active settling or any SQL error (never folds DB errors to `None` or falls back to zero).
+fn cmft_prepare_turn(db : sql_db::Db, state : CmftState, key : String) -> Result[Option[CmftPrepared], String] {
+  if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return Ok(None) }
   if state.has_settling(key) { return Err("session is busy") }
-  if state.turns.contains(key) { return Ok(()) }
-  match cmft_session_row(db, key) {
-    Some(r) if text_column(r, "transport") == "connect" && text_column(r, "connect_id") != "" => {
-      let _ = cmft_read_usage(db, key)?
-      Ok(())
+  if state.turns.contains(key) { return Ok(None) }
+  match cmft_session_row_strict(db, key)? {
+    Some(cc) if text_column(cc, "transport") == "connect" && text_column(cc, "connect_id") != "" => {
+      let (base, buckets) = cmft_read_usage(db, key)?
+      Ok(Some(CmftPrepared::{ cc, base, buckets }))
     }
-    _ => Ok(())
+    _ => Ok(None)
   }
 }
 
-/// `onTurnStarted` core: fails closed if a previous turn is still settling or `usage_totals` cannot be read (never falls back to zero).
-fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, key : String, row : Map[String, base_codec::Json], now : Int64, now_mono : Int64) -> Result[Unit, String] {
-  if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) || state.turns.contains(key) { return Ok(()) }
-  if state.has_settling(key) { return Err("session is busy") }
-  let cc = match cmft_session_row(db, key) { Some(r) if text_column(r, "transport") == "connect" && text_column(r, "connect_id") != "" => r; _ => return Ok(()) }
+/// `onTurnStarted` core: uses the single-read `CmftPrepared` snapshot directly with zero second query to
+/// `cloud_channel_sessions` or `usage_totals`.
+fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared], now : Int64, now_mono : Int64) -> Unit {
+  if state.turns.contains(key) { return }
+  let prep = match prepared { Some(p) => p; None => return }
+  let cc = prep.cc
   let meta = match base_codec::json_parse(text_column(cc, "meta_json")) { Ok(m) => m; Err(_) => base_codec::json_obj([]) }
   let latest = match db.first("SELECT started_at, kind FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(r) => r; Err(_) => None }
   let started = match latest { Some(r) if row_int(r, "started_at") > 0L => row_int(r, "started_at"); _ => now }
   let kind = match latest { Some(r) => text_column(r, "kind"); None => "" }
-  let (cur, buckets) = cmft_read_usage(db, key)?
+  let cur = prep.base
+  let buckets = prep.buckets
   match state.reported.get(key) {
     Some(p) => { cur.input = max64(cur.input, p.input); cur.output = max64(cur.output, p.output); cur.cache_read = max64(cur.cache_read, p.cache_read); cur.cache_write = max64(cur.cache_write, p.cache_write); cur.cache_write_long = max64(cur.cache_write_long, p.cache_write_long) }
     None => ()
@@ -209,12 +217,11 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
     })
     let _ = bridge.send_outbound(t.connect_id, host_connects::CommaOutboundCmd::Notify("cmft.draft", base_codec::json_stringify(payload)))
   }
-  Ok(())
 }
 
 /// `onTurnStarted`: session `key` began running (its turn of `kind`).
-fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json]) -> Result[Unit, String] {
-  cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, clock_now_ms(w), clock_monotonic_us() / 1000L)
+fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared]) -> Unit {
+  cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, prepared, clock_now_ms(w), clock_monotonic_us() / 1000L)
 }
 
 /// `onLiveMessage`: a step of session `key`'s turn (`{type:"step",event}`).

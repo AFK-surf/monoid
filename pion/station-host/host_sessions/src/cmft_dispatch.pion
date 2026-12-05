@@ -57,9 +57,17 @@ fn cmft_ensure_tables(db : sql_db::Db) -> Result[Unit, String] {
   Ok(())
 }
 
+/// The row Cue's frames made of session `chat_key` (`loadSessionRow`), propagating SQLite errors.
+fn cmft_session_row_strict(db : sql_db::Db, chat_key : String) -> Result[Option[Map[String, base_codec::Json]], String] {
+  match db.first("SELECT * FROM cloud_channel_sessions WHERE chat_key=?1 LIMIT 1", [base_codec::json_str(chat_key)]) {
+    Ok(r) => Ok(r)
+    Err(e) => Err(e.message)
+  }
+}
+
 /// The row Cue's frames made of session `chat_key` (`loadSessionRow`).
 fn cmft_session_row(db : sql_db::Db, chat_key : String) -> Option[Map[String, base_codec::Json]] {
-  match db.first("SELECT * FROM cloud_channel_sessions WHERE chat_key=?1 LIMIT 1", [base_codec::json_str(chat_key)]) { Ok(r) => r; Err(_) => None }
+  match cmft_session_row_strict(db, chat_key) { Ok(r) => r; Err(_) => None }
 }
 
 /// `cmftSessionWorkspaceDir`: a dispatch's session's room, by a digest of its key.

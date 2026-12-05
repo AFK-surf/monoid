@@ -143,7 +143,7 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
   Ok(())
 }
 
-fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None) -> Result[Unit,String] {
+fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None, cmft_prepared : Option[CmftPrepared] = None) -> Result[Unit,String] {
   cancel_waiting(owner,key)
   // (a conversation begun anew after its context was cleared is told so first: session_context.pion)
   let prompt = if compact { given } else { match cleared_note(db,owner,key) { Some(note) => noted_prompt(given,note); None => given } }
@@ -156,9 +156,9 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
       plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent)?
     }
   }
-  cmft_turn_started(w,db,owner,key,row)?
   let keyarg = base_codec::json_str(key)
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
+  cmft_turn_started(w,db,owner,key,row,cmft_prepared)
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   prior.push(profile_id)
@@ -215,7 +215,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   Ok(())
 }
 
-fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Map[String,base_codec::Json],String] {
+fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),String] {
   if owner.rooms.held(key) || owner.active.get(key).is_some() || owner.cmft.has_settling(key) { return Err("session is busy") }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT s.*,t.id AS thread FROM sessions s JOIN thread_sessions ts ON ts.session=s.key AND ts.left_at IS NULL JOIN threads t ON t.id=ts.thread WHERE s.key=? AND s.archived_at IS NULL ORDER BY (t.home=s.key) DESC,t.id LIMIT 1",[target]) {
@@ -223,12 +223,12 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> R
     _ => return Err("no conversation to compact")
   }
   if text_column(row,"runtime") != "claude" { return Err("only Claude conversations can be compacted here") }
-  cmft_preflight_turn_start(db, owner.cmft, key)?
-  Ok(row)
+  let cmft_prep = cmft_prepare_turn(db, owner.cmft, key)?
+  Ok((row, cmft_prep))
 }
 
 fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
-  let row = compact_chat_preflight(db, owner, key)?
+  let (row, cmft_prep) = compact_chat_preflight(db, owner, key)?
   let target = base_codec::json_str(key)
   let rsid = text_column(row,"runtime_session_id")
   if rsid == "" { return Err(host_upkeep::config_lang(w,owner.data).tr("station.context.empty",[])) }
@@ -237,7 +237,7 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let id = new_id(w)
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::row_val(row,"thread"))])
   e.store("startTurnFor",[base_codec::json_str(id),target,base_codec::json_str("compact"),by])?
-  match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true) {
+  match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true,cmft_prepared=cmft_prep) {
     Err(err) => { finish(w,e,db,key,id,Some(err),opener=owner.opener)?; Err(err) }
     Ok(_) => Ok(())
   }
@@ -260,7 +260,7 @@ fn post_retry_failure_notice(w : World, db : sql_db::Db, thread : Int64, err : S
   })
 }
 
-fn retry_failed_preflight(db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String) -> Result[(Int64, Map[String,base_codec::Json], Map[String,base_codec::Json]), (Int, String)] {
+fn retry_failed_preflight(db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String) -> Result[(Int64, Map[String,base_codec::Json], Map[String,base_codec::Json], Option[CmftPrepared]), (Int, String)] {
   let body = match base_codec::json_parse(raw_body) {
     Ok(v) => v
     Err(_) => return Err((400, "invalid failure notice"))
@@ -291,12 +291,12 @@ fn retry_failed_preflight(db : sql_db::Db, owner : TurnOwner, key : String, raw_
   if about_thread != thread || about_n != seq {
     return Err((409, "notice is not the latest failed turn"))
   }
-  match cmft_preflight_turn_start(db, owner.cmft, key) { Err(err) => return Err((500, err)); Ok(_) => () }
-  Ok((thread, srow, last))
+  let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((500, err)); Ok(p) => p }
+  Ok((thread, srow, last, cmft_prep))
 }
 
 fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String) -> Result[Unit, (Int, String)] {
-  let (thread, srow, last) = retry_failed_preflight(db, owner, key, raw_body)?
+  let (thread, srow, last, cmft_prep) = retry_failed_preflight(db, owner, key, raw_body)?
   let target = base_codec::json_str(key)
   let outcome = optional(text_column(last, "outcome"))
   let detail = optional(text_column(last, "detail"))
@@ -325,12 +325,16 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     }
   }
   let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
-  resume_turn(w, s, e, db, owner, srow, key, thread, words)
+  resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep)
 }
 
 // A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
 // launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
-fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String) -> Result[Unit, (Int, String)] {
+fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None) -> Result[Unit, (Int, String)] {
+  let cmft_prep = match cmft_prepared {
+    Some(_) => cmft_prepared
+    None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { 500 }, err)); Ok(p) => p }
+  }
   let target = base_codec::json_str(key)
   let turn_id = new_id(w)
   if turn_id == "" { return Err((500, "cannot allocate turn id")) }
@@ -345,14 +349,13 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   }
   // Persist the `resume` turn in SQLite STRICTLY BEFORE launching the runner/prompt so a DB write failure
   // returns 500 without ever executing the prompt a second time.
-  match cmft_preflight_turn_start(db, owner.cmft, key) { Err(err) => return Err((500, err)); Ok(_) => () }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::int64_to_json(thread))])
   e.app.gen().counters.now = clock_now_ms(w).to_double()
   match e.store("startTurnFor", [base_codec::json_str(turn_id), target, base_codec::json_str("resume"), by]) {
     Ok(_) => ()
     Err(err) => return Err((500, err))
   }
-  match start_runner(w, s, e, db, owner, srow, key, turn_id, user_line(words), false, preplanned=Some(planned)) {
+  match start_runner(w, s, e, db, owner, srow, key, turn_id, user_line(words), false, preplanned=Some(planned), cmft_prepared=cmft_prep) {
     Err(err) => {
       // Spawn failed before any runner started: remove the unstarted turn row and post the station notice.
       let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
