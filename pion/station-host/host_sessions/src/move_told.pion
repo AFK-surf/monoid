@@ -31,7 +31,7 @@ fn MoveHandle::peer_back(self : MoveHandle, lang : host_upkeep::Words, req : hos
     if field(step,"error") != "" { req.answer(Err(field(step,"error"))) } else { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None))) }
     return
   }
-  if !self.take() { req.answer(Err(move_words(lang,"station.move.why.handingAlready",[]))); return }
+  if !self.take(req.workspace) { req.answer(Err(move_words(lang,"station.move.why.handingAlready",[]))); return }
   if told != "" { self.set(step_at(req.peer,told),base_codec::json_obj([("state",base_codec::json_str("running"))])) }
   if !self.turns.send(Asked(req)) { req.answer(Err(move_words(lang,"station.move.why.stopping",[]))) }
   else if told != "" { req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None))) }

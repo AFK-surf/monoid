@@ -160,10 +160,10 @@ export function stationDir(config: object): { data: string; app: string; id: str
   return { data, app, id };
 }
 
-export const cloudJson = (data: string, o: { origin: string; id: string; name: string; peers: unknown[] }) => {
+export const cloudJson = (data: string, o: { origin: string; id: string; name: string; peers: unknown[]; grantKeys?: unknown }) => {
   mkdirSync(join(data, "mesh"), { recursive: true });
   writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({
-    origin: o.origin, station: o.id, workspace: "w1", workspace_name: "团队", name: o.name, relay_url: "", relay_urls: [], grant_keys: null, peers: o.peers, revocations: [],
+    origin: o.origin, station: o.id, workspace: "w1", workspace_name: "团队", name: o.name, relay_url: "", relay_urls: [], grant_keys: o.grantKeys ?? null, peers: o.peers, revocations: [],
   }));
 };
 
@@ -338,7 +338,8 @@ export const handedTo = (data: string, key: string) => rows<{ station: string }>
 /// config given; the fakes of both writing their notes in one place.
 /// `named`: whether each station is started with its data directory named through a link (`<alias>/data`, the real one
 /// beside it), as a person's data directory on another disk is.
-export async function pair(names: [string, string], configs: [object, object], env: [Record<string, string>, Record<string, string>] = [{}, {}], named: [boolean, boolean] = [false, false]) {
+/// `grantKeys`: the keys members' credentials are signed with (member-door.ts), where the test asks over the member door.
+export async function pair(names: [string, string], configs: [object, object], env: [Record<string, string>, Record<string, string>] = [{}, {}], named: [boolean, boolean] = [false, false], grantKeys: unknown = null) {
   const [a, b] = [stationDir(configs[0]), stationDir(configs[1])];
   const linked = (data: string, i: 0 | 1) => {
     if (!named[i]) return data;
@@ -351,9 +352,9 @@ export async function pair(names: [string, string], configs: [object, object], e
     { id: a.id, name: names[0], ips: [] },
     { id: b.id, name: names[1], ips: [] },
   ];
-  const p = await plane((station) => ({ workspace: "w1", workspace_name: "团队", name: station === a.id ? names[0] : names[1], peers }));
-  cloudJson(a.data, { origin: p.origin, id: a.id, name: names[0], peers });
-  cloudJson(b.data, { origin: p.origin, id: b.id, name: names[1], peers });
+  const p = await plane((station) => ({ workspace: "w1", workspace_name: "团队", name: station === a.id ? names[0] : names[1], peers, ...(grantKeys === null ? {} : { grant_keys: grantKeys }) }));
+  cloudJson(a.data, { origin: p.origin, id: a.id, name: names[0], peers, grantKeys });
+  cloudJson(b.data, { origin: p.origin, id: b.id, name: names[1], peers, grantKeys });
   const out = fresh("out");
   const bins = [binOf(`${names[0]}-reply`), binOf(`${names[1]}-reply`)];
   const datas = [a.data, b.data] as const;

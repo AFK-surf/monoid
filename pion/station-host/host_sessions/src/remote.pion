@@ -365,14 +365,16 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     return
   }
   if req.method().starts_with("login.") { self.login_request(req,request); return }
-  if req.method() == "move.vault.put" {
+  // (a station moving its vault items here a page at a time, and taking back what it put: move/vault.ts `answer`)
+  let method = req.method()
+  if method == "move.vault.put" {
     req.answer(match host_vault::move_vault_put(w, self.data, req.workspace, request) {
       Ok(raw) => Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }, None))
       Err(e) => Err(e)
     })
     return
   }
-  if req.method() == "move.vault.back" {
+  if method == "move.vault.back" {
     req.answer(match host_vault::move_vault_back(w, self.data, req.workspace, request) {
       Ok(raw) => Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }, None))
       Err(e) => Err(e)

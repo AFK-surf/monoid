@@ -287,7 +287,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
   for i in 0..<named.length() { if named.code_unit_at(i) == 47 { at = i } }
   let to = (if at >= 0 { named.slice(at + 1,named.length()) } else { named }).trim()
   if to == "" || to == here || !full_stations_in(plane,ws).contains(to) { return move_error(400,move_words(lang,"station.connect.moveWhere",[])) }
-  if !self.take() { return move_error(409,"another move is under way: drain once it is done") }
+  if !self.take(ws) { return move_error(409,"another move is under way: drain once it is done") }
   let moved : Array[base_codec::Json] = []
   let failed : Array[base_codec::Json] = []
   match self.pause_connects(w,data,plane,box,ws) {
@@ -312,9 +312,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
       if box.send(Request::ConnectsChanged) { wake() }
     }
   }
-  let m = self.state.lock()
-  let _ = m.remove("busy")
-  self.state.unlock()
+  self.release_turn()
   move_reply(200,base_codec::json_obj([("moved",base_codec::json_arr(moved)),("failed",base_codec::json_arr(failed))]))
 }
 

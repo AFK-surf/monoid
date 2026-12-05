@@ -275,6 +275,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
     let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
     let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
+    // (a lost station's copy brought here: the station started again to take it back, copies_restore.pion)
+    let restarts = copies.restarts
+    spawn(owners, fn() -> Unit { while restarts.recv().is_some() { if !request_launcher_handover(data) { io_eprintln(w, "copies: a copy brought is taken back as this station next starts") } } })
     // (other stations' reads of the drive with its grants, and the copies into it: drive/module.ts)
     let drives = host_connects::DriveService::start(w,owners,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)

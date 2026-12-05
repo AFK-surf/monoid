@@ -189,6 +189,8 @@ for (const [name, what] of [
   ["back-prune", "a chat moved back leaves out what was removed where it was and brings what was made there"],
   ["gone-came-back", "an old record of a chat having gone hides nothing once it came back"],
   ["node-drop", "a drop takes out what Node's process put in, and keeps a record it cannot read"],
+  ["stopped-remigrate-held", "re-migrating a stopped chat keeps its hold continuously on failure and releases only after gone"],
+  ["stopped-show-retry", "handover.show retry after DB commit and save_meta failure stays re-entrant and preserves stopped.log"],
   ["foreign-retired", "a retired chat of the same key is not merged into"],
   ["letter-race", "a letter that comes as a chat goes to a station taking none keeps it here, nothing of it there"],
   ["tail-late", "a hand-over's last pages still go a day on, its record let go only once its sender says all came"],

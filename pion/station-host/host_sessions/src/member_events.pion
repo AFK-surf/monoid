@@ -55,6 +55,9 @@ struct MemberEvents {
   mut handed : Map[String,base_codec::Json]
   // When someone last followed (or what was taken up was told): a stream may come back within the log's keep.
   mut listened : Int64
+  // Whether any local-admin stream has listened (or been handed over): `tell_overview` only bumps the shared
+  // `EventLog` seq once a local stream can resume from `overview_seq`.
+  mut local_listened : Bool
   mut next_ping : Int64
   samples : EventSamples
   // What each device's streams were told last of their overview, by device and language (events.ts `overviewKey`).
@@ -78,7 +81,7 @@ fn previous_pid(data : String) -> Option[Int64] {
 // before (`from`) and it is recent; else a run of its own.
 fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> MemberEvents {
   let run = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => "0" + host_shim::pid().to_string() }
-  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new()}
+  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,local_listened:false,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new()}
   let file = data + "/run/events.json"
   let text = match station_sys::read_file_strict(file) { Ok(raw) => raw.to_string(); Err(_) => return ev }
   let _ = station_sys::unlink(file)
@@ -91,8 +94,9 @@ fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> M
   match host_http::EventLog::from_kept(base_codec::json_get(handed,"log").unwrap_or(base_codec::json_null()),now) {
     Ok(log) => {
       ev.log = log
-      match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" { ev.handed.set(k,v) } } }; _ => () }
+      match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" && k != "local_listened" { ev.handed.set(k,v) } } }; _ => () }
       ev.listened = at
+      ev.local_listened = match base_codec::json_get(handed,"local_listened") { Some(Bool(b)) => b; _ => true }
     }
     Err(_) => ()
   }
@@ -216,6 +220,7 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
   if !noping && !self.wants_ping() { self.next_ping = events_now() + PING_MS }
   self.local_clients.set(token,LocalEventClient::{out:out,lang:lang,noping:noping,live:live})
   self.listened = events_now()
+  self.local_listened = true
   token
 }
 
@@ -241,6 +246,7 @@ fn MemberEvents::gone_local(self : MemberEvents, token : Int64) -> Unit {
 fn MemberEvents::tell_overview(self : MemberEvents, payload : String) -> Unit {
   match self.last_overview { Some(before) if before == payload => return; _ => () }
   self.last_overview = Some(payload)
+  if !self.local_listened { return }
   // (numbered whether or not a stream hears it now: one away meanwhile comes back from before it)
   let n = self.log.next_seq()
   self.overview_seq = n
@@ -481,7 +487,7 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   if self.clients.length() == 0 && self.local_clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS) { let _ = station_sys::unlink(file); return }
   self.clients.clear()
   self.local_clients.clear()
-  let fields : Array[(String,base_codec::Json)] = [("pid",base_codec::json_int(host_shim::pid())),("at",base_codec::json_int64(now)),("log",self.log.kept_json())]
+  let fields : Array[(String,base_codec::Json)] = [("pid",base_codec::json_int(host_shim::pid())),("at",base_codec::json_int64(now)),("log",self.log.kept_json()),("local_listened",base_codec::json_bool(self.local_listened))]
   for k in self.handed.keys() {
     let v = self.handed[k]
     // (the chat list as it was told, while it is the one a stream coming back was told)

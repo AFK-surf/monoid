@@ -12,6 +12,7 @@ pub struct S3Backup {
   wake : Channel[Bool]
   woken : AtomicInt
   closed : AtomicInt
+  history : CopyHistory
 }
 
 struct S3Keeping {
@@ -22,12 +23,14 @@ struct S3Keeping {
   mut again : Int64
   mut to : Int64
   mut at : Option[Int64]
+  // Why its last failure was (copies.ts `Keeping.reason`), "" while it goes well.
+  mut reason : String
 }
 
-fn S3Backup::start(w : World, owners : Scope, data : String, exports : Channel[ExportAsk]) -> S3Backup {
+fn S3Backup::start(w : World, owners : Scope, data : String, exports : Channel[ExportAsk], history : CopyHistory) -> S3Backup {
   let h = S3Backup::{
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0),
+    status: Mutex::new(Map::new()), wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
   }
   let real = real_data(data)
   spawn(owners, fn() -> Unit { h.run(w, data, real, exports) })
@@ -120,7 +123,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
           let state = match targets.get(slot) {
             Some(s) if s.identity == identity => s
             _ => {
-              let s = S3Keeping::{identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None}
+              let s = S3Keeping::{identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:""}
               targets.set(slot,s)
               self.record(slot,s,None)
               s
@@ -180,14 +183,21 @@ fn S3Backup::sync(
   match result {
     Ok(missing) => {
       if missing > 0 { io_eprintln(w,"copies: S3 " + target.id + " skipped " + missing.to_string() + " unavailable attachments") }
+      if !self.history.record(head.workspace,clock_now_ms(w),"sync","s3",target.id,if target.name != "" { target.name } else { target.bucket },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) { io_eprintln(w,"copies: backup history not saved") }
       state.done = head_said(head)
       state.tries = 0
       state.again = -1L
+      state.reason = ""
     }
     Err(e) => {
       // A PUT may have reached the bucket even if its answer was lost.
       state.known = None
       if state.tries == 0 { io_eprintln(w,"copies: S3 " + target.id + " failed: " + e.why) }
+      // (noted as it begins to fail, or fails for another reason: copies.ts `wasError === null || reason !== prevReason`)
+      if state.tries == 0 || state.reason != e.reason {
+        if !self.history.record(head.workspace,clock_now_ms(w),"sync","s3",target.id,if target.name != "" { target.name } else { target.bucket },false,(0,0,0,0L),e.reason,Some(e.why)) { io_eprintln(w,"copies: backup history not saved") }
+      }
+      state.reason = e.reason
       self.record(slot,state,Some(e))
       let wait = RETRY_MS * (1L << (if state.tries > 7 { 7 } else { state.tries }))
       state.tries += 1

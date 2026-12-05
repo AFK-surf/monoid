@@ -203,3 +203,168 @@ test("the reader finds a file a session names as the worker does", { skip: binar
     rmSync(away, { recursive: true, force: true });
   }
 });
+
+test("sessionPlace resolves uncommitted files in external git repos touched by the session while preserving outside isolation", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-session-place-ext-"));
+  const away = mkdtempSync(join(tmpdir(), "mb-reader-place-ext-away-"));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    agentHome: "agents-home",
+    profiles: [{ id: "own", home: "homes/own" }],
+  }));
+  const git = (dir: string, ...args: string[]) =>
+    execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdio: "pipe" });
+
+  // Stale shared cache under <data>/repos/engine with only old content.
+  const staleCache = join(data, "repos", "engine");
+  repo(staleCache, ["src/device.cpp"]);
+  put(join(staleCache, "src", "device.cpp"), "old stale cached version\n");
+  git(staleCache, "add", "-A");
+  git(staleCache, "commit", "-q", "-m", "stale");
+
+  // External git repo 1 (edited directly outside workspace) with uncommitted changes + brand-new untracked file + escaping symlink.
+  const extRepo1 = join(away, "ext-engine");
+  repo(extRepo1, ["src/device.cpp", "src/common.ts"]);
+  git(extRepo1, "commit", "-q", "-m", "init");
+  const liveDeviceText = "live uncommitted edited device implementation\n";
+  const newLoaderText = "export function loadDriver() { return true; }\n";
+  put(join(extRepo1, "src", "device.cpp"), liveDeviceText);
+  put(join(extRepo1, "src", "loader.cpp"), newLoaderText);
+  put(join(away, "secret.txt"), "top secret\n");
+  symlinkSync(join(away, "secret.txt"), join(extRepo1, "src", "escape-link.txt"));
+
+  // External git repo 2 (touched more recently via shell git -C) sharing an ambiguous filename `src/common.ts`.
+  const extRepo2 = join(away, "ext-newer");
+  repo(extRepo2, ["src/common.ts", "src/only_two.ts"]);
+  const newerCommonText = "from newer external repo\n";
+  put(join(extRepo2, "src", "common.ts"), newerCommonText);
+
+  // External git repo 3 (touched later after initial cache population to verify refresh-on-miss).
+  const extRepo3 = join(away, "ext-late");
+  repo(extRepo3, ["src/late_added.ts"]);
+  put(join(extRepo3, "src", "late_untracked.ts"), "late untracked\n");
+
+  // Non-git external dir, another session's repo inside <data>/sessions, and an untouched external git repo.
+  const nonGitDir = join(away, "plain-non-git");
+  put(join(nonGitDir, "private.txt"), "not a git repo\n");
+  const otherSessRepo = join(data, "sessions", "chat", "other", "workspace", "other-repo");
+  repo(otherSessRepo, ["src/other_secret.ts"]);
+  const untouchedRepo = join(away, "untouched-repo");
+  repo(untouchedRepo, ["src/untouched.ts"]);
+
+  const ws = join(data, "sessions", "chat", "ext-s", "workspace");
+  mkdirSync(ws, { recursive: true });
+  store.insertSession({ key: "ext-s", connect: "chat", runtime: "agy", profile: "own", workspace: ws, token: "ext-s", createdAt: 1, lastActiveAt: 1, ws: null } as Parameters<Store["insertSession"]>[0]);
+  store.setRuntimeSessionId("ext-s", "agy-1");
+  store.ranIn("ext-s", "agy-1", "own");
+  const agyTranscript = join(data, "homes", "own", "agy", "sessions", "agy-1.jsonl");
+  const agyLines = [
+    // User prose and tool_result mentioning untouchedRepo must NOT promote untouchedRepo.
+    JSON.stringify({ type: "user", text: `Please check ${join(untouchedRepo, "src", "untouched.ts")}` }),
+    // Tool calls touching non-git dir and another session's dir inside <data>/sessions must NOT expose them.
+    JSON.stringify({ type: "tool", id: "t0", name: "read_file", args: { Path: join(nonGitDir, "private.txt") }, result: join(untouchedRepo, "src", "untouched.ts") }),
+    JSON.stringify({ type: "tool", id: "t1", name: "read_file", args: { Path: join(otherSessRepo, "src", "other_secret.ts") }, result: "ok" }),
+    // Tool call editing extRepo1 (older).
+    JSON.stringify({ type: "tool", id: "t2", name: "write_file", args: { Path: join(extRepo1, "src", "loader.cpp") }, result: "ok" }),
+    // Tool call running shell git -C in extRepo2 (newer -> takes precedence on ambiguous `src/common.ts`).
+    JSON.stringify({ type: "tool", id: "t3", name: "run_command", args: { CommandLine: `git -C "${extRepo2}" status -s` }, result: "ok" }),
+  ];
+  put(agyTranscript, `${agyLines.join("\n")}\n`);
+
+  // Separate session whose external repo is referenced only via a background job's cwd.
+  const jobWs = join(data, "sessions", "chat", "job-s", "workspace");
+  mkdirSync(jobWs, { recursive: true });
+  const extJobRepo = join(away, "ext-job-repo");
+  repo(extJobRepo, ["src/job_file.ts"]);
+  put(join(extJobRepo, "src", "job_untracked.ts"), "from job repo\n");
+  store.insertSession({ key: "job-s", connect: "chat", runtime: "claude", profile: "own", workspace: jobWs, token: "job-s", createdAt: 1, lastActiveAt: 1, ws: null } as Parameters<Store["insertSession"]>[0]);
+  store.db.prepare(
+    "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, started_at, log) VALUES (?, ?, ?, ?, ?, NULL, ?, 'exited', 10, ?)",
+  ).run("j-ext-1", "job-s", "build", "echo ok", extJobRepo, "tok", join(data, "j-ext-1.log"));
+
+  // Session with cwd inside a repo subdirectory whose transcript ONLY touches files inside cwd:
+  // sibling files outside cwd must remain 403 outside.
+  const parentRepo = join(away, "sub-parent-tx");
+  repo(parentRepo, ["packages/app/index.ts", "packages/other/secret.ts"]);
+  const subCwd = join(parentRepo, "packages", "app");
+  const subWs = join(data, "sessions", "chat", "sub-tx", "workspace");
+  mkdirSync(subWs, { recursive: true });
+  store.insertSession({ key: "sub-tx", connect: "chat", runtime: "agy", profile: "own", workspace: subWs, cwd: subCwd, token: "sub-tx", createdAt: 1, lastActiveAt: 1, ws: null } as Parameters<Store["insertSession"]>[0]);
+  store.setRuntimeSessionId("sub-tx", "agy-sub");
+  store.ranIn("sub-tx", "agy-sub", "own");
+  const subTranscript = join(data, "homes", "own", "agy", "sessions", "agy-sub.jsonl");
+  put(subTranscript, `${JSON.stringify({ type: "tool", id: "s1", name: "edit_file", args: { Path: join(subCwd, "index.ts") }, result: "ok" })}\n`);
+
+  const worker = new Readers(data, 1, REFERENCE);
+  const program = readersOf(data, binary);
+  const read = (r: Readers, args: unknown) => r.read("sessionPlace", args, "en").then((t) => JSON.parse(t), (e: Error & { status?: number }) => ({ error: e.message, status: e.status }));
+
+  try {
+    // 1. Live uncommitted modification beats stale <data>/repos cache.
+    const devProg = await read(program, { key: "ext-s", path: "src/device.cpp", lang: "en" });
+    const devWork = await read(worker, { key: "ext-s", path: "src/device.cpp", lang: "en" });
+    assert.deepEqual(devProg, devWork);
+    assert.equal(devProg.status, undefined);
+    assert.equal(devProg.git, undefined);
+    assert.equal(devProg.size, Buffer.byteLength(liveDeviceText));
+    assert.ok(String(devProg.path).includes("ext-engine"));
+
+    // 2. Brand-new untracked file resolves via repo-relative path, short filename, and absolute path.
+    for (const p of ["src/loader.cpp", "loader.cpp", join(extRepo1, "src", "loader.cpp")]) {
+      const gp = await read(program, { key: "ext-s", path: p, lang: "en" });
+      const gw = await read(worker, { key: "ext-s", path: p, lang: "en" });
+      assert.deepEqual(gp, gw, p);
+      assert.equal(gp.status, undefined, `expected ${p} to resolve, got ${JSON.stringify(gp)}`);
+      assert.equal(gp.size, Buffer.byteLength(newLoaderText));
+    }
+
+    // 3. Most recently touched external repo wins on ambiguous relative path.
+    const comProg = await read(program, { key: "ext-s", path: "src/common.ts", lang: "en" });
+    const comWork = await read(worker, { key: "ext-s", path: "src/common.ts", lang: "en" });
+    assert.deepEqual(comProg, comWork);
+    assert.equal(comProg.size, Buffer.byteLength(newerCommonText));
+    assert.ok(String(comProg.path).includes("ext-newer"));
+
+    // 4. Refresh-on-miss picks up a newly touched external repo immediately without waiting for cache TTL.
+    writeFileSync(
+      agyTranscript,
+      `${[...agyLines, JSON.stringify({ type: "tool", id: "t4", name: "edit_file", args: { Path: join(extRepo3, "src", "late_untracked.ts") }, result: "ok" })].join("\n")}\n`,
+    );
+    for (const p of ["src/late_untracked.ts", join(extRepo3, "src", "late_untracked.ts")]) {
+      const gp = await read(program, { key: "ext-s", path: p, lang: "en" });
+      const gw = await read(worker, { key: "ext-s", path: p, lang: "en" });
+      assert.deepEqual(gp, gw, p);
+      assert.equal(gp.status, undefined, `expected ${p} after cache refresh, got ${JSON.stringify(gp)}`);
+    }
+
+    // 5. Background job cwd repo resolves relative and absolute untracked files.
+    for (const p of ["src/job_untracked.ts", join(extJobRepo, "src", "job_untracked.ts")]) {
+      const gp = await read(program, { key: "job-s", path: p, lang: "en" });
+      const gw = await read(worker, { key: "job-s", path: p, lang: "en" });
+      assert.deepEqual(gp, gw, p);
+      assert.equal(gp.status, undefined, `expected job repo ${p}, got ${JSON.stringify(gp)}`);
+    }
+
+    // 6. Security isolation checks: escaping symlink, non-git dir, other session's repo, untouched repo, and sub-cwd sibling all stay 403 outside.
+    for (const [k, p] of [
+      ["ext-s", "src/escape-link.txt"],
+      ["ext-s", join(extRepo1, "src", "escape-link.txt")],
+      ["ext-s", join(nonGitDir, "private.txt")],
+      ["ext-s", join(otherSessRepo, "src", "other_secret.ts")],
+      ["ext-s", join(untouchedRepo, "src", "untouched.ts")],
+      ["sub-tx", "packages/other/secret.ts"],
+      ["sub-tx", join(parentRepo, "packages", "other", "secret.ts")],
+    ] as const) {
+      const gp = await read(program, { key: k, path: p, lang: "en" });
+      const gw = await read(worker, { key: k, path: p, lang: "en" });
+      assert.deepEqual(gp, gw, `${k}:${p}`);
+      assert.equal(gp.status, 403, `expected 403 for ${k}:${p}, got ${JSON.stringify(gp)}`);
+      assert.equal(gp.error, "station.files.outside");
+    }
+  } finally {
+    worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+    rmSync(away, { recursive: true, force: true });
+  }
+});

@@ -514,51 +514,7 @@ pub fn runtime_session_sources(
   key : base_codec::Json,
   row : Map[String, base_codec::Json],
 ) -> Result[Array[locate::Source], readops_core::ReadError] {
-  let rows = match db.all(
-    "SELECT r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ? ORDER BY r.at, r.rowid",
-    [key],
-  ) {
-    Ok(rs) => rs
-    Err(e) => return Err(readops_core::ReadError::Sql(e))
-  }
-  let sources : Array[locate::Source] = []
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    sources.push(
-      readops_core::source_of(
-        readops_core::field(r, "id"),
-        readops_core::field(r, "runtime"),
-        readops_core::field(r, "profile"),
-      ),
-    )
-  }
-  let current = match readops_core::field(row, "runtime_session_id") {
-    base_codec::Json::Str(c) => c
-    _ => return Ok(sources)
-  }
-  let mut found : Option[locate::Source] = None
-  for i in 0..<sources.length() {
-    if sources[i].id == current {
-      found = Some(sources[i])
-      break
-    }
-  }
-  let last_src = match found {
-    Some(s) => s
-    None => readops_core::source_of(
-      base_codec::json_str(current),
-      readops_core::field(row, "runtime"),
-      readops_core::field(row, "profile"),
-    )
-  }
-  let out : Array[locate::Source] = []
-  for i in 0..<sources.length() {
-    if sources[i].id != current {
-      out.push(sources[i])
-    }
-  }
-  out.push(last_src)
-  Ok(out)
+  readops_core::runtime_session_sources(db, key, row)
 }
 
 /// sessions.ts `transcriptsOf`: a session's transcripts, those of the runtime sessions it ran in before first;
@@ -569,37 +525,7 @@ pub fn transcripts_of(
   data : String,
   key : base_codec::Json,
 ) -> Result[Option[(String, Array[(String, String)])], readops_core::ReadError] {
-  let row = match readops_core::session_row(db, key) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  let runtime = match readops_core::field(row, "runtime") {
-    base_codec::Json::Str(r) => {
-      if !locate::runtime_kind(r) {
-        return Ok(None)
-      }
-      r
-    }
-    _ => return Ok(None)
-  }
-  let sources = match runtime_session_sources(db, key, row) {
-    Ok(ss) => ss
-    Err(e) => return Err(e)
-  }
-  if sources.length() == 0 {
-    return Ok(None)
-  }
-  let workspace = match readops_core::field(row, "workspace") {
-    base_codec::Json::Str(w) => w
-    _ => ""
-  }
-  let places : Array[String] = match readops_core::field(row, "cwd") {
-    base_codec::Json::Str(c) => if c != workspace { [c, workspace] } else { [workspace] }
-    _ => [workspace]
-  }
-  let profs = readops_core::profiles(state.client, data, state.sep)
-  let (paths, _) = state.finder.sources(data, profs, sources, places, anywhere=true)
-  Ok(Some((runtime, paths)))
+  readops_core::transcripts_of(db, state, data, key)
 }
 
 /// sessions.ts `timeline`: entries before `before` (0), up to `limit` (200, 1..1000);

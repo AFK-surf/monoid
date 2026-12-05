@@ -654,6 +654,23 @@ pub fn S3Client::object_request(
   })
 }
 
+/// `POST /copies/s3/test` (`s3.ts` `testConnection`): one ListObjectsV2 of at most one key under the target's prefix.
+/// Refused in the words Node's says: `S3 <status>: <Code> <Message>` (or `S3 <status>`), or the transport's own.
+pub fn S3Client::test_connection(self : S3Client) -> Result[Unit, String] {
+  let query : Map[String, String] = Map::new()
+  query.set("list-type", "2")
+  query.set("max-keys", "1")
+  if self.target.prefix != "" { query.set("prefix", self.target.prefix + "/") }
+  let signed = sign_s3_request(self.target, "GET", "", query, Bytes::new(0), Map::new(), (self.now_ms)())
+  let res = (self.send)("GET", signed.url, signed.headers, Bytes::new(0))?
+  if res.status >= 200 && res.status < 300 { return Ok(()) }
+  let text = res.body.to_string()
+  let code = extract_xml_tag(text, "Code")
+  let msg = extract_xml_tag(text, "Message")
+  if code is None && msg is None { return Err("S3 " + res.status.to_string()) }
+  Err(("S3 " + res.status.to_string() + ": " + code.unwrap_or("") + " " + msg.unwrap_or("")).trim())
+}
+
 /// Computes deterministic S3 privacy-preserving HMAC tags matching `S3Place` in `station/src/replica/s3.ts`.
 pub fn s3_ws_tag(key : Bytes, ws : String) -> String {
   crypto::hmac_sha256_hex(key, ("ws:" + ws).to_bytes()).slice(0, 32)
