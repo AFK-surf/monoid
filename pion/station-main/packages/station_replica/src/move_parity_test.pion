@@ -649,10 +649,12 @@ test "move-scheduler parity: already-stopped job is not re-stopped or resumed on
   debug_assert(out4.resumed.length() == 0, "j-ab not resumed")
   debug_assert(match sched4.state_of(mk_item("jobs", "j-ab", "JAB")) { MoveItemStateKind::Stopped(_) => true; _ => false }, "j-ab remains Stopped in scheduler")
 
-  // Case 2: stop_item returns Err -> move_item is NOT called, failed job is NOT resumed,
-  // and any earlier job stopped in the same attempt IS resumed.
+  // Case 2: stop_item returns Err on c-x in a batch [c-x, c-y] -> move_item is NOT called for c-x OR c-y
+  // (aborts whole batch matching Node scheduler.ts:686-690), failed job j-bad is NOT resumed,
+  // and any earlier job j-ok stopped in the same attempt IS resumed.
   let where5 : Map[String, String] = Map::new()
   where5.set("chats c-x", "here")
+  where5.set("chats c-y", "here")
   where5.set("jobs j-ok", "here")
   where5.set("jobs j-bad", "here")
   let ev5 : Array[String] = []
@@ -662,8 +664,8 @@ test "move-scheduler parity: already-stopped job is not re-stopped or resumed on
   let sched5 = match MoveScheduler::new([
     MoveModule::{
       id: "chats", needs: [],
-      plan: fn(_w, _t) { Ok([mk_item("chats", "c-x", "CX")]) },
-      move_item: fn(it, _t, _w) { ev5.push("move:" + it.id); Ok(()) },
+      plan: fn(_w, _t) { Ok([mk_item("chats", "c-x", "CX"), mk_item("chats", "c-y", "CY")]) },
+      move_item: fn(it, _t, _w) { ev5.push("move:" + it.id); where5.set("chats " + it.id, "there"); Ok(()) },
       back_item: fn(_, _, _) { Ok(()) },
       state: state5, usable_here: fn(_) { false }, usable_there: fn(_) { false }, can_lend: fn(_) { false },
       lend: fn(_, _, _) { Ok(()) }, left: fn(_) { Ok(()) }, has_stop: false, stop_item: fn(_, _) { Ok(()) }, resume_item: fn(_) { Ok(()) }, abandon: fn() { () },
@@ -687,13 +689,14 @@ test "move-scheduler parity: already-stopped job is not re-stopped or resumed on
       abandon: fn() { () },
     },
   ]) { Ok(s) => s; Err(e) => panic(e) }
-  let out5 = match sched5.move_forward("ws1", "B", mk_sel(module_id=Some("chats"), item=Some("c-x"))) {
+  let out5 = match sched5.move_forward("ws1", "B", mk_sel(module_id=Some("chats"))) {
     Ok(o) => o
     Err(e) => panic(e)
   }
-  debug_assert(ev5.join(",") == "stop:j-ok,stop:j-bad,resume:j-ok", "stop_item error aborts before move_item and only undoes j-ok: " + ev5.join(","))
+  debug_assert(ev5.join(",") == "stop:j-ok,stop:j-bad,resume:j-ok", "stop_item error aborts whole batch (no move:c-x or move:c-y) and only undoes j-ok: " + ev5.join(","))
   debug_assert(out5.done.length() == 0 && out5.stopped.length() == 0 && out5.resumed.length() == 0, "no done/stopped/resumed on stop_item error")
   debug_assert(out5.failures.length() == 1 && out5.failures[0].item.id == "c-x" && out5.failures[0].error == "cannot stop j-bad", "c-x failed with stop error")
+  debug_assert(where5.get("chats c-y") == Some("here"), "subsequent batch item c-y stays here (0 moves)")
   debug_assert(match sched5.state_of(mk_item("jobs", "j-ok", "JOK")) { MoveItemStateKind::Here => true; _ => false }, "j-ok cleared from stopped")
   debug_assert(match sched5.state_of(mk_item("jobs", "j-bad", "JBAD")) { MoveItemStateKind::Here => true; _ => false }, "j-bad never added to stopped")
 }
