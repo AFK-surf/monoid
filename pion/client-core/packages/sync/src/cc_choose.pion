@@ -27,6 +27,10 @@ struct ChooseLent {
 
 /// What `Choose` holds in memory, every part of it the account's (`clear` as the account changes) and each part of
 /// a workspace let go as that workspace goes (`drop_workspace`).
+struct ChooseClock {
+  mut read : Option[() -> Int64]
+}
+
 struct ChooseState {
   drafts : Map[String, base_codec::Json]
   other_stations : Map[String, Bool]
@@ -61,7 +65,7 @@ struct ChooseState {
   /// Whether the host's link to a station is up (`None`: the core knows no links).
   mut online : Option[(String) -> Bool]
   /// The wall clock where the host has one (else the core's).
-  mut wall_now : Option[() -> Int64]
+  wall_now : ChooseClock
 }
 
 /// A station's models as made of one overview (`stationModels`' `stationMade`): the overview as written, the minute and
@@ -99,7 +103,7 @@ fn ChooseState::new() -> ChooseState {
     device_dirty: false,
     on_device_saved: None,
     online: None,
-    wall_now: None,
+    wall_now: ChooseClock::{ read: None },
   }
 }
 
@@ -278,7 +282,7 @@ pub fn ClientCore::set_on_device_choice_saved(self : ClientCore, f : (base_codec
 /// The host's links and wall clock, as a model's choice reads them (`views.ts` `link`, `host.nowMs`).
 pub fn ClientCore::set_choose_host(self : ClientCore, online : (String) -> Bool, now : () -> Int64) -> Unit {
   self.choose.online = Some(online)
-  self.choose.wall_now = Some(now)
+  self.choose.wall_now.read = Some(now)
 }
 
 /// Whether `newChat` or `pick` should be answered again (what is chosen changed), taken.
@@ -295,10 +299,7 @@ fn ClientCore::choose_changed(self : ClientCore) -> Unit {
 
 /// `host.nowMs()`.
 fn ClientCore::choose_now(self : ClientCore) -> Int64 {
-  match self.choose.wall_now {
-    Some(f) => f()
-    None => self.rt.now()
-  }
+  contact_clock(self.choose.wall_now, self.rt)
 }
 
 /// The host as the `stations` topic is answered for a model's choice.
