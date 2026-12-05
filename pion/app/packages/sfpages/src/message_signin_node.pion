@@ -228,7 +228,13 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
       Some((username, password)) =>
       signals::untracked(fn() {
         hostapi::autofill_end()
-        signin_send(core, station, now(), username, password, "")
+        // (sent only while its message still waits for a login: one that came once it moved on (filling, a code
+        // asked, the person's step, left, over) let go of)
+        if still() {
+          signin_send(core, station, now(), username, password, "")
+        } else {
+          signin_steps.remove(id())
+        }
       })
       None => ()
     }

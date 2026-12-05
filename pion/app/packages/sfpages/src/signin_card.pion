@@ -155,16 +155,16 @@ fn signin_run(id : String) -> SignInRun {
 /// Let go of what was asked for card `id`: the run stopped, what it gave forgotten.
 fn signin_stop(id : String) -> Unit {
   match signin_runs.get(id) {
-    Option::Some(r) => {
-      match r.run.untracked() {
-        Some(run) => run.end()
-        None => ()
-      }
-      if signin_steps.get(id) == Some("auto") {
-        hostapi::autofill_end()
-      }
+    Option::Some(r) =>
+    match r.run.untracked() {
+      Some(run) => run.end()
+      None => ()
     }
     Option::None => ()
+  }
+  // (an autofill ask keeps no run: let go of by its step alone)
+  if signin_steps.get(id) == Some("auto") {
+    hostapi::autofill_end()
   }
   signin_runs.remove(id, loc="src/sfpages/signin_card.mbt:152:3-152:25@stillfail")
   signin_steps.remove(id, loc="src/sfpages/signin_card.mbt:153:3-153:26@stillfail")
@@ -310,6 +310,10 @@ fn signin_manager() -> Bool {
 fn signin_start(core : settings::Core, station : String, ask : sfbase::SignInAsk) -> Unit {
   signin_stop(ask.id)
   signin_bitwarden_used.remove(ask.id, loc="src/sfpages/signin_card.mbt:234:3-234:39@stillfail")
+  // (the system's autofill asks one at a time: any ask before this one, and what it gave, let go of first)
+  if !hostapi::passwords() && hostapi::autofill() {
+    hostapi::autofill_end()
+  }
   if !hostapi::passwords() && hostapi::autofill_ask(ask.site) {
     signin_steps.put(ask.id, "auto")
     return
@@ -882,9 +886,14 @@ fn signin_bitwarden(core : settings::Core, station : String, session : String, a
 }
 
 ///|
-/// The run under way of card `id` ended where its message no longer waits for a login: ended, what it read (an account,
-/// a password) let go of, nothing sent.
+/// The run under way of card `id` (or its autofill ask) ended where its message no longer waits for a login or its last
+/// node went: ended, what it read (an account, a password) let go of, nothing sent.
 fn signin_run_drop(id : String) -> Unit {
+  // (an autofill ask under way (no run of its own): let go of, what it gave with it, and its step)
+  if signin_steps.get(id) == Some("auto") {
+    hostapi::autofill_end()
+    signin_steps.remove(id)
+  }
   guard signin_runs.get(id) is Some(r) else { return }
   match r.run.untracked() {
     Some(run) => run.end()
