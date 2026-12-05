@@ -656,7 +656,7 @@ fn ClientCore::pair_dial_answered(
       if !y.off_reread {
         y.off_reread = true
         for i in 0..<y.workspaces.length() {
-          self.pair_read_lock_k(y.sub, y.workspaces[i], fn() -> Unit { () })
+          self.read_lock_k(y.workspaces[i], fn(_ : LockReadOut) -> Unit { () })
         }
       }
     }
