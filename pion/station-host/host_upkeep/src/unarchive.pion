@@ -200,11 +200,6 @@ fn last_at(s : String, c : Int) -> Int {
   -1
 }
 
-fn parent_of(path : String) -> String {
-  let i = last_at(path,47)
-  if i > 0 { path.slice(0,i) } else if i == 0 { "/" } else { "." }
-}
-
 // Path::with_extension: the file name's extension replaced (archive.ts `withExtension`).
 pub fn with_extension(path : String, ext : String) -> String {
   let slash = last_at(path,47) + 1

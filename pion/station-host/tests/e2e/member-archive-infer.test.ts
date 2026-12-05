@@ -214,6 +214,28 @@ test("a chat archived and packed comes back whole as a member shows it again: it
     assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "alpha\n");
     assert.ok(!existsSync(join(room, "cold")) && !existsSync(join(room, "workspace.tar.zst")));
     assert.equal(rows<{ a: number | null }>(data, "SELECT archived_at AS a FROM sessions WHERE key = ?", key)[0]!.a, null, "brought back by the message");
+
+    // A restore that fails (its archive broken): the turn that waited for it fails once with why, and is not tried
+    // again until new input comes, which tries again.
+    write(data, "UPDATE sessions SET archived_at = ?, archived_by = 'auto' WHERE key = ?", Date.now(), key);
+    write(data, "UPDATE threads SET hidden_at = ?, hidden_by = 'auto' WHERE id = ?", Date.now(), thread);
+    pack(data, key, workspace, []);
+    writeFileSync(join(room, "workspace.tar.zst"), "not an archive");
+    const failures = () => rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND outcome = 'failed' AND detail LIKE 'restoring the archived workspace:%'", key)[0]!.n;
+    const tried = () => (host.err().match(/an archived session's files not restored/g) ?? []).length;
+    assert.equal((await ask(conn, "POST", `/threads/${thread}/messages`, { text: "broken archive" })).status, 200);
+    await given("the turn failed with why", () => failures() === 1, host.err, 30000);
+    // (the station hands input on again meanwhile: another chat's message, its turn run to its end)
+    const other = await ask(conn, "POST", "/sessions", { runtime: "claude", profile: "p", title: "Another chat" });
+    assert.equal(other.status, 200, other.text);
+    assert.equal((await ask(conn, "POST", `/threads/${other.json.thread.id}/messages`, { text: "elsewhere" })).status, 200);
+    await given("the other chat's turn ended", () => rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL", other.json.key)[0]!.n >= 1, host.err, 30000);
+    assert.equal(tried(), 1, "one restore for that input, not one after another: " + host.err());
+    assert.equal(failures(), 1);
+    assert.equal((await ask(conn, "POST", `/threads/${thread}/messages`, { text: "again" })).status, 200);
+    await given("new input tries again", () => failures() === 2 && tried() === 2, host.err, 30000);
+    rmSync(join(room, "workspace.tar.zst"));
+    rmSync(join(room, "cold"));
     run("chmod", ["-R", "u+w", workspace]);
   } finally {
     await ep.close();
@@ -233,6 +255,8 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# (told to, a title waits until the test says go: what a person does meanwhile is done first)
+case "$(/bin/cat "$inst" 2>/dev/null)" in *title*) while [ -e "$FAKE_OUT/hold" ] && [ ! -e "$FAKE_OUT/go" ]; do /bin/sleep 0.05; done ;; esac
 case "$(/bin/cat "$inst" 2>/dev/null)" in
   *Poke*) said='{\\"intent\\":\\"explain\\",\\"reply\\":\\"It is a cat.\\"}' ;;
   *title*) said='\\"Cats and dogs.\\"' ;;
@@ -281,10 +305,22 @@ test("a chat's title and a selection's intent asked of a model run text-only for
     assert.equal(empty.json.error, "Select some text first", empty.text);
     assert.equal((await ask(conn, "POST", `/threads/999999/regenerate-title`)).status, 404, "a chat not here");
     // (two runs of the helper, one for each ask: no chat's turn ran)
+    // A person naming the chat over the door while a title is made: their name stays, the title asked is refused.
+    writeFileSync(join(out, "hold"), "");
+    const asked = ask(conn, "POST", `/threads/${thread}/regenerate-title`);
+    await given("the helper started", () => readFileSync(join(out, "helper-args"), "utf8").split("\n").filter((l) => l.startsWith("-p ")).length === 3, host.err);
+    const named = await ask(conn, "PUT", `/threads/${thread}/title`, { title: "Named by hand" });
+    assert.equal(named.status, 200, named.text);
+    writeFileSync(join(out, "go"), "");
+    const late = await asked;
+    assert.equal(late.status, 409, late.text);
+    assert.equal(late.json.error, "The title changed while it was being generated; try again", late.text);
+    assert.equal(rows<{ title: string | null }>(data, "SELECT title FROM threads WHERE id = ?", thread)[0]!.title, "Named by hand");
+
     // (a run of the helper for each ask, its instructions file let go after: no chat's turn ran; the station's own
     // `claude auth status` check aside)
     const runs = readFileSync(join(out, "helper-args"), "utf8").trim().split("\n").filter((l) => l.startsWith("-p "));
-    assert.equal(runs.length, 2, runs.join("\n"));
+    assert.equal(runs.length, 3, runs.join("\n"));
     for (const r of runs) assert.ok(!existsSync(/--append-system-prompt-file (\S+)/.exec(r)![1]!), "instructions let go");
   } finally {
     await ep.close();

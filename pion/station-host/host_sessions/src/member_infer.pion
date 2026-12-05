@@ -3,6 +3,8 @@ import "jscase"
 import "host_http"
 import "host_mesh"
 import "host_upkeep"
+import "host_runtime"
+import "http"
 import "sql_db"
 import "station_drivers"
 import "station_sessions"
@@ -50,6 +52,10 @@ struct InferJob {
   lang : String
   box : host_runtime::Mailbox[Request]
   ask : host_mesh::MemberAsk
+  // The station's stop: a helper under way is ended with it, never held past it.
+  stop : host_runtime::CancelToken
+  // Where a borrowed login is lent from (borrow.pion's share actor).
+  share : Option[host_upkeep::ShareHandle]
 }
 
 // A generated title for the sessions actor to keep (`setGeneratedTitle`), its answer (the chat) given back to the
@@ -80,7 +86,7 @@ fn seen_members(db : sql_db::Db, viewer : host_mesh::Viewer, thread : Int64) -> 
 // The routes, on the sessions actor: what they ask checked, the model asked on the wait pool (None: answered there).
 fn member_infer(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, raw : String, title : Bool) -> Option[host_http::Reply] {
   let lang = ask_lang(ask)
-  let thread = match sql_db::parse_int64_strict(raw) { Some(n) => n; None => return Some(said(404,"unknown thread " + raw)) }
+  let thread = match thread_number(raw) { Some(n) => n; None => return Some(said(404,"unknown thread " + raw)) }
   let row = match db.first("SELECT surface FROM threads WHERE id=?1",[sql_db::int64_to_json(thread)]) {
     Ok(Some(r)) => r
     Ok(None) => return Some(said(404,"unknown thread " + raw))
@@ -88,19 +94,35 @@ fn member_infer(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, 
   }
   let kind = if title {
     if text_column(row,"surface") != "chat" { return Some(said(400,words(w,owner.data,lang,"station.admin.renameOnlyStillfail"))) }
-    let id = new_id_plain()
-    let m = TITLE_ASKED.lock()
-    m.set(thread,id)
-    TITLE_ASKED.unlock()
-    InferKind::Title(title_revision(thread),id)
+    InferKind::Title(title_revision(thread),new_id_plain())
   } else {
     let i = ask.json()
     let selection = said_text(prop(i,"selection")).trim()
     if selection == "" { return Some(said(400,words(w,owner.data,lang,"station.intent.empty"))) }
     InferKind::Intent(selection,field(i,"messageTs"),field(i,"author"))
   }
-  let job = InferJob::{kind:kind,thread:thread,members:seen_members(db,ask.viewer,thread),data:owner.data,assets:owner.assets,lang:lang,box:owner.box,ask:ask}
-  if pool.submit(Infer(job)) { None } else { Some(said(503,"the station is busy; try again shortly")) }
+  // (the latest request of the chat's title named once it is taken, the one before it kept if the pool refuses it)
+  let before = match kind {
+    Title(_,id) => { let m = TITLE_ASKED.lock(); let was = m.get(thread); m.set(thread,id); TITLE_ASKED.unlock(); Some(was) }
+    Intent(_,_,_) => None
+  }
+  let job = InferJob::{kind:kind,thread:thread,members:seen_members(db,ask.viewer,thread),data:owner.data,assets:owner.assets,lang:lang,box:owner.box,ask:ask,stop:owner.stop,share:owner.borrow.share}
+  if pool.submit(Infer(job)) { return None }
+  match before {
+    Some(was) => {
+      let m = TITLE_ASKED.lock()
+      match was { Some(id) => m.set(thread,id); None => { let _ = m.remove(thread) } }
+      TITLE_ASKED.unlock()
+    }
+    None => ()
+  }
+  Some(said(503,"the station is busy; try again shortly"))
+}
+
+// A thread by its id as a path names it (`[+]digits`, member_chat_marks.pion `thread_named`).
+fn thread_number(raw : String) -> Option[Int64] {
+  let id = http::url_decode(raw.replace("+","%2B"))
+  sql_db::parse_int64_strict(if id.starts_with("+") { id.slice(1,id.length()) } else { id })
 }
 
 // admin/mod.rs Input::text: JavaScript's String(x ?? "").

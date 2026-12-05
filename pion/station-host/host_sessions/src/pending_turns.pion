@@ -121,11 +121,12 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     let row = batch.session
     let key = text_column(row,"key")
     if owner.rooms.held(key) { continue }
-    // (a session shown again whose files are still put away: its turn waits for them, member_unarchive.pion)
-    let thawing = if owner.active.contains(key) { None } else { files_wait(w,s,owner,row) }
-    if thawing == Some("") { continue }
     let newest = batch.newest()
     if owner.failed_input.get(key) == Some(newest) { continue }
+    // (a session shown again whose files are still put away: its turn waits for them, member_unarchive.pion; after
+    // one failed, input it already failed on does not start another restore, the next input does)
+    let thawing = if owner.active.contains(key) { None } else { files_wait(w,s,owner,row) }
+    if thawing == Some("") { continue }
     let running = owner.active.get(key)
     match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
     let rt = text_column(row,"runtime")

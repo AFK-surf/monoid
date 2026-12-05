@@ -78,13 +78,19 @@ fn ended(heard : Heard, outcome : Result[Unit,String], timed_out : Bool) -> Resu
 
 // A Claude Code or ACP (Antigravity CLI) process run as a turn's is (runner.pion `run_child`), its reports kept here: the
 // live steps heard, the rest let go. `deadline_us`: when the whole request's time is spent.
-fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : String, data : String, key : String, model : String, effort : String, instructions : String, text : String, heard : Heard, deadline_us : Int64) -> Result[String,Attempt] {
+fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : String, data : String, key : String, model : String, effort : String, instructions : String, text : String, heard : Heard, deadline_us : Int64, station : host_runtime::CancelToken) -> Result[String,Attempt] {
   let opened_s : Result[host_runtime::Mailbox[Request],String] = host_runtime::Mailbox::new(256)
   let opened_e : Result[host_runtime::Mailbox[host_http::Publication],String] = host_runtime::Mailbox::new(256)
   let opened_i : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(1)
   let (sessions,events,inbox) = match (opened_s,opened_e,opened_i) {
     (Ok(a),Ok(b),Ok(c)) => (a,b,c)
-    _ => return Err(attempt_elsewhere("open","cannot open the helper's mailboxes"))
+    (a,b,c) => {
+      // (those made let go: their wakes are descriptors)
+      match a { Ok(m) => m.release(w); Err(_) => () }
+      match b { Ok(m) => m.release(w); Err(_) => () }
+      match c { Ok(m) => m.release(w); Err(_) => () }
+      return Err(attempt_elsewhere("open","cannot open the helper's mailboxes"))
+    }
   }
   let stop = host_runtime::CancelToken::new()
   let input = RunnerInput::{compact:false,resume:"",mcp_url:"",credential:"",profile_home:home,model:model,effort:effort,instructions:instructions,data:data,key:key,turn:key,inbox:inbox,sessions:sessions,events:events}
@@ -105,7 +111,7 @@ fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : St
           Err(_) => if finished.load() != 0 { break }
         }
         while true { match events.try_recv() { Ok(Some(_)) => (); _ => break } }
-        if clock_monotonic_us() > deadline_us && timed.load() == 0 { let _ = timed.fetch_add(1); host_runtime::cancel(stop) }
+        if finished.load() == 0 && timed.load() == 0 && (clock_monotonic_us() > deadline_us || host_runtime::cancelled(station)) { let _ = timed.fetch_add(1); host_runtime::cancel(stop) }
       }
       let _ = told.send((mine.said,mine.text_id,mine.used_tool))
     })
@@ -124,7 +130,7 @@ fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : St
 
 // A Codex app-server of the exchange's own (codex.ts: a thread started with the text-only settings, one turn on it), its
 // notifications heard as the Codex driver tells them (parse_codex `events`).
-fn exchange_codex(w : World, spec : station_drivers::DriverLaunchSpec, text : String, heard : Heard, deadline_us : Int64) -> Result[String,Attempt] {
+fn exchange_codex(w : World, spec : station_drivers::DriverLaunchSpec, text : String, heard : Heard, deadline_us : Int64, station : host_runtime::CancelToken) -> Result[String,Attempt] {
   let argv = [spec.program]
   for a in spec.args { argv.push(a) }
   let env : Map[String,String] = Map::new()
@@ -140,7 +146,7 @@ fn exchange_codex(w : World, spec : station_drivers::DriverLaunchSpec, text : St
     let parts = pieces::Pieces::new()
     let live = parse_codex::Live::new()
     while true {
-      if clock_monotonic_us() > deadline_us { answer = Err(attempt_timeout()); return Ok(()) }
+      if clock_monotonic_us() > deadline_us || host_runtime::cancelled(station) { answer = Err(attempt_timeout()); return Ok(()) }
       if host_runtime::cancelled(stop) { answer = Err(attempt_failed("used_tool","helper attempted to call a tool")); return Ok(()) }
       let _ = proc::child_read_stderr_timeout(w,child,65536,0)?
       let bytes = match proc::child_read_stdout_timeout(w,child,16384,50)? {
@@ -205,7 +211,7 @@ struct Completion {
   headers : Array[(String,String)]
 }
 
-fn complete_text(w : World, c : Completion, instructions : String, input : String, max_tokens : Int, deadline_us : Int64) -> Result[String,Attempt] {
+fn complete_text(w : World, c : Completion, instructions : String, input : String, max_tokens : Int, deadline_us : Int64, station : host_runtime::CancelToken) -> Result[String,Attempt] {
   let lines = StringBuilder()
   for h in c.headers {
     let (k,v) = h
@@ -221,14 +227,15 @@ fn complete_text(w : World, c : Completion, instructions : String, input : Strin
   let body = base_codec::json_stringify(base_codec::json_obj([("model",base_codec::json_str(c.model)),("stream",base_codec::json_bool(false)),("max_tokens",base_codec::json_int(max_tokens)),("messages",messages)])).to_bytes()
   let left = ((deadline_us - clock_monotonic_us()) / 1000L).to_int()
   if left <= 0 { return Err(attempt_timeout()) }
-  let stop = host_runtime::CancelToken::new()
-  let wake = host_runtime::subscribe(stop)
+  // (the request given up as the station stops)
+  if host_runtime::cancelled(station) { return Err(attempt_timeout()) }
+  let wake = host_runtime::subscribe(station)
   if wake < 0 { return Err(attempt_elsewhere("api","cannot watch the request")) }
   let out = ptr_alloc(8L)
   let raw = hn_http_bytes("POST".as_cstr(),c.endpoint.as_cstr(),lines.to_string().as_cstr(),bytes_data_ptr(body),body.length(),wake,left,256000,out,ptr_offset(out,4L))
   let _ = body.length()
-  host_runtime::unsubscribe(w,stop,wake)
-  if ptr_is_null(raw) { ptr_free(out); return Err(attempt_elsewhere("api","title completion failed")) }
+  host_runtime::unsubscribe(w,station,wake)
+  if ptr_is_null(raw) { ptr_free(out); return Err(if host_runtime::cancelled(station) { attempt_timeout() } else { attempt_elsewhere("api","title completion failed") }) }
   let status = ptr_read_i32(out,0L)
   let text = bytes_from_ptr(raw,ptr_read_i32(out,4L)).to_string()
   ptr_free(out)

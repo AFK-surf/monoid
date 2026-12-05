@@ -100,7 +100,7 @@ fn chat_mark(w : World, db : sql_db::Db, events : MemberEvents, data : String, n
           // Feishu or Comma thread's row names its session; store.ts `#updateSession`)
           let ids : Array[base_codec::Json] = []
           match home {
-            Some(id) => ids.push(sql_db::int64_to_json(id))
+            Some(id) => { retitled(id); ids.push(sql_db::int64_to_json(id)) }
             None => match db.all("SELECT thread FROM thread_sessions WHERE session=?1 ORDER BY rowid DESC LIMIT 50",[base_codec::json_str(anchor)]) {
               Ok(rows) => { for r in rows { ids.push(sql_db::row_val(r,"thread")) } }
               Err(_) => ()
@@ -150,6 +150,8 @@ fn chat_mark(w : World, db : sql_db::Db, events : MemberEvents, data : String, n
     _ => {
       if surface != "chat" { return Some(said(400,words.tr("station.admin.renameOnlyStillfail",[]))) }
       match db.run("UPDATE threads SET title=?1 WHERE id=?2",[hand_title(i),tid]) { Err(e) => return Some(said(500,e.message)); Ok(_) => () }
+      // (named by a person: a title being made meanwhile is not kept over it, member_infer.pion)
+      retitled(id)
       events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",tid)])])
       // (answered with the chat as GET /threads/:id has it)
       Some(member_read_view(w,db,data,names,viewer,headers,"/threads/" + id.to_string(),"").unwrap_or(said(404,"unknown thread " + id.to_string())))
