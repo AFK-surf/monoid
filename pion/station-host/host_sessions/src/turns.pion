@@ -86,6 +86,7 @@ struct TurnOwner {
   once : host_mesh::OnceBook
   // People's names as their credentials say them, by email (admin.ts `names`): what a member's reads show of who wrote.
   names : Map[String,String]
+  opener : Option[(String,String,String,String) -> Unit]
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -97,7 +98,7 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
 }
 
 // `keep_running`: a nudge turn follows at once (nudge.pion), so the session does not show stopped between them.
-fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false) -> Result[Unit,String] {
+fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None) -> Result[Unit,String] {
   e.app.gen().counters.now = clock_now_ms(w).to_double()
   let id = base_codec::json_str(turn)
   let row = match db.first("SELECT thread,declared,need,wait_seconds,about_thread FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
@@ -116,6 +117,10 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
     _ => ()
   }
   let decl = text_column(row,"declared")
+  match (opener,opener_state(decl,error,text_column(row,"need"))) {
+    (Some(tell),Some((state,words))) => tell(turn,key,state,words)
+    _ => ()
+  }
   if error.is_some() || decl == "" { return Ok(()) }
   let about_tid : Option[Int64] = match sql_db::row_val(row, "about_thread") {
     Num(d, _) if d > 0.0 => Some(d.to_int64())
@@ -125,15 +130,7 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
     Some(cb) if data != "" => comma_stands_at(w, s_opt, cb, data, db, key, about_tid, decl, text_column(row, "need"))
     _ => ()
   }
-  let notified = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let r = match t.first("SELECT p.key,th.id FROM opened_chats o JOIN sessions child ON child.key=o.child JOIN sessions p ON p.key=o.parent AND p.ws IS child.ws JOIN threads th ON th.home=p.key WHERE o.child_station='' AND o.child=?1 AND o.led=1 AND o.parent_station='' AND p.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(key)])? { Some(rec) => rec; None => return Ok(()) }
-    let parent = text_column(r,"key")
-    let th = row_id(r,"id")?
-    let msg = station_store::NewMessage::{thread:th,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(key+" ended its turn: "+text_column(row,"declared")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
-    let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[parent])?
-    Ok(())
-  })
-  match notified { Ok(_) => Ok(()); Err(err) => Err(err.message) }
+  Ok(())
 }
 
 fn acknowledge(w : World, db : sql_db::Db, key : String, run : Running) -> Result[Unit,sql_db::SqlError] {
@@ -196,7 +193,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         if r.input.send(prompt) { r.pending=Some(pending); r.unread=true }
       }
       None => match start_runner(w,s,e,db,owner,row,key,turn,prompt,false) {
-        Err(err) => { owner.failed_input.set(key,newest); finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data)? }
+        Err(err) => { owner.failed_input.set(key,newest); finish(w,e,db,key,turn,Some(err),group_bridge=Some(owner.group_bridge.clone()),data=owner.data,opener=owner.opener)? }
         Ok(_) => {
           let tid_live = match thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
           let trig_ts : Option[String] = match db.first("SELECT ts FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [thread, sql_db::row_val(row, "n")]) {
@@ -282,7 +279,7 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::row_val(row,"thread"))])
   e.store("startTurnFor",[base_codec::json_str(id),target,base_codec::json_str("compact"),by])?
   match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true) {
-    Err(err) => { finish(w,e,db,key,id,Some(err))?; Err(err) }
+    Err(err) => { finish(w,e,db,key,id,Some(err),opener=owner.opener)?; Err(err) }
     Ok(_) => Ok(())
   }
 }

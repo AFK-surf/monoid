@@ -250,14 +250,12 @@ fn format_peer_list_row(row : base_codec::Json, sessions : Map[String,base_codec
 }
 
 fn peer_link_key(cloud : base_codec::Json, ws : String, ref : String) -> Result[Option[String],sql_db::SqlError] {
-  let path = ref.split("/o/")
-  if path.length() == 2 {
-    let parts = path[1].split("/")
-    if parts.length() != 3 || readops_core::percent_decode_lossy(parts[0]) != ws || readops_core::percent_decode_lossy(parts[1]) != field(cloud,"station") { return Err(reject("unknown chat in this workspace")) }
-    return Ok(Some(readops_core::percent_decode_lossy(parts[2])))
+  match peer_chat_location(ref) {
+    Some((there,station,key)) if there==ws && station==field(cloud,"station") => Ok(Some(key))
+    Some(_) => Err(reject("unknown chat in this workspace"))
+    None if ref.contains("/o/") || (ref.contains("/w/") && ref.contains("/chats/")) => Err(reject("invalid chat link"))
+    None => Ok(None)
   }
-  let legacy = ref.split("/chats/")
-  if legacy.length() == 2 { Ok(Some(readops_core::percent_decode_lossy(legacy[1]))) } else { Ok(None) }
 }
 
 fn peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, given : String) -> Result[Map[String,base_codec::Json],sql_db::SqlError] {

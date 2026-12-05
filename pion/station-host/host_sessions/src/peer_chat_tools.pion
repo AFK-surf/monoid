@@ -4,14 +4,25 @@ import "readops_core"
 import "sql_db"
 import "station_common"
 
-fn remote_chat_reference(given : String, own : String) -> Option[(String,String)] {
-  let path = given.trim().split("?")[0].split("/o/")
-  if path.length() != 2 { return None }
-  let parts = path[1].split("/")
-  if parts.length() != 3 { return None }
+fn peer_chat_location(given : String) -> Option[(String,String,String)] {
+  let path = given.trim().split("?")[0].split("#")[0]
+  let link = path.split("/o/")
+  let parts = if link.length() == 2 { link[1].split("/") } else {
+    let legacy = path.split("/w/")
+    if legacy.length()!=2 { return None }
+    let p = legacy[1].split("/")
+    if p.length()!=5 || p[1]!="s" || p[3]!="chats" { return None }
+    [p[0],p[2],p[4]]
+  }
+  if parts.length()!=3 { return None }
   let ws = readops_core::percent_decode_lossy(parts[0])
   let station = readops_core::percent_decode_lossy(parts[1])
-  if station == "" || station == own { None } else { Some((ws,station)) }
+  let key = readops_core::percent_decode_lossy(parts[2].replace("+","%2B"))
+  if ws=="" || station=="" || key=="" { None } else { Some((ws,station,key)) }
+}
+
+fn remote_chat_reference(given : String, own : String) -> Option[(String,String)] {
+  match peer_chat_location(given) { Some((ws,station,_)) if station!=own => Some((ws,station)); _ => None }
 }
 
 fn text_from_peer(answer : host_mesh::PeerAnswer) -> Result[String,String] {
@@ -20,11 +31,19 @@ fn text_from_peer(answer : host_mesh::PeerAnswer) -> Result[String,String] {
 
 fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_codec::Json) -> Result[String,String] {
   let ws = call.workspace.unwrap_or(home.unwrap_or(""))
-  if ws == "" { return Err("workspace required") }
+  if ws == "" || ws=="*" { return Err("workspace required") }
   let cloud = disk_json(w,call.data+"/mesh/cloud.json")?
   if call.name == "chat_list" { return list_peer_chats(call,cloud,ws,args) }
+  if call.name=="session_history" && remote_chat_reference(field(args,"chat"),field(cloud,"station")).is_none() {
+    let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+    let result = peer_execution_history(db,call.data,cloud,ws,field(args,"chat").trim(),args)
+    db.close()
+    return match result { Ok(v) => Ok(field(v,"text")); Err(e) => Err(e.message) }
+  }
   let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
   let request_ws = Some(ws)
+  if call.name=="chat_create" { return create_peer_chat(w,call,plane,cloud,ws,args) }
+  if call.name=="session_send" { return send_a_peer_letter(call,plane,cloud,ws,args) }
   if call.name == "search" {
     let station = workspace_station(call.plane,request_ws,field(args,"station"))?
     if station == "" { return Err("choose another station by its name or id") }
@@ -51,9 +70,31 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
       match base_codec::json_get(args,key) { Some(v) => change.push((key,v)); None => () }
     }
     if change.length() > 0 { fields.push(("change",base_codec::json_obj(change))) }
-    if field(args,"for") != "" { fields.push(("lead",base_codec::json_obj([("mode",prop(args,"for")),("parent",base_codec::json_str(call.session))]))) }
+    let mode = field(args,"for")
+    if mode != "" {
+      let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+      let src = peer_sender(db,call.session,cloud,ws)
+      let ancestors = opener_ancestors(db,call.session,field(cloud,"station"))
+      db.close()
+      let title = text_column(src?,"sender_title")
+      let parents = ancestors?
+      match peer_chat_location(chat) {
+        Some((_,_,key)) => {
+          for p in parents {
+            if field(p,"station")==station && field(p,"session")==key { return Err("cannot lead a chat that already leads this one") }
+          }
+        }
+        None => ()
+      }
+      fields.push(("lead",base_codec::json_obj([("mode",prop(args,"for")),("parent",base_codec::json_str(call.session)),("parentTitle",base_codec::json_str(title)),("parentAncestors",base_codec::json_arr(parents))])))
+    }
   }
-  text_from_peer(plane.ask(request_ws,station,base_codec::json_obj(fields),None)?)
+  let answer = plane.ask(request_ws,station,base_codec::json_obj(fields),None)?
+  if call.name=="chat_read" { return read_peer_attachments(call,plane,cloud,ws,station,chat,args,answer) }
+  if method=="session.configure" && field(args,"for")!="" {
+    remember_peer_leader(call,station,field(args,"for"),answer.json())?
+  }
+  text_from_peer(answer)
 }
 
 fn list_peer_chats(call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[String,String] {

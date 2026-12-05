@@ -99,7 +99,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
 }
 
 fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
-  match finish(w, e, db, key, turn, Some("the station started again and could not take up the agent's process; its turn was ended"), group_bridge=Some(owner.group_bridge), data=owner.data) {
+  match finish(w, e, db, key, turn, Some("the station started again and could not take up the agent's process; its turn was ended"), group_bridge=Some(owner.group_bridge), data=owner.data, opener=owner.opener) {
     Ok(_) => ()
     Err(why) => io_eprintln(w, "handover: a turn cut off not ended: " + why)
   }

@@ -59,7 +59,7 @@ fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
 
 fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : Int64) -> Bool {
   let relay = self.net.relay_sample
-  if result.id == relay.status {
+  if relay.status != 0L && result.id == relay.status {
     relay.status = 0L
     if result.error != "" { return true }
     let value = decoded(result.json)
@@ -82,7 +82,7 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
     }
     return true
   }
-  if result.id == relay.probe {
+  if relay.probe != 0L && result.id == relay.probe {
     relay.probe = 0L
     if result.error == "" && base_codec::json_get(decoded(result.json),"ok") is Some(Bool(true)) {
       relay.ping_relay = relay.home

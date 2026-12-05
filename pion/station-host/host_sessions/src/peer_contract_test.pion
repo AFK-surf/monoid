@@ -59,3 +59,11 @@ test "peer execution history has stable entry numbers and Node's step text" {
   let text = history_page_text("chat:sample",row,page,9L,3)
   debug_assert(text == "Session chat:sample (agy, fixture): entries #6–#8 of 9. Older ones: before=6.\n\n#6 thinking:\n你好🎉… (1 more characters)\n\n#7 tool_call read subagent:\nfil… (1 more characters)\n\n#8 tool_result (error):\nno",text)
 }
+
+test "opener notices report terminal states and keep an ordinary wait silent" {
+  debug_assert(opener_state("all_done",None,"verified") == Some(("all_done","verified")),"completion")
+  debug_assert(opener_state("need_help",None,"choose one") == Some(("need_human","choose one")),"help")
+  debug_assert(opener_state("",Some("runner exited"),"") == Some(("failed","runner exited")),"failure")
+  debug_assert(opener_state("",Some("agent stopped"),"") == Some(("stopped","")),"stop")
+  debug_assert(opener_state("waiting",None,"").is_none(),"wait")
+}

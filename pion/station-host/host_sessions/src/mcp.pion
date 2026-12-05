@@ -156,7 +156,12 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
             }
-            "chat_read" | "chat_archive" | "session_history" | "chat_configure" if remote_chat_reference(field(coerced,"chat"),field(remoting.cloud_state(),"station")).is_some() => {
+            "session_history" | "chat_read" | "chat_archive" | "chat_configure" if call_name=="session_history" || remote_chat_reference(field(coerced,"chat"),field(remoting.cloud_state(),"station")).is_some() => {
+              let call = StationTool::{name:call_name,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+              if waits.submit(Tool(call)) { return None }
+              text_result("the station is busy; ask again shortly",true)
+            }
+            "chat_create" if field(coerced,"station").trim()!="" && !["self",field(remoting.cloud_state(),"station"),field(remoting.cloud_state(),"name")].contains(field(coerced,"station").trim()) => {
               let call = StationTool::{name:call_name,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
               if waits.submit(Tool(call)) { return None }
               text_result("the station is busy; ask again shortly",true)
@@ -288,15 +293,23 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             "chat_state" => post_state(w,db,owner,session,coerced,false)
             "session_send" => match Letter::from_json_value(coerced) {
               Err(e) => text_result(e,true)
-              Ok(letter) => match (moves,handed_to(db,session,home_workspace(w,owner.data).unwrap_or(""),letter.to)) {
-                // (a chat handed from here goes on where it is now: written to there, as the sender would have)
-                (Some(m),Some(at)) => {
-                  let (station,ws) = at
-                  let request = base_codec::json_obj([("method",base_codec::json_str("session.message")),("session",base_codec::json_str(session)),("to",base_codec::json_str(letter.to)),("text",base_codec::json_str(letter.text)),("from",base_codec::json_obj([("title",base_codec::json_str(session)),("link",base_codec::json_null())]))])
-                  m.send_later(false,station,ws,base_codec::json_stringify(request),base_codec::json_stringify(id),done)
-                  return None
+              Ok(letter) => {
+                let cloud = remoting.cloud_state()
+                let ws = workspace.unwrap_or(field(cloud,"workspace"))
+                let link = peer_chat_location(letter.to)
+                match link {
+                  Some((there,_,_)) if there!=ws => return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result("that chat is not shared with your workspace",true)}.to_json()))
+                  _ => ()
                 }
-                _ => send_letter(w,db,session,letter)
+                let local = match link { Some((_,station,key)) if station==field(cloud,"station") => key; _ => letter.to }
+                let remote = remote_chat_reference(letter.to,field(cloud,"station")).is_some() || handed_to(db,session,field(cloud,"workspace"),local).is_some()
+                if remote {
+                  let fields = match coerced { Obj(f) => f; _ => [] }
+                  base_codec::json_obj_set(fields,"to",base_codec::json_str(local))
+                  let call = StationTool::{name:call_name,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,id:base_codec::json_stringify(id),args:base_codec::json_stringify(base_codec::json_obj(fields)),done:done}
+                  if waits.submit(Tool(call)) { return None }
+                  text_result("the station is busy; ask again shortly",true)
+                } else { send_letter(w,db,session,Letter::{to:local,text:letter.text}) }
               }
             }
             "archive_policy" => mcp_archive_policy(w, db, owner.data, session, workspace, coerced)

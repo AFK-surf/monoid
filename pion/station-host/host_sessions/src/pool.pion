@@ -356,7 +356,7 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   let params = match base_codec::json_parse(self.args) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let home = home_workspace(w,self.data)
   let raw_station = field(params,"station").trim()
-  if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search"].contains(self.name) {
+  if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search","chat_create","session_send"].contains(self.name) {
     return peer_tool(w,self,home,params)
   }
   if self.name == "skill_read" {

@@ -138,6 +138,7 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
 }
 
 fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
+  self.hub.description_generation = self.inbox.description_generation.load()
   for ws in self.hub.announced {
     self.serial -= 1L
     let after = self.hub.heads.get(ws).unwrap_or(0L)
@@ -220,10 +221,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
     let result = base_codec::json_get(frame, "result").unwrap_or(base_codec::json_null())
     match ask.listed {
       Some(text) => {
-        let row = decoded(text)
-        let merged = match row { Obj(fields) => fields; _ => [] }
-        base_codec::json_obj_set(merged, "describe", result)
-        ask.answer.tell(Ok(PeerAnswer::of(base_codec::json_obj(merged), None)))
+        ask.answer.tell(Ok(PeerAnswer::of(described_station(decoded(text),result), None)))
       }
       None => ask.answer.tell(Ok(PeerAnswer::of(result, None)))
     }

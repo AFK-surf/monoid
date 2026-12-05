@@ -18,9 +18,10 @@ fn read_peer_thread(db : sql_db::Db, data : String, cloud : base_codec::Json, ws
   let link = if keys.length() > 0 { peer_chat_link(cloud,ws,keys[0]) } else { "" }
   let limit = number_arg(args,"limit",1,200,30)
   let max_chars = number_arg(args,"max_chars",100,4000,1500)
-  let before = match prop(args,"before") { Str(v) => v; Num(_,raw) => raw; _ => "" }
-  let rows = db.all("SELECT * FROM (SELECT n,ts,author,text,attachments,at FROM entries WHERE thread=?1 AND kind='message' AND (?2='' OR ts<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[
-    tid,base_codec::json_str(before),base_codec::json_int(limit),
+  let before = field(args,"before")
+  let from = thread_before(db,tid,before,reference)?
+  let rows = db.all("SELECT * FROM (SELECT n,ts,author,text,attachments,at FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[
+    tid,from,base_codec::json_int(limit),
   ])?
   let files : Array[base_codec::Json] = []
   let lines = ["Conversation "+address+(if link == "" { "" } else { " ("+link+")" })+"; its agents: "+(if keys.length() == 0 { "none" } else { keys.join(", ") })+"."]
@@ -42,6 +43,14 @@ fn read_peer_thread(db : sql_db::Db, data : String, cloud : base_codec::Json, ws
   }
   if rows.length()==0 { lines.push("(no messages)") }
   Ok(base_codec::json_obj([("text",base_codec::json_str(lines.join("\n"))),("files",base_codec::json_arr(files))]))
+}
+
+fn thread_before(db : sql_db::Db, tid : base_codec::Json, before : String, reference : String) -> Result[base_codec::Json,sql_db::SqlError] {
+  if before == "" { return Ok(base_codec::json_null()) }
+  match db.first("SELECT n FROM entries WHERE thread=?1 AND kind='message' AND ts=?2",[tid,base_codec::json_str(before)])? {
+    Some(row) => Ok(sql_db::row_val(row,"n"))
+    None => Err(reject("no message "+before+" in "+reference))
+  }
 }
 
 fn peer_thread_agents(db : sql_db::Db, thread : base_codec::Json, home : String, ws : String) -> Result[Array[Map[String,base_codec::Json]],sql_db::SqlError] {

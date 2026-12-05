@@ -6,9 +6,15 @@ pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Js
     ("load",load), ("diskLow",base_codec::json_bool(disk_low)),
     ("acceptAutoChats",base_codec::json_bool(accepts)), ("sandboxes",sandboxes), ("pressure",base_codec::json_str(pressure)),
   ]))
-  let _ = self.host_description.lock()
+  let old = self.host_description.lock()
   self.host_description.set(raw)
   self.host_description.unlock()
+  let prior = decoded(old)
+  if (base_codec::json_get(prior,"diskLow") is Some(Bool(true))) != disk_low ||
+  (base_codec::json_get(prior,"acceptAutoChats") is Some(Bool(true))) != accepts ||
+  base_codec::json_stringify(base_codec::json_get(prior,"sandboxes").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(sandboxes) {
+    let _ = self.description_generation.fetch_add(1)
+  }
 }
 
 fn PlaneInbox::host_snapshot(self : PlaneInbox) -> base_codec::Json {

@@ -377,6 +377,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   warm_map.set("s-home", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-home"), stamp: "st1", signature: "sig", box: warm_box, stop: warm_stop, leave: warm_leave, joined: warm_joined, told: Channel::new(1), idle_at: 0L })
 
   let owner = TurnOwner::{
+    opener: None,
     site_instructions: "",
     rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",
     failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -28,7 +28,14 @@ async function until(check) {
 
 test("peers serve chats, skills, search, load and queued tasks over QUIC", async () => {
   const root = await mkdtemp(join(tmpdir(), "n3-peer-"));
-  const server = createServer((_req, res) => {
+  const server = createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/v1/stations/hub/token") {
+      req.resume();
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        token: "peer-test-hub", expires_at: Math.floor(Date.now() / 1000) + 1200, workspaces: ["team"],
+      }));
+      return;
+    }
     res.statusCode = 404;
     res.end();
   });
@@ -41,6 +48,26 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const sampleHome = join(root, "home");
     await mkdir(sampleHome);
     await writeFile(join(sampleHome, "reference.txt"), "Peer Search Marker\n");
+    const fakeBin = join(root, "bin");
+    await mkdir(fakeBin);
+    await writeFile(join(fakeBin, "claude"), String.raw`#!/bin/sh
+sid=""
+cfg=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --session-id|--resume) sid="$2"; shift ;;
+    --mcp-config) cfg="$2"; shift ;;
+  esac
+  shift
+done
+url=$(printf '%s' "$cfg" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  printf '%s\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
+  curl -sS --max-time 8 "$url" -H 'content-type: application/json' -H "authorization: Bearer $STILLFAIL_MCP_TOKEN" -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_state","arguments":{"kind":"all_done","done":"verified by the child"}}}' >/dev/null
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
+done
+`, { mode: 0o755 });
     const peers = [];
     for (const [name, build] of [["alpha", "41"], ["beta", "42"]]) {
       const dir = join(root, name);
@@ -53,6 +80,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       await once(socket, "close");
       await writeFile(join(dir, "BUILD"), build);
       await mkdir(join(dir, "homes/local"), { recursive: true });
+      await writeFile(join(dir, "homes/local/.credentials.json"), "{}");
       const profiles = [{ id: "local", runtime: "claude", home: "homes/local" }];
       if (name === "beta") {
         profiles.push({ id: "colab", access: { kind: "service", service: "colab" }, home: "homes/colab" });
@@ -62,20 +90,58 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
         await writeFile(join(dir, "agent/skills/peer-contract/SKILL.md"), "---\nname: peer-contract\ndescription: Peer test\n---\nSample peer skill\n");
         await writeFile(join(dir, "agent/skills/peer-contract/reference.md"), "Sample reference file\n");
       }
-      await writeFile(join(dir, "config.json"), JSON.stringify({ profiles, acceptAutoChats: name === "beta" }));
+      await writeFile(join(dir, "config.json"), JSON.stringify({ profiles, acceptAutoChats: name === "beta", language: "en", maxNudges: 0 }));
       peers.push({ id, name, ips: [addr], dir });
     }
     const rows = peers.map(({ id, name, ips }) => ({ id, name, ips }));
     const place = (peer) => ({ workspace: "team", workspace_name: "Team", name: peer.name, peers: rows, relay_urls: [], relay_url: "", revocations: [], grant_keys: null });
+    const presence = new Map();
+    const hubLinks = new Map();
+    const hubState = new Map();
+    const hubAsks = new Map();
+    let hubAsked = 0;
     sockets.on("connection", (ws, req) => {
+      if (req.url === "/hub") {
+        let station;
+        ws.on("message", (raw, binaryFrame) => {
+          if (binaryFrame) return;
+          const frame = JSON.parse(String(raw));
+          if (frame.type === "hello") {
+            station = frame.station;
+            hubLinks.set(station, ws);
+            ws.send(JSON.stringify({ type: "welcome", protocol: 1, hubId: "fixture", station, epoch: frame.epoch, caps: ["streams-v1"] }));
+          } else if (frame.type === "ping") {
+            ws.send(JSON.stringify({ type: "pong", id: frame.id }));
+          } else if (frame.type === "state.put" && frame.kind === "describe") {
+            hubState.set(station, frame.value);
+          } else if (frame.type === "ask" && frame.request.method === "describe") {
+            const target = hubLinks.get(frame.to);
+            if (!target || target.readyState !== 1) {
+              ws.send(JSON.stringify({ type: "ask.err", id: frame.id, code: "offline", error: "station offline" }));
+              return;
+            }
+            const id = `peer-${++hubAsked}`;
+            hubAsks.set(id, { ws, id: frame.id });
+            target.send(JSON.stringify({ type: "ask.in", id, workspace: frame.workspace, from: station, request: frame.request }));
+          } else if (frame.type === "reply" && hubAsks.has(frame.id)) {
+            const pending = hubAsks.get(frame.id);
+            hubAsks.delete(frame.id);
+            pending.ws.send(JSON.stringify({ type: "ask.ok", id: pending.id, result: frame.result }));
+          }
+        });
+        ws.on("close", () => { if (hubLinks.get(station) === ws) hubLinks.delete(station); });
+        ws.send(JSON.stringify({ type: "challenge", nonce: "station-peer-fixture" }));
+        return;
+      }
       const peer = peers.find((p) => p.id === req.headers["x-stillfail-station"]);
       if (!peer) return ws.close();
+      presence.set(peer.id, ws);
       ws.send(JSON.stringify({ type: "state", ...place(peer) }));
       ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
     });
     const boot = async (p) => {
       p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
-        env: { ...process.env, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: p.ips[0] },
+        env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: p.ips[0] },
         stdio: ["ignore", "ignore", "inherit"],
       });
       live.add(p);
@@ -110,6 +176,8 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       { type: "assistant", text: "Done" },
     ].map((line) => JSON.stringify(line)).join("\n") + "\n");
     const betaDb = new DatabaseSync(join(beta.dir, "stillfail.db"), { timeout: 5000 });
+    const otherRoom = join(root, "other-room");
+    await mkdir(otherRoom);
     let betaChat;
     let emptyChat;
     try {
@@ -118,7 +186,8 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       betaDb.prepare("UPDATE sessions SET runtime='agy',runtime_session_id='peer-history',model='fixture-model' WHERE key=?").run(betaChat.key);
       const thread = betaDb.prepare("SELECT id FROM threads WHERE home=?").get(betaChat.key).id;
       betaDb.prepare("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?,1,'1.000000','message','person','lin@example.com','Peer message marker',1)").run(thread);
-      betaDb.prepare("INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:other','ember','chat:other','Private other workspace','claude','local',?,'isolated-token',1,1,'other')").run(beta.dir);
+      betaDb.prepare("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?,2,'9.000000','message','person','lin@example.com','Before ten',9),(?,3,'10.000000','message','person','lin@example.com','At ten',10)").run(thread, thread);
+      betaDb.prepare("INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:other','ember','chat:other','Private other workspace','claude','local',?,'isolated-token',1,1,'other')").run(otherRoom);
       betaDb.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at,home) VALUES('chat','CHAT','9.000000','Private other workspace',1,'chat:other')").run();
     } finally { betaDb.close(); }
     const db = new DatabaseSync(join(alpha.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
@@ -152,14 +221,14 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       const response = await fetch(mcpUrl, { method, signal: AbortSignal.timeout(8000) });
       assert.equal(response.status, 405);
     }
-    const mcp = async (name, args) => {
+    const mcp = async (name, args, caller = token, host = alpha) => {
       const response = await request("/mcp", { jsonrpc: "2.0", method: "tools/call", id: 1,
-        params: { name, arguments: args } }, token);
+        params: { name, arguments: args } }, caller, host);
       assert.ok(response.result, JSON.stringify(response));
       return response.result;
     };
-    const call = async (name, args) => {
-      const result = await mcp(name, args);
+    const call = async (name, args, caller = token, host = alpha) => {
+      const result = await mcp(name, args, caller, host);
       assert.ok(!result.isError, result.content[0].text);
       return result.content[0].text;
     };
@@ -192,12 +261,17 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.match(await call("skill_read", { station: "beta", name: "peer-contract", file: "REFERENCE" }), /Sample reference file/);
     const betaLink = `${origin}/o/team/${beta.id}/${encodeURIComponent(betaChat.key)}`;
     assert.match(await call("chat_read", { chat: betaLink }), /Peer message marker/);
+    const beforeTen = await call("chat_read", { chat: betaLink, before: "10.000000" });
+    assert.match(beforeTen, /Before ten/);
+    assert.doesNotMatch(beforeTen, /At ten/);
+    assert.equal((await mcp("chat_read", { chat: betaLink, before: "11.000000" })).isError, true);
     const history = await call("session_history", { chat: betaLink, limit: 4, max_chars: 100 });
     assert.ok(history.startsWith(`Session ${betaChat.key} (agy, fixture-model): entries #1–#4 of 5. Older ones: before=1.`), history);
     assert.match(history, /#1 thinking:\n思{100}… \(10 more characters\)/u);
     assert.match(history, /#2 tool_call read_file:[\s\S]*fixture\.md/);
     assert.match(history, /#3 tool_result:\nFound fixture/);
     assert.match(await call("session_history", { chat: betaLink, before: 1 }), /entries #0–#0 of 5\.[\s\S]*#0 user:\nRead the fixture/);
+    assert.match(await call("session_history", { chat: betaChat.key, before: 2 }, betaChat.token, beta), /entries #0–#1 of 5/);
     assert.match(await call("session_history", { chat: `${betaLink}?history=${encodeURIComponent(betaChat.key)}&entry=1`, limit: 2 }), /entries #1–#2 of 5\./);
     assert.equal(await call("session_history", { chat: `${origin}/o/team/${beta.id}/${encodeURIComponent(emptyChat)}` }), `Session ${emptyChat} has no execution history yet.`);
     const otherLink = `${origin}/o/team/${beta.id}/chat%3Aother`;
@@ -206,6 +280,76 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.equal((await mcp("chat_archive", { chat: otherLink })).isError, true);
     assert.match(await call("chat_archive", { chat: betaLink }), /^Archived /);
     assert.match(await call("chat_archive", { chat: betaLink }), /^Already archived/);
+
+    function row(host, sql, ...args) {
+      const source = new DatabaseSync(join(host.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try { return source.prepare(sql).get(...args); } finally { source.close(); }
+    }
+    const parent = row(alpha, "SELECT key FROM sessions WHERE token=?", token).key;
+    const parentLink = `${origin}/w/team/s/${alpha.id}/chats/${encodeURIComponent(parent)}`;
+    const parentThread = row(alpha, "SELECT id FROM threads WHERE home=?", parent).id;
+    const file = join(sampleHome, "reference.txt");
+    const staged = join(beta.dir, "remote", "staged");
+    await mkdir(staged, { recursive: true });
+    const expired = join(staged, "a".repeat(64));
+    await writeFile(expired, "unclaimed");
+    await utimes(expired, new Date(Date.now() - 25 * 3600000), new Date(Date.now() - 25 * 3600000));
+    const options = { for: "me", key: "lead-on-beta", title: "Remote child", text: "Check the attachment.", station: "beta", files: [file] };
+    await call("chat_create", options);
+    const child = row(beta, "SELECT key,token FROM sessions WHERE title='Remote child'");
+    const childLink = `${origin}/o/team/${beta.id}/${encodeURIComponent(child.key)}`;
+    const childThread = row(beta, "SELECT id FROM threads WHERE home=?", child.key).id;
+    const opened = await until(() => {
+      const first = row(beta, "SELECT text,attachments FROM entries WHERE thread=? AND text LIKE 'Led by %'", childThread);
+      assert.ok(first);
+      return first;
+    });
+    assert.match(opened.text, /Led by \[Peer test\]/);
+    const attachment = JSON.parse(opened.attachments)[0];
+    assert.equal(await readFile(attachment.path, "utf8"), "Peer Search Marker\n");
+    assert.deepEqual(await readdir(join(beta.dir, "remote", "staged")), []);
+    await until(() => {
+      const turn = row(beta, "SELECT outcome,detail,declared FROM turns WHERE session_key=? ORDER BY started_at DESC LIMIT 1", child.key);
+      assert.equal(row(alpha, "SELECT state FROM opened_chats WHERE child=?", child.key).state, "all_done", JSON.stringify(turn));
+      assert.match(row(alpha, "SELECT text FROM entries WHERE thread=? AND text LIKE 'The chat you lead,%'", parentThread).text, /ended its turn all_done: verified by the child/);
+    });
+    await call("chat_create", options);
+    assert.equal(row(beta, "SELECT count(*) n FROM entries WHERE thread=? AND text LIKE 'Led by %'", childThread).n, 1);
+    const read = await call("chat_read", { chat: childLink });
+    const local = /^- (.+) \(19 bytes\)$/m.exec(read)?.[1];
+    assert.ok(local?.startsWith(alpha.dir), read);
+    assert.equal(await readFile(local, "utf8"), "Peer Search Marker\n");
+    const large = join(attachment.path, "..", "large-fixture.txt");
+    const largeSize = 16 * 1024 * 1024 + 1;
+    await writeFile(large, "large fixture");
+    await truncate(large, largeSize);
+    const writes = new DatabaseSync(join(beta.dir, "stillfail.db"), { timeout: 5000 });
+    try {
+      writes.prepare("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,attachments) SELECT ?,MAX(n)+1,'123.000000','message','person','lin@example.com','Large fixture',123,? FROM entries WHERE thread=?")
+        .run(childThread, JSON.stringify([{ path: large, size: largeSize, name: "large-fixture.txt" }]), childThread);
+    } finally { writes.close(); }
+    assert.match(await call("chat_read", { chat: childLink }), /Attachments left on station/);
+    const requested = await call("chat_read", { chat: childLink, fetch: [large] });
+    const downloaded = /^- (.+) \(16777217 bytes\)$/m.exec(requested)?.[1];
+    assert.ok(downloaded?.startsWith(alpha.dir), requested);
+    assert.equal((await stat(downloaded)).size, largeSize);
+    await call("session_send", { to: parentLink, text: "A peer letter back", files: [attachment.path] }, child.token, beta);
+    const letter = row(alpha, "SELECT text,letter,attachments FROM letters WHERE thread=? AND text LIKE '%A peer letter back'", parentThread);
+    assert.match(letter.text, /From \[Remote child\]/);
+    assert.equal(JSON.parse(letter.letter).link, childLink);
+    assert.equal(await readFile(JSON.parse(letter.attachments)[0].path, "utf8"), "Peer Search Marker\n");
+    assert.deepEqual(await readdir(join(alpha.dir, "remote", "staged")), []);
+    await call("chat_configure", { chat: childLink, for: "person" });
+    assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
+    await call("chat_configure", { chat: childLink, for: "me" });
+    assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);
+    assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);
+    const backToken = row(beta, "SELECT token FROM sessions WHERE key=?", emptyChat).token;
+    await call("chat_create", { for: "me", key: "lead-on-alpha", title: "Remote child on alpha", text: "Answer the other way.", station: "alpha", model: "claude-sonnet-4-5", effort: "low", speed: "standard", fast: false, context: 100000 }, backToken, beta);
+    const madeOnAlpha = row(alpha, "SELECT key,model,effort,speed,fast,context FROM sessions WHERE title='Remote child on alpha'");
+    const { key: reverse, model, effort, speed, fast, context } = madeOnAlpha;
+    assert.deepEqual({ model, effort, speed, fast, context }, { model: "claude-sonnet-4-5", effort: "low", speed: "standard", fast: 0, context: 100000 });
+    await until(() => assert.equal(row(beta, "SELECT state FROM opened_chats WHERE child=?", reverse).state, "all_done"));
 
     const fifo = join(beta.dir, "normal-task");
     execFileSync("mkfifo", [fifo]);
@@ -258,6 +402,22 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       assert.equal(row.ran_at, row.started_at);
       assert.ok(row.ran_at > 0);
     } finally { complete.close(); }
+    // A named describe must have the same top-level fields when the Hub carries it.
+    const hub = { url: origin.replace("http:", "ws:") + "/hub", workspaces: ["team"] };
+    for (const peer of peers) presence.get(peer.id).send(JSON.stringify({ type: "state", ...place(peer), hub }));
+    await until(() => assert.equal(hubState.get(beta.id)?.acceptAutoChats, true));
+    await until(async () => {
+      const attempts = hubAsked;
+      const result = JSON.parse(await call("station_list", { station: "beta" }));
+      assert.ok(hubAsked > attempts);
+      assert.equal(result.version, "0.1.42");
+      assert.ok(result.load.cpus > 0);
+      assert.deepEqual(result.sandboxes.find((box) => box.name === "colab-t4"),
+        { name: "colab-t4", kind: "colab", gpu: "T4", accounts: 1 });
+    });
+    const betaConfig = JSON.parse(await readFile(join(beta.dir, "config.json"), "utf8"));
+    await writeFile(join(beta.dir, "config.json"), JSON.stringify({ ...betaConfig, acceptAutoChats: false }));
+    await until(() => assert.equal(hubState.get(beta.id)?.acceptAutoChats, false));
     await writeFile(fifo,"");
     beta.child.kill("SIGTERM");
     assert.deepEqual(await beta.ended, [0, null]);
