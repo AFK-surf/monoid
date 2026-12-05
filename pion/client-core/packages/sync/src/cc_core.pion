@@ -18,6 +18,7 @@ struct MarksWanted {
   /// Let go of with its link, its workspace or the account: a read gathered for it asks nothing.
   mut gone : Bool
   mut whole : Bool
+  mut whole_retry_attempt : Int
   sessions : Array[String]
   threads : Array[Int]
 }

@@ -455,13 +455,14 @@ fn ClientCore::schedule_marks_read(
   let mw = match self.marks_wanted.get(station) {
     Some(existing) => existing
     None => {
-      let created = MarksWanted::{ in_flight: false, gathering: false, gone: false, whole: false, sessions: [], threads: [] }
+      let created = MarksWanted::{ in_flight: false, gathering: false, gone: false, whole: false, whole_retry_attempt: 0, sessions: [], threads: [] }
       self.marks_wanted.set(station, created)
       created
     }
   }
   if whole {
     mw.whole = true
+    mw.whole_retry_attempt = 0
     sync.events.marks_pending = true
   }
   for i in 0..<sessions.length() {
@@ -514,10 +515,11 @@ fn ClientCore::drain_marks_wanted(
   station : String,
   sync : SyncScheduler,
   mw : MarksWanted,
-  attempt : Int = 0,
 ) -> Unit {
   let _ = self.rt.fork_quiet_named("marks-reread:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     let want_whole = mw.whole
+    let attempt = mw.whole_retry_attempt
+    mw.whole_retry_attempt = 0
     let batch_sessions : Array[String] = []
     let batch_threads : Array[Int] = []
     if !want_whole {
@@ -562,11 +564,12 @@ fn ClientCore::drain_marks_wanted(
             effect::sleep_k(2000 << attempt, fn(slept : effect::Exit[Unit]) -> Unit {
               if slept is effect::Exit::Succeeded(_) {
                 ev.marks_retry = None
-                if retry_stands() {
+                if retry_stands() && !mw.whole {
                   mw.whole = true
+                  mw.whole_retry_attempt = attempt + 1
                   if !mw.in_flight {
                     mw.in_flight = true
-                    self.drain_marks_wanted(station, sync, mw, attempt=attempt + 1)
+                    self.drain_marks_wanted(station, sync, mw)
                   }
                 }
               }

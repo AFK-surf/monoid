@@ -499,8 +499,8 @@ pub fn StationEvents::apply_snapshot(
     }
     _ => (false, [])
   }
-  // The station's shared endpoint returns an array. The legacy envelope may also carry shared rows.
-  let mut authoritative = shared_fence.is_some() && snapshot is base_codec::Json::Arr(_)
+  // A requested identity refresh replaces the baseline even when its empty answer uses the legacy envelope.
+  let mut authoritative = shared_fence.is_some() && (snapshot is base_codec::Json::Arr(_) || (has_chats_arr && self.shared_refetch))
   let mut waiting = authoritative && self.marks_pending && chats_arr.length() == 0
   let immediate : Array[base_codec::Json] = []
   for row in chats_arr {
