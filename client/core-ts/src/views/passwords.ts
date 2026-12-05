@@ -21,7 +21,7 @@
 //   takes it.
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
-import { handlers } from "../core/execute.ts";
+import { handlers, hooks } from "../core/execute.ts";
 import type { Call } from "../core/calls.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
@@ -136,6 +136,8 @@ type MemState = {
   pinLockedOut: boolean;
   userKey: SymmetricKey | null;
   accessToken: string | null;
+  tokenServerUrl: string | null;
+  tokenEmail: string | null;
   tokenExpiresAt: number;
   items: BitwardenItem[];
   folders: BitwardenFolder[];
@@ -171,6 +173,8 @@ function mem(inner: Inner): MemState {
       pinLockedOut: false,
       userKey: null,
       accessToken: null,
+      tokenServerUrl: null,
+      tokenEmail: null,
       tokenExpiresAt: 0,
       items: [],
       folders: [],
@@ -330,12 +334,36 @@ function clearUnlockedMemory(inner: Inner): void {
   m.unlockUntil = 0;
   m.userKey = null;
   m.accessToken = null;
+  m.tokenServerUrl = null;
+  m.tokenEmail = null;
   m.tokenExpiresAt = 0;
   m.items = [];
   m.folders = [];
   m.signinShownUsernames.clear();
   m.policyDefaultMatch = null;
   m.lastSyncAt = 0;
+}
+
+/// Clears in-memory unlocked password-manager state when the signed-in still.fail account set changes,
+/// keeping the device-local connection config intact (matches Pion `passwords_let_go`).
+function clearUnlockedOnAccountChange(inner: Inner): void {
+  const m = mems.get(inner);
+  if (!m) return;
+  clearUnlockedMemory(inner);
+  m.requests.clear();
+  m.history.clear();
+  m.settled.clear();
+  m.pinLockedOut = false;
+  notifyChanged(inner, null);
+}
+
+function hasValidCachedToken(m: MemState, config: BitwardenConfig, nowMs: number): boolean {
+  return (
+    m.accessToken !== null &&
+    m.tokenServerUrl === config.serverUrl &&
+    m.tokenEmail === config.email &&
+    nowMs < m.tokenExpiresAt - 30_000
+  );
 }
 
 function loadConfig(inner: Inner): Effect.Effect<BitwardenConfig | null> {
@@ -441,8 +469,8 @@ function ensureAccessToken(
   return Effect.gen(function* () {
     if (checkFence) yield* checkFence();
     const m = mem(inner);
-    if (m.accessToken && inner.host.nowMs() < m.tokenExpiresAt - 30_000) {
-      return m.accessToken;
+    if (hasValidCachedToken(m, config, inner.host.nowMs())) {
+      return m.accessToken!;
     }
     const creds = yield* loadCredentials(inner);
     if (checkFence) yield* checkFence();
@@ -459,6 +487,8 @@ function ensureAccessToken(
       const refreshed = yield* refreshAccessToken(inner.host, urls, creds.refreshToken);
       if (checkFence) yield* checkFence();
       m.accessToken = refreshed.accessToken;
+      m.tokenServerUrl = config.serverUrl;
+      m.tokenEmail = config.email;
       m.tokenExpiresAt = inner.host.nowMs() + refreshed.expiresIn * 1000;
       if (refreshed.refreshToken && refreshed.refreshToken !== creds.refreshToken) {
         yield* saveCredentials(inner, {
@@ -483,6 +513,8 @@ function ensureAccessToken(
         return yield* fail("password_auth_expired", t("core-views.passwords.apiKeyFailed"));
       }
       m.accessToken = tokenOut.accessToken;
+      m.tokenServerUrl = config.serverUrl;
+      m.tokenEmail = config.email;
       m.tokenExpiresAt = inner.host.nowMs() + tokenOut.expiresIn * 1000;
       return tokenOut.accessToken;
     }
@@ -945,8 +977,29 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
         if (email === "") return yield* fail("password_invalid", t("core-views.passwords.emailRequired"));
         if (masterPassword === "") return yield* fail("password_invalid", t("core-views.passwords.masterRequired"));
+        const clientId = authMode === "apiKey" && typeof p.clientId === "string" ? p.clientId.trim() : "";
+        const clientSecret = authMode === "apiKey" && typeof p.clientSecret === "string" ? p.clientSecret.trim() : "";
+        if (authMode === "apiKey" && (clientId === "" || clientSecret === "")) {
+          return yield* fail("password_invalid", t("core-views.passwords.apiKeyRequired"));
+        }
+        if (unlockMethod === "pin" && (!pin || pin.length < 4)) {
+          return yield* fail("password_pin_invalid", t("core-views.passwords.pinTooShort"));
+        }
 
         const deviceId = mem(inner).config?.deviceId ?? randomHex(inner, 16);
+        // Lock and advance unlockEpoch before starting replacement I/O so any overlapping save/sync/approve
+        // or earlier connect cannot mix tokens/keys/config across Bitwarden accounts or servers.
+        clearUnlockedMemory(inner);
+        notifyChanged(inner, null);
+        const connectEpoch = mem(inner).unlockEpoch;
+        const checkConnectFence = (): Effect.Effect<void, CoreError> =>
+          Effect.suspend(() => {
+            if (mem(inner).unlockEpoch !== connectEpoch) {
+              return fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+            }
+            return Effect.void;
+          });
+
         const argon2 = inner.host.argon2id?.bind(inner.host);
         const pbkdf2Native = inner.host.pbkdf2Sha256?.bind(inner.host);
 
@@ -955,13 +1008,10 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         let creds: StoredCredentials;
 
         if (authMode === "apiKey") {
-          const clientId = typeof p.clientId === "string" ? p.clientId.trim() : "";
-          const clientSecret = typeof p.clientSecret === "string" ? p.clientSecret.trim() : "";
-          if (clientId === "" || clientSecret === "") {
-            return yield* fail("password_invalid", t("core-views.passwords.apiKeyRequired"));
-          }
           kdf = yield* prelogin(inner.host, urls, email);
+          yield* checkConnectFence();
           tokenOut = yield* loginApiKey(inner.host, urls, { clientId, clientSecret, deviceId, deviceName: "still.fail" });
+          yield* checkConnectFence();
           if (tokenOut.kind !== "ok") {
             return yield* fail("password_auth", tokenOut.message);
           }
@@ -975,6 +1025,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           };
         } else {
           kdf = yield* prelogin(inner.host, urls, email);
+          yield* checkConnectFence();
           const masterKeyForHash = deriveMasterKey(masterPassword, email, kdf, argon2, pbkdf2Native);
           const masterPasswordHash = deriveMasterPasswordHash(masterKeyForHash, masterPassword);
           tokenOut = yield* loginPassword(inner.host, urls, {
@@ -986,6 +1037,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             ...(typeof p.twoFactorToken === "string" && p.twoFactorToken.trim() !== "" ? { twoFactorToken: p.twoFactorToken.trim() } : {}),
             ...(typeof p.newDeviceOtp === "string" && p.newDeviceOtp.trim() !== "" ? { newDeviceOtp: p.newDeviceOtp.trim() } : {}),
           });
+          yield* checkConnectFence();
           if (tokenOut.kind === "twoFactor") {
             return { status: "twoFactor", providers: tokenOut.providers, message: tokenOut.message };
           }
@@ -1019,6 +1071,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             }),
             (e) => new CoreError("password_network", t("core-views.passwords.profileFetchFailed", { error: e.message })),
           );
+          yield* checkConnectFence();
           if (preSyncRes.status === 404) {
             return yield* fail(
               "password_endpoint",
@@ -1050,8 +1103,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         });
 
         // Store credentials and protected user key according to chosen unlock method.
+        yield* checkConnectFence();
         yield* saveCredentials(inner, creds);
+        yield* checkConnectFence();
         yield* storeUserKeyForMethod(inner, userKey, unlockMethod, pin);
+        yield* checkConnectFence();
 
         const config: BitwardenConfig = {
           v: 1,
@@ -1066,21 +1122,36 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           timeoutMinutes,
           ...(folderName ? { folderName } : {}),
         };
-        yield* saveConfig(inner, config);
+        yield* Effect.mapError(inner.host.storageSet(CONFIG_KEY, utf8(JSON.stringify(config))), asCoreError);
         yield* Effect.mapError(inner.host.storageSet(ENABLED_KEY, utf8("1")), asCoreError);
 
         const m = mem(inner);
+        if (m.unlockEpoch !== connectEpoch) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
+        // Publish new config and matching access token together after persistence, before syncing items.
+        m.config = config;
+        m.loaded = true;
         m.enabled = true;
         m.accessToken = tokenOut.accessToken;
+        m.tokenServerUrl = config.serverUrl;
+        m.tokenEmail = config.email;
         m.tokenExpiresAt = inner.host.nowMs() + tokenOut.expiresIn * 1000;
-        const epoch = m.unlockEpoch;
-        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey, epoch));
+        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey, connectEpoch));
         if (syncRes._tag === "Failure") {
-          clearUnlockedMemory(inner);
-          notifyChanged(inner, null);
+          if (m.unlockEpoch === connectEpoch) {
+            clearUnlockedMemory(inner);
+            notifyChanged(inner, null);
+          }
           return yield* Effect.fail(syncRes.failure);
         }
-        if (m.unlockEpoch !== epoch || !m.enabled || m.config === null) {
+        if (
+          m.unlockEpoch !== connectEpoch ||
+          !m.enabled ||
+          m.config === null ||
+          m.config.serverUrl !== config.serverUrl ||
+          m.config.email !== config.email
+        ) {
           return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
         }
         m.userKey = userKey;
@@ -1100,6 +1171,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (!config) {
           return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
         }
+        const epoch = m0.unlockEpoch;
         const masterPassword = typeof p.masterPassword === "string" && p.masterPassword !== "" ? p.masterPassword : null;
         const pin = typeof p.pin === "string" && p.pin !== "" ? p.pin : null;
         let userKey: SymmetricKey | null = null;
@@ -1164,14 +1236,30 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         }
 
         const m = mem(inner);
-        const epoch = m.unlockEpoch;
+        if (
+          m.unlockEpoch !== epoch ||
+          !m.enabled ||
+          m.config === null ||
+          m.config.serverUrl !== config.serverUrl ||
+          m.config.email !== config.email
+        ) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
         const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey, epoch));
         if (syncRes._tag === "Failure") {
-          clearUnlockedMemory(inner);
-          notifyChanged(inner, null);
+          if (m.unlockEpoch === epoch) {
+            clearUnlockedMemory(inner);
+            notifyChanged(inner, null);
+          }
           return yield* Effect.fail(syncRes.failure);
         }
-        if (m.unlockEpoch !== epoch || !m.enabled || m.config === null) {
+        if (
+          m.unlockEpoch !== epoch ||
+          !m.enabled ||
+          m.config === null ||
+          m.config.serverUrl !== config.serverUrl ||
+          m.config.email !== config.email
+        ) {
           return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
         }
         m.userKey = userKey;
@@ -1701,7 +1789,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const withToken = <A>(op: (token: string) => Effect.Effect<A, CoreError>): Effect.Effect<A, CoreError> =>
           Effect.gen(function* () {
             yield* checkWriteFence();
-            const hadCached = Boolean(mem(inner).accessToken && inner.host.nowMs() < mem(inner).tokenExpiresAt - 30_000);
+            const hadCached = hasValidCachedToken(mem(inner), config, inner.host.nowMs());
             const tok1 = yield* ensureAccessToken(inner, config, urls, checkWriteFence);
             yield* checkWriteFence();
             const first = yield* Effect.result(op(tok1));
@@ -1711,8 +1799,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             }
             // Cached token rejected by Bitwarden; force refresh once and retry.
             yield* checkWriteFence();
-            mem(inner).accessToken = null;
-            mem(inner).tokenExpiresAt = 0;
+            const mCur = mem(inner);
+            mCur.accessToken = null;
+            mCur.tokenServerUrl = null;
+            mCur.tokenEmail = null;
+            mCur.tokenExpiresAt = 0;
             const tok2 = yield* ensureAccessToken(inner, config, urls, checkWriteFence);
             yield* checkWriteFence();
             return yield* op(tok2);
@@ -1839,6 +1930,7 @@ function owner(inner: Inner): Owner {
 
 export function install(inner: Inner): void {
   handlers.password = (core, call, _progress, _at, ctx) => runCall(core, call as Of, ctx);
+  hooks.accountsChangedPasswords = clearUnlockedOnAccountChange;
   inner.stations.also.push({
     read: (address) => readStation(inner, address),
     event: (address, name, data) => heardEvent(inner, address, name, data),

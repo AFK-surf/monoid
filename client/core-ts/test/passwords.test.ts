@@ -3353,4 +3353,429 @@ test("buildCreateCipherBody prepends trimmed uri with dedupe, trims totp, and se
   );
 });
 
+test("password.connect replacing an unlocked connection locks immediately, fences overlapping saveFromVault, and isolates tokens", async () => {
+  const emailA = "alice@example.com";
+  const passA = "alice-master-pw";
+  const kdfA = { kdf: 0 as const, kdfIterations: 5000 };
+  const mkA = deriveMasterKey(passA, emailA, kdfA);
+  const hashA = deriveMasterPasswordHash(mkA, passA);
+  const rawKeyA = new Uint8Array(64).fill(0x1a);
+  const userKeyA = splitSymmetricKey(rawKeyA);
+  const protKeyA = encryptEncString(rawKeyA, stretchMasterKey(mkA), new Uint8Array(16).fill(0x21));
+
+  const emailB = "bob@example.com";
+  const passB = "bob-master-pw";
+  const kdfB = { kdf: 0 as const, kdfIterations: 5000 };
+  const mkB = deriveMasterKey(passB, emailB, kdfB);
+  const hashB = deriveMasterPasswordHash(mkB, passB);
+  const rawKeyB = new Uint8Array(64).fill(0x2b);
+  const userKeyB = splitSymmetricKey(rawKeyB);
+  const protKeyB = encryptEncString(rawKeyB, stretchMasterKey(mkB), new Uint8Array(16).fill(0x22));
+
+  const secureStore = new Map<string, Uint8Array>();
+  const ciphersA: Array<{ auth: string; body: Record<string, unknown> }> = [];
+  const ciphersB: Array<{ auth: string; body: Record<string, unknown> }> = [];
+
+  let onFolderPostA: (() => Promise<void>) | null = null;
+  let onPreloginB: (() => Promise<void>) | null = null;
+  let onPreloginStale: (() => Promise<void>) | null = null;
+
+  const { host, core } = await started(
+    {
+      "GET /passwords/requests": { requests: [] },
+    },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.void;
+    },
+  );
+  const signer = await Effect.runPromise(Signer.make(host));
+  const deviceId = "cd".repeat(32);
+  const genesisRaw = next("ws", null, 1000, "genesis", {
+    owner: "me",
+    origins: ["https://stillfail.test"],
+    rp_id: "stillfail.test",
+    cloud_keys: {},
+    members: [{ sub: "me", email: emailA, role: "owner" }],
+    devices: [{ id: deviceId, sub: "me", kind: "app", label: "this", sign_key: signer.id }],
+    passkeys: [],
+    stations: [],
+    gateways: [],
+  });
+  const genesis: Entry = {
+    ...genesisRaw,
+    sig: {
+      key: signer.id,
+      alg: "Ed25519",
+      sig: signer.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...fromHex(entryHash(genesisRaw))])),
+    },
+  };
+  core.inner.data.put("lock", "ws", {
+    head: { seq: 0, hash: entryHash(genesis), genesis: entryHash(genesis) },
+    entries: [genesis],
+    requests: [],
+  });
+  core.inner.syncWorkspaceAuth?.("ws");
+
+  const plainItem = {
+    id: "it-plain-overlap",
+    ws: "ws",
+    name: "Deploy Token",
+    kind: "token",
+    about: "CI token",
+    hosts: ["api.example.com"],
+    modes: ["proxy"],
+    env: "DEPLOY_TOKEN",
+    fields: { value: "tok_secret_value_123" },
+    at: 1000,
+  };
+  stationReplies(host, (req) => {
+    const path = req.url.replace("https://stillfail.test/admin/api", "");
+    const [route] = path.split("?");
+    if (req.method === "GET" && route === "/vault/plain") return { items: [{ ...plainItem, fields: undefined }], locked: false };
+    if (req.method === "GET" && route === "/vault/plain/item") return { item: plainItem };
+    if (req.method === "GET" && route === "/vault/vaults") return { vaults: [] };
+    if (req.method === "GET" && route === "/vault/items") return { items: [] };
+    if (req.method === "GET" && route === "/vault/boxes") return { boxes: [] };
+    if (req.method === "GET" && route === "/vault/requests") return { requests: [] };
+    if (req.method === "GET" && route === "/vault/uses") return { uses: [] };
+    if (req.method === "GET" && route === "/vault/asks") return { asks: [] };
+    return undefined;
+  });
+
+  stationLater(host, (req) => {
+    // Bitwarden server A
+    if (req.url.startsWith("https://bw-a.test/identity/accounts/prelogin")) {
+      return (async () => {
+        if (onPreloginStale) await onPreloginStale();
+        return jsonResponse(200, kdfA);
+      })();
+    }
+    if (req.url.startsWith("https://bw-a.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes(encodeURIComponent(hashA))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-a", refresh_token: "rt-a", expires_in: 3600, Key: protKeyA, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-a.test/api/sync")) {
+      return Promise.resolve(jsonResponse(200, { profile: { email: emailA, key: protKeyA }, folders: [], ciphers: [] }));
+    }
+    if (req.method === "POST" && req.url === "https://bw-a.test/api/folders") {
+      return (async () => {
+        if (onFolderPostA) await onFolderPostA();
+        return jsonResponse(200, { id: "fa-1", name: JSON.parse(fromUtf8(req.body ?? new Uint8Array())).name });
+      })();
+    }
+    if (req.method === "POST" && req.url === "https://bw-a.test/api/ciphers") {
+      const auth = req.headers?.find(([k]) => k.toLowerCase() === "authorization")?.[1] ?? "";
+      ciphersA.push({ auth, body: JSON.parse(fromUtf8(req.body ?? new Uint8Array())) });
+      return Promise.resolve(jsonResponse(200, { id: `ca-${ciphersA.length}` }));
+    }
+
+    // Bitwarden server B
+    if (req.url.startsWith("https://bw-b.test/identity/accounts/prelogin")) {
+      return (async () => {
+        if (onPreloginB) await onPreloginB();
+        return jsonResponse(200, kdfB);
+      })();
+    }
+    if (req.url.startsWith("https://bw-b.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes(encodeURIComponent(hashB))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-b", refresh_token: "rt-b", expires_in: 3600, Key: protKeyB, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-b.test/api/sync")) {
+      return Promise.resolve(jsonResponse(200, { profile: { email: emailB, key: protKeyB }, folders: [], ciphers: [] }));
+    }
+    if (req.method === "POST" && req.url === "https://bw-b.test/api/folders") {
+      return Promise.resolve(jsonResponse(200, { id: "fb-1", name: JSON.parse(fromUtf8(req.body ?? new Uint8Array())).name }));
+    }
+    if (req.method === "POST" && req.url === "https://bw-b.test/api/ciphers") {
+      const auth = req.headers?.find(([k]) => k.toLowerCase() === "authorization")?.[1] ?? "";
+      ciphersB.push({ auth, body: JSON.parse(fromUtf8(req.body ?? new Uint8Array())) });
+      return Promise.resolve(jsonResponse(200, { id: `cb-${ciphersB.length}` }));
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  subscribe(core, ui, 200, { topic: "vaults", workspace: "ws" });
+  await host.time.pass(100);
+  await host.settle();
+
+  // 1) Connect to A
+  const connA = await askCall(host, core, ui, 1, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-a.test",
+    authMode: "password",
+    email: emailA,
+    masterPassword: passA,
+    unlockMethod: "password",
+  });
+  assert.equal(connA.error, undefined, JSON.stringify(connA.error));
+  const stA = await askCall(host, core, ui, 2, "password.state", { workspace: "ws" });
+  assert.equal(stA.ok?.unlocked, true);
+  assert.equal(stA.ok?.serverUrl, "https://bw-a.test");
+  const epochA = stA.ok?.unlockEpoch as number;
+
+  // 2) Start saveFromVault against A and pause during createFolder
+  let releaseFolderA!: () => void;
+  const folderHeldA = new Promise<void>((r) => {
+    releaseFolderA = r;
+  });
+  let folderStartedA!: () => void;
+  const waitFolderStartA = new Promise<void>((r) => {
+    folderStartedA = r;
+  });
+  onFolderPostA = async () => {
+    onFolderPostA = null;
+    folderStartedA();
+    await folderHeldA;
+  };
+  call(core, ui, 3, "password.saveFromVault", {
+    workspace: "ws",
+    item: "it-plain-overlap",
+    vault: "plain",
+    folder: "Overlap Folder",
+  });
+  await waitFolderStartA;
+
+  // 3) Begin replacing connection with B while saveFromVault is still mid-flight; pause B at prelogin
+  let releasePreloginB!: () => void;
+  const preloginHeldB = new Promise<void>((r) => {
+    releasePreloginB = r;
+  });
+  let preloginStartedB!: () => void;
+  const waitPreloginStartB = new Promise<void>((r) => {
+    preloginStartedB = r;
+  });
+  onPreloginB = async () => {
+    onPreloginB = null;
+    preloginStartedB();
+    await preloginHeldB;
+  };
+  call(core, ui, 4, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-b.test",
+    authMode: "password",
+    email: emailB,
+    masterPassword: passB,
+    unlockMethod: "password",
+  });
+  await waitPreloginStartB;
+
+  // Replacement must lock A and advance unlockEpoch immediately, before B even completes prelogin
+  const stMid = await askCall(host, core, ui, 5, "password.state", { workspace: "ws" });
+  assert.equal(stMid.ok?.unlocked, false);
+  assert.ok((stMid.ok?.unlockEpoch as number) > epochA);
+
+  // Release A's saveFromVault -> must abort with password_locked and write ZERO ciphers anywhere
+  releaseFolderA();
+  await host.settle();
+  const saveAIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 3 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(saveAIdx >= 0);
+  const saveAReply = host.emitted.splice(saveAIdx, 1)[0]![1] as { error?: { code: string } };
+  assert.equal(saveAReply.error?.code, "password_locked");
+  assert.equal(ciphersA.length, 0);
+  assert.equal(ciphersB.length, 0);
+
+  // Finish B's connect -> unlocked as B with B's token & key
+  releasePreloginB();
+  await host.settle();
+  const connBIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 4 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(connBIdx >= 0);
+  const connBReply = host.emitted.splice(connBIdx, 1)[0]![1] as { ok?: { status: string }; error?: unknown };
+  assert.equal(connBReply.error, undefined, JSON.stringify(connBReply.error));
+  assert.equal(connBReply.ok?.status, "connected");
+
+  // 4) Subsequent save writes ONLY to B with tok-b and userKeyB
+  const saveB = await askCall(host, core, ui, 6, "password.saveFromVault", {
+    workspace: "ws",
+    item: "it-plain-overlap",
+    vault: "plain",
+  });
+  assert.equal(saveB.error, undefined, JSON.stringify(saveB.error));
+  assert.equal(ciphersA.length, 0);
+  assert.equal(ciphersB.length, 1);
+  assert.equal(ciphersB[0]!.auth, "Bearer tok-b");
+  const cKeyB = decryptCipherKey(ciphersB[0]!.body.key as string, userKeyB);
+  assert.equal(decryptEncString((ciphersB[0]!.body.login as { password: string }).password, cKeyB), "tok_secret_value_123");
+
+  // 5) Superseded connect (slow connect A superseded by connect B) cannot overwrite B's state
+  let releaseStaleA!: () => void;
+  const staleHeldA = new Promise<void>((r) => {
+    releaseStaleA = r;
+  });
+  let staleStartedA!: () => void;
+  const waitStaleStartA = new Promise<void>((r) => {
+    staleStartedA = r;
+  });
+  onPreloginStale = async () => {
+    onPreloginStale = null;
+    staleStartedA();
+    await staleHeldA;
+  };
+  call(core, ui, 7, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-a.test",
+    authMode: "password",
+    email: emailA,
+    masterPassword: passA,
+    unlockMethod: "password",
+  });
+  await waitStaleStartA;
+
+  // Newer connect B completes while stale connect A is still waiting on prelogin
+  const connB2 = await askCall(host, core, ui, 8, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-b.test",
+    authMode: "password",
+    email: emailB,
+    masterPassword: passB,
+    unlockMethod: "password",
+  });
+  assert.equal(connB2.error, undefined, JSON.stringify(connB2.error));
+
+  // Release stale connect A -> must fail password_locked and leave B unlocked & untouched
+  releaseStaleA();
+  await host.settle();
+  const staleIdx = host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 7 && ("ok" in (m as object) || "error" in (m as object)));
+  assert.ok(staleIdx >= 0);
+  const staleReply = host.emitted.splice(staleIdx, 1)[0]![1] as { error?: { code: string } };
+  assert.equal(staleReply.error?.code, "password_locked");
+
+  const stFinal = await askCall(host, core, ui, 9, "password.state", { workspace: "ws" });
+  assert.equal(stFinal.ok?.unlocked, true);
+  assert.equal(stFinal.ok?.serverUrl, "https://bw-b.test");
+  assert.equal(stFinal.ok?.email, emailB);
+
+  core.close();
+});
+
+test("still.fail signOut and account list change clear Bitwarden unlocked state while keeping connection config", async () => {
+  const email = "eve@example.com";
+  const pass = "eve-master-pw";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const mk = deriveMasterKey(pass, email, kdf);
+  const hash = deriveMasterPasswordHash(mk, pass);
+  const rawKey = new Uint8Array(64).fill(0x3c);
+  const userKey = splitSymmetricKey(rawKey);
+  const protKey = encryptEncString(rawKey, stretchMasterKey(mk), new Uint8Array(16).fill(0x31));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x32));
+
+  const secureStore = new Map<string, Uint8Array>();
+  let refreshCount = 0;
+  let ciphersPosted = 0;
+
+  const { host, core } = await started(
+    {
+      "GET /passwords/requests": { requests: [] },
+    },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.void;
+    },
+  );
+
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw-signout.test/identity/accounts/prelogin")) {
+      return Promise.resolve(jsonResponse(200, kdf));
+    }
+    if (req.url.startsWith("https://bw-signout.test/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (form.includes("grant_type=refresh_token")) {
+        refreshCount += 1;
+        return Promise.resolve(jsonResponse(200, { access_token: `tok-ref-${refreshCount}`, refresh_token: "rt-eve", expires_in: 3600 }));
+      }
+      if (!form.includes(encodeURIComponent(hash))) return Promise.resolve(jsonResponse(400, { error_description: "bad" }));
+      return Promise.resolve(jsonResponse(200, { access_token: "tok-eve-1", refresh_token: "rt-eve", expires_in: 3600, Key: protKey, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw-signout.test/api/sync")) {
+      return Promise.resolve(
+        jsonResponse(200, {
+          profile: { email, key: protKey },
+          folders: [],
+          ciphers: [{ id: "c-1", type: 1, name: enc("Existing Login"), login: { username: enc("u"), password: enc("p"), uris: [] } }],
+        }),
+      );
+    }
+    if (req.method === "POST" && req.url === "https://bw-signout.test/api/ciphers") {
+      ciphersPosted += 1;
+      return Promise.resolve(jsonResponse(200, { id: `c-new-${ciphersPosted}` }));
+    }
+    if (req.url.includes("/v1/auth/logout")) {
+      return Promise.resolve(jsonResponse(200, { ok: true }));
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  await host.settle();
+
+  // Connect & unlock Bitwarden
+  const conn = await askCall(host, core, ui, 1, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw-signout.test",
+    authMode: "password",
+    email,
+    masterPassword: pass,
+    unlockMethod: "password",
+  });
+  assert.equal(conn.error, undefined, JSON.stringify(conn.error));
+  const st1 = await askCall(host, core, ui, 2, "password.state", { workspace: "ws" });
+  assert.equal(st1.ok?.connected, true);
+  assert.equal(st1.ok?.unlocked, true);
+  assert.equal(st1.ok?.itemCount, 1);
+
+  // 1) Signing out of still.fail must lock Bitwarden immediately while keeping connection config on the device
+  const signOutRes = await askCall(host, core, ui, 3, "auth.signOut", { account: "s1" });
+  assert.equal(signOutRes.error, undefined, JSON.stringify(signOutRes.error));
+  await host.settle();
+
+  const stAfterSignOut = await askCall(host, core, ui, 4, "password.state", { workspace: "ws" });
+  assert.equal(stAfterSignOut.ok?.connected, true, "device connection config must stay after signOut");
+  assert.equal(stAfterSignOut.ok?.serverUrl, "https://bw-signout.test");
+  assert.equal(stAfterSignOut.ok?.email, email);
+  assert.equal(stAfterSignOut.ok?.unlocked, false, "Bitwarden must lock on signOut");
+  assert.equal(stAfterSignOut.ok?.itemCount, 0);
+
+  // saveFromVault while locked after signOut must be rejected without writing to Bitwarden
+  const saveBlocked = await askCall(host, core, ui, 5, "password.saveFromVault", {
+    workspace: "ws",
+    item: "any-item",
+    vault: "plain",
+  });
+  assert.equal(saveBlocked.error?.code, "password_locked");
+  assert.equal(ciphersPosted, 0);
+
+  // Re-unlocking works with retained config and forces a token refresh because cached accessToken was wiped
+  const unlockAgain = await askCall(host, core, ui, 6, "password.unlock", {
+    workspace: "ws",
+    masterPassword: pass,
+  });
+  assert.equal(unlockAgain.error, undefined, JSON.stringify(unlockAgain.error));
+  assert.equal(refreshCount, 1, "cached accessToken must have been cleared on signOut");
+  const stUnlockedAgain = await askCall(host, core, ui, 7, "password.state", { workspace: "ws" });
+  assert.equal(stUnlockedAgain.ok?.unlocked, true);
+
+  // 2) Account list changing via cloudSync.accountsChanged() also locks Bitwarden while keeping config
+  core.inner.shownAccounts = [{ sub: "other-person", email: "other@example.com", name: "Other", picture: "" }];
+  core.inner.cloudSync.accountsChanged();
+  const stAfterAccountChange = await askCall(host, core, ui, 8, "password.state", { workspace: "ws" });
+  assert.equal(stAfterAccountChange.ok?.connected, true);
+  assert.equal(stAfterAccountChange.ok?.unlocked, false);
+  assert.equal(stAfterAccountChange.ok?.itemCount, 0);
+
+  core.close();
+});
+
 

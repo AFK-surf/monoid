@@ -2104,7 +2104,7 @@ export interface PrefsView {
 	/** The station each station's things were last chosen to move to on this device (its page of 迁移), by its address: that one's id. */
 	moveTo?: Record<string, string>;
 	/**
-	 * Where a secret an agent asks to keep was last chosen to go on this device (its card's 存到), by workspace:
+	 * Where a secret an agent asks to keep was last chosen to go on this device (its card's Save to choice), by workspace:
 	 * a vault's id, or `bitwarden:` for the person's Bitwarden.
 	 */
 	saveTo?: Record<string, string>;
