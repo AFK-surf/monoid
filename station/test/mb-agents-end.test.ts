@@ -164,3 +164,31 @@ test("a process being killed whose socket closes before its runner has exited is
     await w.end();
   }
 });
+
+test("HostedProcess.kill escalates TERM to KILL when exit has not arrived even if groupAlive(pgid) is false", { skip }, async () => {
+  const ops: string[] = [];
+  const w = await world("mbke", () => {}, (conn, message: { op: string; signal?: string }) => {
+    if (message.op === "signal") {
+      ops.push(`signal:${message.signal}`);
+      if (message.signal === "KILL") {
+        conn.write(JSON.stringify({ op: "exit", code: null, signal: "KILL" }) + "\n");
+      }
+    } else if (message.op === "done") {
+      ops.push("done");
+      conn.end();
+    }
+  });
+  try {
+    let ended: string | null = null;
+    const options: HostedOptions = { label: "test", heard: () => {}, exit: (said) => void (ended = said) };
+    const p = HostedProcess.adopt(w.host, w.info, options, null, null);
+    await until(() => w.conns.length === 1);
+    await p.kill(50);
+    await until(() => ops.includes("done"));
+    assert.equal(await p.exited, "SIGKILL");
+    assert.equal(ended, "SIGKILL");
+    assert.deepEqual(ops, ["signal:TERM", "signal:KILL", "done"]);
+  } finally {
+    await w.end();
+  }
+});
