@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_shim"
 import "host_upkeep"
 import "sql_db"
+import "station_connects"
 import "station_jobs"
 import "station_ops"
 import "station_store"
@@ -265,11 +266,13 @@ test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThrea
   debug_assert(ok_topic && calls == 2 && cache.get("oc_mode_topic") == Some(true), "chat_mode:topic recognized and cached")
   let cached_hit = host_connects::feishu_chat_topic_cached(cache,"oc_mode_topic",fn() -> Option[base_codec::Json] { calls = calls + 1; Some(jp("{\"chat_mode\":\"group\"}")) },false)
   debug_assert(cached_hit && calls == 2, "cached result reused")
-  // addressed & fresh: only bot open_id counts as addressed; @other is NOT addressed; @bot /new sets fresh=true.
-  let (addr_other, fresh_other) = host_connects::feishu_parse_addressed_and_fresh(jp("{\"chat_type\":\"group\",\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_other\"}}]}"),"ou_bot","@_user_1 /new")
-  debug_assert(!addr_other && !fresh_other, "@other must not be addressed or fresh")
-  let (addr_bot, fresh_bot) = host_connects::feishu_parse_addressed_and_fresh(jp("{\"chat_type\":\"group\",\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"}}]}"),"ou_bot","@_user_1 /new")
-  debug_assert(addr_bot && fresh_bot, "@bot /new is addressed and fresh")
+  // addressed & fresh via station_connects::feishu_parse_message: @other is NOT addressed; @bot /new (text and rich post) sets addressed=true & fresh=true.
+  let p_other = station_connects::feishu_parse_message(jp("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}},\"message\":{\"message_id\":\"m1\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\",\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_other\"}}],\"content\":\"{\\\"text\\\":\\\"@_user_1 /new\\\"}\"}}"),"ou_bot")
+  debug_assert(match p_other { Some(m) => !m.addressed && !m.fresh; None => false }, "@other must not be addressed or fresh")
+  let p_bot = station_connects::feishu_parse_message(jp("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}},\"message\":{\"message_id\":\"m2\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\",\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"}}],\"content\":\"{\\\"text\\\":\\\"@_user_1 /new\\\"}\"}}"),"ou_bot")
+  debug_assert(match p_bot { Some(m) => m.addressed && m.fresh; None => false }, "@bot /new text is addressed and fresh")
+  let p_post = station_connects::feishu_parse_message(jp("{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}},\"message\":{\"message_id\":\"m3\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"post\",\"content\":\"{\\\"zh_cn\\\":{\\\"title\\\":\\\"\\\",\\\"content\\\":[[{\\\"tag\\\":\\\"at\\\",\\\"user_id\\\":\\\"ou_bot\\\",\\\"user_name\\\":\\\"Bot\\\"},{\\\"tag\\\":\\\"text\\\",\\\"text\\\":\\\" /new\\\"}]]}}\"}}"),"ou_bot")
+  debug_assert(match p_post { Some(m) => m.addressed && m.fresh; None => false }, "@bot /new rich post is addressed and fresh")
   // Normal group with threads: true: reply inside thread carries omt_+root_id -> keeps root_id; quote outside thread -> starts new thread mid.
   debug_assert(host_connects::feishu_threads_heard_topic(dir,"fei1","om_open1","om_open1").is_ok(), "register normal thread root")
   let ts_norm = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_norm","om_reply1","omt_xyz","om_open1",false,false,true,false,false,false)

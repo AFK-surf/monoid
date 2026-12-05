@@ -71,8 +71,19 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
   closers.push(() => { for (const ws of feishuSockets) ws.close(); wss.close(); });
   wss.on("connection", (ws) => { feishuSockets.push(ws); });
   const wsPort = (wss.address() as { port: number }).port;
-  s["/open-apis/auth/v3/tenant_access_token/internal"] = () => ({ code: 0, tenant_access_token: "t-fei", expire: 7200 });
-  s["/open-apis/bot/v3/info"] = () => ({ code: 0, bot: { app_name: "Fei Bot", open_id: "ou_bot" } });
+  s["/open-apis/auth/v3/tenant_access_token/internal"] = (a) => ({ code: 0, tenant_access_token: a.json?.app_id === "cli_recover" ? "t-rec" : "t-fei", expire: 7200 });
+  let recFailOnce = false;
+  let recBotInfoCalls = 0;
+  s["/open-apis/bot/v3/info"] = (a) => {
+    if (a.auth === "Bearer t-rec") {
+      if (recFailOnce) {
+        recBotInfoCalls++;
+        if (recBotInfoCalls === 1) return { code: 99991, msg: "temporary failure" };
+      }
+      return { code: 0, bot: { app_name: "Rec Bot", open_id: "ou_bot_rec" } };
+    }
+    return { code: 0, bot: { app_name: "Fei Bot", open_id: "ou_bot" } };
+  };
   s["/open-apis/tenant/v2/tenant/query"] = () => ({ code: 0, data: { tenant: { name: "Acme", tenant_key: "tk1" } } });
   s["/callback/ws/endpoint"] = () => ({ code: 0, data: { URL: `ws://127.0.0.1:${wsPort}/feishu`, ClientConfig: { PingInterval: 120 } } });
   s["/open-apis/im/v1/chats"] = () => ({ code: 0, data: { items: [{ chat_id: "oc_flat", name: "Flat Room", chat_mode: "group" }], has_more: false } });
@@ -210,7 +221,7 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     const sendFeishuWs = (sock: any, seq: bigint, msg: Record<string, unknown>) => {
       const payload = Buffer.from(JSON.stringify({
         header: { event_type: "im.message.receive_v1", tenant_key: "tk1" },
-        event: { sender: { sender_id: { open_id: "ou_human" } }, message: msg },
+        event: { sender: { sender_type: "user", sender_id: { open_id: "ou_human" } }, message: { message_type: "text", ...msg } },
       }));
       sock.send(encodeFeishuFrame({ seqId: seq, logId: seq, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload }));
     };
@@ -243,6 +254,19 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     await given("post-/new message routes to new session, not old relayed session", () => {
       const r = rows("SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread = t.id JOIN entries e ON e.thread = t.id WHERE e.ts = 'om_after_new'");
       return r.length === 1 && r[0].session === "fei-bot:oc_flat:om_new_cmd";
+    }, station.err);
+
+    // Rich-text `post` with embedded `at` + `/new` via station_connects::feishu_parse_message opens a new session and routes follow-up there.
+    sendFeishuWs(feishuSockets[0]!, 15n, {
+      chat_id: "oc_flat", message_id: "om_post_new", chat_type: "group", message_type: "post",
+      content: JSON.stringify({ zh_cn: { title: "", content: [[{ tag: "at", user_id: "ou_bot", user_name: "FeiBot" }, { tag: "text", text: " /new" }]] } }),
+    });
+    await given("rich-text post @bot /new starts new session", () => rows("SELECT key FROM sessions WHERE key = 'fei-bot:oc_flat:om_post_new'").length === 1, station.err);
+    assert.equal(JSON.parse(readFileSync(join(a.data, "feishu-threads.json"), "utf8"))["fei-bot"]?.chats?.["oc_flat"], "om_post_new");
+    sendFeishuWs(feishuSockets[0]!, 16n, { chat_id: "oc_flat", message_id: "om_after_post_new", chat_type: "group", content: JSON.stringify({ text: "after post new session" }) });
+    await given("follow-up after rich-text post /new routes to the new session", () => {
+      const r = rows("SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread = t.id JOIN entries e ON e.thread = t.id WHERE e.ts = 'om_after_post_new'");
+      return r.length === 1 && r[0].session === "fei-bot:oc_flat:om_post_new";
     }, station.err);
 
     // @someone_else (not bot open_id) in an uninitialized flat group must NOT create current or start a session.
@@ -279,6 +303,40 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     await given("missing-code response was not cached; second call gets code:0 topic and routes to omt_nc1", () =>
       noCodeCalls >= 2 && rows("SELECT key FROM sessions WHERE key = ?", `${revId}:oc_nocode:omt_nc1`).length === 1, station.err);
 
+    // Transient /open-apis/bot/v3/info failure during connect recovers on first group @bot message and caches bot_open_id.
+    const fcRec = await ask(owner, "POST", "/feishu/connects", { feishu: { appId: "cli_recover", appSecret: "good" }, bind: { runtime: "claude", profile: "p" } });
+    assert.equal(fcRec.status, 200, fcRec.text);
+    const recId = fcRec.json.id as string;
+    await given("third Feishu worker connected to mock WS", () => feishuSockets.length >= 3, station.err);
+    const cfgPath = join(a.data, "config.json");
+    const cfgJson = JSON.parse(readFileSync(cfgPath, "utf8"));
+    for (const c of cfgJson.connects ?? []) {
+      if (c.id === recId && c.feishu) delete c.feishu.botOpenId;
+    }
+    writeFileSync(cfgPath, JSON.stringify(cfgJson, null, 2));
+    recFailOnce = true;
+    const recSocketsBefore = feishuSockets.length;
+    const reconn = await ask(owner, "POST", `/connects/${recId}/reconnect`);
+    assert.equal(reconn.status, 200, reconn.text);
+    await given("reconnected Feishu worker hit initial bot/v3/info failure and connected WS", () =>
+      feishuSockets.length > recSocketsBefore && recBotInfoCalls >= 1, station.err);
+    const recSock = feishuSockets[feishuSockets.length - 1]!;
+    sendFeishuWs(recSock, 30n, {
+      chat_id: "oc_rec", message_id: "om_rec1", chat_type: "group",
+      mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_rec" } }],
+      content: JSON.stringify({ text: "@_user_1 recover bot id" }),
+    });
+    await given("first group @bot message retries bot/v3/info, caches open_id, and starts session", () =>
+      recBotInfoCalls >= 2 && rows("SELECT key FROM sessions WHERE key = ?", `${recId}:oc_rec:om_rec1`).length === 1, station.err);
+    sendFeishuWs(recSock, 31n, {
+      chat_id: "oc_rec", message_id: "om_rec2", chat_type: "group",
+      mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_rec" } }],
+      content: JSON.stringify({ text: "@_user_1 follow up cached" }),
+    });
+    await given("second group message uses cached bot_open_id without extra bot/v3/info call", () =>
+      rows("SELECT ts FROM entries WHERE ts = 'om_rec2'").length === 1, station.err);
+    assert.equal(recBotInfoCalls, 2, "bot_open_id cached after recovery");
+
     // Relaying FROM an existing Feishu topic (`omt_`): resolves root message and replies with reply_in_thread: true (never `/messages/omt_.../reply`).
     const topicDb = new DatabaseSync(join(a.data, "stillfail.db"));
     topicDb.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(9001,'feishu:tk1','oc_topic','omt_topic1','Topic Chat',1)").run();
@@ -292,8 +350,8 @@ test("a chat relayed to a Slack channel and to a message's thread: listed, poste
     const topicInbound = Buffer.from(JSON.stringify({
       header: { event_type: "im.message.receive_v1", tenant_key: "tk1" },
       event: {
-        sender: { sender_id: { open_id: "ou_human" } },
-        message: { chat_id: "oc_topic", message_id: "om_in_topic", thread_id: "omt_topic_ws", root_id: "om_ws_root", chat_type: "group", content: JSON.stringify({ text: "hello in chat_mode topic" }) },
+        sender: { sender_type: "user", sender_id: { open_id: "ou_human" } },
+        message: { chat_id: "oc_topic", message_id: "om_in_topic", thread_id: "omt_topic_ws", root_id: "om_ws_root", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "hello in chat_mode topic" }) },
       },
     }));
     feishuSockets[0]!.send(encodeFeishuFrame({ seqId: 3n, logId: 3n, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload: topicInbound }));
