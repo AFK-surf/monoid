@@ -23,6 +23,7 @@ type Asked = { url: string; body: any };
 async function provider(answer: (asked: Asked) => { status: number; body: unknown } | null) {
   const asked: Asked[] = [];
   const held: (() => void)[] = [];
+  const waiting: ((out: { status: number; body: unknown }) => void)[] = [];
   const server = createServer(async (req: IncomingMessage, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
@@ -31,6 +32,10 @@ async function provider(answer: (asked: Asked) => { status: number; body: unknow
     const out = answer(a);
     if (out === null) {
       held.push(() => res.destroy());
+      waiting.push((later) => {
+        res.writeHead(later.status, { "content-type": "application/json" });
+        res.end(JSON.stringify(later.body));
+      });
       return;
     }
     res.writeHead(out.status, { "content-type": "application/json" });
@@ -42,11 +47,23 @@ async function provider(answer: (asked: Asked) => { status: number; body: unknow
     asked,
     jev: (): DecisionConfig => ({ provider: "jev", endpoint: `${base}/systemone`, model: "jev-latest", apiKey: "", sessionHeader: false, threshold: 0.85 }),
     chat: (): DecisionConfig => ({ provider: "chat_logprobs", endpoint: `${base}/chat/completions`, model: "qwen-flash", apiKey: "k", sessionHeader: false, threshold: 0.85 }),
+    /// Answers the requests held so far, as they would have been answered late.
+    release: (out: { status: number; body: unknown }) => {
+      held.splice(0);
+      for (const w of waiting.splice(0)) w(out);
+    },
     close: () => {
+      waiting.splice(0);
       for (const h of held.splice(0)) h();
       return new Promise<void>((r) => server.close(() => r()));
     },
   };
+}
+
+/// Goes round the event loop (its I/O among it) until `ready` holds: what a loopback request needs to arrive.
+async function waitUntil(ready: () => boolean): Promise<void> {
+  for (let i = 0; i < 100_000 && !ready(); i++) await new Promise((done) => setImmediate(done));
+  assert.ok(ready(), "never came");
 }
 
 const jevAnswer = (tier: string) => ({ answers: { [TIER_QUESTION]: { type: "choice", probabilities: { high: tier === "high" ? 0.9 : 0.05, low: tier === "low" ? 0.9 : 0.05, medium: tier === "medium" ? 0.9 : 0.05 } } } });
@@ -473,7 +490,7 @@ function cmftRig(p: { jev: () => DecisionConfig }) {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   };
-  return { cmft, server, run, delivered, inbound, close };
+  return { cmft, server, run, delivered, inbound, close, store };
 }
 
 test("a CMFT dispatch of a new automatic session is answered at once on medium, its turn held until its tier is put", async () => {
@@ -521,6 +538,52 @@ test("frames of one CMFT chat sent together are taken in their order, each once,
     assert.equal(p.asked.length, 1, "its tier asked once");
     assert.deepEqual(r.run(key), ["codex", "gpt-6.2-sol"]);
     assert.deepEqual(r.delivered, [key]);
+  } finally {
+    await p.close();
+    await r.close();
+  }
+});
+
+test("a CMFT frame sent again while its session waits for its tier wakes nothing on medium; its first turn runs on its tier", async () => {
+  const p = await provider(() => null);
+  const r = cmftRig(p);
+  try {
+    const key = cmftConnectSessionKey("comma-h", "t-3");
+    const frame = { id: "r1", thread_key: "t-3", text: "design it" };
+    assert.deepEqual(await r.cmft.dispatch("comma-h", r.server, "ws-1", frame), { ok: true, chat_key: key });
+    assert.deepEqual(await r.cmft.dispatch("comma-h", r.server, "ws-1", frame), { ok: true, chat_key: key }, "the same frame answered again");
+    assert.equal(r.inbound(key), 1, "kept once");
+    assert.deepEqual(r.delivered, [], "not woken on medium");
+    await waitUntil(() => p.asked.length === 1);
+    p.release({ status: 200, body: jevAnswer("high") });
+    await r.cmft.tiersSettled();
+    assert.deepEqual(r.run(key), ["claude", "claude-opus-5-5"]);
+    assert.deepEqual(r.delivered, [key], "woken once, on its tier");
+  } finally {
+    await p.close();
+    await r.close();
+  }
+});
+
+test("a CMFT frame naming its model while the first waits for its tier wins: let go at once, the late tier dropped", async () => {
+  const p = await provider(() => null);
+  const r = cmftRig(p);
+  try {
+    const key = cmftConnectSessionKey("comma-h", "t-4");
+    await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "n1", thread_key: "t-4", text: "design it" });
+    assert.deepEqual(r.delivered, []);
+    const named = await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "n2", thread_key: "t-4", text: "use this", runtime: "claude", model: "claude-fable-5-2" });
+    assert.deepEqual(named, { ok: true, chat_key: key });
+    assert.equal(r.inbound(key), 2, "both kept");
+    assert.deepEqual(r.run(key), ["claude", "claude-fable-5-2"]);
+    assert.ok(r.delivered.some((k: string) => k === key), "let go at once");
+    await waitUntil(() => p.asked.length === 1);
+    p.release({ status: 200, body: jevAnswer("high") });
+    await r.cmft.tiersSettled();
+    await new Promise((done) => setImmediate(done));
+    assert.deepEqual(r.run(key), ["claude", "claude-fable-5-2"], "the late tier changes nothing");
+    const meta = (r.store.db.prepare("SELECT meta_json FROM cloud_channel_sessions WHERE chat_key = ?1").get(key) as { meta_json: string }).meta_json;
+    assert.notEqual(JSON.parse(meta)._auto_tier, "high");
   } finally {
     await p.close();
     await r.close();

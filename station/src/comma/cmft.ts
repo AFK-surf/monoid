@@ -1585,6 +1585,8 @@ export class CmftConnectRuntime {
     targetWs: string,
     validatedMcp: readonly ValidatedSessionMcpServer[] | null,
   ): Promise<void> {
+    // (a session still held for its tier is woken as its tier is put, never on `medium` by a frame sent again)
+    if (this.tierHeld.has(chatKey)) return;
     const thread =
       this.deps.store.sessionHomeThread(chatKey)?.thread ??
       this.deps.store.threadAt(STILLFAIL_SURFACE, "CHAT", chatKey);
@@ -1621,6 +1623,9 @@ export class CmftConnectRuntime {
   private readonly dispatching = new Map<string, Promise<void>>();
   /// New sessions of an automatic run held, their turns waiting, while their tier is asked (model-tiers.ts).
   private readonly tierHeld = new Map<string, Promise<void>>();
+  /// Each hold's own number: a tier asked under a hold let go meanwhile (a frame naming its runtime or model) is dropped.
+  private readonly tierHolds = new Map<string, number>();
+  private tierHoldsMade = 0;
 
   /// Once every tier asked now is put and its session let go (tests).
   async tiersSettled(): Promise<void> {
@@ -1653,17 +1658,39 @@ export class CmftConnectRuntime {
   /// is still as it was made (no turn, not changed by a person, not archived), then its pending input is delivered.
   private async tierThenWake(chatKey: string, auto: AutoBind, targets: Record<Tier, CmftSessionTarget>, text: string, targetWs: string, made: SessionRow, wake: () => void): Promise<void> {
     // (held before anything is awaited: a dispatch after it delivers nothing of its own until this lets it go)
+    const hold = ++this.tierHoldsMade;
+    this.tierHolds.set(chatKey, hold);
     this.tierHeld.set(chatKey, Promise.resolve());
+    const mine = () => this.tierHolds.get(chatKey) === hold;
     try {
       const choice = await chooseTier(text, askOf(this.deps.hub.decisionTransport(auto.decisionModel, targetWs || null)), this.deps.hub.clock);
+      if (!mine()) {
+        log.info("cmft", "automatic run's tier dropped", { chat: chatKey, tier: choice.tier });
+        return;
+      }
       log.info("cmft", "automatic run's tier chosen", { chat: chatKey, tier: choice.tier, ...(choice.decided ? {} : { fallback: choice.why }) });
       if (choice.tier !== "medium") this.putOnTier(chatKey, choice.tier, targets[choice.tier], targetWs, made);
     } catch (error) {
       log.warn("cmft", "automatic run's tier not put", { chat: chatKey, error: (error as Error).message });
     } finally {
-      this.tierHeld.delete(chatKey);
-      wake();
+      if (mine()) {
+        this.tierHolds.delete(chatKey);
+        this.tierHeld.delete(chatKey);
+        // (the station stopping or the session gone meanwhile: its input stays pending for the next to take up)
+        try {
+          wake();
+        } catch (error) {
+          log.warn("cmft", "automatic run's held session not woken", { chat: chatKey, error: (error as Error).message });
+        }
+      }
     }
+  }
+
+  /// A session held for its tier let go at once, its tier no longer asked (a frame that names its runtime or model).
+  private letTierGo(chatKey: string): void {
+    if (!this.tierHolds.delete(chatKey)) return;
+    this.tierHeld.delete(chatKey);
+    log.info("cmft", "automatic run's tier let go", { chat: chatKey });
   }
 
   private putOnTier(chatKey: string, tier: Tier, target: CmftSessionTarget, targetWs: string, made: SessionRow): void {
@@ -1736,6 +1763,8 @@ export class CmftConnectRuntime {
     // A connect's automatic run, where Cue names no runtime or model: a new session's tier asked of its first message
     // (model-tiers.ts, `medium` failing open), an existing one's the tier it started on (`medium` for one from before).
     const auto = msg.runtime.trim() === "" && msg.model.trim() === "" ? this.connectAutoFor(cid, worker) : undefined;
+    // (a frame naming its runtime or model wins over a tier still asked for its session: let go, the answer dropped)
+    if (auto === undefined && (msg.runtime.trim() !== "" || msg.model.trim() !== "")) this.letTierGo(chatKey);
     let autoTier: Tier | undefined;
     let tiering: { auto: AutoBind; targets: Record<Tier, CmftSessionTarget> } | null = null;
     let target: CmftSessionTarget;
@@ -2075,7 +2104,9 @@ export class CmftConnectRuntime {
       });
     const made = tiering !== null && !existedBefore ? this.deps.store.getSession(chatKey) : null;
     if (tiering !== null && made !== null) {
-      const asked = this.tierThenWake(chatKey, tiering.auto, tiering.targets, promptText, targetWs, made, wake);
+      const asked = this.tierThenWake(chatKey, tiering.auto, tiering.targets, promptText, targetWs, made, wake).catch((error) => {
+        log.warn("cmft", "automatic run's tier failed", { chat: chatKey, error: (error as Error).message });
+      });
       if (this.tierHeld.has(chatKey)) this.tierHeld.set(chatKey, asked);
     } else if (!this.tierHeld.has(chatKey)) wake();
     return { ok: true, chat_key: chatKey };

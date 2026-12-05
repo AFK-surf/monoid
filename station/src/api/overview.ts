@@ -157,7 +157,15 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     const states = [...d.hub.processes()].filter(([key]) => sees(viewer, d.store.sessionWs(key) ?? null)).map(([, state]) => state);
     // The decision models a connect's automatic run may ask (sessions/model-tiers.ts), said with each connect so a
     // connect's page has them beside it: none here, none offered.
-    const autoModelsOf = (ws: string | null) => (d.accounts?.decisionModels(ws) ?? []).map((m) => ({ id: m.id, name: m.name }));
+    const autoModelsSeen = new Map<string | null, { id: string; name: string }[]>();
+    const autoModelsOf = (ws: string | null) => {
+      let models = autoModelsSeen.get(ws);
+      if (models === undefined) {
+        models = (d.accounts?.decisionModels(ws) ?? []).map((m) => ({ id: m.id, name: m.name }));
+        autoModelsSeen.set(ws, models);
+      }
+      return models;
+    };
     const connects = visibleConnects.map((c: any) => {
       const mode = c.mode ?? "multi-session";
       const nonEmpty = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);

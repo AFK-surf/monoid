@@ -213,6 +213,10 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   // A connect's automatic run, where Cue names no runtime or model (model_tiers.pion): a new session made on `medium`
   // and held for its tier, an existing one on the tier it started on.
   let auto = if msg.runtime.trim() == "" && msg.model.trim() == "" { connect_auto(cfg, cid, worker) } else { None }
+  // (a frame naming its runtime or model wins over a tier still asked for its session: let go at once, the answer dropped)
+  if auto.is_none() && (msg.runtime.trim() != "" || msg.model.trim() != "") && owner.tiers.let_go(key) {
+    io_eprintln(w, "hub: automatic run's tier let go session=" + key)
+  }
   let targets : Map[String, CmftTarget] = Map::new()
   let mut auto_tier : Option[String] = None
   let (target, next_sig) = match auto {

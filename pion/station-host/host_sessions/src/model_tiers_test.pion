@@ -213,6 +213,11 @@ test "a held session goes on medium at its deadline by the actor's timed wake: f
   let _ = owner.tiers.hold("k6", 6000L)
   mt_check(owner.tiers.take("k6", 9999L) && !owner.tiers.holds("k6"), "one in time is taken, once")
   mt_check(!owner.tiers.take("k6", 9999L), "never twice")
+  // (a frame naming its model lets a held session go at once: its tier, come in time, dropped)
+  let _ = owner.tiers.hold("k7", 6000L)
+  mt_check(owner.tiers.let_go("k7") && !owner.tiers.holds("k7"), "let go at once")
+  mt_check(!owner.tiers.take("k7", 7000L), "its tier dropped though in time")
+  mt_check(!owner.tiers.let_go("k7"), "nothing held to let go")
   pool.stop()
 }
 

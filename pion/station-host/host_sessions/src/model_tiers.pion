@@ -211,6 +211,13 @@ fn TierWaits::take(self : TierWaits, key : String, now_mono_ms : Int64) -> Bool 
   due > now_mono_ms
 }
 
+/// A session held for its tier let go now (a frame naming its runtime or model): whether it was held.
+fn TierWaits::let_go(self : TierWaits, key : String) -> Bool {
+  if !self.held.contains(key) { return false }
+  let _ = self.held.remove(key)
+  true
+}
+
 /// A new session's tier, asked off the actor: `kind` "connect" (a platform's thread) or "cmft" (a Comma dispatch,
 /// with each tier's target as its dispatch resolved them), by `due_mono_ms` (its hold's deadline).
 struct TierJob {
@@ -287,7 +294,9 @@ fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) 
   if d.kind == "cmft" {
     let target = match cmft_target_of(prop(match base_codec::json_parse(d.targets) { Ok(j) => j; Err(_) => base_codec::json_null() }, d.tier)) { Some(t) => t; None => return }
     let accounts = cmft_accounts(w, owner.data, cfg, ws, home_workspace(w, owner.data))
-    let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, target, clock_now_ms(w))
+    // (its tier kept only where its run landed on it: else the next dispatch puts it right, not a tier never run)
+    let (_, landed) = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, target, clock_now_ms(w))
+    if !landed { return }
     let _ = db.run("UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1) WHERE chat_key=?2", [base_codec::json_str(d.tier), k])
     return
   }

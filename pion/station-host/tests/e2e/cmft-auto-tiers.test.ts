@@ -103,7 +103,7 @@ class FakeComma {
 class FakeDecider {
   server: Server;
   base = "";
-  tierAsks: { text: string; at: number }[] = [];
+  tierAsks: { text: string; at: number; answeredAt?: number }[] = [];
   answer: (text: string) => { tier: string; delayMs: number };
   constructor(answer: (text: string) => { tier: string; delayMs: number }) {
     this.answer = answer;
@@ -114,10 +114,11 @@ class FakeDecider {
         res.setHeader("content-type", "application/json");
         if (req.url !== "/systemone") return void res.writeHead(404).end("{}");
         const all = Buffer.concat(chunks).toString("utf8");
-        this.tierAsks.push({ text: all, at: Date.now() });
+        const ask: { text: string; at: number; answeredAt?: number } = { text: all, at: Date.now() };
+        this.tierAsks.push(ask);
         const { tier, delayMs } = this.answer(all);
         const p = (t: string) => (t === tier ? 0.9 : 0.05);
-        const reply = () => res.end(JSON.stringify({ answers: { tier: { type: "choice", probabilities: { high: p("high"), low: p("low"), medium: p("medium") } } } }));
+        const reply = () => (ask.answeredAt = Date.now(), res.end(JSON.stringify({ answers: { tier: { type: "choice", probabilities: { high: p("high"), low: p("low"), medium: p("medium") } } } })));
         if (delayMs > 0) setTimeout(reply, delayMs);
         else reply();
       });
@@ -258,14 +259,33 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     const asked = await waitFor("t2 asked", () => decider.tierAsks.find((a) => a.text.includes("SLOW")));
     const late = await waitFor("t2's first turn", () => ran().find((t) => t.prompt.includes("SLOW")), 30_000);
     assert.equal(late.model, "claude-sonnet-4-5", "on medium");
-    assert.ok(late.at - asked.at >= 3_500 && late.at - asked.at < 6_000, `let go at its deadline, not by the answer: ${late.at - asked.at} ms`);
-    await new Promise((r) => setTimeout(r, 2_500));
+    assert.ok(late.at - asked.at >= 3_500, `held till its deadline: ${late.at - asked.at} ms`);
+    await waitFor("t2's late answer", () => asked.answeredAt, 10_000);
+    assert.ok(late.at < asked.answeredAt!, "let go at its deadline, before the answer came");
+    await new Promise((r) => setTimeout(r, 500));
     const t2 = row("channel:c:cm:cmft:router:t2");
     assert.equal(t2.model, "claude-sonnet-4-5", "the late tier dropped");
     assert.notEqual(JSON.parse(t2.meta_json)._auto_tier, "high");
     assert.match(err, /automatic run's tier dropped session=channel:c:cm:cmft:router:t2/);
 
-    // 3. Cue naming a model wins: nothing asked.
+    // 3. A frame naming its model while the first still waits for its tier wins at once; the late tier is dropped.
+    const held = await comma.request("cmft.dispatch", frame("t4", "m5", "SLOW: plan the migration"));
+    assert.ok(held.ms < 3_500);
+    const t4ask = await waitFor("t4 asked", () => decider.tierAsks.find((a) => a.text.includes("plan the migration")));
+    const named4 = await comma.request("cmft.dispatch", { ...frame("t4", "m6", "use haiku for it"), model: "claude-haiku-4-5" });
+    assert.deepEqual(named4.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:router:t4" });
+    const t4 = await waitFor("t4's first turn", () => ran().find((t) => t.prompt.includes("plan the migration") || t.prompt.includes("use haiku")), 30_000);
+    assert.equal(t4.model, "claude-haiku-4-5", "on the model it named");
+    assert.ok(t4.at < t4ask.at + 4_000, `let go by the frame, before its deadline would: ${t4.at - t4ask.at} ms`);
+    await waitFor("t4's late answer", () => t4ask.answeredAt, 10_000);
+    await new Promise((r) => setTimeout(r, 500));
+    const r4 = row("channel:c:cm:cmft:router:t4");
+    assert.equal(r4.model, "claude-haiku-4-5", "the late tier dropped");
+    assert.notEqual(JSON.parse(r4.meta_json)._auto_tier, "high");
+    const db4 = db();
+    try { assert.equal((db4.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound WHERE chat_key=?").get("channel:c:cm:cmft:router:t4") as Json).n, 2, "both kept"); } finally { db4.close(); }
+
+    // 4. Cue naming a model wins: nothing asked.
     const named = await comma.request("cmft.dispatch", { ...frame("t3", "m4", "design something else"), model: "claude-haiku-4-5" });
     assert.deepEqual(named.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:router:t3" });
     const t3 = await waitFor("t3's turn", () => ran().find((t) => t.prompt.includes("something else")), 30_000);
