@@ -4,6 +4,7 @@ import "base_codec"
 struct ShownMessage {
   source : base_codec::Json
   text : String
+  legacy_sender : Option[String]
   lang : String
   offset : Int
   ago : String

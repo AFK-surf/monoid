@@ -309,10 +309,8 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
       let value = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
       for pending in settlements {
-        match self.settle_chat_outbox(pending.0, pending.1, pending.2) {
-          sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-          _ => ()
-        }
+        // A failed write leaves the FIFO and its disk row for the next draw.
+        let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2)
       }
       return Some(protocol::CoreEvent::Value(id, value, None))
     }

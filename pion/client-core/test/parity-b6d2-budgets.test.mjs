@@ -762,6 +762,8 @@ test("unread and saved anchors at the tail follow new entries past the opening p
     await check(3, 340, 445);
     await wire({ id: 4, call: "chat.older", params: { ...target, rows: 5 } });
     await check(5, 335, 445);
+    await append(446, 550);
+    await check(6, 335, 550);
   }
 });
 
@@ -1223,35 +1225,52 @@ test("ten arriving messages read only their entries at 1000 or 2000 held and 50 
     const target = { station, thread: th };
     const entry = n => ({ ...target, n, kind: "message", authorKind: n % 2 ? "person" : "agent",
       author: n % 2 ? email : agent, text: n % 2 ? "Next " + n : "## Step " + n + "\n\n- one\n- two", ts: String(n), at: n });
-    await rpc("budget.open", { workspace, station, email, sub: "s1" });
-    db.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,?,?)",
-      [station, th, total, JSON.stringify({ id: th, last: total })]);
-    const insert = db.raw.prepare("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)");
-    db.exec("BEGIN");
-    for (let n = 1; n <= total; n++) insert.run(station, th, n, JSON.stringify(entry(n)));
-    db.exec("COMMIT");
-    const topic = { topic: "chat", ...target, compact: true };
-    const page = id => wire({ id, subscribe: topic });
-    assert.equal((await page(201)).value.messages.length, 50);
-    for (let i = 0; i < back; i++) await wire({ id: 220 + i, call: "chat.older", params: target });
-    const shown = (await page(202)).value.messages.length;
-    assert.equal(shown, 50 + back * 50);
-    const initial = await rpc("budget.messagesMade", target);
-    let reads = 0, rowsRead = 0, statements = 0;
-    const observed = { ...db, all(q, args) {
-      const rows = db.all(q, args);
-      if (/^SELECT n, json FROM entry WHERE/i.test(q)) { reads++; rowsRead += rows.length; }
-      return rows;
-    } };
-    for (let k = 1; k <= 10; k++) {
-      const n = total + k;
-      const pushed = await pion.call(observed, "budget.entries", { ...target, last: n, entries: [entry(n)] });
-      assert.equal(pushed.ok, 1);
-      const made = await pion.call(observed, "core.wire", { msg: { id: 230 + k, subscribe: topic } });
-      assert.equal(made.ok.value.messages.at(-1).seq, n);
-      statements += pushed.count.statements + made.count.statements;
-    }
-    return { reads, rowsRead, statements, made: (await rpc("budget.messagesMade", target)) - initial };
+    const account = nodeSql(path.join(dir, "arrive-"+th+".sqlite"));
+    const drive = nodeSql(path.join(dir, "arrive-drive-"+th+".sqlite"));
+    try {
+      await pion.call(account, "l5real.initPionDb", {});
+      account.run("INSERT INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({ user: { sub: "s1", email }, workspaces: [{ id: workspace, role: "owner" }] })]);
+      account.run("INSERT INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({ id: workspace, stations: [{ id: "maple", name: "Maple" }] })]);
+      account.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,?,?)", [station, th, total, JSON.stringify({ id: th, surface: "chat", last: total, read: total })]);
+      const insert = account.raw.prepare("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)");
+      account.exec("BEGIN");
+      for (let n = 1; n <= total; n++) insert.run(station, th, n, JSON.stringify(entry(n)));
+      account.exec("COMMIT");
+      const requests = [
+        { id: 200, call: "station.connect", params: { workspace, station } },
+        { stationEvent: { station } },
+        { id: 201, subscribe: { topic: "chat", ...target, compact: true }, keyed: true },
+      ];
+      for (let i = 0; i < back; i++) requests.push({ id: 220 + i, call: "chat.older", params: target }, "wake");
+      const start = requests.length;
+      for (let k = 1; k <= 10; k++) requests.push({ stationEvent: { station, id: th, entries: [entry(total + k)] } });
+      requests.push("wake");
+      const run = await coldRuntime(dir, windowAccounts(), new Map([["account-s1", account], ["drive-kept", drive]]), requests, undefined, fs.mkdtempSync(path.join(dir, "arrive-")));
+      const reads = run.reads.slice(run.requestsAt[start], run.requestsAt[start + 10]);
+      const writes = run.writes.slice(run.writesAt[start], run.writesAt[start + 10]);
+      let view;
+      let received = 0, bytes = 0;
+      for (const { frame, index, size } of run.wire) {
+        if (frame.id !== 201) continue;
+        if (!view) {
+          view = frame.value;
+          assert.equal(view?.messages.length, 50);
+          continue;
+        }
+        assert.ok(frame.delta, "the keyed subscription receives a delta");
+        const previous = view;
+        view = await rpc("collections.applyKeyed", { value: previous, ops: frame.delta });
+        if (index < start) continue;
+        assert.equal(index, start + received);
+        assert.equal(previous.messages.length, 50 + back * 50 + received);
+        assert.equal(view.messages.at(-1).seq, total + ++received);
+        bytes += size;
+      }
+      assert.equal(received, 10);
+      return { reads: reads.filter(q => /^SELECT n, json FROM entry WHERE/i.test(q)).length,
+        rowsRead: run.rowsAt[start+10] - run.rowsAt[start], statements: reads.length+writes.length,
+        made: run.messagesMade.reduce((sum,n) => sum+n,0), bytes };
+    } finally { account.close(); drive.close(); }
   }
   const small = await arriving(1000, 0, 6501);
   const large = await arriving(2000, 0, 6502);
@@ -1264,7 +1283,7 @@ test("ten arriving messages read only their entries at 1000 or 2000 held and 50 
 
 test("twenty live chat draws reuse file presence and linked and opened chats, including misses", async () => {
   const th = 7200, key = "draw-agent", topic = { topic: "chat", station, thread: th };
-  const restart = () => rpc("budget.open", { workspace, station, email, sub: "s1" });
+  const restart = () => rpc("budget.open", { workspace, station, email, sub: "s1", openAccount: true });
   await restart();
   const session = turns => rpc("budget.session", { key, value: { session: { key, workspace: "/w", turns, lastActiveAt: now + turns }, threads: [], turns: [] } });
   const file = i => "draw-" + i + ".png";
@@ -1272,7 +1291,7 @@ test("twenty live chat draws reuse file presence and linked and opened chats, in
   const listed = (id, thread, extra) => ({ id, thread, session: id, title: id, agents: [], ...extra });
   const actor = (key, process) => ({ key, process, runtime: "claude", connect: "c1", profile: "p1", model: "opus", effort: null, pending: 0, lastTurn: null });
   const children = Array.from({ length: 10 }, (_, i) => listed("opened-draw-" + i, th + 20 + i, { agents: [actor("o" + i, i % 2 ? "cold" : "running")] }));
-  const links = Array.from({ length: 10 }, (_, i) => listed("linked-draw-" + i, th + 1 + i, { title: "Linked " + i }));
+  const links = Array.from({ length: 10 }, (_, i) => listed("linked-draw-" + i, th + 1 + i, { title: "Linked " + i, ...(i === 9 && { archived: { at: now } }) }));
   const parent = listed(key, th, { agents: [{ key }], opened: children.map(c => ({ session: c.id })) });
   const summary = { id: th, last: 31, sessions: [{ session: key }], title: "Draw" };
   db.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,31,?)", [station, th, JSON.stringify(summary)]);
@@ -1284,14 +1303,15 @@ test("twenty live chat draws reuse file presence and linked and opened chats, in
   const entries = Array.from({ length: 31 }, (_, i) => ({
     thread: th, n: i + 1, kind: "message", ts: (i + 1) + ".0", at: now + i, authorKind: "agent", author: key,
     text: i >= 20 && i < 30 ? "See https://app.still.fail/chats/" + links[i - 20].id : "Update",
-    ...(i < 20 ? { attachments: [{ name: file(i), path: "/w/" + file(i), size: 10 }] } : {}),
+    ...(i < 20 ? { attachments: [{ name: file(i), path: (i === 0 ? "C:\\w\\" : "/w/") + file(i), size: 10 }] } : {}),
   }));
   for (const entry of entries) db.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)", [station, th, entry.n, JSON.stringify(entry)]);
   for (let i = 0; i < 19; i++) await preview(i, "thumb");
   await session(0);
-  const counts = { kept: 0, linked: 0, opened: 0 };
+  const counts = { kept: 0, linked: 0, opened: 0, formerly: 0 };
   const observed = { ...db, all(query, args) {
     if (/\bfile_kept\b/.test(query)) counts.kept++;
+    if (/\bp\.formerly\b/.test(query)) counts.formerly++;
     if (/\b(?:JOIN|FROM) chat\b/i.test(query)) {
       if (args.some(a => typeof a === "string" && a.includes("linked-draw-"))) counts.linked++;
       if (args.some(a => typeof a === "string" && a.includes("opened-draw-"))) counts.opened++;
@@ -1306,15 +1326,15 @@ test("twenty live chat draws reuse file presence and linked and opened chats, in
   assert.deepEqual(original.slice(20, 30).map(x => x[2]), links.map((r, i) => [[r.title, r.thread, i === 9]]));
   assert.deepEqual(first.opened.map(o => o.session).sort(), children.map(c => c.id).sort());
   assert.equal(counts.linked, 1);
-  assert.ok(counts.opened > 0 && counts.kept > 0);
-  Object.assign(counts, { kept: 0, linked: 0, opened: 0 });
+  assert.ok(counts.opened > 0 && counts.kept > 0 && counts.formerly > 0, JSON.stringify(counts));
+  Object.assign(counts, { kept: 0, linked: 0, opened: 0, formerly: 0 });
   for (let i = 1; i <= 20; i++) {
     assert.equal(await session(i), true);
     const view = await read(701 + i);
     assert.deepEqual(shown(view), original);
     assert.deepEqual(view.opened, first.opened);
   }
-  assert.deepEqual(counts, { kept: 0, linked: 0, opened: 0 });
+  assert.deepEqual(counts, { kept: 0, linked: 0, opened: 0, formerly: 0 });
   await preview(19, "poster");
   await rpc("budget.snapshot", { chats: [{ ...links[0], title: "Renamed" }, { ...children[1], agents: [actor("o1", "running")] }] });
   const changed = await read(722);
@@ -1451,6 +1471,32 @@ test("one more archived chat counts only its station while the archive shows ten
   } finally { sql.close(); }
 });
 
+test("an archive window walks chat_archive for ten of 1000 and 2000 equally dated chats", async () => {
+  for (const size of [1000, 2000]) {
+    const { sql } = await listFixture("archive-tie-" + size, ["maple"], 0, 10);
+    try {
+      const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,json) VALUES (?,1,?,?,?,?,?,1,?,'{}')");
+      sql.exec("BEGIN");
+      for (let i = size; i > 0; i--) put.run(station, "k"+i, i, i, "k"+i, "Chat "+i, now);
+      sql.exec("COMMIT");
+      const windows = [];
+      const host = { ...sql, all(q, args) {
+        const rows = sql.all(q, args);
+        if (/^SELECT id, thread, archived_at/.test(q)) {
+          const plan = sql.all("EXPLAIN QUERY PLAN " + q, args).map(r => r[3]).join("\n");
+          assert.match(plan, /\bchat_archive\b/);
+          assert.doesNotMatch(plan, /TEMP B-TREE/i);
+          windows.push(rows.map(r => r[1]));
+        }
+        return rows;
+      } };
+      const { ok } = await pion.call(host, "core.wire", { msg: { id: 30, subscribe: { topic: "archive", scope: workspace, limit: 10 } } });
+      assert.equal(ok.value?.total, size, JSON.stringify(ok).slice(0,650));
+      assert.deepEqual(windows, [Array.from({ length: 10 }, (_,i) => i+1)]);
+    } finally { sql.close(); }
+  }
+});
+
 test("a resumed stream catching up forty threads leaves six stations' list rows alone", async () => {
   const { sql, call } = await listFixture("catching-list", ["maple","b","c","d","e","f"], 60, 30);
   try {
@@ -1459,12 +1505,14 @@ test("a resumed stream catching up forty threads leaves six stations' list rows 
     const first = (await call("core.wire", { msg: { id: 41, subscribe: listTopic, keyed: true } })).ok.value;
     assert.equal(listItems(first).length, 30);
     assert.ok(first.more > 0);
+    const mine = (await call("core.wire", { msg: { id: 42, subscribe: { ...listTopic, mine: true }, keyed: true } })).ok.value;
+    assert.equal(listItems(mine).length, 0);
     const reads = [];
     const observed = { ...sql, all(q,args) {
       if (/\b(?:FROM|JOIN) chat(?:_row|_tag)?\b/i.test(q)) reads.push(q);
       return sql.all(q,args);
     } };
-    const take = (frames) => frames.filter(f => f.id === 41).flatMap(f => {
+    const take = (frames, id = 41) => frames.filter(f => f.id === id).flatMap(f => {
       assert.ok(f.delta, JSON.stringify(f).slice(0,200));
       assert.ok(f.delta.every(op => op.path[0] === "syncing"));
       return f.delta.filter(op => op.path[0] === "syncing").map(op => op.set ?? null);
@@ -1475,11 +1523,12 @@ test("a resumed stream catching up forty threads leaves six stations' list rows 
       const { ok } = await pion.call(observed,"budget.catch",{ from:i });
       const said = take(ok.frames);
       assert.equal(said.length,2);
+      assert.deepEqual(take(ok.frames, 42), said);
       if (i < 39) assert.match(said.at(-1),new RegExp(String(39-i)));
       else assert.equal(said.at(-1),null);
       assert.equal(ok.made,0);
     }
-    assert.deepEqual(reads,[]);
+    assert.equal(reads.length, 0, reads[0]);
   } finally { sql.close(); }
 });
 
@@ -1492,12 +1541,34 @@ test("opening the chat persists only acknowledgments from the viewer across a re
     await open();
     sql.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,3,?)", [station, th, JSON.stringify({ id: th, last: 3 })]);
     for (const [n, author, text] of [[1, "other@example.com", "identical"], [2, "other@example.com", "theirs"], [3, email, "identical"]]) {
-      const entry = { thread: th, n, kind: "message", authorKind: "person", author, text, ts: String(n), at: n };
+      const entry = { thread: th, n, kind: "message", authorKind: "person", author, text, ts: String(n), at: n, ...(n === 3 && { clientKey: "mine" }) };
       sql.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)", [station, th, n, JSON.stringify(entry)]);
     }
     const outgoing = (id, text) => ({ id, text, after: 0, attachments: [], quotes: [], state: "sending" });
     sql.run("INSERT INTO outbox(station,thread,json) VALUES (?,?,?)", [station, th, JSON.stringify([outgoing("mine", "identical"), outgoing("still-here", "theirs")])]);
+    const fifo = async load => (await pion.call(sql, "budget.outboxCount", { load })).ok;
+    assert.equal(await fifo(true), 2);
+    sql.exec("CREATE TABLE pressure (payload BLOB)");
+    sql.exec("CREATE TRIGGER full_outbox BEFORE INSERT ON outbox BEGIN INSERT INTO pressure VALUES (zeroblob(1048576)); END");
+    const originalMax = sql.all("PRAGMA max_page_count")[0][0];
+    sql.exec("PRAGMA max_page_count=" + sql.all("PRAGMA page_count")[0][0]);
+    const errors = [];
+    const full = { ...sql, run(q, args) {
+      try { return sql.run(q, args); }
+      catch (e) { errors.push([e.errcode, q]); throw e; }
+    } };
+    const during = (await pion.call(full, "core.wire", { msg: { id: 700, subscribe: { topic: "chat", station, thread: th } } })).ok;
+    assert.deepEqual(errors.map(([code]) => code), [13]);
+    assert.match(errors[0][1], /INTO outbox/i);
+    sql.exec("PRAGMA max_page_count=" + originalMax);
+    sql.exec("DROP TRIGGER full_outbox");
+    assert.equal(await fifo(false), 2);
+    assert.deepEqual(during.value?.messages.map(m => m.text), ["identical", "theirs", "identical"], JSON.stringify(during));
+    assert.equal(JSON.parse(sql.all("SELECT json FROM outbox WHERE station=? AND thread=?", [station, th])[0][0]).length, 2);
     const first = await show(701);
+    assert.equal(await fifo(false), 1);
+    assert.equal(first.messages[2].outgoing, "mine");
+    assert.equal((await show(703)).messages[2].outgoing, "mine");
     assert.deepEqual(first.messages.map(m => !!m.mine), [false, false, true]);
     assert.deepEqual(first.outbox.map(m => m.id), ["still-here"]);
     const saved = sql.raw.prepare("SELECT json FROM outbox WHERE station=? AND thread=?").get(station, th);

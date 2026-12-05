@@ -8,13 +8,17 @@ pub struct SettledOutbox {
   pub changed : Bool
 }
 
+pub fn chat_file_name(path : String) -> String {
+  let parts = fv_replace_literal(path, "\\", "/").split("/")
+  parts[parts.length()-1]
+}
+
 fn files_named_key(item : base_codec::Json, text : String) -> String {
   let names : Array[String] = []
   for att in j_arr(item, "attachments") {
     let path = j_str(att, "path")
     if path != "" {
-      let parts = fv_replace_literal(path, "\\", "/").split("/")
-      names.push(parts[parts.length()-1])
+      names.push(chat_file_name(path))
     }
   }
   let files = names.join("\n")

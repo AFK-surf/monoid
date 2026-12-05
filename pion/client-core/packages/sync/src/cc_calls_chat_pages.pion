@@ -85,10 +85,10 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
         sql::SqlResult::Ok((tail, gap)) => {
           let joined = raw.copy()
           for pair in tail { joined.push(pair) }
-          cap_chat_window(p, joined, false)
+          p.entries = Some(joined)
           p.has_gap = gap
           p.tail_changed = false
-          return sql::SqlResult::Ok(p.entries.unwrap_or(joined))
+          return sql::SqlResult::Ok(joined)
         }
       }
     }

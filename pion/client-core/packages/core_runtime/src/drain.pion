@@ -109,7 +109,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::OverviewChanged(_, changed) => {
           refresh_stations = true
           for col in changed {
-            if col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
+            if col == "formerly" || col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
               refresh_chat = true
               refresh_chat_all = true
             }

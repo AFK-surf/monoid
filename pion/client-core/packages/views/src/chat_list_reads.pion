@@ -7,7 +7,6 @@ import "i18n"
 
 struct ListReads {
   mut body : Option[base_codec::Json]
-  mut body_key : String
   mut expires : Int64
   mut query : Option[store::ChatWindowQuery]
   mut filter : store::ChatListFilter
@@ -17,7 +16,7 @@ struct ListReads {
 }
 
 fn ListReads::new() -> ListReads {
-  ListReads::{body: None, body_key: "", expires: 0L, query: None, filter: store::chat_list_filter_none(), window: None, counts: Map::new(), told: Map::new()}
+  ListReads::{body: None, expires: 0L, query: None, filter: store::chat_list_filter_none(), window: None, counts: Map::new(), told: Map::new()}
 }
 
 fn same_list_args(a : Array[String], b : Array[String]) -> Bool {
@@ -53,10 +52,32 @@ fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::Cha
   self.filter = f
 }
 
-pub fn RowsMemo::begin_rows_told(self : RowsMemo) -> Unit { self.list.told.clear() }
+fn RowsMemo::list_for(self : RowsMemo, key : String) -> ListReads {
+  match self.lists.get(key) { Some(list) => return list; None => () }
+  let list = ListReads::new()
+  if self.list_keys.length() == 8 {
+    self.lists.remove(self.list_keys[self.next_list])
+    self.list_keys[self.next_list] = key
+    self.next_list = (self.next_list + 1) % 8
+  } else { self.list_keys.push(key) }
+  self.lists.set(key, list)
+  list
+}
+
+pub fn RowsMemo::begin_rows_told(self : RowsMemo) -> Unit {
+  for key in self.list_keys { match self.lists.get(key) { Some(list) => list.told.clear(); None => () } }
+}
 
 pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
-  let list = self.list
+  for key in self.list_keys {
+    match self.lists.get(key) {
+      Some(list) => list.row_told(station, id, before, after)
+      None => ()
+    }
+  }
+}
+
+fn ListReads::row_told(list : ListReads, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
   let q = match list.query { Some(v) => v; None => return }
   if !q.stations.contains(station) { return }
   list.body = None
@@ -103,7 +124,7 @@ fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery,
   sql::SqlResult::Ok(total)
 }
 
-fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], memo : RowsMemo, lang : String, syncing : Option[String]) -> base_codec::Json {
+fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], list : ListReads, lang : String, syncing : Option[String]) -> base_codec::Json {
   // Station states & glyph summary
   let station_states : Array[base_codec::Json] = []
   let mut online_n = 0
@@ -127,7 +148,7 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], mem
     } else {
       online_n += 1
       push_opt_str(sf, "reconnecting", st.reconnecting_text)
-      if memo.list.counts.get(st.address).unwrap_or((0,0)).1 > 0 { working_n += 1 }
+      if list.counts.get(st.address).unwrap_or((0,0)).1 > 0 { working_n += 1 }
       running_n += st.running
     }
     station_states.push(base_codec::json_obj(sf))

@@ -239,7 +239,9 @@ struct MemoEntry {
 /// and preserving independent workspace slots across workspace switches.
 pub struct RowsMemo {
   pub archive_counts : Map[String, Int]
-  list : ListReads
+  lists : Map[String, ListReads]
+  list_keys : Array[String]
+  mut next_list : Int
   pub mut whole : String
   scope_wholes : Map[String, String]
   rows : Map[String, MemoEntry]
@@ -254,7 +256,7 @@ let memo_max_entries : Int = 512
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
-    list: ListReads::new(), archive_counts: Map::new(),
+    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(),
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),
@@ -876,9 +878,10 @@ pub fn project_chats(
 
   let whole_sig = workspace + "|" + marks.me + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string()
   let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,window_limit,local_day_index(now_ms,tz_offset_ms))
-  if header_only && memo.list.body_key == body_key && (memo.list.expires == 0L || now_ms < memo.list.expires) {
-    match (changed_keys,memo.list.body) {
-      (Some(ks),Some(body)) if ks.length() == 0 => return sql::SqlResult::Ok(list_with_header(body,stations,memo,lang,syncing))
+  let list = memo.list_for(body_key)
+  if header_only && (list.expires == 0L || now_ms < list.expires) {
+    match (changed_keys,list.body) {
+      (Some(ks),Some(body)) if ks.length() == 0 => return sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing))
       _ => ()
     }
   }
@@ -974,9 +977,9 @@ pub fn project_chats(
     apart_sessions: apart_sessions,
     limit: if window_limit > 0 { window_limit } else { 0 },
   }
-  memo.list.begin(wq, store_filter, changed_keys)
+  list.begin(wq, store_filter, changed_keys)
   let cands : Array[(store::ChatWindowRow, Bool)] = []
-  match memo.list.window_rows(db, wq, store_filter) {
+  match list.window_rows(db, wq, store_filter) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => {
       for i in 0..<rs.length() {
@@ -1000,7 +1003,7 @@ pub fn project_chats(
       }
     }
   }
-  let mut total = match memo.list.count(db, wq, store_filter) {
+  let mut total = match list.count(db, wq, store_filter) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
@@ -1041,7 +1044,7 @@ pub fn project_chats(
     // Without explicit dirty keys, read current JSON and unread even if the index fields match.
     let mk = scoped_memo_key(workspace, wr.station, wr.id)
     if dirty_set.contains(dk) {
-      match memo.list.told.get(dk) {
+      match list.told.get(dk) {
         Some(Some(after)) => {
           let unread = match j_opt_bool(after,"unread") { Some(b) => Some(if b { 1 } else { 0 }); None => None }
           payloads.set(dk,(base_codec::json_stringify(cl_without(after,["unread"])),unread))
@@ -1066,7 +1069,7 @@ pub fn project_chats(
       _ => read_rows.push(wr)
     }
   }
-  memo.list.told.clear()
+  list.told.clear()
   store::kept_for_language(db, lang)
   let mut need = read_rows
   if read_rows.length() > 0 && db.verified_tables.contains("chat_row") {
@@ -1418,12 +1421,11 @@ pub fn project_chats(
     view_fields.push(("more", base_codec::json_int(more)))
   }
   let body = base_codec::json_obj(view_fields)
-  memo.list.body = Some(body)
-  memo.list.body_key = body_key
-  memo.list.expires = 0L
+  list.body = Some(body)
+  list.expires = 0L
   for row in day_rows {
     let expiry = row.last_active + 86400000L
-    if expiry > now_ms && (memo.list.expires == 0L || expiry < memo.list.expires) { memo.list.expires = expiry }
+    if expiry > now_ms && (list.expires == 0L || expiry < list.expires) { list.expires = expiry }
   }
-  sql::SqlResult::Ok(list_with_header(body,stations,memo,lang,syncing))
+  sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing))
 }

@@ -32,7 +32,12 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
   }
   if op == "budget.session" { return ok_resp(base_codec::json_bool(store::session_detail_put(sess.db, sess.core.station, j_s(args, "key"), get_json(args, "value")))) }
-  if op == "budget.messagesMade" { return ok_resp(base_codec::json_int(sess.core.chat_messages_made(j_s(args, "station"), j_i(args, "thread")))) }
+  if op == "budget.outboxCount" {
+    if j_b(args, "load") {
+      match sess.core.local_outbox.load_from_db() { sql::SqlResult::Err(e) => return err_resp(e.to_string()); _ => () }
+    }
+    return ok_resp(base_codec::json_int(sess.core.local_outbox.total_outbox_count()))
+  }
   if op == "budget.catch" {
     let core = sess.core
     let st = core.station

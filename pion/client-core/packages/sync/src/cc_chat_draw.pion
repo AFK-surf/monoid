@@ -10,11 +10,12 @@ import "views"
 pub struct DrawReads {
   mut opened : Map[String, Option[store::ChatNamed]]
   mut linked : Map[String, Option[store::ChatNamed]]
+  mut stations : Map[String, String]
   mut held : Map[String, Bool]
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ opened: Map::new(), linked: Map::new(), held: Map::new() }
+  DrawReads::{ stations: Map::new(), opened: Map::new(), linked: Map::new(), held: Map::new() }
 }
 
 fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, String)], links : Bool) -> Map[String, store::ChatNamed] {
@@ -58,6 +59,18 @@ fn ClientCore::forget_drawn_named(self : ClientCore, prefix : String) -> Unit {
 
 fn ClientCore::forget_drawn_workspace(self : ClientCore, ws : String) -> Unit {
   self.forget_drawn_named(ws + "/")
+  self.forget_drawn_stations(ws)
+}
+
+fn ClientCore::forget_drawn_stations(self : ClientCore, ws : String) -> Unit {
+  for key in self.chat_pages.keys() {
+    match self.chat_pages.get(key) {
+      Some(page) => { for origin in page.draw.stations.keys() {
+        if origin.starts_with(ws + "/") { page.draw.stations.remove(origin) }
+      } }
+      None => ()
+    }
+  }
 }
 
 pub fn ClientCore::forget_drawn_chats(self : ClientCore, st : String, ids : Array[String]) -> Unit {
@@ -151,9 +164,13 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
       let st = match stations.get(origin) {
         Some(s) => s
         None => {
-          let s = views::resolve_station_now(self.db, origin)
-          stations.set(origin, s)
-          s
+          match memo.stations.get(origin) {
+            Some(s) => { stations.set(origin, s); s }
+            None => match views::read_station_now(self.db, origin) {
+              sql::SqlResult::Ok(s) => { stations.set(origin, s); s }
+              sql::SqlResult::Err(_) => origin
+            }
+          }
         }
       }
       if self.can_read_workspace(choose_scope_of(st)) && self.can_read_station(st) && self.can_read_station_key(st, "chats:" + st) {
@@ -182,8 +199,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           owned[j] = present::cj_with(files[j], "owner", base_codec::json_str(owner))
           let p = path.unwrap_or("")
           if p.length() == 0 { continue }
-          let parts = p.split("/")
-          let name = parts[parts.length() - 1]
+          let name = views::chat_file_name(p)
           let key = station + "\u{1}" + owner + "\u{1}" + name
           let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
           let kept = match was {
@@ -216,6 +232,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
     }
     if changed { out = present::cj_with(out, field, base_codec::json_arr(drawn)) }
   }
+  memo.stations = stations
   memo.held = held
   out
 }

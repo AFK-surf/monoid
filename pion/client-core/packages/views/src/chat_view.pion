@@ -849,12 +849,13 @@ pub fn project_chat(
       match written.get(key) { Some(seqs) => seqs.push(n); None => written.set(key, [n]) }
     }
     // Track confirmed outbox reconciliation by exact `clientKey`.
+    let delivered = match message_memo { Some(m) => m.delivered.get(n); None => None }
     let outgoing_ck : Option[String] = match j_opt_str(raw, "clientKey") {
       Some(ck) => {
         if mine { confirmed_cks.set(ck, n) }
-        if outbox_by_ck.get(ck).is_some() { Some(ck) } else { None }
+        if outbox_by_ck.get(ck).is_some() { Some(ck) } else { delivered }
       }
-      None => match message_memo { Some(m) => m.delivered.get(n); None => None }
+      None => delivered
     }
 
     // Unread line: first message after `read_cursor` that is not the viewer's own.
@@ -876,7 +877,7 @@ pub fn project_chat(
       match message_memo {
         Some(m) => match m.items.get(n) {
           Some(old) if (physical_equal(old.source, raw) || base_codec::json_eq(old.source, raw)) &&
-          old.text == text && old.lang == lang && old.offset == utc_offset_min && old.ago == ago && old.mine == mine &&
+          old.text == text && old.legacy_sender == legacy_sender && old.lang == lang && old.offset == utc_offset_min && old.ago == ago && old.mine == mine &&
           old.waiting == waiting && old.outgoing == outgoing_ck &&
           (old.md_key.length() == 0 || (old.markdown.is_some() && md_store.get(old.md_key, now_ms) == old.markdown)) => {
             kept.set(n, old)
@@ -1009,7 +1010,7 @@ pub fn project_chat(
         m.made += 1
         if cacheable {
           let key = if author_kind == "agent" && text.length() > 0 { store::md_key(text) } else { "" }
-          kept.set(n, ShownMessage::{ source: raw, text, lang, offset: utc_offset_min, ago, mine, waiting, outgoing: outgoing_ck,
+          kept.set(n, ShownMessage::{ source: raw, text, legacy_sender, lang, offset: utc_offset_min, ago, mine, waiting, outgoing: outgoing_ck,
             md_key: key, markdown: if key.length() > 0 { md_store.get(key, now_ms) } else { None }, value })
         }
       }

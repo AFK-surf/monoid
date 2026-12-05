@@ -72,3 +72,32 @@ test "only the viewer's send settles among 1200 people; only the last two people
   assert_eq(j_arr(v, "outbox").length(), 1)
   assert_eq(j_str(j_arr(v, "outbox")[0], "id"), "pending")
 }
+
+test "an edit overlay with identical words updates the legacy channel sender" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let memo = ChatMessages::new()
+  let md = store::MdStore::new(db, "ws/a")
+  let entries = [(1, parse_json_or_null("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"channel:user\"}"))]
+  for sender in ["Lin", "Kim"] {
+    let text =
+    "<cmft-event id=\"cft_1\" event_kind=\"user_message\" channel=\"slack\">\n" +
+    "trusted_origin: {\"provider\":\"slack\",\"provider_context\":{\"sender_name\":\"" + sender + "\"}}\n" +
+    "</cmft-event id=\"cft_1\">\n" +
+    "--- cmft-body-cft_1 ---\n" +
+    "<system-reminder>Internal prompt</system-reminder>\n" +
+    "Slack message from " + sender + " in #ops (C1):\nHello from Slack\n" +
+    "--- /cmft-body-cft_1 ---"
+    let overlay = base_codec::json_obj([("kind", base_codec::json_str("message_edit")), ("thread", base_codec::json_int(7)),
+      ("seq", base_codec::json_int(1)), ("text", base_codec::json_str(text))])
+    fake.changing.clear()
+    fake.changing.push(("ws/a", 1, base_codec::json_stringify(overlay)))
+    let view = match project_chat(db, md, "ws/a", 7, "", 1000L, page_entries=Some(entries), message_memo=Some(memo)) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let message = j_arr(view, "messages")[0]
+    assert_eq(j_str(message, "text"), "Hello from Slack")
+    assert_eq(j_str(base_codec::json_get(message, "by").unwrap_or(base_codec::json_null()), "name"), sender)
+  }
+}

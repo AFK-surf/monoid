@@ -270,6 +270,7 @@ fn ClientCore::wire_station_hooks(
   })
   events.set_on_overview_written(fn(st : String, origin_changed : Bool, batch_updates : Array[base_codec::Json]) -> Unit {
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+    self.forget_drawn_stations(ws)
     self.choose_overview_came(st)
     self.forms_station_changed(st)
     if origin_changed {
