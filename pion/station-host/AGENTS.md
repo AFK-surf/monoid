@@ -529,8 +529,9 @@ launcher's ports.json; a station taking over writes its own there before this on
 The host links no system library for SQLite, HTTP, TLS or crypto: SQLite is the one `libstillfail_shell.a` bundles,
 and every outbound request, WebSocket and TLS socket (connects, the update feed and command, the admin CLI, the vault's
 proxy) goes through host_native's private shell (`host_native/native/net.h`: `hn_http`, `host_native/native/sock.c`,
-`host_native/src/net.pion`), each call answered on the thread that waits for it. Trust is Mozilla's roots plus the CA file `SSL_CERT_FILE` (else
-`NODE_EXTRA_CA_CERTS`) names, as the full Pion station's. Randomness is the system's (`hn_random`). Keep it so:
+`host_native/src/net.pion`), each call answered on the thread that waits for it. Web PKI uses Mozilla's roots plus the CA file `SSL_CERT_FILE` (else `NODE_EXTRA_CA_CERTS`), as the full Pion
+station does. Android TV Remote v2 pairs with a fresh client identity and verifies the TV's saved certificate
+fingerprint for control. Randomness is the system's (`hn_random`). Keep it so:
 `scripts/build.sh` refuses a binary that needs anything but the C library (glibc 2.28 at most), Apple's own or
 Windows' own DLLs.
 
@@ -587,7 +588,7 @@ MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
 assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
-killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (two shards, apart from `station-host`'s build and
+killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (three shards, apart from `station-host`'s build and
 CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the

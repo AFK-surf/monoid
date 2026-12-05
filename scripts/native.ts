@@ -1317,13 +1317,15 @@ function trimCache(limit: number) {
   // Serialize the accounting, so concurrent jobs do not each remove enough versions to reach the budget.
   const release = acquire(join(CACHE, ".prune"));
   try {
-    const entries: { dir: string; bytes: number; used: number }[] = [];
+    const entries: { dir: string; slot: string; publishable: boolean; bytes: number; used: number }[] = [];
     for (const [part, spec] of Object.entries(PARTS)) {
       const parent = join(CACHE, part);
       if (!existsSync(parent)) continue;
+      const publishedTargets = spec.publish ?? spec.targets;
       for (const e of readdirSync(parent, { withFileTypes: true })) {
-        if (!e.isDirectory() || !spec.targets.some((target) =>
-          new RegExp(`^${target}-[0-9a-f]{24}$`).test(e.name))) continue;
+        if (!e.isDirectory()) continue;
+        const target = spec.targets.find((t) => new RegExp(`^${t}-[0-9a-f]{24}$`).test(e.name));
+        if (!target) continue;
         const dir = join(parent, e.name), record = accessRecord(dir);
         try {
           if (!existsSync(record)) {
@@ -1332,17 +1334,37 @@ function trimCache(limit: number) {
           }
           // A locked or unwritable legacy entry has no trustworthy last-use time and is never evicted.
           const used = existsSync(record) ? statSync(record).mtimeMs : Date.now();
-          entries.push({ dir, used, bytes: allocated(dir) });
+          entries.push({ dir, slot: `${part}/${target}`, publishable: publishedTargets.includes(target), used, bytes: allocated(dir) });
         } catch { /* A concurrent build may have replaced this entry. */ }
       }
     }
     let total = entries.reduce((n, e) => n + e.bytes, 0);
+    // Keep the most recently used copy of each (part, target) slot until all evictable superseded versions are gone:
+    // otherwise a burst of station-pion/reader versions evicts a slot's sole cached copy (e.g. local-only `mesh-relay`,
+    // used every 4 h by `side-mac`, which takes 4-6 min to rebuild from scratch).
+    const newestBySlot = new Map<string, { dir: string; used: number }>();
+    for (const e of entries) {
+      const prev = newestBySlot.get(e.slot);
+      if (!prev || e.used > prev.used || (e.used === prev.used && e.dir > prev.dir)) {
+        newestBySlot.set(e.slot, { dir: e.dir, used: e.used });
+      }
+    }
+    const isLatest = (e: { dir: string; slot: string }) => newestBySlot.get(e.slot)?.dir === e.dir;
     entries.sort((a, b) => a.used - b.used);
+    const now = Date.now();
     const gone = new Set<string>();
-    for (const cutoff of [Date.now() - COLD_MS, Date.now() - OVER_BUDGET_MS]) {
+    const passes: { cutoff: number; match: (e: (typeof entries)[number]) => boolean }[] = [
+      { cutoff: now - COLD_MS, match: (e) => !isLatest(e) },
+      { cutoff: now - OVER_BUDGET_MS, match: (e) => !isLatest(e) },
+      { cutoff: now - COLD_MS, match: (e) => isLatest(e) && e.publishable },
+      { cutoff: now - OVER_BUDGET_MS, match: (e) => isLatest(e) && e.publishable },
+      { cutoff: now - COLD_MS, match: (e) => isLatest(e) && !e.publishable },
+      { cutoff: now - OVER_BUDGET_MS, match: (e) => isLatest(e) && !e.publishable },
+    ];
+    for (const { cutoff, match } of passes) {
       for (const e of entries) {
         if (total <= limit) return;
-        if (e.used >= cutoff || gone.has(e.dir)) continue;
+        if (e.used >= cutoff || gone.has(e.dir) || !match(e)) continue;
         const unlock = tryAcquire(e.dir);
         if (!unlock) continue;
         try {
@@ -1353,7 +1375,7 @@ function trimCache(limit: number) {
           rmSync(record, { force: true });
           total -= e.bytes;
           gone.add(e.dir);
-          log(`removed ${Date.now() - e.used > COLD_MS ? "cold" : "over-budget"} cache ${basename(dirname(e.dir))}/${basename(e.dir)}`);
+          log(`removed ${now - e.used > COLD_MS ? "cold" : "over-budget"} cache ${basename(dirname(e.dir))}/${basename(e.dir)}`);
         } finally { unlock(); }
       }
     }

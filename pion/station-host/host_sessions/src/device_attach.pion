@@ -7,7 +7,7 @@ import "station_common"
 import "station_devices"
 import "station_sys"
 
-fn decode_device_spec(id : String, kind : station_devices::DeviceKind, body : base_codec::Json, pair : Option[ReadyAirplayPair], has_credentials : Bool) -> Result[station_devices::DeviceSpec, String] {
+fn decode_device_spec(id : String, kind : station_devices::DeviceKind, body : base_codec::Json, pair : Option[ReadyDevicePair], has_credentials : Bool) -> Result[station_devices::DeviceSpec, String] {
   let raw_model = match base_codec::json_get(body,"model") {
     Some(Str(model)) => model
     None | Some(Null) => match pair { Some(p) => p.model; None => "" }
@@ -79,11 +79,10 @@ fn Remoting::attach_device(self : Remoting, ask : host_mesh::MemberAsk) -> host_
   let pair_id = field(body,"pairId").trim()
   let pair = if pair_id == "" { None } else {
     match kind {
-      AirPlay => match self.ready_airplay_pair(viewer.workspace,pair_id) {
+      AirPlay | AndroidTv => match self.ready_device_pair(viewer.workspace,pair_id,kind.as_str()) {
         Some(p) => Some(p)
         None => return said(422,"invalid or incomplete pairing session (pairId)")
       }
-      AndroidTv => return said(422,"invalid or incomplete pairing session (pairId)")
       _ => None
     }
   }

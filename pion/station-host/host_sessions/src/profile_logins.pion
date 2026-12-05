@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_connects"
 import "host_mesh"
 import "host_shim"
 import "host_upkeep"
@@ -39,21 +40,27 @@ struct ProfileLogin {
   mut exited : Bool
   mut exit_code : Option[Int]
   mut output : String
+  opened : String
+  page : host_connects::LoginPageLife
+  browser : Bool
+  mut screen : Option[(String,String)]
 }
 
 struct ProfileLogins {
   data : String
   share : Option[host_upkeep::ShareHandle]
+  connects : Option[host_connects::ConnectsHandle]
   pending : Map[String, ProfileLogin]
   events : Map[Int64, String]
   mut next_event : Int64
   mut dirty : Bool
 }
 
-fn open_profile_logins(data : String, share : Option[host_upkeep::ShareHandle] = None) -> ProfileLogins {
+fn open_profile_logins(data : String, share : Option[host_upkeep::ShareHandle] = None, connects : Option[host_connects::ConnectsHandle] = None) -> ProfileLogins {
   ProfileLogins::{
     data: data,
     share: share,
+    connects: connects,
     pending: Map::new(),
     events: Map::new(),
     next_event: PROFILE_LOGIN_EVENTS,
@@ -61,11 +68,11 @@ fn open_profile_logins(data : String, share : Option[host_upkeep::ShareHandle] =
   }
 }
 
-fn profile_login_job_json(p : ProfileLogin) -> base_codec::Json {
+fn profile_login_job_json(p : ProfileLogin, viewer : Option[host_mesh::Viewer] = None) -> base_codec::Json {
   let url_j = match p.url { Some(u) => base_codec::json_str(u); None => base_codec::json_null() }
   let code_j = match p.user_code { Some(c) => base_codec::json_str(c); None => base_codec::json_null() }
   let err_j = match p.error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }
-  base_codec::json_obj([
+  let fields = [
     ("profile", base_codec::json_str(p.id)),
     ("runtime", base_codec::json_str(p.runtime)),
     ("state", base_codec::json_str(p.state)),
@@ -74,7 +81,14 @@ fn profile_login_job_json(p : ProfileLogin) -> base_codec::Json {
     ("error", err_j),
     ("startedAt", base_codec::json_int64(p.started_at)),
     ("expiresAt", base_codec::json_int64(p.expires_at)),
-  ])
+  ]
+  if p.browser && (p.state == "needs_code" || p.state == "needs_approval") && p.url.is_some() {
+    fields.push(("browser",base_codec::json_bool(true)))
+  }
+  if let (Some((workspace,screen)),Some(member)) = (p.screen,viewer) {
+    if workspace == member.workspace && !member.read_only() && p.page.visible(screen) { fields.push(("screen",base_codec::json_str(screen))) }
+  }
+  base_codec::json_obj(fields)
 }
 
 fn ProfileLogins::overview_json(self : ProfileLogins, viewer : Option[host_mesh::Viewer] = None) -> Array[base_codec::Json] {
@@ -87,7 +101,7 @@ fn ProfileLogins::overview_json(self : ProfileLogins, viewer : Option[host_mesh:
     let p = self.pending[id]
     if !p.fresh { continue }
     match viewer {
-      Some(v) => if p.workspace == "" || p.workspace != v.workspace { continue }
+      Some(v) => if !profile_login_same_workspace(p,v.workspace) { continue }
       None => ()
     }
     let created_j = match p.created { Some(c) => base_codec::json_str(c); None => base_codec::json_null() }
@@ -95,7 +109,7 @@ fn ProfileLogins::overview_json(self : ProfileLogins, viewer : Option[host_mesh:
     out.push(base_codec::json_obj([
       ("id", base_codec::json_str(p.id)),
       ("runtime", base_codec::json_str(p.runtime)),
-      ("job", profile_login_job_json(p)),
+      ("job", profile_login_job_json(p,viewer=viewer)),
       ("created", created_j),
       ("error", cerr_j),
     ]))
@@ -291,7 +305,7 @@ fn is_scrubbed_login_var(k : String) -> Bool {
   k == "CLAUDE_CONFIG_DIR" || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" ||
   k == "CODEX_HOME" || k == "OPENAI_API_KEY" || k == "CODEX_API_KEY" ||
   k == "GROK_HOME" || k == "GROK_AUTH" || k == "GROK_AUTH_PATH" || k == "XAI_API_KEY" ||
-  k == "BROWSER" || k == "GH_BROWSER" || k == "TERM"
+  k == "BROWSER" || k == "GH_BROWSER" || k == "STILLFAIL_LOGIN_OPENED" || k == "TERM"
 }
 
 // Where a sign-in's `security` stand-in lives (no-keychain.ts `stubDirSoon`, under the data directory as the whole
@@ -341,8 +355,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   let run_dir = self.data + "/run"
   let shims = run_dir + "/login-shims"
   for d in [run_dir, shims] { let _ = station_sys::mkdir_mode(d, mode=448) }
-  let shim = "#!/bin/sh\nexit 0\n".to_bytes()
-  for name in ["browser", "open", "xdg-open"] { let _ = station_sys::write_file_atomic(shims + "/" + name, shim, mode=493) }
+  write_login_browser_shims(shims)
   let no_keychain : Option[String] = if runtime == "claude" && station_sys::os_name() == "darwin" {
     match no_keychain_dir(self.data) {
       Some(d) => Some(d)
@@ -382,6 +395,12 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   }
   let ev_id = self.next_event
   self.next_event += 1L
+  let opened = run_dir + "/profile-login-" + station_sys::random_hex(12).unwrap_or(ev_id.to_string()) + ".opened"
+  if !station_sys::write_file_atomic(opened,"".to_bytes(),mode=384) {
+    if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
+    return said(500,"cannot prepare the sign-in browser")
+  }
+  env.push("STILLFAIL_LOGIN_OPENED="+opened)
   let opts = station_sys::SpawnOptions::{
     program: prog,
     args: args,
@@ -395,6 +414,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   }
   match station_sys::proc_spawn(ev_id, opts) {
     Err(e) => {
+      let _ = station_sys::unlink(opened)
       if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
       reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("cannot start login: " + e))])))
     }
@@ -420,6 +440,10 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
         exited: false,
         exit_code: None,
         output: "",
+        opened,
+        page: host_connects::LoginPageLife::new(),
+        browser: match self.connects { Some(connects) => connects.user_screens.available; None => false },
+        screen: None,
       }
       self.pending.set(id, p)
       self.events.set(ev_id, id)
@@ -445,6 +469,7 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
   let _ = self.pending.remove(id)
   let _ = self.events.remove(p.event_id)
   p.state = "cancelled"
+  self.close_page(p,if p.fresh { "" } else { p.home })
   match p.child {
     Some(ch) => {
       let _ = ch.kill(station_sys::SIG_KILL, true)
@@ -556,6 +581,7 @@ fn ProfileLogins::tick(self : ProfileLogins, now : Int64) -> Bool {
     }
     p.state = "failed"
     p.error = Some("sign-in timed out")
+    self.close_page(p,if p.fresh { "" } else { p.home })
     if p.fresh && p.created.is_none() { let _ = (station_jobs::sys_fs().remove_dir_all)(p.home) }
     changed = true
   }
@@ -661,9 +687,14 @@ fn ProfileLogins::on_sys(self : ProfileLogins, w : World, event_id : Int64, byte
       if p.exit_code == Some(0) {
         p.state = "done"
         self.settle_done(w, p)
+        let home = if p.fresh {
+          match p.created { Some(id) => self.data+"/homes/"+id; None => "" }
+        } else { p.home }
+        self.close_page(p,home)
       } else {
         p.state = "failed"
         p.error = Some("sign-in command failed")
+        self.close_page(p,if p.fresh { "" } else { p.home })
         if p.fresh && p.created.is_none() { let _ = (station_jobs::sys_fs().remove_dir_all)(p.home) }
       }
       changed = true
@@ -675,6 +706,7 @@ fn ProfileLogins::on_sys(self : ProfileLogins, w : World, event_id : Int64, byte
 fn ProfileLogins::close(self : ProfileLogins) -> Unit {
   for id in self.pending.keys() {
     let p = self.pending[id]
+    self.close_page(p,if p.fresh { "" } else { p.home })
     match p.child {
       Some(ch) => {
         let _ = ch.kill(station_sys::SIG_KILL, true)

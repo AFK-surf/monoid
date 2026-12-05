@@ -40,6 +40,7 @@ struct LeftRunner {
 }
 
 struct TurnOwner {
+  signin_values : Map[String,SigninHeld]
   // The station's managed MCP servers, when it keeps any.
   mcp : Option[McpServers]
   // The agents' memory kept level with the workspace's other stations (PUT /memory writes through it).

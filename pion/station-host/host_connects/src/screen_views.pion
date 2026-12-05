@@ -29,13 +29,22 @@ pub struct ScreenViews {
   held : Mutex[Map[String,Int64]]
   next : AtomicInt
   change : AtomicInt
+  wake_changed : AtomicInt
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
-  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0)}
+  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0)}
 }
 
 pub fn ScreenViews::version(self : ScreenViews) -> Int { self.change.load() }
+
+pub fn ScreenViews::wake_told_with(self : ScreenViews, event : Int) -> Unit { self.wake_changed.store(event) }
+
+fn ScreenViews::changed(self : ScreenViews) -> Unit {
+  let _ = self.change.fetch_add(1)
+  let wake = self.wake_changed.load()
+  if wake != 0 { sth_push_sys(wake.to_int64(),ptr_null(),0L) }
+}
 
 fn screen_hold_key(screen : String, device : String) -> String { screen+"\n"+device }
 
@@ -71,7 +80,7 @@ pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenRea
   views.set(id,OpenScreenView::{viewer,view:current,screen,at,agent,taken,changed_by:""})
   self.held.unlock()
   self.views.unlock()
-  let _ = self.change.fetch_add(1)
+  self.changed()
   current
 }
 
@@ -80,7 +89,7 @@ pub fn ScreenViews::leave(self : ScreenViews, id : String) -> Unit {
   let removed = views.contains(id)
   let _ = views.remove(id)
   self.views.unlock()
-  if removed { let _ = self.change.fetch_add(1) }
+  if removed { self.changed() }
 }
 
 pub fn ScreenViews::acting(self : ScreenViews, screen : String, taken_only : Bool) -> Option[String] {
@@ -127,8 +136,19 @@ pub fn ScreenViews::change_view(self : ScreenViews, screen : String, id : String
   }
   self.held.unlock()
   self.views.unlock()
-  if changed > 0 { let _ = self.change.fetch_add(1) }
+  if changed > 0 { self.changed() }
   match error { Some(e) => Err(e); None => Ok(changed) }
+}
+
+fn ScreenViews::people_count(self : ScreenViews, screens : Array[String]) -> Int {
+  let views = self.views.lock()
+  let mut count = 0
+  for key in views.keys() {
+    let active = views[key]
+    if !active.agent && active.view.ended.load() == 0 && screens.contains(active.screen) { count += 1 }
+  }
+  self.views.unlock()
+  count
 }
 
 pub fn ScreenViews::people(self : ScreenViews, screen : String) -> Array[(String,base_codec::Json)] {

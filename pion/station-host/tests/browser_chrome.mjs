@@ -183,15 +183,15 @@ try {
     return read.body.screens.find(screen => screen.id === opened.body.screen);
   };
   const path = "/" + encodeURIComponent(opened.body.screen);
-  assert.equal((await listing()).address, page("/one"));
+  assert.equal((await listing()).address, undefined);
   assert.equal(await targets(second, t2), bContext);
   assert.deepEqual(await whenShown("/two", () => screens(path + "/open-url", { url: page("/two") })), { status: 200, body: {} });
-  assert.equal((await listing()).address, page("/two"));
+  assert.equal((await listing()).address, undefined);
   assert.deepEqual(await whenShown("/two", () => screens(path + "/reload", {})), { status: 200, body: {} });
   assert.deepEqual(await whenShown("/one", () => screens(path + "/back", {})), { status: 200, body: {} });
-  assert.equal((await listing()).address, page("/one"));
+  assert.equal((await listing()).address, undefined);
   assert.deepEqual(await whenShown("/two", () => screens(path + "/forward", {})), { status: 200, body: {} });
-  assert.equal((await listing()).address, page("/two"));
+  assert.equal((await listing()).address, undefined);
   // Close the member's target directly in the test's own Chrome process.
   const [debugPort, debugPath] = (await readFile(join(data, "browser", "profile", "DevToolsActivePort"), "utf8")).split("\n");
   const native = new WebSocket("ws://127.0.0.1:" + debugPort + debugPath);

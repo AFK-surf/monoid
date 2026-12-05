@@ -329,8 +329,8 @@ jobs:
           fi
 
   # Two stations moving chats between them (pion/station-host/tests/e2e), apart from station-host's build, unit tests
-  # and CLI cases, which with them ran up to its 3 minutes (a slow runner's setting up alone took 111 s). Split in two
-  # shards of about 60 s each (fault-replica-retire-faults alone takes about 60 s), each building the host on its own CAS
+  # and CLI cases, which with them ran up to its 3 minutes (a slow runner's setting up alone took 111 s). Split in three
+  # shards (copy handoffs and replica faults each have long-running cases), each building the host on its own CAS
   # slot (seeded from station-host-engines', which builds the same host, until main has saved it). What the host does
   # not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
@@ -343,10 +343,10 @@ jobs:
       matrix:
         include:
           - shard: faults
-            pass: 29
+            pass: 26
             files: >-
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
-              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
+              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
               pion/station-host/tests/e2e/managed-mcp.test.ts pion/station-host/tests/e2e/vault-plain.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
               pion/station-host/tests/e2e/xshare-workspaces.test.ts
               pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts pion/station-host/tests/e2e/rescue.test.ts pion/station-host/tests/e2e/cmft-dispatch.test.ts
@@ -358,6 +358,9 @@ jobs:
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
               pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/connects-relay.test.ts pion/station-host/tests/e2e/comma-relay.test.ts
               pion/station-host/tests/e2e/connect-directory.test.ts
+          - shard: copies
+            pass: 3
+            files: pion/station-host/tests/e2e/copies-handoff.test.ts
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time

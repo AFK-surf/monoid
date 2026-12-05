@@ -46,6 +46,13 @@ fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now :
   if warm<0L || left<warm { left } else { warm }
 }
 
+fn JobSchedule::stop_pending_replies(self : JobSchedule) -> Unit {
+  for id in self.stop_waiters.keys() {
+    for pair in self.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) }
+  }
+  self.stop_waiters.clear()
+}
+
 fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persist_err : Option[String]) -> Unit {
   match j.state { Stopping => return; _ => () }
   match schedule.stop_waiters.get(j.id) {

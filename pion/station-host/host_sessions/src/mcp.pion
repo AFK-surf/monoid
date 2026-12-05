@@ -254,7 +254,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
             "secret_list" | "secret_use" | "secret_run" | "secret_save" | "secret_describe" | "secret_delete" | "secret_cancel" | "secret_reask" => {
               if vault.is_none() { return Some(failure(id,-32601,"vault unavailable")) }
-              let result = vault_command(w,waits,grants,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done)
+              let result = vault_command(w,waits,grants,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done,connects=connects)
               match result { Ok(_) => return None; Err(e) => text_result(e,true) }
             }
             "mcp_servers" => match owner.mcp {
@@ -389,6 +389,10 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               None => return None
             }
             "device_control" => match device_control_mcp(w,db,owner,connect_pool,session,workspace,id,coerced,done) {
+              Some(result) => result
+              None => return None
+            }
+            "sign_in" => match site_signin_mcp(w,db,owner,connect_pool,connects,session,workspace,token,vault,id,coerced,done) {
               Some(result) => result
               None => return None
             }

@@ -4,9 +4,7 @@ import "host_runtime"
 import "station_common"
 
 fn browser_screen_key(segment : String) -> Option[String] {
-  let prefix = if segment.starts_with("browser:") { "browser:" } else if segment.starts_with("browser%3A") || segment.starts_with("browser%3a") { "browser%3A" } else { return None }
-  let id = segment.slice(prefix.length(),segment.length())
-  if valid_user_tab(id) { Some(id) } else { None }
+  match browser_screen_segment(segment) { Some(id) if valid_user_tab(id) => Some(id); _ => None }
 }
 
 pub fn is_browser_screen_action(path : String) -> Bool {

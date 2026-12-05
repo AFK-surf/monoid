@@ -67,11 +67,14 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     "browser": {
         "counterparts": [
             "pion/station-host/host_connects/src/browser.pion",
+            "pion/station-host/host_connects/src/chrome_agent_screens.pion",
+            "pion/station-host/host_connects/src/farview_screen.pion",
             "pion/station-host/host_main/src/admin_screens_browser.pion",
-            "pion/station-host/host_sessions/src/mcp_devices_connects.pion",
+            "pion/station-host/host_sessions/src/site_signin.pion",
+            "pion/station-host/host_vault/src/ask.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Browser WS door & Farview proto exist in host_connects, but browser screen launch returns 501 and sign-in/vault cookie injection is partial.",
+        "reason": "Chrome and Farview sessions, browser screens and site sign-ins with vault save run. Browser-mode vault grant use, expiry and revocation remain open.",
     },
     "cloud": {
         "counterparts": [
@@ -114,9 +117,11 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_devices/src/actor.pion",
             "pion/station-host/host_devices/src/device_tunnel.pion",
             "pion/station-host/host_devices/src/mcp_handlers.pion",
+            "pion/station-host/host_devices/src/airplay_http.pion",
+            "pion/station-host/host_devices/src/android_tv_http.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "USB/ADB/device_list/device_use exist in host_devices, but AirPlay, Android TV, device_control MCP tool, and pairing routes are missing or 501.",
+        "reason": "Whole-station AirPlay and Android TV pair and accept device_control and local bridge requests. Task-only rig AirPlay and Android TV remain open.",
     },
     "drive": {
         "counterparts": [
@@ -307,10 +312,12 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     "screens": {
         "counterparts": [
             "pion/station-host/host_main/src/admin_screens_browser.pion",
+            "pion/station-host/host_connects/src/simulator_screens.pion",
+            "pion/station-host/host_connects/src/desktop_frames.pion",
             "pion/station-host/host_sessions/src/mcp_devices_connects.pion",
         ],
         "cap": "partial_or_stub",
-        "reason": "Screen/computer MCP tools return headless unavailable stubs; simulator/screen-hub HTTP routes missing.",
+        "reason": "Native desktop and iOS simulator capture and input, browser shares and screen view events run. Simulator recording and logs, Android screen sources and desktop audio and clipboard remain open.",
     },
     "search": {
         "counterparts": [

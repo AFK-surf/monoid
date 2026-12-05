@@ -129,6 +129,9 @@ pub enum Request {
   MachineProfileFinish(String, String, host_http::Pending)
   // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
   Profiled(ProfileDone)
+  SiteSigninFound(SiteSigninReady)
+  SiteSigninPostFailed(String)
+  SiteSigninFilled(SiteSigninFilled)
   // A chat's title a model made, to keep and answer with (member_infer.pion).
   Titled(TitleDone)
   // A machine-login callback relayed on the wait pool succeeded (P2-3: mark_relayed + broadcast on actor).

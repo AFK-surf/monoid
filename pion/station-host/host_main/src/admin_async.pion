@@ -35,6 +35,8 @@ enum AdminTask {
   Search(AdminSearchReq, host_http::Pending)
   Drive(host_connects::DriveViewer, String, ImmArray[(String, String)], String, host_http::Pending)
   UiAsk(String, host_http::Pending)
+  Screens(String, String, String, host_http::Pending)
+  ChangeScreenService(String, host_http::Pending)
   CheckUpdates(String, host_upkeep::UpdatesDoor, host_http::Pending)
   AccountsState(host_http::Pending)
   ShareState(Option[host_upkeep::ShareHandle], host_http::Pending)
@@ -131,6 +133,8 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     Search(_, d) => d
     Drive(_, _, _, _, d) => d
     UiAsk(_, d) => d
+    Screens(_, _, _, d) => d
+    ChangeScreenService(_, d) => d
     CheckUpdates(_, _, d) => d
     AccountsState(d) => d
     ShareState(_, d) => d
@@ -164,6 +168,16 @@ fn run_admin_task(
   task : AdminTask,
 ) -> Unit {
   match task {
+    ChangeScreenService(raw,done) => {
+      let reply = match ui_ctx.connects.screen_service {
+        Some(service) => service.request(raw,true,host_upkeep::config_lang(w,data))
+        None => parts_err(404,"not found")
+      }
+      let _ = done.send(reply)
+    }
+    Screens(method,path,raw,done) => {
+      let _ = done.send(local_screens(w,stop,data,ui_ctx.connects,method,path,raw))
+    }
     UpkeepPass(now, done) => {
       let _ = host_sessions::ask_job_upkeep(sessions)
       let r = match host_upkeep::run_upkeep_pass(w, stop, data, now, upkeep.state_lock) {
