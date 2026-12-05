@@ -583,20 +583,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 DeletePreset(pid) => admin_presets(w,data,remoting.events,"DELETE","/presets/" + pid,"")
                 GetUsage => admin_get_usage(w,db,data)
                 GetSessionDetail(skey) => admin_get_session_detail(w,db,data,skey)
-                DeleteSession(key) => {
-                  cancel_waiting(owner,key)
-                  match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
-                    (gone,Ok(outcome)) => {
-                      owner.notices.clear(key)
-                      end_archived_site_signins(w,db,owner,key)
-                      if let Some(browser) = connects { browser.archive_browser(key) }
-                      release_archived_passwords(passwords,key,clock_now_ms(w))
-                      tell_removed(copies,db,key,gone)
-                      reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
-                    }
-                    (_,Err(e)) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
-                  }
-                }
+                DeleteSession(key) => delete_local_session(w,db,jobs,owner,key,connects,passwords,copies)
                 JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
                 SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                 JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }

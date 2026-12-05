@@ -1,6 +1,9 @@
 import "base_codec"
 import "builders_usage"
 import "crypto"
+import "host_connects"
+import "host_http"
+import "host_passwords"
 import "host_runtime"
 import "host_upkeep"
 import "proc"
@@ -257,6 +260,30 @@ pub fn pack_session_history(w : World, data : String, key : String) -> Result[Un
   }()
   db.close()
   res
+}
+
+fn delete_local_session(
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+  key : String,
+  connects : Option[host_connects::ConnectsHandle],
+  passwords : Option[host_passwords::PasswordsService],
+  copies : Option[host_upkeep::CopiesHandle],
+) -> host_http::Reply {
+  cancel_waiting(owner,key)
+  match (removed_of(db,key), delete_session(w,db,jobs,owner,key)) {
+    (gone,Ok(outcome)) => {
+      owner.notices.clear(key)
+      end_archived_site_signins(w,db,owner,key)
+      if let Some(browser) = connects { browser.archive_browser(key) }
+      release_archived_passwords(passwords,key,clock_now_ms(w))
+      tell_removed(copies,db,key,gone)
+      reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
+    }
+    (_,Err(e)) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
+  }
 }
 
 fn delete_session(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Result[String, String] {
