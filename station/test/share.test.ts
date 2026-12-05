@@ -1627,6 +1627,50 @@ test("cross-station concurrency slots: older host refusing share.slotClaim falls
   await b.sharing.close();
 });
 
+test("cross-station concurrency slots: a host slow to answer share.slotClaim does not hold the turn, and its late slot is given back once the turn ended", async () => {
+  const cloud = new FakeCloud();
+  const time = testClock();
+  const all = new Map<string, Station>();
+  const a = station(cloud, A, () => all, [{ ...SUB, id: "p1", name: "Sub 1", maxConcurrentSessions: 2 }], undefined, { clock: time.clock });
+  const b = station(cloud, B, () => all, [], undefined, { clock: time.clock });
+  all.set(A, a).set(B, b);
+  await a.sharing.shareProfile("p1", true, null);
+  await settle(a, b);
+  const bp = b.config.raw().profiles.find((p: any) => p.name === "Sub 1");
+  assert.equal(b.sharing.needsRemoteSlot(bp), true);
+
+  // The host takes the claim but its answer is held back, as a host reconnecting after an update holds it.
+  const origAsk = (b.sharing as any).deps.ask;
+  const held: (() => void)[] = [];
+  const sent: string[] = [];
+  (b.sharing as any).deps.ask = (to: string, ws: string | null, req: any) => {
+    sent.push(req?.method);
+    const answer = origAsk(to, ws, req);
+    if (req?.method !== "share.slotClaim") return answer;
+    return new Promise((resolve, reject) => held.push(() => answer.then(resolve, reject)));
+  };
+  const claim = b.sharing.claimBorrowedSlot(bp, "s-slow");
+  await time.begun(1);
+  await time.adjust(3000);
+  assert.deepEqual(await claim, { ok: true, fallback: true }, "the turn starts under the local cap after 3 s");
+  assert.equal(b.sharing.hasBorrowedSlot("s-slow"), true);
+  assert.equal(b.sharing.isHostUnreachable(bp), false, "a slow host is not marked unreachable");
+
+  // The turn ends before the host's answer comes; the late slot is given back.
+  b.sharing.releaseBorrowedSlot("s-slow");
+  const releases = sent.filter((m) => m === "share.slotRelease").length;
+  held.shift()!();
+  await settle(a, b);
+  assert.equal(sent.filter((m) => m === "share.slotRelease").length, releases + 1, "the late claim is released");
+  assert.equal(b.sharing.hasBorrowedSlot("s-slow"), false);
+  (b.sharing as any).deps.ask = origAsk;
+  assert.deepEqual(await b.sharing.claimBorrowedSlot(bp, "s-a"), { ok: true });
+  assert.deepEqual(await b.sharing.claimBorrowedSlot(bp, "s-b"), { ok: true }, "no slot was left held on the host");
+
+  await a.sharing.close();
+  await b.sharing.close();
+});
+
 test("Copilot reuses its in-memory grant while the host is offline and evicts it on unsharing", async () => {
   const cloud = new FakeCloud();
   const all = new Map<string, Station>();
