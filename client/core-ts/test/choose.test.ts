@@ -362,14 +362,14 @@ test("a_model_can_be_kept_to_the_steps_under_its_window_on_a_runtime_that_takes_
   };
   const list = models(overview, 0);
   const opus = list.find((m: J) => m.model === "claude-opus-5-5");
-  assert.deepEqual([opus.contexts.claude, opus.contextWindow], [[500_000, 300_000, 200_000], 1_000_000]);
+  assert.deepEqual([opus.contexts.claude, opus.contextWindow], [[500_000, 400_000, 300_000, 200_000], 1_000_000]);
   // (a window no step is under; a runtime that cannot)
   assert.deepEqual(list.find((m: J) => m.model === "claude-haiku-4-5").contexts.claude, []);
   assert.deepEqual(list.find((m: J) => m.model === "deepseek-v4").contexts.dsh, []);
   // a step kept, another not offered given way to its whole window; as a client says it, in digits too
   assert.equal(resolve(list, { model: "claude-opus-5-5", runtime: "claude", context: 300_000 }).context, 300_000);
   assert.equal(resolve(list, { model: "claude-opus-5-5", runtime: "claude", context: "500000" }).context, 500_000);
-  assert.equal(resolve(list, { model: "claude-opus-5-5", runtime: "claude", context: 400_000 }).context, null);
+  assert.equal(resolve(list, { model: "claude-opus-5-5", runtime: "claude", context: 450_000 }).context, null);
   assert.equal(resolve(list, { model: "claude-haiku-4-5", runtime: "claude", context: 300_000 }).context, null);
   // a station from before them offers none
   const before = models({ profiles: overview.profiles }, 0).find((m: J) => m.model === "claude-opus-5-5");
@@ -388,7 +388,7 @@ test("a_profile_default_most_context_offers_the_whole_window_as_a_step_and_says_
   };
   const list = models(overview, 0);
   const neon = list.find((m: J) => m.model === "gemini-4-neon");
-  assert.deepEqual([neon.contexts.agy, neon.contextWindow, neon.contextDefaults], [[1_000_000, 500_000, 300_000, 200_000], 1_000_000, { agy: 400_000 }]);
+  assert.deepEqual([neon.contexts.agy, neon.contextWindow, neon.contextDefaults], [[1_000_000, 500_000, 400_000, 300_000, 200_000], 1_000_000, { agy: 400_000 }]);
   // the whole window chosen is kept as a chat's own: the default does not keep it to less
   assert.equal(resolve(list, { model: "gemini-4-neon", runtime: "agy", context: 1_000_000 }).context, 1_000_000);
   // a window the default does not cut: as without one

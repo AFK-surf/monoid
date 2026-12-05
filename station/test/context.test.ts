@@ -280,8 +280,8 @@ test("an Antigravity CLI chat's cache is taken to be over an hour after its last
   assert.equal(u.cacheMs, 3_600_000);
   assert.equal(u.lastCallAt, at);
   assert.equal(goesAfresh(r.hub, key, Date.now()), false, "the station not set to: it goes on");
-  r.edit((raw) => { raw.afreshWhenCold = true; raw.afreshAbove = 0; });
-  assert.equal(goesAfresh(r.hub, key, Date.now()), true, "set to: woken past the hour, it starts afresh");
+  r.edit((raw) => { raw.afreshWhenCold = true; raw.afreshAbove = 5; });
+  assert.equal(goesAfresh(r.hub, key, Date.now()), true, "set to: woken past the hour, it starts afresh whatever the threshold");
   assert.equal(goesAfresh(r.hub, key, at + 30 * 60_000), false, "within the hour it goes on");
   await r.close();
 });

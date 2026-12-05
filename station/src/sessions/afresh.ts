@@ -53,7 +53,10 @@ export function goesAfresh(hub: Hub, key: string, now: number): boolean {
   if (row?.runtimeSessionId == null) return false;
   const u = usageNow(hub.store, key);
   if (u?.lastCallAt === undefined || u.cacheMs === undefined || u.lastCallAt + u.cacheMs > now) return false;
-  const { afreshWhenCold, afreshAbove } = hub.config();
+  const { afreshWhenCold } = hub.config();
+  // An Antigravity CLI chat goes afresh whatever reading it again would cost: what it spends is its account's quota,
+  // which a cold Gemini context eats whole (read/usage.ts `AGY_CACHE_MS`).
+  const afreshAbove = row.runtime === "agy" ? 0 : hub.config().afreshAbove;
   const threshold = afreshWhenCold || row.afresh === true ? afreshAbove : undefined;
   return coldWorth(u.contextTokens ?? 0, u.rereadCost, threshold, row.afresh, afreshWhenCold) && coldAfresh(row.afresh, afreshWhenCold, afreshAbove, u.rereadCost);
 }

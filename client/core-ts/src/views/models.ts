@@ -156,7 +156,7 @@ export function choices(overview: J, session: J, now: number): J[] {
 }
 
 /// The most context a chat can be kept to under a model's whole window, the most first (a station's sessions/context-cap.ts).
-const CONTEXT_STEPS = [500_000, 300_000, 200_000];
+const CONTEXT_STEPS = [500_000, 400_000, 300_000, 200_000];
 
 /// How much less context than its whole window model `m` (spelled as any of `ids`) can run with on `runtime`, the most
 /// first: the steps under its window as its station's model catalog says it (`contextCaps`), on a runtime that takes
@@ -180,7 +180,7 @@ export function profilesContextDefault(profiles: readonly J[], window: number | 
   if (window === null || profiles.length === 0) return null;
   const said = profiles.map((p) => {
     const d = get(p, "contextDefault");
-    return typeof d === "number" && d < window ? d : null;
+    return typeof d === "number" && d > 0 && d < window ? d : null;
   });
   if (said.every((d) => d === null)) return null;
   return said.every((d) => d === said[0]) ? (said[0] as number) : 0;

@@ -16,7 +16,7 @@
 //   shortly after start and every few hours (console.ts).
 // - a Kimi Code profile signed in to Kimi: its token (minutes) renewed with half its life left, looked at every minute
 //   (kimi.ts).
-import { contextAsked, contextDefaultOf } from "../sessions/context-cap.ts";
+import { CONTEXT_RUNTIMES, contextAsked, contextDefaultOf } from "../sessions/context-cap.ts";
 import { noModelsKey } from "../agents/model-servers.ts";
 import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
@@ -3143,8 +3143,9 @@ export class Accounts {
         ...(p.maxConcurrentSessions !== undefined ? { maxConcurrentSessions: p.maxConcurrentSessions } : {}),
         ...(p.newAccountProtection === true && p.maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
         ...(p.priority !== undefined ? { priority: p.priority } : {}),
-        // The most context its chats that chose none run with, where its runtimes take one (sessions/context-cap.ts).
-        ...(typeof p.contextDefault === "number" ? { contextDefault: p.contextDefault } : {}),
+        // The most context its chats that chose none run with, where its runtimes take one (sessions/context-cap.ts):
+        // 0 for the model's whole window, so a client knows this station takes it.
+        ...(p.runtimes.some((r) => CONTEXT_RUNTIMES.includes(r)) ? { contextDefault: contextDefaultOf(p.contextDefault) ?? 0 } : {}),
         fast: takesFast(p) && (!fastNeedsCredits(p) || this.quotas.get(p.id)?.extraUsage === true) ? p.fast === true : null,
         check: checkView,
         // One on a model server the station starts itself: the server's state (absent for every other profile).

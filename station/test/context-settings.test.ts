@@ -69,7 +69,8 @@ test("a profile's default most context: set by putProfile, cleared by null, vali
     assert.equal(raw()?.contextDefault, 400_000);
     await accounts.putProfile("gem", { contextDefault: null }, viewer);
     assert.equal(raw()?.contextDefault, undefined);
-    assert.equal((accounts.profilesView(viewer).find((p: any) => p.id === "gem") as any)?.contextDefault, undefined);
+    // said as 0 (the whole window), so a client knows the station takes it
+    assert.equal((accounts.profilesView(viewer).find((p: any) => p.id === "gem") as any)?.contextDefault, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

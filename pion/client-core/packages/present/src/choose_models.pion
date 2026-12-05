@@ -118,7 +118,7 @@ fn sort_model_order(keys : Array[String], lang : String) -> Array[String] {
   out
 }
 
-let CONTEXT_STEPS : Array[Double] = [500000.0, 300000.0, 200000.0]
+let CONTEXT_STEPS : Array[Double] = [500000.0, 400000.0, 300000.0, 200000.0]
 
 /// `contextSteps`: how much less context than its whole window a model can run with on `runtime`, the most first.
 fn context_steps(overview : base_codec::Json, runtime : String, ids : Array[String], profiles : Array[base_codec::Json]) -> Array[Double] {
@@ -162,7 +162,7 @@ fn profiles_context_default(profiles : Array[base_codec::Json], window : Option[
   let said : Array[Option[Double]] = []
   for i in 0..<profiles.length() {
     said.push(match cj_num(profiles[i], "contextDefault") {
-      Some(d) if d < w => Some(d)
+      Some(d) if d > 0.0 && d < w => Some(d)
       _ => None
     })
   }

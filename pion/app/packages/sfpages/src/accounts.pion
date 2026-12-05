@@ -372,10 +372,11 @@ fn profile_background(p : Option[mbt_compat::MbtJson]) -> Bool {
 }
 
 ///|
-/// Whether a profile can keep its chats to a default most context: one of its runtimes takes one (Claude Code, Codex,
-/// the Antigravity CLI: sessions/context-cap.ts), and it is not another station's copy.
+/// Whether a profile can keep its chats to a default most context: its station says one (`contextDefault`, 0 for the
+/// whole window, only where one of its runtimes takes one and the station knows the setting), and it is not another
+/// station's copy (its host's is what it runs with).
 fn profile_context_default_shown(p : Option[mbt_compat::MbtJson]) -> Bool {
-  !profile_copy(p) && mbt_compat::arr_iter(settings::items(p, "runtimes")).any(fn(r) { r == mbt_compat::MbtJson::String("claude") || r == mbt_compat::MbtJson::String("codex") || r == mbt_compat::MbtJson::String("agy") })
+  !profile_copy(p) && settings::field(p, "contextDefault") is Some(mbt_compat::MbtJson::Number(_, _))
 }
 
 ///|
@@ -2338,9 +2339,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               put(sf::t("web-pages.profiles.directQuota"), "directQuota", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
             }, note=fn() { if settings::flag(p(), "directQuota") { sf::t("web-pages.profiles.directQuotaOn") } else { sf::t("web-pages.profiles.directQuotaOff") } }, busy=busy, loc="src/sfpages/accounts.mbt:3089:15-3098:16@stillfail")
           }, loc="src/sfpages/accounts.mbt:3088:13-3099:15@stillfail")
-          // The most context its chats that chose none run with (`contextDefault`, sessions/context-cap.ts): on a runtime
-          // that takes one, of a station that says it (a profile of one from before has no `contextDefault` but its
-          // `contextCaps`' runtimes say nothing of it either: shown, and its put refused there).
+          // The most context its chats that chose none run with (`contextDefault`, sessions/context-cap.ts)
           g.show(at_once=true, fn() { profile_context_default_shown(p()) }, fn(r) {
             sf::link_row_node(r, fn() { sf::t("web-pages.profiles.contextDefault") }, fn() {
               let steps = ["", "500000", "400000", "300000", "200000"]
@@ -2348,7 +2347,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                 let most = match mbt_compat::str_try_parse_int(v) { Ok(n) if n > 0 => mbt_compat::MbtJson::Number(n.to_double(), Option::None); _ => mbt_compat::MbtJson::Null }
                 settings::act(core, sf::t("web-pages.profiles.contextDefault"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("contextDefault", most)]))]))
               }, from=.Node(r), search=false)
-            }, note=fn() { sf::t("web-pages.profiles.contextDefaultNote") }, value=fn() { profile_context_words(profile_context_default(p())) }, busy=busy, loc="src/sfpages/accounts.pion:profile_context_default")
+            }, note=fn() { sf::t("web-pages.profiles.contextDefaultNote") }, value=fn() { profile_context_words(profile_context_default(p())) }, busy=busy, loc="src/sfpages/accounts.pion:profile_context_default_row")
           }, loc="src/sfpages/accounts.pion:profile_context_default")
           let max_sessions_shown = signals::computed(fn(_) { profile_max_sessions(p()) }, loc="src/sfpages/accounts.mbt:3100:38-3100:92@stillfail")
           let max_sessions_protection = signals::computed(fn(_) { profile_in_protection(p()) }, loc="src/sfpages/accounts.mbt:3101:43-3101:98@stillfail")

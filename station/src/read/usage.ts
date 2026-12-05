@@ -145,7 +145,7 @@ export function usageNow(s: SessionCalls, key: string): SessionUsage | null {
       const p = last.model === null ? null : price(last.model);
       if (p !== null && last.context !== null) out.rereadCost = ((last.context * p.input * (long ? 2.0 : 1.25)) / 1e6) * (last.fast ? 2.0 : 1.0);
     }
-    if (s.getSession?.(key)?.runtime === "agy") {
+    if (wrote === undefined && s.getSession?.(key)?.runtime === "agy") {
       // Read again at the input's own price: Gemini writes no cache of its own to pay for.
       out.cacheMs = AGY_CACHE_MS;
       const p = last.model === null ? null : price(last.model);
