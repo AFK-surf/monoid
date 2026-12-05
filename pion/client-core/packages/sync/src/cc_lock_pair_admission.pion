@@ -205,6 +205,20 @@ fn ClientCore::pair_sync_approvers(self : ClientCore, y : PairTry) -> Map[String
 
 /// Single live source of truth for whether `id` may currently receive credentials or `confirm.later` for `wss`.
 fn ClientCore::pair_peer_live_eligible(self : ClientCore, y : PairTry, id : String, wss : Array[String]) -> Bool {
+  match y.personal {
+    Some(p) => if p.elsewhere.is_none() && !p.unverified.contains(y.sub) &&
+    (self.lock_writes.personal.seen.length() > 0 || self.personal_pinned().length() > 0) {
+      let ids : Array[String] = []
+      for d in self.personal_approvers() {
+        if d.id != y.base && !ids.contains(d.id) {
+          ids.push(d.id)
+        }
+      }
+      y.approvers.set(lock::person_ws(y.sub), ids)
+      return ids.contains(id)
+    }
+    None => ()
+  }
   if y.personal.is_some() || y.adopt.is_some() {
     for ws in y.workspaces {
       match y.approvers.get(ws) {
@@ -261,6 +275,61 @@ fn ClientCore::pair_hello_live_eligible(self : ClientCore, y : PairTry, id : Str
   }
 }
 
+/// Live eligibility check for a `"code"` reply's `wss`, folding the account's workspace locks at most once.
+fn ClientCore::pair_code_live_eligible(
+  self : ClientCore,
+  y : PairTry,
+  id : String,
+  hello : base_codec::Json,
+  wss : Array[String],
+) -> Bool {
+  if y.adopt.is_some() {
+    return true
+  }
+  if y.personal.is_some() {
+    return self.pair_peer_live_eligible(y, id, [])
+  }
+  let now_approvers = self.pair_sync_approvers(y)
+  let allows_ws = fn(ws : String) -> Bool {
+    if !y.workspaces.contains(ws) {
+      return false
+    }
+    match now_approvers.get(ws) {
+      Some(ids) => ids.contains(id)
+      None => false
+    }
+  }
+  let hello_wss = match pair_hello_workspaces(hello) {
+    Some(xs) => xs
+    None => return false
+  }
+  if wss.length() == 0 {
+    for hw in hello_wss {
+      if !allows_ws(hw) {
+        return false
+      }
+    }
+    return true
+  }
+  let has_personal = match base_codec::json_get(hello, "personal") {
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+  let person = lock::person_ws(y.sub)
+  for w in wss {
+    if has_personal && w == person {
+      for hw in hello_wss {
+        if self.moved_held(hw).is_some() && allows_ws(hw) {
+          return true
+        }
+      }
+    } else if allows_ws(w) {
+      return true
+    }
+  }
+  false
+}
+
 fn ClientCore::pair_peer_current(self : ClientCore, y : PairTry, id : String, hello : base_codec::Json) -> Bool {
   self.pair_admission_current(y) && self.pair_hello_live_eligible(y, id, hello)
 }
@@ -268,7 +337,7 @@ fn ClientCore::pair_peer_current(self : ClientCore, y : PairTry, id : String, he
 fn ClientCore::pair_confirm_peer_current(self : ClientCore, y : PairTry, id : String) -> Bool {
   self.pair_admission_current(y) && match y.hello {
     Some(checked) => self.pair_peer_live_eligible(y, id, [checked.workspace])
-    None => true
+    None => if y.personal.is_some() { self.pair_peer_live_eligible(y, id, []) } else { true }
   }
 }
 

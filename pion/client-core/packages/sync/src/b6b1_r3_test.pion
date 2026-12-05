@@ -769,7 +769,8 @@ test "b6b1 R5 pair: first-device removal after code shown cancels confirm.later 
       lw_must(!wire.contains("\"later\"") && !wire.contains("\"credentials\"") && !wire.contains("\"credential\"") && !wire.contains("\"boxCerts\""), "no sensitive credential/log/boxCert leaked before or during PAKE: " + wire)
     }
     lw_must(peer_closed[0], "connection to removed recipient was closed in mode " + mode)
-    lw_must(!pt_ok(pt_answer(core, 741)), "pairCode failed cleanly after recipient lost eligibility in mode " + mode)
+    let ans = pt_answer(core, 741)
+    lw_must(ans.is_some() && !pt_ok(ans) && pt_err(ans) == "pair_ended", "pairCode resolved immediately with pair_ended in mode " + mode + ": " + pt_err(ans))
   }
 }
 
@@ -957,4 +958,176 @@ test "b6b1 R5 pair: multi-workspace ordinary pairing narrows hello to remaining 
     lw_must(wire.contains(PT_WS2) && wire.contains(cred_ws2), "narrowed hello carried remaining ws2 credential: " + wire)
     lw_must(pt_pair_state(core, PT_WS2) == "code", "pairing reached code state for remaining workspace ws2 in mode " + mode + ": " + pt_pair_state(core, PT_WS2))
   }
+}
+
+test "b6b1 R6 pair: same-account carried-unbound new app completes lock.pair and lock.pairCode via person workspace" {
+  let (trusted, t_station, thost, t_cloud) = b6b1_carried_admin("b6b1-r6-carried-trusted", role="member")
+  let rt = trusted.rt
+  let f_station = MvStation::new(rt)
+  f_station.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  f_station.routes.set("POST /lock/person", (200, "{}"))
+  let f_db = mv_db(rt, "b6b1-r6-carried-fresh")
+  let fresh = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), rt, f_db, f_station.transport(), fn() -> Unit {})
+  let _ = fresh.set_db_account_sub("u-bob")
+  fresh.set_viewer("bob@example.com", sub="u-bob", role="member")
+  fresh.membership.set_role(LW_WS, "member")
+  let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  fresh.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(pt_keys().n_sign, words)
+    Some(sig)
+  }))
+  let f_pseed = lw_seed(803)
+  let f_host = PlHost::new(f_pseed)
+  fresh.set_personal_host(f_host.host())
+  fresh.set_pair_random(pt_random(874))
+  fresh.set_on_person_lock_pinned(fn(_sub, _entries, done) -> Unit { done(true) })
+  let me = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\"}]}"
+  let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\",\"stations\":[{\"id\":\"" + mv_st() + "\",\"last_seen\":0}],\"members\":[{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"member\"},{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]}"
+  let _ = f_db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  let _ = f_db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1000L)])
+  let entries = trusted.lock_kept_entries_for(LW_WS)
+  match fresh.apply_lock_chain(entries, lw_hash(entries[0])) {
+    Ok(_) => ()
+    Err(e) => panic("fresh workspace chain: " + e)
+  }
+  let f_cloud = LwCloud::new(rt)
+  f_cloud.wire(fresh)
+  pt_settle(rt)
+
+  b6b1_refusal(fresh, mv_st(), base_codec::json_obj([
+    ("error", base_codec::json_str("left")),
+    ("code", base_codec::json_str("lock_unconfirmed")),
+    ("left", base_codec::json_obj([
+      ("approvers", base_codec::json_arr([base_codec::json_str(trusted.device_id)])),
+      ("apps", base_codec::json_bool(true)),
+      ("first", base_codec::json_bool(false)),
+      ("v", base_codec::json_int(2)),
+    ])),
+  ]))
+  lw_must(fresh.personal_standing() == "none" && fresh.pair_carried_unbound(LW_WS, "u-bob", fresh.device_id), "fresh app starts unbound with carried-unbound peer")
+
+  let ends : Array[(PtEnd, PtEnd)] = []
+  fresh.set_pair_host(PairHost::new(
+    fn(_, k) -> Unit { k(Ok(pm_cred("u-bob", "bob@example.com"))) },
+    fn(id, _, k) -> Unit {
+      lw_must(id == trusted.device_id, "only same-account carried app is dialed: " + id)
+      let (n_end, t_end, peer_line, trusted_line) = pt_link(rt, 1)
+      ends.push((n_end, t_end))
+      trusted.pair_serve(fresh.device_id, trusted_line)
+      k(Ok(peer_line))
+    },
+  ))
+
+  let _ = lw_call(fresh, 760, "lock.pair", b6b1_pair_args())
+  pt_settle(rt)
+  lw_must(ends.length() == 1, "dialed carried peer once")
+  let (n_end, t_end) = ends[0]
+  lw_must(pt_any_sent(n_end, "\"personal\":{\"subs\":[\"u-bob\"]"), "hello carries personal request alongside workspace credential: " + n_end.sent.join(" | "))
+  lw_must(pt_any_sent(t_end, "\"workspaces\":[\"person:u-bob\"]"), "carried peer replies with person:u-bob code: " + t_end.sent.join(" | "))
+  lw_must(pt_pair_state(fresh, LW_WS) == "code", "carried-unbound code reply kept in code state: " + pt_pair_state(fresh, LW_WS))
+
+  let code = pt_code(trusted)
+  pt_call(fresh, 761, "lock.pairCode", pt_code_param(LW_WS, code))
+  pt_settle(rt)
+  let mut writes = 0
+  while t_cloud.waiting() > 0 && writes < 6 {
+    let (_, method, path, body) = t_cloud.asked[writes]
+    lw_must(method == "POST" && path == PERSONAL_LOCK_PATH && body.contains("\"cas\":true"), "trusted commits personal lock via cloud CAS: " + method + " " + path)
+    t_cloud.reply(200, base_codec::json_obj([]))
+    pt_settle(rt)
+    writes += 1
+  }
+  while f_cloud.waiting() > 0 {
+    f_cloud.reply(503, base_codec::json_obj([]))
+    pt_settle(rt)
+  }
+
+  lw_must(thost.asked.length() == 1 && f_host.asked.length() == 0, "trusted asked person once, fresh asked zero")
+  lw_must(t_station.count("POST /lock/person") > 0, "trusted pushed personal lock to station")
+  lw_must(pt_ok(pt_answer(fresh, 761)), "carried-unbound pairCode approved: " + pt_err(pt_answer(fresh, 761)))
+  lw_must(trusted.personal_standing() == "member" && fresh.personal_standing() == "member", "both apps stand on u-bob personal lock")
+  let devs = match personal_check(fresh.personal_pinned(), "u-bob") {
+    Some(d) => d
+    None => panic("fresh pinned personal log failed check")
+  }
+  let mut has_trusted = false
+  let mut has_fresh = false
+  for d in devs.values() {
+    if d.id == trusted.device_id {
+      has_trusted = true
+    }
+    if d.id == fresh.device_id {
+      has_fresh = true
+    }
+  }
+  lw_must(has_trusted && has_fresh, "pinned personal log lists both carried app and newly paired app")
+}
+
+test "b6b1 R6 pair: verified personal pairing drops peer revoked on refreshed personal log while keeping elsewhere fallback" {
+  let k = pt_keys()
+  let tp = lw_seed(351)
+  let d2_pseed = lw_seed(352)
+  let np = lw_seed(353)
+  let g = pp_genesis(tp, k.a1_base, k.a1_sign)
+  let a2_id = lw_pub_hex(k.a2_base)
+  let a1_id = lw_pub_hex(k.a1_base)
+  let add_d2 = lw_entry(tp, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(d2_pseed))),
+    ("id", lw_s(a2_id)),
+    ("label", lw_s("Alice Old iPad")),
+  ]))
+  let rem_d2 = lw_entry(tp, "person:u-alice", 2, Some(lw_hash(add_d2)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(d2_pseed))),
+  ]))
+  let (w, _th, _nh) = pp_world("b6b1-r6-personal-live", [g, add_d2], tp, np)
+  let late_a2 : Array[() -> Unit] = []
+  let a2_received : Array[base_codec::Json] = []
+  let a2_closed = [false]
+  w.fresh.set_pair_host(PairHost::new(
+    fn(_, ck) -> Unit { ck(Ok(pt_jwt(k.cloud, PT_WS, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))) },
+    fn(id, _, dk) -> Unit {
+      if id == a2_id {
+        late_a2.push(fn() -> Unit {
+          dk(Ok(PairDuplex::new(
+            fn(msg) -> Unit { a2_received.push(msg) },
+            fn(_on) -> Unit { () },
+            fn() -> Unit { a2_closed[0] = true },
+          )))
+        })
+        return
+      }
+      let (n_end, t_end, peer_line, trusted_line) = pt_link(w.rt, 1)
+      w.ends.push((n_end, t_end))
+      w.trusted.pair_serve(lw_pub_hex(k.n_base), trusted_line)
+      dk(Ok(peer_line))
+    },
+  ))
+
+  pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pp_cloud_says(w, [g, add_d2])
+  lw_must(pt_ok(pt_answer(w.fresh, 1)) && late_a2.length() == 1, "personalJoin dialed both a1 and pending a2")
+
+  // Cloud refreshes Alice's personal log with `rem_d2` before `a2_id`'s dial completes.
+  w.fresh.personal_refresh_k(w.fresh.personal_fence(), None, fn(_) -> Unit { () })
+  pp_cloud_says(w, [g, add_d2, rem_d2])
+  lw_must(w.fresh.lock_writes.personal.seen.length() == 3, "fresh saw updated 3-entry personal log revoking a2")
+
+  (late_a2[0])()
+  pt_settle(w.rt)
+  lw_must(a2_received.length() == 0 && a2_closed[0], "revoked personal-log device received 0 hello frames and its connection closed")
+
+  // Meanwhile `elsewhere` join (pinned on another genesis, no local verified chain for target) still keeps `told` fallback.
+  let other_pseed = lw_seed(354)
+  let g_other = pp_genesis(other_pseed, k.b_base, k.b_sign)
+  let (w2, _th2, nh2) = pp_world("b6b1-r6-personal-elsewhere", [g], tp, lw_seed(355))
+  nh2.id = Some(ed25519_key_id(other_pseed))
+  lw_must(w2.fresh.load_person_lock_json(lw_codec([g_other]), "u-alice"), "fresh pinned on another genesis")
+  let told = match personal_check([g], "u-alice") {
+    Some(d) => d.values()
+    None => panic("genesis check failed")
+  }
+  let begun : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  w2.fresh.personal_begin_k(Some(told), fn(r) -> Unit { begun.push(r) })
+  pt_settle(w2.rt)
+  lw_must(begun.length() == 1 && begun[0].is_ok() && pt_pairing(w2.trusted).length() == 1, "elsewhere join still reaches trusted device via told fallback")
 }

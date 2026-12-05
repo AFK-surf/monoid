@@ -647,18 +647,10 @@ fn ClientCore::pair_dial_answered(
       k(true)
       return
     }
-    None => if y.personal.is_none() && y.adopt.is_none() {
-      let mut any_live = if wss.length() == 0 { self.pair_hello_live_eligible(y, id, hello) } else { false }
-      for w in wss {
-        if self.pair_peer_live_eligible(y, id, [w]) {
-          any_live = true
-        }
-      }
-      if !any_live {
-        line.close()
-        k(true)
-        return
-      }
+    None => if !self.pair_code_live_eligible(y, id, hello, wss) {
+      line.close()
+      k(true)
+      return
     }
   }
   self.pair_keep(y, id, line, wss)
@@ -1012,11 +1004,24 @@ fn ClientCore::pair_try_one_k(
           }
           None => ()
         }
-        m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool { self.pair_confirm_peer_current(y, m.id) })
+        let sent_confirm = [false]
+        m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool {
+          let ok = self.pair_confirm_peer_current(y, m.id)
+          if ok {
+            sent_confirm[0] = true
+          }
+          ok
+        })
         // (the roots of the person's own locks it said: taken only now, from a device that proved it knows the code)
         m.roots = personal_roots_said(base_codec::json_get(reply, "roots"))
         m.confirmed = true
         self.pair_next_k(m.line, within(PAIR_PROVE_MS), fn(a0 : Option[base_codec::Json]) -> Unit {
+          if !sent_confirm[0] {
+            m.confirmed = false
+            m.roots = None
+            k(PairTried::Ended(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+            return
+          }
           let asked_until = self.rt.now() + PAIR_ASK_MS.to_int64()
           self.pair_after_asking_k(m, a0, asked_until, on_asking, fn(a : Option[base_codec::Json]) -> Unit {
             let t = match a {
