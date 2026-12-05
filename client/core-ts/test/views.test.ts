@@ -5367,3 +5367,60 @@ test("lettersByChat_groups_orders_and_preserves_frozen_inputs_and_chatSearch_app
     t.store.runner.shutdown();
   }
 });
+
+test("passwordsChanged_and_vaultChanged_with_null_reproject_chat_cards", async () => {
+  let pwAnswer = "locked";
+  let vaultAnswer = "locked";
+  const t = setup({
+    env: () => ({
+      passwordAnswer: () => ({ answer: pwAnswer }),
+      vaultAnswers: (_ws, asks) => asks.map(() => ({ answer: vaultAnswer })),
+    }),
+  });
+  const u = ui();
+  try {
+    const now = t.host.nowMs();
+    t.subscribe(1, chatTopic("ws/a", 7));
+    t.set(threads("ws/a"), [thread(7, ["k"], now)]);
+    t.set(pageOf("ws/a", 7), {
+      first: 1,
+      last: 2,
+      entries: [
+        {
+          ...entry(1, "need password"),
+          authorKind: "agent",
+          author: "k",
+          card: {
+            type: "password",
+            password: { request: "p_1", query: "Prod API", mode: "proxy", hosts: ["api.example.com"], reason: "deploy" },
+          },
+        },
+        {
+          ...entry(2, "need secret"),
+          authorKind: "agent",
+          author: "k",
+          card: {
+            type: "vault",
+            vault: { request: "r_1", name: "Deploy Token", mode: "proxy", hosts: ["api.example.com"], reason: "deploy" },
+          },
+        },
+      ],
+      thread: null,
+    });
+    await t.read(u, 1);
+    assert.equal(u.value.messages[0].card.passwordAsk.answer, "locked");
+    assert.equal(u.value.messages[1].card.vaultAsk.answer, "locked");
+
+    pwAnswer = "approve";
+    t.views.passwordsChanged(null);
+    await t.read(u, 1);
+    assert.equal(u.value.messages[0].card.passwordAsk.answer, "approve");
+
+    vaultAnswer = "approve";
+    t.views.vaultChanged(null);
+    await t.read(u, 1);
+    assert.equal(u.value.messages[1].card.vaultAsk.answer, "approve");
+  } finally {
+    t.store.runner.shutdown();
+  }
+});

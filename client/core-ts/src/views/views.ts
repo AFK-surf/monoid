@@ -1642,6 +1642,7 @@ export class Views implements Owner {
   #passwordCard(card: J, ws: string): J {
     const ask = get(card, "passwordAsk");
     if (!isObject(ask) || typeof ask.request !== "string" || ask.request === "") return card;
+    this.#passwordsSeen.read();
     this.#passwordsSeen.read(ws);
     if (typeof ask.status === "string" && ask.status !== "") return card;
     const ans = this.#core.passwordAnswer?.(ws, {
@@ -1661,6 +1662,7 @@ export class Views implements Owner {
   #vaultCard(card: J, ws: string): J {
     const one = vaultAskOf(card);
     if (one === null) return card;
+    this.#vaultSeen.read();
     this.#vaultSeen.read(ws);
     if (one.browse) {
       for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);
