@@ -369,8 +369,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
             Some(ConnectsDone(done)) => { if connects_door.done(w,db,owner,done,overview_for,connects_reload,publish) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
-            Some(RelayClaim(req)) => { let _ = req.reply.send(claim_relay_slot(db,connects_door.relay_claims,req.key,req.surface,req.scoped_surface,req.channel,req.thread_ts,req.connect,req.session)) }
-            Some(RelayRelease(key)) => { let _ = connects_door.relay_claims.remove(key) }
+            Some(RelayClaim(req)) => { let _ = req.reply.send(claim_relay_slot(db,connects_door.relay_claims,connects_door.relay_cancelled,req.key,req.token,req.surface,req.scoped_surface,req.channel,req.thread_ts,req.connect,req.session)) }
+            Some(RelayRelease(key,token)) => release_relay_slot(connects_door.relay_claims,connects_door.relay_cancelled,key,token,true)
             Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
             Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
             Some(ConnectsResumeOne(id)) => { let _ = connects_reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
