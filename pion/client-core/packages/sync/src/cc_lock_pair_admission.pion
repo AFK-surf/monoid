@@ -10,6 +10,193 @@ struct PairCheckedAdmission {
   mut later : Option[base_codec::Json]
 }
 
+/// `lock.pair` as this device's key `base`.
+fn ClientCore::pair_begin_as_k(self : ClientCore, requested : String, base : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  if self.lock_rebound(requested, self.held_effective_lock(requested)) {
+    let word = if self.membership.role_of(requested) == Some("owner") {
+      i18n::tr_branded(self.lang, "core-misc.lock.reboundOwner", self.cloud_origin)
+    } else {
+      i18n::tr(self.lang, "core-misc.lock.reboundMember")
+    }
+    k(Err(lock_err("lock_rebound", word)))
+    return
+  }
+  let (waiting, approvers) = self.pair_waiting_in(base)
+  let checked = self.device_kind == "app" && self.lock_left_first(requested)
+  let workspaces : Array[String] = []
+  for ws in waiting {
+    if checked { if ws == requested { workspaces.push(ws) } }
+    else if !self.lock_left_first(ws) { workspaces.push(ws) }
+  }
+  if (checked || workspaces.length() == 0) && self.lock_outside_own(requested) {
+    let fence = self.personal_fence()
+    self.personal_refresh_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+      match self.personal_fence_broken(fence) {
+        Some(e) => k(Err(e))
+        None => if self.personal_standing() == "member" {
+          k(Ok(base_codec::json_null()))
+        } else {
+          self.personal_begin_k(None, k)
+        }
+      }
+    })
+    return
+  }
+  if !workspaces.contains(requested) && self.lock_left_needs_app(requested) {
+    k(Err(lock_err("lock_needs_app", i18n::tr(self.lang, "core-misc.lock.needsApp"))))
+    return
+  }
+  if workspaces.length() == 0 {
+    k(Err(protocol::CoreError::{ code: "invalid_params", message: "this device waits in no workspace" }))
+    return
+  }
+  match self.pair.trying {
+    Some(before) => pair_drop(before)
+    None => ()
+  }
+  self.pair.moved_hook = None
+  self.pair.runs += 1
+  let y = PairTry::{
+    run: self.pair.runs,
+    epoch: self.account_epoch,
+    sub: self.membership.effective_sub(),
+    base: base,
+    state: "finding",
+    asking: false,
+    left: None,
+    error: None,
+    lost: false,
+    approved_in: None,
+    workspaces: workspaces,
+    met: Map::new(),
+    met_order: [],
+    approvers: approvers,
+    credential_errors: Map::new(),
+    searching: false,
+    last_ends: [],
+    off_reread: false,
+    answering: Map::new(),
+    answered: [],
+    asked: [],
+    active: 0,
+    credentialed: [],
+    hello: if checked { Some(PairCheckedAdmission::{ workspace: requested, later: None }) } else { None },
+    boxed: None,
+    oversized: false,
+    on_signed: None,
+    personal: None,
+    adopt: None,
+  }
+  self.pair.trying = Some(y)
+  self.pair_changed()
+  let host = match self.pair.host {
+    Some(h) => h
+    None => {
+      self.pair_fail(y, "no way to reach other devices here")
+      k(Err(protocol::CoreError::{ code: "pair_unavailable", message: "no way to reach other devices here" }))
+      return
+    }
+  }
+  // What it says of itself: an app's signing key (made where none is kept), and each workspace's credential.
+  let go = fn(sign_key : Option[String]) -> Unit {
+    // (given up, or another begun, or another account mounted, while its key was made: said so)
+    if !self.pair_current(y) {
+      k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, []) }))
+      return
+    }
+    k(Ok(base_codec::json_null()))
+    self.pair_prepare_admission_k(y, fn(r : Result[Option[String], protocol::CoreError]) -> Unit {
+      if !self.pair_current(y) {
+        return
+      }
+      match r {
+        Err(e) => self.pair_fail(y, e.message)
+        Ok(carried_key) => self.pair_start_credentials(y, host, sign_key, carried_key)
+      }
+    })
+  }
+  if self.device_kind == "app" {
+    self.lock_signer_made_k(fn(r : Result[String, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(key) => go(Some(key))
+        Err(e) => {
+          let err = lock_err("lock_key", i18n::tr(self.lang, "core-misc.lock.keyNotKept", [("error", e.message)]))
+          self.pair_fail(y, err.message)
+          k(Err(err))
+        }
+      }
+    })
+  } else {
+    go(None)
+  }
+}
+
+fn ClientCore::pair_start_credentials(self : ClientCore, y : PairTry, host : PairHost, sign_key : Option[String], carried_key : Option[String]) -> Unit {
+  if !self.pair_admission_current(y) || self.pair_redirect_outside(y) {
+    return
+  }
+  if self.device_kind == "app" && self.vault_able() {
+    self.vault_pair_box_certs_k(y.base, [], y.workspaces, fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
+      match b {
+        Ok(x) => y.boxed = Some(x)
+        Err(_) => ()
+      }
+      if self.pair_current(y) {
+        self.pair_credentials_k(y, host, 0, sign_key, carried_key)
+      }
+    })
+  } else {
+    self.pair_credentials_k(y, host, 0, sign_key, carried_key)
+  }
+}
+
+/// A prepared workspace hello stays valid only while each workspace's admission mode and access still match.
+fn ClientCore::pair_admission_matches(self : ClientCore, y : PairTry) -> Bool {
+  if y.personal.is_some() || y.adopt.is_some() {
+    return true
+  }
+  for ws in y.workspaces {
+    if !self.can_read_workspace(ws) || self.lock_left_first(ws) != y.hello.is_some() {
+      return false
+    }
+  }
+  true
+}
+
+fn ClientCore::pair_admission_current(self : ClientCore, y : PairTry) -> Bool {
+  if !self.pair_looking(y) {
+    return false
+  }
+  if self.pair_admission_matches(y) {
+    return true
+  }
+  match y.hello {
+    Some(checked) => checked.later = None
+    None => ()
+  }
+  self.pair_fail(y, pair_ended_text(self.lang, []))
+  pair_drop(y)
+  self.pair.moved_hook = None
+  false
+}
+
+/// A newly heard personal lock can change whom the device must ask while workspace pairing is being prepared.
+fn ClientCore::pair_redirect_outside(self : ClientCore, y : PairTry) -> Bool {
+  for ws in y.workspaces {
+    if self.lock_outside_own(ws) {
+      self.pair_fail(y, self.personal_outside_err().message)
+      self.personal_begin_k(None, fn(result : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        match result {
+          Err(e) => self.pair_fail(y, e.message)
+          Ok(_) => ()
+        }
+      }, still=fn() -> Bool { self.pair_current(y) })
+      return true
+    }
+  }
+  false
+}
+
 fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Result[Option[String], protocol::CoreError]) -> Unit) -> Unit {
   let moved : Array[String] = []
   for ws in y.workspaces {
@@ -33,8 +220,14 @@ fn ClientCore::pair_prepare_admission_k(self : ClientCore, y : PairTry, k : (Res
       }
       None => ()
     }
-    if self.personal_standing() != "none" {
+    let standing = self.personal_standing()
+    if standing == "member" || standing == "outside" {
+      // An outside device is sent to personal pairing before any workspace credentials are fetched.
       k(Ok(None))
+      return
+    }
+    if standing != "none" {
+      k(Err(personal_err("personal_replaced", i18n::tr(self.lang, "core-misc.personal.replaced"))))
       return
     }
     let read = match r {
@@ -158,16 +351,24 @@ fn ClientCore::pair_checked_hello(
 }
 
 fn ClientCore::pair_checked_code(self : ClientCore, y : PairTry, checked : PairCheckedAdmission, answer : base_codec::Json, wss : Array[String]) -> Bool {
-  let supports = base_codec::json_get(answer, "admitCheck") is Some(base_codec::Json::Bool(true))
-  if !supports {
-    for e in y.last_ends {
-      if e.code == "pair_old_app" {
-        return false
-      }
-    }
-    y.last_ends.push(lock_err("pair_old_app", "the trusted device's app is too old for this request"))
+  if !pair_supports_admit_check(answer) {
+    pair_note_old_approver(y)
+    return false
   }
-  supports && wss.length() == 1 && wss[0] == checked.workspace && self.can_read_workspace(checked.workspace)
+  wss.length() == 1 && wss[0] == checked.workspace && self.can_read_workspace(checked.workspace)
+}
+
+fn pair_supports_admit_check(answer : base_codec::Json) -> Bool {
+  base_codec::json_get(answer, "admitCheck") is Some(base_codec::Json::Bool(true))
+}
+
+fn pair_note_old_approver(y : PairTry) -> Unit {
+  for e in y.last_ends {
+    if e.code == "pair_old_app" {
+      return
+    }
+  }
+  y.last_ends.push(lock_err("pair_old_app", "the trusted device's app is too old for this request"))
 }
 
 /// A public, fixed key for the rules' dry run only. The returned entry never goes into a pin or a request.

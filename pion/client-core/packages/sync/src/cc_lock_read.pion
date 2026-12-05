@@ -89,6 +89,7 @@ struct LockReadPart {
   refusal_revs : Map[String, Int64]
   mut refusal_seq : Int64
   mut moved_carried : Option[MovedCarried]
+  mut off_statement : Option[(String, String)]
   mut hand_over_view : Option[HandOverViewMemo]
 }
 
@@ -118,7 +119,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, hand_over_view: None }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -407,8 +408,9 @@ fn ClientCore::lock_read_ask_k(
   let p = self.lock_read_part(ws)
   // (read again: it stands only once this read of it is whole and taken, `lock_station_read_stands`)
   let read_no = self.lock_read_begins(ws + "/" + id)
+  let ends = p.ends
   let refusal_rev = p.refusal_seq
-  let off_before = self.lock_off_head(ws)
+  let off_before = self.lock_off_statement(ws)
   let may = Some(fn() -> Bool { self.lock_read_stands(f) })
   let after = match was.head {
     Some(h) => if was.off { -1 } else { h.seq }
@@ -526,8 +528,12 @@ fn ClientCore::lock_read_ask_k(
             } else {
               match self.keep_moved_given(mf, g.logs, g.bodies) {
                 Err(e) => given_err(id, e)
-                Ok(_) => if self.moved_read_stands(mf) {
-                  self.lock_read_admitted(ws, id, refusal_rev, off_before)
+                Ok(_) => {
+                  if self.moved_still_lacked(ws, g.asked) {
+                    given_err(id, "what the moved chain is made of not read whole of " + id)
+                  } else if p.ends == ends && self.lock_read_stands(f) && self.moved_read_stands(mf) {
+                    self.lock_read_admitted(ws, id, refusal_rev, off_before)
+                  }
                 }
               }
             }
@@ -724,7 +730,7 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let p = self.lock_read_part(ws)
   let ends = p.ends
   let refusal_rev = p.refusal_seq
-  let off_before = self.lock_off_head(ws)
+  let off_before = self.lock_off_statement(ws)
   // (what a station no longer the workspace's said of it let go of; nothing where who they are is not known)
   match self.try_lock_stations(ws) {
     Some(now_of) => {
@@ -787,17 +793,10 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
     }
     // (what a station that says no `told` gave of the moved chain held, not read whole or not kept: the read's
     // failure beside whatever it decides)
-    self.lock_read_decide_k(f, was, ends, stations, served, fn(out : LockReadOut) -> Unit {
+    self.lock_read_decide_k(f, was, ends, stations, served, refusal_rev, off_before, fn(out : LockReadOut) -> Unit {
       // (each lock held: the person's own lock for them looked at, a turn after, `hold`'s `ownLockFor`; known only once
       // what was decided was read whole and kept, never by a read that failed in part)
       if out.got && self.lock_read_stands(f) {
-        if out.err.is_none() {
-          for a in served {
-            if a.complete && !a.receipt_only && a.given_later.is_none() {
-              self.lock_read_admitted(ws, a.id, refusal_rev, off_before)
-            }
-          }
-        }
         // (known only by a read decided whole; one that was not, or a head said and not held, knows nothing since)
         let decided = match self.lock_record_state(ws) {
           LockRecordState::Held => true

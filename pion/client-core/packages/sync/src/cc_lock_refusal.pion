@@ -217,17 +217,26 @@ fn ClientCore::held_effective_lock(self : ClientCore, ws : String) -> Option[vie
   }
 }
 
-/// The checked root log's head distinguishes a further off statement from a cached off state.
-fn ClientCore::lock_off_head(self : ClientCore, ws : String) -> Option[String] {
+/// A later unrelated entry can advance the root log without changing the deciding off statement.
+fn ClientCore::lock_off_statement(self : ClientCore, ws : String) -> Option[(String, String)] {
   match self.held_effective_lock(ws) {
-    Some(e) => if e.moved && e.on == "off" { Some(e.state.head) } else { None }
-    None => None
+    Some(e) if e.moved && e.on == "off" => match self.lock_writes.reads.get(ws) {
+      Some(p) => p.off_statement
+      None => None
+    }
+    _ => None
   }
 }
 
 /// A station refusing this device after the last verified off statement can signal a reopened workspace.
 fn ClientCore::lock_reopened(self : ClientCore, ws : String) -> Bool {
-  self.lock_off_head(ws).is_some() && self.lock_left_approvers(ws).is_some()
+  if self.lock_left_approvers(ws).is_none() {
+    return false
+  }
+  match self.held_effective_lock(ws) {
+    Some(e) => e.moved && e.on == "off"
+    None => false
+  }
 }
 
 fn ClientCore::lock_outside_own(self : ClientCore, ws : String) -> Bool {
@@ -268,8 +277,8 @@ fn ClientCore::lock_rebound(self : ClientCore, ws : String, effective : Option[v
   }
 }
 
-fn ClientCore::lock_read_admitted(self : ClientCore, ws : String, id : String, rev : Int64, off_before : Option[String]) -> Unit {
-  let off = self.lock_off_head(ws)
+fn ClientCore::lock_read_admitted(self : ClientCore, ws : String, id : String, rev : Int64, off_before : Option[(String, String)]) -> Unit {
+  let off = self.lock_off_statement(ws)
   if off.is_some() && off != off_before {
     self.clear_lock_station_refusals(ws, None, rev)
   } else {
@@ -278,6 +287,28 @@ fn ClientCore::lock_read_admitted(self : ClientCore, ws : String, id : String, r
         self.clear_lock_station_refusals(ws, Some(id), rev)
       }
       None => self.clear_lock_station_refusals(ws, Some(id), rev)
+    }
+  }
+}
+
+fn ClientCore::lock_read_admitted_answers(
+  self : ClientCore,
+  ws : String,
+  served : Array[LockServed],
+  rev : Int64,
+  off_before : Option[(String, String)],
+) -> Unit {
+  if self.lock_read_part(ws).refusals.length() == 0 {
+    return
+  }
+  let root = self.held_genesis_of(ws)
+  for a in served {
+    let matches = match a.head {
+      Some(h) => root == Some(h.genesis) && a.known.is_some()
+      None => a.given_later.is_none()
+    }
+    if a.complete && !a.receipt_only && matches && !self.moved_still_lacked(ws, a.asked) {
+      self.lock_read_admitted(ws, a.id, rev, off_before)
     }
   }
 }

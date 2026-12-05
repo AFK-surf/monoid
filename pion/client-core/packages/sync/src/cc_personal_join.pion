@@ -92,7 +92,7 @@ fn ClientCore::personal_unverified_of(self : ClientCore, y : Option[PairTry]) ->
 /// `elsewhere`: on its person's own lock already, it asks to join the one their stations keep beside it, dialling these
 /// devices as the read that decided it told them. Answered once the try is under way (its keys made where none is
 /// kept); what comes of it is `personal.pair` (`personalPairState`).
-fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock::PersonDevice]], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock::PersonDevice]], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, still : () -> Bool = fn() -> Bool { true }) -> Unit {
   let sub = self.membership.effective_sub()
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -145,6 +145,10 @@ fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock
       }
       if self.account_epoch != epoch {
         k(Err(signed_out_error(self.lang)))
+        return
+      }
+      if !still() {
+        k(Err(lock_err("pair_ended", pair_ended_text(self.lang, []))))
         return
       }
       let person = lock::person_ws(sub)

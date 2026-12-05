@@ -525,12 +525,15 @@ fn ClientCore::roster_moved_k(self : ClientCore, ws : String, act : RosterAct, k
       return
     }
   }
-  // (turned off: the cloud's word alone)
   if force.on == "off" {
-    k(Ok(base_codec::json_null()))
+    if self.lock_reopened(ws) {
+      k(Err(self.moved_not_trusted_err()))
+    } else {
+      k(Ok(base_codec::json_null()))
+    }
     return
   }
-  if !self.moved_says_here() {
+  if !(self.moved_says_here() || self.personal_begins_here(ws)) {
     k(Err(self.moved_not_trusted_err()))
     return
   }

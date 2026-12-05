@@ -64,6 +64,8 @@ fn ClientCore::lock_read_decide_k(
   ends : Int,
   stations : Array[String],
   served : Array[LockServed],
+  refusal_rev : Int64,
+  off_before : Option[(String, String)],
   k : (LockReadOut) -> Unit,
   given_failed : Option[String] = None,
 ) -> Unit {
@@ -280,6 +282,7 @@ fn ClientCore::lock_read_decide_k(
       return
     }
     if was.head.is_none() {
+      self.lock_read_admitted_answers(ws, served, refusal_rev, off_before)
       k(LockReadOut::{ got: true, err: None, cloud: false })
       return
     }
@@ -377,6 +380,7 @@ fn ClientCore::lock_read_decide_k(
   let held_g = self.held_genesis_of(ws)
   // (a station whose chain is not the one held now, not read of: none of this read's to fail, its own read not standing)
   let skipped : Map[String, Bool] = Map::new()
+  let kept_initial = kept_err[0].is_none()
   self.lock_read_given_later_k(ws, served, skipped, fn(later : Option[String]) -> Unit {
     if kept_err[0].is_none() {
       kept_err[0] = later
@@ -393,6 +397,11 @@ fn ClientCore::lock_read_decide_k(
     // still: a workspace let go of and joined again meanwhile is another's to bring to)
     let may_carry = fn() -> Bool { self.lock_read_stands(f) && self.lock_read_part(ws).ends == ends && self.held_genesis_of(ws) == held_g }
     if may_carry() {
+      // A whole answer can clear its old refusal even when another station failed to give its logs.
+      // Run after the deferred reads so they go through the same revision check.
+      if kept_initial {
+        self.lock_read_admitted_answers(ws, served, refusal_rev, off_before)
+      }
       self.lock_carry(f, may_carry, served)
       self.lock_carry_bodies(f, may_carry, served)
       self.lock_bring_moved(f, may_carry, served)
@@ -686,7 +695,9 @@ fn ClientCore::lock_read_given_later_k(
             // (what was read kept even where not all of it came; one not read whole is a failure all the same)
             let why = match self.keep_moved_given(mf, g.logs, g.bodies) {
               Err(e) => Some(e)
-              Ok(_) => if !g.complete { Some("what the moved chain is made of not read whole of " + a.id) } else { None }
+              Ok(_) => if !g.complete || self.moved_still_lacked(ws, g.asked) {
+                Some("what the moved chain is made of not read whole of " + a.id)
+              } else { None }
             }
             // (whole and kept: that station's read may stand, by what it was asked)
             if why.is_none() {

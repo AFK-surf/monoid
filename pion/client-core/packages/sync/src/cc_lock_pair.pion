@@ -74,6 +74,7 @@ let PAIR_CRED_TYPE : String = "stillfail-member+jwt"
 /// the process (`PairDuplex::linked`).
 pub struct PairDuplex {
   send_fn : (base_codec::Json) -> Unit
+  checked_send_fn : Option[(base_codec::Json, () -> Bool) -> Unit]
   listen_fn : ((Option[base_codec::Json]) -> Unit) -> Unit
   close_fn : () -> Unit
 }
@@ -82,13 +83,22 @@ pub fn PairDuplex::new(
   send : (base_codec::Json) -> Unit,
   listen : ((Option[base_codec::Json]) -> Unit) -> Unit,
   close : () -> Unit,
+  checked_send : Option[(base_codec::Json, () -> Bool) -> Unit] = None,
 ) -> PairDuplex {
-  PairDuplex::{ send_fn: send, listen_fn: listen, close_fn: close }
+  PairDuplex::{ send_fn: send, checked_send_fn: checked_send, listen_fn: listen, close_fn: close }
 }
 
 fn PairDuplex::send(self : PairDuplex, m : base_codec::Json) -> Unit {
   let f = self.send_fn
   f(m)
+}
+
+/// A queued transport checks permission again in its write task.
+fn PairDuplex::send_checked(self : PairDuplex, m : base_codec::Json, may : () -> Bool) -> Unit {
+  match self.checked_send_fn {
+    Some(send) => send(m, may)
+    None => if may() { self.send(m) } else { self.close() }
+  }
 }
 
 fn PairDuplex::listen(self : PairDuplex, on : (Option[base_codec::Json]) -> Unit) -> Unit {

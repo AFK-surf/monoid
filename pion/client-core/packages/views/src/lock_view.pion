@@ -566,6 +566,18 @@ pub fn moved_effective_state(
   now_secs : Double,
   c : lock::Crypto = views_person_crypto(),
 ) -> EffectiveLockState {
+  moved_effective_with_off(ws, root, moved, person_chains, bodies, now_secs, c).0
+}
+
+pub fn moved_effective_with_off(
+  ws : String,
+  root : String,
+  moved : lock::Moved,
+  person_chains : Array[Array[form::Json]],
+  bodies : Array[form::Json],
+  now_secs : Double,
+  c : lock::Crypto,
+) -> (EffectiveLockState, Option[(String, String)]) {
   let s4 = lock::state4_carried(ws, moved, person_chains, bodies, now_secs, c)
   let mut root_sub : Option[String] = None
   for person in s4.lock.persons.entries() {
@@ -575,7 +587,7 @@ pub fn moved_effective_state(
     }
   }
   let on = if s4.on == "on" || s4.on == "off" { s4.on } else { "waiting" }
-  EffectiveLockState::{
+  let effective = EffectiveLockState::{
     ws,
     moved: true,
     moved_root: Some(root),
@@ -585,6 +597,7 @@ pub fn moved_effective_state(
     root_sub,
     state: s4.lock,
   }
+  (effective, s4.off_statement)
 }
 
 // ---------------------------------------------------------------------------

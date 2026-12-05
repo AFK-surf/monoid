@@ -633,6 +633,7 @@ pub struct MovedMade {
   pub span : Option[(Double, Double)]
   pub unread : Bool
   carried : Option[MovedCarried]
+  off_statement : Option[(String, String)]
 }
 
 /// The state in force in `ws` by the chain `entries` (`inForceOf`): folded where it moved nowhere (nothing kept beside
@@ -659,7 +660,7 @@ fn ClientCore::moved_make(
   let c = self.verified_lock_crypto()
   let pc = self.verified_person_crypto()
   if !mv_has_moved(entries) {
-    return MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: false, carried: None }
+    return MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: false, carried: None, off_statement: None }
   }
   let carried = match cached {
     Some(x) => x
@@ -667,20 +668,20 @@ fn ClientCore::moved_make(
       // The workspace chain and its carried roster have different signature rules. Check each at its own boundary.
       let st = match lock::fold(entries, Some(now_secs), c) {
         Ok(s) => s
-        Err(_) => return MovedMade::{ eff: None, span: None, unread: false, carried: None }
+        Err(_) => return MovedMade::{ eff: None, span: None, unread: false, carried: None, off_statement: None }
       }
       let root = match st.moved {
         Some(r) => r
-        None => return MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: false, carried: None }
+        None => return MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: false, carried: None, off_statement: None }
       }
       MovedCarried::{ head: st.head, root, value: lock::moved_of(entries, pc) }
     }
   }
-  let make = fn(chains : Array[Array[form::Json]], bodies : Array[form::Json]) -> views::EffectiveLockState {
-    views::moved_effective_state(ws, carried.root, carried.value, chains, bodies, now_secs, c=pc)
+  let make = fn(chains : Array[Array[form::Json]], bodies : Array[form::Json]) -> (views::EffectiveLockState, Option[(String, String)]) {
+    views::moved_effective_with_off(ws, carried.root, carried.value, chains, bodies, now_secs, pc)
   }
   let unread = fn() -> MovedMade {
-    MovedMade::{ eff: Some(make([], [])), span: None, unread: true, carried: Some(carried) }
+    MovedMade::{ eff: Some(make([], []).0), span: None, unread: true, carried: Some(carried), off_statement: None }
   }
   // (what is to be kept in the same write as the chain, where given: made of that, never of what is kept now)
   let (chains, bodies) = match kept {
@@ -701,8 +702,8 @@ fn ClientCore::moved_make(
   for i in 0..<chains.length() {
     pcs.push(chains[i].1)
   }
-  let e = make(pcs, bodies)
-  MovedMade::{ eff: Some(e), span: Some(mv_good_for(pcs, now_secs, e.state.devices.values(), entries)), unread: false, carried: Some(carried) }
+  let (e, off_statement) = make(pcs, bodies)
+  MovedMade::{ eff: Some(e), span: Some(mv_good_for(pcs, now_secs, e.state.devices.values(), entries)), unread: false, carried: Some(carried), off_statement }
 }
 
 /// The state in force alone (`moved_made_of`), nothing held of it.
@@ -714,9 +715,16 @@ pub fn ClientCore::moved_effective_of(self : ClientCore, ws : String, entries : 
 /// is to be made again at the next read.
 fn ClientCore::moved_install(self : ClientCore, ws : String, m : MovedMade) -> Unit {
   match m.carried {
-    Some(_) => self.lock_read_part(ws).moved_carried = m.carried
+    Some(_) => {
+      let part = self.lock_read_part(ws)
+      part.moved_carried = m.carried
+      part.off_statement = m.off_statement
+    }
     None => match self.lock_writes.reads.get(ws) {
-      Some(p) => p.moved_carried = None
+      Some(p) => {
+        p.moved_carried = None
+        p.off_statement = None
+      }
       None => ()
     }
   }

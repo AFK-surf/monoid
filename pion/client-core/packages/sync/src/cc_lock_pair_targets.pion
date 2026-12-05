@@ -115,7 +115,8 @@ fn ClientCore::pair_moved_targets(
     }
   }
   let st = if eff.on == "on" { eff.state } else { chain }
-  let first = app && (!st.members.contains(sub) || (st.persons.contains(sub) && st.persons.get(sub) != self.personal_root()))
+  let first = app && eff.on == "on" && (!st.members.contains(sub) ||
+    (st.persons.contains(sub) && st.persons.get(sub) != self.personal_root())) && !self.pair_carried_unbound(ws, sub, base)
   let ids : Array[String] = []
   for d in st.devices.values() {
     let manages = match st.members.get(d.sub) {
