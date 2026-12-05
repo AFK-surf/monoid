@@ -1,5 +1,6 @@
 import "base_codec"
 import "effect"
+import "present"
 import "protocol"
 
 test "Hub Slack OAuth state identifies its workspace without changing Station callbacks" {
@@ -116,4 +117,12 @@ test "Hub edits preserve settings omitted by the caller" {
     hub_must(base_codec::json_eq(patch, hub_test_json(item.1)), "other setting fields survive the name change")
     hub_must(j_str(hub_field(previous, "settings"), "botName") == "Original", "cached settings stay unchanged")
   }
+}
+
+test "Hub member summaries fit the connector shape" {
+  let row = hub_test_json("{\"connectId\":\"shared\",\"kind\":\"lark\",\"state\":\"connected\",\"leaseHeld\":true}")
+  let shown = present::as_shaped("Connect", hub_connect_shown(row, "en"))
+  hub_must(j_str(shown, "id") == "shared" && j_str(shown, "presence") == "online", "connector remains in the list")
+  hub_must(j_str(shown, "placeText") == "Lark" && j_str(shown, "runtimeText") == "", "only show known configuration")
+  hub_must(j_str(hub_field(shown, "feishu"), "appSecret") == "", "the view never needs credentials")
 }

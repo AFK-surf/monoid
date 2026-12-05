@@ -113,6 +113,8 @@ fn hub_connect_shown(row : base_codec::Json, lang : String) -> base_codec::Json 
   let state = j_opt_str(row, "state").unwrap_or("offline")
   let settings = hub_field(row, "settings")
   let team = hub_field(hub_field(settings, "team"), "name")
+  let bind = hub_field(row, "bind")
+  let have_runtime = j_str(bind, "runtime") != ""
   let fields = [
     ("id", base_codec::json_str(id)),
     ("name", base_codec::json_str(j_opt_str(settings, "botName").unwrap_or(j_opt_str(hub_field(settings, "team"), "name").unwrap_or(id)))),
@@ -122,15 +124,30 @@ fn hub_connect_shown(row : base_codec::Json, lang : String) -> base_codec::Json 
     ("enabled", j_bool_value(row, "enabled", state != "disabled")),
     ("mode", base_codec::json_str(j_opt_str(row, "mode").unwrap_or("multi-session"))),
     ("requireMention", j_bool_value(row, "requireMention", true)),
-    ("bind", hub_field(row, "bind")),
+    ("bind", if have_runtime { bind } else { base_codec::json_obj([("runtime", base_codec::json_str("claude"))]) }),
     ("slack", base_codec::json_obj([("appToken", base_codec::json_str("")), ("botToken", base_codec::json_str(""))])),
     ("connection", base_codec::json_obj([
       ("state", base_codec::json_str(state)), ("lastError", hub_field(row, "lastError")), ("error", hub_field(row, "lastError")),
     ])),
     ("sessions", base_codec::json_int(0)),
   ]
-  if kind != "slack" { fields.push(("feishu", base_codec::json_obj([("domain", base_codec::json_str(kind))]))) }
-  present::present_connect(base_codec::json_obj(fields), lang)
+  if kind != "slack" {
+    let domain = if kind == "lark" || j_str(settings, "domain") == "lark" { "lark" } else { "feishu" }
+    fields.push(("feishu", base_codec::json_obj([
+      ("appId", base_codec::json_str("")), ("appSecret", base_codec::json_str("")),
+      ("domain", base_codec::json_str(domain)), ("threads", base_codec::json_bool(j_bool(settings, "threads"))),
+      ("directThreads", base_codec::json_bool(j_bool(settings, "directThreads"))),
+    ])))
+  }
+  let mut shown = present::present_connect(base_codec::json_obj(fields), lang)
+  let empty = base_codec::json_str("")
+  if !have_runtime {
+    shown = j_set_field(j_set_field(shown, "runtimeText", empty), "runText", empty)
+  }
+  if j_opt_str(row, "mode").is_none() {
+    shown = j_set_field(j_set_field(shown, "modeText", empty), "modeShort", empty)
+  }
+  shown
 }
 
 fn j_bool_value(row : base_codec::Json, key : String, fallback : Bool) -> base_codec::Json {

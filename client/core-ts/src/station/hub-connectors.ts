@@ -4,6 +4,7 @@ import type { Inner } from "../core.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import type { HubConnectOperation } from "../ops.ts";
+import { connect as presentConnect } from "../present.ts";
 import { qr } from "../qr.ts";
 import { SignalMap } from "../reactive.ts";
 import { equal, get, isObject } from "../util.ts";
@@ -189,21 +190,31 @@ export function mergeHubConnectSettings(config: Summary, previous: Summary): Sum
   return { ...config, settings: { ...settings, ...config.settings } };
 }
 
-/// Keep the public Hub row in the existing Connect shape without copying anything from credentials.
-export function hubConnectProjection(row: Summary): Summary {
+/// Present a public Hub summary, which can omit settings and bindings for members.
+export function hubConnectShown(row: Summary): Summary {
   const kind = row.kind === "slack" ? "slack" : "feishu";
   const settings = isObject(row.settings) ? row.settings : {};
+  const bind = isObject(row.bind) ? row.bind : {};
+  const haveRuntime = typeof bind.runtime === "string" && bind.runtime !== "";
   const team = get(get(settings, "team"), "name");
   const status = typeof row.state === "string" ? row.state : "offline";
-  return {
+  const feishu = {
+    appId: "", appSecret: "",
+    domain: row.kind === "lark" || settings.domain === "lark" ? "lark" : "feishu",
+    threads: settings.threads === true, directThreads: settings.directThreads === true,
+  };
+  const shown = presentConnect({
     id: row.connectId, kind, name: get(settings, "botName") || team || row.connectId,
     team: typeof team === "string" ? team : null,
     botImage: get(settings, "botImage") ?? null,
     enabled: row.enabled ?? status !== "disabled",
     mode: row.mode ?? "multi-session", requireMention: row.requireMention !== false,
-    bind: row.bind ?? {}, slack: { appToken: "", botToken: "" },
-    ...(kind === "feishu" ? { feishu: { domain: row.kind } } : {}),
+    bind: haveRuntime ? bind : { runtime: "claude" }, slack: { appToken: "", botToken: "" },
+    ...(kind === "feishu" ? { feishu } : {}),
     connection: { state: status, lastError: row.lastError ?? null, error: row.lastError ?? null },
     sessions: 0,
-  };
+  });
+  if (!haveRuntime) Object.assign(shown, { runtimeText: "", runText: "" });
+  if (row.mode === undefined) Object.assign(shown, { modeText: "", modeShort: "" });
+  return shown;
 }

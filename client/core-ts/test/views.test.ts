@@ -22,6 +22,7 @@ import { work, workSince } from "../src/work.ts";
 import { hostOf, link, overview, prefs, rows, sessions, setup, sorted, threads, ui, workspace, type Ui } from "./views-rig.ts";
 import { dbName } from "../src/data.ts";
 import { VERSION, overviewPartOf } from "../src/db/schema.ts";
+import { signal } from "../src/reactive.ts";
 
 holdLanguage();
 // deno-lint-ignore no-explicit-any
@@ -2253,6 +2254,44 @@ test("connects_lists_every_online_stations_connects", async () => {
   t.subscribe(2, { topic: "connects", scope: "ws", mine: true });
   await t.read(mine, 2);
   assert.deepEqual(mine.value.items.map((i: J) => i.connect.id), ["c1"]);
+});
+
+test("Hub status changes update the list and detail without altering Station rows", async () => {
+  const hosted = signal({
+    connectId: "shared", kind: "lark", state: "connected", enabled: true, leaseHeld: true,
+    revision: 4, fingerprint: "fixture", autoStation: false, allowlist: ["st"],
+  });
+  const t = setup({ env: () => ({
+    hubConnectorsOf: (scope) => ({
+      hubConnectorsAvailable: scope === "ws", hubCanManage: scope === "ws",
+      rows: scope === "ws" ? [hosted.get()] : [],
+    }),
+  }) });
+  const list = ui(), detail = ui();
+  t.set(workspace(), oneStation());
+  t.set(link("ws/st"), { state: "online" });
+  t.set(overview("ws/st"), overviewOf([connect("local", "Local bot")], []));
+  t.subscribe(1, { topic: "connects", scope: "ws" });
+  t.subscribe(2, { topic: "connect", scope: "ws", station: "hub", id: "shared" });
+  await t.readAll([[list, 1], [detail, 2]]);
+  assert.equal(list.value.hubCanManage, true);
+  assert.deepEqual(list.value.items.map((row: J) => [row.station, row.connect.id, row.hubHosted]), [
+    ["ws/st", "local", undefined], ["hub", "shared", true],
+  ]);
+  assert.deepEqual({
+    station: detail.value.station, hubHosted: detail.value.hubHosted,
+    leaseHeld: detail.value.leaseHeld, revision: detail.value.revision, fingerprint: detail.value.fingerprint,
+    allowlist: detail.value.allowlist, autoStation: detail.value.autoStation,
+  }, { station: "hub", hubHosted: true, leaseHeld: true, revision: 4, fingerprint: "fixture", allowlist: ["st"], autoStation: false });
+  const local = list.value.items[0];
+  hosted.set({ ...hosted.get(), state: "offline", leaseHeld: false });
+  await t.readAll([[list, 1], [detail, 2]]);
+  assert.deepEqual(list.value.items[0], local);
+  assert.equal(list.value.items[1].connect.presence, "offline");
+  assert.equal(detail.value.leaseHeld, false);
+  assert.equal(detail.value.connect.placeText, "Lark");
+  assert.equal(detail.value.connect.runtimeText, "");
+  assert.equal(detail.value.connect.modeShort, "");
 });
 
 test("a_connects_list_is_sent_nothing_as_its_sessions_or_its_stations_quota_change", async () => {

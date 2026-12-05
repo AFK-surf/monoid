@@ -56,7 +56,7 @@ import { passwordCardAnswer } from "./passwords.ts";
 import * as logins from "../station/machine-logins.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { StationAddr } from "../station/addr.ts";
-import { hubConnectProjection, type HubConnectors } from "../station/hub-connectors.ts";
+import { hubConnectShown, type HubConnectors } from "../station/hub-connectors.ts";
 import type { LinkDiag } from "../station/link.ts";
 import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
@@ -5036,7 +5036,7 @@ export class Views implements Owner {
       }
     }
     if (!mine) for (const row of hub?.rows ?? []) {
-      items.push({ station: "hub", stationName: "Monoid Hub", hubHosted: true, connect: present.connect(hubConnectProjection(row)) });
+      items.push({ station: "hub", stationName: "Monoid Hub", hubHosted: true, connect: hubConnectShown(row) });
     }
     const hubFlags = hub?.hubConnectorsAvailable ? { hubConnectorsAvailable: true, hubCanManage: hub.hubCanManage } : {};
     return { ok: { me, items, wait: looks.waitNote(waiting, failing, items.length === 0), slackApps, noProfile, ...hubFlags } };
@@ -5076,7 +5076,7 @@ export class Views implements Owner {
         station, stationName: "Monoid Hub", hubHosted: true, ...hubFlags,
         leaseHeld: row.leaseHeld, revision: row.revision, fingerprint: row.fingerprint,
         allowlist: row.allowlist, autoStation: row.autoStation,
-        connect: present.connect(hubConnectProjection(row)),
+        connect: hubConnectShown(row),
         sessions: [], bound: null, running: 0, changes: [], runtimeChanges: false,
       } };
     }
