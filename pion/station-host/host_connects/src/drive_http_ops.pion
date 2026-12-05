@@ -134,7 +134,7 @@ fn read_dir_names(path : String) -> Option[Array[String]] {
   Some(out)
 }
 
-fn read_range_path(path : String, offset : Int64, length : Int64) -> Result[(Bytes, Int64, Int64), Int] {
+pub fn read_range_path(path : String, offset : Int64, length : Int64) -> Result[(Bytes, Int64, Int64), Int] {
   let lp = ptr_alloc(4L)
   let tp = ptr_alloc(8L)
   let mp = ptr_alloc(8L)
